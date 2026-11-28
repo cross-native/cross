@@ -12,6 +12,7 @@
 #include "frontend/semantic.hpp"
 #include "middle/initializer.hpp"
 #include "target/subtarget.hpp"
+#include "target/assembly_format.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -21,6 +22,7 @@
 #include <limits>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -1400,6 +1402,44 @@ bool lower_initializer(Object& result, const hir::Module& module,
     return valid;
 }
 
+void diagnose_section_conflicts(const hir::Module& hir, const Module& data,
+                                ObjectFormat format, Diagnostics& diagnostics) {
+    struct Placement {
+        std::string_view spelling;
+        std::string key, flags;
+        std::uint32_t unit;
+        SourceLocation location;
+        bool code;
+    };
+    std::vector<Placement> placements;
+    const auto collect = [&](const auto& entity, AssemblySectionKind kind) {
+        if (!entity.section || !entity.definition) return;
+        auto [key, flags] = named_section_properties(format, {*entity.section, kind, true});
+        if (!key.empty())
+            placements.push_back({*entity.section, std::move(key), std::move(flags), entity.unit_index,
+                                  entity.definition->name_location, kind == AssemblySectionKind::Code});
+    };
+    for (const auto& fn : hir.functions) {
+        // A COMDAT member and an ordinary section have distinct identities.
+        if (!fn.mergeable || format == ObjectFormat::MachO) collect(fn, AssemblySectionKind::Code);
+    }
+    for (const auto& obj : data.objects)
+        collect(hir.object(obj.source), obj.read_only ? AssemblySectionKind::ReadOnlyData
+                                                      : AssemblySectionKind::WritableData);
+    std::stable_sort(placements.begin(), placements.end(), [](const auto& a, const auto& b) {
+        return std::tie(a.unit, a.location.offset) < std::tie(b.unit, b.location.offset);
+    });
+    std::unordered_map<std::string_view, const Placement*> first;
+    for (const auto& placement : placements) {
+        const auto [prior, inserted] = first.try_emplace(placement.key, &placement);
+        if (inserted || prior->second->code == placement.code || prior->second->flags == placement.flags)
+            continue;
+        diagnostics.error(placement.location, "section '" + std::string(placement.spelling) +
+            "' cannot hold both function and object definitions");
+        diagnostics.note(prior->second->location, "first placed in this section here");
+    }
+}
+
 } // namespace
 
 bool normalize_generic_pointer(Program& program, std::unique_ptr<Expr>& expression,
@@ -2066,6 +2106,7 @@ Module lower(hir::Module& hir_module, const Subtarget& subtarget,
         storage.used = storage.used || alias.used;
         storage.retain = storage.retain || alias.retain;
     }
+    diagnose_section_conflicts(hir_module, result, subtarget.object_format(), diagnostics);
     return result;
 }
 

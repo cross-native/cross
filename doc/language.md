@@ -1032,7 +1032,7 @@ creates a value that a loader can rewrite after linking.
 
 | Attribute | Effect |
 | --- | --- |
-| `section("name")` | Place a definition in a named section. |
+| `section("name")` | Place a definition in a named section. Function and object placements in one physical section must require compatible section flags. |
 | `used`, `retain` | Always emit; `retain` also keeps it through linker garbage collection. |
 | `weak`, `alias("name")`, `weakref("name")` | Weak definitions, aliases, and weak references. |
 | `visibility("hidden")` | Symbol visibility, where the object format has it. |

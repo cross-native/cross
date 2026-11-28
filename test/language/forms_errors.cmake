@@ -167,8 +167,10 @@ accept(region_inner_attribute
     "[[abi(\"sysv_abi\")]] { typedef u32 (*unary)(in u32 value) [[abi(\"ms_abi\")]]; }\n${ms}\nglobal ms_unary f(in unary value) { return value; }")
 accept(region_nested
     "[[abi(\"sysv_abi\")]] { [[abi(\"ms_abi\")]] { typedef u32 (*unary)(in u32 value); } }\n${ms}\nglobal ms_unary f(in unary value) { return value; }")
-accept(region_namespace
+reject(region_namespace_conflict "section '.boot' cannot hold both function and object definitions"
     "[[section(\".boot\")]] { namespace boot { global u32 value = 1; global u32 read() { return value; } } }")
+accept(region_namespace
+    "[[section(\".boot\")]] { namespace boot { global u32 value() { return 1; } global u32 read() { return value(); } } }")
 file(READ "${OUTPUT}/region_namespace.s" assembly)
 string(REGEX MATCHALL "\\.section \"?\\.boot" placed "${assembly}")
 list(LENGTH placed sections)

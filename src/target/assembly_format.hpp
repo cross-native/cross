@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace cross {
 
@@ -50,6 +51,10 @@ struct AssemblySymbolRequest {
     // in a COMDAT group section keyed by this symbol; Mach-O marks it weak.
     bool mergeable{};
 };
+
+// Physical section identity and flags for an explicit placement.
+[[nodiscard]] std::pair<std::string, std::string> named_section_properties(
+    ObjectFormat format, const AssemblySectionRequest& request);
 
 // Returns one complete assembler directive without a trailing newline.  The
 // logical name uses Cross/ELF-style defaults (for example `.text` or

@@ -185,3 +185,37 @@ foreach(case "missing.lst;cannot read response file 'missing.lst'"
         message(FATAL_ERROR "${file}: expected '${message}'\n${err}")
     endif()
 endforeach()
+
+# A named group's code and data may use the same section name as another
+# group's data and code. Within one group the later placement is the error.
+file(WRITE "${OUTPUT}/code.x" "[[section(\".custom\")]] global void entry() {}\n")
+file(WRITE "${OUTPUT}/data.x" "[[section(\".custom\")]] global u32 value = 1;\n")
+foreach(triple x86_64-unknown-linux-gnu mips-unknown-elf mipsel-unknown-elf mips64-unknown-elf mips64el-unknown-elf aarch64-none-elf)
+    foreach(first code data)
+        if(first STREQUAL "code")
+            set(second data)
+        else()
+            set(second code)
+        endif()
+        execute_process(COMMAND "${CC}" -target ${triple} -S g=${first}.x g=${second}.x -o conflict.s
+            WORKING_DIRECTORY "${OUTPUT}" RESULT_VARIABLE status ERROR_VARIABLE err)
+        if(status EQUAL 0 OR NOT err MATCHES "${second}[.]x:1:[0-9]+: error: section '.custom' cannot hold both function and object definitions"
+           OR NOT err MATCHES "${first}[.]x:1:[0-9]+: note: first placed in this section here")
+            message(FATAL_ERROR "${triple} ${first} then ${second}: ${err}")
+        endif()
+    endforeach()
+    file(WRITE "${OUTPUT}/both.x" "[[section(\".custom\")]] global u32 z = 1;\n[[section(\".custom\")]] global void a() {}\n")
+    execute_process(COMMAND "${CC}" -target ${triple} -S g=both.x -o conflict.s
+        WORKING_DIRECTORY "${OUTPUT}" RESULT_VARIABLE status ERROR_VARIABLE err)
+    if(status EQUAL 0 OR NOT err MATCHES "both[.]x:2:[0-9]+: error:" OR NOT err MATCHES "both[.]x:1:[0-9]+: note:")
+        message(FATAL_ERROR "${triple}: wrong placement order inside one unit: ${err}")
+    endif()
+    compile(separate -target ${triple} -c a=${OUTPUT}/code.x b=${OUTPUT}/data.x -o "${OUTPUT}/separate.o")
+endforeach()
+
+# Mach-O may place the same short name in different segments. Explicitly
+# identical segment, section and attributes also describe a valid placement.
+foreach(section __mix "__DATA,__mix,regular")
+    file(WRITE "${OUTPUT}/mach.x" "[[section(\"${section}\")]] global u32 obj = 1;\n[[section(\"${section}\")]] global void fn() {}\n")
+    compile(mach-sections -target x86_64-apple-darwin -c "${OUTPUT}/mach.x" -o "${OUTPUT}/mach.o")
+endforeach()

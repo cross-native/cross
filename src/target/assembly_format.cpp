@@ -70,7 +70,8 @@ std::string_view elf_type(const AssemblySectionRequest& request) {
 }
 
 std::optional<std::string> macho_directive(
-    const AssemblySectionRequest& request, std::string& error) {
+    const AssemblySectionRequest& request, std::string& error,
+    std::string* identity = nullptr) {
     if (request.kind == AssemblySectionKind::ThreadData ||
         request.kind == AssemblySectionKind::ThreadZeroFill) {
         error = "runtime-free TLS sections are not implemented for Mach-O";
@@ -130,6 +131,7 @@ std::optional<std::string> macho_directive(
 
     std::string result = ".section " + assembly_name(segment) + ',' +
                          assembly_name(section);
+    if (identity) *identity = result;
     if (!attributes.empty()) {
         result += ',' + std::string(attributes);
     } else if (request.kind == AssemblySectionKind::Code) {
@@ -141,6 +143,19 @@ std::optional<std::string> macho_directive(
 }
 
 } // namespace
+
+std::pair<std::string, std::string> named_section_properties(
+    ObjectFormat format, const AssemblySectionRequest& request) {
+    if (format == ObjectFormat::MachO) {
+        std::string identity, error;
+        const auto directive = macho_directive(request, error, &identity);
+        if (!directive) return {};
+        const auto flags = directive->size() == identity.size()
+            ? "regular" : directive->substr(identity.size() + 1);
+        return {std::move(identity), flags};
+    }
+    return {std::string(request.name), format == ObjectFormat::Elf ? elf_flags(request) : coff_flags(request.kind)};
+}
 
 std::optional<std::string> assembly_section_directive(
     ObjectFormat format, const AssemblySectionRequest& request,
