@@ -203,6 +203,7 @@ void expand(machine::Function& function, const hir::Module& module, std::size_t 
                         {address, offset}, target));
     machine::Instruction jump;
     jump.kind = machine::InstructionKind::IndirectBranch;
+    jump.exhaustive_targets = dispatch.exhaustive_targets;
     jump.location = dispatch.location;
     jump.inline_site = dispatch.inline_site;
     jump.operands.push_back(machine::RegisterOperand{target});

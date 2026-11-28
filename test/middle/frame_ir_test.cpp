@@ -85,6 +85,23 @@ int main() {
     bool ok = accepted(paired_frame());
     {
         auto function = paired_frame();
+        auto& block = function.blocks.front();
+        block.instructions.back().kind = InstructionKind::IndirectBranch;
+        block.successors = {block.id};
+        ok &= may_return(function);
+        block.instructions.back().exhaustive_targets = true;
+        ok &= !may_return(function);
+        block.successors.push_back({1});
+        Block exit;
+        exit.id = {1};
+        Instruction ret;
+        ret.kind = InstructionKind::Return;
+        exit.instructions.push_back(ret);
+        function.blocks.push_back(exit);
+        ok &= may_return(function);
+    }
+    {
+        auto function = paired_frame();
         function.frame.elide_incoming_saves = true;
         ok = rejected(function, "reachable return") && ok;
     }

@@ -447,6 +447,8 @@ struct Instruction {
     bool must_tail{};
     // Selection has resolved the call as a tail transfer.
     bool tail_transfer{};
+    // All destinations of this indirect branch are CFG successors.
+    bool exhaustive_targets{};
     // The call reads its argument registers directly. Each stack piece's
     // operand gives the offset written by an explicit outgoing store.
     bool fixed_arguments{};
@@ -703,6 +705,7 @@ bool verify(const Function& function, Diagnostics& diagnostics);
 [[nodiscard]] Instruction frame_instruction(TargetOpcodeId opcode,
                                              FrameEffect effect,
                                              SourceLocation location);
+[[nodiscard]] bool may_return(const Function& function);
 [[nodiscard]] bool verify_frame_program(const Function& function,
                                         Diagnostics& diagnostics);
 

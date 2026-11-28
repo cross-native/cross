@@ -344,7 +344,9 @@ A variable's last value stays visible after its scope ends.
 From `-O1`, a function that never returns does not save the preserved
 registers it changes (`-fno-elide-noreturn-saves` keeps the saves); its
 call-frame information marks them undefined, so a debugger reports their
-values in the calling frames as not saved.
+values in the calling frames as not saved. A jump table keeps control within
+its listed destinations. An indirect transfer with unknown destinations keeps
+the incoming saves.
 
 Debuggers read the compile unit as C++, so qualified names work as in
 `break app::run`; generic instances and the specialized copies of a function

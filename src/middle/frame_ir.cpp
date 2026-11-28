@@ -22,6 +22,14 @@ bool physical(Register value) {
     return value.kind == RegisterKind::Physical && value.mode.valid();
 }
 
+struct SavedRegister {
+    Register reg;
+    std::int64_t address{};
+    std::optional<StackSlotId> slot;
+};
+
+} // namespace
+
 bool may_return(const Function& function) {
     std::unordered_map<std::uint32_t, const Block*> blocks;
     for (const auto& block : function.blocks) blocks.emplace(block.id.value, &block);
@@ -36,12 +44,15 @@ bool may_return(const Function& function) {
         const auto& block = *found->second;
         switch (block.instructions.back().kind) {
         case InstructionKind::Return:
-        case InstructionKind::IndirectBranch:
         case InstructionKind::Target:
         case InstructionKind::Copy:
         case InstructionKind::Scratch:
         case InstructionKind::Call:
             return true;
+        case InstructionKind::IndirectBranch:
+            if (!block.instructions.back().exhaustive_targets || block.successors.empty())
+                return true;
+            [[fallthrough]];
         case InstructionKind::Branch:
         case InstructionKind::ConditionalBranch:
             pending.insert(pending.end(), block.successors.begin(), block.successors.end());
@@ -53,14 +64,6 @@ bool may_return(const Function& function) {
     }
     return false;
 }
-
-struct SavedRegister {
-    Register reg;
-    std::int64_t address{};
-    std::optional<StackSlotId> slot;
-};
-
-} // namespace
 
 Instruction frame_instruction(TargetOpcodeId opcode, FrameEffect effect,
                               SourceLocation location) {

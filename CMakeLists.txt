@@ -1860,6 +1860,14 @@ if(BUILD_TESTING)
         -P "${CMAKE_SOURCE_DIR}/test/backend/noreturn/mips_noreturn.cmake")
     set_tests_properties(cross_noreturn_mips PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.frame")
+    add_test(NAME cross_noreturn_table_mips COMMAND "${CMAKE_COMMAND}"
+        -DCC=$<TARGET_FILE:cross_cc>
+        -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/noreturn/table_dispatch.x
+        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/noreturn-table-mips
+        -DREQUIRE_TABLE=ON
+        -P "${CMAKE_SOURCE_DIR}/test/backend/noreturn/mips_noreturn.cmake")
+    set_tests_properties(cross_noreturn_table_mips PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.frame;feature.switch;opt.O2")
     foreach(level O1 O2 O3 Os)
         add_test(NAME cross_shrink_wrap_runtime_${level} COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}

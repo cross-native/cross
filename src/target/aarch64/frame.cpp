@@ -69,7 +69,8 @@ public:
         function_.frame.elide_incoming_saves =
             !function_.frame.dynamic_stack && options_.elide_noreturn_saves && options_.unwind_model == UnwindModel::None &&
             !options_.unwind_tables && !options_.asynchronous_unwind_tables &&
-            !returns_twice_or_interrupt(entity_) && !selected_.returns;
+            !returns_twice_or_interrupt(entity_) && !selected_.returns &&
+            !machine::may_return(function_);
         if (function_.frame.elide_incoming_saves) {
             saves.clear();
             function_.callee_saved_registers.clear();

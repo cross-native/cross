@@ -20622,6 +20622,7 @@ private:
         }
         machine::Instruction jump;
         jump.kind = machine::InstructionKind::IndirectBranch;
+        jump.exhaustive_targets = dispatch.exhaustive_targets;
         jump.location = location;
         jump.inline_site = dispatch.inline_site;
         jump.operands.push_back(register_operand(target));
@@ -22743,7 +22744,6 @@ private:
         current_.frame.outgoing_argument_alignment =
             current_.frame.stack_alignment;
         current_.frame.has_frame_pointer = !entity.naked;
-        current_.frame.elide_incoming_saves = elide_noreturn_saves(entity);
         naked_ = entity.naked;
         hard_slots_.clear();
         create_registers(source);
@@ -22790,6 +22790,7 @@ private:
         }
         select_frame_anchor(entity);
         odd_fpr_colors_ = permits_odd_fpr_colors(current_);
+        current_.frame.elide_incoming_saves = elide_noreturn_saves(entity) && !machine::may_return(current_);
         optimize_machine_function(entry_copies);
         if (options_.call_interfaces) list_call_interface(current_);
         return std::move(current_);

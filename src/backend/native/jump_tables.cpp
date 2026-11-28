@@ -568,6 +568,7 @@ private:
         auto& terminator = head.instructions.back();
         machine::Instruction dispatch;
         dispatch.kind = machine::InstructionKind::IndirectBranch;
+        dispatch.exhaustive_targets = true;
         dispatch.location = terminator.location;
         dispatch.inline_site = terminator.inline_site;
         dispatch.uses = {selector};
