@@ -2096,6 +2096,7 @@ std::optional<assembler::RelocationChoice> Aarch64Target::relocation(
     case data2.value: return assembler::RelocationChoice{r_aarch64_abs16};
     case data4.value: return assembler::RelocationChoice{r_aarch64_abs32};
     case data8.value: return assembler::RelocationChoice{r_aarch64_abs64};
+    case data2_pc.value: return assembler::RelocationChoice{r_aarch64_prel16};
     case data4_pc.value: return assembler::RelocationChoice{r_aarch64_prel32};
     case data8_pc.value: return assembler::RelocationChoice{r_aarch64_prel64};
     default: break;

@@ -4399,11 +4399,13 @@ bool Assembler::Impl::record_elf(std::size_t section_index, Fragment& fragment, 
     if (value.subtract) {
         const auto& subtracted = as.symbols_[value.subtract->value];
         if (value.add && subtracted.section && subtracted.section->value == section_index &&
-            (fixup.kind == fixup::data4 || fixup.kind == fixup::data8)) {
+            (fixup.kind == fixup::data2 || fixup.kind == fixup::data4 || fixup.kind == fixup::data8)) {
             value.constant += static_cast<std::int64_t>(place) -
                               static_cast<std::int64_t>(address(subtracted));
             value.subtract.reset();
-            fixup.kind = fixup.kind == fixup::data4 ? fixup::data4_pc : fixup::data8_pc;
+            fixup.kind = fixup.kind == fixup::data2 ? fixup::data2_pc
+                         : fixup.kind == fixup::data4 ? fixup::data4_pc
+                                                      : fixup::data8_pc;
             info.pc_relative = true;
         } else {
             as.error(fixup.location, "cannot represent a difference of symbols in different sections");
@@ -4532,9 +4534,11 @@ bool Assembler::Impl::resolve_fixups() {
                 ++sequence;
                 FixupInfo info;
                 if (fixup.kind.value < FixupKind::target_base) {
-                    info.pc_relative = fixup.kind == fixup::data4_pc || fixup.kind == fixup::data8_pc;
-                    info.size = fixup.kind == fixup::data8_pc            ? 8U
-                                : fixup.kind == fixup::section_index2    ? 2U
+                    info.pc_relative = fixup.kind == fixup::data2_pc ||
+                                       fixup.kind == fixup::data4_pc || fixup.kind == fixup::data8_pc;
+                    info.size = fixup.kind == fixup::data8_pc ? 8U
+                                : (fixup.kind == fixup::section_index2 ||
+                                   fixup.kind == fixup::data2_pc) ? 2U
                                 : fixup.kind.value > 8 ? 4U : fixup.kind.value;
                 } else {
                     info = as.target_.fixup_info(fixup.kind);

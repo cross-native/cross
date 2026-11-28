@@ -47,7 +47,8 @@ inline constexpr FixupKind data1{1};
 inline constexpr FixupKind data2{2};
 inline constexpr FixupKind data4{4};
 inline constexpr FixupKind data8{8};
-// A four- or eight-byte field holding a symbol minus the field's address.
+// A field holding a symbol minus the address of the field.
+inline constexpr FixupKind data2_pc{19};
 inline constexpr FixupKind data4_pc{20};
 inline constexpr FixupKind data8_pc{21};
 // A four-byte offset of a symbol from the start of its section (DWARF

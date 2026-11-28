@@ -7486,6 +7486,15 @@ if(BUILD_TESTING)
     # static PIE; link errors; the default layout and options; and the
     # bare-metal program on QEMU.
     set(aarch64_linker ${CMAKE_SOURCE_DIR}/test/target/aarch64/linker)
+    add_test(NAME cross_aarch64_prel16
+        COMMAND "${CMAKE_COMMAND}"
+            -DAS=$<TARGET_FILE:cross_as>
+            -DLD=$<TARGET_FILE:cross_ld>
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-linker/prel16
+            -P "${aarch64_linker}/prel16.cmake")
+    set_tests_properties(cross_aarch64_prel16 PROPERTIES
+        LABELS "check.compile;diagnostics;arch.aarch64;feature.assembler;feature.linker;feature.relocation;endian.little"
+        SKIP_REGULAR_EXPRESSION "skipping:")
     foreach(family data page branch move got tls tls_checked divergent)
         add_test(NAME cross_aarch64_linker_relocations_${family}
             COMMAND "${CMAKE_COMMAND}"
