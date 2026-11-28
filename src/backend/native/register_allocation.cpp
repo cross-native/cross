@@ -87,6 +87,14 @@ LoopInfo loops(const machine::Function& function, const MachineLiveness& live) {
 }
 }
 
+DenseSet required_allocation_homes(const machine::Function& function) {
+    DenseSet result(function.virtual_registers.size());
+    for (const auto& block : function.blocks)
+        for (const auto& instruction : block.instructions)
+            for (const auto id : instruction.required_homes) result.insert(id.value);
+    return result;
+}
+
 AllocationProblem build_allocation_problem(const machine::Function& function,
     const RegisterFile& file, const AllocationPolicy& policy,
     const std::vector<bool>& spilled, const std::vector<bool>& unspillable) {
@@ -99,6 +107,7 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
     const auto physical = unit_liveness(function, file.units.size(), policy.is_phi);
     const bool weighted = policy.priority == AllocationPriority::Weight;
     const auto loop = loops(function, result.live);
+    const auto required_homes = required_allocation_homes(function);
     std::vector<bool> uses_register(count);
     result.values.resize(count);
     result.copies_of.resize(count);
@@ -106,7 +115,7 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
         auto& value = result.values[id];
         value.forbidden = file.reserved;
         value.unspillable = id < unspillable.size() && unspillable[id];
-        if (id < spilled.size() && spilled[id]) continue;
+        if (required_homes.contains(id) || (id < spilled.size() && spilled[id])) continue;
         const auto cls = file.class_for(function.virtual_register_classes[id], function.virtual_registers[id].bits);
         if (policy.ranked_endpoints) value.ranked_endpoints = policy.ranked_endpoints(id);
         if (!cls) continue;

@@ -875,13 +875,15 @@ bool reservation_test() {
     code[2].clobbers.clear();
     code[2].register_reservations = {{{0}, Scope::Across, machine::VirtualRegisterId{0}}};
     code[3].register_reservations = {{{1}, Scope::Uses, {}}, {{2}, Scope::Defs, {}}};
+    code[3].required_homes = {machine::VirtualRegisterId{2}};
     native::AllocationPolicy policy;
     policy.is_phi = is_phi;
     const auto problem = native::build_allocation_problem(function, tiny_file(3), policy);
     const auto& first = problem.values[0].forbidden;
     const auto& second = problem.values[1].forbidden;
     const auto& result = problem.values[2].forbidden;
-    return expect(!first.contains(0) && second.contains(0) && !result.contains(0),
+    return expect(problem.values[2].candidates.empty(), "a required home excludes every register color") &&
+           expect(!first.contains(0) && second.contains(0) && !result.contains(0),
                   "a parallel transfer reserves a live-through endpoint except for its source") &&
            expect(first.contains(1) && second.contains(1) && !result.contains(1),
                   "an input reservation applies to uses") &&

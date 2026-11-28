@@ -390,6 +390,8 @@ struct Instruction {
     std::vector<OperandConstraint> constraints;
     std::vector<OperandTie> ties;
     std::vector<RegisterReservation> register_reservations;
+    // Selected operands or results whose expansion addresses their frame homes.
+    std::vector<VirtualRegisterId> required_homes;
     std::vector<Register> call_preserved_views;
     // Virtual registers whose assigned physical storage must survive this
     // call. A volatile allocation is split through its spill home immediately

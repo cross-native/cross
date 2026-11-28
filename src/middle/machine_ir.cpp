@@ -139,6 +139,10 @@ bool verify_instruction(const Instruction& instruction, const Function& function
             }
         }
     }
+    for (const auto id : instruction.required_homes) {
+        if (id.value >= function.virtual_registers.size())
+            ok = fail(diagnostics, instruction.location, "invalid machine home requirement");
+    }
     for (const auto& reservation : instruction.register_reservations) {
         if (reservation.exempt && reservation.exempt->value >= function.virtual_registers.size()) {
             ok = fail(diagnostics, instruction.location, "invalid machine register reservation");

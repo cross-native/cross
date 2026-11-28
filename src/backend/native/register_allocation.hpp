@@ -120,6 +120,7 @@ struct AllocationResult {
 
 };
 
+[[nodiscard]] DenseSet required_allocation_homes(const machine::Function& function);
 [[nodiscard]] AllocationProblem build_allocation_problem(const machine::Function& function,
     const RegisterFile& file, const AllocationPolicy& policy,
     const std::vector<bool>& spilled = {}, const std::vector<bool>& unspillable = {});

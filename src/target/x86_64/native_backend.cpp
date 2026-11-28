@@ -189,6 +189,7 @@ enum class LoweringPass : std::uint16_t {
     SelectRematerialization,
     SelectCfaAnchor,
     SelectFixedScalarOperands,
+    SelectOperandHomes,
     ResolveFixedScalarMemory,
     AllocateRegisters,
     EliminateIdentityCopies,
@@ -11882,32 +11883,31 @@ private:
             current_, implicitly_observable);
     }
 
-    std::vector<bool> boundary_homes() const {
-        std::vector<bool> homes(current_.virtual_registers.size());
-        for (const auto& block : current_.blocks) {
-            for (const auto& instruction : block.instructions) {
+    void select_boundary_homes() {
+        for (auto& block : current_.blocks) {
+            for (auto& instruction : block.instructions) {
                 const auto record_home = [&](std::size_t index) {
                     if (std::get<machine::ImmediateOperand>(instruction.operands[index + 2]).value)
-                        homes[std::get<machine::RegisterOperand>(instruction.operands[index])
-                                  .value.id] = true;
+                        instruction.required_homes.push_back(
+                            {std::get<machine::RegisterOperand>(instruction.operands[index]).value.id});
                 };
-                if (instruction.opcode == Opcode::AbiMemoryCopy) {
+                switch (decode_opcode(instruction.opcode)) {
+                case Opcode::AbiMemoryCopy:
+                case Opcode::AbiLoad: case Opcode::AbiStore: case Opcode::AbiAddress:
+                case Opcode::AbiX87Push: case Opcode::AbiX87Pop:
+                    instruction.required_homes.clear();
                     record_home(0);
-                    record_home(3);
-                } else if (instruction.opcode == Opcode::AbiLoad ||
-                           instruction.opcode == Opcode::AbiStore ||
-                           instruction.opcode == Opcode::AbiAddress ||
-                           instruction.opcode == Opcode::AbiX87Push ||
-                           instruction.opcode == Opcode::AbiX87Pop) {
-                    record_home(0);
+                    if (instruction.opcode == Opcode::AbiMemoryCopy) record_home(3);
+                    break;
+                default: break;
                 }
             }
         }
-        return homes;
     }
 
     void select_rematerialization() {
-        const auto homes = boundary_homes();
+        select_boundary_homes();
+        const auto homes = native::required_allocation_homes(current_);
         // An all-zero vector is a target zero idiom, not a value that needs a
         // long-lived register or spill home.  In particular, reductions often
         // feed this value through a phi once per outer-loop iteration; keeping
@@ -11929,7 +11929,7 @@ private:
                 if (!immediate || immediate->value != 0 ||
                     immediate->high != 0 ||
                     target.id >= current_.rematerialized_immediates.size() ||
-                    homes[target.id]) {
+                    homes.contains(target.id)) {
                     continue;
                 }
                 auto recipe = *immediate;
@@ -12016,7 +12016,7 @@ private:
                         &instruction.operands.front());
                 if (!immediate ||
                     target.id >= current_.rematerialized_immediates.size() ||
-                    unsafe[target.id] || homes[target.id]) {
+                    unsafe[target.id] || homes.contains(target.id)) {
                     continue;
                 }
                 current_.rematerialized_immediates[target.id] = *immediate;
@@ -16565,90 +16565,38 @@ private:
                             });
     }
 
-    void allocate_registers() {
+    void select_operand_homes() {
         if (!allocates_registers()) return;
+        select_boundary_homes();
         const auto count = current_.virtual_registers.size();
-        if (count == 0) return;
-        const auto incoming = parameter_storage_plan(
-            hir_, current_.source, dynamic_plans_, subtarget_);
-        using Reservation = machine::RegisterReservation;
-        using Scope = Reservation::Scope;
-        const auto reserve = [](machine::Instruction& instruction, machine::PhysicalRegisterId unit,
-                                std::initializer_list<Scope> scopes,
-                                std::optional<machine::VirtualRegisterId> exempt = {}) {
-            for (const auto scope : scopes) instruction.register_reservations.push_back({unit, scope, exempt});
-        };
-        std::vector<bool> eligible(count, false);
-        const auto homes = boundary_homes();
-        const unsigned native_vector_bits =
-            subtarget_.has_feature(Feature::Avx512f) ? 512U :
-            subtarget_.has_feature(Feature::Avx2) ? 256U : 128U;
-        const auto vector_preference = resolved_text(
-            options_, "m.prefer-vector-width", "none");
-        const unsigned allocatable_vector_bits =
-            vector_preference == "128"
-                ? std::min(128U, native_vector_bits)
-            : vector_preference == "256"
-                ? std::min(256U, native_vector_bits)
-                : native_vector_bits;
-        for (std::size_t id = 0; id < count; ++id) {
-            eligible[id] = !homes[id] &&
-                current_.virtual_register_classes[id] !=
-                    machine::VirtualRegisterClass::Memory &&
-                (current_.virtual_register_classes[id] !=
-                     machine::VirtualRegisterClass::Vector ||
-                 current_.virtual_registers[id].bits <=
-                     allocatable_vector_bits);
-        }
-        const auto mark_ineligible = [&](const machine::Register& reg) {
-            if (reg.kind == machine::RegisterKind::Virtual && reg.id < count) {
-                eligible[reg.id] = false;
-            }
-        };
-        std::vector<std::pair<std::uint32_t, std::size_t>>
-            parameter_definitions;
+        const auto& parameters = hir_.function(current_.source).parameters;
+        const bool manual = manual_plans_.find(current_.source);
         for (auto& block : current_.blocks) {
             for (auto& instruction : block.instructions) {
+                const auto require_home = [&](machine::Register reg) {
+                    if (reg.kind == machine::RegisterKind::Virtual)
+                        instruction.required_homes.push_back({reg.id});
+                };
+                const auto any_operand = [&](const auto& predicate) {
+                    return std::ranges::any_of(instruction.uses, predicate) ||
+                           std::ranges::any_of(instruction.defs, predicate);
+                };
                 const auto vector_register_operand = [&](const auto& reg) {
                     return reg.kind == machine::RegisterKind::Virtual &&
                            reg.id < count &&
                            current_.virtual_register_classes[reg.id] ==
                                machine::VirtualRegisterClass::Vector;
                 };
-                const bool has_vector_register =
-                    std::any_of(instruction.uses.begin(),
-                                instruction.uses.end(),
-                                vector_register_operand) ||
-                    std::any_of(instruction.defs.begin(),
-                                instruction.defs.end(),
-                                vector_register_operand);
-                bool vector_register_safe =
-                    instruction.opcode == Opcode::Vphi ||
-                    instruction.opcode == Opcode::Vsplat ||
-                    instruction.opcode == Opcode::VsplatConstant ||
-                    instruction.opcode == Opcode::Vconstant ||
-                    instruction.opcode == Opcode::VbroadcastIndexed ||
-                    instruction.opcode == Opcode::VbroadcastPointer ||
-                    instruction.opcode == Opcode::VlaneStoreIndexed ||
-                    instruction.opcode == Opcode::VlaneStorePointer ||
-                    instruction.opcode == Opcode::VindexedLoad ||
-                    instruction.opcode == Opcode::VindexedStore ||
-                    instruction.opcode == Opcode::Vload ||
-                    instruction.opcode == Opcode::Vstore ||
-                    instruction.opcode == Opcode::VpointerLoad ||
-                    instruction.opcode == Opcode::VpointerStore ||
-                    instruction.opcode == Opcode::VglobalLoad ||
-                    instruction.opcode == Opcode::VglobalStore ||
-                    instruction.opcode == Opcode::Vadd ||
-                    instruction.opcode == Opcode::Vsub ||
-                    instruction.opcode == Opcode::Vand ||
-                    instruction.opcode == Opcode::Vor ||
-                    instruction.opcode == Opcode::Vxor ||
-                    instruction.opcode == Opcode::Vbswap16 ||
-                    instruction.opcode == Opcode::Vbswap16Mask ||
-                    instruction.opcode == Opcode::VsignMask ||
-                    instruction.opcode == Opcode::Vselect ||
-                    instruction.opcode == Opcode::VselectSign;
+                const bool has_vector_register = any_operand(vector_register_operand);
+                static constexpr std::array direct_vector_forms{
+                    Opcode::Vphi, Opcode::Vsplat, Opcode::VsplatConstant, Opcode::Vconstant,
+                    Opcode::VbroadcastIndexed, Opcode::VbroadcastPointer, Opcode::VlaneStoreIndexed, Opcode::VlaneStorePointer,
+                    Opcode::VindexedLoad, Opcode::VindexedStore, Opcode::Vload, Opcode::Vstore, Opcode::VpointerLoad, Opcode::VpointerStore,
+                    Opcode::VglobalLoad, Opcode::VglobalStore, Opcode::Vadd, Opcode::Vsub, Opcode::Vand, Opcode::Vor, Opcode::Vxor,
+                    Opcode::Vbswap16, Opcode::Vbswap16Mask, Opcode::VsignMask, Opcode::Vselect, Opcode::VselectSign,
+                };
+                bool vector_register_safe = std::ranges::find(
+                    direct_vector_forms, decode_opcode(instruction.opcode)) != direct_vector_forms.end();
                 if (instruction.kind ==
                         machine::InstructionKind::ConditionalBranch &&
                     (instruction.condition_predicate == Opcode::VtestNone ||
@@ -16730,17 +16678,7 @@ private:
                         shapes[0]->value == shapes[1]->value &&
                         shapes[0]->high == shapes[1]->high;
                 }
-                const bool has_zmm_value =
-                    std::any_of(instruction.uses.begin(),
-                                instruction.uses.end(),
-                                [](const machine::Register& reg) {
-                                    return reg.mode.bits == 512;
-                                }) ||
-                    std::any_of(instruction.defs.begin(),
-                                instruction.defs.end(),
-                                [](const machine::Register& reg) {
-                                    return reg.mode.bits == 512;
-                                });
+                const bool has_zmm_value = any_operand([](machine::Register reg) { return reg.mode.bits == 512; });
                 // AVX-512F has no byte/word packed arithmetic or broadcasts.
                 // Such logical 512-bit values are emitted as two YMM chunks
                 // unless AVX-512BW is enabled, so they must retain their
@@ -16763,77 +16701,30 @@ private:
                      instruction.opcode == Opcode::VselectSign)) {
                     vector_register_safe = false;
                 }
-                // The emitter only treats a vector value as register resident
-                // for operations it can issue at the value's full width; an
-                // operation it must chunk or expand lane by lane reads and
-                // writes the addressable home instead. Keep every operand of
-                // such an operation out of the color pool so allocation and
-                // emission agree on where the value lives.
-                if (has_vector_register && vector_register_safe &&
-                    vector_shape && !floating_vector) {
-                    const bool integer_packed =
-                        instruction.opcode == Opcode::Vadd ||
-                        instruction.opcode == Opcode::Vsub ||
-                        instruction.opcode == Opcode::Vand ||
-                        instruction.opcode == Opcode::Vor ||
-                        instruction.opcode == Opcode::Vxor ||
-                        instruction.opcode == Opcode::Vmul ||
-                        instruction.opcode == Opcode::VmulImm ||
-                        instruction.opcode == Opcode::Vshl ||
-                        instruction.opcode == Opcode::VshrS ||
-                        instruction.opcode == Opcode::VshrU ||
-                        packed_vector_compare_predicate(instruction.opcode)
-                            .has_value();
-                    const bool byte_swap =
-                        instruction.opcode == Opcode::Vbswap16 ||
-                        instruction.opcode == Opcode::Vbswap16Mask;
-                    if (integer_packed || byte_swap) {
-                        const bool immediate_shift =
-                            (instruction.opcode == Opcode::Vshl ||
-                             instruction.opcode == Opcode::VshrS ||
-                             instruction.opcode == Opcode::VshrU) &&
-                            instruction.uses.size() == 1 &&
-                            instruction.operands.size() >= 3 &&
-                            std::holds_alternative<machine::ImmediateOperand>(
-                                instruction.operands[1]);
-                        const auto issued_at_width = [&](unsigned bits) {
-                            if (byte_swap) {
-                                return bits == 128 ||
-                                       (bits == 256 &&
-                                        subtarget_.has_feature(
-                                            Feature::Avx2)) ||
-                                       (bits == 512 &&
-                                        subtarget_.has_feature(
-                                            Feature::Avx512bw));
-                            }
-                            return packed_integer_operation_supported(
-                                subtarget_, instruction.opcode,
-                                static_cast<unsigned>(vector_shape->value),
-                                bits, immediate_shift);
-                        };
-                        const auto retain_home =
-                            [&](const machine::Register& reg) {
-                                if (vector_register_operand(reg) &&
-                                    !issued_at_width(static_cast<unsigned>(
-                                        reg.mode.bits))) {
-                                    mark_ineligible(reg);
-                                }
-                            };
-                        for (const auto& reg : instruction.uses) {
-                            retain_home(reg);
-                        }
-                        for (const auto& reg : instruction.defs) {
-                            retain_home(reg);
-                        }
-                    }
-                }
-                if (has_vector_register && !vector_register_safe) {
-                    for (const auto& reg : instruction.uses) {
-                        if (vector_register_operand(reg)) mark_ineligible(reg);
-                    }
-                    for (const auto& reg : instruction.defs) {
-                        if (vector_register_operand(reg)) mark_ineligible(reg);
-                    }
+                if (has_vector_register) {
+                    const auto opcode = decode_opcode(instruction.opcode);
+                    const bool shift = opcode == Opcode::Vshl || opcode == Opcode::VshrS || opcode == Opcode::VshrU;
+                    const bool immediate_shift = shift && instruction.uses.size() == 1 &&
+                        instruction.operands.size() >= 3 &&
+                        std::holds_alternative<machine::ImmediateOperand>(instruction.operands[1]);
+                    const bool byte_swap = opcode == Opcode::Vbswap16 || opcode == Opcode::Vbswap16Mask;
+                    const bool integer_packed = shift || opcode == Opcode::Vadd || opcode == Opcode::Vsub ||
+                        opcode == Opcode::Vand || opcode == Opcode::Vor || opcode == Opcode::Vxor ||
+                        opcode == Opcode::Vmul || opcode == Opcode::VmulImm ||
+                        packed_vector_compare_predicate(instruction.opcode).has_value();
+                    const auto register_form = [&](machine::Register reg) {
+                        if (!vector_register_safe) return false;
+                        if (!vector_shape || floating_vector || (!integer_packed && !byte_swap)) return true;
+                        const auto bits = reg.mode.bits;
+                        if (byte_swap) return bits == 128 ||
+                            (bits == 256 && subtarget_.has_feature(Feature::Avx2)) ||
+                            (bits == 512 && subtarget_.has_feature(Feature::Avx512bw));
+                        return packed_integer_operation_supported(subtarget_, instruction.opcode,
+                            static_cast<unsigned>(vector_shape->value), bits, immediate_shift);
+                    };
+                    for (const auto* registers : {&instruction.uses, &instruction.defs})
+                        for (const auto reg : *registers)
+                            if (vector_register_operand(reg) && !register_form(reg)) require_home(reg);
                 }
                 const bool parameter =
                     instruction.source_parameter ||
@@ -16841,35 +16732,10 @@ private:
                     instruction.opcode == Opcode::Fparameter ||
                     instruction.opcode == Opcode::Vparameter ||
                     instruction.opcode == Opcode::AggregateParameter;
-                if (parameter) {
-                    const auto parameter_index = MachineLowerer::parameter_index(instruction);
-                    // Captures can share their own endpoint. The incoming
-                    // arguments occupy every other endpoint simultaneously.
-                    const auto own_endpoint = parameter_index < incoming.direct.size()
-                        ? incoming.direct[parameter_index] : std::nullopt;
-                    for (const auto endpoint : incoming.used)
-                        if (own_endpoint != endpoint) reserve(instruction, {endpoint}, {Scope::Defs});
-                    if (incoming.needs_capture_scratch) {
-                        for (const auto name : {"rax", "rdx", "r10", "xmm0"})
-                            if (const auto* view = find_register_view(name))
-                                reserve(instruction, {view->storage_id}, {Scope::Defs});
-                    }
-                    for (const auto& reg : instruction.defs) {
-                        if (reg.kind == machine::RegisterKind::Virtual &&
-                            reg.id < count) {
-                            parameter_definitions.emplace_back(
-                                reg.id, parameter_index);
-                            if (manual_plans_.find(current_.source) &&
-                                parameter_index <
-                                    hir_.function(current_.source)
-                                        .parameters.size() &&
-                                hir_.function(current_.source)
-                                        .parameters[parameter_index].mode !=
-                                    ParameterMode::In) {
-                                mark_ineligible(reg);
-                            }
-                        }
-                    }
+                if (parameter && manual) {
+                    const auto index = parameter_index(instruction);
+                    if (index < parameters.size() && parameters[index].mode != ParameterMode::In)
+                        for (const auto reg : instruction.defs) require_home(reg);
                 }
                 if (instruction.kind == machine::InstructionKind::Call) {
                     // Scalar integer input arguments can remain allocated:
@@ -16911,7 +16777,7 @@ private:
                              !is_floating(hir_, type) &&
                              type_bits(hir_, type) <= 64);
                         if (manual || !input || !scalar_integer) {
-                            mark_ineligible(operand->value);
+                            require_home(operand->value);
                         }
                     }
                     // Manual call results may arrive through x87 or another
@@ -16921,7 +16787,7 @@ private:
                     // copies as well.
                     if (manual) {
                         for (const auto& reg : instruction.defs) {
-                            mark_ineligible(reg);
+                            require_home(reg);
                         }
                     }
                 }
@@ -16943,11 +16809,66 @@ private:
                          }));
                 if (extended_float_cast) {
                     for (const auto& reg : instruction.defs) {
-                        mark_ineligible(reg);
+                        require_home(reg);
                     }
                     for (const auto& reg : instruction.uses) {
-                        mark_ineligible(reg);
+                        require_home(reg);
                     }
+                }
+            }
+        }
+    }
+
+    void allocate_registers() {
+        if (!allocates_registers()) return;
+        const auto count = current_.virtual_registers.size();
+        if (count == 0) return;
+        const auto incoming = parameter_storage_plan(
+            hir_, current_.source, dynamic_plans_, subtarget_);
+        using Reservation = machine::RegisterReservation;
+        using Scope = Reservation::Scope;
+        const auto reserve = [](machine::Instruction& instruction, machine::PhysicalRegisterId unit,
+                                std::initializer_list<Scope> scopes,
+                                std::optional<machine::VirtualRegisterId> exempt = {}) {
+            for (const auto scope : scopes) instruction.register_reservations.push_back({unit, scope, exempt});
+        };
+        const unsigned native_vector_bits =
+            subtarget_.has_feature(Feature::Avx512f) ? 512U :
+            subtarget_.has_feature(Feature::Avx2) ? 256U : 128U;
+        const unsigned allocatable_vector_bits = std::min(native_vector_bits, preferred_vector_width(options_));
+        const auto homes = native::required_allocation_homes(current_);
+        std::vector<bool> eligible(count);
+        for (std::size_t id = 0; id < count; ++id) {
+            const auto cls = current_.virtual_register_classes[id];
+            eligible[id] = !homes.contains(id) && cls != machine::VirtualRegisterClass::Memory &&
+                (cls != machine::VirtualRegisterClass::Vector ||
+                 current_.virtual_registers[id].bits <= allocatable_vector_bits);
+        }
+        std::vector<std::pair<std::uint32_t, std::size_t>> parameter_definitions;
+        for (auto& block : current_.blocks) {
+            for (auto& instruction : block.instructions) {
+                const bool parameter =
+                    instruction.source_parameter ||
+                    instruction.opcode == Opcode::Parameter ||
+                    instruction.opcode == Opcode::Fparameter ||
+                    instruction.opcode == Opcode::Vparameter ||
+                    instruction.opcode == Opcode::AggregateParameter;
+                if (parameter) {
+                    const auto parameter_index = MachineLowerer::parameter_index(instruction);
+                    // Captures can share their own endpoint. The incoming
+                    // arguments occupy every other endpoint simultaneously.
+                    const auto own_endpoint = parameter_index < incoming.direct.size()
+                        ? incoming.direct[parameter_index] : std::nullopt;
+                    for (const auto endpoint : incoming.used)
+                        if (own_endpoint != endpoint) reserve(instruction, {endpoint}, {Scope::Defs});
+                    if (incoming.needs_capture_scratch) {
+                        for (const auto name : {"rax", "rdx", "r10", "xmm0"})
+                            if (const auto* view = find_register_view(name))
+                                reserve(instruction, {view->storage_id}, {Scope::Defs});
+                    }
+                    for (const auto reg : instruction.defs)
+                        if (reg.kind == machine::RegisterKind::Virtual)
+                            parameter_definitions.emplace_back(reg.id, parameter_index);
                 }
             }
         }
@@ -20997,6 +20918,8 @@ private:
             "select-cfa-anchor", &MachineLowerer::select_cfa_anchor);
         add(LoweringPass::SelectFixedScalarOperands, Stage::Legalization,
             "select-fixed-scalar-operands", &MachineLowerer::select_fixed_scalar_operands);
+        add(LoweringPass::SelectOperandHomes, Stage::Legalization,
+            "select-operand-homes", &MachineLowerer::select_operand_homes);
         add(LoweringPass::AllocateRegisters, Stage::RegisterAllocation,
             "allocate-registers", &MachineLowerer::allocate_registers);
         add(LoweringPass::EliminateIdentityCopies, Stage::RegisterAllocation,
