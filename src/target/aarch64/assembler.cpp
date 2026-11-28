@@ -2119,6 +2119,16 @@ std::optional<assembler::RelocationChoice> Aarch64Target::relocation(
 
 } // namespace
 
+bool needs_symbol_quotes(std::string_view name) {
+    if (parse_register(name) || !modifier_keyword(name).empty() || find_named(conditions, name))
+        return true;
+    // LLVM MC also recognizes unqualified vector registers and both
+    // numeric spellings of register 31 before parsing a symbol.
+    const auto spelling = lower(name);
+    return spelling == "x31" || spelling == "w31" ||
+           (spelling.starts_with('v') && simd_number(std::string_view(spelling).substr(1)));
+}
+
 std::optional<std::vector<std::uint8_t>> assemble(const std::vector<const SourceFile*>& sources,
                                                   const Subtarget& subtarget,
                                                   const assembler::Options& options,

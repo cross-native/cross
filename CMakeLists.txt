@@ -7465,6 +7465,17 @@ if(BUILD_TESTING)
                 -P "${aarch64_assembler}/words.cmake")
     set_tests_properties(cross_aarch64_assembler_words PROPERTIES
         LABELS "feature.assembler;arch.aarch64;check.compile")
+    add_test(NAME cross_aarch64_register_symbols
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DAS=$<TARGET_FILE:cross_as>
+            -DLD=$<TARGET_FILE:cross_ld>
+            -DSOURCE=${aarch64_assembler}/register_symbols.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-assembler/register-symbols
+            -P "${aarch64_assembler}/register_symbols.cmake")
+    set_tests_properties(cross_aarch64_register_symbols PROPERTIES
+        LABELS "check.codegen;check.runtime;arch.aarch64;backend.native;feature.assembler;feature.linkage;endian.little;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping: qemu")
     add_test(NAME cross_aarch64_assembler_diagnostics
         COMMAND "${CMAKE_COMMAND}"
                 -DAS=$<TARGET_FILE:cross_as>

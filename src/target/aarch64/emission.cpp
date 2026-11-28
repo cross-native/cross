@@ -8,6 +8,7 @@
 #include "backend/native/variable_locations.hpp"
 #include "target/aarch64/final_words.hpp"
 #include "target/aarch64/abi.hpp"
+#include "target/aarch64/assembler.hpp"
 #include "target/aarch64/instructions.hpp"
 #include "target/aarch64/jump_tables.hpp"
 #include "target/aarch64/machine.hpp"
@@ -137,6 +138,7 @@ private:
 
     std::string symbol(const machine::SymbolOperand& operand) const {
         auto text = assembly_symbol(format_, operand.name);
+        if (needs_symbol_quotes(text)) text = '"' + text + '"';
         if (operand.addend > 0) text += '+' + std::to_string(operand.addend);
         if (operand.addend < 0) text += std::to_string(operand.addend);
         return text;

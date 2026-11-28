@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 namespace cross {
@@ -18,6 +19,10 @@ struct Options;
 }
 
 namespace aarch64 {
+
+// A bare symbol spelling that an A64 operand parser can read as a register
+// or keyword instead of an expression.
+[[nodiscard]] bool needs_symbol_quotes(std::string_view name);
 
 // Assembles GNU-syntax A64 assembly into a little-endian ELF64 relocatable
 // object, with the instructions of the loaded instruction table that the
