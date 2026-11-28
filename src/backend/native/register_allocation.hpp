@@ -30,9 +30,11 @@ struct AllocationPolicy {
     // Compare the weighted cost of definitions and uses before degree.
     // Retry with cost per live point if pressure leaves values without colors.
     bool prioritize_spill_cost{};
-    // Price complete parallel copies in units of one register move; return
-    // zero for modes with no exchange instruction.
-    std::function<unsigned(unsigned)> parallel_exchange_cost;
+    // Build and price complete PHI copies. An exchange takes the copy
+    // width and a physical storage ID. Zero means it needs a temporary.
+    std::function<unsigned(unsigned, std::uint32_t)> parallel_exchange_cost;
+    // When nonzero for a value, compare static copy bytes with save and split bytes.
+    std::function<unsigned(std::uint32_t)> copy_move_bytes;
     AllocationPriority priority{AllocationPriority::Weight};
     bool evict{};
     // With degree priority, a value that its color would split around its
@@ -49,6 +51,7 @@ struct AllocationPolicy {
     std::function<unsigned(const DenseSet&, std::uint16_t)> save_cost;
     // With degree priority, price fresh saves and call splits.
     bool price_register_saves{};
+    bool amortize_register_saves{};
     // Prefer cheaper physical encodings when other color costs tie.
     std::function<unsigned(std::uint32_t, RegisterCandidate)> encoding_cost;
     // Whether a value may cross its calls in a register they clobber.
@@ -81,7 +84,9 @@ struct AllocationValue {
     // target's weighted frame accesses; zero when the target does not say.
     std::uint64_t split_weight{}, spill_cost{};
     std::size_t length{}, uses{};
-    bool active{}, unspillable{};
+    bool active{}, unspillable{}, rematerializable{};
+    // Cost of going to the home, in the units save_cost uses.
+    std::optional<std::uint64_t> fresh_save_budget;
 };
 struct AllocationCall {
     std::size_t block{}, instruction{};
@@ -95,11 +100,16 @@ struct AllocationMove {
     CopyEndpoint source, target;
     unsigned bits{};
 };
+struct AllocationCopyEdge {
+    std::uint64_t weight{1};
+    bool critical{};
+};
 struct AllocationProblem {
     std::vector<AllocationValue> values;
     std::vector<AllocationCall> calls;
     MachineLiveness live;
     std::vector<std::vector<AllocationMove>> copies;
+    std::vector<AllocationCopyEdge> copy_edges;
     std::vector<std::vector<std::size_t>> copies_of;
     [[nodiscard]] bool needs_call_split(std::uint32_t id, RegisterCandidate color, unsigned bits) const;
 };

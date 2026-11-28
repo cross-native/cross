@@ -53,16 +53,17 @@ constexpr std::array<std::string_view, 8> mask_names{
 };
 
 void add_integer_family(std::vector<RegisterView>& views, std::uint16_t storage_id,
+                        std::uint8_t encoding_number,
                         std::string_view byte, std::string_view word,
                         std::string_view dword, std::string_view qword) {
     const auto storage = gpr_storage_names[storage_id];
-    views.push_back({byte, storage, storage_id, RegisterClass::integer,
+    views.push_back({byte, storage, storage_id, encoding_number, RegisterClass::integer,
                      RegisterFeature::base, 8, 0, false, false});
-    views.push_back({word, storage, storage_id, RegisterClass::integer,
+    views.push_back({word, storage, storage_id, encoding_number, RegisterClass::integer,
                      RegisterFeature::base, 16, 0, false, false});
-    views.push_back({dword, storage, storage_id, RegisterClass::integer,
+    views.push_back({dword, storage, storage_id, encoding_number, RegisterClass::integer,
                      RegisterFeature::base, 32, 0, false, true});
-    views.push_back({qword, storage, storage_id, RegisterClass::integer,
+    views.push_back({qword, storage, storage_id, encoding_number, RegisterClass::integer,
                      RegisterFeature::base, 64, 0, true, false});
 }
 
@@ -71,30 +72,30 @@ const std::vector<RegisterView>& view_table() {
         std::vector<RegisterView> views;
         views.reserve(180);
 
-        add_integer_family(views, 0, "al", "ax", "eax", "rax");
-        views.push_back({"ah", "rax", 0, RegisterClass::integer,
+        add_integer_family(views, 0, 0, "al", "ax", "eax", "rax");
+        views.push_back({"ah", "rax", 0, 4, RegisterClass::integer,
                          RegisterFeature::base, 8, 8, false, false});
-        add_integer_family(views, 1, "bl", "bx", "ebx", "rbx");
-        views.push_back({"bh", "rbx", 1, RegisterClass::integer,
+        add_integer_family(views, 1, 3, "bl", "bx", "ebx", "rbx");
+        views.push_back({"bh", "rbx", 1, 7, RegisterClass::integer,
                          RegisterFeature::base, 8, 8, false, false});
-        add_integer_family(views, 2, "cl", "cx", "ecx", "rcx");
-        views.push_back({"ch", "rcx", 2, RegisterClass::integer,
+        add_integer_family(views, 2, 1, "cl", "cx", "ecx", "rcx");
+        views.push_back({"ch", "rcx", 2, 5, RegisterClass::integer,
                          RegisterFeature::base, 8, 8, false, false});
-        add_integer_family(views, 3, "dl", "dx", "edx", "rdx");
-        views.push_back({"dh", "rdx", 3, RegisterClass::integer,
+        add_integer_family(views, 3, 2, "dl", "dx", "edx", "rdx");
+        views.push_back({"dh", "rdx", 3, 6, RegisterClass::integer,
                          RegisterFeature::base, 8, 8, false, false});
-        add_integer_family(views, 4, "sil", "si", "esi", "rsi");
-        add_integer_family(views, 5, "dil", "di", "edi", "rdi");
-        add_integer_family(views, 6, "spl", "sp", "esp", "rsp");
-        add_integer_family(views, 7, "bpl", "bp", "ebp", "rbp");
-        add_integer_family(views, 8, "r8b", "r8w", "r8d", "r8");
-        add_integer_family(views, 9, "r9b", "r9w", "r9d", "r9");
-        add_integer_family(views, 10, "r10b", "r10w", "r10d", "r10");
-        add_integer_family(views, 11, "r11b", "r11w", "r11d", "r11");
-        add_integer_family(views, 12, "r12b", "r12w", "r12d", "r12");
-        add_integer_family(views, 13, "r13b", "r13w", "r13d", "r13");
-        add_integer_family(views, 14, "r14b", "r14w", "r14d", "r14");
-        add_integer_family(views, 15, "r15b", "r15w", "r15d", "r15");
+        add_integer_family(views, 4, 6, "sil", "si", "esi", "rsi");
+        add_integer_family(views, 5, 7, "dil", "di", "edi", "rdi");
+        add_integer_family(views, 6, 4, "spl", "sp", "esp", "rsp");
+        add_integer_family(views, 7, 5, "bpl", "bp", "ebp", "rbp");
+        add_integer_family(views, 8, 8, "r8b", "r8w", "r8d", "r8");
+        add_integer_family(views, 9, 9, "r9b", "r9w", "r9d", "r9");
+        add_integer_family(views, 10, 10, "r10b", "r10w", "r10d", "r10");
+        add_integer_family(views, 11, 11, "r11b", "r11w", "r11d", "r11");
+        add_integer_family(views, 12, 12, "r12b", "r12w", "r12d", "r12");
+        add_integer_family(views, 13, 13, "r13b", "r13w", "r13d", "r13");
+        add_integer_family(views, 14, 14, "r14b", "r14w", "r14d", "r14");
+        add_integer_family(views, 15, 15, "r15b", "r15w", "r15d", "r15");
 
         for (std::uint16_t index = 0; index < simd_storage_names.size(); ++index) {
             const auto storage_id = static_cast<std::uint16_t>(16 + index);
@@ -102,23 +103,24 @@ const std::vector<RegisterView>& view_table() {
                                                 : RegisterFeature::avx512f;
             const auto ymm_feature = index < 16 ? RegisterFeature::avx
                                                 : RegisterFeature::avx512f;
-            views.push_back({xmm_names[index], simd_storage_names[index], storage_id,
+            const auto number = static_cast<std::uint8_t>(index);
+            views.push_back({xmm_names[index], simd_storage_names[index], storage_id, number,
                              RegisterClass::simd, xmm_feature, 128, 0, false, false});
-            views.push_back({ymm_names[index], simd_storage_names[index], storage_id,
+            views.push_back({ymm_names[index], simd_storage_names[index], storage_id, number,
                              RegisterClass::simd, ymm_feature, 256, 0, false, false});
-            views.push_back({zmm_names[index], simd_storage_names[index], storage_id,
+            views.push_back({zmm_names[index], simd_storage_names[index], storage_id, number,
                              RegisterClass::simd, RegisterFeature::avx512f,
                              512, 0, false, false});
         }
         for (std::uint16_t index = 0; index < x87_names.size(); ++index) {
             views.push_back({x87_names[index], x87_names[index],
-                             static_cast<std::uint16_t>(48 + index),
+                             static_cast<std::uint16_t>(48 + index), static_cast<std::uint8_t>(index),
                              RegisterClass::x87, RegisterFeature::base,
                              80, 0, false, false});
         }
         for (std::uint16_t index = 0; index < mask_names.size(); ++index) {
             views.push_back({mask_names[index], mask_names[index],
-                             static_cast<std::uint16_t>(56 + index),
+                             static_cast<std::uint16_t>(56 + index), static_cast<std::uint8_t>(index),
                              RegisterClass::mask, RegisterFeature::avx512f,
                              64, 0, false, false});
         }

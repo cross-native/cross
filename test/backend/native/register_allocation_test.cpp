@@ -389,12 +389,27 @@ bool edge_program_cost_test() {
     policy.priority = native::AllocationPriority::Degree;
     const auto color = [&](bool exchange) {
         function.virtual_register_assignments.clear();
-        policy.parallel_exchange_cost = [=](unsigned bits) { return exchange && bits == 64 ? 1U : 0U; };
+        policy.parallel_exchange_cost = [=](unsigned bits, std::uint32_t) { return exchange && bits == 64 ? 1U : 0U; };
         (void)native::color_registers(function, file, {{0, 0, 0}}, policy, problem);
         return function.virtual_register_assignments.front();
     };
-    return expect(color(true) == machine::PhysicalRegisterId{1}, "one exchange beats two ordinary copies") &&
-           expect(color(false) == machine::PhysicalRegisterId{2}, "a scratch cycle costs an extra move");
+    bool ok = expect(color(true) == machine::PhysicalRegisterId{1}, "one exchange beats two ordinary copies") &&
+              expect(color(false) == machine::PhysicalRegisterId{2}, "a scratch cycle costs an extra move");
+    problem.copies = {{{{std::nullopt, 1}, {0, 0}, 64}},
+                      {{{std::nullopt, 2}, {0, 0}, 64}}};
+    problem.copies_of = {{0, 1}};
+    problem.copy_edges = {{1, false}, {16, false}};
+    ok &= expect(color(true) == machine::PhysicalRegisterId{2}, "coalesce the hotter incoming copy");
+    problem.copy_edges = {{1, true}, {1, false}};
+    ok &= expect(color(true) == machine::PhysicalRegisterId{1}, "avoid a new jump on the critical edge");
+    policy.copy_move_bytes = [](std::uint32_t) { return 3U; };
+    policy.price_register_saves = true;
+    policy.save_cost = [](const native::DenseSet&, std::uint16_t unit) { return unit == 1 ? 5U : 1U; };
+    function.virtual_register_assignments.clear();
+    (void)native::color_registers(function, file, {{0, 64, 64}}, policy, problem);
+    ok &= expect(function.virtual_register_assignments.front() == machine::PhysicalRegisterId{2},
+                 "a costly save loses to static edge bytes");
+    return ok;
 }
 
 bool endpoint_backedge_test() {
@@ -414,8 +429,10 @@ bool endpoint_backedge_test() {
     values[result].ranked_endpoints = {{0, 2, true}};
     values[result].affinities = {initial, update};
     values[initial].affinities = {result, induction, accumulator};
+    values[initial].neighbors = {update};
     values[update].affinities = {result, accumulator};
     values[update].backedges = {accumulator};
+    values[update].neighbors = {initial};
     values[induction].affinities = {initial};
     values[induction].neighbors = {accumulator};
     values[accumulator].affinities = {initial, update};
@@ -425,8 +442,36 @@ bool endpoint_backedge_test() {
     policy.priority = native::AllocationPriority::Degree;
     return expect(!native::color_registers(function, file, {{0, 0}}, policy, problem) &&
                   function.virtual_register_assignments[accumulator] == machine::PhysicalRegisterId{0} &&
-                  function.virtual_register_assignments[induction] == machine::PhysicalRegisterId{1},
+                  function.virtual_register_assignments[induction] == machine::PhysicalRegisterId{1} &&
+                  function.virtual_register_assignments[initial] == machine::PhysicalRegisterId{1},
                   "endpoint reservation coalesces the backedge ahead of forward copies");
+}
+
+bool shared_save_cost_test() {
+    const auto file = tiny_file(1);
+    machine::Function function;
+    function.virtual_registers.assign(2, machine::i64);
+    native::AllocationProblem problem;
+    problem.values.resize(2);
+    problem.copies_of.resize(2);
+    for (auto& value : problem.values) {
+        value.active = true;
+        value.candidates = {{0}};
+        value.forbidden = native::DenseSet(1);
+        value.fresh_save_budget = 5;
+    }
+    native::AllocationPolicy policy;
+    policy.priority = native::AllocationPriority::Degree;
+    policy.price_register_saves = true;
+    policy.amortize_register_saves = true;
+    policy.save_cost = [](const native::DenseSet&, std::uint16_t) { return 9U; };
+    bool ok = expect(!native::color_registers(function, file, {{64}}, policy, problem),
+                     "two disjoint ranges pay for one save");
+    problem.values[1].active = false;
+    function.virtual_register_assignments.clear();
+    ok &= expect(native::color_registers(function, file, {{64}}, policy, problem) == 1,
+                 "one range cannot pay for the same save");
+    return ok;
 }
 
 bool spill_priority_test() {
@@ -833,4 +878,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && endpoint_backedge_test() && spill_priority_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
+int main() { return liveness_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }

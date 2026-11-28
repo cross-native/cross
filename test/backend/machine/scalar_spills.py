@@ -48,9 +48,9 @@ for slot, reg in saves:
     if f"{reg} = x86.spill.restore {slot} load" not in after:
         raise AssertionError(f"Missing restore of {reg} from {slot}\n{allocated}")
 
-if not (re.search(r"  \$xmm2:i64 = x86\.phi\.move \$xmm\d+", allocated) and
+if not (re.search(r"  \$xmm\d+:i64 = x86\.phi\.move \$xmm\d+", allocated) and
         re.search(r"x86\.phi\.(?:move|exchange|bits) \$r", allocated)):
-    raise AssertionError(f"Expected GPR edge moves and an SSE cycle in the laid-out edge code\n{allocated}")
+    raise AssertionError(f"Expected GPR and SSE moves in the laid-out edge code\n{allocated}")
 
 spilled = pressure("spilled", "-fno-register-allocation")
 if not re.search(r"\$rax:i64 = x86\.spill\.restore slot\d+:i64[^\n]*\n"

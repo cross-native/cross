@@ -16549,46 +16549,6 @@ private:
                             });
     }
 
-    void add_gpr_phi_groups(native::AllocationProblem& problem) const {
-        const auto endpoint = [&](machine::Register reg) -> std::optional<native::CopyEndpoint> {
-            if (reg.kind == machine::RegisterKind::Virtual) {
-                if (!shared_gpr_ranges_[reg.id] || !problem.values[reg.id].active)
-                    return std::nullopt;
-                return native::CopyEndpoint{reg.id, 0};
-            }
-            const auto* view = canonical_storage_view({reg.id});
-            if (!view || view->register_class != RegisterClass::integer) return std::nullopt;
-            return native::CopyEndpoint{std::nullopt, reg.id};
-        };
-        for (const auto& block : current_.blocks) {
-            std::map<std::uint32_t, std::vector<native::AllocationMove>> edges;
-            for (const auto& phi : block.instructions) {
-                if (phi.opcode != Opcode::Phi || phi.defs.empty()) continue;
-                const auto target = endpoint(phi.defs.front());
-                if (!target || !target->value) continue;
-                std::unordered_set<std::uint32_t> seen;
-                for (std::size_t i = 0; i + 1 < phi.operands.size(); i += 2) {
-                    const auto* from = std::get_if<machine::BlockOperand>(&phi.operands[i]);
-                    const auto* operand = std::get_if<machine::RegisterOperand>(&phi.operands[i + 1]);
-                    if (!from || !seen.insert(from->target.value).second || !operand) continue;
-                    const auto source = endpoint(operand->value);
-                    if (!source || source->value == target->value) continue;
-                    edges[from->target.value].push_back({*source, *target, operand->value.mode == phi.defs.front().mode ? operand->value.mode.bits : 0U});
-                }
-            }
-            for (auto& [predecessor, moves] : edges) {
-                if (moves.size() < 2) continue;
-                const auto group = problem.copies.size();
-                for (const auto& move : moves) for (const auto* end : {&move.source, &move.target}) {
-                    if (!end->value) continue;
-                    auto& groups = problem.copies_of[*end->value];
-                    if (groups.empty() || groups.back() != group) groups.push_back(group);
-                }
-                problem.copies.push_back(std::move(moves));
-            }
-        }
-    }
-
     void allocate_registers() {
         if (!allocates_registers()) return;
         const auto count = current_.virtual_registers.size();
@@ -18786,88 +18746,133 @@ private:
                 ++block_loop_depth[block];
             }
         }
-        std::vector<std::uint64_t> spill_weight(count);
-        for (const auto& block : current_.blocks) {
-            const auto depth = std::min(5U,
-                block_loop_depth[block.id.value]);
-            const std::uint64_t frequency =
-                std::uint64_t{1} << (depth * 4U);
-            for (const auto& instruction : block.instructions) {
-                for (const auto reg : instruction.uses) {
-                    if (reg.kind == machine::RegisterKind::Virtual &&
-                        reg.id < count) {
-                        spill_weight[reg.id] += frequency;
-                    }
-                }
-                for (const auto reg : instruction.defs) {
-                    if (reg.kind == machine::RegisterKind::Virtual &&
-                        reg.id < count) {
-                        spill_weight[reg.id] += frequency;
-                    }
-                }
-            }
-        }
-        std::vector<std::uint32_t> order;
-        for (std::uint32_t id = 0; id < count; ++id) {
-            const bool rematerialized_vector =
-                current_.virtual_register_classes[id] ==
-                    machine::VirtualRegisterClass::Vector &&
-                current_.rematerialized_immediates[id].has_value();
-            if (eligible[id] && !rematerialized_vector) {
-                order.push_back(id);
-            }
-        }
-        std::sort(order.begin(), order.end(),
-                  [&](std::uint32_t left, std::uint32_t right) {
-                      const auto left_endpoint_priority =
-                          fixed_result_endpoints[left] ? 4U
-                          : fixed_argument_endpoints[left] ? 3U
-                          : direct_return_endpoints[left] ? 2U
-                          : parameter_endpoints[left] ? 1U : 0U;
-                      const auto right_endpoint_priority =
-                          fixed_result_endpoints[right] ? 4U
-                          : fixed_argument_endpoints[right] ? 3U
-                          : direct_return_endpoints[right] ? 2U
-                          : parameter_endpoints[right] ? 1U : 0U;
-                      if (left_endpoint_priority !=
-                          right_endpoint_priority) {
-                          return left_endpoint_priority >
-                              right_endpoint_priority;
-                      }
-                      const bool left_rematerializable =
-                          current_.rematerialized_immediates[left]
-                              .has_value();
-                      const bool right_rematerializable =
-                          current_.rematerialized_immediates[right]
-                              .has_value();
-                      if (left_rematerializable != right_rematerializable) {
-                          // Color values with no reconstruction recipe first.
-                          // Literals may then occupy only genuinely spare
-                          // volatile registers.
-                          return !left_rematerializable;
-                      }
-                      if (spill_weight[left] != spill_weight[right]) {
-                          // A load/store in a nested loop costs far more than
-                          // preserving a long-lived setup value once. Weight
-                          // uses by natural-loop depth before falling back to
-                          // graph degree so hot inductions and accumulators
-                          // retain physical homes under pressure.
-                          return spill_weight[left] > spill_weight[right];
-                      }
-                      return interference[left].size() >
-                             interference[right].size();
-                  });
         const auto returns = std::count_if(
             current_.blocks.begin(), current_.blocks.end(),
             [](const machine::Block& block) {
                 return !block.instructions.empty() &&
                        block.instructions.back().kind == machine::InstructionKind::Return;
             });
-        const auto simd_save_cost = static_cast<std::uint64_t>(returns) + 1;
+        const auto save_transfers = static_cast<unsigned>(returns) + 1;
+        const bool for_size = options_.optimize_for == OptimizationGoal::Size ||
+                              options_.optimize_for == OptimizationGoal::MinimumSize;
+        const bool unwind = options_.unwind_tables || options_.asynchronous_unwind_tables;
         const auto general = [&](std::uint32_t id) {
             return current_.virtual_register_classes[id] == machine::VirtualRegisterClass::Integer;
         };
-        const auto color_general = [&] {
+        // Count the roles whose register number can lengthen the selected
+        // prefix. ModRM.reg and VEX.vvvv already have their high bit in VEX2.
+        struct PrefixUses { unsigned extended{}, low_byte{}; };
+        std::vector<PrefixUses> prefix_uses(count);
+        const bool avx = subtarget_.has_feature(Feature::Avx);
+        const auto price_prefix = [&](machine::Register reg, unsigned bytes = 1, bool low_byte = false) {
+            if (reg.kind != machine::RegisterKind::Virtual) return;
+            prefix_uses[reg.id].extended += bytes;
+            if (low_byte) prefix_uses[reg.id].low_byte += bytes;
+        };
+        machine::for_each_instruction(current_, [&](const machine::Instruction& op) {
+            if (is_phi(op) || op.kind == machine::InstructionKind::Call ||
+                op.kind == machine::InstructionKind::Return) return;
+            const auto first_def = op.defs.empty() ? machine::Register{} : op.defs.front();
+            const auto base = base_opcode(op.opcode);
+            if (avx && !scalar_float_arithmetic(base).empty() && op.uses.size() > 1) {
+                if (has_property(op.opcode, OpcodeProperty::Memory)) {
+                    for (std::size_t i = 1; i < op.uses.size(); ++i) price_prefix(op.uses[i]);
+                } else {
+                    const auto lhs = op.uses[0], rhs = op.uses[1];
+                    const bool commute = (base == Opcode::Fadd || base == Opcode::Fmul) &&
+                        rematerialized_immediate(current_, lhs) && !rematerialized_immediate(current_, rhs);
+                    price_prefix(commute ? lhs : rhs);
+                }
+                return;
+            }
+            const bool vector_memory = op.opcode == Opcode::VindexedLoad || op.opcode == Opcode::VindexedStore ||
+                op.opcode == Opcode::VpointerLoad || op.opcode == Opcode::VpointerStore ||
+                op.opcode == Opcode::VglobalLoad || op.opcode == Opcode::VglobalStore;
+            if (vector_memory && avx) {
+                const auto vector = op.defs.empty() ? op.uses.back() : first_def;
+                if (memory_vector_width(subtarget_, vector) < 512) {
+                    for (auto reg : op.uses)
+                        if (reg.kind == machine::RegisterKind::Virtual && general(reg.id)) price_prefix(reg);
+                }
+                return;
+            }
+            const bool shift = base == Opcode::Vshl || base == Opcode::VshrS || base == Opcode::VshrU;
+            const bool packed = base == Opcode::Vadd || base == Opcode::Vsub || base == Opcode::Vmul ||
+                base == Opcode::Vand || base == Opcode::Vor || base == Opcode::Vxor ||
+                base == Opcode::Vsdiv || shift;
+            if (avx && packed && !op.defs.empty()) {
+                const auto shape = vector_shape(op);
+                const auto width = shape.floating ? floating_operation_width(subtarget_, options_, first_def)
+                    : integer_operation_width(subtarget_, options_, op, shape);
+                if (width == 0 || width >= 512) return;
+                if (shape.floating || vex_packed_integer_form(subtarget_, width)) {
+                    if (shift && op.uses.size() == 1) {
+                        price_prefix(op.uses[0]);
+                    } else if (op.uses.size() == 3 && op.operands.size() == 6 && op.may_load) {
+                        price_prefix(op.uses[1]);
+                        price_prefix(op.uses[2]);
+                    } else if (base == Opcode::Vmul && !shape.floating && shape.element_bits == 64) {
+                        // AVX2 decomposes qword products into dword products and
+                        // shifts, with a direct AVX-512DQ form where available.
+                        if (!subtarget_.has_feature(Feature::Avx512dq) ||
+                            !subtarget_.has_feature(Feature::Avx512vl)) {
+                            price_prefix(op.uses[0], 2);
+                            price_prefix(op.uses[1], 3);
+                        }
+                    } else if (!shift && op.uses.size() >= 2 &&
+                               !(base == Opcode::Vmul && !shape.floating && shape.element_bits == 32)) {
+                        price_prefix(op.uses[1]);
+                    }
+                    return;
+                }
+            }
+            if (avx && (base == Opcode::Fextend || base == Opcode::Ftruncate ||
+                        base == Opcode::ScalarClearFloat)) {
+                price_prefix(op.uses.empty() ? first_def : op.uses.front());
+                return;
+            }
+            if ((base == Opcode::VreduceAdd || base == Opcode::VreduceXor ||
+                 base == Opcode::VreduceAnd || base == Opcode::VreduceOr) &&
+                first_def.kind == machine::RegisterKind::Virtual && general(first_def.id) &&
+                first_def.mode.bits <= 32) {
+                // The packed reduction ends with a GPR extraction and
+                // may then mask the result or combine it with a seed.
+                price_prefix(first_def, first_def.mode.bits < 32 ? 2 : 1);
+                if (op.uses.size() == 2) {
+                    const bool byte = first_def.mode.bits == 8;
+                    price_prefix(first_def, 1, byte);
+                    price_prefix(op.uses.front(), 1, byte);
+                }
+                return;
+            }
+            if (avx && (base == Opcode::Fneg ||
+                        (has_property(op.opcode, OpcodeProperty::Vector) && !packed))) return;
+            if (base == Opcode::ScalarIntToFloat && !op.uses.empty()) {
+                const auto source = op.uses.front();
+                if (source.mode.bits == 32) {
+                    price_prefix(source);
+                    if (!avx || op.ties.empty()) price_prefix(first_def);
+                }
+                return;
+            }
+            const bool narrow_result = base == Opcode::Zext && !op.uses.empty() &&
+                op.uses.front().mode.bits <= 32;
+            const bool legacy_w = !narrow_result && !vector_memory &&
+                ((first_def.mode.bits == 64 && first_def.kind == machine::RegisterKind::Virtual &&
+                  general(first_def.id)) ||
+                 (first_def.mode.bits == 0 && !op.uses.empty() && op.uses.back().mode.bits == 64 &&
+                  op.uses.back().kind == machine::RegisterKind::Virtual && general(op.uses.back().id)));
+            const auto price_rex = [&](machine::Register reg) {
+                if (reg.kind != machine::RegisterKind::Virtual || legacy_w ||
+                    (avx && reg.mode.bits > 128)) return;
+                const auto bits = base == Opcode::Trunc ? first_def.mode.bits : reg.mode.bits;
+                price_prefix(reg, 1, general(reg.id) && bits == 8);
+            };
+            for (auto reg : op.defs) price_rex(reg);
+            for (auto reg : op.uses)
+                if (std::ranges::find(op.defs, reg) == op.defs.end()) price_rex(reg);
+        });
+        const auto color_ranges = [&](bool integers_only = false) {
             const auto identity = [](std::string_view name) -> std::optional<machine::PhysicalRegisterId> {
                 if (const auto* view = find_register_view(name)) return machine::PhysicalRegisterId{view->storage_id};
                 return std::nullopt;
@@ -18883,15 +18888,21 @@ private:
             if (current_.frame.cfa_anchor_register) file.reserved.insert(current_.frame.cfa_anchor_register->value);
             if (!rdx_color_safe && !rdx_leaf_safe) file.reserved.insert(identity("rdx")->value);
 
-            auto& colors = file.classes.emplace_back().order;
-            const auto append = [&](machine::PhysicalRegisterId id) {
-                const native::RegisterCandidate candidate{static_cast<std::uint16_t>(id.value)};
-                if (file.available(candidate) &&
-                    std::find(colors.begin(), colors.end(), candidate) == colors.end()) colors.push_back(candidate);
+            const auto add_class = [&](const auto& volatile_colors, const auto& preserved_colors) {
+                auto& colors = file.classes.emplace_back().order;
+                for (const auto& palette : {std::cref(volatile_colors), std::cref(preserved_colors)}) {
+                    for (const auto id : palette.get()) {
+                        const native::RegisterCandidate candidate{static_cast<std::uint16_t>(id.value)};
+                        if (file.available(candidate)) colors.push_back(candidate);
+                    }
+                }
             };
-            for (const auto id : integer_colors) append(id);
-            for (const auto id : preserved_integer_colors) append(id);
+            add_class(integer_colors, preserved_integer_colors);
+            add_class(floating_colors, preserved_floating_colors);
             file.class_rules.push_back({machine::VirtualRegisterClass::Integer, 1, 64, 0});
+            file.class_rules.push_back({machine::VirtualRegisterClass::Floating, 1, 64, 1});
+            file.class_rules.push_back({machine::VirtualRegisterClass::Vector, 1,
+                                        static_cast<std::uint16_t>(allocatable_vector_bits), 1});
             native::CallPreservation own;
             for (const auto& unit : file.units) {
                 const auto* view = unit.bits ? canonical_storage_view(unit.id) : nullptr;
@@ -18900,15 +18911,23 @@ private:
             native::AllocationPolicy policy;
             policy.priority = native::AllocationPriority::Degree;
             policy.prioritize_spill_cost = true;
-            policy.parallel_exchange_cost = [](unsigned bits) { return bits == 64 ? 1U : 0U; };
+            if (for_size) policy.copy_move_bytes = [&](std::uint32_t id) {
+                // With no preserved colors, keep the existing edge order.
+                return general(id) || !preserved_floating_colors.empty() ? 3U : 0U;
+            };
+            if (options_.cprop_registers)
+                policy.parallel_exchange_cost = [](unsigned bits, std::uint32_t storage) {
+                    const auto* view = canonical_storage_view({storage});
+                    return bits == 64 && view && view->register_class == RegisterClass::integer ? 1U : 0U;
+                };
             policy.is_phi = is_phi;
             policy.encoding_cost = [&](std::uint32_t id, native::RegisterCandidate color) {
-                const auto bits = current_.virtual_registers[id].bits;
-                const auto* view = canonical_storage_view({color.first});
-                const auto name = view->storage_name;
-                const bool extended = name.size() >= 2 && name[1] >= '0' && name[1] <= '9';
-                const bool rex_byte = bits == 8 && (name == "rsi" || name == "rdi" || name == "rbp");
-                return static_cast<unsigned>(bits <= 32 && (extended || rex_byte));
+                // Avoid reshuffling long-lived address and integer ranges
+                // for prefix bytes at speed. A qword data form already has W.
+                if (!for_size && general(id) && current_.virtual_registers[id].bits > 32) return 0U;
+                const auto number = canonical_storage_view({color.first})->encoding_number;
+                return number >= 8 ? prefix_uses[id].extended
+                     : number >= 4 ? prefix_uses[id].low_byte : 0U;
             };
             policy.ranked_endpoints = [&](std::uint32_t id) {
                 std::vector<native::RankedEndpoint> ranks;
@@ -18917,12 +18936,10 @@ private:
                     if (endpoint)
                         ranks.push_back({static_cast<std::uint16_t>(endpoint->value), rank, reserve_affinities});
                 };
-                if (general(id)) {
-                    append(parameter_endpoints[id], 1);
-                    append(direct_return_endpoints[id], 2, true);
-                    append(fixed_argument_endpoints[id], 3);
-                    append(fixed_result_endpoints[id], 4);
-                }
+                append(parameter_endpoints[id], 1);
+                append(direct_return_endpoints[id], 2, true);
+                append(fixed_argument_endpoints[id], 3);
+                append(fixed_result_endpoints[id], 4);
                 return ranks;
             };
             policy.destructive = [&](const machine::Instruction& operation) -> std::vector<machine::OperandTie> {
@@ -18930,6 +18947,11 @@ private:
                 if (operation.defs.size() != 1 || operation.uses.empty() ||
                     operation.defs.front().mode.bits > 64) return {};
                 const auto base = x86_64::base_opcode(operation.opcode);
+                if (!avx && !scalar_float_arithmetic(base).empty()) {
+                    if ((base == Opcode::Fadd || base == Opcode::Fmul) && operation.uses.size() == 2 &&
+                        !has_property(operation.opcode, OpcodeProperty::Memory)) return {{0, 0}, {0, 1}};
+                    return {{0, 0}};
+                }
                 if (!scalar_arithmetic(base).empty()) {
                     if (base != Opcode::Sub && operation.uses.size() == 2 &&
                         !has_property(operation.opcode, OpcodeProperty::Memory) &&
@@ -18939,7 +18961,12 @@ private:
                 }
                 const auto from = operation.uses.front().mode.bits;
                 const auto to = operation.defs.front().mode.bits;
-                if ((!options_.peephole2 && from < to &&
+                const auto result = operation.defs.front();
+                // MOVZX can write either register. Prefer the source only
+                // for a removable dword extension or a staged extension.
+                if ((base == Opcode::Zext && result.kind == machine::RegisterKind::Virtual &&
+                     dword_source[result.id]) ||
+                    (!options_.peephole2 && from < to &&
                      (base == Opcode::Sext || (base == Opcode::Zext && from < 32))) ||
                     !variable_shift(base).empty() || base == Opcode::Neg || base == Opcode::Not)
                     return {{0, 0}};
@@ -18953,41 +18980,98 @@ private:
             for (auto& record : problem.calls) {
                 const auto& op = current_.blocks[record.block].instructions[record.instruction];
                 const auto preserved = call_preserved_ranges(hir_, dynamic_plans_, op);
-                for (const auto color : colors) {
-                    const auto range = preserved[color.first];
-                    record.preservation.preserved_bits[color.first] =
+                for (const auto* view : canonical_register_views()) {
+                    const auto range = preserved[view->storage_id];
+                    record.preservation.preserved_bits[view->storage_id] =
                         range.begin == 0 ? static_cast<std::uint16_t>(range.end) : 0;
                 }
             }
             shared_gpr_ranges_.assign(count, false);
             for (std::uint32_t id = 0; id < count; ++id) {
                 auto& value = problem.values[id];
-                if (!general(id) || !eligible[id]) {
+                const bool integer = general(id);
+                if (!eligible[id] || (integers_only && !integer)) {
                     value.active = false;
                     value.candidates.clear();
                     continue;
                 }
-                shared_gpr_ranges_[id] = true;
+                shared_gpr_ranges_[id] = integer;
                 current_.virtual_register_assignments[id].reset();
+                if (!integer) {
+                    // x86 SIMD expansions already supply the physical
+                    // exclusions, including their legal scratch endpoints.
+                    value.forbidden = file.reserved;
+                    // Selected code can retain homes for unused SIMD ranges;
+                    // give those ranges a color as the local selector did.
+                    value.active = true;
+                }
+                // Estimate short RSP-relative home moves. Integer spilling
+                // can also introduce call splits and staging in hot loops.
+                if (for_size) value.fresh_save_budget = integer
+                    ? 5 * std::max<std::uint64_t>(value.uses + 1, value.spill_cost)
+                    : 6 * (value.uses + 1);
+                else if (!integer) value.fresh_save_budget = value.spill_cost;
                 for (const auto blocked : forbidden[id]) value.forbidden.insert(blocked);
-                value.neighbors.clear();
-                value.neighbors.insert(value.neighbors.end(), interference[id].begin(), interference[id].end());
+                value.neighbors.assign(interference[id].begin(), interference[id].end());
                 std::sort(value.neighbors.begin(), value.neighbors.end());
-                value.neighbors.erase(std::unique(value.neighbors.begin(), value.neighbors.end()), value.neighbors.end());
                 if (!options_.cprop_registers) {
                     value.affinities.clear();
                     value.backedges.clear();
                 }
-                for (const auto link : affinity[id]) if (general(link)) value.affinities.push_back(link);
-                for (const auto link : backedge_affinity[id]) if (general(link)) value.backedges.push_back(link);
+                for (const auto link : affinity[id]) {
+                    if (general(link) == integer) value.affinities.push_back(link);
+                }
+                for (const auto link : backedge_affinity[id]) {
+                    if (general(link) == integer) value.backedges.push_back(link);
+                }
+                const bool literal = current_.rematerialized_immediates[id].has_value();
+                if (!integer) {
+                    if (literal && (crosses_call[id] || current_.virtual_register_classes[id] ==
+                                                    machine::VirtualRegisterClass::Vector)) {
+                        value.active = false;
+                        value.candidates.clear();
+                        continue;
+                    }
+                    const auto append = [&](std::optional<machine::PhysicalRegisterId> storage) {
+                        if (!storage) return;
+                        const native::RegisterCandidate candidate{static_cast<std::uint16_t>(storage->value)};
+                        const auto* view = canonical_storage_view(*storage);
+                        if (view && view->register_class == RegisterClass::simd &&
+                            file.available(candidate) &&
+                            std::ranges::find(value.candidates, candidate) == value.candidates.end()) {
+                            value.candidates.push_back(candidate);
+                        }
+                    };
+                    if (literal) {
+                        std::erase_if(value.candidates, [&](auto color) { return own.preserved_bits[color.first]; });
+                        append(literal_xmm2_color);
+                        value.rematerializable = true;
+                    }
+                    append(direct_return_endpoints[id]);
+                    append(fixed_result_endpoints[id]);
+                    if (parameter_endpoints[id] && own.preserved_bits[parameter_endpoints[id]->value])
+                        append(parameter_endpoints[id]);
+                    // A rank without a legal color must not affect range order.
+                    std::erase_if(value.ranked_endpoints, [&](auto endpoint) {
+                        return std::ranges::find(value.candidates, endpoint.unit, &native::RegisterCandidate::first) ==
+                            value.candidates.end();
+                    });
+                }
                 std::erase_if(value.candidates, [&](auto color) {
-                    return ((!split_allowed[id] || current_.rematerialized_immediates[id]) &&
-                            call_forbidden[id].contains(color.first));
+                    return ((!split_allowed[id] || literal) && call_forbidden[id].contains(color.first));
                 });
             }
             policy.price_register_saves = !current_.frame.elide_incoming_saves;
-            policy.save_cost = [&](const native::DenseSet&, std::uint16_t) {
-                return static_cast<unsigned>(simd_save_cost);
+            policy.amortize_register_saves = for_size;
+            policy.save_cost = [&](const native::DenseSet&, std::uint16_t unit) {
+                const auto* view = canonical_storage_view({unit});
+                if (!for_size) return save_transfers;
+                // Estimate a short RSP-relative save and each restore.
+                // GPR moves need REX.W, while extended XMM moves add REX.
+                const auto transfer = view->register_class == RegisterClass::simd
+                    ? 6U + (view->encoding_number >= 8) : 5U;
+                const auto record = !unwind ? 0U : subtarget_.object_format() == ObjectFormat::Coff ? 4U : 2U;
+                return save_transfers * transfer + record;
             };
             policy.split_cost = [&](std::uint32_t id, native::RegisterCandidate color) -> std::uint64_t {
                 std::uint64_t cost = 0;
@@ -18995,319 +19079,14 @@ private:
                     const auto& call = problem.calls[index];
                     if (call.preservation.preserves(color, current_.virtual_registers[id].bits)) continue;
                     const auto depth = block_loop_depth[current_.blocks[call.block].id.value];
-                    cost += std::uint64_t{2} << (std::min(5U, depth) * 4U);
+                    cost += for_size ? (general(id) ? 10U : 12U)
+                        : std::uint64_t{2} << (std::min(5U, depth) * 4U);
                 }
                 return cost;
             };
-            if (options_.cprop_registers) add_gpr_phi_groups(problem);
             (void)native::color_registers(current_, file, own, policy, problem);
         };
-        const auto color_simd = [&](std::uint32_t id) {
-            if (general(id) || !eligible[id] || current_.virtual_register_assignments[id]) return;
-            auto colors = floating_colors;
-            const bool rematerializable =
-                current_.rematerialized_immediates[id].has_value();
-            if (rematerializable && literal_xmm2_color &&
-                std::find(colors.begin(), colors.end(),
-                          *literal_xmm2_color) == colors.end()) {
-                colors.push_back(*literal_xmm2_color);
-            }
-            if (rematerializable && crosses_call[id]) {
-                // A cached volatile literal would be invalid after the call.
-                // Leave it unassigned so each use reconstructs it instead.
-                colors.clear();
-            } else if (crosses_call[id]) {
-                // Prefer a volatile register no crossed call clobbers, then a
-                // function-wide callee-save that survives the call, then
-                // volatile split colors, then preserved split colors.
-                std::vector<machine::PhysicalRegisterId> split;
-                std::erase_if(colors, [&](machine::PhysicalRegisterId color) {
-                    if (!call_forbidden[id].contains(color.value)) return false;
-                    split.push_back(color);
-                    return true;
-                });
-                for (const auto color : preserved_floating_colors) {
-                    if (!call_forbidden[id].contains(color.value)) colors.push_back(color);
-                }
-                if (split_allowed[id]) {
-                    colors.insert(colors.end(), split.begin(), split.end());
-                    for (const auto color : preserved_floating_colors) {
-                        if (call_forbidden[id].contains(color.value)) colors.push_back(color);
-                    }
-                }
-            } else if (!rematerializable) {
-                // A one-time callee-save is preferable to a spill inside a
-                // hot region. Volatile colors remain first for ordinary
-                // short-lived values, so leaf code only pays this cost when
-                // register pressure would otherwise force a home.
-                colors.insert(colors.end(), preserved_floating_colors.begin(),
-                              preserved_floating_colors.end());
-            }
-            std::vector<machine::PhysicalRegisterId> preferred;
-            if (fixed_result_endpoints[id]) {
-                preferred.push_back(*fixed_result_endpoints[id]);
-            }
-            if (fixed_argument_endpoints[id] &&
-                std::find(colors.begin(), colors.end(),
-                          *fixed_argument_endpoints[id]) != colors.end() &&
-                std::find(preferred.begin(), preferred.end(),
-                          *fixed_argument_endpoints[id]) ==
-                    preferred.end()) {
-                preferred.push_back(*fixed_argument_endpoints[id]);
-            }
-            if (direct_return_endpoints[id]) {
-                if (std::find(preferred.begin(), preferred.end(),
-                              *direct_return_endpoints[id]) ==
-                    preferred.end()) {
-                    preferred.push_back(*direct_return_endpoints[id]);
-                }
-            }
-            if (parameter_endpoints[id]) {
-                const auto* endpoint =
-                    canonical_storage_view(*parameter_endpoints[id]);
-                const bool ordinary_color =
-                    std::find(colors.begin(), colors.end(),
-                              *parameter_endpoints[id]) != colors.end();
-                if (endpoint && endpoint->register_class == RegisterClass::simd &&
-                    (ordinary_color || !function_may_clobber(*endpoint)) &&
-                    std::find(preferred.begin(), preferred.end(),
-                              *parameter_endpoints[id]) == preferred.end()) {
-                    // A parameter may be read directly from a register this
-                    // function promises to preserve. Such a physical home is
-                    // intentionally not a general writable color.
-                    preferred.push_back(*parameter_endpoints[id]);
-                }
-            }
-            for (const auto neighbor : affinity[id]) {
-                if (const auto color =
-                        current_.virtual_register_assignments[neighbor]) {
-                    if (std::find(colors.begin(), colors.end(), *color) !=
-                            colors.end() &&
-                        std::find(preferred.begin(), preferred.end(), *color) ==
-                            preferred.end()) {
-                        preferred.push_back(*color);
-                    }
-                }
-            }
-            preferred.insert(preferred.end(), colors.begin(), colors.end());
-            if (crosses_call[id] && !preserved_floating_colors.empty()) {
-                // An affinity or endpoint color a crossed call clobbers ranks
-                // below every preserved color: one callee-save beats a store
-                // and reload at each call.
-                std::stable_partition(
-                    preferred.begin(), preferred.end(),
-                    [&](machine::PhysicalRegisterId color) {
-                        return !call_forbidden[id].contains(color.value);
-                    });
-            }
-            // Affinity propagation hands a neighbor a color a crossed call
-            // clobbers only when its class has no preserved color at all;
-            // otherwise the neighbor's own selection prefers the one-time
-            // callee-save over a store and reload at every crossed call.
-            const auto color_available =
-                [&](std::uint32_t value,
-                    machine::PhysicalRegisterId color,
-                    bool propagating = false) {
-                    if (value >= count || !eligible[value] || reserved_color(color) ||
-                        current_.virtual_register_assignments[value]) {
-                        return false;
-                    }
-                    const auto* color_view =
-                        canonical_storage_view(color);
-                    if (forbidden[value].contains(color.value)) return false;
-                    // A fresh preserved SIMD color needs a full-width store
-                    // and one restore at every exit. Charge that code against
-                    // the value's loop-weighted spill accesses. A previously
-                    // allocated color can still be reused at no save cost.
-                    if (simd_save_cost > 2 && spill_weight[value] <= simd_save_cost &&
-                        color_view &&
-                        !current_.frame.elide_incoming_saves &&
-                        !function_may_clobber(*color_view) &&
-                        std::find(current_.callee_saved_registers.begin(),
-                                  current_.callee_saved_registers.end(), color) ==
-                            current_.callee_saved_registers.end() &&
-                        std::find(current_.virtual_register_assignments.begin(),
-                                  current_.virtual_register_assignments.end(), color) ==
-                            current_.virtual_register_assignments.end()) {
-                        return false;
-                    }
-                    if (call_forbidden[value].contains(color.value)) {
-                        if (!split_allowed[value]) return false;
-                        if (propagating && !preserved_floating_colors.empty()) return false;
-                    }
-                    return std::none_of(
-                        interference[value].begin(),
-                        interference[value].end(),
-                        [&](std::uint32_t neighbor) {
-                            return current_
-                                       .virtual_register_assignments[neighbor] ==
-                                   color;
-                        });
-                };
-            const bool wants_backedge_color = std::any_of(
-                backedge_affinity[id].begin(),
-                backedge_affinity[id].end(),
-                [&](std::uint32_t neighbor) {
-                    return neighbor < count && eligible[neighbor] &&
-                        !current_.virtual_register_assignments[neighbor] &&
-                        !interference[id].contains(neighbor);
-                });
-            std::optional<machine::PhysicalRegisterId> fallback;
-            std::optional<machine::PhysicalRegisterId> selected;
-            for (const auto color : preferred) {
-                if (!color_available(id, color)) continue;
-                if (!fallback) fallback = color;
-                if (!wants_backedge_color || std::any_of(
-                        backedge_affinity[id].begin(),
-                        backedge_affinity[id].end(),
-                        [&](std::uint32_t neighbor) {
-                            return neighbor < count && eligible[neighbor] &&
-                                !interference[id].contains(neighbor) &&
-                                color_available(neighbor, color, true);
-                        })) {
-                    selected = color;
-                    break;
-                }
-            }
-            if (!selected) selected = fallback;
-            if (!selected) return;
-            current_.virtual_register_assignments[id] = *selected;
-            const bool selected_may_propagate =
-                std::find(colors.begin(), colors.end(), *selected) !=
-                    colors.end() ||
-                fixed_result_endpoints[id].has_value() ||
-                fixed_argument_endpoints[id].has_value() ||
-                direct_return_endpoints[id].has_value();
-            if (!selected_may_propagate) {
-                // Do not propagate a read-only incoming endpoint through
-                // destructive-update or loop-backedge affinity. A physical
-                // call/result endpoint is writable and remains eligible for
-                // the normal coalescing path even when it is not a general
-                // color.
-                return;
-            }
-            if (direct_return_endpoints[id]) {
-                // A return phi is the root of a copy/destructive-update
-                // affinity chain.  Reserve its ABI endpoint through the
-                // noninterfering part of that chain before an unrelated
-                // temporary steals the color.  This is ordinary optimistic
-                // coalescing with the physical return register precolored.
-                std::vector<std::uint32_t> pending{id};
-                std::unordered_set<std::uint32_t> visited;
-                while (!pending.empty()) {
-                    const auto owner = pending.back();
-                    pending.pop_back();
-                    if (!visited.insert(owner).second) continue;
-                    const auto reserve = [&](std::uint32_t neighbor) {
-                        if (neighbor < parameter_endpoints.size() &&
-                            parameter_endpoints[neighbor] &&
-                            *parameter_endpoints[neighbor] != *selected) {
-                            // Keep an incoming value in its free ABI home.
-                            // The edge into the return phi needs at most one
-                            // copy; recoloring the parameter first would add
-                            // a capture and can then copy it straight back for
-                            // another initial recurrence.
-                            return;
-                        }
-                        if (neighbor >= count ||
-                            !color_available(neighbor, *selected, true)) {
-                            return;
-                        }
-                        current_.virtual_register_assignments[neighbor] =
-                            *selected;
-                        pending.push_back(neighbor);
-                    };
-                    std::vector<std::uint32_t> neighbors(
-                        affinity[owner].begin(), affinity[owner].end());
-                    neighbors.insert(neighbors.end(),
-                                     backedge_affinity[owner].begin(),
-                                     backedge_affinity[owner].end());
-                    std::sort(neighbors.begin(), neighbors.end(),
-                              [&](std::uint32_t left,
-                                  std::uint32_t right) {
-                        const auto assigned_links = [&](std::uint32_t value) {
-                            unsigned result{};
-                            const auto count_link = [&](std::uint32_t link) {
-                                if (link < count &&
-                                    current_.virtual_register_assignments[
-                                        link] == *selected) {
-                                    ++result;
-                                }
-                            };
-                            for (const auto link : affinity[value]) {
-                                count_link(link);
-                            }
-                            for (const auto link :
-                                 backedge_affinity[value]) {
-                                count_link(link);
-                            }
-                            return result;
-                        };
-                        const auto continuation_links =
-                            [&](std::uint32_t value) {
-                                unsigned result{};
-                                const auto count_link =
-                                    [&](std::uint32_t link) {
-                                        if (link >= count ||
-                                            interference[value].contains(
-                                                link) ||
-                                            (link < parameter_endpoints.size() &&
-                                             parameter_endpoints[link] &&
-                                             *parameter_endpoints[link] !=
-                                                 *selected) ||
-                                            !color_available(link,
-                                                             *selected,
-                                                             true)) {
-                                            return;
-                                        }
-                                        ++result;
-                                    };
-                                for (const auto link : affinity[value]) {
-                                    count_link(link);
-                                }
-                                for (const auto link :
-                                     backedge_affinity[value]) {
-                                    count_link(link);
-                                }
-                                return result;
-                            };
-                        const auto left_links = assigned_links(left);
-                        const auto right_links = assigned_links(right);
-                        if (left_links != right_links) {
-                            return left_links > right_links;
-                        }
-                        const auto left_continuations =
-                            continuation_links(left);
-                        const auto right_continuations =
-                            continuation_links(right);
-                        return left_continuations != right_continuations
-                            ? left_continuations > right_continuations
-                            : left < right;
-                    });
-                    neighbors.erase(
-                        std::unique(neighbors.begin(), neighbors.end()),
-                        neighbors.end());
-                    for (const auto neighbor : neighbors) {
-                        reserve(neighbor);
-                    }
-                }
-            }
-            // Reserve the chosen color for noninterfering loop-backedge copy
-            // partners while it is still available. Ordinary one-at-a-time
-            // greedy coloring can give an unrelated value that color first,
-            // forcing two moves on every iteration even though the phi and
-            // its update were directly coalescible.
-            for (const auto neighbor : backedge_affinity[id]) {
-                if (neighbor >= count ||
-                    interference[id].contains(neighbor) ||
-                    !color_available(neighbor, *selected, true)) {
-                    continue;
-                }
-                current_.virtual_register_assignments[neighbor] = *selected;
-            }
-        };
-        color_general();
-        for (const auto id : order) color_simd(id);
+        color_ranges();
         // A forward phi can take a load directly in its own register after
         // coloring, without reserving low-priority colors ahead of loop webs.
         std::vector<const machine::Instruction*> defining(count);
@@ -19471,8 +19250,7 @@ private:
                      current_.virtual_register_assignments) {
                     assignment.reset();
                 }
-                color_general();
-                for (const auto id : order) color_simd(id);
+                color_ranges();
             }
             // Then withdraw any conflict that remains; a withdrawn value
             // takes another color or its home, which can stage in turn.
@@ -19484,8 +19262,7 @@ private:
                     forbid_scratch(id, storage);
                     displaced.push_back(id);
                 });
-                if (!displaced.empty()) color_general();
-                for (const auto id : displaced) color_simd(id);
+                if (!displaced.empty()) color_ranges(true);
             } while (!displaced.empty());
         }
 

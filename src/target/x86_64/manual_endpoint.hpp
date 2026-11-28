@@ -28,6 +28,7 @@ struct RegisterView {
     std::string_view name;
     std::string_view storage_name;
     std::uint16_t storage_id{};
+    std::uint8_t encoding_number{};
     RegisterClass register_class{RegisterClass::integer};
     RegisterFeature required_feature{RegisterFeature::base};
     std::uint16_t bits{};
