@@ -1119,6 +1119,8 @@ bool has_dynamic_stack(const machine::Function& function) {
         });
 }
 
+constexpr std::uint32_t max_unprobed_frame_storage = 4088;
+
 bool has_over_aligned_slot(const machine::Function& function) {
     return std::any_of(
         function.stack_slots.begin(), function.stack_slots.end(),
@@ -18698,11 +18700,10 @@ private:
         // a dynamic-stack value can be colored to RBP and overwrite the fixed
         // frame anchor.  COFF is conservative because late spill coloring can
         // push a frame across its probing threshold.
-        const bool reserve_frame_pointer =
-            has_dynamic_stack(current_) || has_over_aligned_slot(current_) ||
-            !options_.omit_frame_pointer ||
-            subtarget_.object_format() == ObjectFormat::Coff ||
-            outgoing_area_realigned();
+        const bool dynamic_stack = has_dynamic_stack(current_);
+        const bool realigned_stack = has_over_aligned_slot(current_) || outgoing_area_realigned();
+        const bool reserve_frame_pointer = dynamic_stack || realigned_stack ||
+            !options_.omit_frame_pointer || subtarget_.object_format() == ObjectFormat::Coff;
         if (reserve_frame_pointer) {
             if (const auto* rbp = find_register_view("rbp")) {
                 std::erase_if(
@@ -18756,6 +18757,12 @@ private:
         const bool for_size = options_.optimize_for == OptimizationGoal::Size ||
                               options_.optimize_for == OptimizationGoal::MinimumSize;
         const bool unwind = options_.unwind_tables || options_.asynchronous_unwind_tables;
+        // Late spill homes can still cross the probe threshold. Price a push
+        // when the frame can use one based on the storage known during coloring.
+        const bool push_gpr = for_size && !dynamic_stack && !realigned_stack &&
+            std::ranges::none_of(current_.stack_slots, [](const auto& slot) {
+                return !slot.elided && slot.size > max_unprobed_frame_storage;
+            });
         const auto general = [&](std::uint32_t id) {
             return current_.virtual_register_classes[id] == machine::VirtualRegisterClass::Integer;
         };
@@ -19066,11 +19073,22 @@ private:
             policy.save_cost = [&](const native::DenseSet&, std::uint16_t unit) {
                 const auto* view = canonical_storage_view({unit});
                 if (!for_size) return save_transfers;
-                // Estimate a short RSP-relative save and each restore.
-                // GPR moves need REX.W, while extended XMM moves add REX.
-                const auto transfer = view->register_class == RegisterClass::simd
-                    ? 6U + (view->encoding_number >= 8) : 5U;
-                const auto record = !unwind ? 0U : subtarget_.object_format() == ObjectFormat::Coff ? 4U : 2U;
+                const auto format = subtarget_.object_format();
+                const auto extended = view->encoding_number >= 8;
+                const bool gpr = view->register_class == RegisterClass::integer;
+                if (gpr && push_gpr) {
+                    const auto transfer = 1U + extended;
+                    if (!unwind) return save_transfers * transfer;
+                    if (format == ObjectFormat::Coff) return save_transfers * transfer + 2U;
+                    // Estimate short DWARF location advances and CFA changes
+                    // as well as the saved-register rule at each boundary.
+                    const auto cfa = options_.omit_frame_pointer ? 2U : 0U;
+                    const auto restore = format == ObjectFormat::MachO ? 0U : 2U + cfa;
+                    return save_transfers * transfer + 3U + cfa +
+                        static_cast<unsigned>(returns) * restore;
+                }
+                const auto transfer = gpr ? 5U : 6U + extended;
+                const auto record = !unwind ? 0U : format == ObjectFormat::Coff ? 4U : 2U;
                 return save_transfers * transfer + record;
             };
             policy.split_cost = [&](std::uint32_t id, native::RegisterCandidate color) -> std::uint64_t {
@@ -20889,7 +20907,7 @@ private:
                                    !realigned_local_frame && !dynamic_stack);
         // The probe program has its own pushes and unwind transitions.
         // Keep its move slots in the established probing layout.
-        if (pushed != 0 && offset + pushed > 4088U)
+        if (pushed != 0 && offset + pushed > max_unprobed_frame_storage)
             pushed = place_frame(false, false);
         const bool coff =
             subtarget_.object_format() == ObjectFormat::Coff;
