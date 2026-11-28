@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <map>
 #include <unordered_map>
 
 namespace cross::linker {
@@ -40,6 +41,172 @@ private:
     std::span<const std::uint8_t> bytes_;
     bool big_;
 };
+
+// Assemblers collect records from multiple text sections in a single
+// .eh_frame or .pdr. The relocation on the initial PC identifies the code
+// even when section names repeat and the records use REL addends.
+void group_descriptors(InputFile& file, std::size_t index) {
+    auto& source = *file.sections[index];
+    const bool unwind = source.name == ".eh_frame";
+    if (!unwind && !(file.object.machine == em_mips && source.name == ".pdr")) return;
+    if (!source.image_group.empty() || source.data.empty()) return;
+
+    std::vector<assembler::Relocation> relocations = source.relocations;
+    std::stable_sort(relocations.begin(), relocations.end(),
+                     [](const auto& a, const auto& b) { return a.offset < b.offset; });
+    const Reader reader(source.data, file.object.big_endian);
+    struct Record {
+        std::size_t start, size, first_relocation, end_relocation;
+        std::optional<std::size_t> cie;
+    };
+    std::vector<Record> records;
+    std::unordered_map<std::size_t, std::size_t> cies;
+    std::map<std::string_view, std::vector<std::size_t>> owners;
+    std::size_t rel = 0;
+    std::size_t terminators = 0;
+    for (std::size_t at = 0; at < source.data.size();) {
+        std::size_t size = 32;
+        std::optional<std::size_t> cie;
+        bool code_record = true;
+        if (unwind) {
+            if (!reader.contains(at, 4)) return;
+            size = 4ULL + reader.u32(at);
+            if (size == 4) {
+                terminators = source.data.size() - at;
+                if (terminators % 4 || !std::all_of(source.data.begin() + static_cast<std::ptrdiff_t>(at), source.data.end(),
+                                                     [](auto byte) { return byte == 0; })) return;
+                break;
+            }
+            if (size < 8 || !reader.contains(at, size)) return;
+            const auto back = reader.u32(at + 4);
+            if (back == 0) {
+                cies.emplace(at, records.size());
+                code_record = false;
+            } else {
+                if (back > at + 4) return;
+                const auto found = cies.find(at + 4 - back);
+                if (found == cies.end()) return;
+                cie = found->second;
+            }
+        }
+        if (!reader.contains(at, size)) return;
+        const auto first = rel;
+        while (rel < relocations.size() && relocations[rel].offset < at + size) ++rel;
+        std::string_view owner;
+        if (code_record) {
+            const auto pc = at + (unwind ? 8 : 0);
+            const auto addresses = std::span(relocations).subspan(first, rel - first);
+            const auto address = std::find_if(addresses.begin(), addresses.end(), [&](const auto& entry) {
+                return entry.offset == pc && entry.type != 0 && entry.symbol.value != 0;
+            });
+            if (address == addresses.end()) return;
+            const auto shndx = file.symbols[address->symbol.value].shndx;
+            if (shndx >= file.sections.size() || !file.sections[shndx] ||
+                !(file.sections[shndx]->flags & elf::shf_execinstr)) return;
+            owner = file.sections[shndx]->image_group;
+            auto& members = owners[owner];
+            if (cie) members.push_back(*cie);
+            members.push_back(records.size());
+        }
+        records.push_back({at, size, first, rel, cie});
+        at += size;
+    }
+    if (owners.empty() || rel != relocations.size()) return;
+    if (owners.size() == 1) {
+        source.image_group = owners.begin()->first;
+        return;
+    }
+
+    // A hand-authored table may expose an address into the original byte
+    // stream. Only partition independently movable assembler records.
+    for (const auto& section : file.sections) {
+        if (section && std::any_of(section->relocations.begin(), section->relocations.end(),
+                [&](const auto& entry) {
+                    return entry.symbol.value && file.symbols[entry.symbol.value].shndx == index;
+                })) return;
+    }
+
+    // Mapping symbols and labels within an FDE move with that record.
+    std::unordered_map<std::size_t, std::vector<std::size_t>> labels;
+    for (std::size_t i = 0; i < file.symbols.size(); ++i) {
+        const auto& symbol = file.symbols[i];
+        if (symbol.shndx != index || symbol.type == elf::stt_section) continue;
+        const auto beyond = std::upper_bound(records.begin(), records.end(), symbol.value,
+            [](auto address, const Record& record) { return address < record.start; });
+        if (beyond == records.begin()) return;
+        const auto& record = *std::prev(beyond);
+        if (symbol.value >= record.start + record.size ||
+            symbol.size > record.start + record.size - symbol.value) return;
+        const auto member = static_cast<std::size_t>(std::prev(beyond) - records.begin());
+        labels[member].push_back(i);
+    }
+
+    struct MovedLabel {
+        std::size_t symbol;
+        std::uint32_t section;
+        std::uint64_t value;
+    };
+    std::vector<MovedLabel> moved_labels;
+    std::vector<std::unique_ptr<InputSection>> parts;
+    for (auto& [name, members] : owners) {
+        auto part = std::make_unique<InputSection>();
+        part->file = &file;
+        part->group = source.group;
+        part->name = source.name;
+        part->type = source.type;
+        part->flags = source.flags;
+        part->alignment = source.alignment;
+        part->entry_size = source.entry_size;
+        part->rela = source.rela;
+        part->image_group = name;
+        std::sort(members.begin(), members.end());
+        members.erase(std::unique(members.begin(), members.end()), members.end());
+        std::unordered_map<std::size_t, std::size_t> offsets;
+        for (const auto member : members) {
+            const auto& record = records[member];
+            const auto offset = part->data.size();
+            offsets.emplace(member, offset);
+            if (const auto found = labels.find(member); found != labels.end()) {
+                const auto shndx = parts.empty() ? index : file.sections.size() + parts.size() - 1;
+                for (auto symbol : found->second)
+                    moved_labels.push_back({symbol, static_cast<std::uint32_t>(shndx),
+                        offset + (file.symbols[symbol].value - record.start)});
+            }
+            const auto bytes = std::span(source.data).subspan(record.start, record.size);
+            part->data.insert(part->data.end(), bytes.begin(), bytes.end());
+            if (record.cie) {
+                const auto back = offset + 4 - offsets.at(*record.cie);
+                for (unsigned i = 0; i < 4; ++i)
+                    part->data[offset + 4 + i] = static_cast<std::uint8_t>(
+                        back >> (8 * (file.object.big_endian ? 3 - i : i)));
+            }
+            for (auto r = record.first_relocation; r < record.end_relocation; ++r) {
+                auto moved = relocations[r];
+                moved.offset = offset + (moved.offset - record.start);
+                part->relocations.push_back(moved);
+            }
+        }
+        part->data.resize(part->data.size() + terminators);
+        part->size = part->data.size();
+        parts.push_back(std::move(part));
+    }
+    std::unordered_map<std::size_t, unsigned> copies;
+    for (const auto& label : moved_labels)
+        if (++copies[label.symbol] > 1 && file.symbols[label.symbol].binding != elf::stb_local) return;
+    for (const auto& label : moved_labels) {
+        auto symbol = file.symbols[label.symbol];
+        symbol.shndx = label.section;
+        symbol.value = label.value;
+        if (--copies[label.symbol] == 0) file.symbols[label.symbol] = std::move(symbol);
+        else file.symbols.push_back(std::move(symbol));
+    }
+    file.sections[index] = std::move(parts.front());
+    for (std::size_t i = 1; i < parts.size(); ++i) {
+        if (const auto group = parts[i]->group)
+            file.groups[*group].members.push_back(static_cast<std::uint32_t>(file.sections.size()));
+        file.sections.push_back(std::move(parts[i]));
+    }
+}
 
 struct SectionHeader {
     std::uint32_t name{};
@@ -442,6 +609,10 @@ std::unique_ptr<InputFile> read_object(std::span<const std::uint8_t> bytes, std:
             if (next == section->data.size()) break;
         }
         section.reset();
+    }
+    if (file->has_image_groups) {
+        for (std::size_t i = 0; i < count; ++i)
+            if (file->sections[i]) group_descriptors(*file, i);
     }
     return file;
 }

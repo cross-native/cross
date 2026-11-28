@@ -2788,6 +2788,19 @@ if(BUILD_TESTING)
     set_tests_properties(cross_mips_assembler_linkers PROPERTIES
         LABELS "feature.assembler;arch.mips;backend.native;check.compile;endian.big;endian.little")
     # cc groups linked by an image script into a main image and an overlay.
+    add_executable(cross_group_descriptors_test test/linker/images_groups/descriptors.cpp)
+    target_link_libraries(cross_group_descriptors_test PRIVATE cross_linker)
+    foreach(triple IN ITEMS x86_64-unknown-linux-gnu aarch64-none-elf mips-unknown-elf mipsel-unknown-elf
+                            mips64-unknown-elf mips64el-unknown-elf)
+        string(REGEX MATCH "^(x86_64|mips|aarch64)" arch "${triple}")
+        add_test(NAME cross_group_descriptors_${triple}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DLD=$<TARGET_FILE:cross_ld>
+                    -DCHECK=$<TARGET_FILE:cross_group_descriptors_test>
+                    -DTRIPLE=${triple} -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/group-descriptors/${triple}
+                    -P "${CMAKE_SOURCE_DIR}/test/linker/images_groups/descriptors.cmake")
+        set_tests_properties(cross_group_descriptors_${triple} PROPERTIES
+            LABELS "check.compile;arch.${arch};feature.linker;feature.groups;feature.unwind")
+    endforeach()
     add_test(NAME cross_mips_linker_images_groups
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc> -DLD=$<TARGET_FILE:cross_ld>

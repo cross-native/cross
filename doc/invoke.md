@@ -98,15 +98,15 @@ One object holds every group. The sections of a group keep their usual names
 but are distinct from the same-named sections of the other groups (in
 assembly, GNU `as`'s `.section NAME,FLAGS,TYPE,unique,N`), and a
 `.cross.groups` section lists the sections of each named group
-([targets.md](targets.md#object-formats)), which `ld` reads; the default
-group's sections are those it does not list. With `-g`, each group's
-debugging information is a compilation unit of its own, named after the
-group's first input, and the units share the object's line table. Patch
+([targets.md](targets.md#object-formats)). The linker reads this table and
+attributes assembler-generated unwind and MIPS procedure records to the
+groups of their functions. With `-g`, each group's debugging information
+is a compilation unit named after its first input. These units share the
+object's line table. Patch
 labels are numbered per primary input. Primary paths have reserved line-table
 indices. Assembly for included paths uses stable file keys in multi-unit
-output. Named
-groups need an ELF target, and `-emit-llvm` and `-emit-gimple` take only the
-default group.
+output. Named groups need an ELF target, and `-emit-llvm` and `-emit-gimple`
+take only the default group.
 
 `@FILE` reads arguments from a response file, as GCC does: they are separated
 by whitespace, single or double quotes group characters, a backslash escapes
@@ -900,8 +900,12 @@ selects every group. Without a prefix, a description selects the group named
 like its image, or the default group if no such group exists. Inputs without
 a group belong to the default group. An object's non-allocated, excluded
 `.cross.groups` table gives the groups of its sections and takes precedence
-over a `NAME=FILE` input prefix; sections absent from that table belong to
-the default group. A relocatable link preserves the table. Each input section
+over a `NAME=FILE` input prefix. For unlisted assembler-generated
+`.eh_frame` and MIPS `.pdr` records, the initial-PC relocation identifies
+the function's group. When one section describes several groups, each
+receives its records and the common unwind entries they reference. Other
+unlisted sections belong to the default group. A relocatable link records
+the resulting section ownership in its table. Each input section
 is placed by its first match in script order. A surviving allocated input
 section that no description places is an error naming the section; empty
 sections, notes, and processor-specific metadata sections such as MIPS
