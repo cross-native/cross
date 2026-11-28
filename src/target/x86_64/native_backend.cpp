@@ -2210,8 +2210,9 @@ private:
                 const auto& input = value_.operands[1];
                 if (const auto* immediate = std::get_if<machine::ImmediateOperand>(&input)) {
                     if (masked) bits = masked_test_bits(bits, *immediate);
-                    if (op == Op::ScalarSelectTest && immediate->value == 0 && immediate->high == 0 &&
-                        (predicate == Op::CmpSlt || predicate == Op::CmpSge)) {
+                    // For integer predicates, CMP reg, 0 and TEST reg, reg
+                    // produce the same condition flags.
+                    if (!test && immediate->value == 0 && immediate->high == 0) {
                         test = true;
                     } else {
                         right = imm(immediate->value, (op == Op::ScalarSelectTest ? source.mode.bits : bits) == 64);

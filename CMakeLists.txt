@@ -7905,6 +7905,25 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/raw/raw_static_object_errors.cmake")
     set_tests_properties(cross_raw_static_object_diagnostics PROPERTIES
         LABELS "check.compile;diagnostics;arch.x86_64;backend.native;feature.raw")
+    add_test(NAME cross_x86_64_zero_test_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/x86_zero_test.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/x86-zero-test-codegen
+                -P "${CMAKE_SOURCE_DIR}/test/backend/native/x86_zero_test.cmake")
+    set_tests_properties(cross_x86_64_zero_test_codegen PROPERTIES
+        LABELS "check.compile;arch.x86_64;backend.native;feature.optimization;opt.O2")
+    add_test(NAME cross_runtime_x86_64_zero_test
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/x86_zero_test.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-x86-zero-test
+                -DENTRY=test_entry -DEXPECTED=0
+                "-DCC_FLAGS=-O2;-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+    set_tests_properties(cross_runtime_x86_64_zero_test PROPERTIES
+        LABELS "check.runtime;arch.x86_64;backend.native;feature.optimization;opt.O2")
     # RAX and RCX as ordinary allocation colors under pressure.
     foreach(scratch_mode O0 O1 O2 O3 Os Oz O2-avx2 O2-no-register-allocation)
         string(REGEX MATCH "^O[0-9sz]" scratch_level "${scratch_mode}")
