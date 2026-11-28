@@ -23157,7 +23157,7 @@ public:
                 static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(value.operands.back()).value) : 0;
             access(def(), def().mode.bits, true, false,
                    {use(), 0, machine::LiteralPoolOperand{
-                       std::get<machine::ImmediateOperand>(value.operands.front()), relocation_id(reloc), offset, true}});
+                       std::get<machine::ImmediateOperand>(value.operands.front()), relocation_id(reloc), offset, machine::LiteralPoolKind::Floating}});
         } else if (op == O::GlobalAddress || op == O::LabelAddress || (op >= O::GlobalLoadSigned && op <= O::FglobalStore)) {
             global(op);
         } else if (op == O::IndexedAddress || (op >= O::IndexedLoadSigned && op <= O::FindexedLoad)) {
@@ -23721,7 +23721,7 @@ private:
     void relocation_word(O op) {
         const auto& operand = value_->operands.front();
         const auto* imm = std::get_if<machine::ImmediateOperand>(&operand);
-        const Reference expr = imm ? Reference{machine::LiteralPoolOperand{*imm, {}, 0, true}}
+        const Reference expr = imm ? Reference{machine::LiteralPoolOperand{*imm, {}, 0, machine::LiteralPoolKind::Floating}}
                                    : Reference{referenced_symbol(operand)};
         const auto dst = def();
         if (op == O::LuiHi || op == O::GlobalHigh || op == O::LuiHighest) {
@@ -30215,7 +30215,7 @@ bool AssemblyEmitter::print_data_words(const machine::Function& function, const 
             if (symbol) {
                 field = symbol_expression(*symbol);
             } else {
-                field = pool->floating ? float_literal(function, pool->value).label
+                field = pool->kind == machine::LiteralPoolKind::Floating ? float_literal(function, pool->value).label
                                        : integer_literal(function, pool->value).label;
                 if (pool->addend)
                     field += (pool->addend > 0 ? "+" : "") + std::to_string(pool->addend);

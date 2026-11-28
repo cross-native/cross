@@ -224,8 +224,14 @@ private:
             offset(symbol->addend);
             relocation(symbol->relocation);
         } else if (const auto* pool = std::get_if<machine::LiteralPoolOperand>(&value)) {
-            out_ << (pool->floating ? "float-pool(" : "integer-pool(");
+            switch (pool->kind) {
+            case machine::LiteralPoolKind::Integer: out_ << "integer-pool("; break;
+            case machine::LiteralPoolKind::Floating: out_ << "float-pool("; break;
+            case machine::LiteralPoolKind::Vector: out_ << "vector-pool("; break;
+            case machine::LiteralPoolKind::BytePattern: out_ << "byte-pattern-pool("; break;
+            }
             immediate(pool->value);
+            for (const auto word : pool->trailing_words) out_ << ',' << word;
             out_ << ')';
             offset(pool->addend);
             relocation(pool->relocation);

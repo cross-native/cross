@@ -205,12 +205,16 @@ struct FrameAddressOperand {
     friend bool operator==(const FrameAddressOperand&, const FrameAddressOperand&) = default;
 };
 
+enum class LiteralPoolKind { Integer, Floating, Vector, BytePattern };
+
 // A pool reference keeps the literal bits until emission interns the symbol.
 struct LiteralPoolOperand {
     ImmediateOperand value;
     TargetRelocationId relocation{};
     std::int64_t addend{};
-    bool floating{};
+    LiteralPoolKind kind{LiteralPoolKind::Integer};
+    // For vector entries wider than the two words in value.
+    std::vector<std::uint64_t> trailing_words{};
     friend bool operator==(const LiteralPoolOperand&, const LiteralPoolOperand&) = default;
 };
 

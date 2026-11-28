@@ -9,6 +9,7 @@
 #include "backend/native/debug_info.hpp"
 #include "backend/native/frame_cfi.hpp"
 #include "backend/native/jump_tables.hpp"
+#include "backend/native/literal_pool.hpp"
 #include "backend/native/machine_liveness.hpp"
 #include "backend/native/machine_pass.hpp"
 #include "backend/native/machine_transform.hpp"
@@ -1424,6 +1425,15 @@ machine::Instruction layout_branch(const machine::Instruction& source, machine::
     return selected;
 }
 
+machine::LiteralPoolOperand scalar_literal(machine::ImmediateOperand value) {
+    return {value, {}, 0, machine::LiteralPoolKind::Floating};
+}
+
+machine::LiteralPoolOperand swap16_literal(std::uint16_t bits) {
+    return {{0x0607040502030001ULL, 0x0e0f0c0d0a0b0809ULL, {bits}},
+            {}, 0, machine::LiteralPoolKind::BytePattern};
+}
+
 class SimdSelection {
     using Reg = machine::Register;
     using Mode = machine::IntegerMode;
@@ -1554,17 +1564,30 @@ public:
         return true;
     }
 
-    void vector_literal(std::size_t pool_index) {
+    void vector_literal() {
         const auto target = value_.defs.front();
         const auto bits = static_cast<unsigned>(target.mode.bits);
         const auto width = color(target) ? bits : std::min(bits, memory_vector_width(subtarget_, target));
         const auto op = width == 512 ? Op::VectorLiteralVmovdqu64 :
             width == 256 || avx() ? Op::VectorLiteralVmovdqu : Op::VectorLiteralMovdqu;
-        code_.emplace_back(value_).defs.clear(); // Retain the bytes as a pool record.
+        machine::LiteralPoolOperand literal{{}, {}, 0, machine::LiteralPoolKind::Vector};
+        std::vector<std::uint64_t> words;
+        unsigned offset = 0;
+        for (std::size_t i = 0; i + 1 < value_.operands.size(); ++i) {
+            const auto& lane = std::get<machine::ImmediateOperand>(value_.operands[i]);
+            for (unsigned byte = 0; byte < lane.mode.bits / 8U; ++byte, ++offset) {
+                if (offset % 8U == 0) words.push_back(0);
+                words.back() |= ((lane.value >> (8U * byte)) & 255U) << (8U * (offset % 8U));
+            }
+        }
+        literal.value = {words.front(), words.size() > 1 ? words[1] : 0,
+                         {static_cast<std::uint16_t>(offset * 8U)}};
+        if (words.size() > 2) literal.trailing_words.assign(words.begin() + 2, words.end());
         const auto start = code_.size();
         for (unsigned chunk = 0; chunk < bits / width; ++chunk) {
             const auto work = resident(target, width).value_or(xmm(0, width));
-            form(op, {imm(pool_index), imm(chunk * (width / 8U))}, r(work)).may_load = true;
+            literal.addend = chunk * (width / 8U);
+            form(op, {literal}, r(work));
             store_vector(target, work, chunk);
         }
         bind_result(start);
@@ -1635,7 +1658,7 @@ public:
                 float_zero(dest, literal.mode.bits);
             } else {
                 form(literal.mode.bits == 32 ? Op::SimdLiteralLoadSs : Op::SimdLiteralLoadSd,
-                     {literal}, r(dest)).may_load = true;
+                     {scalar_literal(literal)}, r(dest));
             }
         } else if (op == Op::Sext || op == Op::Zext || op == Op::Trunc || op == Op::Reinterpret) {
             scalar_cast(zero_extended);
@@ -1913,7 +1936,7 @@ private:
             const auto literal = literal_pool && !from ? rematerialized_immediate(function_, source) : nullptr;
             const auto output = to ? r(view(*to, bits)) : Operand{slot(target, bits)};
             if (literal && literal->value) {
-                form(bits == 64 ? Op::ScalarLiteralMovq : Op::ScalarLiteralMovl, {*literal}, output).may_load = true;
+                form(bits == 64 ? Op::ScalarLiteralMovq : Op::ScalarLiteralMovl, {scalar_literal(*literal)}, output);
             } else {
                 const bool simd_operand = (from && floating(source)) || (to && floating(target));
                 const auto op = bits == 64 ? Op::SimdMovq : simd_operand ? Op::SimdMovd : Op::SimdMovl;
@@ -2111,7 +2134,7 @@ private:
                 right = r(left);
             } else if (const auto* immediate = literal(rhs);
                        literal_pool && !color(rhs) && immediate && immediate->value) {
-                right = *immediate;
+                right = scalar_literal(*immediate);
             } else {
                 const auto scratch = literal(rhs) && left.id != xmm(2).id ? 2U : 1U;
                 const auto reg = color(rhs).value_or(xmm(scratch, bits));
@@ -2126,7 +2149,7 @@ private:
             inst.uses.push_back(*address->index);
             inst.operands.insert(inst.operands.begin() + 1, {r(*address->index), address->scale});
         }
-        inst.may_load |= value_.may_load || std::holds_alternative<machine::ImmediateOperand>(right);
+        inst.may_load |= value_.may_load;
         inst.may_trap = value_.may_trap;
         store_float(target, dest);
     }
@@ -3169,6 +3192,7 @@ private:
                 inst.uses.push_back(reg->value);
             if (std::holds_alternative<machine::StackSlotOperand>(input) ||
                 std::holds_alternative<machine::SymbolOperand>(input) ||
+                std::holds_alternative<machine::LiteralPoolOperand>(input) ||
                 std::holds_alternative<machine::AbiStackOperand>(input)) inst.may_load = true;
             if (const auto* address = std::get_if<machine::FrameAddressOperand>(&input)) {
                 inst.uses.push_back(address->base);
@@ -3274,7 +3298,7 @@ private:
                                 : (avx() ? Op::SimdVxorpd : Op::SimdXorpd), reg, avx());
             } else {
                 form(bits == 32 ? Op::SimdLiteralLoadSs : Op::SimdLiteralLoadSd,
-                     {*literal}, r(reg)).may_load = true;
+                     {scalar_literal(*literal)}, r(reg));
             }
         } else {
             form(bits == 32 ? Op::SimdMovss : Op::SimdMovsd,
@@ -3477,13 +3501,13 @@ private:
             const auto destination = resident(target, width).value_or(xmm(2, width));
             for (unsigned chunk = 0; chunk < target.mode.bits / width; ++chunk) {
                 form(width == 512 ? Op::SimdSwapVmovdqu64 : avx() ? Op::SimdSwapVmovdqu : Op::SimdSwapMovdqu,
-                     {}, r(destination)).may_load = true;
+                     {swap16_literal(width)}, r(destination));
                 store_vector(target, destination, chunk);
             }
             return;
         }
 
-        step(Op::SimdSwapLiteralAnchor).operands = {imm(target.mode.bits / 8U)};
+        step(Op::SimdSwapLiteralAnchor).operands = {swap16_literal(target.mode.bits)};
         const auto preferred = preferred_vector_width(options_);
         const auto width = preferred >= 512 && target.mode.bits >= 512 &&
                             subtarget_.has_feature(Feature::Avx512bw) ? 512U
@@ -3502,9 +3526,9 @@ private:
                 if (vex) form(Op::SimdVpshufb, {r(mask), r(input)}, r(destination));
                 else form(Op::SimdPshufb, {r(mask)}, r(destination), true);
             } else {
-                auto& permute = vex ? form(Op::SimdSwapVpshufb, {r(input)}, r(destination))
-                                    : form(Op::SimdSwapPshufb, {}, r(destination), true);
-                permute.may_load = true;
+                const auto literal = swap16_literal(width);
+                if (vex) form(Op::SimdSwapVpshufb, {literal, r(input)}, r(destination));
+                else form(Op::SimdSwapPshufb, {literal}, r(destination), true);
             }
             store_vector(target, destination, chunk);
         }
@@ -3569,11 +3593,11 @@ private:
                                          options_.code_model != CodeModel::Large;
         if (shape.floating && constant && constant->value && can_address_literal && !wide) {
             auto& anchor = step(Op::SimdLiteralAnchor);
-            anchor.operands = {*constant};
+            anchor.operands = {scalar_literal(*constant)};
         }
         if (shape.floating && wide && literal && literal->value && can_address_literal) {
             form(bits == 32 ? Op::SimdLiteralBroadcastSs : Op::SimdLiteralBroadcastSd,
-                 {*literal}, r(destination)).may_load = true;
+                 {scalar_literal(*literal)}, r(destination));
         } else {
             if (constant) {
                 const auto integer = gpr("rax", bits == 64 ? 64 : 32);
@@ -4406,7 +4430,7 @@ private:
             } else if ((cached || size) && options_.code_model != CodeModel::Medium &&
                        options_.code_model != CodeModel::Large) {
                 form(single ? Op::SimdLiteralLoadSs : Op::SimdLiteralLoadSd,
-                     {literal}, r(dest)).may_load = true;
+                     {scalar_literal(literal)}, r(dest));
             } else {
                 const auto work = view(rax, bits);
                 form(single ? Op::SimdMovl : Op::SimdMovabsq, {imm(literal.value)}, r(work));
@@ -19259,7 +19283,7 @@ private:
                         } else if (const auto color = assigned(rhs)) {
                             right_reg = *color;
                         } else if (const auto* immediate = literal(rhs); immediate && immediate->value) {
-                            right = *immediate;
+                            right = scalar_literal(*immediate);
                             operation.may_load = true;
                         } else if (literal(rhs)) {
                             right_reg = assigned(place(rhs, left == fp("xmm2") ? fp("xmm1") : fp("xmm2")));
@@ -21411,8 +21435,9 @@ public:
         }
         for (auto& function : module_.functions) {
             next_label_ = 0;
-            collect_float_literals(function);
-            collect_vector_literals(function);
+            const auto& entity = hir_.function(function.source);
+            literal_pool_.prepare(function, entity, label_prefix(function),
+                                  !entity.section && own_section(entity), !absolute_data_model());
             emitted_tables_.clear();
             for (const auto id : function.layout)
                 for (const auto& op : function.blocks[id.value].instructions)
@@ -21420,7 +21445,8 @@ public:
                         emitted_tables_.push_back(*std::get<machine::SymbolOperand>(op.operands.front()).jump_table);
             stack_usage_ = {};
             emit_function(function);
-            emit_read_only_data(function);
+            if (literal_pool_.emit(output_, format_, options_, diagnostics_, !emitted_tables_.empty()))
+                emit_jump_tables(function);
             result.functions.push_back({function.source, output_.str(), stack_usage_});
             output_.str({});
         }
@@ -22291,16 +22317,6 @@ private:
                                    ? cfi_body_ : frame_cfi().entry());
     }
 
-    struct FloatLiteral {
-        machine::ImmediateOperand immediate;
-        std::string label;
-    };
-
-    struct VectorLiteral {
-        std::vector<std::uint8_t> bytes;
-        std::string label;
-    };
-
     struct DeferredEdgeStub {
         machine::BlockId block;
         machine::BlockId predecessor;
@@ -22566,8 +22582,6 @@ private:
     }
 
     void select_vector_literals(machine::Function& function) {
-        collect_vector_literals(function);
-        if (vector_literals_.empty()) return;
         const auto homes = spill_slots(function);
         for (auto& block : function.blocks) {
             if (std::ranges::none_of(block.instructions, [](const auto& op) {
@@ -22577,8 +22591,7 @@ private:
             code.reserve(block.instructions.size());
             for (auto& op : block.instructions) {
                 if (op.opcode == Opcode::Vconstant) {
-                    const auto index = static_cast<std::size_t>(find_vector_literal(op) - vector_literals_.data());
-                    SimdSelection(function, subtarget_, options_, homes, op, code).vector_literal(index);
+                    SimdSelection(function, subtarget_, options_, homes, op, code).vector_literal();
                 } else {
                     code.push_back(std::move(op));
                 }
@@ -22643,134 +22656,6 @@ private:
         }
     }
 
-    unsigned byte_swap_literal_bytes_{};
-
-    static bool same_immediate(const machine::ImmediateOperand& left,
-                               const machine::ImmediateOperand& right) {
-        return left.value == right.value && left.high == right.high &&
-               left.mode == right.mode && left.is_signed == right.is_signed;
-    }
-
-    const FloatLiteral* find_float_literal(
-        const machine::ImmediateOperand& immediate) const {
-        const auto find = [&](const std::vector<FloatLiteral>& literals)
-            -> const FloatLiteral* {
-            const auto found = std::find_if(
-                literals.begin(), literals.end(),
-                [&](const FloatLiteral& candidate) {
-                    return same_immediate(candidate.immediate, immediate);
-                });
-            return found == literals.end() ? nullptr : &*found;
-        };
-        const auto* found = find(float_literals_);
-        return found || !shared_literals_ ? found : find(*shared_literals_);
-    }
-
-    // The literals of one function that no earlier function of its unit
-    // placed in the shared read-only section, wider first so that none
-    // needs padding.
-    void collect_float_literals(const machine::Function& function) {
-        float_literals_.clear();
-        const auto& entity = hir_.function(function.source);
-        shared_literals_ = entity.section || !own_section(entity)
-            ? &unit_literals_[entity.unit_index] : nullptr;
-        if (absolute_data_model()) return;
-        const auto add = [&](const machine::ImmediateOperand& immediate) {
-            if (immediate.value == 0 ||
-                (immediate.mode.bits != 32 &&
-                 immediate.mode.bits != 64) ||
-                find_float_literal(immediate)) {
-                return;
-            }
-            float_literals_.push_back({immediate, {}});
-        };
-        for (const auto& immediate : function.rematerialized_immediates) {
-            if (immediate) add(*immediate);
-        }
-        for (const auto& block : function.blocks) {
-            for (const auto& instruction : block.instructions) {
-                if (instruction.opcode == Opcode::SimdLiteralAnchor ||
-                    instruction.opcode == Opcode::SimdLiteralBroadcastSs ||
-                    instruction.opcode == Opcode::SimdLiteralBroadcastSd ||
-                    instruction.opcode == Opcode::SimdLiteralLoadSs ||
-                    instruction.opcode == Opcode::SimdLiteralLoadSd)
-                    add(std::get<machine::ImmediateOperand>(instruction.operands.front()));
-            }
-        }
-        std::stable_sort(
-            float_literals_.begin(), float_literals_.end(),
-            [](const FloatLiteral& left, const FloatLiteral& right) {
-                return left.immediate.mode.bits >
-                       right.immediate.mode.bits;
-            });
-        for (std::size_t index = 0; index < float_literals_.size(); ++index) {
-            float_literals_[index].label =
-                label_prefix(function) + ".float." + std::to_string(index);
-        }
-        if (shared_literals_) {
-            shared_literals_->insert(shared_literals_->end(),
-                                     float_literals_.begin(),
-                                     float_literals_.end());
-        }
-    }
-
-    // The little-endian bytes of a vector constant's lanes.
-    static std::vector<std::uint8_t> vector_literal_bytes(
-        const machine::Instruction& value) {
-        std::vector<std::uint8_t> bytes;
-        for (std::size_t index = 0; index + 1U < value.operands.size();
-             ++index) {
-            const auto* lane =
-                std::get_if<machine::ImmediateOperand>(&value.operands[index]);
-            if (!lane) continue;
-            for (unsigned byte = 0; byte < lane->mode.bits / 8U; ++byte) {
-                bytes.push_back(
-                    static_cast<std::uint8_t>(lane->value >> (byte * 8U)));
-            }
-        }
-        return bytes;
-    }
-
-    const VectorLiteral* find_vector_literal(
-        const machine::Instruction& value) const {
-        const auto bytes = vector_literal_bytes(value);
-        const auto found = std::find_if(
-            vector_literals_.begin(), vector_literals_.end(),
-            [&](const VectorLiteral& literal) { return literal.bytes == bytes; });
-        return found == vector_literals_.end() ? nullptr : &*found;
-    }
-
-    void collect_vector_literals(const machine::Function& function) {
-        byte_swap_literal_bytes_ = 0;
-        swap16_label_ = label_prefix(function) + ".swap16";
-        vector_literals_.clear();
-        for (const auto& block : function.blocks) {
-            for (const auto& instruction : block.instructions) {
-                if (instruction.opcode == Opcode::Vconstant &&
-                    !find_vector_literal(instruction)) {
-                    vector_literals_.push_back(
-                        {vector_literal_bytes(instruction),
-                         label_prefix(function) + ".vector." +
-                             std::to_string(vector_literals_.size())});
-                }
-                if (instruction.opcode == Opcode::SimdSwapLiteralAnchor)
-                    byte_swap_literal_bytes_ = std::max(byte_swap_literal_bytes_,
-                        static_cast<unsigned>(std::get<machine::ImmediateOperand>(
-                            instruction.operands.front()).value));
-            }
-        }
-    }
-
-    std::optional<std::string> float_literal_memory(
-        const machine::ImmediateOperand& immediate) const {
-        if (absolute_data_model() || immediate.value == 0) {
-            return std::nullopt;
-        }
-        const auto* literal = find_float_literal(immediate);
-        return literal ? std::optional(literal->label + "(%rip)")
-                       : std::nullopt;
-    }
-
     // A function in a section named after its link name.
     bool own_section(const hir::Function& entity) const {
         return options_.function_sections || entity.retain ||
@@ -22778,63 +22663,7 @@ private:
                entity.temperature != hir::FunctionTemperature::Normal;
     }
 
-    // The function's byte-swap table, literals, and jump tables follow it,
-    // most aligned first.
-    void emit_read_only_data(const machine::Function& function) {
-        if (byte_swap_literal_bytes_ == 0 && float_literals_.empty() &&
-            vector_literals_.empty() && emitted_tables_.empty()) {
-            return;
-        }
-        const auto& entity = hir_.function(function.source);
-        std::string error;
-        const auto section = function_data_section_directive(
-            format_, function.symbol, !entity.section && own_section(entity),
-            entity.mergeable ? assembly_symbol(function.symbol) : std::string{},
-            error, options_.group_sections.get());
-        if (!section) {
-            diagnostics_.error(function.location, error);
-            return;
-        }
-        output_ << *section << '\n';
-        if (byte_swap_literal_bytes_ != 0) {
-            output_ << ".p2align "
-                    << (byte_swap_literal_bytes_ >= 64 ? 6
-                        : byte_swap_literal_bytes_ >= 32 ? 5 : 4)
-                    << '\n' << swap16_label_ << ":\n";
-            for (unsigned offset = 0; offset < byte_swap_literal_bytes_;
-                 offset += 16) {
-                output_ << "\t.byte 1,0,3,2,5,4,7,6,9,8,11,10,13,12,15,14\n";
-            }
-        }
-        // Wider first, aligned to their size, so that none needs padding.
-        auto vector_literals = vector_literals_;
-        std::stable_sort(vector_literals.begin(), vector_literals.end(),
-                         [](const VectorLiteral& left,
-                            const VectorLiteral& right) {
-                             return left.bytes.size() > right.bytes.size();
-                         });
-        for (const auto& literal : vector_literals) {
-            const auto size = literal.bytes.size();
-            output_ << ".p2align " << (size >= 64 ? 6 : size >= 32 ? 5 : 4)
-                    << '\n' << literal.label << ":\n";
-            for (std::size_t offset = 0; offset < size; offset += 8) {
-                std::uint64_t quad{};
-                for (std::size_t byte = 0; byte < 8 && offset + byte < size;
-                     ++byte) {
-                    quad |= static_cast<std::uint64_t>(literal.bytes[offset + byte])
-                            << (byte * 8U);
-                }
-                output_ << "\t.quad " << quad << '\n';
-            }
-        }
-        for (const auto& literal : float_literals_) {
-            output_ << ".p2align "
-                    << (literal.immediate.mode.bits == 32 ? 2 : 3) << '\n'
-                    << literal.label << ":\n\t"
-                    << (literal.immediate.mode.bits == 32 ? ".long "
-                                                          : ".quad ")
-                    << literal.immediate.value << '\n';
-        }
+    void emit_jump_tables(const machine::Function& function) {
         if (!emitted_tables_.empty()) output_ << ".p2align 2\n";
         for (const auto index : emitted_tables_) {
             const auto label = jump_table_label(function, index);
@@ -24444,7 +24273,7 @@ private:
             if (value.kind != machine::InstructionKind::Target || phi_instruction(value)) return false;
             switch (decode_opcode(value.opcode)) {
             case Opcode::AtomicCompilerFence: case Opcode::IntrinsicNoop: case Opcode::LifetimeStart:
-            case Opcode::LifetimeEnd: case Opcode::Vconstant: case Opcode::SimdLiteralAnchor:
+            case Opcode::LifetimeEnd: case Opcode::SimdLiteralAnchor:
             case Opcode::SimdSwapLiteralAnchor: case Opcode::PatchFieldEnd: case Opcode::FrameLabels:
             case Opcode::FrameLabel: case Opcode::LateLabel: case Opcode::LayoutAlign:
             case Opcode::LayoutLabel: case Opcode::LayoutVexEncoding: case Opcode::LayoutStub:
@@ -24840,7 +24669,7 @@ private:
     // Selected SIMD operands are in assembly order. Indexed addresses
     // remain separate frame/base, index, scale and displacement operands.
     void emit_simd_form(const machine::Function& function, const machine::Instruction& value) {
-        enum class Layout { Plain, HighByte, Masked, Literal, FrameIndexed, Address, CompareAddress, X87Address, LeaIndexed, SwapMask, X87Binary, Condition, FloatBinary, VexFloatBinary, VectorLiteral };
+        enum class Layout { Plain, HighByte, Masked, FrameIndexed, Address, CompareAddress, X87Address, LeaIndexed, X87Binary, Condition, FloatBinary, VexFloatBinary };
         std::string_view mnemonic;
         Layout layout{};
         switch (decode_opcode(value.opcode)) {
@@ -24873,6 +24702,8 @@ private:
             return std::get<machine::ImmediateOperand>(value.operands[i]).value;
         };
         const auto render = [&](const machine::Operand& operand) -> std::string {
+            if (const auto* pool = std::get_if<machine::LiteralPoolOperand>(&operand))
+                return literal_pool_.reference(*pool) + "(%rip)";
             if (const auto* literal = std::get_if<machine::ImmediateOperand>(&operand))
                 return "$" + (literal->is_signed ? std::to_string(static_cast<std::int64_t>(literal->value))
                                                  : std::to_string(literal->value));
@@ -24910,14 +24741,6 @@ private:
         } else if (layout == Layout::Masked) {
             append(render_register(reg(0)));
             append(render_register(reg(1)) + " {" + render_register(reg(2)) + "} {z}");
-        } else if (layout == Layout::Literal) {
-            append(float_literal_memory(std::get<machine::ImmediateOperand>(value.operands.front())).value());
-            append(render_register(reg(1)));
-        } else if (layout == Layout::VectorLiteral) {
-            const auto offset = integer(1);
-            append(vector_literals_[integer(0)].label +
-                   (offset ? "+" + std::to_string(offset) : std::string{}) + "(%rip)");
-            append(render_register(reg(2)));
         } else if (layout == Layout::FrameIndexed) {
             const std::size_t at = value.may_store ? 1 : 0;
             const auto& slot = std::get<machine::StackSlotOperand>(value.operands[at]);
@@ -24975,8 +24798,6 @@ private:
                     count += 2;
                 }
                 append(name + ")");
-            } else if (const auto* literal = std::get_if<machine::ImmediateOperand>(&source)) {
-                append(float_literal_memory(*literal).value());
             } else {
                 append(render(source));
             }
@@ -24985,8 +24806,6 @@ private:
             append(render_register(reg(0)));
             append("%st");
         } else {
-            if (layout == Layout::SwapMask)
-                append(swap16_label_ + "(%rip)");
             for (const auto& operand : value.operands) append(render(operand));
         }
         if (layout == Layout::Condition) {
@@ -25273,8 +25092,6 @@ private:
             instruction("nop");
         } else if (value.opcode == Opcode::IntrinsicNoop) {
             return;
-        } else if (value.opcode == Opcode::Vconstant) {
-            return; // Literal-pool record.
         } else {
             diagnostics_.error(value.location, "unselected x86-64 operation '" +
                 std::string(opcode_name(value.opcode)) + "'");
@@ -25665,13 +25482,7 @@ private:
     native::CfiState cfi_body_;
     std::ostringstream output_;
     std::unordered_set<std::uint32_t> selected_patch_cells_;
-    std::vector<FloatLiteral> float_literals_;
-    // Literals in the shared read-only section by unit; functions of a unit
-    // there share them.
-    std::unordered_map<std::uint32_t, std::vector<FloatLiteral>> unit_literals_;
-    std::vector<FloatLiteral>* shared_literals_{};
-    std::string swap16_label_;
-    std::vector<VectorLiteral> vector_literals_;
+    native::LiteralPool literal_pool_;
     std::vector<std::uint32_t> emitted_tables_;
     std::uint32_t next_label_{};
     std::array<std::string, static_cast<unsigned>(FrameLabel::Count)> frame_labels_;

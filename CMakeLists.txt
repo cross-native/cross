@@ -253,6 +253,7 @@ add_library(cross_native_backend
     src/backend/native/data_emitter.cpp
     src/backend/native/frame_cfi.cpp
     src/backend/native/jump_tables.cpp
+    src/backend/native/literal_pool.cpp
     src/backend/native/machine_pass.cpp
     src/backend/native/machine_pipeline.cpp
     src/backend/native/machine_print.cpp
