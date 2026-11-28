@@ -68,12 +68,18 @@ struct allocated_aligned_float_cell [[aligned(64)]] {
     volatile f64 value;
 };
 
+// A fixed call clobbers the volatile colors, so the product needs a save.
+[[noinline, abi("ms_abi")]]
+u64 clobbering_integer_callee(in u64 value) {
+    return value + 1;
+}
+
 [[noinline]]
 global u64 allocated_aligned_split(in u64 left, in u64 right) {
     struct allocated_aligned_cell cell;
     u64 product = left * 7;
     cell.value = right;
-    return product + allocation_callee(cell.value);
+    return product + clobbering_integer_callee(cell.value);
 }
 
 [[noinline, abi("ms_abi")]]

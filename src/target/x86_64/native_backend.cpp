@@ -16980,80 +16980,6 @@ private:
         const auto* r9 = find_register_view("r9");
         const auto* r10 = find_register_view("r10");
         const auto* r11 = find_register_view("r11");
-        const bool rdx_color_safe = std::all_of(
-            current_.blocks.begin(), current_.blocks.end(),
-            [&](const machine::Block& block) {
-                return std::all_of(
-                    block.instructions.begin(), block.instructions.end(),
-                    [&](const machine::Instruction& instruction) {
-                        if (instruction.kind ==
-                            machine::InstructionKind::Call) {
-                            if (!instruction.direct_callee || !rdx) {
-                                return false;
-                            }
-                            const auto* dynamic = dynamic_plans_.find(
-                                *instruction.direct_callee);
-                            if (!dynamic || std::any_of(
-                                    instruction.clobbers.begin(),
-                                    instruction.clobbers.end(),
-                                    [&](const machine::Register& clobber) {
-                                        return clobber.kind ==
-                                                   machine::RegisterKind::Physical &&
-                                               clobber.id == rdx->storage_id;
-                                    })) {
-                                return false;
-                            }
-                            return std::none_of(
-                                dynamic->call.arguments.begin(),
-                                dynamic->call.arguments.end(),
-                                [&](const ArgumentAssignment& argument) {
-                                    return std::any_of(
-                                        argument.pieces.begin(),
-                                        argument.pieces.end(),
-                                        [&](const ValuePiece& piece) {
-                                            if (piece.location.kind !=
-                                                LocationKind::Register) {
-                                                return false;
-                                            }
-                                            const auto* endpoint =
-                                                find_register_view(
-                                                    piece.location.reg);
-                                            return endpoint &&
-                                                endpoint->storage_id ==
-                                                    rdx->storage_id;
-                                        });
-                                });
-                        }
-                        if (has_property(instruction.opcode,
-                                         OpcodeProperty::Atomic) ||
-                            has_property(instruction.opcode,
-                                         OpcodeProperty::Stack) ||
-                            has_property(instruction.opcode,
-                                         OpcodeProperty::Aggregate) ||
-                            has_property(instruction.opcode,
-                                         OpcodeProperty::Variadic)) {
-                            return false;
-                        }
-                        // Keep the existing palette boundary for functions
-                        // that may still need the legacy RDX scratch policy.
-                        if (rdx && fixed_arithmetic(instruction.opcode) &&
-                            std::ranges::any_of(instruction.defs, [&](auto def) {
-                                return def.id == rdx->storage_id;
-                            })) return false;
-                        return std::none_of(
-                                   instruction.defs.begin(),
-                                   instruction.defs.end(),
-                                   [](const machine::Register& reg) {
-                                       return reg.mode.bits > 64;
-                                   }) &&
-                               std::none_of(
-                                   instruction.uses.begin(),
-                                   instruction.uses.end(),
-                                   [](const machine::Register& reg) {
-                                       return reg.mode.bits > 64;
-                                   });
-                    });
-            });
         const auto safe_without_extra_integer_scratch =
             [&](const machine::Instruction& instruction) {
                 if (instruction.kind != machine::InstructionKind::Target) {
@@ -17347,46 +17273,6 @@ private:
                 }
                 return false;
             };
-        // Besides the leaf set, these expansions write RAX/RCX only as their
-        // own result or to stage a home-resident operand, which conditional
-        // effects cover during allocation. Every other expansion may write
-        // either register implicitly.
-        const auto scratch_only_for_homes =
-            [&](const machine::Instruction& instruction) {
-                if (leaf_scratch_free(instruction)) return true;
-                if (instruction.kind != machine::InstructionKind::Target ||
-                    has_operand_of_class(
-                        instruction, machine::VirtualRegisterClass::Memory)) {
-                    return false;
-                }
-                if (instruction.opcode == Opcode::Reinterpret) {
-                    return !has_operand_of_class(
-                        instruction, machine::VirtualRegisterClass::Floating);
-                }
-                return instruction.opcode == Opcode::IncomingLoad ||
-                       instruction.opcode == Opcode::OutgoingStore ||
-                       instruction.opcode == Opcode::PrepareCall ||
-                       instruction.opcode == Opcode::Zext ||
-                       instruction.opcode == Opcode::Sext ||
-                       instruction.opcode == Opcode::Trunc ||
-                       instruction.opcode == Opcode::Neg ||
-                       instruction.opcode == Opcode::Not ||
-                       instruction.opcode == Opcode::Iszero ||
-                       instruction.opcode == Opcode::StackAddress ||
-                       instruction.opcode == Opcode::LabelAddress ||
-                       instruction.opcode == Opcode::GlobalAddress ||
-                       instruction.opcode == Opcode::IndexedAddress ||
-                       instruction.opcode == Opcode::PointerLoad ||
-                       instruction.opcode == Opcode::PointerStore ||
-                       instruction.opcode == Opcode::FpointerLoad ||
-                       instruction.opcode == Opcode::FpointerStore ||
-                       instruction.opcode == Opcode::VbroadcastPointer ||
-                       instruction.opcode == Opcode::VlaneStorePointer ||
-                       instruction.opcode == Opcode::GlobalLoad ||
-                       instruction.opcode == Opcode::GlobalStore ||
-                       instruction.opcode == Opcode::FglobalLoad ||
-                       instruction.opcode == Opcode::FglobalStore;
-            };
         const auto stages_integer = [&](machine::Register reg) {
             return reg.kind == machine::RegisterKind::Virtual &&
                 current_.virtual_register_classes[reg.id] == machine::VirtualRegisterClass::Integer;
@@ -17395,7 +17281,55 @@ private:
             for (auto& instruction : block.instructions) {
                 auto* item = &instruction;
                 const bool phi = is_phi(*item);
-                const bool conditional = scratch_only_for_homes(*item);
+                const bool declared = leaf_scratch_free(*item);
+                const bool memory_class = has_operand_of_class(*item, machine::VirtualRegisterClass::Memory);
+                const bool conditional = declared ||
+                    (item->kind == machine::InstructionKind::Target && !memory_class &&
+                     ((item->opcode == Opcode::Reinterpret && !has_operand_of_class(
+                          *item, machine::VirtualRegisterClass::Floating)) ||
+                      item->opcode == Opcode::IncomingLoad ||
+                        item->opcode == Opcode::OutgoingStore ||
+                        item->opcode == Opcode::PrepareCall ||
+                        item->opcode == Opcode::Zext ||
+                        item->opcode == Opcode::Sext ||
+                        item->opcode == Opcode::Trunc ||
+                        item->opcode == Opcode::Neg ||
+                        item->opcode == Opcode::Not ||
+                        item->opcode == Opcode::Iszero ||
+                        item->opcode == Opcode::StackAddress ||
+                        item->opcode == Opcode::LabelAddress ||
+                        item->opcode == Opcode::GlobalAddress ||
+                        item->opcode == Opcode::IndexedAddress ||
+                        item->opcode == Opcode::PointerLoad ||
+                        item->opcode == Opcode::PointerStore ||
+                        item->opcode == Opcode::FpointerLoad ||
+                        item->opcode == Opcode::FpointerStore ||
+                        item->opcode == Opcode::VbroadcastPointer ||
+                        item->opcode == Opcode::VlaneStorePointer ||
+                        item->opcode == Opcode::GlobalLoad ||
+                        item->opcode == Opcode::GlobalStore ||
+                        item->opcode == Opcode::FglobalLoad ||
+                        item->opcode == Opcode::FglobalStore));
+                bool wide_form = false;
+                for (const auto* regs : {&item->defs, &item->uses}) {
+                    if (std::ranges::any_of(*regs, [](auto reg) { return reg.mode.bits > 64; })) {
+                        wide_form = true;
+                        break;
+                    }
+                }
+                // A selected fixed operand or call endpoint is already in
+                // the allocation problem. Legacy expansions that can still
+                // write RDX implicitly reserve it over their own operands.
+                if (rdx && !declared &&
+                    (memory_class || wide_form || item->kind == machine::InstructionKind::Call ||
+                     item->kind == machine::InstructionKind::IndirectBranch ||
+                     has_property(item->opcode, OpcodeProperty::Atomic) ||
+                     has_property(item->opcode, OpcodeProperty::Stack) ||
+                     has_property(item->opcode, OpcodeProperty::Aggregate) ||
+                     has_property(item->opcode, OpcodeProperty::Variadic))) {
+                    reserve(*item, {rdx->storage_id}, {Scope::Across, Scope::Uses, Scope::Defs});
+                    if (phi) reserve(*item, {rdx->storage_id}, {Scope::PhiUses, Scope::PhiDefs});
+                }
                 if (rax && rcx && conditional && !phi && item->kind != machine::InstructionKind::Call &&
                     item->opcode != Opcode::ScalarMove && !fixed_register_copy(*item)) {
                     machine::HomeRegisterEffect effect{{{rax->storage_id}, {rcx->storage_id}}, {}};
@@ -17423,25 +17357,15 @@ private:
                         if (phi) reserve(*item, {scratch->storage_id}, {Scope::PhiDefs});
                     }
                 }
-                const bool uses_wide_integer_scratch =
-                    !safe_without_extra_integer_scratch(*item) &&
-                    (std::any_of(
-                         item->defs.begin(), item->defs.end(),
-                         [](const machine::Register& reg) {
-                             return reg.mode.bits > 64;
-                         }) ||
-                     std::any_of(
-                         item->uses.begin(), item->uses.end(),
-                         [](const machine::Register& reg) {
-                             return reg.mode.bits > 64;
-                         }));
-                if (uses_wide_integer_scratch && r8 && r9) {
-                    for (const auto* scratch : {r8, r9})
-                        reserve(*item, {scratch->storage_id}, {Scope::Across});
-                }
-                if (!safe_without_extra_integer_scratch(*item) && r10 && r11) {
-                    for (const auto* scratch : {r10, r11})
-                        reserve(*item, {scratch->storage_id}, {Scope::Across, Scope::Uses, Scope::Defs});
+                if (!safe_without_extra_integer_scratch(*item)) {
+                    if (wide_form && r8 && r9) {
+                        for (const auto* scratch : {r8, r9})
+                            reserve(*item, {scratch->storage_id}, {Scope::Across});
+                    }
+                    if (r10 && r11) {
+                        for (const auto* scratch : {r10, r11})
+                            reserve(*item, {scratch->storage_id}, {Scope::Across, Scope::Uses, Scope::Defs});
+                    }
                 }
                 if (item->kind == machine::InstructionKind::Call &&
                     item->direct_callee && !item->fixed_arguments) {
@@ -18008,25 +17932,6 @@ private:
             {"xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8",
              "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14",
              "xmm15"}, true);
-        // In the leaf set, selected division and widening arithmetic
-        // declare their RDX writes.
-        const bool integer_opcode_set_safe = std::all_of(
-            current_.blocks.begin(), current_.blocks.end(),
-            [&](const machine::Block& block) {
-                return std::all_of(block.instructions.begin(),
-                                   block.instructions.end(),
-                                   leaf_scratch_free);
-            });
-        const bool dynamic_integer_endpoint_safe =
-            dynamic_function_plan && direct_result_view &&
-            direct_result_view->register_class == RegisterClass::integer &&
-            (direct_result_view->storage_name == "rax" ||
-             direct_result_view->storage_name == "rcx");
-        // RDX is a general color here or where rdx_color_safe holds.
-        const bool rdx_leaf_safe =
-            (selects_bmi2_shifts(subtarget_) ||
-             dynamic_integer_endpoint_safe) &&
-            integer_opcode_set_safe;
         // RAX and RCX are ordinary volatile colors. An instruction that may
         // write them implicitly keeps the values live across it, and its
         // operands, out of both (above); one that writes them only to stage
@@ -18214,19 +18119,51 @@ private:
         const auto general = [&](std::uint32_t id) {
             return current_.virtual_register_classes[id] == machine::VirtualRegisterClass::Integer;
         };
-        // Count the roles whose register number can lengthen the selected
-        // prefix. ModRM.reg and VEX.vvvv already have their high bit in VEX2.
-        struct PrefixUses { unsigned extended{}, low_byte{}; };
-        std::vector<PrefixUses> prefix_uses(count);
+        // ModRM.reg and VEX.vvvv already have their high bit in VEX2.
+        struct EncodingUses { unsigned extended{}, low_byte{}, accumulator{}; };
+        std::vector<EncodingUses> encoding_uses(count);
         const bool avx = subtarget_.has_feature(Feature::Avx);
         const auto price_prefix = [&](machine::Register reg, unsigned bytes = 1, bool low_byte = false) {
             if (reg.kind != machine::RegisterKind::Virtual) return;
-            prefix_uses[reg.id].extended += bytes;
-            if (low_byte) prefix_uses[reg.id].low_byte += bytes;
+            encoding_uses[reg.id].extended += bytes;
+            if (low_byte) encoding_uses[reg.id].low_byte += bytes;
+        };
+        const auto price_accumulator = [&](const machine::Instruction& op) {
+            if (op.uses.empty()) return;
+            const bool branch = op.kind == machine::InstructionKind::ConditionalBranch;
+            const auto opcode = branch || op.opcode == Opcode::Select
+                ? op.condition_predicate : op.opcode;
+            if (!has_property(opcode, OpcodeProperty::Immediate)) return;
+            const auto base = base_opcode(opcode);
+            const bool compare = has_property(base, OpcodeProperty::Comparison);
+            const bool test = has_property(base, OpcodeProperty::Test);
+            if (!compare && !test && (base == Opcode::Mul || scalar_arithmetic(base).empty()))
+                return;
+            const auto source = op.uses.front();
+            if (source.mode.bits > 64 || op.operands.size() < 2) return;
+            const auto* immediate = std::get_if<machine::ImmediateOperand>(
+                &(branch ? op.operands.back() : op.operands[1]));
+            if (!immediate || immediate->high != 0) return;
+            auto bits = source.mode.bits;
+            if (base == Opcode::And && bits == 64 &&
+                immediate->value <= std::numeric_limits<std::uint32_t>::max()) bits = 32;
+            // Group-1 ALU and CMP can use an imm8 for a sign-extended
+            // value. TEST always uses the full immediate for its width.
+            auto value = static_cast<std::int64_t>(immediate->value);
+            if (bits == 16) value = static_cast<std::int16_t>(value);
+            if (bits == 32) value = static_cast<std::int32_t>(value);
+            if (!test && bits != 8 && std::in_range<std::int8_t>(value)) return;
+            if (bits == 8 && !test && !compare && for_size && options_.peephole2 && immediate->value == 1 &&
+                (base == Opcode::Add || base == Opcode::Sub) && !defines_arithmetic_flags(op))
+                return;
+            const auto reg = compare || test ? source : op.defs.front();
+            if (reg.kind == machine::RegisterKind::Virtual && general(reg.id))
+                ++encoding_uses[reg.id].accumulator;
         };
         machine::for_each_instruction(current_, [&](const machine::Instruction& op) {
             if (is_phi(op) || op.kind == machine::InstructionKind::Call ||
                 op.kind == machine::InstructionKind::Return) return;
+            price_accumulator(op);
             const auto first_def = op.defs.empty() ? machine::Register{} : op.defs.front();
             const auto base = base_opcode(op.opcode);
             if (avx && !scalar_float_arithmetic(base).empty() && op.uses.size() > 1) {
@@ -18341,7 +18278,6 @@ private:
             file.reserved.each([&](auto unit) { reservations.insert(unit); });
             file.reserved = std::move(reservations);
             if (current_.frame.cfa_anchor_register) file.reserved.insert(current_.frame.cfa_anchor_register->value);
-            if (!rdx_color_safe && !rdx_leaf_safe) file.reserved.insert(identity("rdx")->value);
 
             const auto add_class = [&](const auto& volatile_colors, const auto& preserved_colors) {
                 auto& colors = file.classes.emplace_back().order;
@@ -18382,10 +18318,13 @@ private:
             policy.encoding_cost = [&](std::uint32_t id, native::RegisterCandidate color) {
                 // Avoid reshuffling long-lived address and integer ranges
                 // for prefix bytes at speed. A qword data form already has W.
-                if (!for_size && general(id) && current_.virtual_registers[id].bits > 32) return 0U;
                 const auto number = canonical_storage_view({color.first})->encoding_number;
-                return number >= 8 ? prefix_uses[id].extended
-                     : number >= 4 ? prefix_uses[id].low_byte : 0U;
+                const auto& uses = encoding_uses[id];
+                const auto accumulator = number != 0 ? uses.accumulator : 0U;
+                if (!for_size && general(id) && current_.virtual_registers[id].bits > 32)
+                    return accumulator;
+                return accumulator + (number >= 8 ? uses.extended
+                                      : number >= 4 ? uses.low_byte : 0U);
             };
             policy.ranked_endpoints = [&](std::uint32_t id) {
                 std::vector<native::RankedEndpoint> ranks;

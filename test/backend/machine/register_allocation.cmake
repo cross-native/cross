@@ -80,7 +80,7 @@ if(NOT o2_vla_split MATCHES "[\t ]call[q]?[^\r\n]*allocation_callee" OR
 endif()
 
 extract_function("${o2_assembly}" allocated_aligned_split o2_aligned_split)
-if(NOT o2_aligned_split MATCHES "[\t ]call[q]?[^\r\n]*allocation_callee" OR
+if(NOT o2_aligned_split MATCHES "[\t ]call[q]?[^\r\n]*clobbering_integer_callee" OR
    NOT o2_aligned_split MATCHES "andq[\t ]+\\$-64,[\t ]+%rsp")
     message(FATAL_ERROR
         "-O2 did not preserve the realigned call frame contract\n"
@@ -231,11 +231,18 @@ if(NOT win_vla_split MATCHES "[.]seh_savereg %rbx" OR
         "Win64 VLA preserved-register unwind is missing\n${win_vla_split}")
 endif()
 extract_function("${win_assembly}" allocated_aligned_split win_aligned_split)
-if(NOT win_aligned_split MATCHES "[.]seh_savereg %rbx" OR
+set(preserved_gpr "r(bx|di|si|12|13|14|15)")
+string(REGEX MATCH "[.]seh_savereg (%${preserved_gpr}), [0-9]+"
+       aligned_save "${win_aligned_split}")
+set(aligned_reg "${CMAKE_MATCH_1}")
+string(REGEX MATCH "movq[\t ]+${aligned_reg},[\t ]+(-[0-9]+)\\(%rbp\\)"
+       aligned_store "${win_aligned_split}")
+set(aligned_offset "${CMAKE_MATCH_1}")
+if(NOT aligned_save OR NOT aligned_store OR
    NOT win_aligned_split MATCHES "[.]seh_setframe %rbp, [0-9]+" OR
-   NOT win_aligned_split MATCHES "movq[\t ]+%rbx,[\t ]+-[0-9]+\\(%rbp\\)" OR
+   NOT win_aligned_split MATCHES "andq[\t ]+\\$-64,[\t ]+%rsp" OR
    NOT win_aligned_split MATCHES
-       "movq[\t ]+-[0-9]+\\(%rbp\\),[\t ]+%rbx")
+       "movq[\t ]+${aligned_offset}\\(%rbp\\),[\t ]+${aligned_reg}")
     message(FATAL_ERROR
         "Win64 realigned fixed-CFA save/unwind is missing\n${win_aligned_split}")
 endif()
