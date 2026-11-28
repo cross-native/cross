@@ -85,7 +85,7 @@ private:
 // Every traversal selects the current scoped owner and checks its members;
 // RecordSourceProofs is the only owner of successful results.
 inline std::optional<RecordSourceError> record_source_error(const RecordDecl& source, const Program& program,
-    RecordSourceIndex& index, RecordSourceProofs* proofs = nullptr) {
+    RecordSourceIndex& index, RecordSourceProofs* proofs = nullptr, bool* incomplete = nullptr) {
     if (!source.complete || (proofs && proofs->contains(program, source))) return {};
     // Keep private views alive while traversing nominal value edges. A view
     // changes preparation state, never the identity used to detect cycles.
@@ -111,7 +111,7 @@ inline std::optional<RecordSourceError> record_source_error(const RecordDecl& so
             auto key = record.nominal_key();
             active.erase(key);
             complete.insert(std::move(key));
-            if (proofs && frames.size() > 1) proofs->insert(program, std::move(frame.record));
+            if (proofs && frames.size() > 1 && !(incomplete && *incomplete)) proofs->insert(program, std::move(frame.record));
             frames.pop_back();
             continue;
         }
@@ -179,6 +179,10 @@ inline std::optional<RecordSourceError> record_source_error(const RecordDecl& so
         if (complete.contains(key)) continue;
         std::shared_ptr<const RecordDecl> definition{std::shared_ptr<const RecordDecl>{},
             index.definition(program, key)};
+        if (!definition && incomplete) {
+            *incomplete = true;
+            continue;
+        }
         if (!definition)
             return error("incomplete record type '" + key.name + "' cannot be used as an object or member");
         if (program.evaluation_record_definition) {

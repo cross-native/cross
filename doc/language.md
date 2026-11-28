@@ -809,6 +809,8 @@ global u32 head(in struct list<u32> *words, in struct buf<u8, 4> *bytes) {
 
 An instance is designated by its tag when embedded, and its descriptor in
 mangling input appends the argument spellings, as in `struct list<u32>`.
+A pointer may name an instance whose substituted members require a forward-declared
+record. Defining an object of the instance requires those members to be complete.
 Anonymous records and unions in a generic record's member list are copied for
 each instance; named records, unions, and enumerations cannot be defined
 there. Enumerations and anonymous definitions cannot be generic, and a generic

@@ -168,3 +168,37 @@ reject(not_an_instance 6:50 "generic type deduction requires an exact structural
 static T first<T>(in struct list<T> l) { return l.items[0]; }
 global u32 f(struct list<u32> *l) { return first(l); }
 ")
+
+# An incomplete instance has no object layout. Other member constraints
+# still apply when a pointer is the only use of the instance.
+reject(incomplete_instance_object 3:8 "object has incomplete type" [=[
+struct opaque;
+struct container<T> { T item; };
+global struct container<struct opaque> value;
+]=])
+reject(incomplete_instance_size 4:18 "sizeof requires a complete object type" [=[
+struct opaque;
+struct wrapping<T> { T item; };
+global struct wrapping<struct opaque> *p;
+$::static_assert(sizeof(*p) > 0, "size");
+]=])
+reject(other_invalid_member 2:34 "incomplete or non-object type" [=[
+struct opaque;
+struct container<T, U> { T item; U other; };
+global struct container<struct opaque, void> *pointer;
+]=])
+accept(member_completed_after_publication [=[
+struct later;
+struct cell<T> { T value; };
+[[macro]] static $::meta::tokens size_pointer($::meta::tokens input) {
+    if (sizeof(struct cell<struct later> *) != 0) return $::quote { 1 };
+    return $::quote { 0 };
+}
+static const i32 first = size_pointer!();
+struct later { i32 data[3]; };
+[[macro]] static $::meta::tokens size_cell($::meta::tokens input) {
+    if (sizeof(struct cell<struct later>) == 12) return $::quote { 1 };
+    return $::quote { 0 };
+}
+$::static_assert(first && size_cell!(), "later definition completes the instance");
+]=])

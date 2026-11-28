@@ -1183,6 +1183,8 @@ struct GenericExpansionState {
     std::vector<Instance> instances;
     // Instances of generic records and unions, counted against the same budget.
     std::size_t record_instances{};
+    // A newly published definition may complete an instance's member list.
+    std::unordered_map<NominalTypeKey, std::uint64_t, NominalTypeKeyHash> incomplete_instances;
     // Records whose members' generic record uses have been instantiated.
     std::unordered_set<NominalTypeKey, NominalTypeKeyHash> member_records;
     struct PendingInterface {
@@ -2337,7 +2339,7 @@ EvaluationTask<bool> instantiate_member_records_async(NominalTypeKey key, Progra
 
 EvaluationTask<bool> prepare_generic_record_async(NominalTypeKey key, Program& program,
     Diagnostics& diagnostics, GenericExpansionState& state, std::string_view mangling,
-    EvaluationLayoutKind kind = EvaluationLayoutKind::Complete) {
+    EvaluationLayoutKind kind = EvaluationLayoutKind::Complete, bool substituted_members = false) {
     GenericResourceFrame resource_frame(state, program);
     if (state.resource_failed(program)) co_return false;
     if (key.identity && key.identity->generic_owner) co_return true;
@@ -2350,12 +2352,18 @@ EvaluationTask<bool> prepare_generic_record_async(NominalTypeKey key, Program& p
     // A generic record or union is prepared through its instances.
     if (!definition || !definition->generic_parameters.empty()) co_return true;
     const auto index = static_cast<std::size_t>(definition - program.records.data());
-    if (const auto error = record_source_error(*definition, program, program.record_index, &state.record_proofs)) {
+    bool incomplete{};
+    if (const auto error = record_source_error(*definition, program, program.record_index, &state.record_proofs,
+            substituted_members ? &incomplete : nullptr)) {
         diagnostics.error(error->location, error->message);
         if (key.arguments)
             diagnostics.note(key.arguments->location, "in instance '" + type_name(record_type(*definition)) + "'");
         prepared_records[key] = GenericExpansionState::RecordPreparation::Failed;
         co_return false;
+    }
+    if (incomplete) {
+        program.records[index].complete = false;
+        state.incomplete_instances[key] = program.evaluation_phase;
     }
     prepared_records.emplace(key, GenericExpansionState::RecordPreparation::Preparing);
     const auto errors = diagnostics.errors();
@@ -2542,9 +2550,11 @@ EvaluationTask<bool> instantiate_record_use_async(TypePtr type, const FunctionDe
     generic = record_declaration(program, generic_key);
     const auto existing = record_declaration(program, key);
     if (existing && (program.records[*existing].complete || !program.records[*generic].complete)) co_return true;
+    if (const auto prior = state.incomplete_instances.find(key);
+        prior != state.incomplete_instances.end() && prior->second == program.evaluation_phase) co_return true;
     const auto& limits = program.evaluation_limits;
     if (state.depth >= limits.generic_depth ||
-        state.instances.size() + state.record_instances >= limits.generic_instances) {
+        (!existing && state.instances.size() + state.record_instances >= limits.generic_instances)) {
         ++program.evaluation_resource_errors;
         diagnostics.error(written->location,
             state.depth >= limits.generic_depth
@@ -2557,14 +2567,20 @@ EvaluationTask<bool> instantiate_record_use_async(TypePtr type, const FunctionDe
     const auto errors = diagnostics.errors();
     auto records = make_record_instance(program, program.records[*generic], type->nominal_arguments, diagnostics);
     if (diagnostics.errors() != errors) co_return false;
-    ++state.record_instances;
-    // A definition published after an incomplete instance completes it.
-    if (existing) program.records[*existing] = std::move(records.front());
-    else program.records.push_back(std::move(records.front()));
-    std::vector<NominalTypeKey> keys{key};
-    for (auto record = std::next(records.begin()); record != records.end(); ++record) {
-        keys.push_back(record->nominal_key());
-        program.records.push_back(std::move(*record));
+    if (!existing) ++state.record_instances;
+    std::vector<NominalTypeKey> keys;
+    for (auto& record : records) {
+        const auto record_key = record.nominal_key();
+        keys.push_back(record_key);
+        // Refresh the instance and its anonymous members in place after a publication.
+        if (const auto previous = existing ? record_declaration(program, record_key) : std::nullopt) {
+            program.records[*previous] = std::move(record);
+            state.member_records.erase(record_key);
+            state.required_records.erase(record_key);
+            state.required_record_alignments.erase(record_key);
+        } else {
+            program.records.push_back(std::move(record));
+        }
     }
     ++state.depth;
     struct RestoreDepth {
@@ -2572,7 +2588,8 @@ EvaluationTask<bool> instantiate_record_use_async(TypePtr type, const FunctionDe
         ~RestoreDepth() { --depth; }
     } restore_depth{state.depth};
     for (const auto& record_key : keys)
-        if (!(co_await prepare_generic_record_async(record_key, program, diagnostics, state, mangling))) co_return false;
+        if (!(co_await prepare_generic_record_async(record_key, program, diagnostics, state, mangling,
+                EvaluationLayoutKind::Complete, true))) co_return false;
     co_return true;
 }
 
