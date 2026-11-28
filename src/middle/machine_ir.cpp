@@ -155,6 +155,11 @@ bool verify_instruction(const Instruction& instruction, const Function& function
             ok = fail(diagnostics, instruction.location, "invalid machine register reservation");
         }
     }
+    for (const auto& effect : instruction.home_register_effects) {
+        if (effect.units.empty() || std::ranges::any_of(effect.when_unassigned, [&](auto id) {
+                return id.value >= function.virtual_registers.size();
+            })) ok = fail(diagnostics, instruction.location, "invalid machine home register effect");
+    }
     for (const auto& reg : instruction.call_preserved_views) {
         if (reg.kind != RegisterKind::Physical) {
             ok = fail(diagnostics, instruction.location, "machine register effect requires physical storage");

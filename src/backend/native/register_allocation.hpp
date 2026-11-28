@@ -110,6 +110,11 @@ struct AllocationCopyEdge {
     std::uint64_t weight{1};
     bool critical{};
 };
+struct AllocationHomeEffect {
+    std::vector<machine::VirtualRegisterId> triggers;
+    DenseSet units;
+    LiveSet affected;
+};
 struct AllocationProblem {
     std::vector<AllocationValue> values;
     std::vector<AllocationCall> calls;
@@ -119,6 +124,7 @@ struct AllocationProblem {
     std::vector<std::vector<AllocationMove>> copies;
     std::vector<AllocationCopyEdge> copy_edges;
     std::vector<std::vector<std::size_t>> copies_of;
+    std::vector<AllocationHomeEffect> home_effects;
     [[nodiscard]] bool needs_call_split(std::uint32_t id, RegisterCandidate color, unsigned bits) const;
 };
 struct AllocationResult {
@@ -133,6 +139,12 @@ struct AllocationResult {
 [[nodiscard]] std::size_t color_registers(machine::Function& function,
     const RegisterFile& file, const CallPreservation& own, const AllocationPolicy& policy,
     const AllocationProblem& problem);
+// Reconcile the initial coloring with scratch writes activated by home operands.
+// If supplied, withdrawal_bank is the disjoint register class to retry after
+// the whole-function rounds, preserving assignments in other classes.
+void settle_home_register_effects(machine::Function& function, const RegisterFile& file,
+    const CallPreservation& own, const AllocationPolicy& policy, AllocationProblem& problem,
+    std::optional<std::uint16_t> withdrawal_bank = {});
 [[nodiscard]] AllocationResult allocate_registers(machine::Function& function,
     const RegisterFile& file, const CallPreservation& own, const AllocationPolicy& policy,
     Diagnostics& diagnostics);

@@ -389,6 +389,14 @@ struct RegisterReservation {
     friend bool operator==(const RegisterReservation&, const RegisterReservation&) = default;
 };
 
+// The selected expansion writes these units if any listed value takes its
+// fallback location. An empty trigger list denotes mandatory staging.
+struct HomeRegisterEffect {
+    std::vector<PhysicalRegisterId> units;
+    std::vector<VirtualRegisterId> when_unassigned;
+    friend bool operator==(const HomeRegisterEffect&, const HomeRegisterEffect&) = default;
+};
+
 struct Instruction {
     InstructionKind kind{InstructionKind::Target};
     TargetOpcodeId opcode;
@@ -403,6 +411,7 @@ struct Instruction {
     std::vector<OperandTie> ties;
     std::vector<AllocationOperand> allocation_operands;
     std::vector<RegisterReservation> register_reservations;
+    std::vector<HomeRegisterEffect> home_register_effects;
     // Selected operands or results whose expansion addresses their frame homes.
     std::vector<VirtualRegisterId> required_homes;
     std::vector<Register> call_preserved_views;

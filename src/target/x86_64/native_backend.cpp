@@ -16973,11 +16973,6 @@ private:
                    instruction.opcode == Opcode::Fphi ||
                    instruction.opcode == Opcode::Vphi;
         };
-        const auto liveness = native::virtual_liveness(current_, is_phi);
-        const auto virtual_id = [](machine::Register reg) -> std::optional<std::size_t> {
-            return reg.kind == machine::RegisterKind::Virtual ? std::optional<std::size_t>(reg.id) : std::nullopt;
-        };
-
         const auto* rax = find_register_view("rax");
         const auto* rcx = find_register_view("rcx");
         const auto* rdx = find_register_view("rdx");
@@ -17353,8 +17348,8 @@ private:
                 return false;
             };
         // Besides the leaf set, these expansions write RAX/RCX only as their
-        // own result or to stage a home-resident operand, which the scratch
-        // audit after coloring covers. Every other expansion may write
+        // own result or to stage a home-resident operand, which conditional
+        // effects cover during allocation. Every other expansion may write
         // either register implicitly.
         const auto scratch_only_for_homes =
             [&](const machine::Instruction& instruction) {
@@ -17392,12 +17387,37 @@ private:
                        instruction.opcode == Opcode::FglobalLoad ||
                        instruction.opcode == Opcode::FglobalStore;
             };
-        std::vector<std::unordered_set<std::uint32_t>> forbidden(count);
+        const auto stages_integer = [&](machine::Register reg) {
+            return reg.kind == machine::RegisterKind::Virtual &&
+                current_.virtual_register_classes[reg.id] == machine::VirtualRegisterClass::Integer;
+        };
         for (auto& block : current_.blocks) {
             for (auto& instruction : block.instructions) {
                 auto* item = &instruction;
                 const bool phi = is_phi(*item);
-                if (!scratch_only_for_homes(*item) && rax && rcx) {
+                const bool conditional = scratch_only_for_homes(*item);
+                if (rax && rcx && conditional && !phi && item->kind != machine::InstructionKind::Call &&
+                    item->opcode != Opcode::ScalarMove && !fixed_register_copy(*item)) {
+                    machine::HomeRegisterEffect effect{{{rax->storage_id}, {rcx->storage_id}}, {}};
+                    const bool capture = item->opcode == Opcode::Parameter && !item->operands.empty() &&
+                        [&] {
+                            const auto index = std::get<machine::ImmediateOperand>(item->operands.front()).value;
+                            return index >= incoming.scratch_free_capture.size() || !incoming.scratch_free_capture[index];
+                        }();
+                    if (!capture) {
+                        // An indexed store reloads the stored value separately, through R10.
+                        auto uses = std::span(item->uses);
+                        if (item->opcode == Opcode::IndexedStore && uses.size() == 3) uses = uses.first(2);
+                        for (const auto operands : {uses, std::span(item->defs)})
+                            for (const auto reg : operands)
+                                if (stages_integer(reg)) effect.when_unassigned.push_back({reg.id});
+                    }
+                    if (capture || !effect.when_unassigned.empty())
+                        item->home_register_effects.push_back(std::move(effect));
+                }
+                if (rax && rcx && rdx && folded_compare(*item) && stages_integer(item->uses.front()))
+                    item->home_register_effects.push_back({{{rdx->storage_id}}, {{item->uses.front().id}}});
+                if (!conditional && rax && rcx) {
                     for (const auto* scratch : {rax, rcx}) {
                         reserve(*item, {scratch->storage_id}, {Scope::Across, Scope::Uses});
                         if (phi) reserve(*item, {scratch->storage_id}, {Scope::PhiDefs});
@@ -18307,7 +18327,7 @@ private:
             for (auto reg : op.uses)
                 if (std::ranges::find(op.defs, reg) == op.defs.end()) price_rex(reg);
         });
-        const auto color_ranges = [&](bool integers_only = false) {
+        const auto problem = [&] {
             const auto identity = [](std::string_view name) -> std::optional<machine::PhysicalRegisterId> {
                 if (const auto* view = find_register_view(name)) return machine::PhysicalRegisterId{view->storage_id};
                 return std::nullopt;
@@ -18420,7 +18440,7 @@ private:
             for (std::uint32_t id = 0; id < count; ++id) {
                 auto& value = problem.values[id];
                 const bool integer = general(id);
-                if (!eligible[id] || (integers_only && !integer)) {
+                if (!eligible[id]) {
                     value.active = false;
                     value.candidates.clear();
                     continue;
@@ -18442,7 +18462,6 @@ private:
                     ? 5 * std::max<std::uint64_t>(value.uses + 1, value.spill_cost)
                     : 6 * (value.uses + 1);
                 else if (!integer) value.fresh_save_budget = value.spill_cost;
-                for (const auto blocked : forbidden[id]) value.forbidden.insert(blocked);
                 const bool literal = current_.rematerialized_immediates[id].has_value();
                 if (!integer) {
                     if (literal && (!value.calls.empty() || current_.virtual_register_classes[id] ==
@@ -18518,179 +18537,38 @@ private:
                 return cost;
             };
             (void)native::color_registers(current_, file, own, policy, problem);
-            return problem;
-        };
-        const auto problem = color_ranges();
-        // A forward phi can take a load directly in its own register after
-        // coloring, without reserving low-priority colors ahead of loop webs.
-        std::vector<const machine::Instruction*> defining(count);
-        for (const auto& block : current_.blocks)
-            for (const auto& value : block.instructions)
-                for (const auto reg : value.defs)
-                    if (reg.kind == machine::RegisterKind::Virtual) defining[reg.id] = &value;
-        for (std::uint32_t id = 0; id < count; ++id) {
-            if (!defining[id] || !is_phi(*defining[id])) continue;
-            const auto color = current_.virtual_register_assignments[id];
-            if (!color) continue;
-            for (const auto source : problem.values[id].forward_phis) {
-                const auto* definition = defining[source];
-                if (!definition || !eligible[source] || !problem.values[source].backedges.empty() ||
-                    parameter_endpoints[source] || fixed_result_endpoints[source] ||
-                    fixed_argument_endpoints[source] || direct_return_endpoints[source] ||
-                    forbidden[source].contains(color->value) ||
-                    (!problem.reservations.empty() && problem.reservations[source].contains(color->value)) ||
-                    problem.needs_call_split(source, {static_cast<std::uint16_t>(color->value)},
-                                             current_.virtual_registers[source].bits) ||
-                    (definition->opcode != Opcode::Load && definition->opcode != Opcode::PointerLoad &&
-                     definition->opcode != Opcode::IndexedLoad && definition->opcode != Opcode::Constant)) continue;
-                if (std::ranges::none_of(problem.values[source].neighbors,
-                    [&](std::uint32_t other) {
-                        return current_.virtual_register_assignments[other] == color;
-                    })) current_.virtual_register_assignments[source] = color;
+            // A forward phi can take a load directly in its own register after
+            // coloring, without reserving low-priority colors ahead of loop webs.
+            std::vector<const machine::Instruction*> defining(count);
+            for (const auto& block : current_.blocks)
+                for (const auto& value : block.instructions)
+                    for (const auto reg : value.defs)
+                        if (reg.kind == machine::RegisterKind::Virtual) defining[reg.id] = &value;
+            for (std::uint32_t id = 0; id < count; ++id) {
+                if (!defining[id] || !is_phi(*defining[id])) continue;
+                const auto color = current_.virtual_register_assignments[id];
+                if (!color) continue;
+                for (const auto source : problem.values[id].forward_phis) {
+                    const auto* definition = defining[source];
+                    if (!definition || !eligible[source] || !problem.values[source].backedges.empty() ||
+                        parameter_endpoints[source] || fixed_result_endpoints[source] ||
+                        fixed_argument_endpoints[source] || direct_return_endpoints[source] ||
+                        (!problem.reservations.empty() && problem.reservations[source].contains(color->value)) ||
+                        problem.needs_call_split(source, {static_cast<std::uint16_t>(color->value)},
+                                                 current_.virtual_registers[source].bits) ||
+                        (definition->opcode != Opcode::Load && definition->opcode != Opcode::PointerLoad &&
+                         definition->opcode != Opcode::IndexedLoad && definition->opcode != Opcode::Constant)) continue;
+                    if (std::ranges::none_of(problem.values[source].neighbors,
+                        [&](std::uint32_t other) {
+                            return current_.virtual_register_assignments[other] == color;
+                        })) current_.virtual_register_assignments[source] = color;
+                }
             }
-        }
 
-        if (rax && rcx) {
-            // An instruction that stages a home-resident integer operand or
-            // result may write RAX and RCX, so a value in either register
-            // must not be live across it, nor be read or written by it.
-            // A direct dynamic call loads home arguments into their endpoints, and
-            // a parameter captured from the stack or through a pointer
-            // always stages.
-            const auto in_home = [&](const machine::Register& reg) {
-                return reg.kind == machine::RegisterKind::Virtual &&
-                       reg.id < count &&
-                       current_.virtual_register_classes[reg.id] ==
-                           machine::VirtualRegisterClass::Integer &&
-                       !current_.virtual_register_assignments[reg.id];
-            };
-            const auto staged_capture =
-                [&](const machine::Instruction& instruction) {
-                    if (instruction.opcode != Opcode::Parameter ||
-                        instruction.operands.empty()) {
-                        return false;
-                    }
-                    const auto index = std::get<machine::ImmediateOperand>(
-                                           instruction.operands.front())
-                                           .value;
-                    return index >= incoming.scratch_free_capture.size() ||
-                           !incoming.scratch_free_capture[index];
-                };
-            // Calls `conflict` for every value whose scratch color a
-            // staging instruction would overwrite; `conflict` may withdraw
-            // the color, which the rest of the scan then sees as a home.
-            const auto scan_conflicts = [&](const auto& conflict) {
-                const auto check = [&](std::uint32_t id) {
-                    if (id >= count) return;
-                    const auto& assignment =
-                        current_.virtual_register_assignments[id];
-                    if (assignment && (assignment->value == rax->storage_id ||
-                                       assignment->value == rcx->storage_id)) {
-                        conflict(id, assignment->value);
-                    }
-                };
-                const auto check_register = [&](const machine::Register& reg) {
-                    if (reg.kind == machine::RegisterKind::Virtual) {
-                        check(reg.id);
-                    }
-                };
-                for (const auto& block : current_.blocks) {
-                    native::walk_liveness(block, liveness.blocks[liveness.index(block.id)], virtual_id, is_phi,
-                        [&](std::size_t index, const native::LiveSet&, const native::LiveSet& after) {
-                        const auto* item = &block.instructions[index];
-                        const bool phi = is_phi(*item);
-                        auto live = after;
-                        for (const auto reg : item->defs) if (const auto id = virtual_id(reg)) live.erase(*id);
-                        // An indexed store stages a stored value in R10.
-                        const auto staged_uses_end =
-                            item->opcode == Opcode::IndexedStore &&
-                                    item->uses.size() == 3
-                                ? item->uses.begin() + 2
-                                : item->uses.end();
-                        if (!phi &&
-                            item->kind != machine::InstructionKind::Call &&
-                            item->opcode != Opcode::ScalarMove &&
-                            !fixed_register_copy(*item) &&
-                            scratch_only_for_homes(*item) &&
-                            (std::any_of(item->uses.begin(), staged_uses_end,
-                                         in_home) ||
-                             std::any_of(item->defs.begin(), item->defs.end(),
-                                         in_home) ||
-                             staged_capture(*item))) {
-                            live.each([&](std::size_t id) { check(static_cast<std::uint32_t>(id)); });
-                            for (const auto& reg : item->uses) {
-                                check_register(reg);
-                            }
-                            for (const auto& reg : item->defs) {
-                                check_register(reg);
-                            }
-                        }
-                        if (rdx && folded_compare(*item) &&
-                            in_home(item->uses.front())) {
-                            const auto check_rdx = [&](std::uint32_t id) {
-                                if (id >= count) return;
-                                const auto& assignment =
-                                    current_.virtual_register_assignments[id];
-                                if (assignment && assignment->value == rdx->storage_id) {
-                                    conflict(id, rdx->storage_id);
-                                }
-                            };
-                            live.each([&](std::size_t id) { check_rdx(static_cast<std::uint32_t>(id)); });
-                            for (const auto& reg : item->uses) {
-                                if (reg.kind == machine::RegisterKind::Virtual) check_rdx(reg.id);
-                            }
-                            for (const auto& reg : item->defs) {
-                                if (reg.kind == machine::RegisterKind::Virtual) check_rdx(reg.id);
-                            }
-                        }
-                    });
-                }
-            };
-            const auto forbid_scratch = [&](std::uint32_t id, std::uint32_t storage) {
-                if (rdx && storage == rdx->storage_id) {
-                    forbidden[id].insert(storage);
-                } else {
-                    forbidden[id].insert(rax->storage_id);
-                    forbidden[id].insert(rcx->storage_id);
-                }
-            };
-            // Recolor from the start with the conflicting values kept out of
-            // scratch registers, so that other colors go to the values that
-            // weigh most; a few rounds suffice in practice.
-            for (unsigned round = 0; round < 4; ++round) {
-                bool conflicts = false;
-                scan_conflicts([&](std::uint32_t id, std::uint32_t storage) {
-                    // Its copy partners follow it, so that they can still
-                    // share one color.
-                    forbid_scratch(id, storage);
-                    for (const auto partner : problem.values[id].operand_affinities) {
-                        forbid_scratch(partner, storage);
-                    }
-                    for (const auto partner : problem.values[id].backedges) {
-                        forbid_scratch(partner, storage);
-                    }
-                    conflicts = true;
-                });
-                if (!conflicts) break;
-                for (auto& assignment :
-                     current_.virtual_register_assignments) {
-                    assignment.reset();
-                }
-                color_ranges();
-            }
-            // Then withdraw any conflict that remains; a withdrawn value
-            // takes another color or its home, which can stage in turn.
-            std::vector<std::uint32_t> displaced;
-            do {
-                displaced.clear();
-                scan_conflicts([&](std::uint32_t id, std::uint32_t storage) {
-                    current_.virtual_register_assignments[id].reset();
-                    forbid_scratch(id, storage);
-                    displaced.push_back(id);
-                });
-                if (!displaced.empty()) color_ranges(true);
-            } while (!displaced.empty());
-        }
+            native::settle_home_register_effects(current_, file, own, policy, problem,
+                                                 file.class_for(machine::VirtualRegisterClass::Integer, 64));
+            return problem;
+        }();
 
         for (auto& block : current_.blocks) {
             for (auto& instruction : block.instructions) {

@@ -330,6 +330,13 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                         break;
                     }
                 }
+                for (const auto& effect : instruction.home_register_effects) {
+                    auto& constraint = result.home_effects.emplace_back(
+                        AllocationHomeEffect{effect.when_unassigned, DenseSet(file.units.size()), across});
+                    for (const auto unit : effect.units) constraint.units.insert(unit.value);
+                    for (const auto* regs : {&instruction.uses, &instruction.defs})
+                        for (const auto reg : *regs) if (virtual_reg(reg)) constraint.affected.insert(reg.id);
+                }
                 if (instruction.kind == InstructionKind::Call) {
                     const auto call = result.calls.size();
                     result.calls.push_back({b, index, instruction_preservation(file, instruction)});
@@ -904,6 +911,73 @@ bool AllocationProblem::needs_call_split(std::uint32_t id, RegisterCandidate col
     return std::any_of(values[id].calls.begin(), values[id].calls.end(), [&](auto call) {
         return !calls[call].preservation.preserves(color, bits);
     });
+}
+
+void settle_home_register_effects(machine::Function& function, const RegisterFile& file,
+    const CallPreservation& own, const AllocationPolicy& policy, AllocationProblem& problem,
+    std::optional<std::uint16_t> withdrawal_bank) {
+    if (problem.home_effects.empty()) return;
+    auto& assignments = function.virtual_register_assignments;
+    const auto effects = std::exchange(problem.home_effects, {});
+    for (auto& block : function.blocks)
+        for (auto& instruction : block.instructions) instruction.home_register_effects.clear();
+
+    const auto scan = [&](AllocationProblem& colors, bool withdraw) {
+        bool changed = false;
+        for (const auto& effect : effects) {
+            if (!effect.triggers.empty() && std::ranges::all_of(effect.triggers,
+                [&](auto id) { return assignments[id.value].has_value(); })) continue;
+            effect.affected.each([&](std::size_t id) {
+                if (!assignments[id]) return;
+                auto& value = colors.values[id];
+                const auto first = static_cast<std::uint16_t>(assignments[id]->value);
+                const auto candidate = std::ranges::find(value.candidates, first, &RegisterCandidate::first);
+                const auto color = candidate == value.candidates.end() ? RegisterCandidate{first} : *candidate;
+                if (!file.intersects(effect.units, color)) return;
+                changed = true;
+                value.forbidden.unite(effect.units);
+                if (withdraw) {
+                    assignments[id].reset();
+                } else {
+                    // Keep copy partners eligible for the same replacement color.
+                    for (const auto* partners : {&value.operand_affinities, &value.backedges})
+                        for (auto partner : *partners) colors.values[partner].forbidden.unite(effect.units);
+                }
+            });
+        }
+        return changed;
+    };
+    for (unsigned round = 0; round < 4; ++round) {
+        if (!scan(problem, false)) return;
+        std::ranges::fill(assignments, std::nullopt);
+        (void)color_registers(function, file, own, policy, problem);
+    }
+    if (!scan(problem, true)) return;
+
+    // Each withdrawal adds a forbidden unit. Home choices may activate
+    // other effects, so keep withdrawing until the assignments are safe.
+    std::optional<AllocationProblem> bank;
+    if (withdrawal_bank) {
+        bank = problem;
+        for (std::size_t id = 0; id < bank->values.size(); ++id) {
+            if (file.class_for(function.virtual_register_classes[id], function.virtual_registers[id].bits) ==
+                withdrawal_bank) continue;
+            auto& value = bank->values[id];
+            value.active = false;
+            value.candidates.clear();
+        }
+    }
+    auto& retry = bank ? *bank : problem;
+    do {
+        const auto previous = assignments;
+        for (std::size_t id = 0; id < assignments.size(); ++id)
+            if (retry.values[id].active) assignments[id].reset();
+        (void)color_registers(function, file, own, policy, retry);
+        if (bank) for (std::size_t id = 0; id < assignments.size(); ++id)
+            if (!retry.values[id].active) assignments[id] = previous[id];
+    } while (scan(retry, true));
+    if (bank) for (std::size_t id = 0; id < assignments.size(); ++id)
+        problem.values[id].forbidden = std::move(bank->values[id].forbidden);
 }
 
 std::size_t color_registers(machine::Function& function, const RegisterFile& file,

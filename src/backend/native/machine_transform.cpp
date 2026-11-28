@@ -598,6 +598,7 @@ bool same_allocated_instruction(const machine::Function& function,
         left.required_homes == right.required_homes &&
         left.allocation_operands == right.allocation_operands &&
         left.register_reservations == right.register_reservations &&
+        left.home_register_effects == right.home_register_effects &&
         left.call_preserved_views == right.call_preserved_views &&
         left.result_slot == right.result_slot &&
         left.returned_memory_alignment == right.returned_memory_alignment &&

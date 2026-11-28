@@ -929,6 +929,43 @@ bool allocation_operands_test() {
     return ok;
 }
 
+bool home_register_effect_test() {
+    using machine::PhysicalRegisterId;
+    native::RegisterFile file;
+    file.units = {{{0}, 64, "integer"}, {{1}, 64, "integer"}, {{2}, 64, "integer"}};
+    file.reserved = native::DenseSet(3);
+    file.classes = {{{{0}, {1}, {2}}}};
+    file.class_rules = {{machine::VirtualRegisterClass::Integer, 64, 64, 0}};
+    const native::CallPreservation own{{0, 0, 0}};
+    native::AllocationPolicy policy;
+    policy.is_phi = is_phi;
+    machine::Function f;
+    f.virtual_registers.assign(3, machine::i64);
+    f.virtual_register_classes.assign(3, machine::VirtualRegisterClass::Integer);
+    machine::Instruction before, staged, after;
+    before.defs = {reg(0), reg(1), reg(2)};
+    staged.uses = {reg(0), reg(1)};
+    staged.home_register_effects = {{{{0}}, {{0}}}};
+    after.uses = {reg(2)};
+    f.blocks.resize(1);
+    f.blocks.front().instructions = {before, staged, after};
+    auto resident = native::build_allocation_problem(f, file, policy);
+    auto staged_problem = resident;
+    f.virtual_register_assignments = {PhysicalRegisterId{1}, PhysicalRegisterId{2}, PhysicalRegisterId{0}};
+    native::settle_home_register_effects(f, file, own, policy, resident);
+    bool ok = expect(f.virtual_register_assignments[2] == PhysicalRegisterId{0},
+                     "resident operand releases the staging unit");
+
+    staged_problem.values[0].active = false;
+    staged_problem.values[0].candidates.clear();
+    f.virtual_register_assignments[0].reset();
+    native::settle_home_register_effects(f, file, own, policy, staged_problem);
+    ok &= expect(f.virtual_register_assignments[1] == PhysicalRegisterId{1} &&
+                 f.virtual_register_assignments[2] == PhysicalRegisterId{2},
+                 "whole-function coloring moves a neighbor to free a replacement color");
+    return ok;
+}
+
 bool fixed_operands_test() {
     using Kind = machine::AllocationOperand::Kind;
     auto function = pressure_function(2, true);
@@ -963,4 +1000,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && allocation_operands_test() && fixed_operands_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
+int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
