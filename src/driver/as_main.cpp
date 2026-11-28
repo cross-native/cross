@@ -102,6 +102,11 @@ int assemble_main(int argc, char** argv) {
     assembler_options.include_paths = options.include_paths;
     assembler_options.fatal_warnings = command.fatal_warnings;
     assembler_options.no_warnings = command.no_warnings;
+    if (command.small_data_limit && !options.target.starts_with("mips")) {
+        diagnostics.command_error("-G requires a MIPS target");
+        return 1;
+    }
+    assembler_options.small_data_limit = command.small_data_limit;
     assembler_options.optimize = command.optimize;
     assembler_options.directives = command.directives;
     if (!options.inputs.empty() && options.inputs.front() != "-") {

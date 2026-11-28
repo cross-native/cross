@@ -11,6 +11,7 @@
 #include <array>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -83,6 +84,7 @@ void print_help() {
                           aarch64linux, aarch64elf
   --oformat=FORMAT        select the output by BFD name, such as elf32-bigmips
                           or elf64-littleaarch64
+  -G N                    set the MIPS small common size limit (default 8)
   -EB, -EL                select big- or little-endian output
   -z max-page-size=SIZE   align loadable segments in the file to SIZE
   -s, --strip-all         omit the symbol table
@@ -237,6 +239,13 @@ public:
                 }
             } else if ((value = take(argument, "--defsym", {}))) {
                 options.definitions.push_back(*value);
+            } else if ((value = take(argument, "--gpsize", "-G", true))) {
+                const auto size = parse_number(*value);
+                if (!size || *size > std::numeric_limits<unsigned>::max()) {
+                    diagnostics_.command_error("-G expects a nonnegative size");
+                    return false;
+                }
+                options.small_data_limit = static_cast<unsigned>(*size);
             } else if ((value = take(argument, "--oformat", {}))) {
                 if (!format(options, *value, output_formats, "output format")) return false;
             } else if ((value = take(argument, "--format", "-b", true))) {

@@ -1761,6 +1761,18 @@ bool parse_as_options(int argc, char** argv, CompilerOptions& options,
             command.address_bits = argument == "-32" ? 32U : 64U;
             continue;
         }
+        if (argument.starts_with("-G")) {
+            auto value = argument.substr(2);
+            if (value.empty() && index + 1 < argc) value = argv[++index];
+            unsigned limit{};
+            const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), limit);
+            if (value.empty() || error != std::errc{} || end != value.data() + value.size()) {
+                diagnostics.command_error("-G expects a nonnegative decimal size");
+            } else {
+                command.small_data_limit = limit;
+            }
+            continue;
+        }
         if (argument == "-n32") {
             diagnostics.command_error("the n32 ABI is not supported");
             continue;
@@ -1935,6 +1947,7 @@ void print_as_help() {
   -mprofile=NAME        select a model profile
   -march=CPU, -mipsN    select the CPU or ISA level
   -mabi=NAME            select a registered target ABI (32, 64, eabi, ...)
+  -G N                  maximum MIPS small common object size (default 8)
   -32, -64              select the o32 or n64 ABI and its ELF class
   -EB, -EL              select big- or little-endian output
   -mFEATURE/-mno-FEATURE

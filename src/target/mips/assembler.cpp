@@ -628,8 +628,9 @@ struct OperandValue {
 
 class MipsTarget final : public assembler::Target {
 public:
-    MipsTarget(const Model& model, const Subtarget& subtarget, unsigned optimize)
-        : model_(model), subtarget_(subtarget), optimize_(optimize) {
+    MipsTarget(const Model& model, const Subtarget& subtarget, const assembler::Options& options)
+        : model_(model), subtarget_(subtarget), optimize_(options.optimize),
+          small_data_limit_(options.small_data_limit.value_or(8)), explicit_limit_(options.small_data_limit.has_value()) {
         file_.architecture = model.architecture;
         file_.gp64 = model.gp64;
         file_.fpr = model.fpr_mode;
@@ -664,6 +665,7 @@ public:
         nan2008_ = model.nan2008;
         // -mabicalls starts as `.abicalls` does (GNU as's -KPIC).
         pic_ = abicalls_ = subtarget.has_feature(Feature::AbiCalls);
+        if (abicalls_) small_data_limit_ = 0;
     }
 
     [[nodiscard]] assembler::ObjectInfo object() const override {
@@ -723,9 +725,14 @@ public:
     [[nodiscard]] bool line_table_without_rows() const override { return !model_.gnu; }
 
     // GNU as aligns a local common object as its size suggests.
-    [[nodiscard]] std::uint64_t local_common_alignment(std::uint64_t size) const override {
+    [[nodiscard]] std::uint64_t common_alignment(std::uint64_t size, bool local) const override {
         if (!model_.gnu) return 1;
+        if (!local) return std::bit_ceil(std::clamp<std::uint64_t>(size, 1, 16));
         return size >= 8 ? 8 : size >= 4 ? 4 : size >= 2 ? 2 : 1;
+    }
+
+    [[nodiscard]] std::string_view local_common_section(std::uint64_t size) const override {
+        return model_.gnu && size <= small_data_limit_ ? ".sbss" : ".bss";
     }
 
     [[nodiscard]] std::optional<unsigned> dwarf_register(
@@ -960,6 +967,8 @@ private:
     Model model_;
     const Subtarget& subtarget_;
     unsigned optimize_{2};
+    unsigned small_data_limit_;
+    bool explicit_limit_;
     Settings file_;
     Settings options_;
     std::vector<Settings> stack_;
@@ -2655,13 +2664,18 @@ bool MipsTarget::directive(Assembler& as, Statement& statement) {
         file_seen_ = true;
         return !numbered;
     }
+    const auto enable_abicalls = [&] {
+        pic_ = abicalls_ = true;
+        if (explicit_limit_ && small_data_limit_ != 0)
+            as.warning(statement.location, "-G may not be used with SVR4 PIC code");
+        small_data_limit_ = 0;
+    };
     if (name == ".option") {
         const auto option = cursor.identifier();
         if (option && *option == "pic0") {
             pic_ = false;
         } else if (option && *option == "pic2") {
-            pic_ = true;
-            abicalls_ = true;
+            enable_abicalls();
         } else {
             as.error(statement.location, "unsupported .option");
         }
@@ -2669,8 +2683,7 @@ bool MipsTarget::directive(Assembler& as, Statement& statement) {
         return true;
     }
     if (name == ".abicalls") {
-        pic_ = true;
-        abicalls_ = true;
+        enable_abicalls();
         return true;
     }
     if (name == ".cpload" || name == ".cprestore" || name == ".cpsetup" || name == ".cplocal" ||
@@ -3510,7 +3523,11 @@ std::optional<std::vector<std::uint8_t>> assemble(
         diagnostics.command_error("MIPS16 and microMIPS encodings are not supported");
         return std::nullopt;
     }
-    MipsTarget target(model_for(subtarget, options.compiler_output), subtarget, options.optimize);
+    if (options.small_data_limit.value_or(0) && subtarget.has_feature(Feature::AbiCalls)) {
+        diagnostics.command_error("nonzero -G may not be used with abicalls");
+        return std::nullopt;
+    }
+    MipsTarget target(model_for(subtarget, options.compiler_output), subtarget, options);
     return assembler::assemble(sources, target, options, manager, diagnostics);
 }
 

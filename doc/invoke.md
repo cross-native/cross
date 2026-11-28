@@ -605,8 +605,12 @@ with a record for each `.end`, and `.gnu.attributes` with the floating-point
 ABI. As in GNU as, `.half`, `.word`, `.dword`, `.float`, and `.double` align
 their values and move the labels before them to the aligned address, and so
 does `.align`, while `.align 0` turns that alignment off until the next
-section change; `.lcomm` aligns by size; sections are as aligned as their
-contents and code sections end padded to their alignment; `.sdata`, `.sbss`,
+section change. `.lcomm` aligns by size. `-G N` or `-GN` places local commons
+of at most N bytes in `.sbss` (default 8, zero with abicalls). Global `.comm`
+symbols carry their alignment in `SHN_COMMON`. For MIPS ELF32 and traditional
+MIPS ELF64, `ld -G N` assigns eligible common symbols of at most N bytes to
+small common storage (default 8), recorded as `SHN_MIPS_SCOMMON` by `ld -r`.
+Sections are as aligned as their contents and code sections end padded to their alignment; `.sdata`, `.sbss`,
 `.lit4`, and `.lit8` sections are gp-relative (`SHF_MIPS_GPREL`); in ELF32
 objects every name starting with `$`, such as GCC's `$L` labels, stays out of
 the symbol table unless a relocation must name it, as `.L` names do in every
@@ -627,8 +631,6 @@ as:
   its low half;
 - `ld` and `sd` with 32-bit general registers, which GNU as expands into word
   pairs, are errors; select 64-bit registers with `.set gp=64` or `.set mips3`;
-- `.lcomm` and `.comm` objects stay in `.bss` and common storage, where GNU as
-  puts those of up to 8 bytes in `.sbss` and small common storage;
 - the `div` and `divu` macros, address macros such as `la` and `lw REG,
   symbol`, `.insn`, and `-g` line tables for assembly source are not
   available: write `div $zero, rs, rt` and `%hi`/`%lo` or GOT operator pairs;

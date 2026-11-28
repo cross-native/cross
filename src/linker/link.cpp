@@ -251,10 +251,12 @@ void Link::add_symbols(InputFile& file) {
         }
         const bool undefined = entry.shndx == 0 || target_->undefined_index(entry.shndx);
         std::string_view common;
-        if (entry.shndx == shn_common) {
+        const auto common_index = entry.shndx == shn_common
+            ? target_->common_index(entry, options_.format, options_.small_data_limit) : entry.shndx;
+        if (common_index == shn_common) {
             common = "COMMON";
         } else if (!undefined) {
-            common = target_->common_section(entry.shndx);
+            common = target_->common_section(common_index);
         }
         InputSection* section = nullptr;
         if (!undefined && common.empty() && entry.shndx != shn_abs) {
@@ -283,10 +285,12 @@ void Link::add_symbols(InputFile& file) {
                 target.weak = false;
                 target.type = elf::stt_object;
                 target.common_section = common;
-                target.common_index = entry.shndx;
+                target.common_index = common_index;
                 break;
             case Symbol::Kind::Common:
                 if (entry.size > target.size) {
+                    target.common_section = common;
+                    target.common_index = common_index;
                     target.size = entry.size;
                     target.file = &file;
                 }
@@ -302,7 +306,7 @@ void Link::add_symbols(InputFile& file) {
                     target.file = &file;
                     target.weak = false;
                     target.common_section = common;
-                    target.common_index = entry.shndx;
+                    target.common_index = common_index;
                 }
                 break;
             }

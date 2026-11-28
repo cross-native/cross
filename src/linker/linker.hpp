@@ -243,6 +243,8 @@ public:
     // An address-sized absolute data relocation for group metadata.
     [[nodiscard]] virtual std::uint32_t absolute_relocation() const = 0;
     [[nodiscard]] virtual std::uint64_t page_size() const = 0;
+    virtual std::uint32_t common_index(const FileSymbol& symbol, const OutputFormat&,
+                                       unsigned /*limit*/) const { return symbol.shndx; }
     // Special symbol sections, such as MIPS small common (SHN_MIPS_SCOMMON):
     // the input-section name of a common symbol with this index, or empty.
     [[nodiscard]] virtual std::string_view common_section(std::uint32_t shndx) const = 0;
@@ -387,6 +389,7 @@ struct Options {
     bool pie{};
     // `-d`: allocate common symbols in a relocatable link too.
     bool define_common{};
+    unsigned small_data_limit{8};
     // `--eh-frame-hdr`: a .eh_frame_hdr section and PT_GNU_EH_FRAME.
     bool eh_frame_header{};
     bool strip_all{};

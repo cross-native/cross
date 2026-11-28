@@ -423,9 +423,10 @@ public:
     // LLVM MC; GNU as writes none.
     [[nodiscard]] virtual bool line_table_without_rows() const { return true; }
     // The alignment of `.lcomm NAME, SIZE` without an alignment operand.
-    [[nodiscard]] virtual std::uint64_t local_common_alignment(std::uint64_t) const {
+    [[nodiscard]] virtual std::uint64_t common_alignment(std::uint64_t, bool /*local*/) const {
         return 1;
     }
+    [[nodiscard]] virtual std::string_view local_common_section(std::uint64_t) const { return ".bss"; }
     // The section type and flags the target uses for a named section.
     [[nodiscard]] virtual std::uint32_t section_type(
         std::string_view, std::uint32_t type) const {
@@ -494,6 +495,7 @@ public:
 };
 
 struct Options {
+    std::optional<unsigned> small_data_limit;
     std::vector<std::filesystem::path> include_paths;
     // Directory of the main source for `.include` and `.incbin` lookups.
     std::filesystem::path source_directory;

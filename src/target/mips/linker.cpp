@@ -299,6 +299,14 @@ public:
         return output_.elf64 ? 0x10000 : 0x1000;
     }
 
+    std::uint32_t common_index(const linker::FileSymbol& symbol, const linker::OutputFormat& format,
+                               unsigned limit) const override {
+        // The IRIX n64 ABI keeps ordinary commons even when small.
+        if ((!output_.elf64 || format.traditional) && symbol.size <= limit &&
+            symbol.type != elf::stt_tls && symbol.name != "__gnu_lto_slim") return shn_mips_scommon;
+        return symbol.shndx;
+    }
+
     [[nodiscard]] std::string_view common_section(std::uint32_t shndx) const override {
         if (shndx == shn_mips_scommon) return ".scommon";
         if (shndx == shn_mips_acommon) return "COMMON";

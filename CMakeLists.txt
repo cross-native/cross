@@ -2690,6 +2690,13 @@ if(BUILD_TESTING)
         set_tests_properties(cross_mips_assembler_${name} PROPERTIES
             LABELS "feature.assembler;arch.mips;check.compile;endian.big;endian.little")
     endforeach()
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME cross_mips_assembler_small_common
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/small_common.py"
+                    $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/mips-assembler/small-common")
+        set_tests_properties(cross_mips_assembler_small_common PROPERTIES SKIP_RETURN_CODE 77
+            LABELS "feature.assembler;feature.linker;feature.small_data;arch.mips;check.compile;endian.big;profile.o32")
+    endif()
     # GNU as compatibility: one source per feature, its .text words in the
     # comments, compared with GNU as when installed. ARGN: extra -D options.
     function(cross_mips_assembler_words name source options gnu_options labels)

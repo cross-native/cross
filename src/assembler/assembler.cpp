@@ -3197,11 +3197,15 @@ void Assembler::Impl::common(Statement& statement, bool local) {
     }
     const auto size_value = as.parse_absolute(cursor);
     if (!size_value) return;
-    std::int64_t alignment = 1;
-    if (local && *size_value > 0) {
-        alignment = static_cast<std::int64_t>(
-            as.target_.local_common_alignment(static_cast<std::uint64_t>(*size_value)));
+    if (*size_value < 0) {
+        as.error(statement.location, "common size must be nonnegative");
+        return;
     }
+    const auto id = as.symbol(*name, statement.location);
+    const bool local_binding = as.symbol(id).binding == Symbol::Binding::Local;
+    const auto size = static_cast<std::uint64_t>(*size_value);
+    std::int64_t alignment = local_binding && !local ? 1 :
+        static_cast<std::int64_t>(as.target_.common_alignment(size, local));
     if (cursor.consume(",")) {
         const auto value = as.parse_absolute(cursor);
         if (!value) return;
@@ -3219,13 +3223,13 @@ void Assembler::Impl::common(Statement& statement, bool local) {
         as.error(statement.location, "alignment must be a power of two");
         return;
     }
-    const auto id = as.symbol(*name, statement.location);
-    if (local) {
+    if (local || (local_binding && as.object_.format == Format::Elf && !as.options_.compiler_output)) {
         const auto saved = as.current_;
         const auto saved_previous = previous;
         switch (as.object_.format) {
         case Format::Elf:
-            as.current_ = as.section(".bss", elf::sht_nobits, elf::shf_alloc | elf::shf_write);
+            as.current_ = as.section(as.target_.local_common_section(size), elf::sht_nobits,
+                                     elf::shf_alloc | elf::shf_write);
             break;
         case Format::Coff:
             as.current_ = as.coff_section(".bss", coff::scn_cnt_uninitialized_data |

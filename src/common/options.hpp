@@ -368,6 +368,7 @@ bool parse_cpp_options(int argc, char** argv, CompilerOptions& options,
 
 // The `as` options beyond target selection, output, and include paths.
 struct AssemblerCommand {
+    std::optional<unsigned> small_data_limit;
     // GNU as -EB/-EL and -32/-64, applied to the selected triple.
     std::optional<bool> big_endian;
     std::optional<unsigned> address_bits;
