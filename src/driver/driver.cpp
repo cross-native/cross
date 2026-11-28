@@ -1506,11 +1506,12 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (!hir::validate_source_address_spaces(
                 program, group_options, *target, diagnostics)) return false;
         if (options.verbose) std::cerr << "cc: expanding generics and compile-time evaluation\n";
+        group.constant_addresses.diagnostics = &diagnostics;
         group.pointer_resolver =
             [&](std::unique_ptr<Expr>& expression, const TypePtr& destination,
                 const FunctionDecl* caller, std::span<const NameKey> locals) {
                 return data::normalize_generic_pointer_async(program, expression, destination,
-                    caller, locals, group_options, *subtarget, diagnostics);
+                    caller, locals, group_options, *subtarget, diagnostics, &group.constant_addresses);
             };
         program.evaluation_pointer_resolver = [&](std::unique_ptr<Expr>& expression,
             const TypePtr& destination, const FunctionDecl* caller, std::span<const NameKey> locals) -> ContinuationTask<bool> {

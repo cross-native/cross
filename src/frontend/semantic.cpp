@@ -20602,7 +20602,7 @@ EvaluationTask<bool> expand_evaluation_impl_async(Program& program, Diagnostics&
     // here; the passes after this one erase functions and fold initializers.
     EvaluationPhase phase{program};
     const auto epoch = program.evaluation_resource_errors;
-    const auto stopped = [&] { return program.evaluation_resource_errors != epoch; };
+    const auto stopped = [&] { return program.invalid_constant_address_context || program.evaluation_resource_errors != epoch; };
     const bool typed_warnings = TypedWarnings::wanted(program, diagnostics);
     CheckerEvaluators checkers;
     // These functions disappear before runtime HIR declaration merging. Check

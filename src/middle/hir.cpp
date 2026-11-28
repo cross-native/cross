@@ -809,8 +809,10 @@ private:
 
     void parse_symbol_attributes(
         const std::vector<const Attribute*>& attributes,
-        bool has_definition, Linkage linkage, SourceLocation location,
-        bool& weak, SymbolVisibility& visibility) {
+        auto& entity, SourceLocation location) {
+        const auto linkage = entity.linkage;
+        auto& weak = entity.weak;
+        auto& visibility = entity.visibility;
         bool has_visibility{};
         for (const auto* attribute : attributes) {
             if (attribute->name == "weak") {
@@ -860,13 +862,16 @@ private:
                 has_visibility = true;
             }
         }
-        if (weak && !has_definition) {
+        if (weak && !entity.definition && !entity.alias_target && !entity.weakref_target) {
             diagnostics_.error(location,
                                "weak requires an external definition");
         }
         if (weak && linkage != Linkage::Global) {
             diagnostics_.error(location,
                                "weak requires global linkage");
+        }
+        if (entity.alias_target && linkage != Linkage::Global) {
+            diagnostics_.error(location, "alias requires global linkage");
         }
         if (has_visibility && linkage != Linkage::Global) {
             diagnostics_.error(location,
@@ -2092,12 +2097,7 @@ private:
             parse_symbol_indirection_attributes(
                 indirection_attributes, function.alias_target,
                 function.weakref_target);
-            parse_symbol_attributes(
-                symbol_attributes,
-                function.definition != nullptr || function.alias_target ||
-                    function.weakref_target,
-                function.linkage, representative->location, function.weak,
-                function.visibility);
+            parse_symbol_attributes(symbol_attributes, function, representative->location);
             bool hot{};
             bool cold{};
             for (const auto& attribute : representative->attributes) {
@@ -2624,12 +2624,7 @@ private:
             parse_symbol_indirection_attributes(
                 indirection_attributes, object.alias_target,
                 object.weakref_target);
-            parse_symbol_attributes(
-                symbol_attributes,
-                object.definition != nullptr || object.alias_target ||
-                    object.weakref_target,
-                object.linkage, representative->location, object.weak,
-                object.visibility);
+            parse_symbol_attributes(symbol_attributes, object, representative->location);
             object.is_thread_local =
                 object_attribute(*representative, "thread_local") != nullptr;
             std::vector<const Attribute*> address_attributes;
@@ -2687,10 +2682,6 @@ private:
                 if (function.definition) {
                     diagnostics_.error(function.location,
                                        "alias function cannot have a body");
-                }
-                if (function.linkage != Linkage::Global) {
-                    diagnostics_.error(function.location,
-                                       "alias requires global linkage");
                 }
                 const auto target = std::find_if(
                     module_.functions.begin(), module_.functions.end(),
@@ -2767,10 +2758,6 @@ private:
                 if (object.definition) {
                     diagnostics_.error(object.location,
                                        "alias object cannot have an initializer");
-                }
-                if (object.linkage != Linkage::Global) {
-                    diagnostics_.error(object.location,
-                                       "alias requires global linkage");
                 }
                 const auto target = std::find_if(
                     module_.objects.begin(), module_.objects.end(),

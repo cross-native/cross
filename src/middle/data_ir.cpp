@@ -1421,7 +1421,59 @@ ContinuationTask<bool> normalize_generic_pointer_async(Program& program, std::un
     const auto initial_resources = program.evaluation_resource_errors;
     if (!expression || !destination || destination->kind != Type::Kind::Pointer)
         co_return false;
+    const auto* space = find_address_space(subtarget.target(), destination->address_space);
+    if (!space || !space->native_lowering) {
+        diagnostics.error(expression->location, "generic pointer type has no native address-space representation");
+        co_return false;
+    }
+    const auto address_bits = space->pointer_bits ? space->pointer_bits : program.address_bits;
+    const auto reject = [&](SourceLocation location, std::string message) {
+        diagnostics.error(location, std::move(message));
+        return false;
+    };
+    const auto publish = [&](cross::AddressConstant normalized) {
+        auto result = std::make_unique<Expr>();
+        result->kind = Expr::Kind::Address;
+        result->location = expression->location;
+        result->type = destination;
+        result->evaluated_address = normalized;
+        expression = std::move(result);
+    };
+    const auto absolute_bits = [&](Expr::IntegerConstant value, bool explicitly_pointer,
+                                   bool normalized_absolute, SourceLocation location, UInt128& bits) {
+        if (!explicitly_pointer && value.value != UInt128{})
+            return reject(location, "a nonzero integer generic pointer argument requires an explicit pointer cast");
+        auto width = type_bits(builtin_type(value.type));
+        if (value.type == BuiltinType::Uptr || value.type == BuiltinType::Iptr)
+            width = program.address_bits;
+        const bool is_signed = value.type == BuiltinType::I8 || value.type == BuiltinType::I16 ||
+            value.type == BuiltinType::I32 || value.type == BuiltinType::I64 ||
+            value.type == BuiltinType::I128 || value.type == BuiltinType::Iptr;
+        const IntegerType from{width, is_signed};
+        const IntegerType to{address_bits, false};
+        bits = convert_integer(value.value, from, to);
+        if (width > address_bits &&
+            convert_integer(bits, to, from) != value.value)
+            return reject(location, "generic pointer address is not representable in the selected target width");
+        if (value.value == UInt128{} && !normalized_absolute)
+            bits = UInt128{space->null_low, space->null_high};
+        return true;
+    };
+    // The evaluator supplies an integer value, optionally cast to the requested
+    // pointer type. Only the destination address-space model enters this conversion.
+    const auto* scalar = expression.get();
+    const bool cast = scalar->kind == Expr::Kind::Cast && scalar->left &&
+                      same_type(scalar->type, destination);
+    if (cast) scalar = scalar->left.get();
+    if (scalar->kind == Expr::Kind::Integer || scalar->evaluated_integer) {
+        const auto value = co_await evaluate_target_integer_constant_async(program, *scalar, diagnostics, {}, {});
+        cross::AddressConstant address;
+        if (!value || !absolute_bits(*value, cast, false, scalar->location, address.absolute)) co_return false;
+        publish(address);
+        co_return true;
+    }
     const auto revision = program.constant_address_layout_revision;
+    if (program.invalid_constant_address_context) co_return false;
     std::shared_ptr<hir::Module> retained;
     std::optional<hir::Module> temporary;
     if (cache && revision && cache->revision == revision && cache->module.use_count() == 1) {
@@ -1431,12 +1483,20 @@ ContinuationTask<bool> normalize_generic_pointer_async(Program& program, std::un
                 co_return false;
     } else {
         hir::ConstantContextProofs proofs;
-        const auto initial_warnings = diagnostics.warnings();
+        // Declaration errors in a settled group belong to the group, even when
+        // the particular address expression is being tried speculatively.
+        auto& sink = cache && revision && cache->diagnostics ? *cache->diagnostics : diagnostics;
+        const auto errors = sink.errors();
+        const auto warnings = sink.warnings();
         temporary.emplace(co_await hir::build_constant_context_async(program, options, subtarget.target(),
-            diagnostics, cache && revision ? &proofs : nullptr));
+            sink, cache && revision ? &proofs : nullptr));
+        if (sink.errors() != errors) {
+            if (cache && revision && cache->diagnostics) program.invalid_constant_address_context = true;
+            co_return false;
+        }
         if (cache && revision && revision == program.constant_address_layout_revision &&
-            proofs.reusable && diagnostics.warnings() == initial_warnings &&
-            diagnostics.errors() == initial_errors && program.evaluation_resource_errors == initial_resources) {
+            proofs.reusable && sink.warnings() == warnings &&
+            program.evaluation_resource_errors == initial_resources) {
             retained = std::make_shared<hir::Module>(std::move(*temporary));
             cache->module = retained;
             cache->proofs = std::move(proofs);
@@ -1445,12 +1505,6 @@ ContinuationTask<bool> normalize_generic_pointer_async(Program& program, std::un
     }
     if (diagnostics.errors() != initial_errors || program.evaluation_resource_errors != initial_resources) co_return false;
     auto& module = retained ? *retained : *temporary;
-    const auto* space = find_address_space(subtarget.target(), destination->address_space);
-    if (!space || !space->native_lowering) {
-        diagnostics.error(expression->location, "generic pointer type has no native address-space representation");
-        co_return false;
-    }
-    const auto address_bits = space->pointer_bits ? space->pointer_bits : module.address_bits;
     const AddressScope scope{caller ? caller->name : std::string_view{},
                              caller ? caller->source_unit : std::string_view{}};
     const auto separator = scope.source_name.rfind("::");
@@ -1461,10 +1515,6 @@ ContinuationTask<bool> normalize_generic_pointer_async(Program& program, std::un
     };
     const LayoutQuery align_of = [&](const TypePtr& type) {
         return hir::layout_alignment(module, module.intern_type(type), subtarget.target());
-    };
-    const auto reject = [&](SourceLocation location, std::string message) {
-        diagnostics.error(location, std::move(message));
-        return false;
     };
     // Bind in the caller's source context before substitution moves the value
     // to the generic definition. Runtime cells can never become relocations.
@@ -1549,7 +1599,7 @@ ContinuationTask<bool> normalize_generic_pointer_async(Program& program, std::un
         [&](std::unique_ptr<Expr>& node, const TypePtr& type,
             const FunctionDecl* context, std::span<const NameKey> local_names) {
             return normalize_generic_pointer_async(program, node, type, context, local_names,
-                                              options, subtarget, diagnostics);
+                                              options, subtarget, diagnostics, cache);
         };
     const auto pointer_type_of = [&](const Expr& root) -> TypePtr {
         std::vector<const Expr*> pending{&root};
@@ -1799,29 +1849,10 @@ ContinuationTask<bool> normalize_generic_pointer_async(Program& program, std::un
             value = Expr::IntegerConstant{source->evaluated_address->absolute, BuiltinType::Uptr};
         else value = co_await integer(*source);
         if (!value) co_return false;
-        if (!explicitly_pointer && value->value != UInt128{})
-            co_return reject(source->location, "a nonzero integer generic pointer argument requires an explicit pointer cast");
-        auto width = type_bits(builtin_type(value->type));
-        if (value->type == BuiltinType::Uptr || value->type == BuiltinType::Iptr)
-            width = program.address_bits;
-        const bool is_signed = value->type == BuiltinType::I8 || value->type == BuiltinType::I16 ||
-            value->type == BuiltinType::I32 || value->type == BuiltinType::I64 ||
-            value->type == BuiltinType::I128 || value->type == BuiltinType::Iptr;
-        const IntegerType from{width, is_signed};
-        const IntegerType to{address_bits, false};
-        normalized.absolute = convert_integer(value->value, from, to);
-        if (width > address_bits &&
-            convert_integer(normalized.absolute, to, from) != value->value)
-            co_return reject(source->location, "generic pointer address is not representable in the selected target width");
-        if (value->value == UInt128{} && !normalized_absolute)
-            normalized.absolute = UInt128{space->null_low, space->null_high};
+        if (!absolute_bits(*value, explicitly_pointer, normalized_absolute,
+                           source->location, normalized.absolute)) co_return false;
     }
-    auto result = std::make_unique<Expr>();
-    result->kind = Expr::Kind::Address;
-    result->location = expression->location;
-    result->type = destination;
-    result->evaluated_address = normalized;
-    expression = std::move(result);
+    publish(normalized);
     co_return true;
 }
 

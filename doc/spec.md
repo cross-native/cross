@@ -1240,7 +1240,9 @@ access storage outside the pointee object's lifetime is undefined.
 An object pointer contains a target address and an address-space identity.
 Converting an object pointer to `uptr` produces its target address. Converting
 that value, or any representable integer value, to an object pointer produces
-an address-derived pointer in the destination type's address space. Cross does
+an address-derived pointer in the destination type's address space. At translation
+time this conversion requires only the integer value and the destination
+address-space representation. Cross does
 not attach hidden allocation provenance to an address-derived pointer and an
 optimizer shall not assume that two pointers with the same address and address
 space cannot alias merely because they were derived differently. A pointer to

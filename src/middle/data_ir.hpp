@@ -66,6 +66,7 @@ bool normalize_generic_pointer(Program& program, std::unique_ptr<Expr>& expressi
                                Diagnostics& diagnostics);
 // The settled declaration view for one compilation group's pointer queries.
 struct ConstantAddressContext {
+    Diagnostics* diagnostics{};
     std::shared_ptr<hir::Module> module;
     hir::ConstantContextProofs proofs;
     std::optional<std::uint64_t> revision;

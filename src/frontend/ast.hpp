@@ -930,6 +930,7 @@ struct Program {
     // Published layout can be reused during the final source-evaluation pass.
     // A private record view ends reuse for the rest of that pass.
     std::optional<std::uint64_t> constant_address_layout_revision;
+    bool invalid_constant_address_context{};
     void change_constant_address_layout() {
         if (constant_address_layout_revision) ++*constant_address_layout_revision;
     }
