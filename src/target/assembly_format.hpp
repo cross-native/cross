@@ -35,6 +35,7 @@ struct AssemblySectionRequest {
     std::string_view group{};
     bool associated{};
     unsigned string_entry_size{};
+    unsigned constant_entry_size{};
 };
 
 enum class AssemblySymbolVisibility { Default, Hidden, Protected, Internal };

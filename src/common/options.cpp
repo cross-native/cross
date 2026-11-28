@@ -850,7 +850,7 @@ std::span<const OptionDefinition> common_option_definitions() {
          OptionImplementation::Implemented, "one section per function"},
         {"f.merge-constants", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Implemented,
-         "share identical string literals and emit mergeable ELF strings"},
+         "share identical strings and emit mergeable ELF literal pools"},
         {"f.data-sections", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::CodeGeneration, false,
          OptionImplementation::Implemented, "one section per data object"},

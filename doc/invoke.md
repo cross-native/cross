@@ -196,8 +196,8 @@ preset, profile, or command line), and whether it is `implemented` or only
 
 | Option | Effect |
 | --- | --- |
-| `-ffunction-sections`, `-fdata-sections` | Put each function or object in its own section; a function's jump tables and pooled constants go to a read-only section named after it ([targets.md](targets.md#object-formats)). |
-| `-fmerge-constants`, `-fno-merge-constants` | Share string literals with identical bytes and element type within a source unit in native ELF output. Enabled at `-Og`, `-O1`, `-O2`, `-O3`, `-Os`, and `-Oz`. Disabled at `-O0`. COFF and Mach-O use their ordinary literal storage for either setting. |
+| `-ffunction-sections`, `-fdata-sections` | Put each function or object in its own section. A function's jump tables and ordinary pooled constants go to a read-only section named after it ([targets.md](targets.md#object-formats)). |
+| `-fmerge-constants`, `-fno-merge-constants` | Share equal string literals within a source unit and emit eligible literal pools in mergeable sections in native ELF output. Enabled at `-Og`, `-O1`, `-O2`, `-O3`, `-Os`, and `-Oz`. Disabled at `-O0`. COFF and Mach-O use their ordinary literal storage for either setting. |
 | `-fjump-tables`, `-fno-jump-tables` | Permit or disable dispatching a `switch` through a jump table. From `-Og`, a chain of tests of one value against constants may become a load of the matching case's block address from a table in the function's read-only data and an indirect branch, after a range check that sends other values to the default unless the value cannot leave the table's range. On MIPS and AArch64 a table is used where it costs less than the tests it replaces on the selected CPU: in cycles under the speed presets, in bytes under `-Os` and `-Oz`. x86-64 uses a table for a run of at least four tests of 0, 1, 2, and so on, whose cases are distinct blocks. |
 | `-ffast-math` | Relax floating-point rules: finite math only, no signed zeros, `-ffp-contract=fast`. Under a profile that traps floating exceptions ([models.md](models.md#profiles)), it reassociates floating operations only when no exception but divide-by-zero traps, and `-ffp-contract=fast` fuses a multiply and an add only when overflow and underflow do not trap. |
 | `-ffp-exception-behavior=ignore`, `=maytrap`, `=strict` | Select what optimization assumes of a floating operation that may raise an exception that the profile traps, with the meanings of Clang's option ([spec.md](spec.md#types-and-object-model)): `ignore`, the default, assumes that none raises one, so such operations are speculated, moved, and removed as under a masked profile; `maytrap` never runs one where the source does not, but lets it move past other operations and memory accesses and removes it when its result is unused, as GCC's default `-ftrapping-math` does; `strict` also keeps it where the source runs it, in order, even when its result is unused. `[[fp_exceptions(...)]]` on a function definition selects a function's own behavior, and a profile may set `f.fp-exception-behavior`. Under a masked profile the three are the same. |
@@ -266,6 +266,14 @@ can share equal strings and suitably aligned tails across objects.
 Literals with an embedded NUL keep contiguous ordinary storage. Literals
 reached through a data base keep that base's section. A string used to
 initialize a named array initializes the array's own storage.
+
+Native ELF also puts eligible fixed-size constant pool entries in
+`.rodata.cstN` with `SHF_ALLOC | SHF_MERGE` and entry size `N`, so linkers
+can share equal entries within and across objects. Eligible entries have
+size 4, 8, 16, or 32 bytes, with alignment at most their size. The section
+names are the same with either section-splitting option enabled. Data-base
+relative constants, other pool entries, and declared objects keep their
+ordinary storage.
 
 Options that have no meaning without a hosted runtime, such as `-fno-builtin`,
 `-nostdlib`, or `-Ofast`, are rejected rather than ignored.

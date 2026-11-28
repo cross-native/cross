@@ -47,6 +47,49 @@ void emit_literal(std::ostream& out, const machine::LiteralPoolOperand& literal)
 
 } // namespace
 
+LiteralPoolSections::LiteralPoolSections(std::ostream& out, ObjectFormat format,
+                                         const CompilerOptions& options, Diagnostics& diagnostics,
+                                         const machine::Function& function, const hir::Function& entity,
+                                         bool split_section, const DataBaseOptions* data_base)
+    : out_(out), format_(format), options_(options), diagnostics_(diagnostics), function_(function),
+      group_(entity.mergeable ? assembly_symbol(format, function.symbol) : std::string{}),
+      split_section_(split_section), data_base_(data_base) {}
+
+bool LiteralPoolSections::select(unsigned size, unsigned alignment) {
+    const bool merge = options_.merge_constants && format_ == ObjectFormat::Elf && !data_base_ &&
+                       alignment <= size && (size == 4 || size == 8 || size == 16 || size == 32);
+    const auto entry_size = merge ? size : 0;
+    if (current_ == entry_size) return true;
+
+    std::string error;
+    std::optional<std::string> directive;
+    if (merge) {
+        const auto name = ".rodata.cst" + std::to_string(size);
+        directive = assembly_section_directive(
+            format_, {.name = name, .kind = AssemblySectionKind::ReadOnlyData, .constant_entry_size = size},
+            error, options_.group_sections.get());
+    } else if (data_base_) {
+        const auto name = data_base_->sections.front() +
+                          (split_section_ ? "." + function_.symbol : std::string{});
+        directive = assembly_section_directive(
+            format_, {name, data_base_->writable ? AssemblySectionKind::WritableData
+                                                  : AssemblySectionKind::ReadOnlyData,
+                      false, false, group_},
+            error, options_.group_sections.get());
+    } else {
+        directive = function_data_section_directive(
+            format_, function_.symbol, split_section_, group_, error,
+            options_.group_sections.get());
+    }
+    if (!directive) {
+        diagnostics_.error(function_.location, error);
+        return false;
+    }
+    current_ = entry_size;
+    out_ << *directive << '\n';
+    return true;
+}
+
 bool LiteralPool::matches(const Entry& entry, const machine::LiteralPoolOperand& operand) {
     const auto& literal = entry.literal;
     if (literal.kind != operand.kind) return false;
@@ -115,21 +158,17 @@ std::string LiteralPool::reference(const machine::LiteralPoolOperand& operand) c
 bool LiteralPool::emit(std::ostream& out, ObjectFormat format, const CompilerOptions& options,
                        Diagnostics& diagnostics, bool followed_by_tables) const {
     if (entries_.empty() && !followed_by_tables) return true;
-    std::string error;
-    const auto section = function_data_section_directive(
-        format, function_->symbol, split_section_,
-        entity_->mergeable ? assembly_symbol(format, function_->symbol) : std::string{},
-        error, options.group_sections.get());
-    if (!section) {
-        diagnostics.error(function_->location, error);
-        return false;
-    }
-    out << *section << '\n';
+    LiteralPoolSections sections(out, format, options, diagnostics, *function_, *entity_, split_section_);
     for (const auto& entry : entries_) {
-        out << ".p2align " << std::countr_zero(alignment(entry.literal)) << '\n' << entry.label << ":\n";
+        const auto align = alignment(entry.literal);
+        const auto size = entry.literal.value.mode.bits / 8U;
+        // Vector entries use whole quadwords even when fewer bits are live.
+        const auto bytes = entry.literal.kind == Kind::Vector ? (size + 7U) / 8U * 8U : size;
+        if (!sections.select(bytes, align)) return false;
+        out << ".p2align " << std::countr_zero(align) << '\n' << entry.label << ":\n";
         emit_literal(out, entry.literal);
     }
-    return true;
+    return !followed_by_tables || sections.select();
 }
 
 } // namespace cross::native

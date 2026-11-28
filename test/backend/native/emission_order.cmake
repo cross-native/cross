@@ -90,7 +90,8 @@ file(WRITE "${OUTPUT}/one/proj/src/a.x" "${unit_a}")
 file(WRITE "${OUTPUT}/two/deeper/proj/src/a.x" "${unit_a}")
 file(WRITE "${OUTPUT}/added/proj/src/a.x" "${added_a}")
 set(units src/a.x src/b.x src/c.x)
-set(sections -ffunction-sections -fdata-sections)
+# Inspect the isolation of ordinary per-function pools in the sectioned build.
+set(sections -ffunction-sections -fdata-sections -fno-merge-constants)
 
 function(run name directory)
     execute_process(COMMAND ${ARGN} WORKING_DIRECTORY "${directory}"

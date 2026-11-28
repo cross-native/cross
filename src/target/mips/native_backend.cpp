@@ -8,6 +8,7 @@
 #include "backend/native/function_code.hpp"
 #include "backend/native/frame_cfi.hpp"
 #include "backend/native/jump_tables.hpp"
+#include "backend/native/literal_pool.hpp"
 #include "backend/native/machine_liveness.hpp"
 #include "backend/native/machine_pass.hpp"
 #include "backend/native/machine_transform.hpp"
@@ -24479,37 +24480,18 @@ private:
     void emit_literal_pools(const machine::Function& function) {
         if (float_literals_.empty() && integer_literals_.empty()) return;
         const auto& entity = hir_.function(function.source);
-        const bool split = !entity.section && own_section(entity);
-        const auto group =
-            entity.mergeable ? assembly_symbol(function.symbol) : std::string{};
-        std::string error;
-        std::optional<std::string> directive;
-        if (const auto* base = literal_data_base(options_)) {
-            directive = assembly_section_directive(
-                format_,
-                {base->sections.front() +
-                     (split ? "." + function.symbol : std::string{}),
-                 !base->writable ? AssemblySectionKind::ReadOnlyData
-                                 : AssemblySectionKind::WritableData,
-                 false, false, group},
-                error, options_.group_sections.get());
-        } else {
-            directive = function_data_section_directive(
-                format_, function.symbol, split, group, error,
-                options_.group_sections.get());
-        }
-        if (!directive) {
-            diagnostics_.error(function.location, error);
-            return;
-        }
-        output_ << *directive << '\n';
+        native::LiteralPoolSections sections(output_, format_, options_, diagnostics_, function, entity,
+                                             !entity.section && own_section(entity), literal_data_base(options_));
         for (const auto& literal : float_literals_) {
+            const auto size = literal.width / 8U;
+            if (!sections.select(size, size)) return;
             output_ << ".p2align " << (literal.width == 32 ? 2 : 3) << '\n'
                     << literal.label << ":\n\t"
                     << (literal.width == 32 ? ".word " : ".quad ")
                     << literal.bits << '\n';
         }
         for (const auto& literal : integer_literals_) {
+            if (!sections.select(8, 8)) return;
             output_ << ".p2align 3\n"
                     << literal.label << ":\n\t.quad "
                     << literal.bits << '\n';

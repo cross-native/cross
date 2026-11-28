@@ -12162,6 +12162,14 @@ if(BUILD_TESTING)
         set_tests_properties(cross_merge_strings_${arch} PROPERTIES SKIP_RETURN_CODE 77
             LABELS "check.runtime;arch.${arch};backend.native;feature.object;feature.linker")
     endforeach()
+    foreach(arch x86_64 aarch64 mips)
+        add_test(NAME cross_merge_constants_${arch}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/merge_constants.py"
+                    $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+                    ${arch} "${CMAKE_CURRENT_BINARY_DIR}/merge-constants-${arch}")
+        set_tests_properties(cross_merge_constants_${arch} PROPERTIES SKIP_RETURN_CODE 77
+            LABELS "check.runtime;arch.${arch};backend.native;feature.object;feature.linker")
+    endforeach()
     add_test(NAME cross_zero_init_in_data
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

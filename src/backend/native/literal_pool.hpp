@@ -9,6 +9,29 @@
 
 namespace cross::native {
 
+// Switches between the function's ordinary data section and ELF sections
+// that permit fixed-size entries to share storage at link time.
+class LiteralPoolSections {
+public:
+    LiteralPoolSections(std::ostream& out, ObjectFormat format, const CompilerOptions& options,
+                        Diagnostics& diagnostics, const machine::Function& function,
+                        const hir::Function& entity, bool split_section,
+                        const DataBaseOptions* data_base = nullptr);
+
+    bool select(unsigned size = 0, unsigned alignment = 0);
+
+private:
+    std::ostream& out_;
+    ObjectFormat format_;
+    const CompilerOptions& options_;
+    Diagnostics& diagnostics_;
+    const machine::Function& function_;
+    std::string group_;
+    bool split_section_;
+    const DataBaseOptions* data_base_;
+    std::optional<unsigned> current_;
+};
+
 class LiteralPool {
 public:
     void prepare(const machine::Function& function, const hir::Function& entity,

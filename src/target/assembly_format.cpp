@@ -30,6 +30,7 @@ std::string elf_flags(const AssemblySectionRequest& request) {
     if (request.kind == AssemblySectionKind::ThreadData ||
         request.kind == AssemblySectionKind::ThreadZeroFill) result += 'T';
     if (request.string_entry_size) result += "MS";
+    else if (request.constant_entry_size) result += 'M';
     if (request.retain) result += 'R';
     return result;
 }
@@ -157,10 +158,12 @@ std::optional<std::string> assembly_section_directive(
             if (request.name == ".data") return ".data";
             if (request.name == ".bss") return ".bss";
         }
+        const auto entry_size = request.string_entry_size ? request.string_entry_size
+                                                          : request.constant_entry_size;
         auto directive = ".section " + quoted(request.name) + ",\"" +
                elf_flags(request) + (grouped ? "G" : "") + "\"," +
                std::string(elf_type(request)) +
-               (request.string_entry_size ? ',' + std::to_string(request.string_entry_size) : "") +
+               (entry_size ? ',' + std::to_string(entry_size) : "") +
                (grouped ? ',' + std::string(request.group) + ",comdat"
                         : std::string{});
         if (!sections) return directive;

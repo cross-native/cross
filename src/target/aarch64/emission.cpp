@@ -5,6 +5,7 @@
 #include "backend/native/debug_info.hpp"
 #include "backend/native/function_code.hpp"
 #include "backend/native/frame_cfi.hpp"
+#include "backend/native/literal_pool.hpp"
 #include "backend/native/variable_locations.hpp"
 #include "target/aarch64/frame.hpp"
 #include "target/aarch64/abi.hpp"
@@ -1347,25 +1348,19 @@ private:
     void emit_jump_tables(const machine::Function& function) {
         if (function.jump_tables.empty() && literals_.empty()) return;
         const auto& entity = hir_.function(function.source);
-        std::string error;
-        const auto directive = function_data_section_directive(
-            format_, function.symbol, !entity.section && own_section(entity),
-            entity.mergeable ? assembly_symbol(format_, function.symbol) : std::string{}, error,
-            options_.group_sections.get());
-        if (!directive) {
-            diagnostics_.error(function.location, error);
-            return;
-        }
-        out_ << *directive << '\n';
+        native::LiteralPoolSections sections(out_, format_, options_, diagnostics_, function, entity,
+                                             !entity.section && own_section(entity));
         for (const unsigned bytes : {16U, 8U}) {
             for (std::size_t index = 0; index < literals_.size(); ++index) {
                 const auto& entry = literals_[index];
                 if (entry.bytes != bytes) continue;
+                if (!sections.select(bytes, bytes)) return;
                 out_ << ".p2align " << (bytes == 16 ? 4 : 3) << "\n.Lcross.a64." << stem_ << ".literal." << index
                      << ":\n\t.xword " << hex(entry.words[0]) << '\n';
                 if (bytes == 16) out_ << "\t.xword " << hex(entry.words[1]) << '\n';
             }
         }
+        if (!function.jump_tables.empty() && !sections.select()) return;
         for (std::size_t index = 0; index < function.jump_tables.size(); ++index) {
             const auto label = jump_table_label(hir_, function, index);
             out_ << ".p2align 2\n" << label << ":\n";
