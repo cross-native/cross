@@ -2156,7 +2156,12 @@ make undeclared ordinary type names valid. In a comma-separated declaration,
 each declarator has its own generic scope: shared declaration specifiers are
 interpreted independently for each declarator, and one declarator's generic
 parameters are not visible in its siblings. A macro or syntax invocation in
-the shared specifiers still expands once, in source order.
+the shared specifiers still expands once, in source order. Every macro or
+syntax invocation in a generic definition expands once, where the definition
+appears, with the generic parameters abstract, so a type reflection that
+needs a complete type cannot inspect them there; expressions that depend on
+generic parameters, such as `sizeof(T)`, are evaluated for each used
+instance after substitution.
 
 A generic redeclaration matches type parameters by position, not by name, and
 has the same surrounding types and complete callable contract. An array or

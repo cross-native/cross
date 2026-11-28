@@ -80,7 +80,11 @@ global i32 point_sum(i32 x, i32 y) {
 
 Macros can call other `static` functions; a quote inside such a helper
 resolves where the helper is defined, by the same rules. In a generic helper,
-the helper's typedefs and tags denote those of the instance that runs.
+the helper's typedefs and tags denote those of the instance that runs. A macro
+invoked in a generic function's body expands once, where the function is
+defined, so it sees the generic parameters but not the instance's types;
+choose per instance with expressions such as `sizeof(T)`, which are evaluated
+for each instance.
 Identifiers made by `$::meta::parse` or `$::meta::token` resolve like
 identifiers written in a quote at that call. A function whose signature uses a
 `$::meta` type runs only during compilation and has no symbol, so attributes
