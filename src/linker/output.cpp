@@ -443,7 +443,53 @@ bool Link::write_executable() {
     return true;
 }
 
-void Link::write_map() const {
+// GNU folds literal arithmetic while parsing the script, before addresses
+// and names are known. Keep the other operations visible in the map.
+static bool literal_expression(const script::Expression& expression) {
+    using Kind = script::Expression::Kind;
+    if (expression.kind == Kind::Number) return true;
+    if (expression.kind != Kind::Unary && expression.kind != Kind::Binary &&
+        expression.kind != Kind::Conditional) return false;
+    return std::ranges::all_of(expression.operands, [](const auto& operand) {
+        return literal_expression(*operand);
+    });
+}
+
+std::string Link::map_expression(const script::Expression& expression) {
+    using Kind = script::Expression::Kind;
+    const auto operand = [&](std::size_t i) { return map_expression(*expression.operands[i]); };
+    if (literal_expression(expression)) {
+        // An inactive PROVIDE may contain an unevaluable constant.
+        const bool final = final_;
+        const bool failed = expression_failed_;
+        final_ = false;
+        const auto value = evaluate(expression);
+        final_ = final;
+        expression_failed_ = failed;
+        if (value) return padded_hex(value->value, 1);
+    }
+    switch (expression.kind) {
+    case Kind::Number: return padded_hex(expression.number, 1);
+    case Kind::Symbol: return expression.name;
+    case Kind::Dot: return ".";
+    case Kind::Unary: return expression.op + " (" + operand(0) + ")";
+    case Kind::Binary: return "(" + operand(0) + " " + expression.op + " " + operand(1) + ")";
+    case Kind::Conditional: return operand(0) + "?" + operand(1) + ":" + operand(2);
+    case Kind::Function:
+        if (expression.operands.empty()) return expression.name;
+        std::string text = (expression.name == "BLOCK" ? "ALIGN" : expression.name) + " (";
+        for (std::size_t i = 0; i < expression.operands.size(); ++i) {
+            if (i) text += ", ";
+            if (!i && expression.name == "SEGMENT_START") text += '"' + operand(i) + '"';
+            else if (expression.name == "DATA_SEGMENT_RELRO_END") text += operand(1 - i);
+            else text += operand(i);
+        }
+        return text + ")";
+    }
+    return {};
+}
+
+void Link::write_map() {
     std::ostringstream out;
     // Addresses take the target's width, as in GNU ld's map.
     const int width = object_.elf64 ? 16 : 8;
@@ -469,15 +515,22 @@ void Link::write_map() const {
     std::stable_sort(defined.begin(), defined.end(), [&](const Symbol* a, const Symbol* b) {
         return section_address(*a->section, a->value) < section_address(*b->section, b->value);
     });
-    // An assignment line: the value and the symbol (or `.`); inactive
-    // PROVIDE assignments define nothing.
     const auto assignment_line = [&](const script::Assignment& assignment, std::uint64_t value) {
-        if (assignment.symbol != ".") {
+        const bool inactive = assignment.provide && !assignment.active;
+        if (!inactive && assignment.symbol != ".") {
             const auto* target = find(assignment.symbol);
-            if (!target || !target->script) return;
+            if (target && target->script) value = target->value;
         }
-        out << std::string(16, ' ') << padded_hex(value, width) << std::string(16, ' ')
-            << assignment.symbol << '\n';
+        const auto field = inactive ? "[!provide]" : padded_hex(value, width);
+        out << std::string(16, ' ') << field << std::string(34 - field.size(), ' ');
+        if (assignment.provide) out << "PROVIDE (";
+        out << assignment.symbol << " = ";
+        const auto rhs = map_expression(*assignment.value);
+        if (assignment.op == "=") out << rhs;
+        else out << '(' << assignment.symbol << ' ' << assignment.op.substr(0, assignment.op.size() - 1)
+                 << ' ' << rhs << ')';
+        if (assignment.provide) out << ')';
+        out << '\n';
     };
     for (const auto& step : steps_) {
         if (!step.placement) {
@@ -488,7 +541,17 @@ void Link::write_map() const {
         }
         // Sections left out of the output are listed too (GNU ld).
         const auto* output = step.placement->output;
-        if (!output || (!step.placement->emitted && !step.placement->created)) continue;
+        if (!output || (!step.placement->emitted && !step.placement->created)) {
+            const auto* statement = step.placement->statement;
+            if (statement && !script_.images) {
+                out << '\n' << statement->name << '\n';
+                for (const auto& item : statement->items) {
+                    if (const auto* pattern = std::get_if<script::InputPattern>(&item))
+                        out << ' ' << pattern->map_pattern << '\n';
+                }
+            }
+            continue;
+        }
         out << '\n' << output->name;
         if (output->name.size() >= 16) {
             out << '\n' << std::string(16, ' ');
@@ -502,6 +565,8 @@ void Link::write_map() const {
         out << '\n';
         for (const auto& item : step.placement->items) {
             if (item.item) {
+                if (const auto* pattern = std::get_if<script::InputPattern>(item.item);
+                    pattern && !pattern->map_pattern.empty()) out << ' ' << pattern->map_pattern << '\n';
                 if (const auto* assignment = std::get_if<script::Assignment>(item.item)) {
                     assignment_line(*assignment, item.value);
                     continue;

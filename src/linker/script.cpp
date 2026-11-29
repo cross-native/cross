@@ -847,6 +847,14 @@ private:
             } while (consume("&"));
             if (!expect(")")) return std::nullopt;
         }
+        const auto exclusions = [&](std::size_t begin) {
+            std::string text = "EXCLUDE_FILE(";
+            for (auto i = pattern.exclude_files.size(); i > begin; --i) {
+                if (i != pattern.exclude_files.size()) text += ' ';
+                text += pattern.exclude_files[i - 1];
+            }
+            return text + ") ";
+        };
         bool file_wrapper = false;
         if (keyword("SORT") || keyword("SORT_BY_NAME")) {
             pattern.sort_files = file_wrapper = true;
@@ -855,13 +863,22 @@ private:
         if (keyword("EXCLUDE_FILE")) {
             if (!expect("(") || !names(pattern.exclude_files)) return std::nullopt;
         }
+        if (!pattern.exclude_files.empty()) pattern.map_pattern = exclusions(0);
         pattern.file = required_word("an input section description");
         if (failed_ || (file_wrapper && !expect(")"))) return std::nullopt;
-        if (!consume("(")) return pattern;
+        pattern.map_pattern += pattern.sort_files ? "SORT_BY_NAME(" + pattern.file + ")" : pattern.file;
+        pattern.map_pattern += '(';
+        if (!consume("(")) {
+            pattern.map_pattern += ')';
+            return pattern;
+        }
+        std::string excluded;
         while (!failed_ && !consume(")")) {
             const auto start = pos_;
             if (keyword("EXCLUDE_FILE")) {
+                const auto begin = pattern.exclude_files.size();
                 if (!expect("(") || !names(pattern.exclude_files)) return std::nullopt;
+                excluded = exclusions(begin);
                 continue;
             }
             auto sort = InputPattern::Sort::None;
@@ -878,20 +895,36 @@ private:
             } else if (keyword("SORT_NONE")) {
                 sorted = true;
             }
+            const auto first = pattern.sections.size();
             if (sorted) {
                 pattern.sort = sort;
                 if (!expect("(") || !names(pattern.sections)) return std::nullopt;
-                continue;
+            } else {
+                auto name = word();
+                if (name.empty()) {
+                    error(start, at_end() ? "expected ')'" : "expected a section name pattern");
+                    return std::nullopt;
+                }
+                pattern.sections.push_back(std::move(name));
+                consume(",");
             }
-            auto name = word();
-            if (name.empty()) {
-                error(start, at_end() ? "expected ')'" : "expected a section name pattern");
-                return std::nullopt;
+            for (auto i = first; i < pattern.sections.size(); ++i) {
+                if (i != 0) pattern.map_pattern += ' ';
+                if (sorted) {
+                    switch (sort) {
+                    case InputPattern::Sort::None: pattern.map_pattern += "SORT_NONE("; break;
+                    case InputPattern::Sort::Name: pattern.map_pattern += "SORT_BY_NAME("; break;
+                    case InputPattern::Sort::Alignment: pattern.map_pattern += "SORT_BY_ALIGNMENT("; break;
+                    case InputPattern::Sort::InitPriority: pattern.map_pattern += "SORT_BY_INIT_PRIORITY("; break;
+                    }
+                }
+                pattern.map_pattern += excluded + pattern.sections[i];
+                excluded.clear();
+                if (sorted) pattern.map_pattern += ')';
             }
-            pattern.sections.push_back(std::move(name));
-            consume(",");
         }
         if (failed_) return std::nullopt;
+        pattern.map_pattern += ')';
         return pattern;
     }
 

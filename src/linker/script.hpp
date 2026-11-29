@@ -26,6 +26,8 @@ struct InputPattern {
     std::vector<std::string> sections;
     bool keep{};
     bool sort_files{};
+    // Canonical GNU map spelling, preserving each wildcard's own wrappers.
+    std::string map_pattern;
     std::uint64_t required_flags{};
     std::uint64_t excluded_flags{};
     enum class Sort : std::uint8_t { None, Name, Alignment, InitPriority } sort{};

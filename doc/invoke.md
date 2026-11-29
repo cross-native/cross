@@ -817,7 +817,7 @@ and runs no other program.
 | `--gc-sections`, `--print-gc-sections` | Remove the sections that nothing reaches, and report each one removed. With `-r`, `-e` or `-u` must name a defined symbol, or `--gc-keep-exported` must be given. |
 | `--gc-keep-exported` | Keep the sections that define global symbols of default or protected visibility. |
 | `--eh-frame-hdr`, `--no-eh-frame-hdr` | Write, or do not write (the default), an `.eh_frame_hdr` search table and its `PT_GNU_EH_FRAME` header. |
-| `-Map FILE`, `-M` | Write a link map to FILE, or to standard output. |
+| `-Map FILE`, `-M` | Write a link map to FILE, or to standard output. It lists input patterns and script assignment expressions with the final symbol values. |
 | `--print-export-list=FILE` | Write the whole-program export list to FILE. |
 | `-m EMULATION`, `--oformat=FORMAT`, `-EB`, `-EL` | The output class and byte order instead of the first object's: the emulations `elf32btsmip`, `elf32ltsmip`, `elf32ebmip`, `elf32elmip`, `elf64btsmip`, `elf64ltsmip`, `aarch64linux`, and `aarch64elf`, or the formats `elf32-bigmips`, `elf32-littlemips`, `elf32-tradbigmips`, `elf32-tradlittlemips`, their `elf64-` counterparts, and `elf64-littleaarch64`. |
 | `-z max-page-size=SIZE` | The alignment of loadable segments in the file: by default 64 KiB for ELF64 and for the `ts` emulations and `trad` formats, otherwise 4 KiB. |

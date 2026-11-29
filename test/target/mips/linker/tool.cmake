@@ -63,7 +63,30 @@ file(READ "${OUTPUT}/main.map" map)
 expect("map" "${map}" "\n[.]text +0x0*80010000 +0x1c\n"
        "\n [.]text +0x0*80010000 +0x8 [^\n]*main[.]o\n"
        "\n [.]text[.]helper +0x0*80010010 +0xc [^\n]*main[.]o\n"
-       "\n +0x0*80010010 +helper\n" "\n +0x0*1234 +extra\n")
+       "\n +0x0*80010010 +helper\n" "\n +0x0*1234 +extra = 0x1234\n")
+if(GNU_LD)
+    file(WRITE "${OUTPUT}/map.ld" [=[
+SECTIONS {
+  . = 0x10000;
+  repeated = 5;
+  repeated += 3;
+  .text : { before = . + 2; KEEP(*(SORT(.text.*))) *(.text .missing) . += 4; after = .; }
+  omitted : { *(.missing) }
+  PROVIDE(unused_map_name = .);
+  map_addr = ADDR(.text) + 2 * 3;
+  /DISCARD/ : { *(.reginfo) }
+}
+]=])
+    foreach(tool LD GNU_LD)
+        run_checked("map from ${tool}" "${${tool}}" -T "${OUTPUT}/map.ld" -M "${OUTPUT}/main.o"
+                    -o "${OUTPUT}/map-${tool}.elf")
+        string(REGEX MATCHALL "(^|\n)( [*][(][^\n]*| +[^\n]* = [^\n]*)" rows "${run_stdout}")
+        set(rows_${tool} "${rows}")
+    endforeach()
+    if(NOT rows_LD STREQUAL rows_GNU_LD)
+        message(FATAL_ERROR "script map rows differ\n${rows_LD}\n${rows_GNU_LD}")
+    endif()
+endif()
 run_checked("-M" "${LD}" -Ttext=0x80010000 -M "${OUTPUT}/main.o" -o "${OUTPUT}/m.elf")
 expect("-M" "${run_stdout}" "Linker script and memory map")
 

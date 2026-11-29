@@ -260,7 +260,8 @@ private:
     bool layout_images();
     bool check_unplaced();
     bool write_relocatable();
-    void write_map() const;
+    std::string map_expression(const script::Expression& expression);
+    void write_map();
     std::uint64_t entry_address();
 
     Options options_;
