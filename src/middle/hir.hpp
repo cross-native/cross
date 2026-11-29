@@ -562,7 +562,8 @@ bool stabilize_label_address(Module& module, LabelId label,
 // its unit position, so one unit's labels never depend on another unit.
 [[nodiscard]] std::string label_stem(const Function& function);
 // The assembler-local symbol of a label that is not global.
-[[nodiscard]] std::string local_label_symbol(const Module& module, const Label& label);
+[[nodiscard]] std::string local_label_symbol(const Module& module, const Label& label,
+                                             std::string_view prefix = ".L");
 // Whether `left` is emitted before `right`: by unit and definition, each
 // clone right after the function it specializes.
 [[nodiscard]] bool emitted_before(const Module& module, FunctionId left, FunctionId right);

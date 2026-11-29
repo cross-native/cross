@@ -102,10 +102,8 @@ constexpr unsigned op_bregx = 0x92;
 constexpr unsigned op_call_frame_cfa = 0x9c;
 constexpr unsigned op_stack_value = 0x9f;
 constexpr unsigned lle_end_of_list = 0x00;
-constexpr unsigned lle_start_end = 0x07;
 constexpr unsigned lle_start_length = 0x08;
 constexpr unsigned rle_end_of_list = 0x00;
-constexpr unsigned rle_start_end = 0x06;
 constexpr unsigned rle_start_length = 0x07;
 } // namespace dw
 
@@ -218,7 +216,7 @@ public:
     // `group` keeps the labels of the groups of one object apart.
     Writer(ObjectFormat format, unsigned address_bytes, std::string_view group)
         : format_(format), address_bytes_(address_bytes),
-          prefix_(std::string(format == ObjectFormat::MachO ? "L" : ".L") + "cross.debug." +
+          prefix_(assembly_local_prefix(format) + "cross.debug." +
                   std::string(group)) {}
 
     [[nodiscard]] std::string label(std::string_view kind) const {
@@ -258,11 +256,6 @@ public:
     }
 
     [[nodiscard]] unsigned address_bytes() const { return address_bytes_; }
-
-    // Whether the distance between two labels of a function is a constant:
-    // Mach-O block labels split a function into atoms, so its code bounds
-    // are addresses.
-    [[nodiscard]] bool label_distances() const { return format_ != ObjectFormat::MachO; }
 
     // The .debug_str offset of `text`.
     [[nodiscard]] std::string string(const std::string& text) {
@@ -749,8 +742,7 @@ std::string DebugFiles::directives() const {
 }
 
 std::string DebugInfo::place_label(std::ostream& output) {
-    auto label = (format_ == ObjectFormat::MachO ? "L" : ".L") +
-                 std::string("cross.debug.") + stem_ + '.' +
+    auto label = assembly_local_prefix(format_) + "cross.debug." + stem_ + '.' +
                  std::to_string(next_label_++);
     output << label << ":\n";
     return label;
@@ -885,8 +877,7 @@ void DebugInfo::split_function(std::ostream& output, std::string cold_symbol) {
 
 std::string DebugInfo::end_function(hir::FunctionId function, std::string symbol,
                                     bool frame) {
-    auto end = (format_ == ObjectFormat::MachO ? "L" : ".L") +
-               std::string("cross.debug.end.") + hir::label_stem(module_.function(function));
+    auto end = assembly_local_prefix(format_) + "cross.debug.end." + hir::label_stem(module_.function(function));
     for (const auto site : open_sites_) site_ranges_[site].back().end = end;
     open_sites_.clear();
     for (auto& [variable, open] : open_)
@@ -1062,12 +1053,8 @@ std::string DebugInfo::finish(std::string assembly) {
         if (ranges.size() == 1) {
             const auto& range = ranges.front();
             die.attributes.push_back({dw::at_low_pc, dw::form_addr, writer.address(range.begin)});
-            if (writer.label_distances()) {
-                die.attributes.push_back({dw::at_high_pc, dw::form_data4,
-                                          "\t.4byte " + range.end + '-' + range.begin + '\n'});
-            } else {
-                die.attributes.push_back({dw::at_high_pc, dw::form_addr, writer.address(range.end)});
-            }
+            die.attributes.push_back({dw::at_high_pc, dw::form_data4,
+                                      "\t.4byte " + range.end + '-' + range.begin + '\n'});
             return;
         }
         auto label = writer.label("ranges." + std::to_string(range_lists.size()));
@@ -1291,14 +1278,9 @@ std::string DebugInfo::finish(std::string assembly) {
                  << "\n\t.byte 0\n\t.4byte 0\n" << writer.label("ranges") << ":\n";
         const auto list = [&](const std::vector<Range>& ranges) {
             for (const auto& range : ranges) {
-                if (writer.label_distances()) {
-                    sections << "\t.byte " << dw::rle_start_length << '\n'
-                             << writer.address(range.begin) << "\t.uleb128 "
-                             << range.end << '-' << range.begin << '\n';
-                } else {
-                    sections << "\t.byte " << dw::rle_start_end << '\n'
-                             << writer.address(range.begin) << writer.address(range.end);
-                }
+                sections << "\t.byte " << dw::rle_start_length << '\n'
+                         << writer.address(range.begin) << "\t.uleb128 "
+                         << range.end << '-' << range.begin << '\n';
             }
             sections << "\t.byte " << dw::rle_end_of_list << '\n';
         };
@@ -1325,14 +1307,9 @@ std::string DebugInfo::finish(std::string assembly) {
         for (const auto& [label, entries] : location_lists) {
             sections << label << ":\n";
             for (const auto& [range, bytes] : entries) {
-                if (writer.label_distances()) {
-                    sections << "\t.byte " << dw::lle_start_length << '\n'
-                             << writer.address(range.begin) << "\t.uleb128 "
-                             << range.end << '-' << range.begin << '\n';
-                } else {
-                    sections << "\t.byte " << dw::lle_start_end << '\n'
-                             << writer.address(range.begin) << writer.address(range.end);
-                }
+                sections << "\t.byte " << dw::lle_start_length << '\n'
+                         << writer.address(range.begin) << "\t.uleb128 "
+                         << range.end << '-' << range.begin << '\n';
                 sections << expression(bytes);
             }
             sections << "\t.byte " << dw::lle_end_of_list << '\n';

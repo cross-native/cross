@@ -3784,11 +3784,11 @@ std::string label_stem(const Function& function) {
     return std::to_string(function.unit_index) + '_' + std::to_string(function.unit_ordinal);
 }
 
-std::string local_label_symbol(const Module& module, const Label& label) {
+std::string local_label_symbol(const Module& module, const Label& label, std::string_view prefix) {
     const auto& owner = module.function(label.owner);
     const auto ordinal = std::find(owner.labels.begin(), owner.labels.end(), label.id) -
                          owner.labels.begin();
-    return ".Lcross.label." + label_stem(owner) + '.' + std::to_string(ordinal);
+    return std::string(prefix) + "cross.label." + label_stem(owner) + '.' + std::to_string(ordinal);
 }
 
 bool emitted_before(const Module& module, FunctionId left, FunctionId right) {

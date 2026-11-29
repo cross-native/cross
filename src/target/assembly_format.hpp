@@ -80,6 +80,10 @@ struct AssemblySymbolRequest {
     ObjectFormat format, const AssemblySymbolRequest& request,
     std::string& error);
 
+[[nodiscard]] inline std::string assembly_local_prefix(ObjectFormat format) {
+    return format == ObjectFormat::MachO ? "L" : ".L";
+}
+
 [[nodiscard]] bool assembly_uses_dwarf_cfi(ObjectFormat format);
 
 // Returns the assembler spelling of the object-file symbol for a link name:

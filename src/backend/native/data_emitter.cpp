@@ -401,7 +401,7 @@ private:
                 module_.hir().labels.at(address.label->value);
             result = label.is_global
                          ? assembly_symbol(format_, label.link_symbol)
-                         : hir::local_label_symbol(module_.hir(), label);
+                         : hir::local_label_symbol(module_.hir(), label, assembly_local_prefix(format_));
         }
         if (address.addend > 0) {
             result += '+' + std::to_string(address.addend);

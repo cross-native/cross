@@ -5,6 +5,7 @@
 #include "common/diagnostic.hpp"
 #include "middle/hir.hpp"
 #include "middle/machine_ir.hpp"
+#include "target/assembly_format.hpp"
 #include "target/backend.hpp"
 
 #include <algorithm>
@@ -32,7 +33,7 @@ bool audit_standalone(const machine::Module& machine_module,
                     if (symbol->label && symbol->label->value < hir_module.labels.size()) {
                         const auto& label = hir_module.labels.at(symbol->label->value);
                         const auto expected = label.is_global ? label.link_symbol
-                            : hir::local_label_symbol(hir_module, label);
+                            : hir::local_label_symbol(hir_module, label, assembly_local_prefix(subtarget.object_format()));
                         if (symbol->is_function && symbol->function == label.owner &&
                             symbol->name == expected && (label.definition || label.is_global)) continue;
                     }

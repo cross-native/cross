@@ -52,7 +52,9 @@ def compile_case(extra):
 before = compile_case(False)
 after = compile_case(True)
 assert before == after, f"{target}: editing first.x changed code, patch labels or rows in second.x"
+private = "L" if "apple" in target else ".L"
+patch = "^" + re.escape(private + "cross.patch.")
 if managed:
-    assert re.search(r'^\.Lcross\.patch\.value\.\d+\.end:', after, re.M), target
+    assert re.search(patch + r'value\.\d+\.end:', after, re.M), target
 if raw:
-    assert re.search(r'^\.Lcross\.patch\.\d+\.end:', after, re.M), target
+    assert re.search(patch + r'\d+\.end:', after, re.M), target

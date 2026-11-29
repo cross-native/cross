@@ -204,14 +204,16 @@ endif()
 
 # A frame without a frame pointer follows RSP through a stack probe loop
 # (through R11, which holds the final RSP) and through its epilogue.
-run("probe assembly" "${CC}" -S -g -O2 -target ${linux} "${PROBE}"
-    -o "${OUTPUT}/probe.s")
-file(READ "${OUTPUT}/probe.s" probe)
-expect("probe assembly" "${probe}"
-    "\n\tpushq\t%r11\n[.]cfi_def_cfa_offset 24\n"
-    "\n[.]cfi_def_cfa %r11, [0-9]+\n"
-    "\n\tmovq\t%r11, %rsp\n[.]cfi_def_cfa %rsp, [0-9]+\n"
-    "\n\taddq\t[$][0-9]+, %rsp\n[.]cfi_def_cfa_offset 8\n")
+foreach(target "${linux}" x86_64-apple-darwin)
+    run("probe assembly" "${CC}" -S -g -O2 -target ${target} "${PROBE}"
+        -o "${OUTPUT}/probe-${target}.s")
+    file(READ "${OUTPUT}/probe-${target}.s" probe)
+    expect("probe assembly" "${probe}"
+        "\n\tpushq\t%r11\n[.]cfi_def_cfa_offset 24\n"
+        "\n[.]cfi_def_cfa %r11, [0-9]+\n"
+        "\n\tmovq\t%r11, %rsp\n[.]cfi_def_cfa %rsp, [0-9]+\n"
+        "\n\taddq\t[$][0-9]+, %rsp\n[.]cfi_def_cfa_offset 8\n")
+endforeach()
 
 # -g changes no instruction.
 foreach(level -O0 -O2)
@@ -244,14 +246,15 @@ endif()
 
 # The local of a shrink-wrapped frame is described from the CFA, which the
 # call-frame information follows into and out of the frame.
-compile(shrunk.o -g -O2 -target ${linux} "${FRAMES}")
-verify(shrunk.o)
-run("shrink-wrapped homes" "${LLVM_DWARFDUMP}" --debug-info "${OUTPUT}/shrunk.o")
-expect("shrink-wrapped homes" "${stdout}"
-    "DW_AT_name\t[(]\"shrunk\"[)]\n[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*\n\n[^\n]*DW_TAG_formal_parameter\n([^\n]+\n)+\n[^\n]*DW_TAG_variable\n[^\n]*DW_AT_name\t[(]\"cell\"[)]\n[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*DW_AT_location\t[(]DW_OP_fbreg -[0-9]+[)]")
+foreach(target "${linux}" x86_64-apple-darwin)
+    compile(shrunk-${target}.o -g -O2 -target ${target} "${FRAMES}")
+    verify(shrunk-${target}.o)
+    run("shrink-wrapped homes" "${LLVM_DWARFDUMP}" --debug-info "${OUTPUT}/shrunk-${target}.o")
+    expect("shrink-wrapped homes" "${stdout}"
+        "DW_AT_name\t[(]\"shrunk\"[)]\n[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*\n\n[^\n]*DW_TAG_formal_parameter\n([^\n]+\n)+\n[^\n]*DW_TAG_variable\n[^\n]*DW_AT_name\t[(]\"cell\"[)]\n[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*DW_AT_location\t[(]DW_OP_fbreg -[0-9]+[)]")
+endforeach()
 
-# COFF describes frames in .debug_frame beside the SEH records; Mach-O
-# emits lines and the compile unit.
+# COFF keeps debug frames beside SEH records. Mach-O uses __DWARF.
 compile(coff.o -g -funwind-tables -target x86_64-w64-windows-gnu "${input}")
 verify(coff.o)
 sections(listing coff.o)
@@ -260,9 +263,36 @@ expect("COFF sections" "${listing}" "Name: [.]debug_info" "Name: [.]debug_frame"
 compile(macho.o -g -target x86_64-apple-darwin "${input}")
 verify(macho.o)
 sections(listing macho.o)
-expect("Mach-O sections" "${listing}" "Name: __debug_info" "Name: __debug_line")
-# Block labels split a Mach-O function into atoms, so its bounds are
-# addresses: the last row of sum_to lies inside its subprogram.
+expect("Mach-O sections" "${listing}" "Name: __debug_info" "Name: __debug_line" "Name: __debug_frame")
+reject("Mach-O debug-only sections" "${listing}" "Name: __eh_frame")
+run("Mach-O frames" "${LLVM_DWARFDUMP}" --debug-frame "${OUTPUT}/macho.o")
+string(REGEX MATCHALL " FDE cie=" fdes "${stdout}")
+list(LENGTH fdes fde_count)
+if(NOT fde_count EQUAL 6)
+    message(FATAL_ERROR "expected six Mach-O FDEs, got ${fde_count}")
+endif()
+expect("Mach-O frame rules" "${stdout}" "CFA=RSP[+]8" "DW_CFA_def_cfa_offset")
+# Both frame encodings must locate a function outside the first text section.
+file(WRITE "${OUTPUT}/sections.x" "global u32 first() { return 1; }\n"
+    "[[section(\"__TEXT,__other\")]] global u32 second() { return 2; }\n")
+foreach(kind debug eh)
+    if(kind STREQUAL "debug")
+        set(flag -g)
+    else()
+        set(flag -fasynchronous-unwind-tables)
+    endif()
+    set(object "macho-${kind}-ranges.o")
+    compile("${object}" ${flag} -target x86_64-apple-darwin "${OUTPUT}/sections.x")
+    run("Mach-O symbol addresses" "${LLVM_OBJDUMP}" --syms "${OUTPUT}/${object}")
+    if(NOT stdout MATCHES "\n0*([1-9a-f][0-9a-f]*) [^\n]* __TEXT,__other _second")
+        message(FATAL_ERROR "missing second text section")
+    endif()
+    set(second "${CMAKE_MATCH_1}")
+    run("Mach-O ${kind} frame ranges" "${LLVM_DWARFDUMP}" --${kind}-frame "${OUTPUT}/${object}")
+    expect("Mach-O ${kind} frame ranges" "${stdout}" " FDE cie=[^\n]* pc=0+[.][.]"
+           " FDE cie=[^\n]* pc=0*${second}[.][.]")
+endforeach()
+# The last row of sum_to lies inside its subprogram.
 run("Mach-O rows" "${LLVM_DWARFDUMP}" --debug-line "${OUTPUT}/macho.o")
 string(REGEX MATCHALL "\n0x[0-9a-f]+ +19 " rows "${stdout}")
 list(GET rows -1 row)

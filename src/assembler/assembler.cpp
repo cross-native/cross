@@ -4602,8 +4602,7 @@ bool Assembler::Impl::resolve_fixups() {
                     }
                     std::int64_t field = 0;
                     std::vector<Relocation> records;
-                    const auto field_address =
-                        as.sections_[section_index].size == 0 ? place : place;  // section-relative
+                    const auto field_address = section_addresses[section_index] + place;
                     if (!as.target_.macho_relocation(as, SectionId{static_cast<std::uint32_t>(section_index)},
                                                      fixup, place, field_address, *value, field, records)) {
                         ok = false;

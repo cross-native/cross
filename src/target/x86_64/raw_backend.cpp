@@ -4034,12 +4034,6 @@ bool safe_assembly_text(std::string_view text) {
     });
 }
 
-std::string block_symbol(const hir::Module& module, const mir::RawFunction& function,
-                         mir::BlockId block) {
-    return ".Lcross." + hir::label_stem(module.function(function.source)) + '.' +
-           std::to_string(block.value);
-}
-
 class RawAssemblyEmitter {
 public:
     RawAssemblyEmitter(const mir::RawModule& module,
@@ -4084,6 +4078,11 @@ public:
     }
 
 private:
+    std::string block_symbol(const mir::RawFunction& function, mir::BlockId block) const {
+        return assembly_local_prefix(format_) + "cross." + hir::label_stem(hir_.function(function.source)) +
+               '.' + std::to_string(block.value);
+    }
+
     static bool function_has_patch(const mir::RawFunction& function) {
         for (const auto& block : function.blocks) {
             for (const auto& instruction : block.instructions) {
@@ -4152,7 +4151,7 @@ private:
                     continue;
                 }
                 patches_.push_back(
-                    {".Lcross.patch.value." +
+                    {assembly_local_prefix(format_) + "cross.patch.value." +
                          std::to_string(value.patch_id) + ".end",
                      bits / 8, *value.patch_sink});
             }
@@ -4255,16 +4254,18 @@ private:
         for (std::size_t layout_index = 0;
              layout_index < function.layout.size(); ++layout_index) {
             const auto id = function.layout[layout_index];
-            if (id != function.entry) output_ << block_symbol(hir_, function, id) << ":\n";
+            if (id != function.entry) output_ << block_symbol(function, id) << ":\n";
             const auto& candidate = function.blocks[id.value];
             if (candidate.source_label_id) {
                 const auto& label = hir_.labels.at(candidate.source_label_id->value);
-                output_ << hir::local_label_symbol(hir_, label) << ":\n";
+                output_ << hir::local_label_symbol(hir_, label, assembly_local_prefix(format_)) << ":\n";
                 if (label.is_global) {
                     const auto label_symbol =
                         assembly_symbol(format_, label.link_symbol);
                     output_ << ".globl " << label_symbol << "\n";
-                    if (format_ == ObjectFormat::Elf) {
+                    if (format_ == ObjectFormat::MachO) {
+                        output_ << ".alt_entry " << label_symbol << '\n';
+                    } else if (format_ == ObjectFormat::Elf) {
                         output_ << ".type " << label_symbol << ",@function\n";
                     } else if (format_ == ObjectFormat::Coff) {
                         output_ << ".def " << label_symbol
@@ -4287,7 +4288,7 @@ private:
                                       : std::nullopt;
                 if (!next || *next != false_target) {
                     output_ << "\tjmp\t"
-                            << block_symbol(hir_, function, false_target) << '\n';
+                            << block_symbol(function, false_target) << '\n';
                 }
             }
         }
@@ -4400,7 +4401,7 @@ private:
                 return address;
             }
             if (value.kind == mir::Operand::Kind::Label) {
-                return block_symbol(hir_, function, value.label.target);
+                return block_symbol(function, value.label.target);
             }
             if (index < instruction.form->operands.size()) {
                 const auto& specification = instruction.form->operands[index];
@@ -4440,7 +4441,7 @@ private:
                 !operand_value.immediate.patch_sink) {
                 continue;
             }
-            const auto label = ".Lcross.patch." +
+            const auto label = assembly_local_prefix(format_) + "cross.patch." +
                                std::to_string(operand_value.immediate.patch_id) +
                                ".end";
             output_ << label << ":\n";

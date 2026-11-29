@@ -1965,6 +1965,20 @@ bool X86Target::macho_relocation(Assembler& as, assembler::SectionId section, co
         relocations.push_back({place, type, symbol, 0, pcrel, static_cast<std::uint8_t>(length), external});
     };
 
+    // Darwin's linker reads the function address from the FDE itself.
+    // LLVM MC writes the object-relative distance without a relocation.
+    if ((fixup.kind == assembler::fixup::data4_pc || fixup.kind == assembler::fixup::data8_pc) &&
+        as.section(section).segment == "__TEXT" && as.section(section).name == "__eh_frame" &&
+        value.add && !value.subtract) {
+        const auto& begin = as.symbol(*value.add);
+        if (begin.section) {
+            const auto target = as.section_address(*begin.section) + as.address(begin);
+            field = static_cast<std::int64_t>(target) + value.constant -
+                    static_cast<std::int64_t>(address);
+            return true;
+        }
+    }
+
     // A - B + constant: SUBTRACTOR then UNSIGNED, both section-relative when
     // local (debug sections), external otherwise.
     if (value.subtract) {
@@ -2034,7 +2048,7 @@ bool X86Target::macho_relocation(Assembler& as, assembler::SectionId section, co
         }
         push(type, *atom, true, pc_relative);
     } else if (base && base->section) {
-        field += static_cast<std::int64_t>(as.address(symbol));
+        field += static_cast<std::int64_t>(as.section_address(*base->section) + as.address(symbol));
         if (pc_relative) field -= static_cast<std::int64_t>(address + (1LL << length));
         push(type, as.section(*base->section).symbol, false, pc_relative);
     } else {

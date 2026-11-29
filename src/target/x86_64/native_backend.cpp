@@ -9848,7 +9848,7 @@ private:
                 value.location);
             if (symbolic) {
                 const auto symbol = label->is_global ? label->link_symbol
-                    : hir::local_label_symbol(hir_, *label);
+                    : hir::local_label_symbol(hir_, *label, assembly_local_prefix(subtarget_.object_format()));
                 instruction.operands.push_back(machine::SymbolOperand{
                     symbol, 0, true, std::nullopt, label->owner, label->id});
                 instruction.defs.push_back(reg(value.id));
@@ -16236,8 +16236,7 @@ private:
         // An unwind can cross a call before the caller reloads its anchor.
         // Both the argument copies and the callee must leave it available.
         const bool unwind = options_.unwind_tables || options_.asynchronous_unwind_tables ||
-            (options_.debug_info && options_.debug_info->frames &&
-             subtarget_.object_format() != ObjectFormat::MachO);
+            (options_.debug_info && options_.debug_info->frames);
         const auto survives_calls = [&](const RegisterView& view) {
             if (!unwind) return true;
             for (const auto& block : current_.blocks) {
@@ -18771,7 +18770,7 @@ private:
                     // Estimate short DWARF location advances and CFA changes
                     // as well as the saved-register rule at each boundary.
                     const auto cfa = options_.omit_frame_pointer ? 2U : 0U;
-                    const auto restore = format == ObjectFormat::MachO ? 0U : 2U + cfa;
+                    const auto restore = 2U + cfa;
                     return save_transfers * transfer + 3U + cfa +
                         static_cast<unsigned>(returns) * restore;
                 }
@@ -22024,11 +22023,9 @@ private:
 
         auto unwind = frame_cfi();
         auto cfi_state = unwind.entry();
-        bool setting_up = true;
         auto* code = &program.prologue;
         const auto place = [&](machine::Instruction inst, bool describe = true) -> machine::Instruction& {
-            if (cfi && describe && inst.frame_effect &&
-                (setting_up || format_ != ObjectFormat::MachO)) {
+            if (cfi && describe && inst.frame_effect) {
                 auto after = unwind.after(cfi_state, *inst.frame_effect);
                 inst.frame_unwind = unwind.changes(cfi_state, after);
                 cfi_state = std::move(after);
@@ -22037,7 +22034,7 @@ private:
             return code->back();
         };
         const auto record_cfa = [&](machine::Instruction& inst, Register base, std::int64_t offset) {
-            if (!cfi || (!setting_up && format_ == ObjectFormat::MachO)) return;
+            if (!cfi) return;
             auto after = cfi_state;
             after.cfa_register = frame_dwarf_reg(base);
             after.cfa_offset = offset;
@@ -22149,15 +22146,14 @@ private:
             const auto first = add_save(r10, scratch_offset(8), "$frame.probe.r10");
             const auto second = add_save(r11, scratch_offset(16), "$frame.probe.r11");
             const bool stack_cfa = !frame.has_frame_pointer;
-            const bool trace_probe = stack_cfa && format_ != ObjectFormat::MachO;
             const auto probe_save = [&](StackSlotId slot, Register scratch, unsigned word) {
                 transfer(function.stack_slots[slot.value], sp, 0, true, false, false);
-                if (trace_probe) record_cfa(code->back(), sp, word + 8U);
+                if (stack_cfa) record_cfa(code->back(), sp, word + 8U);
                 const auto reg = frame_dwarf_reg(scratch);
                 const bool already_saved = std::ranges::any_of(cfi_state.saves, [&](const auto& save) {
                     return save.first == reg;
                 });
-                const bool describe = cfi && format_ != ObjectFormat::MachO && !already_saved &&
+                const bool describe = cfi && !already_saved &&
                     !frame.elide_incoming_saves &&
                     !boundary_may_clobber(hir_, dynamic_plans_, function.source,
                                           *canonical_storage_view({scratch.id}));
@@ -22175,12 +22171,12 @@ private:
                 {FrameAddressOperand{scratch_base, frame.has_frame_pointer
                     ? -static_cast<std::int32_t>(local + frame_prefix)
                     : 16 - static_cast<std::int32_t>(local)}, register_operand(r11)}, r11));
-            if (trace_probe) record_cfa(goal, r11, local + 8U);
+            if (stack_cfa) record_cfa(goal, r11, local + 8U);
             if (realigned) place(frame_align(r11, frame.stack_alignment, function.location));
             const auto done = append_frame_probe(*code, FrameLabel::StaticProbe, r10, r11,
                                                  function.location);
             cfi_state.stack_offset = local + 8U + (fp_save ? 8U : 0U) + prefix;
-            if (cfi && trace_probe) {
+            if (cfi && stack_cfa) {
                 const FrameUnwindRecord cfa{Cfa, 7, local + 8U};
                 (*code)[done].frame_unwind.push_back(cfa);
                 native::FrameCfi::apply(cfi_state, cfa);
@@ -22195,7 +22191,6 @@ private:
             };
             probe_restore(first, 8, r10, describe_r10);
             probe_restore(second, 16, r11, describe_r11);
-            if (stack_cfa && !trace_probe) record_cfa(code->back(), sp, local + 8U);
         } else if (realigned) {
             if (local != 0) adjust(-static_cast<std::int32_t>(local + (anchored ? 8U : 0U)));
             place(frame_align(sp, frame.stack_alignment, function.location));
@@ -22225,7 +22220,6 @@ private:
         }
         if (!anchored_seh) seh_record({SehEndPrologue});
 
-        setting_up = false;
         code = &program.epilogue;
         for (auto id = move_saves.rbegin(); id != move_saves.rend(); ++id) save_restore(*id, true);
         if (realigned) {
@@ -22463,7 +22457,7 @@ private:
 
     bool describe_frame_with_cfi() const {
         return (unwind_enabled() && assembly_uses_dwarf_cfi(format_)) ||
-               (options_.debug_info && options_.debug_info->frames && format_ != ObjectFormat::MachO);
+               (options_.debug_info && options_.debug_info->frames);
     }
 
     // Shrink-wrapping moves only the fixed frame program. Entry work that
@@ -23186,7 +23180,7 @@ private:
     }
 
     std::string label_prefix(const machine::Function& function) const {
-        return ".Lcross.machine." + hir::label_stem(hir_.function(function.source));
+        return assembly_local_prefix(format_) + "cross.machine." + hir::label_stem(hir_.function(function.source));
     }
 
     static bool is_edge_stub(const machine::Block& block) {
@@ -23924,8 +23918,8 @@ private:
     }
 
     void emit_patch_cell(const machine::Instruction& value) {
-        const auto end_label = [](std::uint64_t identity) {
-            return ".Lcross.patch.value." + std::to_string(identity) + ".end";
+        const auto end_label = [this](std::uint64_t identity) {
+            return assembly_local_prefix(format_) + "cross.patch.value." + std::to_string(identity) + ".end";
         };
         if (value.opcode == Opcode::PatchFieldEnd) {
             output_ << end_label(std::get<machine::ImmediateOperand>(value.operands.front()).value) << ":\n";
@@ -25554,11 +25548,13 @@ private:
         for (const auto& label : function.labels) {
             if (label.block == value.id) {
                 const auto& entity = hir_.labels.at(label.label.value);
-                output_ << hir::local_label_symbol(hir_, entity) << ":\n";
+                output_ << hir::local_label_symbol(hir_, entity, assembly_local_prefix(format_)) << ":\n";
                 if (!entity.is_global) continue;
                 const auto symbol = assembly_symbol(entity.link_symbol);
                 output_ << ".globl " << symbol << "\n";
-                if (format_ == ObjectFormat::Elf) {
+                if (format_ == ObjectFormat::MachO) {
+                    output_ << ".alt_entry " << symbol << '\n';
+                } else if (format_ == ObjectFormat::Elf) {
                     output_ << ".type " << symbol << ",@function\n";
                 } else if (format_ == ObjectFormat::Coff) {
                     output_ << ".def " << symbol
@@ -25776,7 +25772,7 @@ private:
         output_ << symbol << ":\n";
         native::BlockProfile block_profile(format_ == ObjectFormat::Elf && !options_.profile_sample_use.empty(),
                                            true);
-        const auto profile_label = ".Lcross.x86." + hir::label_stem(entity) + ".profile";
+        const auto profile_label = assembly_local_prefix(format_) + "cross.x86." + hir::label_stem(entity) + ".profile";
         block_profile.begin(output_, profile_label);
         // Mach-O block labels are not temporary symbols, and llvm-mc takes
         // no CFI directive after one; -g describes no Mach-O frames.

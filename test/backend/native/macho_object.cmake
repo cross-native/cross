@@ -46,14 +46,13 @@ compile_macho("${NATIVE_SOURCE}" native -funwind-tables)
 compile_macho("${RAW_SOURCE}" raw -funwind-tables)
 compile_macho("${DATA_SOURCE}" data -funwind-tables)
 compile_macho("${NAMESPACE_SOURCE}" namespace -funwind-tables)
-# A global label cannot appear inside a Mach-O CFI procedure.
-compile_macho("${SYMBOL_SOURCE}" symbols)
+compile_macho("${SYMBOL_SOURCE}" symbols -funwind-tables)
 
 file(READ "${OUTPUT}-native.s" native)
 foreach(pattern
         ".section __TEXT,__text,regular,pure_instructions"
         ".cfi_startproc"
-        ".Lcross.patch.value."
+        "Lcross.patch.value."
         ".subsections_via_symbols")
     string(FIND "${native}" "${pattern}" position)
     if(position EQUAL -1)
@@ -125,6 +124,16 @@ foreach(name
         _patched_address)
     if(NOT symbols MATCHES "Name: ${name} \\(")
         message(FATAL_ERROR "Mach-O object lacks symbol ${name}\n${symbols}")
+    endif()
+endforeach()
+if(NOT symbols MATCHES "AltEntry")
+    message(FATAL_ERROR "Mach-O global code label is missing the alternate-entry flag")
+endif()
+foreach(stem native raw symbols)
+    execute_process(COMMAND "${LLVM_READOBJ}" --symbols "${OUTPUT}-${stem}.o"
+                    RESULT_VARIABLE status OUTPUT_VARIABLE table)
+    if(NOT status EQUAL 0 OR table MATCHES "Name: [.]?Lcross[.]")
+        message(FATAL_ERROR "unexpected Mach-O temporary symbol in ${stem}")
     endif()
 endforeach()
 if(symbols MATCHES "Name: [a-z]")
