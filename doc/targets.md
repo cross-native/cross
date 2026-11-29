@@ -1401,20 +1401,16 @@ and `clo` are SPECIAL functions 0x16 and 0x17, not the MIPS32 encodings.
 - `-fbounds-trap` checks known array bounds and null output channels.
   Pointer subscripts have no inferred bound.
 - `-g` describes a scalar variable that the optimizer keeps in registers
-  where its value is (in a register, a frame home, or as a constant), and
-  frame slots that no other object shares (`-fstack-reuse`),
-  a returned record that is built in the caller's memory (through the home
-  of the hidden result pointer), register-bound objects, and global
-  objects with one location, as well as the parameters and locals of
-  inlined calls and the available pieces of a record or wider integer split
-  into register parts. The pointer through which an `out` or `inout`
-  parameter is copied back, typedef names, lexical scopes, thread-local
-  objects, and big-endian bit-fields are not described, and naked functions
-  have no call-frame information. On AArch64 a value that the allocator
-  spills has no location, so at `-O0` a parameter is described only by its
-  entry value once its register is reused; on MIPS neither has one that
-  lives in a register of the other bank and that a call stores around
-  itself.
+  where its value is (in a register, a frame home, or as a constant), frame
+  slots, including those that `-fstack-reuse` shares, within each object's
+  lifetime, a returned record that is built in the caller's memory (through
+  the home of the hidden result pointer), register-bound objects, global
+  objects with one location, the parameters and locals of inlined calls,
+  the available pieces of a record or wider integer split into register
+  parts, lexical scopes, and typedef names. The pointer through which an
+  `out` or `inout` parameter is copied back, thread-local objects, and
+  big-endian bit-fields are not described, and naked functions have no
+  call-frame information.
 - A function is wrapped for another ABI or other register locations only
   when it is named directly; an explicit cast of a function-pointer value
   reinterprets it without a wrapper; see
