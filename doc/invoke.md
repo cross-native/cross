@@ -428,8 +428,9 @@ keeps that setting whatever groups it also enables, wherever they appear, so
 recognizes only the attribute, as GCC's `-Wimplicit-fallthrough=5`; comments
 never matter. Conversions of constants are reported only when they change the
 value: `u8 x = 200;` is quiet and `u8 x = 300;` is not. Initializers and
-assertions outside functions are checked too. Compound assignments
-and the entries of brace initializers are not checked for conversions.
+assertions outside functions are checked too. A compound assignment checks
+the conversion of the operation's result back to its destination type. A
+brace initializer checks each entry against the type it initializes.
 
 `-Wuninitialized` and `-Wmaybe-uninitialized` check the automatic objects of
 each function with the assignment proof that also checks `out` parameters

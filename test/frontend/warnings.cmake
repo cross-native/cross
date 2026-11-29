@@ -340,12 +340,13 @@ foreach(expected
         "conversion.x:9:13: warning: conversion from 'f64' to 'f32' may change value \\[-Wfloat-conversion\\]"
         "conversion.x:10:13: warning: conversion from 'f64' to 'f32' changes the value of a constant"
         "conversion.x:11:13: warning: conversion from 'i64' to 'f64' may change value \\[-Wconversion\\]"
-        "conversion.x:12:9: warning: conversion from 'u32' to 'u8' may change value")
+        "conversion.x:12:9: warning: conversion from 'u32' to 'u8' may change value"
+        "conversion.x:22:7: warning: conversion from 'u32' to 'u8' may change value")
     if(NOT err MATCHES "${expected}")
         message(FATAL_ERROR "conversion: missing '${expected}'\n${err}")
     endif()
 endforeach()
-if(err MATCHES "conversion.x:(1[3-9]|2[0-9]):")
+if(err MATCHES "conversion.x:(1[3-9]|2[01]):")
     message(FATAL_ERROR "conversion: a conversion that keeps its value was reported\n${err}")
 endif()
 compile(conversion_narrow "${conversion}" -Wconversion -Wno-sign-conversion -Wno-float-conversion)
@@ -491,3 +492,25 @@ expect_count(noreturn_outputs 2)
 expect_clean(noreturn_quiet "${noreturn_outputs}" -w)
 expect_error(noreturn_promoted "${noreturn_outputs}"
     "noreturn_promoted[.]x:1:47: error: output of parameter 'result' is unobservable" -Werror)
+
+set(stores [=[
+struct pair { u8 x; i16 y; };
+global struct pair small[] = { [1] = { .x = 300, .y = 4 } };
+global u8 update(in u8 x, in u32 y) {
+    u8 a = { 256 };
+    struct pair p = (struct pair){ 1, 32768 };
+    x += 300;
+    x += 1;
+    x &= 15;
+    x >>= y;
+    return x;
+}
+]=])
+expect(stores "${stores}" "stores[.]x:2:45: warning: conversion from 'i32' to 'u8'" -Wconversion)
+foreach(at "4:14" "5:39" "6:7")
+    if(NOT err MATCHES "stores[.]x:${at}: warning: conversion from")
+        message(FATAL_ERROR "missing conversion at ${at}: ${err}")
+    endif()
+endforeach()
+expect_count(stores 4)
+expect_clean(stores_quiet "${stores}" -Wconversion -Wno-conversion -Wno-sign-conversion -Wno-float-conversion)

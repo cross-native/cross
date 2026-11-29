@@ -4625,6 +4625,24 @@ struct EvalBuffer {
     bool frozen{};
 };
 
+// Positions do not select initializer types; designator bounds need no evaluation.
+EvaluationTask<EvaluationInitializerTypePlan> initializer_entry_types_async(
+    Program& program, const Expr& source, const TypePtr& destination) {
+    std::vector<const Expr*> indices;
+    std::vector<const Expr*> pending{&source};
+    while (!pending.empty()) {
+        const auto* node = pending.back();
+        pending.pop_back();
+        for (const auto& entry : node->initializer_entries) {
+            for (const auto& designator : entry.designators)
+                for (const auto* bound : designator.bounds()) if (*bound) indices.push_back(bound->get());
+            if (entry.value && entry.value->kind == Expr::Kind::AggregateInitializer)
+                pending.push_back(entry.value.get());
+        }
+    }
+    co_return co_await program.evaluation_initializer_types.async(source, destination, indices);
+}
+
 struct EvalMetaPointer {
     std::shared_ptr<const std::string> immutable;
     std::shared_ptr<EvalBuffer> mutable_buffer;
@@ -9042,20 +9060,7 @@ public:
                 fail(issue->first, issue->second);
                 co_return false;
             }
-            // Positions do not select types, so every index stays symbolic.
-            std::vector<const Expr*> indices;
-            std::vector<const Expr*> pending{&source};
-            while (!pending.empty()) {
-                const auto* node = pending.back();
-                pending.pop_back();
-                for (const auto& entry : node->initializer_entries) {
-                    for (const auto& designator : entry.designators)
-                        for (const auto* bound : designator.bounds()) if (*bound) indices.push_back(bound->get());
-                    if (entry.value && entry.value->kind == Expr::Kind::AggregateInitializer)
-                        pending.push_back(entry.value.get());
-                }
-            }
-            const auto plan = co_await program_.evaluation_initializer_types.async(source, destination, indices);
+            const auto plan = co_await initializer_entry_types_async(program_, source, destination);
             if (!plan.valid) co_return true;
             for (const auto& [value, type] : plan.items)
                 if (!(co_await static_conversions_async(*value, type, true))) co_return false;
@@ -20605,7 +20610,20 @@ private:
     // --- -Wconversion, -Wsign-conversion, -Wfloat-conversion ---
 
     EvaluationTask<void> conversion_async(const Expr& value, const TypePtr& destination) {
-        if (!conversions(diagnostics_) || value.kind == Expr::Kind::AggregateInitializer) co_return;
+        if (!conversions(diagnostics_)) co_return;
+        if (value.kind == Expr::Kind::AggregateInitializer) {
+            const auto* enclosed = unbrace_initializer(value, destination).value;
+            if (!enclosed) co_return;
+            if (enclosed != &value) {
+                co_await conversion_async(*enclosed, destination);
+            } else if (program_.evaluation_initializer_types) {
+                const auto plan = co_await initializer_entry_types_async(program_, value, destination);
+                if (plan.valid)
+                    for (const auto& [entry, type] : plan.items)
+                        co_await conversion_async(*entry, type);
+            }
+            co_return;
+        }
         const auto source_type = type(value);
         const auto source = arithmetic(source_type);
         const auto target = arithmetic(destination);
@@ -20849,8 +20867,24 @@ private:
         for (const auto& entry : node.initializer_entries)
             if (entry.value) co_await expression_async(*entry.value);
         if (node.kind == Expr::Kind::Binary) co_await comparison_async(node);
-        else if (node.kind == Expr::Kind::Assign && node.text == "=" && node.left && node.right)
-            co_await conversion_async(*node.right, type(*node.left, false));
+        else if (node.kind == Expr::Kind::CompoundLiteral && node.left)
+            co_await conversion_async(*node.left, node.type);
+        else if (node.kind == Expr::Kind::Assign && node.left && node.right && conversions(diagnostics_)) {
+            const auto destination = type(*node.left, false);
+            if (node.text == "=") {
+                co_await conversion_async(*node.right, destination);
+            } else {
+                // The stored value is the result of the promoted binary operation.
+                Expr operation;
+                operation.kind = Expr::Kind::Binary;
+                operation.text = node.text.substr(0, node.text.size() - 1);
+                operation.location = node.location;
+                operation.left = clone_expr(*node.left);
+                operation.right = clone_expr(*node.right);
+                co_await conversion_async(operation, destination);
+                forget();
+            }
+        }
         else if (node.kind == Expr::Kind::Call) co_await call_async(node);
     }
 
