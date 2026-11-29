@@ -21,7 +21,7 @@ namespace cross::native {
 
 // Where a variable's value is at a point of the code.
 struct DebugLocation {
-    enum class Kind : std::uint8_t { None, Register, Memory, Constant, Composite };
+    enum class Kind : std::uint8_t { None, Register, Memory, Constant, Composite, EntryRegister };
     Kind kind{Kind::None};
     // The DWARF register that holds the value or addresses its memory.
     unsigned reg{};

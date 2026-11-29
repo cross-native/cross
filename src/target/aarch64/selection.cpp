@@ -293,6 +293,12 @@ public:
         debug.finish(hir_, subtarget_.target(), [&](mir::ValueId id) -> std::optional<Register> {
             if (id.value >= registers_.size() || !registers_[id.value]) return std::nullopt;
             return *registers_[id.value];
+        }, [&](unsigned parameter, std::uint64_t bytes) -> std::optional<Register> {
+            const auto* piece = native::debug_entry_piece(&layout_->call, parameter, bytes);
+            if (!piece) return {};
+            const auto physical = physical_register(piece->location.reg);
+            if (!physical) return {};
+            return Register::physical_register({*physical}, machine::IntegerMode{piece->carrier_bits});
         });
         for (const auto& label : source.labels) {
             function.labels.push_back({label.label, {label.block.value}});

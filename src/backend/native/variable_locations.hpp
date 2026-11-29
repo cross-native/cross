@@ -6,6 +6,7 @@
 #include "backend/native/machine_liveness.hpp"
 #include "middle/machine_ir.hpp"
 #include "middle/mir.hpp"
+#include "target/abi_lowering.hpp"
 
 #include <functional>
 #include <optional>
@@ -32,7 +33,8 @@ public:
     // Gives the states the machine registers of their MIR values, or their
     // constants, once every block is selected.
     void finish(const hir::Module& module, const TargetInfo& target,
-                const std::function<std::optional<machine::Register>(mir::ValueId)>& reg);
+                const std::function<std::optional<machine::Register>(mir::ValueId)>& reg,
+                const std::function<std::optional<machine::Register>(unsigned, std::uint64_t)>& entry);
 
 private:
     // The value a variable holds; Unknown before a block is reached.
@@ -60,6 +62,10 @@ private:
     std::vector<State> states_;
     std::vector<mir::BlockId> origins_;
 };
+
+// The incoming ABI piece of a scalar parameter that occupies one register.
+const ValuePiece* debug_entry_piece(const CallLayout* layout, unsigned parameter,
+                                   std::uint64_t bytes);
 
 // Where the variables of a function are before each instruction, from its
 // final Machine IR. A variable is where its value is while that place holds

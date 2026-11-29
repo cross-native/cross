@@ -20946,6 +20946,10 @@ private:
                              !value_registers_[value.value])
                              return std::nullopt;
                          return reg(value);
+                     }, [&](unsigned parameter, std::uint64_t bytes) -> std::optional<machine::Register> {
+                         const auto* piece = native::debug_entry_piece(entry_arguments(), parameter, bytes);
+                         if (!piece) return {};
+                         return piece_endpoint(*piece, piece_mode(*piece));
                      });
         for (const auto& label : source.labels) {
             current_.labels.push_back(

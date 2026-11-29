@@ -615,6 +615,8 @@ struct DebugValue {
     std::uint32_t variable{};
     std::optional<Register> value;
     std::optional<ImmediateOperand> constant;
+    // The incoming register when the source parameter still holds that value.
+    std::optional<Register> entry_register{};
 };
 
 // A table of blocks that an indirect branch dispatches through, which the

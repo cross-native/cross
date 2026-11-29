@@ -22685,12 +22685,21 @@ private:
         select_call_results();
         const auto entry_copies = abi ? select_parameter_copies(entity, *abi) : 0;
         debug_selection_ = nullptr;
+        const auto debug_layout = debug.active() ? own_interface_layout(current_) : std::nullopt;
         debug.finish(hir_, subtarget_.target(),
                      [&](mir::ValueId value) -> std::optional<machine::Register> {
                          if (value.value >= value_registers_.size() ||
                              !value_registers_[value.value])
                              return std::nullopt;
                          return reg(value);
+                     }, [&](unsigned parameter, std::uint64_t bytes) -> std::optional<machine::Register> {
+                         const auto* piece = native::debug_entry_piece(
+                             debug_layout ? &debug_layout->call : nullptr, parameter, bytes);
+                         if (!piece) return {};
+                         const auto id = physical_register_id(piece->location.reg);
+                         if (!id) return {};
+                         return machine::Register::physical_register(
+                             *id, machine::IntegerMode{piece->carrier_bits});
                      });
         for (const auto& label : source.labels) {
             current_.labels.push_back({label.label, {label.block.value}});

@@ -97,6 +97,7 @@ constexpr unsigned op_and = 0x1a;
 constexpr unsigned op_reg0 = 0x50;
 constexpr unsigned op_breg0 = 0x70;
 constexpr unsigned op_piece = 0x93;
+constexpr unsigned op_entry_value = 0xa3;
 constexpr unsigned op_regx = 0x90;
 constexpr unsigned op_fbreg = 0x91;
 constexpr unsigned op_bregx = 0x92;
@@ -1049,6 +1050,14 @@ std::string DebugInfo::finish(std::string assembly) {
                 append_uleb(bytes, piece.bytes);
             }
             break;
+        case DebugLocation::Kind::EntryRegister: {
+            const auto code = self(self, function, DebugLocation{DebugLocation::Kind::Register, location.reg});
+            bytes.push_back(static_cast<std::uint8_t>(dw::op_entry_value));
+            append_uleb(bytes, code.size());
+            bytes.insert(bytes.end(), code.begin(), code.end());
+            bytes.push_back(static_cast<std::uint8_t>(dw::op_stack_value));
+            break;
+        }
         case DebugLocation::Kind::Register:
             if (location.reg < 32) {
                 bytes.push_back(static_cast<std::uint8_t>(dw::op_reg0 + location.reg));

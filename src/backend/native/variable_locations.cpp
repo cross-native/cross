@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backend/native/variable_locations.hpp"
+#include "middle/mir_analysis.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -142,7 +143,8 @@ void DebugBindingSelection::mark(std::vector<machine::Instruction>& instructions
 
 void DebugBindingSelection::finish(
     const hir::Module& module, const TargetInfo& target,
-    const std::function<std::optional<machine::Register>(mir::ValueId)>& reg) {
+    const std::function<std::optional<machine::Register>(mir::ValueId)>& reg,
+    const std::function<std::optional<machine::Register>(unsigned, std::uint64_t)>& entry) {
     if (!active_) return;
     // What holds each bound MIR value in the machine code.
     std::unordered_map<std::uint32_t, std::optional<machine::DebugValue>> holders;
@@ -173,6 +175,18 @@ void DebugBindingSelection::finish(
         result.value = *found;
         return result;
     };
+    const auto& parameters = module.function(source_.source).parameters;
+    const mir::UseLists uses(source_);
+    std::vector<std::optional<machine::Register>> entry_registers(source_.debug_variables.size());
+    for (std::uint32_t id = 0; id < source_.debug_variables.size(); ++id) {
+        const auto& variable = source_.debug_variables[id];
+        if (!variable.parameter || variable.inline_site ||
+            *variable.parameter >= parameters.size() ||
+            parameters[*variable.parameter].mode != ParameterMode::In)
+            continue;
+        if (const auto bytes = hir::natural_size(module, variable.type, target))
+            entry_registers[id] = entry(*variable.parameter, *bytes);
+    }
     for (const auto& state : states_) {
         std::vector<machine::DebugValue> values;
         for (std::uint32_t variable = 0; variable < state.size(); ++variable) {
@@ -181,14 +195,32 @@ void DebugBindingSelection::finish(
             auto found = holders.find(key);
             if (found == holders.end())
                 found = holders.emplace(key, holder(variable, state[variable].value)).first;
-            if (!found->second) continue;
-            auto value = *found->second;
+            const auto& source = source_.values[key];
+            const auto& declared = source_.debug_variables[variable];
+            auto value = found->second.value_or(machine::DebugValue{});
             value.variable = variable;
-            values.push_back(value);
+            if (entry_registers[variable] && source.kind == mir::ValueKind::Parameter &&
+                source.parameter_index == *declared.parameter && source.type == declared.type &&
+                !source.parameter_address && !source.parameter_memory &&
+                !source.parameter_byte_offset && !source.parameter_fields &&
+                !source.parameter_unused && !uses.uses(source.id).empty())
+                value.entry_register = entry_registers[variable];
+            if (found->second || value.entry_register) values.push_back(value);
         }
         target_.debug_states.push_back(std::move(values));
     }
     target_.debug_origins = std::move(origins_);
+}
+
+const ValuePiece* debug_entry_piece(const CallLayout* layout, unsigned parameter,
+                                   std::uint64_t bytes) {
+    if (!layout || parameter >= layout->arguments.size()) return nullptr;
+    const auto& pieces = layout->arguments[parameter].pieces;
+    if (pieces.size() != 1) return nullptr;
+    const auto& piece = pieces.front();
+    return piece.location.kind == LocationKind::Register && piece.value_bit_offset == 0 &&
+           !piece.indirect_value_bits && piece.value_bits == bytes * 8
+        ? &piece : nullptr;
 }
 
 namespace {
@@ -249,6 +281,13 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
     const auto block_count = function.blocks.size();
     for (std::size_t index = 0; index < block_count; ++index)
         blocks_.emplace(function.blocks[index].id.value, index);
+    const auto entry_location = [&](const machine::DebugValue& binding) -> std::optional<DebugLocation> {
+        if (binding.entry_register) {
+            if (const auto reg = target.reg(*binding.entry_register))
+                return DebugLocation{DebugLocation::Kind::EntryRegister, *reg, 0, false};
+        }
+        return {};
+    };
     const auto held_states = [&](const machine::Block& source) {
         return native::held_states(function, source);
     };
@@ -264,13 +303,14 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
                 State state;
                 if (held != 0 && held <= function.debug_states.size()) {
                     for (const auto& value : function.debug_states[held - 1]) {
-                        if (value.constant) {
-                            state.emplace_back(value.variable, constant_location(*value.constant));
-                        } else if (value.value) {
+                        std::optional<DebugLocation> location;
+                        if (value.constant) location = constant_location(*value.constant);
+                        else if (value.value) {
                             if (const auto reg = target.reg(*value.value))
-                                state.emplace_back(value.variable,
-                                                   DebugLocation{DebugLocation::Kind::Register, *reg, 0, false});
+                                location = DebugLocation{DebugLocation::Kind::Register, *reg, 0, false};
                         }
+                        if (!location) location = entry_location(value);
+                        if (location) state.emplace_back(value.variable, *location);
                     }
                 }
                 const auto written = this->written(function.blocks[block].instructions[index]);
@@ -353,7 +393,7 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
 
     // Where a bound value is: a rematerialized constant anywhere, its home
     // once stored, its register while it lives and is not overwritten.
-    const auto place = [&](std::uint32_t value, bool in_home, bool live,
+    const auto place = [&](std::uint32_t value, bool in_home, bool live, bool kept,
                            const std::vector<unsigned>& writes) -> std::optional<DebugLocation> {
         if (value < function.rematerialized_immediates.size() &&
             function.rematerialized_immediates[value] && !assigned(value))
@@ -362,27 +402,34 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
         if (in_home && (live || !(target.shared_home && target.shared_home(virtual_register(value))))) {
             if (const auto home = target.home(virtual_register(value))) return home;
         }
-        if (!live) return std::nullopt;
+        if (!kept) return std::nullopt;
         const auto reg = target.reg(virtual_register(value));
         if (!reg || std::find(writes.begin(), writes.end(), *reg) != writes.end())
             return std::nullopt;
         return DebugLocation{DebugLocation::Kind::Register, *reg, 0, false};
     };
     const auto locate = [&](const std::vector<machine::DebugValue>& values, const std::vector<bool>& live,
-                            const std::vector<bool>& homed, const std::vector<unsigned>& writes) {
+                            const std::vector<bool>& kept, const std::vector<bool>& homed,
+                            const std::vector<unsigned>& writes) {
         State state;
         for (const auto& value : values) {
             std::optional<DebugLocation> location;
             if (value.constant) {
                 location = constant_location(*value.constant);
             } else if (const auto index = value.value ? dense(*value.value) : std::nullopt) {
-                location = place(value.value->id, homed[*index], live[*index], writes);
+                location = place(value.value->id, homed[*index], live[*index], kept[*index], writes);
             }
+            if (!location) location = entry_location(value);
             if (location) state.emplace_back(value.variable, *location);
         }
         return state;
     };
 
+    std::vector<std::optional<unsigned>> storage(tracked_count);
+    for (std::uint32_t value = 0; value < value_count; ++value) {
+        if (tracked[value] != untracked && assigned(value))
+            storage[tracked[value]] = target.reg(virtual_register(value));
+    }
     const auto liveness = virtual_liveness(function, target.is_phi);
     const LivenessIdentity identity = [](machine::Register reg) -> std::optional<std::size_t> {
         if (reg.kind == machine::RegisterKind::Virtual) return reg.id;
@@ -408,6 +455,7 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
         const auto held = held_states(source);
         held_[block] = held;
         auto homed = homed_in[block];
+        std::vector<bool> kept(tracked_count);
         auto& states = states_[block];
         states.resize(count);
         for (std::size_t index = 0; index < count; ++index) {
@@ -421,17 +469,21 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
                     if (const auto reg = target.reg(value)) writes.push_back(*reg);
                 }
             }
-            // At the instruction's address its value is still where it was;
-            // once its code writes a register, not there.
-            states[index] = locate(values, live[index], homed, {});
-            auto reduced = locate(values, live[index], homed, writes);
+            // A live value occupies its assigned register. The value stays
+            // available after its last use until an instruction writes that
+            // storage, including call clobbers. Block entry starts with
+            // liveness, since incoming edges can have different histories.
+            for (std::size_t id = 0; id < tracked_count; ++id)
+                kept[id] = kept[id] || live[index][id];
+            states[index] = locate(values, live[index], kept, homed, {});
+            auto reduced = locate(values, live[index], kept, homed, writes);
             if (reduced != states[index]) writing_[block].emplace(index, std::move(reduced));
             // A call that splits values holds them in their homes while it
             // runs.
             if (instruction.kind == machine::InstructionKind::Call && target.splits) {
                 const auto split = target.splits(instruction);
                 if (!split.empty()) {
-                    auto during = locate(values, live[index], homed, writes);
+                    auto during = locate(values, live[index], kept, homed, writes);
                     for (const auto& value : values) {
                         if (!value.value || std::find(split.begin(), split.end(), *value.value) == split.end())
                             continue;
@@ -444,6 +496,10 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
                     }
                     calls_[block].emplace(index, std::move(during));
                 }
+            }
+            for (std::size_t id = 0; id < tracked_count; ++id) {
+                if (!storage[id] || std::find(writes.begin(), writes.end(), *storage[id]) != writes.end())
+                    kept[id] = false;
             }
             store_homes(instruction, homed);
         }
@@ -514,16 +570,19 @@ void VariableLocations::resolve(machine::Function& function) const {
             for (const auto& [variable, location] : states_[block][index]) {
                 machine::DebugValue value;
                 value.variable = variable;
+                const auto find_binding = [&]() -> const machine::DebugValue* {
+                    if (!bound) return nullptr;
+                    const auto found = std::find_if(bound->begin(), bound->end(),
+                        [variable](const machine::DebugValue& held) { return held.variable == variable; });
+                    return found != bound->end() ? &*found : nullptr;
+                };
                 if (location.kind == DebugLocation::Kind::Constant) {
                     value.constant = machine::ImmediateOperand{
                         static_cast<std::uint64_t>(location.offset), 0, machine::i64, location.is_signed};
-                } else if (location.kind == DebugLocation::Kind::Register && bound) {
-                    const auto found = std::find_if(bound->begin(), bound->end(),
-                        [&, wanted = variable](const machine::DebugValue& held) {
-                            return held.variable == wanted;
-                        });
-                    if (found == bound->end() || !found->value) continue;
-                    value.value = found->value;
+                } else if (const auto* binding = find_binding()) {
+                    if (location.kind == DebugLocation::Kind::Register) value.value = binding->value;
+                    value.entry_register = binding->entry_register;
+                    if (!value.value && !value.entry_register) continue;
                 } else {
                     continue;
                 }
@@ -534,7 +593,7 @@ void VariableLocations::resolve(machine::Function& function) const {
                        std::equal(other.begin(), other.end(), values.begin(),
                                   [](const machine::DebugValue& a, const machine::DebugValue& b) {
                                       return a.variable == b.variable && a.value == b.value &&
-                                             a.constant == b.constant;
+                                             a.constant == b.constant && a.entry_register == b.entry_register;
                                   });
             };
             if (resolved.empty() || !same(resolved.back())) resolved.push_back(std::move(values));
@@ -584,6 +643,11 @@ void settle_resolved_locations(machine::Function& function) {
                 });
                 const bool written = found != runs.end() && found->written;
                 if (!written) kept.push_back(value);
+                else if (value.entry_register) {
+                    auto entry = value;
+                    entry.value.reset();
+                    kept.push_back(std::move(entry));
+                }
                 next.push_back({value.variable, *value.value, *reg, written});
             }
             for (const auto* registers : {&instructions[index].defs, &instructions[index].clobbers}) {
@@ -596,7 +660,10 @@ void settle_resolved_locations(machine::Function& function) {
                 }
             }
             runs = std::move(next);
-            if (kept.size() != values.size()) {
+            if (kept.size() != values.size() ||
+                !std::equal(kept.begin(), kept.end(), values.begin(), [](const auto& a, const auto& b) {
+                    return a.value == b.value;
+                })) {
                 states.push_back(std::move(kept));
                 instructions[index].debug_state = static_cast<std::uint32_t>(states.size());
             } else {
@@ -628,7 +695,7 @@ VariableLocations::State VariableLocations::during_call(machine::BlockId block,
     const auto found = blocks_.find(block.value);
     if (!active_ || found == blocks_.end()) return {};
     const auto call = calls_[found->second].find(index);
-    return call != calls_[found->second].end() ? call->second : before(block, index);
+    return call != calls_[found->second].end() ? call->second : writing(block, index);
 }
 
 } // namespace cross::native

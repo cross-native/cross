@@ -416,12 +416,14 @@ entries of your own.
 A variable is described where its current value is. An object in memory,
 which every local is at `-O0` and an object whose address is taken is at any
 level, has one frame location. A variable whose value the optimizer keeps in
-registers is, at each instruction, in the register that holds its value
-while that value is live, in the frame home of a value without a register or
+registers is, at each instruction, in the register that still holds its
+value, in the frame home of a value without a register or
 of one that a call saves around itself, or a known constant; such a variable
 has a location list in `.debug_loclists`. Where no place holds its value,
-because the value is dead, not computed yet, or computed elsewhere, the
-variable has no location there, and debuggers report it as optimized out.
+the compiler may describe a scalar parameter by the initial contents of its
+incoming register when the parameter still holds its entry value. Debuggers
+can recover this value when the caller supplies call-site information. Elsewhere,
+the variable has no location and debuggers report it as optimized out.
 Each inlined call has its own parameter and local entries, scoped to the
 instructions attributed to that call. These entries use the caller's frame
 and the locations of the values computed at that call site. Split integers
