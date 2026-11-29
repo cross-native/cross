@@ -546,6 +546,30 @@ bool scalar_memory_access(const machine::Instruction& value) {
     }
 }
 
+// Keep the access and its effects, replacing only its address and opcode.
+bool select_frame_access(machine::Instruction& value, machine::StackSlotOperand slot) {
+    switch (decode_opcode(value.opcode)) {
+    case Opcode::PointerLoadSigned:
+    case Opcode::IndexedLoadSigned: value.opcode = Opcode::LoadSigned; break;
+    case Opcode::PointerLoadUnsigned:
+    case Opcode::IndexedLoadUnsigned: value.opcode = Opcode::LoadUnsigned; break;
+    case Opcode::FpointerLoad:
+    case Opcode::FindexedLoad: value.opcode = Opcode::Fload; break;
+    case Opcode::PointerStore: value.opcode = Opcode::Store; break;
+    case Opcode::FpointerStore: value.opcode = Opcode::Fstore; break;
+    default: return false;
+    }
+    value.operands = {slot};
+    if (value.may_store) {
+        const auto data = value.uses.back();
+        value.uses = {data};
+        value.operands.push_back(machine::RegisterOperand{data});
+    } else {
+        value.uses.clear();
+    }
+    return true;
+}
+
 // The index of a store's stored value among its uses.
 std::optional<std::size_t> stored_value(const machine::Instruction& value) {
     if (value.kind != machine::InstructionKind::Target) {
@@ -6154,16 +6178,13 @@ private:
     }
 
     void lower_blocks(const mir::ManagedFunction& source) {
-        // Locals of one frame color share storage.
-        std::vector<std::uint32_t> storage(source.slots.size());
-        std::unordered_map<std::uint32_t, std::uint32_t> leaders;
-        for (std::uint32_t id = 0; id < storage.size(); ++id) {
-            const auto color = current_.stack_slots[id].frame_color;
-            storage[id] = color ? leaders.try_emplace(*color, id).first->second : id;
-        }
         const mir::AccessAnalysis accesses(
             source, hir_, subtarget_.target(),
-            group_effects_ ? &*group_effects_ : nullptr, std::move(storage));
+            group_effects_ ? &*group_effects_ : nullptr,
+            machine::frame_slot_alias_roots(current_, source.slots.size()));
+        const bool combine_frame = options_.combine_addresses && !naked_;
+        const auto indexed = combine_frame && options_.delayed_branch
+            ? accesses.indexed_frame_slots() : std::vector<bool>{};
         const auto counts = mir::sample_block_counts(managed_, source, hir_);
         for (const auto& block : source.blocks) {
             block_cells_.clear();
@@ -6232,6 +6253,17 @@ private:
                 if ((instruction.may_load || instruction.may_store) &&
                     scalar_memory_access(instruction)) {
                     instruction.memory = accesses.access(managed_value);
+                    if (combine_frame) {
+                        // A variable-index access keeps the base register.
+                        // Let constant stores use it to fill delay slots.
+                        if (const auto frame = accesses.frame_slot_access(managed_value);
+                            frame && !(instruction.may_store && !indexed.empty() &&
+                                       indexed[frame->slot.value])) {
+                            const auto mode = instruction.may_store
+                                ? instruction.uses.back().mode : instruction.defs.front().mode;
+                            select_frame_access(instruction, {{frame->slot.value}, frame->offset, mode});
+                        }
+                    }
                 }
                 // A floating operation that may raise a trapped exception
                 // runs only where the source runs it, and under `strict`
@@ -11208,18 +11240,7 @@ private:
                         (slot.mode.bits + 7U) / 8U > function.stack_slots[slot.slot.value].size)
                     continue;
                 slot.offset = static_cast<std::int32_t>(offset);
-                switch (decode_opcode(value.opcode)) {
-                case Opcode::PointerLoadSigned: value.opcode = Opcode::LoadSigned; break;
-                case Opcode::PointerLoadUnsigned: value.opcode = Opcode::LoadUnsigned; break;
-                case Opcode::FpointerLoad: value.opcode = Opcode::Fload; break;
-                case Opcode::PointerStore: value.opcode = Opcode::Store; break;
-                case Opcode::FpointerStore: value.opcode = Opcode::Fstore; break;
-                default: continue;
-                }
-                value.uses.erase(value.uses.begin());
-                value.operands = {slot};
-                if (store) value.operands.push_back(register_operand(value.uses.front()));
-                changed = true;
+                changed = select_frame_access(value, slot) || changed;
             }
         }
         return changed;

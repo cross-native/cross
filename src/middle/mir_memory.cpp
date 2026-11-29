@@ -949,6 +949,46 @@ std::optional<MemoryAccess> AccessAnalysis::access(
     }
 }
 
+std::optional<FrameSlotAccess> AccessAnalysis::frame_slot_access(
+    const ManagedValue& value) const {
+    if (value.kind != ValueKind::PointerLoad &&
+        value.kind != ValueKind::PointerStore &&
+        value.kind != ValueKind::IndexedLoad)
+        return std::nullopt;
+    const auto pointer = value.operands.front();
+    auto address = decompose(pointer);
+    if (address.base != MemoryAddress::Base::Slot) return std::nullopt;
+    if (value.kind == ValueKind::IndexedLoad &&
+        !displace(address, value.operands[1], stride(function_.values[pointer.value].type)))
+        return std::nullopt;
+    if (address.index || address.offset < 0 ||
+        address.offset > std::numeric_limits<std::int32_t>::max())
+        return std::nullopt;
+    const auto& slot = function_.slots[address.id];
+    if (slot.physical_location || slot.result || slot.rounded_alignment) return std::nullopt;
+    const auto type = value.kind == ValueKind::PointerStore
+        ? function_.values[value.operands.back().value].type : value.type;
+    const auto bytes = hir::natural_size(module_, type, target_).value_or(0);
+    const auto size = hir::layout_size(module_, slot.type, target_).value_or(0);
+    const auto offset = static_cast<std::uint64_t>(address.offset);
+    if (!bytes || offset > size || bytes > size - offset ||
+        bytes - 1 > static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max()) - offset)
+        return std::nullopt;
+    return FrameSlotAccess{slot.id, static_cast<std::int32_t>(offset)};
+}
+
+std::vector<bool> AccessAnalysis::indexed_frame_slots() const {
+    std::vector<bool> indexed(function_.slots.size());
+    for (const auto& value : function_.values) {
+        if (value.kind != ValueKind::IndexedAddress && value.kind != ValueKind::IndexedLoad)
+            continue;
+        if (constant_index(value.operands[1])) continue;
+        const auto address = decompose(value.operands.front());
+        if (address.base == MemoryAddress::Base::Slot) indexed[address.id] = true;
+    }
+    return indexed;
+}
+
 bool AccessAnalysis::may_touch(SlotId slot, const MemoryAccess& access) const {
     const auto whole = sized({MemoryAddress::Base::Slot, slot.value, std::nullopt, 0, 0},
                              function_.slots[slot.value].type);

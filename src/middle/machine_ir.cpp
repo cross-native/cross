@@ -510,6 +510,17 @@ void share_frame_slots(Function& function, const mir::SlotConflicts& conflicts) 
     }
 }
 
+std::vector<std::uint32_t> frame_slot_alias_roots(const Function& function,
+                                                std::size_t count) {
+    std::vector<std::uint32_t> storage(count);
+    std::unordered_map<std::uint32_t, std::uint32_t> leaders;
+    for (std::uint32_t id = 0; id < count; ++id) {
+        const auto color = function.stack_slots[id].frame_color;
+        storage[id] = color ? leaders.try_emplace(*color, id).first->second : id;
+    }
+    return storage;
+}
+
 std::unordered_map<std::uint32_t, FrameColorShape> frame_color_shapes(const Function& function) {
     std::unordered_map<std::uint32_t, FrameColorShape> shapes;
     for (const auto& slot : function.stack_slots) {

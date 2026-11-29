@@ -11556,6 +11556,49 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/address_offsets_codegen.cmake")
     set_tests_properties(cross_address_offsets_codegen PROPERTIES
         LABELS "check.compile;arch.aarch64;arch.mips;backend.native;middle;feature.optimization;feature.pointer;opt.O2")
+    set(frame_slot_source ${CMAKE_SOURCE_DIR}/test/backend/native/frame_slot_addresses.x)
+    foreach(arch mips x86_64)
+        add_test(NAME cross_frame_slot_addresses_codegen_${arch}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${frame_slot_source} -DARCH=${arch}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/frame-slot-addresses-codegen-${arch}
+                -P "${CMAKE_SOURCE_DIR}/test/backend/native/frame_slot_addresses.cmake")
+        set_tests_properties(cross_frame_slot_addresses_codegen_${arch} PROPERTIES
+            LABELS "check.compile;arch.${arch};backend.native;feature.frame;feature.pointer;opt.O2")
+    endforeach()
+    foreach(mode allocated spilled)
+        set(frame_slot_flags -O2 -fno-eval-calls -fstrict-aliasing -fstack-reuse=all)
+        if(mode STREQUAL "spilled")
+            list(APPEND frame_slot_flags -fno-register-allocation)
+        endif()
+        add_test(NAME cross_frame_slot_addresses_runtime_x86_64_${mode}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DHOST_CXX=${CMAKE_CXX_COMPILER} -DSOURCE=${frame_slot_source}
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/frame-slot-addresses-x86_64-${mode}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${frame_slot_flags}"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_frame_slot_addresses_runtime_x86_64_${mode} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;feature.frame;feature.pointer;opt.O2")
+        add_test(NAME cross_frame_slot_addresses_runtime_mips_${mode}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${frame_slot_source} -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/frame-slot-addresses-mips-${mode}
+                -DEXPECTED=P "-DCC_FLAGS=${frame_slot_flags}"
+                -DMIPS_CPUS=vr4300 -DQEMU_CPU=R4000 "-DMIPS_ENDIANS=b;l"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_frame_slot_addresses_runtime_mips_${mode} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.frame;feature.pointer;isa.vr4300;endian.big;endian.little;opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_frame_slot_addresses_runtime_aarch64
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+            -DSOURCE=${frame_slot_source} -DOPT_LEVEL=-O2 "-DFLAGS=-fno-eval-calls -fstrict-aliasing"
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/frame-slot-addresses-aarch64
+            -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+    set_tests_properties(cross_frame_slot_addresses_runtime_aarch64 PROPERTIES
+        LABELS "check.runtime;arch.aarch64;backend.native;feature.frame;feature.pointer;endian.little;opt.O2")
     # Size presets derive a scaled induction from the unit counter.
     foreach(level Os Oz O2)
         add_test(NAME cross_runtime_scaled_induction_${level}

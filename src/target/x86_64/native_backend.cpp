@@ -1394,6 +1394,28 @@ std::string packed_arithmetic_mnemonic(machine::TargetOpcodeId opcode,
     return std::string(root) + (width == 512 ? "d" : "");
 }
 
+// The selected instruction may be one of several words of a frame access.
+void preserve_slot_access(const machine::Instruction& original, machine::Instruction& word) {
+    if (original.operands.empty() || (!word.may_load && !word.may_store)) return;
+    const auto* frame = std::get_if<machine::StackSlotOperand>(&original.operands.front());
+    if (!frame || (original.may_load != word.may_load) || (original.may_store != word.may_store))
+        return;
+    for (const auto& operand : word.operands) {
+        const auto* field = std::get_if<machine::StackSlotOperand>(&operand);
+        if (!field || field->slot != frame->slot) continue;
+        word.has_side_effects = original.has_side_effects;
+        word.may_trap = original.may_trap;
+        if (original.memory) {
+            word.memory = original.memory;
+            const auto delta = static_cast<std::uint32_t>(field->offset - frame->offset);
+            word.memory->address.offset += delta;
+            word.memory->size = (field->mode.bits + 7U) / 8U;
+            if (word.memory->record_offset) *word.memory->record_offset += delta;
+        }
+        return;
+    }
+}
+
 void append_location_move(std::vector<machine::Instruction>& code,
                             const machine::Instruction& branch,
                             Opcode opcode, machine::Operand source, machine::Operand target) {
@@ -1415,6 +1437,7 @@ void append_location_move(std::vector<machine::Instruction>& code,
         move.defs.push_back(move.uses.front());
     }
     move.operands = {std::move(source), std::move(target)};
+    preserve_slot_access(branch, move);
     code.push_back(std::move(move));
 }
 
@@ -1710,6 +1733,8 @@ public:
                    op == Op::PointerStore || op == Op::FpointerLoad || op == Op::FpointerStore ||
                    op == Op::SextLoad || op == Op::ZextLoad) {
             scalar_access(diagnostics);
+        } else if (op == Op::FrameLoad || op == Op::FrameStore) {
+            scalar_frame_access(op == Op::FrameLoad);
         } else {
             return false;
         }
@@ -2314,6 +2339,32 @@ private:
         }
         if (avx()) form(selected, {source(1), source(0)}, r(dest));
         else form(selected, {source(1)}, r(dest), true);
+    }
+
+    void scalar_frame_access(bool load) {
+        const auto data = load ? value_.defs.front() : value_.uses.front();
+        const auto bits = data.mode.bits;
+        const auto& address = value_.operands.front();
+        if (floating(data)) {
+            const auto reg = color(data).value_or(xmm(0, bits));
+            if (load) {
+                form(float_move(bits), {address}, r(reg));
+                store_float(data, reg);
+            } else {
+                load_float(data, reg);
+                form(float_move(bits), {r(reg)}, address);
+            }
+        } else {
+            const auto reg = color(data).value_or(gpr("rax", bits));
+            if (load) {
+                form(bits < 32 ? extension(bits, 32, false) : integer_move(bits),
+                     {address}, r(view(reg, std::max<unsigned>(bits, 32))));
+                store_integer(data, reg);
+            } else {
+                load_integer(data, reg);
+                form(integer_move(bits), {r(reg)}, address);
+            }
+        }
     }
 
     void scalar_access(Diagnostics& diagnostics) {
@@ -3236,6 +3287,7 @@ private:
             }
             inst.operands.push_back(std::move(*output));
         }
+        preserve_slot_access(value_, inst);
         return inst;
     }
 
@@ -9719,7 +9771,8 @@ private:
         return lea;
     }
 
-    machine::Instruction lower_value(const mir::ManagedValue& value) {
+    machine::Instruction lower_value(const mir::ManagedValue& value,
+                                     std::optional<mir::FrameSlotAccess> frame) {
         using mir::ValueKind;
         if (value.kind == ValueKind::Parameter) {
             auto instruction =
@@ -9967,9 +10020,32 @@ private:
             instruction.has_side_effects = true;
             return instruction;
         }
-        if (value.kind == ValueKind::Load) {
-            const auto& slot =
-                source_->slots[value.slot->value];
+        if (frame) {
+            const bool store = value.kind == ValueKind::PointerStore;
+            const auto data = store ? value.operands.back() : value.id;
+            const auto reg = this->reg(data);
+            const auto type = source_->values[data.value].type;
+            if (reg.mode.bits <= 64 && !is_aggregate(hir_, type) && !is_vector(hir_, type)) {
+                auto instruction = target_instruction(store ? Opcode::FrameStore : Opcode::FrameLoad,
+                                                      value.location);
+                instruction.operands.push_back(machine::StackSlotOperand{
+                    {frame->slot.value}, frame->offset, reg.mode});
+                instruction.may_load = !store;
+                instruction.may_store = store;
+                instruction.has_side_effects = store || value.is_volatile_access;
+                if (store) {
+                    instruction.uses.push_back(reg);
+                    instruction.operands.push_back(register_operand(reg));
+                } else {
+                    instruction.defs.push_back(reg);
+                }
+                if (is_floating(hir_, type)) append_fixed_clobber(instruction, "xmm0", machine::i128);
+                else declare_home_staging(instruction);
+                return instruction;
+            }
+        }
+        if (value.kind == ValueKind::Load || (frame && value.kind != ValueKind::PointerStore)) {
+            const auto& slot = source_->slots[(frame ? frame->slot : *value.slot).value];
             auto instruction = target_instruction(
                 slot.physical_location
                     ? Opcode::FixedLoad
@@ -9980,8 +10056,8 @@ private:
                     : is_floating(hir_, value.type)
                           ? Opcode::Fload : Opcode::Load,
                 value.location);
-            instruction.operands.push_back(
-                stack_operand({value.slot->value}, reg(value.id).mode));
+            instruction.operands.push_back(machine::StackSlotOperand{
+                {slot.id.value}, frame ? frame->offset : 0, reg(value.id).mode});
             instruction.defs.push_back(reg(value.id));
             instruction.may_load = !slot.physical_location;
             instruction.has_side_effects = value.is_volatile_access;
@@ -9992,26 +10068,21 @@ private:
             }
             return instruction;
         }
-        if (value.kind == ValueKind::Store) {
-            const auto& slot =
-                source_->slots[value.slot->value];
+        if (value.kind == ValueKind::Store || (frame && value.kind == ValueKind::PointerStore)) {
+            const auto& slot = source_->slots[(frame ? frame->slot : *value.slot).value];
+            const auto data = value.operands.back();
             auto instruction = target_instruction(
                 slot.physical_location
                     ? Opcode::FixedStore
-                    : is_aggregate(
-                          hir_, source_->values[
-                                    value.operands.front().value].type)
+                    : is_aggregate(hir_, source_->values[data.value].type)
                           ? Opcode::AggregateStore
-                    : is_vector(
-                          hir_, source_->values[
-                                    value.operands.front().value].type)
+                    : is_vector(hir_, source_->values[data.value].type)
                           ? Opcode::Vstore
-                    : floating_value(value.operands.front())
-                          ? Opcode::Fstore : Opcode::Store,
+                    : floating_value(data) ? Opcode::Fstore : Opcode::Store,
                 value.location);
-            const auto source = reg(value.operands.front());
-            instruction.operands.push_back(
-                stack_operand({value.slot->value}, source.mode));
+            const auto source = reg(data);
+            instruction.operands.push_back(machine::StackSlotOperand{
+                {slot.id.value}, frame ? frame->offset : 0, source.mode});
             instruction.operands.push_back(register_operand(source));
             instruction.uses.push_back(source);
             instruction.may_store = !slot.physical_location;
@@ -10872,6 +10943,14 @@ private:
     }
 
     void lower_blocks(const mir::ManagedFunction& source) {
+        std::optional<mir::AccessAnalysis> accesses;
+        if (options_.combine_addresses && !hir_.function(source.source).naked &&
+            std::ranges::any_of(source.values, [](const auto& value) {
+                return value.kind == mir::ValueKind::SlotAddress;
+            })) {
+            accesses.emplace(source, hir_, subtarget_.target(), nullptr,
+                             machine::frame_slot_alias_roots(current_, source.slots.size()));
+        }
         const auto counts = mir::sample_block_counts(managed_, source, hir_);
         for (const auto& block : source.blocks) {
             machine::Block target;
@@ -10911,7 +10990,17 @@ private:
                     managed_value.kind == mir::ValueKind::LifetimeEnd) {
                     continue;
                 }
-                auto instruction = lower_value(managed_value);
+                auto frame = accesses ? accesses->frame_slot_access(managed_value)
+                                      : std::nullopt;
+                if (frame) {
+                    // Packed consumers can use the existing pointer and indexed
+                    // memory forms directly.
+                    const auto type = managed_value.kind == mir::ValueKind::PointerStore
+                        ? source.values[managed_value.operands.back().value].type : managed_value.type;
+                    if (is_vector(hir_, type)) frame.reset();
+                }
+                auto instruction = lower_value(managed_value, frame);
+                if (frame) instruction.memory = accesses->access(managed_value);
                 // A floating operation that may raise a trapped exception
                 // runs only where the source runs it, and under `strict`
                 // stays there even when unused.
@@ -17960,6 +18049,8 @@ private:
                                    instruction.opcode == Opcode::Fconstant ||
                                    instruction.opcode == Opcode::Fphi ||
                                    instruction.opcode == Opcode::FindexedLoad ||
+                                   instruction.opcode == Opcode::FrameLoad ||
+                                   instruction.opcode == Opcode::FrameStore ||
                                    base == Opcode::Fadd ||
                                    base == Opcode::Fsub ||
                                    base == Opcode::Fmul ||

@@ -726,6 +726,8 @@ void for_each_instruction(const Function& function, Visitor&& visitor) {
 // first color with no slot it conflicts with, or takes a new one (GCC's
 // partition_stack_vars). A slot left alone keeps no color.
 void share_frame_slots(Function& function, const mir::SlotConflicts& conflicts);
+[[nodiscard]] std::vector<std::uint32_t> frame_slot_alias_roots(const Function& function,
+                                                              std::size_t count);
 struct FrameColorShape {
     std::uint32_t size{};
     std::uint32_t alignment{1};

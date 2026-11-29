@@ -123,6 +123,11 @@ struct MemoryAddress {
     friend bool operator==(const MemoryAddress&, const MemoryAddress&) = default;
 };
 
+struct FrameSlotAccess {
+    SlotId slot;
+    std::int32_t offset{};
+};
+
 // `type_classes` holds, one bit each, the classes of the effective types
 // that the access's lvalue may access under the effective-type rules
 // (-fstrict-aliasing): each integer width, signed or unsigned; pointers;
@@ -193,6 +198,12 @@ public:
                    std::vector<std::uint32_t> storage = {});
     [[nodiscard]] std::optional<MemoryAccess> access(
         const ManagedValue& value) const;
+    // An indirect access wholly inside a local slot at a constant offset.
+    // Uses the logical slot before frame sharing, even for volatile accesses.
+    [[nodiscard]] std::optional<FrameSlotAccess> frame_slot_access(
+        const ManagedValue& value) const;
+    // Slots whose address a variable index needs in a register.
+    [[nodiscard]] std::vector<bool> indexed_frame_slots() const;
     [[nodiscard]] MemoryAddress decompose(ValueId id) const;
     [[nodiscard]] bool may_alias(const MemoryAccess& left,
                                  const MemoryAccess& right) const;
