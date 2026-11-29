@@ -19,6 +19,9 @@ endif()
 if(NOT DEFINED TARGET OR "${TARGET}" STREQUAL "")
     set(TARGET aarch64-none-elf)
 endif()
+if(NOT DEFINED QEMU_CPU)
+    set(QEMU_CPU cortex-a57)
+endif()
 find_program(QEMU NAMES qemu-system-aarch64)
 if(NOT QEMU)
     message(STATUS "skipping: qemu-system-aarch64 is required")
@@ -63,7 +66,7 @@ endif()
 # LD_FLAGS: further options for the linker.
 run_checked(link "${LD}" -T "${CMAKE_CURRENT_LIST_DIR}/bare.ld" ${LD_FLAGS} ${objects}
             -o "${OUTPUT}/program.elf")
-execute_process(COMMAND "${QEMU}" -M virt -cpu cortex-a57 -nographic -semihosting
+execute_process(COMMAND "${QEMU}" -M virt -cpu "${QEMU_CPU}" -nographic -semihosting
                         -kernel "${OUTPUT}/program.elf"
                 TIMEOUT 120 RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
 if(NOT status STREQUAL "0")

@@ -10,6 +10,7 @@
 #include "backend/native/literal_pool.hpp"
 #include "backend/native/variable_locations.hpp"
 #include "target/aarch64/final_words.hpp"
+#include "target/aarch64/frame.hpp"
 #include "target/aarch64/abi.hpp"
 #include "target/aarch64/assembler.hpp"
 #include "target/aarch64/instructions.hpp"
@@ -168,7 +169,7 @@ private:
         };
         constexpr std::string_view first_def[] = {
             "mov", "movz", "movn", "movk", "adr", "adrp", "add", "sub", "neg", "mul", "madd", "msub",
-            "smull", "umull", "smaddl", "umaddl", "smsubl", "umsubl",
+            "smulh", "umulh", "smull", "umull", "smaddl", "umaddl", "smsubl", "umsubl",
             "sdiv", "udiv", "and", "orr", "eor", "bic", "orn", "eon", "mvn", "lsl", "lsr", "asr",
             "lslv", "lsrv", "asrv", "ror", "rorv", "ubfx", "sbfx", "clz", "rbit", "rev", "rev16",
             "sxtb", "sxth", "sxtw", "uxtb", "uxth", "cset", "csetm", "csel", "csinc", "cinc", "csneg", "csinv", "ldr",
@@ -187,6 +188,12 @@ private:
             if (auto unit = reg_at(end + 1 + (text.substr(end + 1).starts_with('{') ? 1U : 0U))) {
                 actual.insert(*unit);
             }
+        } else if (mnemonic.starts_with("cas")) {
+            if (auto unit = reg_at(end + 1)) actual.insert(*unit);
+        } else if (mnemonic.starts_with("swp") || mnemonic.starts_with("ldadd") ||
+                   mnemonic.starts_with("ldclr") || mnemonic.starts_with("ldeor") ||
+                   mnemonic.starts_with("ldset")) {
+            if (auto unit = reg_at(text.find(',') + 1)) actual.insert(*unit);
         } else if (mnemonic == "st1") {
         } else if (std::find(std::begin(first_def), std::end(first_def), mnemonic) != std::end(first_def) ||
                    mnemonic == "ldp" || mnemonic == "ldpsw") {
@@ -371,6 +378,16 @@ private:
         case Opcode::VlaStart:
             vla_starts_.emplace(immediate_at(instruction, 0), emitted_instructions_);
             return;
+        case Opcode::FrameProbeBegin: {
+            if (cfi_ && cfi_state_.cfa_register == stack_pointer) {
+                auto anchored = cfi_state_;
+                anchored.cfa_register = dwarf_register(register_at(instruction, 0).id);
+                anchored.cfa_offset = anchored.stack_offset + static_cast<std::int64_t>(immediate_at(instruction, 1));
+                cfi_frame_.transition(out_, cfi_state_, anchored);
+            }
+            out_ << probe_label(0) << ":\n";
+            return;
+        }
         case Opcode::LocalLabel:
             out_ << branch_target(instruction.operands[0]) << ":\n";
             return;
@@ -614,6 +631,27 @@ private:
             const auto mnemonic = !exclusive ? "stlr" : immediate_at(instruction, 3) ? "stlxr" : "stxr";
             line(std::string(mnemonic) + (bits <= 8 ? "b " : bits == 16 ? "h " : " ") +
                  (exclusive ? def(32) + ", " : "") + operand(0, bits > 32 ? 64 : 32) +
+                 ", [" + operand(1, 64) + "]");
+            return;
+        }
+        case Opcode::Cas:
+        case Opcode::Swp:
+        case Opcode::Ldadd:
+        case Opcode::Ldclr:
+        case Opcode::Ldeor:
+        case Opcode::Ldset: {
+            const auto bits = immediate_at(instruction, 2);
+            const auto reg_bits = bits == 64 ? 64U : 32U;
+            const auto mnemonic = opcode == Opcode::Cas ? "cas" : opcode == Opcode::Swp ? "swp" :
+                                  opcode == Opcode::Ldadd ? "ldadd" : opcode == Opcode::Ldclr ? "ldclr" :
+                                  opcode == Opcode::Ldeor ? "ldeor" : "ldset";
+            const auto suffix = std::string(immediate_at(instruction, 3) ? "a" : "") +
+                                (immediate_at(instruction, 4) ? "l" : "") +
+                                (bits == 8 ? "b" : bits == 16 ? "h" : "");
+            const auto input = operand(0, reg_bits);
+            const auto result = def(reg_bits);
+            const bool cas = opcode == Opcode::Cas;
+            line(mnemonic + suffix + " " + (cas ? result : input) + ", " + (cas ? input : result) +
                  ", [" + operand(1, 64) + "]");
             return;
         }
@@ -891,6 +929,7 @@ private:
             line(std::string(opcode == Opcode::FrameSub ? "sub" : "add") +
                  " sp, sp, #" + std::to_string(std::abs(effect.stack_delta)));
             break;
+        case Opcode::FrameProbeEnd: break;
         case Opcode::FrameMov:
             line("mov " + reg(*effect.destination) + ", " + reg(effect.base));
             break;
@@ -920,7 +959,12 @@ private:
             return;
         }
         if (cfi_) {
-            cfi_frame_.transition(out_, cfi_state_, cfi_frame_.after(cfi_state_, effect));
+            auto after = cfi_frame_.after(cfi_state_, effect);
+            if (opcode == Opcode::FrameProbeEnd && cfi_state_.cfa_register == frame_scratch) {
+                after.cfa_register = stack_pointer;
+                after.cfa_offset = after.stack_offset;
+            }
+            cfi_frame_.transition(out_, cfi_state_, after);
         }
         emitted_ = parent;
     }
@@ -938,10 +982,15 @@ private:
             }));
     }
 
+    std::string probe_label(std::uint64_t id) const {
+        return ".Lcross.a64." + stem_ + ".probe." + std::to_string(id);
+    }
+
     std::string branch_target(const machine::Operand& operand) const {
         if (const auto* block = std::get_if<machine::BlockOperand>(&operand)) return block_label(block->target);
         if (const auto* target = std::get_if<machine::SymbolOperand>(&operand)) return symbol(*target);
         const auto id = std::get<machine::ImmediateOperand>(operand).value;
+        if (id & stack_probe_label_bit) return probe_label(id & ~stack_probe_label_bit);
         if (id & island_label_bit)
             return ".Lcross.a64." + stem_ + ".island." + std::to_string(id & ~island_label_bit);
         return ".Lcross.a64." + stem_ + ".vla.trap." +
@@ -1018,7 +1067,8 @@ private:
         cfi_body_ = cfi_state_;
         if (function.frame.program) {
             for (const auto& instruction : function.frame.program->prologue) {
-                cfi_body_ = cfi_frame_.after(cfi_body_, *instruction.frame_effect);
+                if (instruction.frame_effect)
+                    cfi_body_ = cfi_frame_.after(cfi_body_, *instruction.frame_effect);
             }
         }
         if (debug_) debug_->begin_function(function.source);
@@ -1026,7 +1076,13 @@ private:
         if (function.frame.program && !function.frame.prologue_block) {
             for (const auto& instruction : function.frame.program->prologue) {
                 if (debug_) debug_->row(out_, function.location);
-                emit_frame(instruction);
+                if (instruction.frame_effect) {
+                    emit_frame(instruction);
+                } else {
+                    emitted_ = &instruction;
+                    emit_target(instruction);
+                    emitted_ = nullptr;
+                }
             }
         }
         if (debug_) debug_->end_prologue();

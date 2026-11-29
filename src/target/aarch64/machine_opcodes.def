@@ -8,6 +8,9 @@ X(FrameStr, "aarch64.frame.str")
 X(FrameStp, "aarch64.frame.stp")
 X(FrameLdr, "aarch64.frame.ldr")
 X(FrameLdp, "aarch64.frame.ldp")
+X(FrameProbeEnd, "aarch64.frame.probe.end")
+// The label at which the fixed probe loop switches to a stable CFA.
+X(FrameProbeBegin, "aarch64.frame.probe.begin")
 // PHIs, which register allocation turns into copies on the incoming edges.
 X(Phi, "aarch64.phi")
 // A constant: movz or movn and movk, or orr from the zero register.
@@ -133,7 +136,7 @@ X(StorePair64, "aarch64.store.pair.64")
 X(StorePair128, "aarch64.store.pair.128")
 // Save a complete incoming SIMD argument register for model variadic state.
 X(VariadicSave128, "aarch64.variadic.save.128")
-// The RMW pseudo is split into register-only exclusive loops before allocation.
+// The RMW pseudo expands before allocation.
 X(AtomicRmw, "aarch64.atomic.rmw")
 X(LoadAcquire, "aarch64.load.acquire")
 X(StoreRelease, "aarch64.store.release")
@@ -141,6 +144,13 @@ X(LoadExclusive, "aarch64.load.exclusive")
 X(StoreExclusive, "aarch64.store.exclusive")
 X(ClearExclusive, "aarch64.clear.exclusive")
 X(AtomicFence, "aarch64.atomic.fence")
+// LSE read-modify-write forms with acquire/release flags and access width.
+X(Cas, "aarch64.cas")
+X(Swp, "aarch64.swp")
+X(Ldadd, "aarch64.ldadd")
+X(Ldclr, "aarch64.ldclr")
+X(Ldeor, "aarch64.ldeor")
+X(Ldset, "aarch64.ldset")
 // Conditional-branch predicates: register, [bit], nonzero, true/false blocks.
 X(BranchZero, "aarch64.branch.zero")
 X(BranchBit, "aarch64.branch.bit")

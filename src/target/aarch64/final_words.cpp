@@ -169,18 +169,12 @@ private:
     void add_offset(Register to, Register base, std::int64_t offset) {
         const auto magnitude = static_cast<std::uint64_t>(offset < 0 ? -offset : offset);
         const auto opcode = offset < 0 ? Opcode::SubImmediate : Opcode::AddImmediate;
-        if (magnitude > 0xffffffU) {
-            diagnostics_.error(function_.location,
-                               "internal error: AArch64 frame offset exceeds 24 bits");
-            return;
-        }
         if (magnitude == 0 && to.id != base.id) move(to, base);
-        if (const auto high = magnitude & 0xfff000U; high != 0) {
-            word(opcode, {to}, {base}, {reg(base), imm(high)});
+        for (auto remaining = magnitude; remaining != 0;) {
+            const auto part = arithmetic_immediate_part(remaining);
+            word(opcode, {to}, {base}, {reg(base), imm(part)});
             base = to;
-        }
-        if (const auto low = magnitude & 0xfffU; low != 0) {
-            word(opcode, {to}, {base}, {reg(base), imm(low)});
+            remaining -= part;
         }
     }
 
@@ -290,20 +284,53 @@ private:
         const auto alignment = std::max<std::uint64_t>(16, imm(instruction, 2));
         word(Opcode::AndImmediate, {x16}, {x16}, {reg(x16), imm(~(alignment - 1U))});
         const auto outgoing = function_.frame.outgoing_argument_size;
+        const auto bottom = outgoing != 0 ? x17 : x16;
         if (outgoing != 0) {
             materialize(x17, (outgoing + 15U) & ~15U);
             word(Opcode::Cmp, {flags_register()}, {x16, x17}, {reg(x16), reg(x17)});
             word(Opcode::BCond, {}, {flags_register()}, {imm(static_cast<unsigned>(Condition::Lo)), trap});
             binary(Opcode::Sub, x17, x16, x17);
-            move(sp, x17);
-        } else {
-            move(sp, x16);
         }
-        move(to, x16);
+        const auto loop = imm(stack_probe_label_bit | next_probe_++);
+        const auto tail = imm(stack_probe_label_bit | next_probe_++);
+        const auto touch_tail = imm(stack_probe_label_bit | next_probe_++);
+        const auto adjust_tail = imm(stack_probe_label_bit | next_probe_++);
+        const auto nzcv = flags_register();
+        const auto zero = gpr(zero_register, 64);
+        const auto touch = [&] {
+            word(Opcode::Store64, {}, {sp}, {reg(zero), reg(sp), imm(0)});
+            extra_.back().may_store = extra_.back().has_side_effects = true;
+        };
+        const auto step = [&](std::uint32_t bytes) {
+            word(Opcode::SubImmediate, {sp}, {sp}, {reg(sp), imm(bytes)});
+            touch();
+            word(Opcode::SubImmediate, {to}, {to}, {reg(to), imm(bytes)});
+        };
+        const auto fits = [&](std::uint32_t limit, Operand target) {
+            word(Opcode::CmpImmediate, {nzcv}, {to}, {reg(to), imm(limit)});
+            word(Opcode::BCond, {}, {nzcv}, {imm(static_cast<unsigned>(Condition::Ls)), target});
+        };
+        binary(Opcode::Sub, to, sp, bottom);
+        constexpr auto first_step = stack_probe_interval - stack_probe_caller_allowance;
+        fits(first_step, touch_tail);
+        step(first_step);
+        word(Opcode::LocalLabel, {}, {}, {loop});
+        fits(stack_probe_interval, tail);
+        step(stack_probe_interval);
+        word(Opcode::B, {}, {}, {loop});
+        word(Opcode::LocalLabel, {}, {}, {tail});
+        fits(stack_probe_caller_allowance, adjust_tail);
+        word(Opcode::LocalLabel, {}, {}, {touch_tail});
+        move(sp, bottom);
+        touch();
+        word(Opcode::B, {}, {}, {done});
+        word(Opcode::LocalLabel, {}, {}, {adjust_tail});
+        move(sp, bottom);
         word(Opcode::B, {}, {}, {done});
         word(Opcode::LocalLabel, {}, {}, {trap});
         word(Opcode::Brk, {}, {}, {imm(0)});
         word(Opcode::LocalLabel, {}, {}, {done});
+        move(to, x16);
     }
 
     void select_condition(Instruction& instruction, machine::Block& block, std::optional<BlockId> next) {
@@ -521,6 +548,7 @@ private:
     std::vector<Instruction> words_;
     std::vector<Instruction> extra_;
     std::uint64_t next_vla_{};
+    std::uint64_t next_probe_{1};
     bool tail_transfer_{};
     bool keep_{};
 };
@@ -532,6 +560,8 @@ bool emits_word(const Instruction& instruction) {
     case Opcode::None:
     case Opcode::LocalLabel:
     case Opcode::VlaStart:
+    case Opcode::FrameProbeBegin:
+    case Opcode::FrameProbeEnd:
     case Opcode::DebugAnchor:
     case Opcode::DebugExit: return false;
     default: return true;

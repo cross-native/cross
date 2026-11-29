@@ -100,7 +100,7 @@ private:
 
     std::int64_t prologue_bytes() const {
         return function_.frame.program && !function_.frame.prologue_block
-            ? 4 * static_cast<std::int64_t>(function_.frame.program->prologue.size()) : 0;
+            ? 4 * std::ranges::count_if(function_.frame.program->prologue, emits_word) : 0;
     }
 
     std::vector<std::size_t> measure() {

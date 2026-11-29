@@ -81,10 +81,19 @@ enum class Condition : std::uint8_t { Eq, Ne, Hs, Lo, Mi, Pl, Vs, Vc, Hi, Ls, Ge
 
 // Whether `value` of `bits` (32 or 64) is a logical immediate.
 [[nodiscard]] bool logical_immediate(std::uint64_t value, unsigned bits);
+// An add or subtract immediate holds 12 bits, optionally shifted by 12.
+inline constexpr std::uint32_t max_arithmetic_immediate = 0xfff000U;
+
+// The next encodable part of an address or stack adjustment.
+[[nodiscard]] constexpr std::uint32_t arithmetic_immediate_part(std::uint64_t magnitude) {
+    if (magnitude > max_arithmetic_immediate) return max_arithmetic_immediate;
+    return static_cast<std::uint32_t>(magnitude > 0xfffU ? magnitude & ~std::uint64_t{0xfff} : magnitude);
+}
+
 // Whether `value` fits an add or subtract immediate: 12 bits, optionally
 // shifted left by 12.
 [[nodiscard]] constexpr bool arithmetic_immediate(std::uint64_t value) {
-    return value <= 0xfffU || ((value & 0xfffU) == 0 && value <= 0xfff000U);
+    return value <= 0xfffU || ((value & 0xfffU) == 0 && value <= max_arithmetic_immediate);
 }
 
 } // namespace cross::aarch64

@@ -672,7 +672,7 @@ public:
                                           std::string(opcode_name(instruction.opcode)) + "'");
                     valid = false;
                 }
-                const bool frame = opcode >= Opcode::FrameAdd && opcode <= Opcode::FrameLdp;
+                const bool frame = opcode >= Opcode::FrameAdd && opcode <= Opcode::FrameProbeEnd;
                 if (frame != instruction.frame_effect.has_value()) {
                     diagnostics.error(instruction.location,
                                       "AArch64 frame opcode and effects disagree");

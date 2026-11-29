@@ -14,6 +14,10 @@ namespace cross::aarch64 {
 // The scratch register of frame accesses whose offset no load, store, or
 // add immediate reaches; an instruction that needs it lists it as a clobber.
 inline constexpr std::uint32_t frame_scratch = 16;
+inline constexpr std::uint32_t stack_probe_interval = 4096;
+inline constexpr std::uint32_t stack_probe_caller_allowance = 1024;
+// StackSlot and FrameAddressOperand use signed 32-bit byte displacements.
+inline constexpr std::uint32_t max_frame_offset = INT32_MAX;
 
 enum class Opcode : std::uint16_t;
 [[nodiscard]] unsigned memory_access_bytes(Opcode opcode);

@@ -9,6 +9,7 @@
 #include "middle/mir_profile.hpp"
 #include "target/aarch64/abi.hpp"
 #include "target/aarch64/atomic.hpp"
+#include "target/aarch64/frame.hpp"
 #include "target/aarch64/machine.hpp"
 #include "target/operand_encoders.hpp"
 
@@ -1020,16 +1021,23 @@ private:
             machine::StackSlot target;
             target.id = {static_cast<std::uint32_t>(function.stack_slots.size())};
             target.kind = machine::StackSlotKind::Local;
-            target.size = storage_size(hir_, slot.type, target_);
+            const auto size = hir::layout_size(hir_, slot.type, target_).value_or(0);
             target.alignment = std::max(
                 {static_cast<unsigned>(hir::layout_alignment(hir_, slot.type, target_).value_or(1)),
                  static_cast<unsigned>(hir::natural_alignment(hir_, slot.type, target_).value_or(1)),
                  slot.minimum_alignment, 1U});
             // An object aligned beyond the stack sits at the slot's address
             // rounded up, within the room the rounding needs.
+            std::uint32_t padding = 0;
             if (slot.rounded_alignment) {
                 target.alignment = function.frame.stack_alignment;
-                target.size += slot.rounded_alignment - target.alignment;
+                padding = slot.rounded_alignment - target.alignment;
+            }
+            if (size > max_frame_offset || padding > max_frame_offset - size) {
+                unsupported(slot.location, "stack objects outside the signed 32-bit offset range");
+                target.size = 1;
+            } else {
+                target.size = static_cast<std::uint32_t>(size + padding);
             }
             target.location = slot.location;
             target.name = slot.name;
@@ -2089,8 +2097,8 @@ private:
     }
 
     // Fences and ordered accesses become barriers and acquire or release
-    // forms; read-modify-write operations stay one pseudo until
-    // expand_atomics builds their exclusive loops.
+    // forms. Read-modify-write operations without a suitable LSE form
+    // keep an atomic pseudo until CFG expansion.
     void lower_atomic(const mir::ManagedValue& item) {
         using mir::AtomicOperation;
         const auto order = item.memory_order;
@@ -2133,6 +2141,29 @@ private:
                 emit(std::move(instruction));
             }
             return;
+        }
+        if (subtarget_.has_feature("lse")) {
+            auto opcode = Opcode::None;
+            switch (item.atomic) {
+            case AtomicOperation::Exchange: opcode = Opcode::Swp; break;
+            case AtomicOperation::FetchAdd:
+            case AtomicOperation::FetchSub: opcode = Opcode::Ldadd; break;
+            case AtomicOperation::FetchAnd: opcode = Opcode::Ldclr; break;
+            case AtomicOperation::FetchXor: opcode = Opcode::Ldeor; break;
+            case AtomicOperation::FetchOr: opcode = Opcode::Ldset; break;
+            default: break;
+            }
+            if (opcode != Opcode::None) {
+                auto rhs = reg(item.operands[1]);
+                if (item.atomic == AtomicOperation::FetchSub || item.atomic == AtomicOperation::FetchAnd) {
+                    rhs = compute(item.atomic == AtomicOperation::FetchSub ? Opcode::Neg : Opcode::Mvn,
+                                  bits, {rhs});
+                }
+                auto& selected = define(opcode, reg(item.id), {rhs, address},
+                                        {bits, acquire(order), release(order)});
+                selected.may_load = selected.may_store = selected.has_side_effects = true;
+                return;
+            }
         }
         auto instruction = target(Opcode::AtomicRmw);
         instruction.defs = {reg(item.id)};

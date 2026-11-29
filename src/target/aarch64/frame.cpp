@@ -32,6 +32,16 @@ bool returns_twice_or_interrupt(const hir::Function& entity) {
            std::any_of(entity.declarations.begin(), entity.declarations.end(), special);
 }
 
+// Tail calls release the frame before transferring control.
+bool makes_calls(const machine::Function& function, bool include_tails) {
+    return std::ranges::any_of(function.blocks, [&](const auto& block) {
+        return std::ranges::any_of(block.instructions, [&](const auto& instruction) {
+            return instruction.kind == machine::InstructionKind::Call &&
+                   (include_tails || (!instruction.must_tail && !instruction.tail_transfer));
+        });
+    });
+}
+
 class FrameLowering {
 public:
     FrameLowering(SelectedFunction& selected, const hir::Function& entity, const AbiEntry& abi, const native::CallPreservation& own,
@@ -41,7 +51,9 @@ public:
 
     bool run() {
         auto saves = saved_registers();
-        const bool calls = makes_calls();
+        const bool calls = makes_calls(function_, true);
+        const bool non_tail_calls = makes_calls(function_, false);
+        const bool extends_stack = non_tail_calls || function_.frame.dynamic_stack;
         const bool slots = std::any_of(function_.stack_slots.begin(), function_.stack_slots.end(),
                                        [](const machine::StackSlot& slot) {
                                            return !slot.elided &&
@@ -65,23 +77,32 @@ public:
         const bool record = function_.frame.dynamic_stack ||
             (!options_.omit_frame_pointer && !function_.frame.elide_incoming_saves &&
              (calls || slots || !saves.empty()));
-        if (!record && !function_.frame.elide_incoming_saves && makes_calls(false)) {
+        if (!record && !function_.frame.elide_incoming_saves && non_tail_calls) {
             saves.insert(std::find_if(saves.begin(), saves.end(), [](auto reg) { return reg.id > link_register; }),
                          gpr(link_register, 64));
         }
         const auto locals = place_slots();
-        if (locals > 0xffffffU) {
-            diagnostics_.error(function_.location,
-                               "the AArch64 frame of this function exceeds 16 MiB");
-            return false;
-        }
         std::uint32_t save_bytes = 0;
         for (auto reg : saves) {
             const auto bytes = (reg.mode.bits + 7U) / 8U;
             save_bytes = align_up(save_bytes, bytes) + bytes;
         }
         const auto save_area = record ? 16U + align_up(save_bytes, 16U) : align_up(save_bytes, 16U);
-        const auto size = locals + save_area;
+        const auto total = std::uint64_t{locals} + save_area;
+        const auto slot_out_of_range = [](const machine::StackSlot& slot) {
+            return !slot.elided && slot.kind != machine::StackSlotKind::IncomingArgument &&
+                   slot.kind != machine::StackSlotKind::CalleeSave && slot.frame_offset &&
+                   (*slot.frame_offset < 0 ||
+                    static_cast<std::uint64_t>(*slot.frame_offset) + slot.size > max_frame_offset);
+        };
+        if (total > max_frame_offset || std::ranges::any_of(function_.stack_slots, slot_out_of_range) ||
+            std::ranges::any_of(selected_.incoming_arguments, [&](const auto& incoming) {
+                return total + incoming.second > max_frame_offset;
+            })) {
+            diagnostics_.error(function_.location, "the AArch64 frame exceeds the signed 32-bit offset range");
+            return false;
+        }
+        const auto size = static_cast<std::uint32_t>(total);
         function_.frame.local_size = locals;
         function_.frame.has_frame_pointer = record;
         machine::FrameProgram program;
@@ -116,7 +137,7 @@ public:
             for (const auto& group : pairs(pieces)) {
                 program.prologue.push_back(transfer(FrameOperation::Save, 0, FrameUpdate::None, group));
             }
-            adjust(program.prologue, -static_cast<std::int64_t>(locals));
+            allocate_locals(program, locals, save_area != 0, extends_stack);
             if (function_.frame.dynamic_stack) program.epilogue.push_back(copy(sp, fp));
             else adjust(program.epilogue, locals);
             for (const auto& group : pairs(pieces)) {
@@ -154,7 +175,7 @@ public:
             for (std::size_t index = indexed ? 1U : 0U; index < groups.size(); ++index) {
                 program.prologue.push_back(transfer(FrameOperation::Save, 0, FrameUpdate::None, groups[index]));
             }
-            adjust(program.prologue, -static_cast<std::int64_t>(locals));
+            allocate_locals(program, locals, save_area != 0, extends_stack);
             adjust(program.epilogue, locals);
             for (std::size_t index = indexed ? 1U : 0U; index < groups.size(); ++index) {
                 program.epilogue.push_back(transfer(FrameOperation::Restore, 0, FrameUpdate::None, groups[index]));
@@ -166,7 +187,7 @@ public:
                 adjust(program.epilogue, save_area);
             }
         } else if (locals != 0) {
-            adjust(program.prologue, -static_cast<std::int64_t>(locals));
+            allocate_locals(program, locals, save_area != 0, extends_stack);
             if (!function_.frame.elide_incoming_saves) adjust(program.epilogue, locals);
         }
         for (const auto& [slot, offset] : selected_.incoming_arguments) {
@@ -199,21 +220,6 @@ private:
         }
         std::sort(result.begin(), result.end(), [](auto a, auto b) { return a.id < b.id; });
         return result;
-    }
-
-    // Whether the body calls, counting tail calls only with `tail`: they
-    // leave with the link register intact.
-    bool makes_calls(bool tail = true) const {
-        return std::any_of(function_.blocks.begin(), function_.blocks.end(),
-                           [&](const machine::Block& block) {
-                               return std::any_of(block.instructions.begin(),
-                                                  block.instructions.end(),
-                                                  [&](const machine::Instruction& instruction) {
-                                                      return instruction.kind ==
-                                                                 machine::InstructionKind::Call &&
-                                                             (tail || (!instruction.must_tail && !instruction.tail_transfer));
-                                                  });
-                           });
     }
 
     // Frame offsets from sp for the outgoing area, then the spill homes and
@@ -315,12 +321,97 @@ private:
                                           function_.location);
     }
 
-    // Moves sp by `delta`: an add or subtract of 12 bits, shifted by 12,
-    // and one of the low 12 bits.
+    void allocate_locals(machine::FrameProgram& program, std::uint32_t locals,
+                         bool touched_sp, bool extends_stack) const {
+        // Stay within 4 KiB of the last touch, and within the caller allowance before further growth.
+        constexpr auto first_step = stack_probe_interval - stack_probe_caller_allowance;
+        const auto tail_limit = extends_stack ? stack_probe_caller_allowance : stack_probe_interval;
+        const auto gap = touched_sp ? 0U : stack_probe_caller_allowance;
+        if (locals + gap <= tail_limit) {
+            adjust(program.prologue, -static_cast<std::int64_t>(locals));
+            return;
+        }
+        program.target_stack_effects = true;
+        const auto sp = program.stack_pointer;
+        const auto scratch = gpr(frame_scratch, 64);
+        const auto nzcv = flags_register();
+        const auto reg = [](Register value) { return machine::RegisterOperand{value}; };
+        const auto imm = [](std::uint64_t value) { return machine::ImmediateOperand{value, 0, machine::i64, false}; };
+        const auto word = [&](Opcode opcode, std::initializer_list<Register> defs,
+                              std::initializer_list<Register> uses,
+                              std::initializer_list<machine::Operand> operands) -> machine::Instruction& {
+            auto& result = program.prologue.emplace_back();
+            result.opcode = opcode;
+            result.location = function_.location;
+            result.defs = defs;
+            result.uses = uses;
+            result.operands = operands;
+            result.has_side_effects = true;
+            return result;
+        };
+        const auto touch = [&] {
+            const auto zero = gpr(zero_register, 64);
+            word(Opcode::Store64, {}, {sp}, {reg(zero), reg(sp), imm(0)}).may_store = true;
+        };
+        const auto step = [&](std::uint32_t bytes) {
+            adjust(program.prologue, -static_cast<std::int64_t>(bytes));
+            touch();
+        };
+        if (!touched_sp) {
+            const auto bytes = std::min(locals, first_step);
+            step(bytes);
+            locals -= bytes;
+        }
+        auto rounded = locals & ~(stack_probe_interval - 1U);
+        if (!extends_stack && rounded != 0 && locals == rounded) rounded -= stack_probe_interval;
+        // IP0 may be an input or reserved by a custom ABI. The inline
+        // sequence needs neither a temporary register nor condition flags.
+        const auto has_scratch_input = [&](const machine::Block& block) {
+            return std::ranges::any_of(block.instructions, [&](const machine::Instruction& instruction) {
+                return std::ranges::any_of(instruction.uses, [&](Register value) {
+                    return value.kind == machine::RegisterKind::Physical && value.id == scratch.id;
+                });
+            });
+        };
+        const auto& target = *target_for_triple(options_.target);
+        if (rounded > 3 * stack_probe_interval &&
+            !own_.preserved_bits[frame_scratch] && !own_.preserved_bits[flags] &&
+            !register_reserved(target, options_, abi_, "x16") &&
+            !register_reserved(target, options_, abi_, "nzcv") &&
+            !std::ranges::any_of(function_.blocks, has_scratch_input)) {
+            // Use the bottom of the loop as a constant CFA base when sp
+            // is the frame base. Split the endpoint into encodable immediates.
+            auto base = sp;
+            for (auto remaining = rounded; remaining != 0;) {
+                const auto bytes = arithmetic_immediate_part(remaining);
+                word(Opcode::SubImmediate, {scratch}, {base}, {reg(base), imm(bytes)});
+                base = scratch;
+                remaining -= bytes;
+            }
+            word(Opcode::FrameProbeBegin, {}, {scratch}, {reg(scratch), imm(rounded)});
+            word(Opcode::SubImmediate, {sp}, {sp}, {reg(sp), imm(stack_probe_interval)});
+            touch();
+            word(Opcode::Cmp, {nzcv}, {sp, scratch}, {reg(sp), reg(scratch)});
+            word(Opcode::BCond, {}, {nzcv},
+                 {imm(static_cast<unsigned>(Condition::Ne)), imm(stack_probe_label_bit)});
+            auto& end = word(Opcode::FrameProbeEnd, {sp}, {sp}, {});
+            end.frame_effect = FrameEffect{FrameOperation::AdjustStack, sp, std::nullopt,
+                                           -static_cast<std::int32_t>(rounded), FrameUpdate::None, {}};
+        } else {
+            for (auto remaining = rounded; remaining != 0; remaining -= stack_probe_interval)
+                step(stack_probe_interval);
+        }
+        const auto remainder = locals - rounded;
+        if (remainder > tail_limit) step(remainder);
+        else adjust(program.prologue, -static_cast<std::int64_t>(remainder));
+    }
+
+    // Keep each adjustment visible to unwind generation.
     void adjust(std::vector<machine::Instruction>& program, std::int64_t delta) const {
-        const auto magnitude = static_cast<std::uint32_t>(delta < 0 ? -delta : delta);
-        for (const auto part : {magnitude & 0xfff000U, magnitude & 0xfffU}) {
-            if (part == 0) continue;
+        auto remaining = static_cast<std::uint64_t>(delta < 0 ? -delta : delta);
+        while (remaining != 0) {
+            const auto part = arithmetic_immediate_part(remaining);
+            remaining -= part;
             FrameEffect effect;
             effect.operation = FrameOperation::AdjustStack;
             effect.base = gpr(stack_pointer, 64);
@@ -414,7 +505,7 @@ void shrink_wrap_frame(machine::Function& function, const hir::Function& entity,
     if (!options.shrink_wrap || options.unwind_tables || options.asynchronous_unwind_tables ||
         options.unwind_model != UnwindModel::None ||
         function.frame.dynamic_stack || function.frame.elide_incoming_saves ||
-        program.prologue.empty() || special(entity.definition) ||
+        program.target_stack_effects || program.prologue.empty() || special(entity.definition) ||
         std::ranges::any_of(entity.declarations, special) ||
         !machine::may_return(function) ||
         std::ranges::any_of(function.labels, [&](const auto& label) {
@@ -435,9 +526,18 @@ void shrink_wrap_frame(machine::Function& function, const hir::Function& entity,
     }
 
     if (!options.shrink_wrap_separate) return;
+    // Retain the lowest save if removing it could exceed the probe bound.
+    std::optional<std::uint32_t> anchor;
+    if (program.stack_size > stack_probe_interval - stack_probe_caller_allowance ||
+        (program.stack_size > stack_probe_caller_allowance && makes_calls(function, false))) {
+        const auto save = std::ranges::find_if(program.prologue, [](const auto& instruction) {
+            return instruction.frame_effect && instruction.frame_effect->operation == FrameOperation::Save;
+        });
+        if (save != program.prologue.end()) anchor = save->frame_effect->transfers.front().reg.id;
+    }
     native::ComponentRules rules;
     rules.separable = [&](machine::PhysicalRegisterId reg) {
-        return reg.value != link_register &&
+        return reg.value != anchor && reg.value != link_register &&
             !(reg.value == frame_pointer && function.frame.has_frame_pointer) &&
             std::ranges::find(function.callee_saved_registers, reg) !=
                 function.callee_saved_registers.end();

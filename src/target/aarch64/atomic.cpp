@@ -62,13 +62,6 @@ struct Expansion {
     }
 };
 
-bool acquire(MemoryOrder order) {
-    return order == MemoryOrder::Acquire || order == MemoryOrder::AcqRel || order == MemoryOrder::SeqCst;
-}
-bool release(MemoryOrder order) {
-    return order == MemoryOrder::Release || order == MemoryOrder::AcqRel || order == MemoryOrder::SeqCst;
-}
-
 } // namespace
 
 void expand_atomics(machine::Function& function, const Subtarget& subtarget,
@@ -88,6 +81,7 @@ void expand_atomics(machine::Function& function, const Subtarget& subtarget,
     std::uint32_t next = 0;
     for (const auto& block : function.blocks) next = std::max(next, block.id.value + 1U);
     bool changed = false;
+    const bool lse = subtarget.has_feature("lse");
     for (std::size_t index = 0; index < function.blocks.size(); ++index) {
         auto& before = function.blocks[index];
         const auto found = std::find_if(before.instructions.begin(), before.instructions.end(),
@@ -151,58 +145,72 @@ void expand_atomics(machine::Function& function, const Subtarget& subtarget,
                                 bits == 32 ? Opcode::Load32 : Opcode::Load64;
             out.instruction(opcode, {updated}, {expected_address}, {reg(expected_address), imm(0)}).may_load = true;
         }
-        out.branch(loop.id);
-        out.block = &loop;
-        auto& load = out.instruction(Opcode::LoadExclusive, {old}, {address},
-            {reg(address), imm(acquire(order) || (cas && acquire(failure)))});
-        load.may_load = load.has_side_effects = true;
-        if (cas) {
+        if (cas && lse) {
+            out.copy(old, updated);
+            auto& swap = out.instruction(Opcode::Cas, {old}, {old, rhs, address},
+                {reg(rhs), reg(address), imm(bits), imm(acquire(order) || acquire(failure)), imm(release(order))});
+            swap.may_load = swap.may_store = swap.has_side_effects = true;
             out.binary(Opcode::Cmp, flags_register(), old, updated);
             out.conditional(Condition::Ne, failed.id, write.id);
             out.block = &write;
-        } else if (operation == mir::AtomicOperation::Exchange) {
-            out.copy(updated, rhs);
+            out.constant(status, 1);
+            out.branch(done.id);
         } else {
-            auto opcode = operation == mir::AtomicOperation::FetchAdd ? Opcode::Add :
-                          operation == mir::AtomicOperation::FetchSub ? Opcode::Sub :
-                          operation == mir::AtomicOperation::FetchAnd ? Opcode::And :
-                          operation == mir::AtomicOperation::FetchOr ? Opcode::Orr :
-                          operation == mir::AtomicOperation::FetchXor ? Opcode::Eor :
-                          binary == mir::BinaryOperation::Multiply ? Opcode::Mul :
-                          binary == mir::BinaryOperation::SignedDivide || binary == mir::BinaryOperation::SignedRemainder ? Opcode::Sdiv :
-                          binary == mir::BinaryOperation::UnsignedDivide || binary == mir::BinaryOperation::UnsignedRemainder ? Opcode::Udiv :
-                          binary == mir::BinaryOperation::ShiftLeft ? Opcode::Lslv :
-                          binary == mir::BinaryOperation::ShiftRightArithmetic ? Opcode::Asrv : Opcode::Lsrv;
-            out.binary(opcode, updated, old, rhs);
-            if (binary == mir::BinaryOperation::SignedRemainder || binary == mir::BinaryOperation::UnsignedRemainder) {
-                out.instruction(Opcode::Msub, {updated}, {updated, rhs, old}, {reg(updated), reg(rhs), reg(old)});
+            out.branch(loop.id);
+            out.block = &loop;
+            auto& load = out.instruction(Opcode::LoadExclusive, {old}, {address},
+                {reg(address), imm(acquire(order) || (cas && acquire(failure)))});
+            load.may_load = load.has_side_effects = true;
+            if (cas) {
+                out.binary(Opcode::Cmp, flags_register(), old, updated);
+                out.conditional(Condition::Ne, failed.id, write.id);
+                out.block = &write;
+            } else if (operation == mir::AtomicOperation::Exchange) {
+                out.copy(updated, rhs);
+            } else {
+                auto opcode = operation == mir::AtomicOperation::FetchAdd ? Opcode::Add :
+                              operation == mir::AtomicOperation::FetchSub ? Opcode::Sub :
+                              operation == mir::AtomicOperation::FetchAnd ? Opcode::And :
+                              operation == mir::AtomicOperation::FetchOr ? Opcode::Orr :
+                              operation == mir::AtomicOperation::FetchXor ? Opcode::Eor :
+                              binary == mir::BinaryOperation::Multiply ? Opcode::Mul :
+                              binary == mir::BinaryOperation::SignedDivide || binary == mir::BinaryOperation::SignedRemainder ? Opcode::Sdiv :
+                              binary == mir::BinaryOperation::UnsignedDivide || binary == mir::BinaryOperation::UnsignedRemainder ? Opcode::Udiv :
+                              binary == mir::BinaryOperation::ShiftLeft ? Opcode::Lslv :
+                              binary == mir::BinaryOperation::ShiftRightArithmetic ? Opcode::Asrv : Opcode::Lsrv;
+                out.binary(opcode, updated, old, rhs);
+                if (binary == mir::BinaryOperation::SignedRemainder || binary == mir::BinaryOperation::UnsignedRemainder) {
+                    out.instruction(Opcode::Msub, {updated}, {updated, rhs, old}, {reg(updated), reg(rhs), reg(old)});
+                }
             }
+            auto& store = out.instruction(Opcode::StoreExclusive, {status}, {cas ? rhs : updated, address},
+                {reg(cas ? rhs : updated), reg(address), imm(bits), imm(release(order))});
+            store.may_store = store.has_side_effects = true;
+            out.compare_zero(status);
+            out.conditional(Condition::Ne, loop.id, done.id);
         }
-        auto& store = out.instruction(Opcode::StoreExclusive, {status}, {cas ? rhs : updated, address},
-            {reg(cas ? rhs : updated), reg(address), imm(bits), imm(release(order))});
-        store.may_store = store.has_side_effects = true;
-        out.compare_zero(status);
-        out.conditional(Condition::Ne, loop.id, done.id);
         if (cas) {
             // Materialize the boolean on each edge before joining.
             auto success = Block{};
             success.id = {next++};
             success.location = source.location;
             success.reachable = true;
-            out.block->successors.back() = success.id;
-            std::get<machine::BlockOperand>(out.block->instructions.back().operands[2]).target = success.id;
-            out.block = &success;
-            out.constant(status, 1);
-            out.branch(done.id);
+            if (!lse) {
+                out.block->successors.back() = success.id;
+                std::get<machine::BlockOperand>(out.block->instructions.back().operands[2]).target = success.id;
+                out.block = &success;
+                out.constant(status, 1);
+                out.branch(done.id);
+            }
             out.block = &failed;
-            out.instruction(Opcode::ClearExclusive, {}, {}, {}).has_side_effects = true;
+            if (!lse) out.instruction(Opcode::ClearExclusive, {}, {}, {}).has_side_effects = true;
             const auto opcode = bits == 8 ? Opcode::Store8 : bits == 16 ? Opcode::Store16 :
                                 bits == 32 ? Opcode::Store32 : Opcode::Store64;
             auto& save = out.instruction(opcode, {}, {old, expected_address}, {reg(old), reg(expected_address), imm(0)});
             save.may_store = save.has_side_effects = true;
             out.constant(status, 0);
             out.branch(done.id);
-            function.blocks.push_back(std::move(success));
+            if (!lse) function.blocks.push_back(std::move(success));
         }
         Instruction capture;
         capture.kind = machine::InstructionKind::Copy;
@@ -214,15 +222,16 @@ void expand_atomics(machine::Function& function, const Subtarget& subtarget,
         capture.uses = {captured};
         done.instructions.insert(done.instructions.begin(), std::move(capture));
         const auto position = std::find(function.layout.begin(), function.layout.end(), before_id);
-        std::vector<BlockId> layout{loop.id};
+        std::vector<BlockId> layout;
+        if (!cas || !lse) layout.push_back(loop.id);
         if (cas) {
             layout.push_back(write.id);
-            layout.push_back(function.blocks.back().id);
+            if (!lse) layout.push_back(function.blocks.back().id);
             layout.push_back(failed.id);
         }
         layout.push_back(done.id);
         function.layout.insert(position + 1, layout.begin(), layout.end());
-        function.blocks.push_back(std::move(loop));
+        if (!cas || !lse) function.blocks.push_back(std::move(loop));
         if (cas) {
             function.blocks.push_back(std::move(write));
             function.blocks.push_back(std::move(failed));

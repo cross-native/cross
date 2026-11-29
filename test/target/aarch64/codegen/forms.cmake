@@ -94,7 +94,9 @@ expect(pic load_globals "ldrh w${r}, \\[x${r}, :lo12:[^]]*g_half\\]")
 reject(O2 index_scaled "stp|ldp|\\[sp")
 expect(O2 index_scaled "ldr w0, \\[x0, x1, lsl #2\\]\n\tret\n")
 expect(O0 leaf "^\nleaf:\n[^\n]*\n?\tret\n$")
-expect(O2 large_frame "sub sp, sp, #69632\n\tsub sp, sp, #${r}\n")
+expect(O2 large_frame "sub sp, sp, #3072\n\tstr xzr, \\[sp\\]\n")
+expect(O2 large_frame "sub sp, sp, #4096\n\tstr xzr, \\[sp\\]\n\tcmp sp, x16\n\tb.ne [^\n]*[.]probe[.]0")
+expect(O2 large_frame "add sp, sp, #69632\n\tadd sp, sp, #${r}\n")
 # aapcs64 passes the ninth and tenth arguments on the stack.
 expect(O2 call_c_ten "str x${r}, \\[sp\\]\n.*str x${r}, \\[sp, #8\\]\n.*bl c_ten\n")
 # x passes the seventeenth and eighteenth in x19 and x20, which the caller

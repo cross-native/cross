@@ -1109,7 +1109,12 @@ and `cc -c` assembles it with `as`. Code generation covers:
   shadows and hidden counts specified by ABI models;
 - atomic integer and pointer loads, stores, exchange, compare-exchange,
   fetch operations, compound updates, and fences for aligned 8-, 16-, 32-,
-  and 64-bit objects, using A64 acquire/release accesses and exclusive loops.
+  and 64-bit objects, using A64 acquire/release accesses and exclusive loops;
+  with the `lse` feature (`-mlse`, or `-march=armv8.1-a` and later),
+  exchange, compare-exchange, and fetch add, subtract, and, or, and
+  exclusive or use `swp`, `cas`, `ldadd`, `ldclr`, `ldset`, and `ldeor`
+  with the requested ordering, and only compound updates that compute their
+  replacement keep exclusive loops.
 
 With `-fmachine-combine`, an operation and an operand of its block that only
 it reads, with no call between them, become one instruction: a multiply
@@ -1213,7 +1218,12 @@ frame home there. With `-fno-omit-frame-pointer` (`-O0`), a
 function with frame storage or calls also keeps a frame record
 (`stp x29, x30` and `mov x29, sp`); with `-fomit-frame-pointer`, it keeps
 none and saves `x30` with the other registers where it makes a call other
-than a tail call. `-funwind-tables`
+than a tail call. Stack allocation never moves `sp` more than 4 KiB below
+the last address the function or its callers wrote without writing to the
+new stack: fixed frames and dynamic storage are probed one 4 KiB step at a
+time, so that a guard page stops a stack overflow, and at a call `sp` is at
+most 1 KiB below the last write. A frame may be up to 2 GiB.
+`-funwind-tables`
 and `-g` describe its frame with CFI, and `-g` also gives line rows and the
 places of variables. `-ffunction-sections`, `-fdata-sections`,
 `[[section]]`, `[[weak]]`, and `[[visibility]]` apply as on the other ELF

@@ -6921,20 +6921,22 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.pointer;feature.alignment;endian.little;opt.${runtime_level}")
     endforeach()
     foreach(runtime_level O0 O2)
-        add_test(NAME cross_aarch64_codegen_atomic_${runtime_level}
-            COMMAND "${CMAKE_COMMAND}"
-                    -DCC=$<TARGET_FILE:cross_cc>
-                    -DAS=$<TARGET_FILE:cross_as>
-                    -DLD=$<TARGET_FILE:cross_ld>
-                    -DSOURCE=${aarch64_codegen}/atomic.x
-                    -DC_SOURCE=${aarch64_codegen}/atomic.c
-                    -DCLANG=${CROSS_TEST_CLANG}
-                    -DOPT_LEVEL=-${runtime_level}
-                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/atomic-${runtime_level}
-                    "-DFLAGS=-fcheck-machine-writes -ffixed-x9 -mlse"
-                    -P "${aarch64_codegen}/atomic.cmake")
-        set_tests_properties(cross_aarch64_codegen_atomic_${runtime_level} PROPERTIES
-            LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.atomic;endian.little;opt.${runtime_level}")
+        foreach(lse 0 1)
+            add_test(NAME cross_aarch64_codegen_atomic_${runtime_level}_lse${lse}
+                COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc>
+                        -DAS=$<TARGET_FILE:cross_as>
+                        -DLD=$<TARGET_FILE:cross_ld>
+                        -DSOURCE=${aarch64_codegen}/atomic.x
+                        -DC_SOURCE=${aarch64_codegen}/atomic.c
+                        -DCLANG=${CROSS_TEST_CLANG}
+                        -DOPT_LEVEL=-${runtime_level}
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/atomic-${runtime_level}-lse${lse}
+                        "-DFLAGS=-fcheck-machine-writes -ffixed-x9" -DLSE=${lse}
+                        -P "${aarch64_codegen}/atomic.cmake")
+            set_tests_properties(cross_aarch64_codegen_atomic_${runtime_level}_lse${lse} PROPERTIES
+                LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.atomic;endian.little;opt.${runtime_level}")
+        endforeach()
     endforeach()
     foreach(runtime_level O0 O2)
         add_test(NAME cross_aarch64_codegen_variadic_model_${runtime_level}
@@ -7285,6 +7287,37 @@ if(BUILD_TESTING)
                 -P "${aarch64_codegen}/forms.cmake")
     set_tests_properties(cross_aarch64_codegen_forms PROPERTIES
         LABELS "check.compile;arch.aarch64;backend.native;feature.codegen;feature.abi;feature.frame;feature.assembler;feature.pic;feature.debug;opt.O0;opt.O2")
+    foreach(fp 0 1)
+        set(probe_flags "-fcheck-machine-writes -fasynchronous-unwind-tables")
+        if(fp)
+            string(APPEND probe_flags " -fno-omit-frame-pointer")
+        endif()
+        add_test(NAME cross_aarch64_codegen_stack_probe_fp${fp}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${aarch64_codegen}/stack_probe.x
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/stack-probe-fp${fp}
+                    "-DFLAGS=${probe_flags}" -DFP=${fp}
+                    -P "${aarch64_codegen}/stack_probe.cmake")
+        set_tests_properties(cross_aarch64_codegen_stack_probe_fp${fp} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.frame;feature.debug;opt.O2")
+    endforeach()
+    foreach(frame_level O0 O2)
+        add_test(NAME cross_aarch64_codegen_large_frame_${frame_level}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${aarch64_codegen}/large_frame.x
+                    -DOPT_LEVEL=-${frame_level}
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/large-frame-${frame_level}
+                    "-DFLAGS=-fcheck-machine-writes -fasynchronous-unwind-tables"
+                    -P "${aarch64_codegen}/large_frame.cmake")
+        set_tests_properties(cross_aarch64_codegen_large_frame_${frame_level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.frame;feature.debug;opt.${frame_level}")
+    endforeach()
     foreach(mode separate whole disabled unwind)
         add_test(NAME cross_aarch64_shrink_wrap_${mode}
             COMMAND "${CMAKE_COMMAND}"
