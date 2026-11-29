@@ -101,8 +101,8 @@ reorder_case(fix-r5900 "-target mips-unknown-elf -march=mips3 -mfix-r5900"
 reorder_case(no-fix-r5900 "-target mips-unknown-elf -march=mips3" "-EB -march=mips3 -mabi=32"
              "${r5900_loops}" "${r5900_unfixed}")
 # -mfix-loongson3-llsc, which the Loongson 3 CPUs enable: a SYNC before an
-# LL or LLD that does not follow one, and at a local label that a branch
-# between an LL and the SC after it targets, in either reorder mode.
+# LL or LLD that does not follow one, at forward exits, and before SC/SCD
+# when an intervening branch targets an instruction before LL/LLD.
 set(llsc ".set noreorder|1:|ll \$2, 0(\$4)|bne \$2, \$5, 2f|move \$3, \$6|sc \$3, 0(\$4)|beqz \$3, 1b|nop|2:|jr \$31|nop|.set reorder|sync|3:|ll \$2, 0(\$4)|addu \$3, \$2, \$5|sc \$3, 0(\$4)|beqz \$3, 3b|lld \$3, 0(\$4)|.Lexit:|ll \$2, 0(\$4)|bne \$2, \$5, .Lout|sc \$3, 0(\$4)|.Lout:|addu \$3, \$3, \$3|jr \$31")
 set(llsc_fixed "0000000f;c0820000;14450004;00c01825;e0830000;1060fffa;00000000;0000000f;03e00008;00000000;0000000f;c0820000;00451821;e0830000;1060fffc;00000000;0000000f;d0830000;0000000f;c0820000;14450002;00000000;e0830000;0000000f;03e00008;00631821")
 set(llsc_unfixed "c0820000;14450004;00c01825;e0830000;1060fffb;00000000;03e00008;00000000;0000000f;c0820000;00451821;e0830000;1060fffc;00000000;d0830000;c0820000;14450002;00000000;e0830000;03e00008;00631821")
@@ -113,6 +113,21 @@ reorder_case(fix-loongson3 "-target mips-unknown-elf -march=mips3 -mfix-loongson
              "-EB -march=mips3 -mfix-loongson3-llsc -mabi=32" "${llsc}" "${llsc_fixed}")
 reorder_case(no-fix-loongson3 "-target mips-unknown-elf -march=mips3" "-EB -march=mips3 -mabi=32"
              "${llsc}" "${llsc_unfixed}")
+set(backward ".set noreorder|1:|addiu $6,$6,1|ll $2,0($4)|beq $2,$3,1b|nop|sc $2,0($4)")
+reorder_case(loongson-backward "-target mips-unknown-elf -march=mips3 -mfix-loongson3-llsc"
+             "-EB -march=mips3 -mabi=32 -mfix-loongson3-llsc" "${backward}"
+             "24c60001;0000000f;c0820000;1043fffc;00000000;0000000f;e0820000")
+reorder_case(loongson-backward-off "-target mips-unknown-elf -march=mips3"
+             "-EB -march=mips3 -mabi=32" "${backward}"
+             "24c60001;c0820000;1043fffd;00000000;e0820000")
+set(backward_ll ".set noreorder|1:|ll $2,0($4)|beq $2,$3,1b|nop|sc $2,0($4)")
+reorder_case(loongson-backward-ll "-target mips-unknown-elf -march=mips3 -mfix-loongson3-llsc"
+             "-EB -march=mips3 -mabi=32 -mfix-loongson3-llsc" "${backward_ll}"
+             "0000000f;c0820000;1043fffd;00000000;e0820000")
+set(backward_double ".Lstart:|addiu $6,$6,1|.rept 8|addiu $7,$7,1|.endr|lld $2,0($4)|beq $2,$3,.Lstart|scd $2,0($4)")
+reorder_case(loongson-backward-double "-target mips64-unknown-elf -mabi=n64 -march=mips3 -mfix-loongson3-llsc"
+             "-EB -march=mips3 -mabi=64 -mfix-loongson3-llsc" "${backward_double}"
+             "24c60001;24e70001;24e70001;24e70001;24e70001;24e70001;24e70001;24e70001;24e70001;0000000f;d0820000;1043fff4;00000000;0000000f;f0820000")
 
 # A label before an instruction that needs hazard nops moves past them.
 set(source "${OUTPUT}.label.s")

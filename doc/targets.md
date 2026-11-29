@@ -520,7 +520,9 @@ Loongson 3, as Linux does on Loongson 3 systems); `-mfix-NAME` and
 | `-mfix4300` | (the `n64` profile) | Separate consecutive floating-point multiplies affected by the VR4300 erratum. |
 
 `as` applies `-mfix-r5900` and `-mfix-loongson3-llsc` as GNU as does
-([invoke.md](invoke.md)). Assemble `cc -S` output for a Loongson 3 without
+([invoke.md](invoke.md)). For Loongson 3, a branch between LL and SC
+that targets an instruction before LL can also cause a SYNC just before
+SC. Assemble `cc -S` output for a Loongson 3 without
 GNU as's `-mfix-loongson3-llsc`: the compiler places the SYNCs itself, and
 GNU as, which compares label names by their first 15 characters, also puts
 SYNCs between the `ll` and the `sc` of a compare-exchange.

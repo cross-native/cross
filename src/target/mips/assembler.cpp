@@ -808,7 +808,7 @@ private:
     // An instruction in the reorder history: its effects, whether it may
     // move into a delay slot, and where it is. A placeholder is a nop.
     // The errata fixes also note GNU as's facts: whether an unconditional
-    // jump cleared the entry, an LL, SC, or SYNC, and a branch's target.
+    // jump cleared the entry, an LL, SC, or SYNC, and branch labels.
     enum class Sequence : std::uint8_t { None, LoadLinked, StoreConditional, Sync };
     struct Emitted {
         Effects effects;
@@ -822,8 +822,10 @@ private:
         bool cleared{};
         Sequence sequence{};
         std::optional<SymbolId> target;
+        std::optional<SymbolId> label;
     };
     static constexpr std::size_t history_size = 5;
+    static constexpr std::size_t llsc_range = 20;
     static constexpr std::size_t max_delay_nops = 2;
 
     // Operands.
@@ -1043,7 +1045,7 @@ private:
     std::uint32_t gpr_mask_{};
     std::array<std::uint32_t, 4> cpr_mask_{};
     unsigned emitted_{};
-    std::array<Emitted, history_size> history_{};
+    std::array<Emitted, history_size + llsc_range> history_{};
     // Labels defined since the last instruction.
     std::vector<SymbolId> labels_;
     // The instruction being assembled names its FPR as `$N`.
@@ -1369,27 +1371,22 @@ bool MipsTarget::short_loop(Assembler& as, std::uint32_t word,
     return true;
 }
 
-// GNU as puts a SYNC before an LL or LLD that does not follow one, and at a
-// local label, unless a SYNC is there, that a branch between an LL and a
-// later SC within the last five instructions targets.
+// GNU as puts a SYNC before an LL/LLD and at a forward local exit.
+// A backward exit to before the LL/LLD instead puts a SYNC before SC/SCD.
 void MipsTarget::fix_loongson3_llsc(Assembler& as, Sequence sequence) {
-    const auto sync = [&] {
+    const auto sync = [&](std::size_t history_index = 0) {
         const auto& form = named("sync");
         const auto word = static_cast<std::uint32_t>(form.entry->fixed_bits);
         Emitted entry;
         entry.effects = effects_of(form, {});
         entry.sequence = Sequence::Sync;
         emit_word(as, word, {}, entry);
-        insert_history(0, 1, entry);
+        insert_history(history_index, 1, entry);
     };
-    const auto exit_target = [&] {
-        if (labels_.empty() || !as.symbol(labels_.back()).temporary ||
-            sequence == Sequence::Sync) {
-            return false;
-        }
-        for (std::size_t store = 0; store < history_size; ++store) {
+    const auto forward_exit = [&] {
+        for (std::size_t store = 0; store < history_.size(); ++store) {
             if (history_[store].sequence != Sequence::StoreConditional) continue;
-            for (std::size_t index = store + 1; index < history_size; ++index) {
+            for (std::size_t index = store + 1; index < history_.size(); ++index) {
                 const auto& entry = history_[index];
                 if (entry.sequence == Sequence::LoadLinked) break;
                 if ((entry.effects.flags & effect::delayed) != 0 && entry.target &&
@@ -1400,12 +1397,34 @@ void MipsTarget::fix_loongson3_llsc(Assembler& as, Sequence sequence) {
         }
         return false;
     };
-    if (exit_target()) sync();
+    const bool local_label = !labels_.empty() && as.symbol(labels_.back()).temporary;
+    if (local_label && sequence != Sequence::Sync) {
+        if (forward_exit()) sync();
+    } else if (sequence == Sequence::StoreConditional) {
+        const auto last = history_.size() - 1;
+        for (std::size_t branch = 0; branch < last; ++branch) {
+            const auto& entry = history_[branch];
+            if (entry.sequence == Sequence::LoadLinked) break;
+            if ((entry.effects.flags & effect::delayed) == 0 || !entry.target) continue;
+            auto index = branch + 1;
+            while (index < last && history_[index].sequence != Sequence::LoadLinked) ++index;
+            for (; index < last; ++index) {
+                if (history_[index].label == entry.target &&
+                    history_[index + 1].sequence != Sequence::Sync) {
+                    // Emit at SC and record the barrier at the exit in the
+                    // history, as GNU as does for multiple branches.
+                    sync(++index);
+                }
+            }
+        }
+    }
     if (sequence == Sequence::LoadLinked && history_[0].sequence != Sequence::Sync) sync();
 }
 
 void MipsTarget::insert_history(std::size_t first, std::size_t count, const Emitted& entry) {
-    for (std::size_t index = history_size; index-- > first;) {
+    auto index = subtarget_.has_feature(Feature::FixLoongson3Llsc)
+        ? history_.size() : history_size;
+    while (index-- > first) {
         history_[index] = index >= first + count ? history_[index - count] : entry;
     }
 }
@@ -1453,8 +1472,10 @@ void MipsTarget::append(Assembler& as, std::uint32_t word,
                           : major == 0x38 || major == 0x3c ? Sequence::StoreConditional
                           : (word & 0xfc00003fU) == 0x0000000fU ? Sequence::Sync
                                                                 : Sequence::None;
+    const bool fix_llsc = subtarget_.has_feature(Feature::FixLoongson3Llsc);
+    const auto label = fix_llsc && !labels_.empty() ? std::optional{labels_.back()} : std::nullopt;
     // GNU as applies the fix in either reorder mode.
-    if (subtarget_.has_feature(Feature::FixLoongson3Llsc)) fix_loongson3_llsc(as, sequence);
+    if (fix_llsc) fix_loongson3_llsc(as, sequence);
     if (!options_.noreorder) {
         // A control transfer never takes a conditional compact branch's
         // forbidden slot.
@@ -1491,7 +1512,8 @@ void MipsTarget::append(Assembler& as, std::uint32_t word,
     entry.fixed = options_.noreorder;
     entry.noreorder = options_.noreorder;
     entry.sequence = sequence;
-    if (fixup && fixup->kind == fixup_branch16) {
+    entry.label = label;
+    if (fixup && (fixup->kind == fixup_branch16 || (fix_llsc && fixup->kind == fixup_jump26))) {
         const auto& target = as.expression(fixup->expression);
         if (target.kind == assembler::Expression::Kind::Symbol) entry.target = target.symbol;
     }

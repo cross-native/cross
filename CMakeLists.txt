@@ -2801,6 +2801,17 @@ if(BUILD_TESTING)
         set_tests_properties(cross_mips_assembler_${name} PROPERTIES
             LABELS "feature.assembler;arch.mips;check.compile;endian.big")
     endforeach()
+    add_test(NAME cross_mips_assembler_loongson3_llsc_runtime
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DSTARTUP_AS=$<TARGET_FILE:cross_as> -DSTARTUP_AS_FLAGS=-mfix-loongson3-llsc
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/assembler/loongson3_llsc_runtime.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/assembler/loongson3_llsc_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-loongson3-llsc-runtime
+            -DMIPS_CPUS=mips3 -DMIPS_ENDIANS=l -DQEMU_CPU=Loongson-3A1000 -DEXPECTED=P
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_mips_assembler_loongson3_llsc_runtime PROPERTIES
+        LABELS "check.runtime;arch.mips;feature.assembler;feature.errata;feature.atomics;isa.gs464;endian.little"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
     add_test(NAME cross_mips_assembler_isa
         COMMAND "${CMAKE_COMMAND}"
                 -DAS=$<TARGET_FILE:cross_as>
