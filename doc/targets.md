@@ -192,6 +192,10 @@ any narrower integer under `ms_abi`, are unspecified.
 
 `ms_abi` preserves only the low 128 bits of `xmm6`-`xmm15`. The upper
 YMM/ZMM bits and all vector registers 16-31 and mask registers are volatile.
+Managed vector comparisons use volatile mask registers. Under a user ABI
+that preserves all available masks, comparisons use narrower vector or
+scalar instructions. With AVX-512 enabled, a managed call must preserve
+the mask registers its caller's interface preserves.
 User ABIs can specify other preserved slices with `call_preserved_views`
 ([models.md](models.md#entry-properties)). Values wider than a preserved
 view are spilled around calls or allocated elsewhere. Definitions preserve

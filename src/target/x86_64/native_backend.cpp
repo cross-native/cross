@@ -243,6 +243,20 @@ const AbiEntry* abi_model(AbiId abi) {
     return model && model->architecture == "x86-64" ? model : nullptr;
 }
 
+const RegisterView* comparison_opmask(
+    const Subtarget& subtarget, const CompilerOptions& options, AbiId id,
+    const PreservedRegisterRanges& preserved) {
+    const auto& abi = *abi_model(id);
+    for (const auto& view : register_views()) {
+        if (view.register_class == RegisterClass::mask &&
+            view.encoding_number != 0 &&
+            preserved[view.storage_id].begin == preserved[view.storage_id].end &&
+            !register_reserved(subtarget.target(), options, abi, view.name))
+            return &view;
+    }
+    return nullptr;
+}
+
 const RegisterView* canonical_storage_view(
     machine::PhysicalRegisterId physical) {
     static const auto canonical = [] {
@@ -1569,9 +1583,11 @@ public:
                   const CompilerOptions& options,
                   const std::vector<std::optional<machine::StackSlotId>>& homes,
                   const machine::Instruction& value, std::vector<machine::Instruction>& code,
-                  unsigned* next_local_label = nullptr)
+                  unsigned* next_local_label = nullptr,
+                  const RegisterView* comparison_mask = nullptr)
         : function_(function), subtarget_(subtarget), options_(options), homes_(homes),
-          value_(value), code_(code), next_local_label_(next_local_label) {}
+          value_(value), code_(code), next_local_label_(next_local_label),
+          comparison_mask_(comparison_mask) {}
 
     bool run(Diagnostics& diagnostics) {
         const auto start = code_.size();
@@ -3547,9 +3563,17 @@ private:
     Op compare(const VectorShape& shape, bool branch = false) {
         const auto target = branch ? Reg{} : value_.defs.front();
         const auto bits = shape.element_bits;
-        const auto width = branch ? value_.uses.front().mode.bits
+        auto width = branch ? value_.uses.front().mode.bits
             : shape.floating ? floating_operation_width(subtarget_, options_, target)
                              : integer_operation_width(subtarget_, options_, value_, shape);
+        if (width == 512 && !comparison_mask_) {
+            width = shape.floating ? 256 : 0;
+            for (const auto candidate : {256U, 128U}) {
+                if (width || !packed_integer_operation_supported(
+                        subtarget_, value_.opcode, bits, candidate, false)) continue;
+                width = candidate;
+            }
+        }
         if (!width) {
             compare_lanes(shape);
             return Op::None;
@@ -3571,8 +3595,6 @@ private:
         if (shape.floating && swap) predicate = opcode == Op::VcmpSgt ? 1 : 2;
         const bool supplied_mask = branch && value_.uses.size() == 3;
         const bool test_all = supplied_mask && invert;
-        const auto mask = Reg::physical_register({find_register_view("k1")->storage_id},
-                                                 mode(width / bits));
         const auto packed_compare = [&] {
             if (shape.floating)
                 return bits == 32 ? (vex ? Op::SimdVcmpps : Op::SimdCmpps) :
@@ -3596,6 +3618,8 @@ private:
             const auto scratch = xmm(2, width);
             const auto bias = supplied_mask ? load_vector(value_.uses[2], 2, chunk, width) : scratch;
             if (width == 512) {
+                const auto mask = Reg::physical_register({comparison_mask_->storage_id},
+                                                         mode(width / bits));
                 if (shape.floating && swap) std::swap(left, right);
                 form(packed_compare, {imm(predicate), r(right), r(left)}, r(mask)).may_trap = value_.may_trap;
                 mask_to_vector(mask, bits);
@@ -7418,6 +7442,7 @@ private:
     const machine::Instruction& value_;
     std::vector<machine::Instruction>& code_;
     unsigned* next_local_label_;
+    const RegisterView* comparison_mask_;
 };
 
 class MachineLowerer {
@@ -9630,6 +9655,16 @@ private:
             for (const auto& instruction : block.instructions) {
                 if (instruction.kind != machine::InstructionKind::Call) continue;
                 const auto callee_ranges = call_preserved_ranges(hir_, dynamic_plans_, instruction);
+                if (subtarget_.has_feature(Feature::Avx512f)) {
+                    for (const auto& view : register_views()) {
+                        if (view.register_class == RegisterClass::mask &&
+                            !callee_ranges[view.storage_id].contains(own_ranges[view.storage_id])) {
+                            diagnostics_.error(instruction.location,
+                                "x86-64 cannot preserve opmask register '" +
+                                std::string(view.name) + "' across this call");
+                        }
+                    }
+                }
                 for (const auto* view : canonical_register_views()) {
                     if (anchor && anchor->value == view->storage_id) continue;
                     const auto own = own_ranges[view->storage_id];
@@ -17276,6 +17311,11 @@ private:
                      instruction.opcode == Opcode::VselectSign)) {
                     vector_register_safe = false;
                 }
+                if (has_zmm_value &&
+                    packed_vector_compare_predicate(instruction.opcode) &&
+                    !comparison_mask_) {
+                    vector_register_safe = false;
+                }
                 if (has_vector_register) {
                     const auto opcode = decode_opcode(instruction.opcode);
                     const bool shift = opcode == Opcode::Vshl || opcode == Opcode::VshrS || opcode == Opcode::VshrU;
@@ -19397,7 +19437,8 @@ private:
             std::vector<machine::Instruction> code;
             code.reserve(block.instructions.size());
             for (auto& operation : block.instructions) {
-                if (SimdSelection(current_, subtarget_, options_, homes, operation, code, &next_local_label).run(diagnostics_)) continue;
+                if (SimdSelection(current_, subtarget_, options_, homes, operation, code,
+                                  &next_local_label, comparison_mask_).run(diagnostics_)) continue;
                 if (materialize_x87_arithmetic(operation, homes, code)) continue;
                 const bool slot_load = operation.opcode == Opcode::Vload ||
                     (operation.opcode == Opcode::Fload && operation.defs.front().mode.bits == 80);
@@ -20930,6 +20971,10 @@ private:
         current_.location = source.location;
         current_.symbol = entity.link_symbol;
         current_.abi = entity.abi;
+        comparison_mask_ = subtarget_.has_feature(Feature::Avx512f)
+            ? comparison_opmask(subtarget_, options_, current_.abi,
+                                dynamic_plans_.preserved_ranges(hir_, entity.id))
+            : nullptr;
         current_.entry = {source.entry.value};
         current_.frame.elide_incoming_saves = elide_noreturn_saves(entity);
         promoted_.clear();
@@ -21159,6 +21204,7 @@ private:
     };
     std::unordered_map<std::uint32_t, PromotedValue> promoted_;
     bool explicit_entry_{};
+    const RegisterView* comparison_mask_{};
     std::vector<machine::StackSlotId> selected_result_homes_;
     bool dynamic_call_frames_{};
     bool hard_register_boundaries_{};

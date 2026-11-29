@@ -14826,6 +14826,14 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.x86_64;backend.native;feature.optimization;opt.${loop_level}")
     endforeach()
     # The host cannot run AVX-512; its 512-bit sign selects must still compile.
+    add_test(NAME cross_x86_64_opmask_preservation
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/x86_64/automatic_abi/opmask.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/x86-opmask-preservation
+                -P "${CMAKE_SOURCE_DIR}/test/target/x86_64/automatic_abi/opmask.cmake")
+    set_tests_properties(cross_x86_64_opmask_preservation PROPERTIES
+        LABELS "check.compile;arch.x86_64;backend.native;feature.abi;feature.vector;feature.model;opt.O0;opt.O2")
     add_test(NAME cross_x86_64_vector_select_avx512
         COMMAND $<TARGET_FILE:cross_cc> -S -O2 -target x86_64-unknown-linux-gnu
                 -march=x86-64-v4
