@@ -229,7 +229,8 @@ public:
           dynamic_outer_(dynamic_outer), deferred_indices_(deferred_indices),
           types_only_(types_only), pending_extents_(pending_extents) {}
 
-    Plan run(const Expr& source, hir::TypeId type) {
+    Plan run(const Expr& source, hir::TypeId type, std::vector<Path>* evaluated_paths = nullptr) {
+        evaluated_paths_ = evaluated_paths;
         root_ = type;
         if (source.kind != Expr::Kind::AggregateInitializer) {
             error(source.location,
@@ -291,6 +292,7 @@ private:
                                      std::numeric_limits<unsigned>::max()
                                  ? static_cast<unsigned>(natural_value)
                                  : 1U;
+        if (evaluated_paths_) evaluated_paths_->push_back(selection.path);
         result_.items.push_back(
             {&value, selection.type, *selection.offset,
              offset_alignment(natural, *selection.offset),
@@ -667,6 +669,7 @@ private:
         if (!selection.offset) return;
         const auto natural = hir::layout_alignment(module_, selection.type, target_).value_or(1);
         const bool string = value.kind == Expr::Kind::String && byte_array(selection.type);
+        if (evaluated_paths_) evaluated_paths_->push_back(selection.path);
         result_.items.push_back({&value, selection.type, *selection.offset,
             offset_alignment(static_cast<unsigned>(natural), *selection.offset),
             std::nullopt, 0, !string, {}});
@@ -836,6 +839,7 @@ private:
     const hir::Module& module_;
     const TargetInfo& target_;
     Diagnostics& diagnostics_;
+    std::vector<Path>* evaluated_paths_{};
     Plan result_;
     hir::TypeId root_;
     bool dynamic_outer_{};
@@ -926,9 +930,12 @@ EvaluationInitializerPlan build_for_evaluation(
     const auto type = layout.intern_type(destination);
     const bool dynamic_array = destination && destination->kind == Type::Kind::Array &&
         destination->lanes == 0;
-    const auto plan = dynamic_array
-        ? build_dynamic_array(expression, type, layout, target, quiet)
-        : build(expression, type, layout, target, quiet);
+    const bool has_unions = std::ranges::any_of(source_types, [](const auto& entry) {
+        return entry.second->is_union;
+    });
+    std::vector<Path> paths;
+    const auto plan = Planner(layout, target, quiet, dynamic_array).run(
+        expression, type, has_unions ? &paths : nullptr);
     EvaluationInitializerPlan result;
     result.minimum_elements = plan.minimum_elements;
     result.valid = plan.valid;
@@ -940,6 +947,25 @@ EvaluationInitializerPlan build_for_evaluation(
         result.items.push_back({item.expression, found->second,
             {item.offset, item.alignment, item.bit_width, item.bit_offset}, item.whole, item.regions,
             item.replaced});
+        if (!has_unions) continue;
+        auto parent = type;
+        std::size_t offset = 0;
+        for (const auto& step : paths[result.items.size() - 1]) {
+            const auto index = *concrete(step);
+            const auto& current = layout.type(parent);
+            if (current.element && current.kind == hir::Type::Kind::Array) {
+                parent = *current.element;
+                offset += index * *hir::layout_size(layout, parent, target);
+            } else {
+                const auto& record = layout.record(*current.record);
+                const auto& member = record.members[index];
+                if (record.is_union)
+                    result.items.back().unions.push_back({offset, record.size,
+                        source_types.at(parent), source_types.at(member.type)});
+                parent = member.type;
+                offset += member.offset;
+            }
+        }
     }
     return result;
 }

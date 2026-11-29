@@ -498,6 +498,14 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_abi_alias_redeclaration_${level} PROPERTIES
             LABELS "backend.native;arch.x86_64;check.runtime;feature.abi;feature.linkage;opt.${level}")
     endforeach()
+    add_test(NAME cross_evaluation_union_member_pointer
+             COMMAND "${CMAKE_COMMAND}"
+                     -DCC=$<TARGET_FILE:cross_cc>
+                     -DSOURCE=${CMAKE_SOURCE_DIR}/test/frontend/union_member_pointer.x
+                     -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/evaluation-union-member-pointer
+                     -P "${CMAKE_SOURCE_DIR}/test/frontend/union_member_pointer.cmake")
+    set_tests_properties(cross_evaluation_union_member_pointer PROPERTIES
+        LABELS "frontend;arch.x86_64;arch.aarch64;arch.mips;check.compile;diagnostics;feature.evaluation")
     add_test(NAME cross_may_alias_checks
              COMMAND "${CMAKE_COMMAND}"
                      -DCC=$<TARGET_FILE:cross_cc>

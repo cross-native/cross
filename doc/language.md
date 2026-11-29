@@ -182,7 +182,10 @@ otherwise follow C: any object may be accessed through `u8` or `i8`, a
 member access `p->m` accesses the record `*p` as well as the member, so the
 storage must hold a record of that type or of one that may share storage
 with it, and a union reinterprets a member that another member stored only
-when read through the union. Optimization relies on these rules at `-O2`,
+when read through the union. During translation-time evaluation a read
+through a pointer to a member must be compatible with the active member,
+including after the pointer was saved and another member was written.
+Optimization relies on these rules at `-O2`,
 `-O3`, `-Os`, and `-Oz`; `-fno-strict-aliasing` turns that off
 ([invoke.md](invoke.md#optimization)).
 Write the attribute after a typedef's name, after a record's tag in its

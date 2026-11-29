@@ -752,6 +752,12 @@ struct InitializerValueRegion {
     std::uint64_t stride{};
 };
 
+// A union member selected at a byte offset in an evaluated object.
+struct EvaluationUnionMember {
+    std::size_t offset{}, size{};
+    TypePtr owner, member;
+};
+
 struct EvaluationInitializerItem {
     const Expr* expression{};
     TypePtr type;
@@ -763,6 +769,7 @@ struct EvaluationInitializerItem {
     std::vector<InitializerValueRegion> regions{};
     // A later entry replaces the whole destination; the value stores nothing.
     bool replaced{};
+    std::vector<EvaluationUnionMember> unions{};
 };
 
 struct EvaluationInitializerPlan {

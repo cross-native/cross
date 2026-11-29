@@ -4639,6 +4639,8 @@ struct EvalBuffer {
     // Whole-record stores additionally retain nominal aggregate identity;
     // leaf tags alone cannot distinguish two records with identical fields.
     std::vector<TypedObject> typed_objects;
+    // Active alternatives, ordered by the offset of the union object.
+    std::vector<EvaluationUnionMember> active_members;
     struct PointerObject {
         std::size_t offset{};
         std::size_t length{};
@@ -4683,6 +4685,10 @@ struct EvalMetaPointer {
     // Access through a union member may reinterpret another active member's
     // representation; ordinary pointer casts do not inherit this permission.
     bool union_member_view{};
+    std::vector<EvaluationUnionMember> union_path;
+    // A pointer made with & must read an active alternative at each of
+    // these projections. Later member accesses can still name a union.
+    std::size_t indirect_unions{};
     // Mutability of the designated storage survives changes of pointer type.
     struct Range { std::size_t begin{}, end{}; };
     Range read_only_storage;
@@ -10228,6 +10234,7 @@ public:
             std::shared_ptr<EvalBuffer> storage;
             std::vector<EvalBuffer::TypedObject> typed_objects;
             std::vector<EvalBuffer::PointerObject> pointers;
+            std::vector<EvaluationUnionMember> active_members;
         };
         std::vector<OutputUndo> undo;
         std::vector<OutputMetadataUndo> metadata_undo;
@@ -10259,11 +10266,12 @@ public:
                 }
                 if (saved_metadata.insert(storage.get()).second) {
                     if (!charge_meta_bytes(storage->typed_objects.size() * 24 +
-                                           storage->pointers.size() * 64, argument.location)) {
+                                           storage->pointers.size() * 64 +
+                                           storage->active_members.size() * 48, argument.location)) {
                         result.reset();
                         break;
                     }
-                    metadata_undo.push_back({storage, storage->typed_objects, storage->pointers});
+                    metadata_undo.push_back({storage, storage->typed_objects, storage->pointers, storage->active_members});
                 }
                 undo.push_back({storage, begin, storage->data.substr(begin, end - begin),
                     {storage->assigned.begin() + static_cast<std::ptrdiff_t>(begin),
@@ -10289,6 +10297,7 @@ public:
                     for (auto& saved : metadata_undo) {
                         saved.storage->typed_objects = std::move(saved.typed_objects);
                         saved.storage->pointers = std::move(saved.pointers);
+                        saved.storage->active_members = std::move(saved.active_members);
                     }
                     break;
                 }
@@ -12878,6 +12887,10 @@ private:
         std::unordered_map<const Expr*, EvalValue> values;
         for (const auto& item : plan->items) {
             if (!step(item.expression->location)) co_return std::nullopt;
+            if (!item.replaced)
+                for (const auto& member : item.unions)
+                    if (!activate_union_member(*value->extra().object, member, item.expression->location))
+                        co_return std::nullopt;
             if (item.whole) {
                 if (uses[item.expression] == 1) {
                     if (!(co_await copy_initializer_value_async(*value, item))) co_return std::nullopt;
@@ -12944,6 +12957,8 @@ private:
             co_return false;
         }
         source->type = pointer_type(item.type);
+        if (source->extra().meta_pointer->indirect_unions &&
+            !(co_await check_union_read_async(*source, location))) co_return false;
         const auto from = co_await meta_access_index_async(*source, location);
         if (!from) co_return false;
         const auto& pointer = *source->extra().meta_pointer;
@@ -12980,6 +12995,8 @@ private:
                 std::copy_n(data.begin() + static_cast<std::ptrdiff_t>(start), size,
                             destination.data.begin() + static_cast<std::ptrdiff_t>(at));
                 if (!backing) continue;
+                if (!copy_union_members(destination, at, *backing, start, size, location, pointer.union_path, true))
+                    co_return false;
                 std::copy_n(backing->assigned.begin() + static_cast<std::ptrdiff_t>(start), size,
                             destination.assigned.begin() + static_cast<std::ptrdiff_t>(at));
                 for (const auto& slot : backing->pointers)
@@ -13046,6 +13063,8 @@ private:
             pointer.position = 0;
             pointer.access_alignment.reset();
             pointer.union_member_view = false;
+            pointer.union_path.clear();
+            pointer.indirect_unions = 0;
             pointer.bit_field.reset();
         } else if (value.extra().address && value.extra().address->kind == AddressConstant::Kind::Absolute) {
             const auto before = value.extra().address->absolute;
@@ -13223,7 +13242,7 @@ private:
                 co_return std::nullopt;
             if (size > std::numeric_limits<std::size_t>::max() / 3)
                 co_return std::nullopt;
-            auto cost = size * 3;
+            auto cost = size * 3 + value.extra().object->active_members.size() * 48;
             for (const auto& slot : value.extra().object->pointers)
                 cost += 64 + type_name(slot.value->type).size();
             for (const auto& object : value.extra().object->typed_objects) {
@@ -13233,9 +13252,11 @@ private:
                 cost += metadata;
             }
             if (!charge_meta_bytes(cost, location)) co_return std::nullopt;
-            value.edit().object = std::make_shared<EvalBuffer>(*value.extra().object);
+            const auto original = value.extra().object;
+            value.edit().object = std::make_shared<EvalBuffer>(*original);
             value.type = clone_type(type);
-            if (!(co_await stamp_meta_object_types_async(*value.extra().object, value.type, 0, location)))
+            if (!(co_await stamp_meta_object_types_async(*value.extra().object, value.type, 0, location,
+                                                        false, original->effective_type.data())))
                 co_return std::nullopt;
             co_return value;
         }
@@ -13277,10 +13298,16 @@ private:
                 fail(location, "buffer data pointer was used after freeze");
                 co_return std::nullopt;
             }
+            auto& view = *value.edit().meta_pointer;
+            view.indirect_unions = view.union_path.size();
             if (!same_type(value.type->pointee, type->pointee)) {
-                value.edit().meta_pointer->access_alignment.reset();
-                value.edit().meta_pointer->union_member_view = false;
-                value.edit().meta_pointer->bit_field.reset();
+                view.access_alignment.reset();
+                if (!same_meta_object_type(value.type->pointee, type->pointee)) {
+                    view.union_member_view = false;
+                    view.union_path.clear();
+                    view.indirect_unions = 0;
+                }
+                view.bit_field.reset();
             }
             value.type = clone_type(type);
             co_return value;
@@ -14259,6 +14286,8 @@ private:
         std::size_t length{};
         bool qualified_pointer_read{};
         std::uint8_t tag{};
+        const EvalBuffer* storage{};
+        std::size_t absolute{};
     };
 
     // Metadata queries may themselves run required layout/value continuations.
@@ -14319,6 +14348,13 @@ private:
                     frame = Frame{element, element_offset, {}, 0};
                     continue;
                 }
+                if (frame.type->is_union && query.storage) {
+                    const auto active = active_union_type(*query.storage, frame.type, query.absolute - frame.offset);
+                    if (active) {
+                        frame = Frame{active, frame.offset, {}, 0};
+                        continue;
+                    }
+                }
                 if (frame.type->kind != Type::Kind::Record || frame.type->is_union) {
                     if (frame.type->kind == Type::Kind::Record && frame.type->is_union &&
                         query.kind == MetaProjectionQuery::Kind::EffectiveTag) co_return true;
@@ -14357,9 +14393,10 @@ private:
 
     EvaluationTask<bool> meta_record_subobject_async(const TypePtr& owner, std::size_t offset,
                                const TypePtr& requested, std::size_t length,
-                               bool qualified_pointer_read = false) const {
+                               bool qualified_pointer_read = false, const EvalBuffer* storage = nullptr,
+                               std::size_t absolute = 0) const {
         co_return (co_await meta_projection_matches_async(owner, offset,
-            {MetaProjectionQuery::Kind::Subobject, requested, length, qualified_pointer_read, 0}));
+            {MetaProjectionQuery::Kind::Subobject, requested, length, qualified_pointer_read, 0, storage, absolute}));
     }
 
     // A record defined [[may_alias]] qualifies each use like a may_alias typedef.
@@ -14370,8 +14407,86 @@ private:
         return definition && definition->attribute("may_alias");
     }
 
+    static auto union_position(auto& members, const EvaluationUnionMember& selected) {
+        auto at = std::ranges::lower_bound(members, selected.offset, {}, &EvaluationUnionMember::offset);
+        while (at != members.end() && at->offset == selected.offset &&
+               at->owner->nominal_key() != selected.owner->nominal_key()) ++at;
+        return at;
+    }
+
+    bool activate_union_member(EvalBuffer& storage, const EvaluationUnionMember& selected,
+                               SourceLocation location) {
+        auto& members = storage.active_members;
+        auto at = union_position(members, selected);
+        if (at != members.end() && at->offset == selected.offset) {
+            at->member = selected.member;
+        } else {
+            if (!charge_meta_bytes(48, location)) return false;
+            members.insert(at, selected);
+        }
+        return true;
+    }
+
+    bool copy_union_members(EvalBuffer& destination, std::size_t at, const EvalBuffer& source,
+                            std::size_t start, std::size_t size, SourceLocation location,
+                            std::span<const EvaluationUnionMember> enclosing = {}, bool copy_tags = false) {
+        const auto& members = source.active_members;
+        for (auto it = std::ranges::lower_bound(members, start, {}, &EvaluationUnionMember::offset);
+             it != members.end() && it->offset - start < size; ++it) {
+            if (it->size > size - (it->offset - start) ||
+                std::ranges::any_of(enclosing, [&](const auto& parent) {
+                    return parent.offset == it->offset && parent.owner->nominal_key() == it->owner->nominal_key();
+                })) continue;
+            auto copy = *it;
+            copy.offset = at + (copy.offset - start);
+            if (!activate_union_member(destination, copy, location)) return false;
+            if (copy_tags)
+                std::copy_n(source.effective_type.begin() + static_cast<std::ptrdiff_t>(it->offset),
+                            it->size, destination.effective_type.begin() + static_cast<std::ptrdiff_t>(copy.offset));
+        }
+        return true;
+    }
+
+    TypePtr active_union_type(const EvalBuffer& storage, const TypePtr& owner, std::size_t offset) const {
+        const auto& members = storage.active_members;
+        const auto at = union_position(members, {offset, 0, owner, {}});
+        if (at != members.end() && at->offset == offset) return at->member;
+        const auto record = program_.record_definition(owner->nominal_key());
+        if (!record) return {};
+        const auto first = std::ranges::find_if(record->members, [](const auto& member) {
+            return member.initialized();
+        });
+        return first == record->members.end() ? TypePtr{} : first->type;
+    }
+
+    EvaluationTask<bool> check_union_read_async(const EvalValue& base, SourceLocation location) {
+        const auto& pointer = *base.extra().meta_pointer;
+        if (!pointer.mutable_buffer || may_alias(base.type->pointee)) co_return true;
+        for (const auto& selected : std::span(pointer.union_path).first(pointer.indirect_unions)) {
+            const auto& type = selected.member;
+            if (may_alias(type) || (meta_scalar_type(type) && byte_meta_type(type->builtin))) continue;
+            const auto active = active_union_type(*pointer.mutable_buffer, selected.owner, selected.offset);
+            if (active && same_meta_object_type(active, type)) continue;
+            if (active && active->nominal_key().empty() && type->nominal_key().empty() &&
+                meta_scalar_type(active) && meta_scalar_type(type) &&
+                compatible_meta_type(active->builtin, type->builtin)) continue;
+            if (active && (active->kind == Type::Kind::Record || active->kind == Type::Kind::Array)) {
+                const auto size = co_await meta_object_size_async(type);
+                if (size && (co_await meta_record_subobject_async(active, 0, type, *size, true,
+                        pointer.mutable_buffer.get(), selected.offset))) continue;
+            }
+            if (active && type->kind == Type::Kind::Record) {
+                const auto size = co_await meta_object_size_async(active);
+                if (size && (co_await meta_record_subobject_async(type, 0, active, *size))) continue;
+            }
+            fail(location, "pointer read of an inactive union member violates effective type");
+            co_return false;
+        }
+        co_return true;
+    }
+
     EvaluationTask<bool> meta_record_effective_access_async(const EvalValue& base,
-                                      SourceLocation location, bool write = false) {
+                                      SourceLocation location, bool write = false, bool* declared_record = nullptr) {
         if (!base.extra().meta_pointer || !base.extra().meta_pointer->mutable_buffer ||
             base.extra().meta_pointer->union_member_view || may_alias(base.type->pointee)) co_return true;
         const auto index = (co_await meta_access_index_async(base, location, write));
@@ -14384,12 +14499,15 @@ private:
                 *index - object.offset <= object.length &&
                 *size <= object.length - (*index - object.offset) &&
                 (co_await meta_record_subobject_async(object.type, *index - object.offset,
-                                      base.type->pointee, *size, !write));
+                                      base.type->pointee, *size, !write,
+                                      base.extra().meta_pointer->mutable_buffer.get(), *index));
             const bool containing = object.offset >= *index &&
                 object.offset - *index <= *size &&
                 object.length <= *size - (object.offset - *index) &&
                 (co_await meta_record_subobject_async(base.type->pointee, object.offset - *index,
                                       object.type, object.length));
+            if (declared_record && contained && object.type->kind == Type::Kind::Record)
+                *declared_record = true;
             if (!contained && !containing) {
                 fail(location, write ? "meta pointer write violates aggregate effective type"
                                      : "meta pointer read violates aggregate effective type");
@@ -14443,7 +14561,8 @@ private:
     // and unions retain an aggregate tag rather than becoming raw storage;
     // projected union members still have their explicit reinterpretation rule.
     EvaluationTask<bool> stamp_meta_object_types_async(EvalBuffer& storage, TypePtr type,
-                                 std::size_t offset, SourceLocation location, bool raw_bytes = false) {
+                                 std::size_t offset, SourceLocation location, bool raw_bytes = false,
+                                                const std::uint8_t* original_tags = nullptr) {
         const auto size = co_await meta_object_size_async(type);
         if (!size || offset > storage.data.size() ||
             *size > storage.data.size() - offset ||
@@ -14472,14 +14591,19 @@ private:
             for (std::size_t lane = 0; lane < type->lanes; ++lane)
                 if (!(co_await stamp_meta_object_types_async(storage, type->element,
                         offset + lane * *stride, location,
-                        raw_bytes && type->kind == Type::Kind::Array))) co_return false;
+                        raw_bytes && type->kind == Type::Kind::Array, original_tags))) co_return false;
             co_return true;
         }
         if (type->kind != Type::Kind::Record) co_return false;
-        std::fill_n(storage.effective_type.begin() +
-                        static_cast<std::ptrdiff_t>(offset), *size,
-                    static_cast<std::uint8_t>(0xffU));
-        if (type->is_union) co_return true;
+        const auto start = storage.effective_type.begin() + static_cast<std::ptrdiff_t>(offset);
+        if (type->is_union) {
+            // A union has no single scalar layout. A value copy carries the
+            // active member's tags, including inside an array or record.
+            if (original_tags) std::copy_n(original_tags + offset, *size, start);
+            else std::fill_n(start, *size, 0);
+            co_return true;
+        }
+        std::fill_n(start, *size, static_cast<std::uint8_t>(0xffU));
         const auto record = program_.record_definition(type->nominal_key());
         if (!record) co_return false;
         for (const auto& member : record->members) {
@@ -14509,7 +14633,7 @@ private:
             }
             if (!layout || layout->offset > *size) co_return false;
             if (!(co_await stamp_meta_object_types_async(storage, member.type,
-                    offset + static_cast<std::size_t>(layout->offset), location))) co_return false;
+                    offset + static_cast<std::size_t>(layout->offset), location, false, original_tags))) co_return false;
         }
         co_return true;
     }
@@ -14913,7 +15037,10 @@ private:
         pointer.access_alignment = std::min<std::size_t>(
             effective_record_alignment,
             std::min<std::size_t>(layout->alignment, *member_alignment));
-        pointer.union_member_view |= base.type->pointee->is_union;
+        if (base.type->pointee->is_union) {
+            pointer.union_member_view = true;
+            pointer.union_path.push_back({record_offset, *record_size, base.type->pointee, member->type});
+        }
         if (layout->bit_width) {
             const auto storage_bits = *member_size * 8U;
             if (*layout->bit_width == 0 ||
@@ -15538,6 +15665,8 @@ private:
 
     EvaluationTask<std::optional<EvalValue>> read_meta_pointer_async(const EvalValue& base,
         SourceLocation location, MetaObjectAccess access = MetaObjectAccess::CheckAggregate) {
+        if (base.extra().meta_pointer && base.extra().meta_pointer->indirect_unions &&
+            !(co_await check_union_read_async(base, location))) co_return std::nullopt;
         if (base.type && base.type->pointee &&
             (base.type->pointee->kind == Type::Kind::Pointer || is_label_type(base.type->pointee))) {
             const auto index = (co_await meta_access_index_async(base, location));
@@ -15622,6 +15751,9 @@ private:
                 ? pointer.mutable_buffer->data.substr(*index, size)
                 : pointer.immutable->substr(*index, size);
             if (pointer.mutable_buffer) {
+                if (!copy_union_members(*value.extra().object, 0, *pointer.mutable_buffer, *index, size,
+                                        location, pointer.union_path))
+                    co_return std::nullopt;
                 value.extra().object->assigned.assign(
                     pointer.mutable_buffer->assigned.begin() +
                         static_cast<std::ptrdiff_t>(*index),
@@ -15647,7 +15779,8 @@ private:
                 value.extra().object->assigned.assign(size, 0xffU);
                 value.extra().object->effective_type.assign(size, 0);
             }
-            if (!(co_await stamp_meta_object_types_async(*value.extra().object, value.type, 0, location)))
+            const auto* tags = pointer.mutable_buffer ? pointer.mutable_buffer->effective_type.data() + *index : nullptr;
+            if (!(co_await stamp_meta_object_types_async(*value.extra().object, value.type, 0, location, false, tags)))
                 co_return std::nullopt;
             if (!(co_await register_meta_record_async(*value.extra().object, 0, value.type, location)))
                 co_return std::nullopt;
@@ -15796,6 +15929,10 @@ private:
                 if (pointer && pointer->extra().meta_pointer && pointer->extra().meta_pointer->bit_field) {
                     fail(expression.location, "cannot take the address of a bit-field");
                     co_return std::nullopt;
+                }
+                if (pointer && pointer->extra().meta_pointer) {
+                    auto& view = *pointer->edit().meta_pointer;
+                    view.indirect_unions = view.union_path.size();
                 }
                 co_return pointer;
             }
@@ -16245,6 +16382,8 @@ private:
         const auto offset = (co_await meta_access_index_async(*pointer, location, true));
         if (!offset) co_return std::nullopt;
         const auto extent = *(co_await meta_object_size_async(pointer->type->pointee));
+        for (const auto& member : target.union_path)
+            if (!activate_union_member(*target.mutable_buffer, member, location)) co_return std::nullopt;
         const auto erase_pointer_slots = [&] {
             std::erase_if(target.mutable_buffer->pointers, [&](const EvalBuffer::PointerObject& slot) {
                 if (*offset >= slot.offset + slot.length || slot.offset >= *offset + extent) return false;
@@ -16300,8 +16439,9 @@ private:
         }
         if (pointer->type->pointee->kind == Type::Kind::Record ||
             pointer->type->pointee->kind == Type::Kind::Vector) {
+            bool declared_record = false;
             if (pointer->type->pointee->kind == Type::Kind::Record &&
-                !(co_await meta_record_effective_access_async(*pointer, location, true)))
+                !(co_await meta_record_effective_access_async(*pointer, location, true, &declared_record)))
                 co_return std::nullopt;
             source = (co_await convert_async(*source, pointer->type->pointee,
                              location));
@@ -16311,7 +16451,9 @@ private:
             for (std::size_t byte = 0; byte < size; ++byte) {
                 const auto incoming = source->extra().object->effective_type[byte];
                 const auto previous = target.mutable_buffer->effective_type[*offset + byte];
-                if (!target.union_member_view && !untyped && incoming != 0 && previous != 0 &&
+                // Copying a checked record can replace the active alternative
+                // of any union in it, and hence the effective tags of its bytes.
+                if (!declared_record && !target.union_member_view && !untyped && incoming != 0 && previous != 0 &&
                     incoming != previous &&
                     (incoming == 0xffU || previous == 0xffU ||
                      !compatible_meta_type(
@@ -16323,6 +16465,15 @@ private:
                 }
             }
             erase_pointer_slots();
+            // A whole-value store also replaces implicit (first) alternatives.
+            std::erase_if(target.mutable_buffer->active_members, [&](const auto& member) {
+                return member.offset >= *offset && member.offset + member.size <= *offset + size &&
+                    std::ranges::none_of(target.union_path, [&](const auto& parent) {
+                        return parent.offset == member.offset && parent.owner->nominal_key() == member.owner->nominal_key();
+                    });
+            });
+            if (!copy_union_members(*target.mutable_buffer, *offset, *source->extra().object, 0, size, location))
+                co_return std::nullopt;
             for (const auto& slot : source->extra().object->pointers) {
                 if (!charge_meta_bytes(64 + type_name(slot.value->type).size(), location)) co_return std::nullopt;
                 auto copy = slot;

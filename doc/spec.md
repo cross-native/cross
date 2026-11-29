@@ -418,7 +418,8 @@ A later entry may initialize a part of an object that an earlier entry of the
 same list initialized from a value, the base or an entry whose value is an
 expression: that part takes the later entry's value, the rest keeps the earlier
 value, and a union whose member the later entry initializes takes that member,
-its other bytes zero. An entry with a range designator likewise acts as a base
+its other bytes zero. A zero-initialized union with no explicit member
+selection has its first initializable member active. An entry with a range designator likewise acts as a base
 for each element its ranges select: a later entry of the same list may
 initialize such an element or a part of it, and the rest of the element keeps
 the range entry's value, also when that value is a brace list. Excess entries,
