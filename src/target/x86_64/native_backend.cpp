@@ -646,6 +646,33 @@ std::optional<ReturnAssignment> classify_function_result(
     return classified.layout.results.front();
 }
 
+// The incoming argument area begins one word above the hardware return
+// address. A negative home needs that word too so it can join stack args.
+std::int64_t variadic_home_reservation(const hir::Function& entity,
+                                      const AbiEntry& abi, const CallLayout& layout) {
+    auto first_offset = std::int64_t{0};
+    const auto note_state = [&](AbiStateId id) {
+        const auto state = variadic_state_value(abi.variadic_states[id.value],
+                                               layout.named_cursors, layout.variadic_stack_offset);
+        if (state.base == VariadicStateBase::IncomingArguments)
+            first_offset = std::min(first_offset, state.offset);
+    };
+    for (const auto& binding : entity.variadic_bindings) {
+        note_state(binding.state);
+        for (const auto& field : binding.fields) note_state(field.state);
+    }
+    if (abi.variadic_home_base < 0) {
+        const auto& bank = *abi_bank(abi, abi.variadic_home_bank);
+        const auto named = abi_cursor_count(layout.named_cursors, bank.cursor);
+        if (named < bank.arguments.size())
+            first_offset = std::min(first_offset, std::int64_t{abi.variadic_home_base} +
+                static_cast<std::int64_t>(named) * abi.variadic_home_stride);
+    }
+    // Keep the entry alignment and leave a word for the relocated address
+    // immediately below the reservation.
+    return (-first_offset + 15) & ~std::int64_t{15};
+}
+
 std::string indirect_result_home_name(std::size_t index) {
     return "$result.sret." + std::to_string(index);
 }
@@ -10070,12 +10097,11 @@ private:
 
         BoundaryAddress address;
         if (resolved.base == VariadicStateBase::IncomingArguments) {
-            if (resolved.offset < 0) {
-                diagnostics_.error(value.location,
-                    "x86-64 frames reserve no variadic home area below the incoming arguments");
+            if (!std::in_range<std::int32_t>(resolved.offset)) {
+                diagnostics_.error(value.location, "variadic state offset exceeds an x86-64 stack displacement");
             }
-            address = abi_stack(machine::AbiStackArea::Incoming,
-                                static_cast<std::size_t>(resolved.offset));
+            address = abi_stack(machine::AbiStackArea::Incoming, 0);
+            address.offset = resolved.offset;
         } else {
             const auto home = std::ranges::find(current_.stack_slots, "$variadic.save",
                                                &machine::StackSlot::name);
@@ -11439,8 +11465,10 @@ private:
         const auto& abi = *abi_model(current_.abi);
         const auto marker = target_instruction(Opcode::AbiStore, current_.location);
         const auto save_bank = [&](const AbiRegisterBank& bank, BoundaryAddress address,
-                                   unsigned bits, unsigned stride) {
-            for (const auto& spelling : bank.arguments) {
+                                   unsigned bits, unsigned stride, std::size_t first = 0) {
+            address.offset += static_cast<std::int64_t>(first) * stride;
+            for (std::size_t index = first; index < bank.arguments.size(); ++index) {
+                const auto& spelling = bank.arguments[index];
                 ValuePiece piece;
                 piece.location.kind = LocationKind::Register;
                 piece.location.reg = spelling;
@@ -11455,15 +11483,12 @@ private:
                 address.offset += stride;
             }
         };
-        if (!abi.variadic_home_bank.empty()) {
-            if (abi.variadic_home_base < 0) {
-                diagnostics_.error(entity.location,
-                    "x86-64 frames reserve no variadic home area below the incoming arguments");
-            } else if (const auto* bank = abi_bank(abi, abi.variadic_home_bank)) {
-                save_bank(*bank, abi_stack(machine::AbiStackArea::Incoming,
-                                           static_cast<std::size_t>(abi.variadic_home_base)),
-                          bank->register_bits, abi.variadic_home_stride);
-            }
+        if (const auto* bank = abi_bank(abi, abi.variadic_home_bank)) {
+            auto address = abi_stack(machine::AbiStackArea::Incoming, 0);
+            address.offset = abi.variadic_home_base;
+            const auto first = abi.variadic_home_base < 0
+                ? abi_cursor_count(own_layout_->call.named_cursors, bank->cursor) : 0;
+            save_bank(*bank, address, bank->register_bits, abi.variadic_home_stride, first);
         }
         const auto home = std::ranges::find(current_.stack_slots, "$variadic.save",
                                            &machine::StackSlot::name);
@@ -22335,7 +22360,7 @@ public:
 private:
     enum class FrameLabel : std::uint8_t {
         StaticProbe, StaticFinal, CallProbe, CallFinal,
-        VlaValid, VlaOverflow, VlaProbe, VlaFinal, VlaReady, Count,
+        VlaValid, VlaOverflow, VlaProbe, VlaFinal, VlaReady, HomeProbe, HomeFinal, Count,
     };
 
     static machine::Instruction frame_adjustment(machine::Register sp, std::int32_t delta,
@@ -22466,6 +22491,12 @@ private:
         return address;
     }
 
+    std::int64_t variadic_home_reservation(const hir::Function& entity) const {
+        if (entity.variadic_bindings.empty()) return 0;
+        const auto layout = stable_function_layout(hir_, entity, subtarget_);
+        return x86_64::variadic_home_reservation(entity, *abi_model(entity.abi), layout->call);
+    }
+
     void prepare_frame(machine::Function& function) {
         using namespace machine;
         using enum FrameUnwindKind;
@@ -22483,9 +22514,22 @@ private:
         const auto anchor = anchored && frame.cfa_anchor_register
             ? Register::physical_register(*frame.cfa_anchor_register, i64) : fp;
         const auto prefix = fixed_cfa_save_size(function);
+        const auto home_space = variadic_home_reservation(entity);
         const bool biased_saves = realigned || prefix != 0;
         const bool seh = format_ == ObjectFormat::Coff && unwind_enabled();
         const bool cfi = describe_frame_with_cfi();
+        if (home_space != 0 && seh) {
+            diagnostics_.error(entity.location,
+                "Win64 unwind cannot describe a return address relocated for a callee variadic home");
+            return;
+        }
+        if (home_space != 0 &&
+            home_space + frame.local_size + prefix + frame.stack_alignment +
+                8 * (static_cast<std::int64_t>(function.callee_saved_registers.size()) + 3) > INT32_MAX) {
+            diagnostics_.error(entity.location, "callee variadic home exceeds the x86-64 frame displacement");
+            return;
+        }
+        const auto home = static_cast<std::int32_t>(home_space);
         if (anchored && !frame.cfa_anchor_register) {
             diagnostics_.error(function.location,
                 "over-aligned VLA frame has no selected x86-64 CFA anchor register");
@@ -22526,19 +22570,21 @@ private:
 
         FrameProgram program;
         program.stack_pointer = sp;
-        program.stack_size = local + fixed + prefix +
+        const auto home_bytes = static_cast<std::uint32_t>(home);
+        program.stack_size = local + fixed + prefix + home_bytes +
             (anchored ? 16U : 0U) + (realigned ? frame.stack_alignment - 8U : 0U);
         program.entry_alignment = 16;
         program.entry_stack_residue = 8;
         program.body_alignment = realigned ? frame.stack_alignment
             : program.stack_size % 16U == 8U ? 16U : 8U;
-        program.target_stack_effects = realigned || probe || (fp_save && frame.elide_incoming_saves);
+        program.target_stack_effects = realigned || probe || home != 0 ||
+            (fp_save && frame.elide_incoming_saves);
         program.addresses = FrameAddresses{
             {dynamic ? fp : sp, dynamic && !anchored ? -static_cast<std::int32_t>(local + prefix) :
                 red_zone ? -static_cast<std::int32_t>(span) : 0},
             {anchored ? anchor : frame.has_frame_pointer ? fp : sp,
-                anchored ? 16 : frame.has_frame_pointer ? static_cast<std::int32_t>(fp_bytes)
-                                                     : static_cast<std::int32_t>(local + pushed)},
+                home + (anchored ? 16 : frame.has_frame_pointer ? static_cast<std::int32_t>(fp_bytes)
+                                                     : static_cast<std::int32_t>(local + pushed))},
             red_zone ? storage : 0U,
             program.stack_size + (red_zone ? span : 0U) + 8U,
             dynamic,
@@ -22593,12 +22639,52 @@ private:
             return id;
         };
 
+        // Memory push/pop leaves every argument and result register intact.
+        // POP addresses its memory operand after incrementing RSP.
+        const auto move_return_address = [&](bool restore) {
+            FrameEffect effect;
+            effect.operation = FrameOperation::AdjustStack;
+            effect.base = sp;
+            effect.stack_delta = restore ? 8 : -8;
+            auto move = frame_form(restore ? Opcode::FramePopMemory : Opcode::FramePushMemory,
+                function.location, {FrameAddressOperand{sp, home - 8}}, sp, true, true);
+            move.uses = {sp};
+            auto& inst = place(std::move(move));
+            if (cfi) {
+                auto after = unwind.after(cfi_state, effect);
+                native::FrameCfi::apply(after, restore ? FrameUnwindRecord{Restore, 16}
+                                                      : FrameUnwindRecord{Offset, 16, -home - 8});
+                inst.frame_unwind = unwind.changes(cfi_state, after);
+                cfi_state = std::move(after);
+            }
+        };
+        if (home != 0) {
+            if (home < 4096) {
+                adjust(8 - home);
+            } else {
+                const auto first = add_save(r10, -8, "$frame.home.r10");
+                const auto second = add_save(r11, -16, "$frame.home.r11");
+                transfer(function.stack_slots[first.value], sp, 0, true, false);
+                transfer(function.stack_slots[second.value], sp, 0, true, false);
+                auto& goal = place(frame_form(Opcode::FrameLea, function.location,
+                    {FrameAddressOperand{sp, 24 - home}, register_operand(r11)}, r11));
+                record_cfa(goal, r11, home);
+                const auto done = append_frame_probe(*code, FrameLabel::HomeProbe, r10, r11,
+                                                     function.location);
+                cfi_state.stack_offset = home_bytes;
+                record_cfa((*code)[done], sp, home);
+                transfer(function.stack_slots[second.value], sp, home - 24, false, true);
+                transfer(function.stack_slots[first.value], sp, home - 16, false, true);
+            }
+            move_return_address(false);
+        }
+
         std::optional<StackSlotId> fp_slot;
         std::optional<StackSlotId> anchor_slot;
         if (fp_save) {
             // A realignment separates this incoming save from the local RSP
             // origin. Record its fixed displacement from the entry RSP.
-            const auto offset = realigned ? -8 : static_cast<std::int32_t>(program.stack_size) - 8;
+            const auto offset = realigned ? -8 : static_cast<std::int32_t>(program.stack_size) - home - 8;
             fp_slot = add_save(fp, offset, "$frame.rbp");
             transfer(function.stack_slots[fp_slot->value], sp, 0, true, false);
             seh_record({SehPush, 6});
@@ -22612,7 +22698,7 @@ private:
             transfer(function.stack_slots[anchor_slot->value], sp, 0, true, false);
             seh_record({SehPush, frame_dwarf_reg(anchor)});
             auto& inst = place(frame_copy(sp, anchor, function.location));
-            record_cfa(inst, anchor, 24);
+            record_cfa(inst, anchor, 24 + home);
         }
 
         const auto push_pop = [&](StackSlotId id, bool load) {
@@ -22672,7 +22758,7 @@ private:
             const bool stack_cfa = !frame.has_frame_pointer;
             const auto probe_save = [&](StackSlotId slot, Register scratch, unsigned word) {
                 transfer(function.stack_slots[slot.value], sp, 0, true, false, false);
-                if (stack_cfa) record_cfa(code->back(), sp, word + 8U);
+                if (stack_cfa) record_cfa(code->back(), sp, word + 8U + home_bytes);
                 const auto reg = frame_dwarf_reg(scratch);
                 const bool already_saved = std::ranges::any_of(cfi_state.saves, [&](const auto& save) {
                     return save.first == reg;
@@ -22684,7 +22770,7 @@ private:
                                            *canonical_storage_view({scratch.id})));
                 if (describe) {
                     const auto displacement = -static_cast<std::int64_t>(frame_prefix + word +
-                        (fp_save ? 16U : 8U));
+                        (fp_save ? 16U : 8U) + home_bytes);
                     code->back().frame_unwind.push_back({Offset, reg, displacement});
                     cfi_state.saves.emplace_back(reg, displacement);
                 }
@@ -22696,13 +22782,13 @@ private:
                 {FrameAddressOperand{scratch_base, frame.has_frame_pointer
                     ? -static_cast<std::int32_t>(local + frame_prefix)
                     : 16 - static_cast<std::int32_t>(local)}, register_operand(r11)}, r11));
-            if (stack_cfa) record_cfa(goal, r11, local + 8U);
+            if (stack_cfa) record_cfa(goal, r11, local + 8U + home_bytes);
             if (realigned) place(frame_align(r11, frame.stack_alignment, function.location));
             const auto done = append_frame_probe(*code, FrameLabel::StaticProbe, r10, r11,
                                                  function.location);
-            cfi_state.stack_offset = local + 8U + (fp_save ? 8U : 0U) + prefix;
+            cfi_state.stack_offset = local + 8U + (fp_save ? 8U : 0U) + prefix + home_bytes;
             if (cfi && stack_cfa) {
-                const FrameUnwindRecord cfa{Cfa, 7, local + 8U};
+                const FrameUnwindRecord cfa{Cfa, 7, local + 8U + home_bytes};
                 (*code)[done].frame_unwind.push_back(cfa);
                 native::FrameCfi::apply(cfi_state, cfa);
             }
@@ -22757,6 +22843,10 @@ private:
             transfer(function.stack_slots[anchor_slot->value], sp, 0, true, true);
         if (fp_slot)
             transfer(function.stack_slots[fp_slot->value], sp, 0, true, true);
+        if (home != 0) {
+            move_return_address(true);
+            adjust(home - 8);
+        }
         if (frame.elide_incoming_saves) program.epilogue.clear();
         if (cfi) plan_unsaved_registers(function, program, fp_save);
         function.frame.program = std::move(program);
@@ -22815,8 +22905,11 @@ private:
         } else if (value.opcode != Opcode::StackAllocate) {
             const auto target = frame_value(function, value.defs.front());
             const auto* reg = std::get_if<RegisterOperand>(&target);
-            const auto return_address = framed ? function.frame.program->addresses->return_address
-                                               : FrameAddressOperand{sp, 0};
+            auto return_address = framed ? function.frame.program->addresses->return_address
+                                         : FrameAddressOperand{sp, 0};
+            if (framed && value.opcode == Opcode::ReturnAddress)
+                return_address.offset -= static_cast<std::int32_t>(
+                    variadic_home_reservation(hir_.function(function.source)));
             publish(value.defs.front(), reg ? reg->value : rax,
                     value.opcode == Opcode::ReturnAddress ? Operand{return_address}
                                                           : register_operand(sp));
@@ -23148,7 +23241,7 @@ private:
                 [](unsigned reg) {
                     return "%" + (reg < std::size(dwarf_general_)
                                       ? std::string(dwarf_general_[reg])
-                                      : "xmm" + std::to_string(
+                                      : reg == 16 ? "rip" : "xmm" + std::to_string(
                                             reg >= 67 ? reg - 67 + 16 : reg - 17));
                 }};
     }
@@ -23702,7 +23795,7 @@ private:
         require_frame();
         // The caller's stack arguments begin just above the return address.
         auto address = active_function_->frame.program->addresses->return_address;
-        address.offset += static_cast<std::int32_t>(caller_offset + 8U);
+        address.offset += static_cast<std::int32_t>(static_cast<std::uint32_t>(caller_offset) + 8U);
         return frame_memory(address);
     }
 
@@ -25875,7 +25968,9 @@ private:
                 static constexpr std::array names{
                     "frame.probe", "frame.final", "call.probe", "call.final",
                     "vla.valid", "vla.overflow", "vla.probe", "vla.final", "vla.ready",
+                    "home.probe", "home.final",
                 };
+                static_assert(names.size() == static_cast<unsigned>(FrameLabel::Count));
                 const auto count = id == static_cast<unsigned>(FrameLabel::VlaValid) ? 5 : 2;
                 for (int index = 0; index < count; ++index)
                     frame_labels_[id + static_cast<unsigned>(index)] =
@@ -26536,6 +26631,7 @@ machine::Module lower_managed_machine(const mir::ManagedModule& managed,
         AssemblyEmitter emitter(result, hir_module, manual_plans, dynamic_plans, subtarget,
                                 options, diagnostics);
         emitter.prepare_frames();
+        if (diagnostics.errors() != 0) return result;
         emitter.partition_functions();
         emitter.select_block_instructions();
         emitter.prepare_control();

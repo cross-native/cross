@@ -15396,6 +15396,29 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
     set_tests_properties(cross_runtime_variadic_register_only PROPERTIES
         LABELS "check.runtime;arch.x86_64;backend.native;feature.abi;feature.variadic;feature.model;opt.O2")
+    foreach(level O0 O2)
+        add_test(NAME cross_runtime_variadic_callee_home_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/variadic/home.x
+                    -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/variadic-callee-home-${level}
+                    -DENTRY=variadic_home_entry -DEXPECTED=0
+                    "-DCC_FLAGS=-${level};-g;-fasynchronous-unwind-tables;--model=${CMAKE_SOURCE_DIR}/test/backend/native/variadic/home.xm"
+                    -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_variadic_callee_home_${level} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;feature.abi;feature.variadic;feature.model;opt.${level}")
+    endforeach()
+    add_test(NAME cross_variadic_callee_home_objects
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/variadic/home.x
+                -DMODEL=${CMAKE_SOURCE_DIR}/test/backend/native/variadic/home.xm
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/variadic-callee-home-objects
+                -P "${CMAKE_SOURCE_DIR}/test/backend/native/variadic/home.cmake")
+    set_tests_properties(cross_variadic_callee_home_objects PROPERTIES
+        LABELS "check.compile;arch.x86_64;backend.native;feature.abi;feature.variadic;feature.model;feature.object;opt.O2")
     # A user ABI's record_address state: its record's layout and alignment.
     foreach(level O0 O2)
         add_test(NAME cross_runtime_variadic_record_state_${level}

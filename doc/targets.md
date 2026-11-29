@@ -263,6 +263,10 @@ vector lanes are at most 64 bits wide. Manual locations on variadic functions
 and function pointers overlay the automatic placement of named values. The
 model still places unnamed arguments and the count register and computes the
 variadic state. Manual inputs must leave those incoming locations available.
+A negative variadic home is contiguous with the incoming stack arguments.
+The callee relocates the hardware return address to make room. This layout
+requires an unwind format that can describe the relocation when unwind
+tables are enabled.
 The `va_list` state of `sysv_abi` is the address of a `__va_list_tag` that
 the definition fills in from `gp_offset`, `fp_offset`, `overflow_arg_area`,
 and `reg_save_area`, and that of `ms_abi` the address of the next argument
