@@ -32,6 +32,10 @@ foreach(function constant_left constant_right constant_left_word constant_signed
     if(function STREQUAL "constant_left_word" AND body MATCHES "sh[lr]")
         message(FATAL_ERROR "a shift by a whole word needs only moves and zero\n${body}")
     endif()
+    if(function STREQUAL "constant_rotate" AND body MATCHES "[(]%r(sp|bp)[)]")
+        message(FATAL_ERROR "constant_rotate used a frame home
+${body}")
+    endif()
     if(function STREQUAL "constant_rotate" AND NOT body MATCHES "shrdq[\t ]+[$]49")
         message(FATAL_ERROR "missing SHRD in ${function}\n${body}")
     endif()

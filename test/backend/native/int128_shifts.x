@@ -68,6 +68,16 @@ static i128 shift_arithmetic(i128 value, u64 count) {
     return $::rotl(value, 79u32);
 }
 
+global const u128 shift_table[2] = { PATTERN, ~PATTERN };
+
+static u64 fold_shift_words(in u128 word) {
+    return (u64)word ^ (u64)(word >> 29u32) ^ (u64)(word >> 80u32);
+}
+
+[[noinline]] global u64 shift_from_table(in u32 index) {
+    return fold_shift_words(shift_table[index]);
+}
+
 global i32 int128_shifts_entry() {
     for (u32 index = 0; index < 7u32; ++index) {
         u32 count = shift_counts[index];
@@ -97,6 +107,12 @@ global i32 int128_shifts_entry() {
         constant_right_large(shift_value) != expected_shr[5] ||
         constant_rotate(shift_value) != ((PATTERN << 79u32) | (PATTERN >> 49u32))) {
         return 51;
+    }
+    if (shift_from_table(0u32) !=
+            ((u64)PATTERN ^ (u64)(PATTERN >> 29u32) ^ (u64)(PATTERN >> 80u32)) ||
+        shift_from_table(1u32) !=
+            ((u64)~PATTERN ^ (u64)(~PATTERN >> 29u32) ^ (u64)(~PATTERN >> 80u32))) {
+        return 52;
     }
     return 1;
 }

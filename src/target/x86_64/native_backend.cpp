@@ -148,6 +148,7 @@ bool defines_arithmetic_flags(const machine::Instruction& value) {
 
 enum class LoweringPass : std::uint16_t {
     HoistParameterCaptures,
+    SplitWideRegisterPairs,
     PropagateCopiesInitial,
     FoldSplatConstants,
     FoldVectorQwordMultiplyImmediates,
@@ -1874,8 +1875,17 @@ public:
         const auto target = value_.defs.front();
         const auto bits = target.mode.bits;
         const auto op = alu_form(opcode, bits);
-        if (op == Op::Invalid) return false;
         const auto start = code_.size();
+        if (opcode == Op::ShldImm || opcode == Op::ShrdImm) {
+            const auto dest = *color(target);
+            const auto& count = value_.operands[2];
+            move(Op::SimdMovq, *color(value_.uses[0]), dest);
+            wide_form(opcode == Op::ShldImm ? Op::SimdShldq : Op::SimdShrdq,
+                      {count, r(*color(value_.uses[1]))}, r(dest), true);
+            bind_result(start, true);
+            return true;
+        }
+        if (op == Op::Invalid) return false;
         if (has_property(value_.opcode, OpcodeProperty::Immediate)) {
             integer_immediate(opcode, op);
         } else if (has_property(value_.opcode, OpcodeProperty::Memory)) {
@@ -16652,6 +16662,191 @@ private:
                    : "over-aligned VLA frame has no available reserved x86-64 CFA anchor register");
     }
 
+    // Keep full integer words as ordinary allocation ranges when every
+    // producer and consumer can use them separately. A home is still needed
+    // for a value that reaches an unsplit operation or a storage boundary.
+    void split_wide_register_pairs() {
+        if (!options_.machine_combine || !allocates_registers()) return;
+
+        using Reg = machine::Register;
+        using Pair = std::array<Reg, 2>;
+        const auto count = current_.virtual_registers.size();
+        std::vector<bool> wide(count), eligible(count);
+        for (const auto& value : source_->values) {
+            const auto& type = hir_.type(value.type);
+            if (type.kind != hir::Type::Kind::Builtin ||
+                (type.builtin != BuiltinType::I128 && type.builtin != BuiltinType::U128)) continue;
+            if (const auto id = value_registers_[value.id.value])
+                wide[id->value] = eligible[id->value] = true;
+        }
+        if (std::ranges::none_of(wide, std::identity{})) return;
+        const auto is_wide = [&](Reg reg) {
+            return reg.kind == machine::RegisterKind::Virtual &&
+                   reg.id < count && wide[reg.id];
+        };
+        for (const auto& state : current_.debug_states)
+            for (const auto& binding : state)
+                if (binding.value && is_wide(*binding.value))
+                    eligible[binding.value->id] = false;
+
+        const auto home_word = [&](const machine::Instruction& op)
+            -> std::optional<unsigned> {
+            if ((op.opcode != Opcode::AbiLoad && op.opcode != Opcode::AbiStore) ||
+                op.operands.size() != 5) return {};
+            const auto* home = std::get_if<machine::RegisterOperand>(&op.operands[0]);
+            if (!home || !is_wide(home->value)) return {};
+            const auto literal = [&](unsigned i) {
+                return std::get<machine::ImmediateOperand>(op.operands[i]).value;
+            };
+            const auto* view = machine_register_view({static_cast<std::uint16_t>(literal(4))});
+            if (literal(2) != 1 || literal(3) != 64 ||
+                (literal(1) != 0 && literal(1) != 8) ||
+                !view || view->register_class != RegisterClass::integer ||
+                view->bits != 64 || view->bit_offset != 0) return {};
+            return static_cast<unsigned>(literal(1) / 8);
+        };
+        const auto supported = [&](const machine::Instruction& op) {
+            if (op.kind != machine::InstructionKind::Target || op.patch) return false;
+            if (home_word(op)) return true;
+            if (op.defs.size() != 1) return false;
+            switch (decode_opcode(op.opcode)) {
+            case Opcode::Trunc:
+                return op.defs.front().mode.bits <= 64 && is_wide(op.uses.front());
+            case Opcode::Constant:
+            case Opcode::Phi:
+            case Opcode::And: case Opcode::Or: case Opcode::Xor:
+            case Opcode::Not:
+            case Opcode::ShlImm: case Opcode::ShrSImm: case Opcode::ShrUImm:
+                return is_wide(op.defs.front());
+            default:
+                return false;
+            }
+        };
+        // Include every wide reference in the closure. A wide value without
+        // a splittable definition must keep its consumers in the home form.
+        const auto wide_reference = [count](Reg reg) {
+            return reg.kind == machine::RegisterKind::Virtual &&
+                   reg.id < count && reg.mode.bits == 128;
+        };
+        const auto wide_operands = [&](const machine::Instruction& op, auto apply) {
+            for (const auto reg : op.defs) if (wide_reference(reg)) apply(reg);
+            for (const auto reg : op.uses) if (wide_reference(reg)) apply(reg);
+            for (const auto& operand : op.operands)
+                if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand);
+                    reg && wide_reference(reg->value)) apply(reg->value);
+        };
+        for (bool changed = true; changed;) {
+            changed = false;
+            machine::for_each_instruction(current_, [&](const machine::Instruction& op) {
+                bool can_split = supported(op);
+                wide_operands(op, [&](Reg reg) { can_split &= eligible[reg.id]; });
+                if (!can_split) wide_operands(op, [&](Reg reg) {
+                    if (eligible[reg.id]) {
+                        eligible[reg.id] = false;
+                        changed = true;
+                    }
+                });
+            });
+        }
+
+        std::vector<std::optional<Pair>> words(count);
+        const auto halves = [&](Reg reg, SourceLocation location) -> Pair {
+            auto& pair = words[reg.id];
+            if (!pair) pair = Pair{integer_temporary(machine::i64, location),
+                                   integer_temporary(machine::i64, location)};
+            return *pair;
+        };
+        for (auto& block : current_.blocks) {
+            std::vector<machine::Instruction> code;
+            for (auto& op : block.instructions) {
+                bool split = false;
+                wide_operands(op, [&](Reg reg) { split |= eligible[reg.id]; });
+                if (!split) {
+                    code.push_back(std::move(op));
+                    continue;
+                }
+                const auto pair = [&](Reg reg) { return halves(reg, op.location); };
+                const auto emit = [&](Opcode opcode, Reg result,
+                                      std::initializer_list<Reg> uses,
+                                      std::optional<std::uint64_t> immediate = {}) {
+                    auto step = target_instruction(opcode, op.location);
+                    step.inline_site = op.inline_site;
+                    step.debug_state = op.debug_state;
+                    step.defs = {result};
+                    step.uses = uses;
+                    if (opcode == Opcode::ShldImm || opcode == Opcode::ShrdImm) {
+                        append_fixed_clobber(step, "rax", machine::i64);
+                        append_fixed_clobber(step, "rcx", machine::i64);
+                    }
+                    for (auto reg : uses) step.operands.push_back(register_operand(reg));
+                    if (immediate) step.operands.push_back(immediate_operand(*immediate, 0, machine::i64));
+                    code.push_back(std::move(step));
+                };
+                const auto copy = [&](Reg to, Reg from) {
+                    auto step = boundary_copy(to, from, op);
+                    step.debug_state = op.debug_state;
+                    code.push_back(std::move(step));
+                };
+                if (const auto word = home_word(op)) {
+                    const auto part = pair(std::get<machine::RegisterOperand>(op.operands[0]).value)[*word];
+                    if (op.opcode == Opcode::AbiLoad) copy(op.defs.front(), part);
+                    else copy(part, op.uses.front());
+                    continue;
+                }
+                const auto opcode = decode_opcode(op.opcode);
+                if (opcode == Opcode::Trunc) {
+                    emit(opcode, op.defs.front(), {pair(op.uses.front())[0]});
+                    continue;
+                }
+                const auto dst = pair(op.defs.front());
+                if (opcode == Opcode::Constant) {
+                    const auto& value = std::get<machine::ImmediateOperand>(op.operands.front());
+                    emit(Opcode::Constant, dst[0], {}, value.value);
+                    emit(Opcode::Constant, dst[1], {}, value.high);
+                } else if (opcode == Opcode::Phi) {
+                    for (unsigned i = 0; i < 2; ++i) {
+                        auto phi = op;
+                        phi.defs = {dst[i]};
+                        for (std::size_t j = 0; j < phi.uses.size(); ++j) {
+                            phi.uses[j] = pair(phi.uses[j])[i];
+                            phi.operands[j * 2 + 1] = register_operand(phi.uses[j]);
+                        }
+                        code.push_back(std::move(phi));
+                    }
+                } else if (opcode == Opcode::ShlImm || opcode == Opcode::ShrSImm ||
+                           opcode == Opcode::ShrUImm) {
+                    const auto src = pair(op.uses.front());
+                    const auto amount = std::get<machine::ImmediateOperand>(op.operands[1]).value % 128;
+                    const bool left = opcode == Opcode::ShlImm;
+                    const unsigned single = left ? 0 : 1;
+                    const unsigned across = 1 - single;
+                    if (amount == 0) {
+                        copy(dst[0], src[0]);
+                        copy(dst[1], src[1]);
+                    } else if (amount < 64) {
+                        emit(left ? Opcode::ShldImm : Opcode::ShrdImm, dst[across],
+                             {src[across], src[single]}, amount);
+                        emit(opcode, dst[single], {src[single]}, amount);
+                    } else {
+                        if (amount == 64) copy(dst[across], src[single]);
+                        else emit(opcode, dst[across], {src[single]}, amount - 64);
+                        if (opcode == Opcode::ShrSImm)
+                            emit(opcode, dst[single], {src[single]}, 63);
+                        else
+                            emit(Opcode::Constant, dst[single], {}, 0);
+                    }
+                } else {
+                    const auto src = pair(op.uses.front());
+                    for (unsigned i = 0; i < 2; ++i) {
+                        if (opcode == Opcode::Not) emit(opcode, dst[i], {src[i]});
+                        else emit(opcode, dst[i], {src[i], pair(op.uses[1])[i]});
+                    }
+                }
+            }
+            block.instructions = std::move(code);
+        }
+    }
+
     void reuse_arithmetic_flags() {
         if (!options_.machine_combine) return;
         const auto flag = machine::Register::physical_register(flags_storage,
@@ -17213,6 +17408,10 @@ private:
         const auto base = binary_base_opcode(op);
         const bool commute = base == Opcode::Add || base == Opcode::Mul ||
                              base == Opcode::And || base == Opcode::Or || base == Opcode::Xor;
+        if (op == Opcode::ShldImm || op == Opcode::ShrdImm) {
+            prefer(0);
+            late(1);
+        }
         if (instruction.defs.size() == 1) {
             // A dword write can share storage with its zero extension. Keep
             // the preference where the post-allocation pass can erase it.
@@ -20061,6 +20260,21 @@ private:
                         continue;
                     }
                 }
+                if (operation.opcode == Opcode::ShldImm || operation.opcode == Opcode::ShrdImm) {
+                    const auto target = operation.defs.front();
+                    const auto dest = assigned(target);
+                    const auto input = assigned(operation.uses[0]);
+                    const auto other = assigned(operation.uses[1]);
+                    const auto acc = fixed_gpr("rax", machine::i64);
+                    const auto scratch = fixed_gpr("rcx", machine::i64);
+                    if (!input) operation.uses[0] = load_into(operation.uses[0], acc);
+                    if (!other) operation.uses[1] = load_into(operation.uses[1], scratch);
+                    if (!dest) operation.defs.front() = acc;
+                    const auto result = operation.defs.front();
+                    code.push_back(std::move(operation));
+                    if (!dest) code.push_back(save_value(target, result));
+                    continue;
+                }
                 const auto base_opcode = x86_64::base_opcode(operation.opcode);
                 if (has_property(operation.opcode, OpcodeProperty::Immediate) &&
                     (!scalar_arithmetic(base_opcode).empty() || !variable_shift(base_opcode).empty()) &&
@@ -21220,6 +21434,8 @@ private:
         add(LoweringPass::SelectBinaryImmediates, Stage::Legalization,
             "select-binary-immediates",
             &MachineLowerer::select_binary_immediates);
+        add(LoweringPass::SplitWideRegisterPairs, Stage::Legalization,
+            "split-wide-register-pairs", &MachineLowerer::split_wide_register_pairs);
         add(LoweringPass::CombineMachineImmediates,
             Stage::InstructionCombining, "combine-machine-immediates",
             &MachineLowerer::combine_machine_immediates);
