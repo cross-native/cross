@@ -541,24 +541,7 @@ std::string Preprocessor::evaluate_query(
             (target && feature == target->architecture)) {
             return true;
         }
-        // CPU facts, such as Allegrex or Release 6, are no options.
-        const auto* table = target ? subtarget_table_for(*target) : nullptr;
-        const auto fact = table && std::any_of(
-            table->features.begin(), table->features.end(),
-            [&](const SubtargetFeature& item) {
-                return item.name == feature && !item.selectable;
-            });
-        if (fact) {
-            if (!cpu) return false;
-            const auto& features = resolved_cpu().features;
-            return std::find(features.begin(), features.end(), feature) != features.end();
-        }
-        bool enabled = false;
-        for (const std::string_view selected : options_.target_features) {
-            if (selected.starts_with('+') && selected.substr(1) == feature) enabled = true;
-            else if (selected.starts_with('-') && selected.substr(1) == feature) enabled = false;
-        }
-        return enabled;
+        return resolved_target_feature(options_, feature);
     };
     const auto instruction_enabled = [&](const InstructionEntry& instruction) {
         if (instruction_feature_conflict(instruction, feature_enabled)) {

@@ -144,6 +144,8 @@ struct CompilerOptions {
     std::string mangling{"default"};
     std::string profile{"default"};
     std::vector<std::string> target_features;
+    // Enabled non-selectable features of the resolved architecture CPU.
+    std::vector<std::string> cpu_facts;
     std::vector<std::string> fixed_registers;
     std::vector<std::string> reserved_registers;
     std::vector<OptionAssignment> command_options;

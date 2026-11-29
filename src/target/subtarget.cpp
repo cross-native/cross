@@ -232,6 +232,13 @@ bool Subtarget::supports_registry_feature(std::string_view name) const {
     return name.empty() || name == "base" || name == target_->architecture || has_feature(name);
 }
 
+bool resolved_target_feature(const CompilerOptions& options, std::string_view name) {
+    if (std::ranges::find(options.cpu_facts, name) != options.cpu_facts.end()) return true;
+    for (const std::string_view selection : options.target_features)
+        if (selection.substr(1) == name) return selection.front() == '+';
+    return false;
+}
+
 const SubtargetTable* subtarget_table_for(const TargetInfo& target) {
     return target.subtargets;
 }
@@ -717,8 +724,12 @@ bool normalize_subtarget_options(const TargetInfo& target,
     options.cpu = arch;
     options.tune = tune;
     options.target_features.clear();
+    options.cpu_facts.clear();
     for (const auto& feature : table->features) {
-        if (!feature.selectable) continue;
+        if (!feature.selectable) {
+            if (states[std::string(feature.name)]) options.cpu_facts.emplace_back(feature.name);
+            continue;
+        }
         options.target_features.push_back(
             std::string(states[std::string(feature.name)] ? "+" : "-") +
             std::string(feature.name));

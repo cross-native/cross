@@ -657,18 +657,13 @@ void print_instructions(const CompilerOptions& options) {
 void print_features(const CompilerOptions& options) {
     for (const auto feature : language_features(options))
         std::cout << "$::feature::" << feature << '\n';
-    if (const auto* target = target_for_triple(options.target)) {
-        if (const auto* table = subtarget_table_for(*target)) {
-            for (const auto& feature : table->features) {
-                if (!feature.selectable) continue;
-                std::cout << "$::feature::" << feature.name
-                          << " target extension ["
-                          << (resolved_bool(options,
-                                            "m." + std::string(feature.name))
-                                  ? "enabled" : "disabled")
-                          << "]\n";
-            }
-        }
+    const auto* target = target_for_triple(options.target);
+    if (!target || !subtarget_table_for(*target)) return;
+    for (const auto& feature : subtarget_table_for(*target)->features) {
+        std::cout << "$::feature::" << feature.name
+                  << (feature.selectable ? " target extension [" : " CPU fact [")
+                  << (resolved_target_feature(options, feature.name) ? "enabled" : "disabled")
+                  << "]\n";
     }
 }
 

@@ -1292,7 +1292,8 @@ with `-target`, `-march`, or `-mprofile` to inspect another configuration.
 | `--print-init-tables` | The `init_table` entries: one `NAME  section: SECTION  priority_section: PREFIX  abi: ABI  source: FILE:LINE` line each, without the parts an entry does not set and with ` (inverted)` after an inverted prefix. |
 | `--print-options[=all\|optimization\|common\|target\|warning]` | Options, values, and origins. |
 | `--print-keywords`, `--print-builtins`, `--print-attributes` | The language surface. |
-| `--print-features`, `--print-registers` | Target feature queries and register names. |
+| `--print-features` | Language features and the enabled or disabled state of each target extension and CPU fact. Query a listed name with `$::has_feature($::feature::NAME)`. CPU facts come from the resolved `-march` CPU, including its inherited features. |
+| `--print-registers` | Target register names. |
 | `--print-instructions` | The machine-instruction built-ins with their feature gates and whether they are privileged or volatile, then, for a target whose instruction table models give, each instruction form: `MNEMONIC OPERANDS  [FEATURES]` (the features of which the form needs one, then `!NAME` for each it excludes), `alias of NAME` or `macro` where it is one, its built-in or `no built-in (REASON)`, and `source: FILE:LINE`. |
 
 ### Machine IR

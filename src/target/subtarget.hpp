@@ -186,6 +186,8 @@ private:
     std::optional<unsigned> function_alignment_;
 };
 
+[[nodiscard]] bool resolved_target_feature(const CompilerOptions& options, std::string_view name);
+
 // Built-in table selected for a compiled-in target.  It is intentionally
 // separate from command-line parsing and may be replaced by a target module's
 // own table through the overload below.

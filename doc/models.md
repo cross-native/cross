@@ -399,9 +399,9 @@ AArch64 define none. MIPS defines `"eabi32"`, which requires
 `address_bits = 32` and writes `EF_MIPS_ABI_EABI32` and GNU's
 `.mdebug.eabi32` and `.gcc_compiled_long32` marker sections.
 
-`features` lists target features, as `cc --print-features` names them,
-that compilations with the entry as their ABI select in place of the
-features of the `-march` CPU entry that conflict with them. A feature whose
+`features` selects target extensions for compilations that use this ABI.
+Each extension uses its name from `cc --print-features` and replaces
+conflicting features from the `-march` CPU entry. A feature whose
 prerequisites the CPU lacks, or that conflicts with a CPU fact that options
 cannot select, is not selected, and `-m` options override the list. Each
 name may appear once, the listed features and their prerequisites may not
@@ -1670,11 +1670,12 @@ entry's bases ([Inheritance](#inheritance)), whose properties and blocks the
 entry starts from; the entry replaces individual properties and
 `instruction`, `cache`, and `memory` blocks by name, and its `features`
 replace its bases' union.
-`features` lists the instruction-set
-features the processor implements by the names of the `-m` feature options
-(`cc --print-options=target`); each is enabled as its option would enable it,
-and two features that conflict, directly or through what they enable, are an
-error. `issue_width`, from 1 to 65535, is the number of instructions the
+`features` lists target extensions and CPU facts by their names in
+`cc --print-features`, without the `$::feature::` prefix. Extensions enable
+their prerequisites as their `-m` options do. CPU facts such as `mips32r6`
+and `load-interlocks` are properties of the architecture CPU. They have no
+`-m` switch. Both kinds can be queried with `$::has_feature`. Two features
+that conflict, directly or through what they enable, are an error. `issue_width`, from 1 to 65535, is the number of instructions the
 processor starts per cycle. `function_alignment`, a power of two from 1 to
 65536, is the alignment in bytes that functions compiled for speed get when
 the entry is the `-mtune` CPU; `-falign-functions` overrides it, and size
