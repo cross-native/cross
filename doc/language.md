@@ -465,8 +465,8 @@ Statements are C99's. The differences in expressions:
   returns alike. Two implicit conversions remain: a null pointer constant,
   an integer constant zero or one cast to `void *` as C's `NULL` is, becomes
   a null pointer of any pointer type, function pointers included (`p = 0`,
-  `f(NULL)`, `c ? p : NULL`), and a pointer becomes a `bool` truth value. A
-  `label` likewise converts implicitly only to `bool`; `(uptr)f::label`
+  `f(NULL)`, `c ? p : NULL`), and a pointer becomes a `bool` truth value,
+  including in a static initializer. A `label` likewise converts implicitly only to `bool`; `(uptr)f::label`
   gives its address.
 - A compound literal `(T){ ... }` is an unnamed object initialized like a
   declaration of `T`, as in C99; an omitted array bound comes from the

@@ -114,3 +114,5 @@ reject(labels 1:30 "comparison of distinct code labels depends on emitted addres
     [=[$::static_assert(scan::digit != scan::other, "");]=])
 reject(weak_assert 1:1 "whether the address of weak 'w' is null depends on linking"
     [=[$::static_assert(&w, "");]=])
+reject(weak_initializer 1:21 "whether the address of weak 'w' is null depends on linking"
+    [=[global bool known = &w;]=])

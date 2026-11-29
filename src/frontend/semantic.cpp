@@ -9175,16 +9175,21 @@ public:
 
     std::optional<EvalValue> required_floating(const Expr& source,
                                                const TypePtr& destination) {
-        return required_floating_async(source, destination).run();
+        return required_scalar_initializer_async(source, destination).run();
     }
 
-    EvaluationTask<std::optional<EvalValue>> required_floating_async(const Expr& source,
+    EvaluationTask<std::optional<EvalValue>> required_scalar_initializer_async(const Expr& source,
                                                const TypePtr& destination) {
         if (!(co_await validate_required_tree_async(source))) co_return std::nullopt;
         auto value = co_await expression_async(source);
         if (value && (value->bytes || value->buffer)) {
             fail(source.location, "meta byte values cannot be used as a runtime scalar");
             co_return std::nullopt;
+        }
+        if (value && destination && destination->builtin == BuiltinType::Bool) {
+            const auto truth = required_truth(*value, source.location);
+            if (!truth) co_return std::nullopt;
+            co_return EvalValue{UInt128{*truth}, builtin_type(BuiltinType::Bool)};
         }
         if (!value || value->pointer() ||
             (!is_integer(value->type) && !is_floating(value->type))) {
@@ -18720,7 +18725,7 @@ EvaluationTask<bool> rewrite_required_integer_async(std::unique_ptr<Expr>& expre
     co_return true;
 }
 
-EvaluationTask<bool> rewrite_required_floating_async(std::unique_ptr<Expr>& expression,
+EvaluationTask<bool> rewrite_required_scalar_initializer_async(std::unique_ptr<Expr>& expression,
                                const FunctionDecl* caller, Program& program,
                                Diagnostics& diagnostics,
                                TypePtr destination,
@@ -18729,7 +18734,7 @@ EvaluationTask<bool> rewrite_required_floating_async(std::unique_ptr<Expr>& expr
                                std::string_view source_namespace = {}) {
     Evaluator evaluator(program, diagnostics, caller,
                         std::string(source_namespace), size_of, align_of);
-    const auto value = co_await evaluator.required_floating_async(*expression, destination);
+    const auto value = co_await evaluator.required_scalar_initializer_async(*expression, destination);
     if (!value) {
         evaluator.diagnose(expression->location);
         co_return false;
@@ -19671,7 +19676,7 @@ EvaluationTask<void> fold_static_initializer_async(Expr& initializer, TypePtr ty
         } else if (destination->kind == Type::Kind::Pointer) {
             (void)(co_await fold_pointer_integer_initializer_async(entry.value, program, diagnostics,
                 caller, source_namespace, size_of, align_of));
-        } else if (is_integer(destination)) {
+        } else if (is_integer(destination) && destination->builtin != BuiltinType::Bool) {
             bind_label_conversions(entry.value, caller, program);
             if (contains_relocation_candidate(*entry.value, program,
                                               source_namespace)) continue;
@@ -19693,11 +19698,11 @@ EvaluationTask<void> fold_static_initializer_async(Expr& initializer, TypePtr ty
                 continue;
             }
             replace_eval_value(entry.value, *value);
-        } else if (is_floating(destination)) {
+        } else if (is_floating(destination) || (is_integer(destination) && destination->builtin == BuiltinType::Bool)) {
             if (!contains_layout_query(*entry.value) ||
                 ((size_of || program.evaluation_size_of) &&
                  (align_of || program.evaluation_align_of))) {
-                (void)(co_await rewrite_required_floating_async(entry.value, caller,
+                (void)(co_await rewrite_required_scalar_initializer_async(entry.value, caller,
                     program, diagnostics, destination, size_of, align_of,
                     source_namespace));
             }
@@ -21245,16 +21250,15 @@ EvaluationTask<bool> expand_evaluation_impl_async(Program& program, Diagnostics&
             } else if ((is_integer(object->type) || is_floating(object->type)) &&
                 object->initializer->kind !=
                     Expr::Kind::AggregateInitializer &&
-                !contains_relocation_candidate(
-                    *object->initializer, program,
-                    source_namespace)) {
+                (object->type->builtin == BuiltinType::Bool || !contains_relocation_candidate(
+                    *object->initializer, program, source_namespace))) {
                 // Required initializers own the complete expression. Visiting
                 // child calls first would evaluate untaken logical/conditional
                 // arms and lose their short-circuit semantics.
                 if (!contains_layout_query(*object->initializer) ||
                     (program.evaluation_size_of && program.evaluation_align_of)) {
-                    if (is_floating(object->type)) {
-                        (void)(co_await rewrite_required_floating_async(object->initializer, owner,
+                    if (is_floating(object->type) || object->type->builtin == BuiltinType::Bool) {
+                        (void)(co_await rewrite_required_scalar_initializer_async(object->initializer, owner,
                                                   program, diagnostics,
                                                   object->type));
                     } else {
@@ -22397,8 +22401,9 @@ ContinuationTask<bool> finalize_target_constants_async(Program& program, Diagnos
             if (co_await fold_pointer_integer_initializer_async(object->initializer, program, diagnostics,
                     owner, source_namespace, &size_of, &align_of)) continue;
         }
-        if (is_floating(object->type) && !relocation) {
-            (void)(co_await rewrite_required_floating_async(object->initializer, owner, program,
+        if ((is_integer(object->type) && object->type->builtin == BuiltinType::Bool) ||
+            (is_floating(object->type) && !relocation)) {
+            (void)(co_await rewrite_required_scalar_initializer_async(object->initializer, owner, program,
                 diagnostics, object->type, &size_of, &align_of, source_namespace));
             continue;
         }
