@@ -251,6 +251,8 @@ bool Link::write_executable() {
         header.info = info;
     };
     link_to(dynamic_, dynamic_strings_, 0);
+    link_to(sysv_hash_, dynamic_symbols_, 0);
+    link_to(gnu_hash_, dynamic_symbols_, 0);
     link_to(dynamic_symbols_, dynamic_strings_, 1);
     link_to(dynamic_relocations_, dynamic_symbols_, 0);
 

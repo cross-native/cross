@@ -1930,6 +1930,17 @@ bool Link::build_segments() {
                 break;
             }
         }
+        if (options_.pie) {
+            const auto first = std::ranges::find(segments_, pt_load, &Segment::type);
+            const auto bytes = uses_headers_size_ ? headers_size() : 64 + 56 * (segments_.size() + 1);
+            if (first != segments_.end() && (first->file_header ||
+                (!first->sections.empty() && (first->sections.front()->address & (page - 1)) >= bytes))) {
+                Segment phdr;
+                phdr.type = 6; // PT_PHDR precedes PT_LOAD.
+                phdr.flags = pf_r;
+                segments_.insert(segments_.begin(), std::move(phdr));
+            }
+        }
     }
     return true;
 }
@@ -2048,6 +2059,19 @@ void Link::assign_offsets() {
         offset += section->size;
     }
     for (auto& segment : segments_) {
+        if (options_.pie && segment.type == 6 && segment.sections.empty()) {
+            const auto load = std::ranges::find_if(segments_, [&](const Segment& s) {
+                return s.type == pt_load && s.offset == 0 && s.file_size >= headers;
+            });
+            if (load != segments_.end()) {
+                segment.offset = header;
+                segment.address = load->address + header;
+                segment.physical_address = load->physical_address + header;
+                segment.file_size = segment.memory_size = headers - header;
+                segment.alignment = object_.elf64 ? 8 : 4;
+            }
+            continue;
+        }
         if (segment.type == pt_gnu_relro) {
             // The protected memory can extend into padding or a prefix of
             // .got.plt. File bytes are limited by the containing PT_LOAD.

@@ -1060,6 +1060,8 @@ std::string Aarch64Linker::default_script(linker::OutputKind kind) const {
                        "  PROVIDE (__executable_start = SEGMENT_START(\"text-segment\", " + base + "));\n"
                        "  . = SEGMENT_START(\"text-segment\", " + base + ") + SIZEOF_HEADERS;\n"
                        "  .note.gnu.build-id : { *(.note.gnu.build-id) }\n"
+                       "  .hash : { *(.hash) }\n"
+                       "  .gnu.hash : { *(.gnu.hash) }\n"
                        "  .dynsym : { *(.dynsym) }\n"
                        "  .dynstr : { *(.dynstr) }\n"
                        "  .rela.dyn : { *(.rela.dyn) }\n";

@@ -33,7 +33,7 @@ set(text "${run_stdout}")
 expect("the PIE's headers" "${text}"
        "Type: +DYN"
        "\n +LOAD +0x[0-9a-f]+ 0x0+ 0x0+ "
-       "\n +DYNAMIC +0x013000 0x0+3000 0x0+3000 0x0000b0 0x0000b0 RW "
+       "\n +DYNAMIC +0x013000 0x0+3000 0x0+3000 0x0000d0 0x0000d0 RW "
        "\n +TLS "
        "\\(FLAGS_1\\) +PIE"
        "\\(DEBUG\\) +0x0\n"
@@ -45,6 +45,8 @@ expect("the PIE's headers" "${text}"
        "\\(SYMENT\\) +24 \\(bytes\\)"
        "\\(STRTAB\\) +0x1018\n"
        "\\(STRSZ\\) +1 \\(bytes\\)"
+       "\\(HASH\\) +0x4000"
+       "\\(GNU_HASH\\) +0x4010"
        "contains 5 entries"
        # .data.rel.ro, the GOT entry of target, and data: target, target + 8,
        # and the function pointer; none for the absolute and undefined weak
@@ -77,7 +79,8 @@ run_checked("llvm-readelf of the default layout" "${LLVM_READELF}" -h -S -l -d -
 set(text "${run_stdout}")
 expect("the default PIE layout" "${text}" "Type: +DYN"
        "\n +LOAD +0x000000 0x0+ 0x0+ "
-       " \\.dynsym +DYNSYM +0+120 "
+       "\n +PHDR +0x000040 0x0+40 "
+       " \\.dynsym +DYNSYM +0+188 "
        " \\.dynstr +STRTAB "
        " \\.rela\\.dyn +RELA "
        " \\.text +PROGBITS "

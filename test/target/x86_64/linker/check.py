@@ -136,6 +136,18 @@ if case == "pie":
         run(*assemblers[0], "bad.s", "-o", "bad.o")
         run(linker, "-pie", "--defsym=address=1", "bad.o", "-o", "bad", fails=True)
 
+    (work / "readonly.s").write_text(".globl _start\n.text\n_start: mov $60,%eax\nxor %edi,%edi\nsyscall\n"
+                                     ".section .rodata\n.quad _start\n")
+    run(*assemblers[0], "readonly.s", "-o", "readonly.o")
+    run(linker, "-pie", "-z", "notext", "-z", "text", "readonly.o", "-o", "bad", fails=True)
+    run(linker, "-pie", "-z", "notext", "readonly.o", "-o", "readonly")
+    run(work / "readonly")
+    tags = run("llvm-readelf", "-lWd", "readonly").decode()
+    assert all(word in tags for word in ("PHDR ", "(TEXTREL)", "(HASH)", "(GNU_HASH)"))
+    info = sections("readonly")
+    assert info[".hash"][1] == struct.pack("<4I", 1, 1, 0, 0)
+    assert info[".gnu.hash"][1] == struct.pack("<7I", 1, 1, 1, 0, 0, 0, 0)
+
 if case == "options":
     run(*assemblers[0], src / "order.s", "-o", "order.o")
     run(linker, "-m", "elf_x86_64", "--oformat=elf64-x86-64", "order.o", "-Map", "order.map", "-o", "image")

@@ -401,6 +401,7 @@ struct Options {
     // `-pie`: a position-independent executable, which the program or its
     // loader relocates by its relative dynamic relocations.
     bool pie{};
+    bool allow_textrel{};
     // `-d`: allocate common symbols in a relocatable link too.
     bool define_common{};
     unsigned small_data_limit{8};

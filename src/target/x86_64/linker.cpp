@@ -474,6 +474,8 @@ std::string X86Linker::default_script(linker::OutputKind kind) const {
            " . = SEGMENT_START(\"text-segment\", " + base + ") + SIZEOF_HEADERS;\n" + R"ld(
   .note.gnu.property : { *(.note.gnu.property) }
   .note.gnu.build-id : { *(.note.gnu.build-id) }
+  .hash : { *(.hash) }
+  .gnu.hash : { *(.gnu.hash) }
   .dynsym : { *(.dynsym) }
   .dynstr : { *(.dynstr) }
   .rela.dyn : { *(.rela.dyn) }

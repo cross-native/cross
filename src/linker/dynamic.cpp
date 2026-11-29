@@ -30,7 +30,7 @@ enum : std::uint64_t {
 };
 constexpr std::uint64_t df_1_pie = 0x08000000;
 // The tags .dynamic holds, in ld.lld's order.
-constexpr std::size_t dynamic_tags = 11;
+constexpr std::size_t dynamic_tags = 13;
 
 } // namespace
 
@@ -67,9 +67,16 @@ void Link::create_dynamic_sections() {
     // symbol, but loaders such as glibc's static-pie startup expect them.
     dynamic_symbols_ = make(".dynsym", sht_dynsym, alloc, symbol_size, symbol_size);
     dynamic_strings_ = make(".dynstr", elf::sht_strtab, alloc, 0, 1);
+    // Only STN_UNDEF is present. Both formats still require one bucket.
+    sysv_hash_ = make(".hash", 5, alloc, 4, 16);
+    gnu_hash_ = make(".gnu.hash", 0x6ffffff6, alloc, 0, 16 + (wide ? 8 : 4) + 4);
+    gnu_hash_->alignment = wide ? 8 : 4;
+    const unsigned low_byte = object_.big_endian ? 3 : 0;
+    sysv_hash_->data[low_byte] = sysv_hash_->data[4 + low_byte] = 1;
+    for (unsigned offset : {0U, 4U, 8U}) gnu_hash_->data[offset + low_byte] = 1;
     dynamic_relocations_ = object_.rela ? make(".rela.dyn", elf::sht_rela, alloc, wide ? 24 : 12, 0)
                                         : make(".rel.dyn", elf::sht_rel, alloc, wide ? 16 : 8, 0);
-    dynamic_ = make(".dynamic", sht_dynamic, alloc | elf::shf_write, tag_size, tag_size * dynamic_tags);
+    dynamic_ = make(".dynamic", sht_dynamic, alloc | elf::shf_write, tag_size, tag_size * (dynamic_tags + (options_.allow_textrel ? 2 : 0)));
 }
 
 void Link::size_dynamic_relocations(std::size_t count) {
@@ -81,7 +88,7 @@ void Link::size_dynamic_relocations(std::size_t count) {
 void Link::add_relative(const InputSection& section, std::uint64_t offset, std::uint64_t value,
                         std::string_view what) {
     const auto* output = section.output;
-    if (!output || (output->flags & elf::shf_write) == 0) {
+    if (!options_.allow_textrel && (!output || (output->flags & elf::shf_write) == 0)) {
         diagnostics_.command_error(section.location(offset) + ": " + std::string(what) +
                                    " needs a dynamic relocation in read-only section '" +
                                    (output ? output->name : section.name) + "'");
@@ -91,7 +98,7 @@ void Link::add_relative(const InputSection& section, std::uint64_t offset, std::
 
 void Link::write_dynamic_sections() {
     if (diagnostics_.errors() != 0) return;
-    for (const auto* section : {dynamic_, dynamic_relocations_, dynamic_symbols_, dynamic_strings_}) {
+    for (const auto* section : {dynamic_, dynamic_relocations_, dynamic_symbols_, dynamic_strings_, sysv_hash_, gnu_hash_}) {
         if (!section->included() || !section->output || section->output->nobits() ||
             section->output->data.size() < section->offset + section->size) {
             diagnostics_.command_error("a position-independent executable needs " + section->name +
@@ -128,7 +135,7 @@ void Link::write_dynamic_sections() {
         at += dynamic_relocations_->entry_size;
     }
     const auto address_of = [&](const InputSection* section) { return section_address(*section, 0); };
-    const std::pair<std::uint64_t, std::uint64_t> tags[dynamic_tags] = {
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> tags = {
         {dt_flags_1, df_1_pie},
         {dt_debug, 0},
         {rela ? dt_rela : dt_rel, address_of(dynamic_relocations_)},
@@ -139,8 +146,14 @@ void Link::write_dynamic_sections() {
         {dt_syment, dynamic_symbols_->entry_size},
         {dt_strtab, address_of(dynamic_strings_)},
         {dt_strsz, dynamic_strings_->size},
-        {dt_null, 0},
+        {4, address_of(sysv_hash_)}, // DT_HASH
+        {0x6ffffef5, address_of(gnu_hash_)}, // DT_GNU_HASH
     };
+    if (options_.allow_textrel) {
+        tags.emplace_back(22, 0); // DT_TEXTREL
+        tags.emplace_back(30, 4); // DT_FLAGS, DF_TEXTREL
+    }
+    tags.emplace_back(dt_null, 0);
     at = 0;
     for (const auto& [tag, value] : tags) {
         put(*dynamic_, at, tag, word);

@@ -309,6 +309,8 @@ private:
     InputSection* dynamic_relocations_{};
     InputSection* dynamic_symbols_{};
     InputSection* dynamic_strings_{};
+    InputSection* sysv_hash_{};
+    InputSection* gnu_hash_{};
     std::vector<std::pair<std::uint64_t, std::uint64_t>> relatives_;
     std::size_t relative_count_{};
 

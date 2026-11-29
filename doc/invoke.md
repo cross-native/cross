@@ -1243,7 +1243,12 @@ in a GOT entry or in an allocated section, in address order; each field also
 holds its value at the link addresses. Absolute and undefined weak symbols
 take none. Such an address in a read-only section, other absolute
 relocations of what moves, and PC-relative relocations of absolute symbols
-are errors in allocated sections. There are no hash tables or `PT_PHDR` header. AArch64 and x86-64 objects link this way.
+are errors in allocated sections. With `-z notext`, address-sized
+relative relocations may also target read-only sections and the dynamic
+table advertises text relocations. `-z text` restores the default. The
+linker writes System V and GNU hash tables linked to `.dynsym` and tags
+them with `DT_HASH` and `DT_GNU_HASH`. Its default program headers include
+`PT_PHDR` when a load segment maps the header table. AArch64 and x86-64 objects link this way.
 
 **Unwind tables.** The input sections of the `.eh_frame` output section are
 edited as GNU ld edits them: an FDE whose function is in a removed section
