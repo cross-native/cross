@@ -4,8 +4,8 @@
 # pic.s and pic64.s, SVR4 PIC (abicalls) and TLS code, give the relocations
 # of pic-o32.txt and pic-n64.txt in objects flagged PIC and CPIC, with TLS
 # symbols for their thread-local labels; GNU as, when installed, gives the
-# same objects in each PIC mode and byte order. A PIC `jal` to a local
-# symbol defined later, which GNU as relaxes, is diagnosed.
+# same objects in each PIC mode and byte order. Address macros exercise
+# local, external, and late global bindings plus base registers and addends.
 
 cmake_minimum_required(VERSION 3.20)
 
@@ -61,11 +61,22 @@ compare_with_gnu("n64 PIC" "${n64}" "-target mips64-unknown-elf -march=mips3"
 compare_with_gnu("n64 PIC little-endian" "${n64}" "-target mips64el-unknown-elf -march=mips64"
                  "-EL -64 -march=mips64")
 
-set(source "${OUTPUT}.later.s")
-file(WRITE "${source}" "        .abicalls\n        .text\n        .ent g\ng:\n        .frame $sp,32,$31\n        .set noreorder\n        .cpload $25\n        .set reorder\n        addiu $sp,$sp,-32\n        .cprestore 16\n        jal later\n        .end g\nlater:  jr $31\n")
-execute_process(COMMAND "${AS}" -target mips-unknown-elf "${source}" -o "${OUTPUT}.later.o"
-                RESULT_VARIABLE status ERROR_VARIABLE stderr)
-if(status EQUAL 0 OR NOT stderr MATCHES
-   "later.s:11:[0-9]+: error: a PIC 'jal' to the local symbol 'later' must follow its definition")
-    message(FATAL_ERROR "expected the later local PIC jal diagnostic\n${stderr}")
-endif()
+set(addresses "${CMAKE_CURRENT_LIST_DIR}/pic_addresses.s")
+foreach(abi o32 n64)
+    if(abi STREQUAL "o32")
+        set(options -target mips-unknown-elf)
+        set(gnu "-EB -32 -march=mips1")
+    else()
+        set(options -target mips64-unknown-elf -march=mips3)
+        set(gnu "-EB -64 -march=mips3")
+    endif()
+    set(object "${OUTPUT}.addresses-${abi}.o")
+    run_checked("${abi} PIC addresses" "${AS}" ${options} "${addresses}" -o "${object}")
+    relocation_lines("${object}" actual)
+    expected_lines("${CMAKE_CURRENT_LIST_DIR}/pic-addresses-${abi}.txt" expected)
+    expect_lines("${abi} PIC address relocations" "${actual}" "${expected}")
+    string(JOIN " " flags ${options})
+    compare_with_gnu("${abi} PIC addresses" "${addresses}" "${flags}" "${gnu}")
+endforeach()
+compare_with_gnu("VR4300 PIC addresses" "${addresses}" "-target mipsel-unknown-elf -march=vr4300"
+                 "-EL -32 -march=vr4300")

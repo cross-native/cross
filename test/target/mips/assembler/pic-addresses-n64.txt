@@ -1,0 +1,17 @@
+.rela.text 0 R_MIPS_GOT_DISP .text + 0
+.rela.text 4 R_MIPS_GOT_DISP .text + 60
+.rela.text 8 R_MIPS_GOT_DISP .text + 68
+.rela.text c R_MIPS_CALL16 external + 0
+.rela.text 10 R_MIPS_GOT_DISP external + 0
+.rela.text 1c R_MIPS_GOT_DISP .text + 123a5
+.rela.text 24 R_MIPS_GOT_DISP external + 0
+.rela.text 30 R_MIPS_GOT_DISP exported + 0
+.rela.text 34 R_MIPS_GOT_DISP weak_func + 0
+.rela.text 38 R_MIPS_GOT_DISP .text + 60
+.rela.text 3c R_MIPS_JALR .text + 60
+.rela.text 44 R_MIPS_CALL16 exported + 0
+.rela.text 48 R_MIPS_JALR exported + 0
+.rela.text 50 R_MIPS_GOT_DISP .text + 5c
+.rela.text 54 R_MIPS_JALR .text + 5c
+.rela.text 70 R_MIPS_GOT_DISP .text + 10060
+.rela.text 78 R_MIPS_GOT_DISP external + 0

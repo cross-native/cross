@@ -966,6 +966,10 @@ private:
     // GNU as's SVR4 PIC forms of `j` and `jal` to a symbol.
     void pic_jump(Assembler& as, bool call, Statement& statement);
 
+    void pic_la(Assembler& as, Statement& statement, bool doubleword);
+    void pic_address(Assembler& as, unsigned dest, unsigned base, ExpressionId address,
+                     bool call, SourceLocation location);
+
     Model model_;
     const Subtarget& subtarget_;
     unsigned optimize_{2};
@@ -1004,9 +1008,17 @@ private:
         SourceLocation location;
     };
     std::vector<PendingReloc> pending_relocs_;
-    // The targets of o32 PIC `jal` macros that took the %call16 form
-    // before their symbols were defined.
-    std::vector<std::pair<ExpressionId, SourceLocation>> forward_calls_;
+    // The GOT load and its two possible tails, selected before layout.
+    struct PicAddress {
+        ExpressionId address;
+        assembler::SectionId section;
+        std::uint32_t load_fragment;
+        std::size_t load_fixup;
+        PendingFixup local_load;
+        std::uint32_t local_tail;
+        std::uint32_t external_tail;
+    };
+    std::vector<PicAddress> pic_addresses_;
     bool nan2008_{};
     // Code or a .set directive appeared, after which .module may not.
     bool started_{};
@@ -2234,6 +2246,10 @@ void MipsTarget::instruction(Assembler& as, Statement& statement) {
     auto& cursor = statement.operands;
     const auto location = statement.location;
     numeric_fpr_ = false;
+    if (pic_ && (name == "la" || name == "dla")) {
+        pic_la(as, statement, name == "dla");
+        return;
+    }
     const auto found = forms_.find(name);
     if (found == forms_.end()) {
         as.error(location, "unknown instruction '" + std::string(statement.name) + "'");
@@ -2960,6 +2976,141 @@ void MipsTarget::relocated_data(Assembler& as, std::string_view name, Statement&
     as.emit_integer(0, wide ? 8 : 4);
 }
 
+void MipsTarget::pic_la(Assembler& as, Statement& statement, bool doubleword) {
+    auto& cursor = statement.operands;
+    const auto dest = gpr(as, cursor);
+    if (!dest || !comma(as, cursor)) return;
+    cursor.skip_space();
+    auto offset = cursor.rest().starts_with("($")
+        ? std::optional(Immediate{{}, as.constant(0, cursor.location()), cursor.location()})
+        : immediate(as, cursor);
+    if (!offset) return;
+    unsigned base = 0;
+    if (cursor.consume("(")) {
+        const auto reg = gpr(as, cursor);
+        if (!reg) return;
+        base = *reg;
+        if (!cursor.consume(")")) {
+            as.error(cursor.location(), "expected ')'");
+            return;
+        }
+    }
+    if (!cursor.at_end()) {
+        as.error(cursor.location(), "unexpected text after operands");
+        return;
+    }
+    if (model_.elf64 && !doubleword) as.warning(statement.location, "use dla to load a 64-bit address");
+    if (!options_.gp64 && doubleword) as.warning(statement.location, "use la to load a 32-bit address");
+    if (offset->relocation) {
+        put(as, model_.elf64 ? "daddiu" : "addiu", {*dest, base},
+            PendingFixup{*offset->relocation, offset->expression, offset->location}, offset->location);
+        return;
+    }
+    pic_address(as, *dest, base, offset->expression, false, offset->location);
+}
+
+void MipsTarget::pic_address(Assembler& as, unsigned dest, unsigned base, ExpressionId address,
+                             bool call, SourceLocation location) {
+    const auto value = as.evaluate(address, false, true);
+    if (!value || value->subtract || value->specifier) {
+        as.error(location, "expected a symbol with a constant offset");
+        return;
+    }
+    const auto offset = value->constant;
+    const auto addi = model_.elf64 ? "daddiu" : "addiu";
+    const auto add = model_.elf64 ? "daddu" : "addu";
+    if (!call && value->absolute() && is_int16(offset)) {
+        put(as, addi, {dest, base, offset}, std::nullopt, location);
+        return;
+    }
+    const bool overlap = base != 0 && dest == base;
+    if (overlap && !use_at(as, location)) return;
+    const unsigned temp = overlap ? 1 : dest;
+    if (value->absolute()) {
+        if (call) {
+            as.error(location, "PIC call requires a symbol");
+            return;
+        }
+        load_immediate(as, temp, offset, model_.elf64, location);
+        if (base) put(as, add, {dest, temp, base}, std::nullopt, location);
+        return;
+    }
+
+    const bool large = !call && !is_int16(offset);
+    if (large && !use_at(as, location)) return;
+    if (large && (offset < INT32_MIN || offset > INT32_MAX)) {
+        as.error(location, "PIC address offset needs a signed 32-bit value");
+        return;
+    }
+    const auto symbol = as.symbol_reference(*value->add, location);
+    const bool call_entry = call || (dest == 25 && !base && !offset);
+    const auto got = model_.elf64 ? fixup_got_disp : fixup_got16;
+    std::vector<OperandValue> load(2);
+    load[0].value = temp;
+    load[1].base = gp_register_;
+    load[1].fixup = PendingFixup{call_entry ? fixup_call16 : got, call ? address : symbol, location};
+    load[0].location = load[1].location = location;
+    if (model_.elf64 && (call || !offset)) {
+        if (call_entry) load[1].fixup->kind = fixup_call16_or_disp;
+        (void)emit(as, named("ld"), load);
+        if (base) put(as, add, {dest, temp, base}, std::nullopt, location);
+        return;
+    }
+    (void)emit(as, named(model_.elf64 ? "ld" : "lw"), load);
+    const auto delay = [&] {
+        if (!options_.architecture.interlocks.load) put(as, "nop", {}, std::nullopt, location);
+    };
+    auto local_address = address;
+    if (large && !model_.elf64) {
+        local_address = as.binary(assembler::Operator::Add, symbol,
+                                  as.constant(static_cast<std::int16_t>(offset), location));
+    }
+    auto& fragments = as.section(as.current_section()).fragments;
+    const auto new_fragment = [&] {
+        const auto subsection = fragments.back().subsection;
+        fragments.emplace_back().subsection = subsection;
+        return static_cast<std::uint32_t>(fragments.size() - 1);
+    };
+    PicAddress macro{address, as.current_section(), history_[0].fragment,
+                     fragments.back().fixups.size() - 1, {got, local_address, location}, 0, 0};
+
+    // The external sequence determines hazards after a relaxable macro.
+    // Keep the local tail separate so no later label or fixup moves within
+    // its fragment when the final binding selects a sequence.
+    const auto after_load = history_;
+    const auto tentative = tentative_;
+    tentative_.reset();
+    macro.local_tail = new_fragment();
+    if (!model_.elf64) {
+        if (!large || overlap) delay();
+        if (large) {
+            if (overlap) put(as, add, {dest, temp, base}, std::nullopt, location);
+            put(as, "lui", {1, high16(static_cast<std::uint64_t>(offset))}, std::nullopt, location);
+        }
+        const unsigned low = large ? 1 : temp;
+        put(as, addi, {low, low}, PendingFixup{fixup_lo16, local_address, location}, location);
+        if (large) put(as, add, {dest, overlap ? dest : temp, 1}, std::nullopt, location);
+    } else if (large && overlap) {
+        put(as, add, {dest, temp, base}, std::nullopt, location);
+    }
+    history_ = after_load;
+    tentative_ = tentative;
+    macro.external_tail = new_fragment();
+    if (call || (!large && (base || offset)) || (large && overlap)) delay();
+    if (!call && offset) {
+        if (large) {
+            if (overlap) put(as, add, {dest, temp, base}, std::nullopt, location);
+            load_immediate(as, 1, offset, model_.elf64, location, false);
+            put(as, add, {dest, overlap ? dest : temp, 1}, std::nullopt, location);
+        } else {
+            put(as, addi, {temp, temp, offset}, std::nullopt, location);
+        }
+    }
+    new_fragment();
+    pic_addresses_.push_back(macro);
+    if (base && !(large && overlap)) put(as, add, {dest, temp, base}, std::nullopt, location);
+}
+
 void MipsTarget::pic_jump(Assembler& as, bool call, Statement& statement) {
     auto& cursor = statement.operands;
     const auto location = statement.location;
@@ -2980,40 +3131,10 @@ void MipsTarget::pic_jump(Assembler& as, bool call, Statement& statement) {
         return;
     }
     const auto gp = static_cast<std::int64_t>(gp_register_);
-    const auto load = [&](std::string_view mnemonic, std::int64_t reg, std::uint16_t kind,
-                          std::int64_t base) {
-        std::vector<OperandValue> values(2);
-        values[0].value = reg;
-        values[1].base = base;
-        values[1].fixup = PendingFixup{kind, *target, target_location};
-        values[0].location = values[1].location = location;
-        (void)emit(as, named(mnemonic), values);
-    };
-    const auto load_delay = [&] {
-        if (!options_.architecture.interlocks.load) put(as, "nop", {}, std::nullopt, location);
-    };
+    pic_address(as, 25, 0, *target, true, target_location);
     const auto& expression = as.expression(*target);
     const bool bare = expression.kind == assembler::Expression::Kind::Symbol &&
                       expression.specifier == 0;
-    if (model_.elf64) {
-        load("ld", 25, fixup_call16_or_disp, gp);
-    } else {
-        // GNU as chooses the local form for a symbol of local binding at
-        // the end of the file; here a symbol counts as local when it
-        // already is.
-        const auto value = as.evaluate(*target, false);
-        if (value && value->add && local_symbol(as.symbol(*value->add))) {
-            load("lw", 25, fixup_got16, gp);
-            load_delay();
-            put(as, "addiu", {25, 25}, PendingFixup{fixup_lo16, *target, target_location}, location);
-        } else {
-            if (!value || !value->add || !as.symbol(*value->add).section) {
-                forward_calls_.emplace_back(*target, target_location);
-            }
-            load("lw", 25, fixup_call16, gp);
-            load_delay();
-        }
-    }
     // The R_MIPS_JALR hint, which REL objects give only a bare symbol.
     if (model_.elf64 || bare) as.add_fixup(FixupKind{fixup_jalr_hint}, *target, target_location);
     put(as, "jalr", {31, 25}, std::nullopt, location);
@@ -3088,15 +3209,18 @@ void MipsTarget::finish(Assembler& as) {
         as.error(pending.location, "the .reloc offset '" + as.symbol(pending.label).name +
                                        "' is not defined");
     }
-    // GNU as relaxes such a call to the %got and %lo form when the symbol
-    // turns out local.
-    for (const auto& [target, location] : forward_calls_) {
-        const auto value = as.evaluate(target, false);
-        if (value && value->add && local_symbol(as.symbol(*value->add))) {
-            as.error(location, "a PIC 'jal' to the local symbol '" +
-                                   as.symbol(*value->add).name +
-                                   "' must follow its definition");
+    for (const auto& macro : pic_addresses_) {
+        const auto value = as.evaluate(macro.address, false, true);
+        const bool local = value && value->add && local_symbol(as.symbol(*value->add));
+        auto& fragments = as.section(macro.section).fragments;
+        if (local) {
+            auto& load = fragments[macro.load_fragment].fixups[macro.load_fixup];
+            load.kind = FixupKind{macro.local_load.kind};
+            load.expression = macro.local_load.expression;
         }
+        auto& unused = fragments[local ? macro.external_tail : macro.local_tail];
+        unused.bytes.clear();
+        unused.fixups.clear();
     }
     // .text, .data, and .bss always exist; LLVM MC aligns them to 16 bytes,
     // GNU as for embedded targets to what they hold.

@@ -591,7 +591,11 @@ immediate instruction when it fits, otherwise the constant loaded into
 `$at`. In SVR4 PIC code, as in GNU as, `jal SYMBOL` loads `$t9` from the GOT
 (through `%call16`, or in ELF32 objects for a symbol of local binding through
 its page entry and `%lo`), calls through `$t9`, and in ELF32 objects reloads
-`$gp` from the `.cprestore` slot; `j SYMBOL` becomes a branch.
+`$gp` from the `.cprestore` slot. `j SYMBOL` becomes a branch. PIC `la`
+(`dla` for a 64-bit address) loads a symbol address through the GOT and
+accepts a constant offset and an optional base register. Both the call and
+the address macro use the symbol's final binding, including for forward
+references.
 
 In `.set reorder` code, `as` separates each pair of instructions with the
 `nop`s the CPU needs unless the CPU model has the interlock: after a load or
@@ -649,11 +653,9 @@ as:
   its low half;
 - `ld` and `sd` with 32-bit general registers, which GNU as expands into word
   pairs, are errors; select 64-bit registers with `.set gp=64` or `.set mips3`;
-- the `div` and `divu` macros, address macros such as `la` and `lw REG,
-  symbol`, `.insn`, and `-g` line tables for assembly source are not
+- the `div` and `divu` macros, non-PIC symbolic `la`, memory macros such
+  as `lw REG, symbol`, `.insn`, and `-g` line tables for assembly source are not
   available: write `div $zero, rs, rt` and `%hi`/`%lo` or GOT operator pairs;
-- in an ELF32 object, a PIC `jal` to a local symbol defined after it is an
-  error, where GNU as gives it the local form;
 - `-march` and `.set arch=` accept the CPUs that `cc --print-cpus` lists
   ([targets.md](targets.md#mips)), with the instructions of their ISA level
   and Allegrex's, but not the instructions that other CPUs add, such as the
