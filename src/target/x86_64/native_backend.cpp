@@ -9984,11 +9984,35 @@ private:
         }
     }
 
+    VariadicStateValue resolve_variadic_state(const mir::ManagedValue& value) const {
+        const auto& state = abi_model(current_.abi)->variadic_states[value.variadic_state.value];
+        return variadic_state_value(state, own_layout_->call.named_cursors,
+                                    own_layout_->call.variadic_stack_offset);
+    }
+
+    std::optional<machine::Instruction> variadic_immediate_store(
+        const mir::ManagedValue& store, const mir::ManagedValue& data,
+        machine::StackSlotOperand address) {
+        if (data.kind != mir::ValueKind::VariadicState) return std::nullopt;
+        const auto state = resolve_variadic_state(data);
+        const auto bits = address.mode.bits;
+        if (state.base != VariadicStateBase::None || bits > 64 ||
+            (bits == 64 && !std::in_range<std::int32_t>(state.offset)))
+            return std::nullopt;
+
+        const auto opcode = bits == 8 ? Opcode::SimdMovb :
+            bits == 16 ? Opcode::SimdMovw : bits == 32 ? Opcode::SimdMovl : Opcode::SimdMovq;
+        auto result = target_instruction(opcode, store.location);
+        const auto mask = bits == 64 ? ~std::uint64_t{} : (std::uint64_t{1} << bits) - 1;
+        result.operands = {immediate_operand(static_cast<std::uint64_t>(state.offset) & mask,
+                                              0, address.mode, bits == 64),
+                           address};
+        result.may_store = result.has_side_effects = true;
+        return result;
+    }
+
     machine::Instruction select_variadic_state(const mir::ManagedValue& value) {
-        const auto* abi = abi_model(current_.abi);
-        const auto& state = abi->variadic_states[value.variadic_state.value];
-        const auto resolved = variadic_state_value(
-            state, own_layout_->call.named_cursors, own_layout_->call.variadic_stack_offset);
+        const auto resolved = resolve_variadic_state(value);
         const auto target = reg(value.id);
         if (resolved.base == VariadicStateBase::None) {
             auto constant = target_instruction(Opcode::Constant, value.location);
@@ -10279,10 +10303,14 @@ private:
             const auto reg = this->reg(data);
             const auto type = source_->values[data.value].type;
             if (reg.mode.bits <= 64 && !is_aggregate(hir_, type) && !is_vector(hir_, type)) {
+                const machine::StackSlotOperand address{{frame->slot.value}, frame->offset, reg.mode};
+                if (store) {
+                    if (auto immediate = variadic_immediate_store(value, source_->values[data.value], address))
+                        return std::move(*immediate);
+                }
                 auto instruction = target_instruction(store ? Opcode::FrameStore : Opcode::FrameLoad,
                                                       value.location);
-                instruction.operands.push_back(machine::StackSlotOperand{
-                    {frame->slot.value}, frame->offset, reg.mode});
+                instruction.operands.push_back(address);
                 instruction.may_load = !store;
                 instruction.may_store = store;
                 instruction.has_side_effects = store || value.is_volatile_access;
@@ -10334,8 +10362,12 @@ private:
                     : floating_value(data) ? Opcode::Fstore : Opcode::Store,
                 value.location);
             const auto source = reg(data);
-            instruction.operands.push_back(machine::StackSlotOperand{
-                {slot.id.value}, frame ? frame->offset : 0, source.mode});
+            const machine::StackSlotOperand address{{slot.id.value}, frame ? frame->offset : 0, source.mode};
+            if (instruction.opcode == Opcode::Store) {
+                if (auto immediate = variadic_immediate_store(value, source_->values[data.value], address))
+                    return std::move(*immediate);
+            }
+            instruction.operands.push_back(address);
             instruction.operands.push_back(register_operand(source));
             instruction.uses.push_back(source);
             instruction.may_store = !slot.physical_location;
@@ -11202,7 +11234,8 @@ private:
 
     void lower_blocks(const mir::ManagedFunction& source) {
         std::optional<mir::AccessAnalysis> accesses;
-        if (options_.combine_addresses && !hir_.function(source.source).naked &&
+        const auto& entity = hir_.function(source.source);
+        if ((options_.combine_addresses || !entity.variadic_bindings.empty()) && !entity.naked &&
             std::ranges::any_of(source.values, [](const auto& value) {
                 return value.kind == mir::ValueKind::SlotAddress;
             })) {
@@ -11248,7 +11281,10 @@ private:
                     managed_value.kind == mir::ValueKind::LifetimeEnd) {
                     continue;
                 }
-                auto frame = accesses ? accesses->frame_slot_access(managed_value)
+                const bool variadic_init = managed_value.kind == mir::ValueKind::PointerStore &&
+                    source.values[managed_value.operands.back().value].kind == mir::ValueKind::VariadicState;
+                auto frame = accesses && (options_.combine_addresses || variadic_init)
+                    ? accesses->frame_slot_access(managed_value)
                                       : std::nullopt;
                 if (frame) {
                     // Packed consumers can use the existing pointer and indexed
