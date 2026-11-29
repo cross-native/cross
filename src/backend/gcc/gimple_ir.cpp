@@ -2,12 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backend/gcc/gimple_ir.hpp"
 
-#include "common/uint128.hpp"
 #include "target/target.hpp"
 
 #include <algorithm>
 #include <bit>
-#include <cmath>
 #include <cstdint>
 #include <iomanip>
 #include <optional>
@@ -15,7 +13,6 @@
 #include <sstream>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
 namespace cross::debug {
@@ -61,8 +58,12 @@ bool floating_minmax(mir::IntrinsicOperation operation) {
            operation == mir::IntrinsicOperation::Fmax;
 }
 
-std::string indirect_call_helper(hir::TypeId signature) {
-    return "cross_gimple_call_" + std::to_string(signature.value);
+std::string indirect_call_helper(const mir::ManagedValue& call) {
+    std::string name = "cross_gimple_call_" + std::to_string(call.call_signature->value);
+    for (const auto& argument : call.call_arguments) {
+        if (argument.unnamed) name += "_" + std::to_string(argument.type.value);
+    }
+    return name;
 }
 
 std::string function_identifier(hir::FunctionId id) {
@@ -155,6 +156,30 @@ std::string binary_operator(mir::BinaryOperation operation) {
     return "+";
 }
 
+std::string_view atomic_builtin(mir::AtomicOperation operation) {
+    using mir::AtomicOperation;
+    switch (operation) {
+    case AtomicOperation::Load: return "__atomic_load";
+    case AtomicOperation::Store: return "__atomic_store";
+    case AtomicOperation::Exchange: return "__atomic_exchange";
+    case AtomicOperation::CompareExchange: return "__atomic_compare_exchange";
+    case AtomicOperation::FetchAdd: return "__atomic_fetch_add";
+    case AtomicOperation::FetchSub: return "__atomic_fetch_sub";
+    case AtomicOperation::FetchAnd: return "__atomic_fetch_and";
+    case AtomicOperation::FetchOr: return "__atomic_fetch_or";
+    case AtomicOperation::FetchXor: return "__atomic_fetch_xor";
+    case AtomicOperation::ThreadFence: return "__atomic_thread_fence";
+    case AtomicOperation::SignalFence: return "__atomic_signal_fence";
+    case AtomicOperation::FetchUpdate: return {};
+    }
+    return {};
+}
+
+std::string atomic_update_helper(const mir::ManagedValue& value) {
+    return "cross_gimple_update_" + std::to_string(value.type.value) + "_" +
+           std::to_string(static_cast<unsigned>(value.binary));
+}
+
 unsigned memory_order(mir::MemoryOrder order) {
     // GCC's __ATOMIC_* constants are stable public values.  Spelling the
     // values keeps the generated file independent of headers.
@@ -195,6 +220,16 @@ public:
 
     std::string name(hir::TypeId id) const {
         return "cross_t" + std::to_string(id.value);
+    }
+
+    // GCC requires a register parameter for a default SSA definition.
+    // MIR represents the volatile accesses to the parameter's cell explicitly.
+    std::string parameter_name(const hir::Parameter& parameter) const {
+        const auto& type = hir_.type(parameter.type);
+        if (!parameter_cell(parameter) && type.kind == hir::Type::Kind::Builtin &&
+            type.is_volatile)
+            return builtin(type);
+        return name(parameter.type);
     }
 
     std::string mask_name(hir::TypeId id) const {
@@ -566,11 +601,10 @@ public:
             if ((value.kind == mir::ValueKind::Binary &&
                  comparison(value.binary)) ||
                 value.kind == mir::ValueKind::Select ||
-                value.kind == mir::ValueKind::IndexedAddress ||
-                converts_address_constant(value)) {
+                value.kind == mir::ValueKind::IndexedAddress) {
                 auxiliary_[value.id.value] = next_version_++;
             }
-            for (const auto* type : temporary_types(value)) {
+            for (const auto& type : temporary_types(value)) {
                 temporaries_[value.id.value].push_back(
                     {type, next_version_++});
             }
@@ -672,15 +706,24 @@ private:
     }
 
     struct Temporary {
-        const char* type;
+        std::string type;
         unsigned version{};
     };
 
-    // Statement temporaries beyond a value's result: an index converted to
-    // GCC's size type, and the `void *` and sizes of the stack builtins.
-    std::vector<const char*> temporary_types(
-        const mir::ManagedValue& value) const {
+    std::vector<std::string> temporary_types(const mir::ManagedValue& value) const {
+        using mir::AtomicOperation;
         switch (value.kind) {
+        case mir::ValueKind::Atomic: {
+            if (value.operands.empty() || value.atomic == AtomicOperation::FetchUpdate)
+                return {};
+            const auto address = function_.values.at(value.operands.front().value).type;
+            const auto object = *hir_.type(address).pointee;
+            const auto bits = types_.integer_domain_name(object, IntegerDomain::Unsigned);
+            if (value.atomic == AtomicOperation::Load) return {bits};
+            if (value.atomic == AtomicOperation::Store ||
+                value.atomic == AtomicOperation::CompareExchange) return {bits};
+            return {bits, bits};
+        }
         case mir::ValueKind::IndexedAddress:
             if (size_index(value.operands.at(1))) return {};
             return {"cross_gimple_size"};
@@ -702,15 +745,6 @@ private:
     std::string temporary(mir::ValueId id, std::size_t index) const {
         return temporary_base(id, index) + '_' +
                std::to_string(temporaries_.at(id.value).at(index).version);
-    }
-
-    // GCC's GIMPLE parser converts an address only from an SSA name.
-    bool converts_address_constant(const mir::ManagedValue& value) const {
-        if (value.kind != mir::ValueKind::Cast) return false;
-        const auto kind = function_.values.at(value.operands.front().value).kind;
-        return kind == mir::ValueKind::SlotAddress ||
-               kind == mir::ValueKind::GlobalAddress ||
-               kind == mir::ValueKind::FunctionAddress;
     }
 
     std::string auxiliary_base(mir::ValueId id) const {
@@ -798,15 +832,6 @@ private:
         if (value.kind == mir::ValueKind::ConstantInteger) {
             return integer_literal(value);
         }
-        if (value.kind == mir::ValueKind::SlotAddress && value.slot) {
-            return '&' + slot_name(*value.slot);
-        }
-        if (value.kind == mir::ValueKind::GlobalAddress && value.object) {
-            return '&' + object_identifier(*value.object);
-        }
-        if (value.kind == mir::ValueKind::FunctionAddress && value.callee) {
-            return '&' + function_identifier(*value.callee);
-        }
         if (value.kind == mir::ValueKind::LabelAddress) {
             diagnostics_.error(value.location,
                                "GCC's __GIMPLE parser cannot represent a Cross "
@@ -823,10 +848,7 @@ private:
         if (types_.is_void(value.type)) return false;
         switch (value.kind) {
         case ValueKind::ConstantInteger:
-        case ValueKind::LabelAddress:
-        case ValueKind::SlotAddress:
-        case ValueKind::GlobalAddress:
-        case ValueKind::FunctionAddress: return false;
+        case ValueKind::LabelAddress: return false;
         case ValueKind::Parameter:
             return parameter_cell(entity_.parameters.at(value.parameter_index)) &&
                    !transport_pointer(entity_.parameters.at(value.parameter_index));
@@ -846,7 +868,7 @@ private:
              ++index) {
             if (index != 0) out << ", ";
             const auto& parameter = entity_.parameters[index];
-            out << types_.name(parameter.type);
+            out << types_.parameter_name(parameter);
             if (parameter_cell(parameter)) out << " *";
             if (names) out << " arg" << index;
         }
@@ -882,17 +904,9 @@ private:
             out_ << "  ";
             if (value.kind == mir::ValueKind::IndexedAddress) {
                 out_ << "cross_gimple_size ";
-            } else if (value.kind == mir::ValueKind::Cast) {
-                out_ << types_.name(
-                            function_.values.at(value.operands.front().value)
-                                .type)
-                     << ' ';
             } else {
                 const auto condition_type =
-                    value.kind == mir::ValueKind::Select
-                        ? function_.values.at(value.operands.front().value).type
-                        : function_.values.at(value.operands.front().value)
-                              .type;
+                    function_.values.at(value.operands.front().value).type;
                 const auto& integer_temporary =
                     integer_temporaries_.at(value.id.value);
                 out_ << (types_.is_vector(condition_type)
@@ -1005,75 +1019,52 @@ private:
 
     void emit_atomic(const mir::ManagedValue& value) {
         using mir::AtomicOperation;
-        if (value.atomic == AtomicOperation::ThreadFence ||
-            value.atomic == AtomicOperation::SignalFence) {
-            out_ << "  "
-                 << (value.atomic == AtomicOperation::ThreadFence
-                         ? "__atomic_thread_fence"
-                         : "__atomic_signal_fence")
-                 << " (" << memory_order(value.memory_order) << ");\n";
+        const auto order = memory_order(value.memory_order);
+        if (value.operands.empty()) {
+            out_ << "  " << atomic_builtin(value.atomic) << " (" << order << ");\n";
             return;
         }
-        const auto address = reference(value.operands.at(0));
-        if (value.atomic == AtomicOperation::Load) {
-            out_ << "  " << reference(value.id) << " = __atomic_load_n ("
-                 << address << ", " << memory_order(value.memory_order)
-                 << ");\n";
+        const auto address = reference(value.operands.front());
+        if (value.atomic == AtomicOperation::FetchUpdate) {
+            out_ << "  " << reference(value.id) << " = " << atomic_update_helper(value)
+                 << " (" << address << ", " << reference(value.operands.back())
+                 << ", " << order << ", " << memory_order(value.failure_order) << ");\n";
             return;
         }
-        if (value.atomic == AtomicOperation::Store) {
-            out_ << "  __atomic_store_n (" << address << ", "
-                 << reference(value.operands.at(1)) << ", "
-                 << memory_order(value.memory_order) << ");\n";
-            return;
+        const auto pointer = function_.values.at(value.operands.front().value).type;
+        const auto object = *hir_.type(pointer).pointee;
+        const auto bits = types_.integer_domain_name(object, IntegerDomain::Unsigned);
+        const auto convert = [&](const std::string& type, const std::string& operand) {
+            return types_.is_floating(object)
+                ? "__VIEW_CONVERT <" + type + ">(" + operand + ')'
+                : '(' + type + ") " + operand;
+        };
+        const bool load = value.atomic == AtomicOperation::Load;
+        const bool store = value.atomic == AtomicOperation::Store;
+        const bool compare = value.atomic == AtomicOperation::CompareExchange;
+        if (!load) {
+            const auto operand = reference(value.operands.back());
+            out_ << "  " << temporary(value.id, 0) << " = "
+                 << convert(bits, operand) << ";\n";
         }
-        if (value.atomic == AtomicOperation::CompareExchange) {
-            out_ << "  " << reference(value.id)
-                 << " = __atomic_compare_exchange_n (" << address << ", "
-                 << reference(value.operands.at(1)) << ", "
-                 << reference(value.operands.at(2)) << ", 0, "
-                 << memory_order(value.memory_order) << ", "
-                 << memory_order(value.failure_order) << ");\n";
-            return;
+        out_ << "  ";
+        if (!store) {
+            out_ << (compare ? reference(value.id) : temporary(value.id, load ? 0 : 1))
+                 << " = ";
         }
-        std::string builtin;
-        switch (value.atomic) {
-        case AtomicOperation::Exchange: builtin = "__atomic_exchange_n"; break;
-        case AtomicOperation::FetchAdd: builtin = "__atomic_fetch_add"; break;
-        case AtomicOperation::FetchSub: builtin = "__atomic_fetch_sub"; break;
-        case AtomicOperation::FetchAnd: builtin = "__atomic_fetch_and"; break;
-        case AtomicOperation::FetchXor: builtin = "__atomic_fetch_xor"; break;
-        case AtomicOperation::FetchOr: builtin = "__atomic_fetch_or"; break;
-        case AtomicOperation::FetchUpdate:
-            switch (value.binary) {
-            case mir::BinaryOperation::Add:
-                builtin = "__atomic_fetch_add";
-                break;
-            case mir::BinaryOperation::Subtract:
-                builtin = "__atomic_fetch_sub";
-                break;
-            case mir::BinaryOperation::BitAnd:
-                builtin = "__atomic_fetch_and";
-                break;
-            case mir::BinaryOperation::BitXor:
-                builtin = "__atomic_fetch_xor";
-                break;
-            case mir::BinaryOperation::BitOr:
-                builtin = "__atomic_fetch_or";
-                break;
-            default:
-                diagnostics_.error(value.location,
-                                   "GCC GIMPLE serialization cannot express "
-                                   "this general atomic "
-                                   "fetch-update without changing the MIR CFG");
-                return;
-            }
-            break;
-        default: break;
+        out_ << atomic_builtin(value.atomic) << '_' << types_.bytes(object)
+             << " (" << address;
+        if (compare) out_ << ", " << reference(value.operands.at(1));
+        if (!load) out_ << ", " << temporary(value.id, 0);
+        if (compare) out_ << ", _Literal (_Bool) 0";
+        out_ << ", " << order;
+        if (compare) out_ << ", " << memory_order(value.failure_order);
+        out_ << ");\n";
+        if (!compare && !store) {
+            out_ << "  " << reference(value.id) << " = "
+                 << convert(types_.name(value.type), temporary(value.id, load ? 0 : 1))
+                 << ";\n";
         }
-        out_ << "  " << reference(value.id) << " = " << builtin << " ("
-             << address << ", " << reference(value.operands.at(1)) << ", "
-             << memory_order(value.memory_order) << ");\n";
     }
 
     void emit_value(const mir::ManagedValue& value) {
@@ -1094,12 +1085,20 @@ private:
                  << ";\n";
             return;
         }
+        // GCC parses &symbol as a complete RHS. Materialize address values
+        // once so casts, comparisons and pointer arithmetic can use an SSA name.
+        if (value.kind == ValueKind::SlotAddress || value.kind == ValueKind::GlobalAddress ||
+            value.kind == ValueKind::FunctionAddress) {
+            out_ << "  " << reference(value.id) << " = &";
+            if (value.kind == ValueKind::SlotAddress) out_ << slot_name(*value.slot);
+            else if (value.kind == ValueKind::GlobalAddress) out_ << object_identifier(*value.object);
+            else out_ << function_identifier(*value.callee);
+            out_ << ";\n";
+            return;
+        }
         if (value.kind == ValueKind::VoidValue ||
             value.kind == ValueKind::ConstantInteger ||
             value.kind == ValueKind::LabelAddress ||
-            value.kind == ValueKind::SlotAddress ||
-            value.kind == ValueKind::GlobalAddress ||
-            value.kind == ValueKind::FunctionAddress ||
             value.kind == ValueKind::Phi) {
             return;
         }
@@ -1114,7 +1113,7 @@ private:
                 hir_.type(function_.values.at(base.value).type);
             const auto element = pointer.pointee.value_or(value.type);
             auto offset = reference(index);
-            if (!temporaries_.at(value.id.value).empty()) {
+            if (!size_index(index)) {
                 offset = temporary(value.id, 0);
                 out_ << "  " << offset << " = (cross_gimple_size) "
                      << reference(index) << ";\n";
@@ -1305,12 +1304,10 @@ private:
                     "GCC GIMPLE serialization cannot guarantee a Cross musttail transfer");
             }
             if (!value.callee &&
-                (!value.call_signature || value.operands.empty() ||
-                 hir_.type(*value.call_signature).function->variadic)) {
+                (!value.call_signature || value.operands.empty())) {
                 diagnostics_.error(
                     value.location,
-                    "GCC GIMPLE serialization of indirect variadic calls is "
-                    "not implemented");
+                    "GCC GIMPLE indirect call lacks its target or signature");
                 return;
             }
             out_ << "  ";
@@ -1320,7 +1317,7 @@ private:
             if (value.callee) {
                 out_ << function_identifier(*value.callee) << " (";
             } else {
-                out_ << indirect_call_helper(*value.call_signature) << " ("
+                out_ << indirect_call_helper(value) << " ("
                      << reference(value.operands.front())
                      << (value.call_arguments.empty() ? "" : ", ");
             }
@@ -1442,12 +1439,7 @@ private:
             return;
         }
         if (value.kind == ValueKind::Cast) {
-            auto operand = reference(value.operands.front());
-            if (auxiliary_.at(value.id.value)) {
-                out_ << "  " << auxiliary_reference(value.id) << " = "
-                     << operand << ";\n";
-                operand = auxiliary_reference(value.id);
-            }
+            const auto operand = reference(value.operands.front());
             out_ << "  " << reference(value.id) << " = ";
             if (value.cast == mir::CastOperation::Reinterpret) {
                 out_ << "__VIEW_CONVERT <" << types_.name(value.type) << ">("
@@ -1693,6 +1685,7 @@ public:
         emit_rotate_helpers(out);
         emit_floating_division_helpers(out);
         emit_minmax_helpers(out);
+        emit_atomic_update_helpers(out);
         emit_indirect_call_helpers(out);
         emit_function_declarations(out);
         emit_object_declarations(out);
@@ -1734,7 +1727,8 @@ private:
             }
         }
         for (const auto& object : data_.objects) {
-            types_.require(object.type);
+            if (object.initializer != data::InitializerKind::Aggregate)
+                types_.require(object.type);
         }
         for (const auto& function : managed_.functions) {
             types_.require(function.result_type);
@@ -1812,46 +1806,74 @@ private:
         if (!used.empty()) out << '\n';
     }
 
-    void emit_indirect_call_helpers(std::ostringstream& out) const {
-        std::vector<hir::TypeId> signatures;
+    // A general read-modify-write retries from the bits observed by the
+    // failed compare-exchange. The address and RHS are evaluated once.
+    void emit_atomic_update_helpers(std::ostringstream& out) const {
+        std::set<std::string> emitted;
         for (const auto& function : managed_.functions) {
             for (const auto& value : function.values) {
-                if (value.kind != mir::ValueKind::Call || value.callee ||
-                    !value.call_signature ||
-                    hir_.type(*value.call_signature).function->variadic ||
-                    std::find(signatures.begin(), signatures.end(),
-                              *value.call_signature) != signatures.end()) {
-                    continue;
+                if (value.kind != mir::ValueKind::Atomic ||
+                    value.atomic != mir::AtomicOperation::FetchUpdate) continue;
+                const auto name = atomic_update_helper(value);
+                if (!emitted.insert(name).second) continue;
+                const auto type = types_.name(value.type);
+                const auto bytes = types_.bytes(value.type);
+                const auto bits = types_.integer_domain_name(value.type, IntegerDomain::Unsigned);
+                const auto domain = integer_domain(value.binary, true);
+                auto operand = type;
+                if (!types_.is_floating(value.type) && domain != IntegerDomain::None) {
+                    operand = types_.integer_domain_name(value.type, domain);
+                    // C promotes narrow operands to signed int before multiplying.
+                    if (value.binary == mir::BinaryOperation::Multiply && bytes < 4)
+                        operand = "unsigned int";
                 }
-                signatures.push_back(*value.call_signature);
+                out << "static __attribute__((always_inline, artificial)) inline "
+                    << type << ' ' << name << "(volatile void *p, " << type
+                    << " rhs, int order, int failure) {\n"
+                    << "  union { " << type << " value; " << bits << " bits; } old, next;\n"
+                    << "  old.bits = __atomic_load_" << bytes << "(p, 0);\n"
+                    << "  do { next.value = (" << operand << ")old.value "
+                    << binary_operator(value.binary) << " (" << operand << ")rhs; }\n"
+                    << "  while (!__atomic_compare_exchange_" << bytes
+                    << "(p, &old.bits, next.bits, 0, order, failure));\n"
+                    << "  return old.value;\n}\n";
             }
         }
-        std::sort(signatures.begin(), signatures.end(),
-                  [](hir::TypeId left, hir::TypeId right) {
-                      return left.value < right.value;
-                  });
-        for (const auto id : signatures) {
-            const auto& signature = *hir_.type(id).function;
-            const bool result = !types_.is_void(signature.result_type);
-            out << "static __attribute__((always_inline, artificial)) inline "
-                << types_.name(signature.result_type) << ' '
-                << indirect_call_helper(id) << '(' << types_.name(id)
-                << " *target";
-            for (std::size_t index = 0; index < signature.parameters.size();
-                 ++index) {
-                out << ", " << types_.name(signature.parameters[index].type)
-                    << (parameter_cell(signature.parameters[index]) ? " *"
-                                                                    : "")
-                    << " arg" << index;
+    }
+
+    void emit_indirect_call_helpers(std::ostringstream& out) const {
+        std::set<std::string> emitted;
+        for (const auto& function : managed_.functions) {
+            for (const auto& call : function.values) {
+                if (call.kind != mir::ValueKind::Call || call.callee ||
+                    !call.call_signature) continue;
+                const auto helper = indirect_call_helper(call);
+                if (!emitted.insert(helper).second) continue;
+                const auto id = *call.call_signature;
+                const auto& signature = *hir_.type(id).function;
+                out << "static __attribute__((always_inline, artificial)) inline "
+                    << types_.name(signature.result_type) << ' ' << helper << '('
+                    << types_.name(id) << " *target";
+                for (std::size_t i = 0; i < call.call_arguments.size(); ++i) {
+                    out << ", ";
+                    if (i < signature.parameters.size()) {
+                        const auto& parameter = signature.parameters[i];
+                        out << types_.parameter_name(parameter);
+                        if (parameter_cell(parameter)) out << " *";
+                    } else {
+                        out << types_.name(call.call_arguments[i].type);
+                    }
+                    out << " arg" << i;
+                }
+                out << ") { " << (types_.is_void(signature.result_type) ? "" : "return ")
+                    << "target(";
+                for (std::size_t i = 0; i < call.call_arguments.size(); ++i) {
+                    out << (i == 0 ? "" : ", ") << "arg" << i;
+                }
+                out << "); }\n";
             }
-            out << ") { " << (result ? "return " : "") << "target(";
-            for (std::size_t index = 0; index < signature.parameters.size();
-                 ++index) {
-                out << (index == 0 ? "" : ", ") << "arg" << index;
-            }
-            out << "); }\n";
         }
-        if (!signatures.empty()) out << '\n';
+        if (!emitted.empty()) out << '\n';
     }
 
     // C fmin/fmax may choose either equal zero or quiet a signaling NaN.
@@ -1982,7 +2004,7 @@ private:
              ++index) {
             if (index != 0) out << ", ";
             const auto& parameter = function.parameters[index];
-            out << types_.name(parameter.type);
+            out << types_.parameter_name(parameter);
             if (parameter_cell(parameter)) out << " *";
             out << " arg" << index;
         }
@@ -2073,13 +2095,23 @@ private:
         return result + "))";
     }
 
-    void emit_object_declarations(std::ostringstream& out) const {
+    std::string object_storage_type(const data::Object& object) const {
+        if (object.initializer == data::InitializerKind::Aggregate)
+            return "struct cross_image_" + std::to_string(object.source.value);
+        return types_.storage_name(object.type);
+    }
+
+    void emit_object_declarations(std::ostringstream& out) {
         for (const auto& object : data_.objects) {
             const auto& entity = hir_.object(object.source);
+            if (object.initializer == data::InitializerKind::Aggregate) {
+                out << object_storage_type(object) << " { "
+                    << aggregate_image(object, true) << "} __attribute__((packed));\n";
+            }
             out << object_prefix(
                        object, entity, true,
                        raw_assembly_.owns(object.source))
-                << types_.storage_name(object.type) << ' '
+                << object_storage_type(object) << ' '
                 << object_identifier(object.source) << " __asm__("
                 << c_string(entity.link_symbol) << ')'
                 << object_attributes(object, entity) << ";\n";
@@ -2111,9 +2143,8 @@ private:
         return "0.0";
     }
 
-    std::string address_initializer(const data::Object& object) {
-        if (!object.address) return "0";
-        const auto& address = *object.address;
+    std::string address_initializer(const data::AddressConstant& address,
+                                    const SourceLocation& location) {
         std::string target;
         if (address.kind == data::AddressKind::Object && address.object) {
             target = '&' + object_identifier(*address.object);
@@ -2122,128 +2153,60 @@ private:
             target = '&' + function_identifier(*address.function);
         } else if (address.kind == data::AddressKind::Label) {
             diagnostics_.error(
-                object.location,
+                location,
                 "GCC GIMPLE serialization cannot place a local-label "
                 "address in static data");
             return "0";
         } else {
-            diagnostics_.error(object.location,
+            diagnostics_.error(location,
                                "data IR address constant has no target");
             return "0";
         }
         if (address.addend != 0) {
+            const auto addend = static_cast<std::uint64_t>(address.addend);
             target = "((unsigned char *)" + target +
                      (address.addend > 0 ? " + " : " - ") +
-                     std::to_string(std::abs(address.addend)) + ')';
+                     std::to_string(address.addend < 0 ? 0 - addend : addend) + ')';
         }
-        return '(' + types_.name(object.type) + ") " + target;
+        return target;
     }
 
-    // An aggregate is rebuilt from its bytes by type; records are opaque
-    // byte structures here, so an address inside one has no C form.
-    std::string aggregate_value(const data::Object& object, hir::TypeId id,
-                                std::uint64_t offset) {
-        if (types_.padding(id) != 0) {
-            return "{ " + aggregate_value_unpadded(object, id, offset) +
-                   ", {0} }";
-        }
-        return aggregate_value_unpadded(object, id, offset);
-    }
-
-    std::string aggregate_value_unpadded(const data::Object& object,
-                                         hir::TypeId id,
-                                         std::uint64_t offset) {
-        const auto& type = hir_.type(id);
-        const auto size = types_.stride(id);
-        for (const auto& relocation : object.relocations) {
-            if (relocation.offset < offset ||
-                relocation.offset >= offset + size) {
-                continue;
-            }
-            if (relocation.offset == offset &&
-                type.kind == hir::Type::Kind::Pointer) {
-                data::Object scalar = object;
-                scalar.type = id;
-                scalar.address = relocation.address;
-                return address_initializer(scalar);
-            }
-            if (type.kind != hir::Type::Kind::Array) {
-                diagnostics_.error(object.location,
-                                   "GCC GIMPLE serialization cannot place an "
-                                   "address inside a record initializer");
-                return "{0}";
-            }
-        }
-        switch (type.kind) {
-        case hir::Type::Kind::Array:
-        case hir::Type::Kind::Vector: {
-            if (!type.element) break;
-            const auto stride = types_.stride(*type.element);
-            std::string result = "{";
-            for (std::uint64_t index = 0; index < type.lanes; ++index) {
-                if (index != 0) result += ", ";
-                result += aggregate_value(object, *type.element,
-                                          offset + index * stride);
-            }
-            return result + '}';
-        }
-        case hir::Type::Kind::Record: {
-            std::string result = "{{";
-            for (std::uint64_t index = 0; index < std::max<std::uint64_t>(1, size);
-                 ++index) {
-                if (index != 0) result += ", ";
-                result += std::to_string(static_cast<unsigned>(
-                    offset + index < object.bytes.size()
-                        ? object.bytes[offset + index]
-                        : 0U));
-            }
-            return result + "}}";
-        }
-        case hir::Type::Kind::Pointer:
-        case hir::Type::Kind::Builtin: {
-            const auto bytes = types_.bytes(id);
-            if (bytes > 8) {
-                diagnostics_.error(object.location,
-                                   "GCC GIMPLE serialization does not yet "
-                                   "encode 128-bit or f80 members of an "
-                                   "aggregate static initializer");
-                return "0";
-            }
-            std::uint64_t bits = 0;
-            for (unsigned index = 0; index < bytes; ++index) {
-                const auto position =
-                    data_.byte_order == ByteOrder::Little
-                        ? offset + index
-                        : offset + bytes - 1 - index;
-                const auto byte = position < object.bytes.size()
-                                      ? object.bytes[position]
-                                      : 0U;
-                bits |= static_cast<std::uint64_t>(byte) << (8 * index);
-            }
-            if (types_.is_floating(id)) {
-                std::ostringstream out;
-                out << std::hexfloat;
-                if (bytes == 4) {
-                    const auto value =
-                        std::bit_cast<float>(static_cast<std::uint32_t>(bits));
-                    if (!std::isfinite(value)) break;
-                    out << value << 'f';
-                } else {
-                    const auto value = std::bit_cast<double>(bits);
-                    if (!std::isfinite(value)) break;
-                    out << value;
+    // Keep the Data IR byte image in target order. Each relocation occupies
+    // an unaligned pointer field; __MEM accesses retain their MIR value type.
+    std::string aggregate_image(const data::Object& object, bool declaration) {
+        std::ostringstream out;
+        std::size_t offset = 0;
+        auto bytes_to = [&](std::size_t end) {
+            if (offset == end) return;
+            if (declaration) {
+                out << "unsigned char bytes" << offset << '[' << end - offset << "]; ";
+            } else {
+                out << '{';
+                for (auto i = offset; i < end; ++i) {
+                    if (i != offset) out << ", ";
+                    out << static_cast<unsigned>(object.bytes[i]);
                 }
-                return out.str();
+                out << "}, ";
             }
-            return '(' + types_.name(id) + ") " + std::to_string(bits) +
-                   (bits > 0x7fffffffffffffffULL ? "ULL" : "");
+            offset = end;
+        };
+        for (const auto& relocation : object.relocations) {
+            bytes_to(relocation.offset);
+            if (relocation.size * 8 != data_.address_bits) {
+                diagnostics_.error(object.location,
+                                   "GCC GIMPLE requires a pointer-sized static relocation");
+                return {};
+            }
+            if (declaration) {
+                out << "void *address" << offset << "; ";
+            } else {
+                out << "(void *) " << address_initializer(relocation.address, object.location)
+                    << ", ";
+            }
+            offset += relocation.size;
         }
-        case hir::Type::Kind::Function: break;
-        }
-        diagnostics_.error(object.location,
-                           "GCC GIMPLE serialization cannot encode this "
-                           "aggregate static initializer member");
-        return "0";
+        bytes_to(object.bytes.size());
+        return out.str();
     }
 
     std::string initializer(const data::Object& object) {
@@ -2264,7 +2227,9 @@ private:
                    (object.bits.low > 0x7fffffffffffffffULL ? "ULL" : "");
         case data::InitializerKind::Floating:
             return floating_initializer(object);
-        case data::InitializerKind::Address: return address_initializer(object);
+        case data::InitializerKind::Address:
+            return '(' + types_.name(object.type) + ") " +
+                   address_initializer(*object.address, object.location);
         case data::InitializerKind::Bytes: {
             std::string result = "{";
             for (std::size_t index = 0; index < object.bytes.size(); ++index) {
@@ -2275,7 +2240,7 @@ private:
             return result + '}';
         }
         case data::InitializerKind::Aggregate:
-            return aggregate_value(object, object.type, 0);
+            return "{ " + aggregate_image(object, false) + "}";
         }
         return "{0}";
     }
@@ -2288,7 +2253,7 @@ private:
             }
             const auto& entity = hir_.object(object.source);
             out << object_prefix(object, entity, false)
-                << types_.storage_name(object.type) << ' '
+                << object_storage_type(object) << ' '
                 << object_identifier(object.source)
                 << object_attributes(object, entity);
             const auto value = initializer(object);

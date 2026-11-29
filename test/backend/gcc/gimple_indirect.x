@@ -31,3 +31,10 @@ global u32 gimple_indirect_entry(in u32 seed) {
     sysv_binary s = sysv_add;
     return (u32)(s(1u64 << 40u32, (u64)total) - (1u64 << 40u32));
 }
+
+typedef u32 (*variadic_callback)(in u32 kind, ...) [[abi("sysv_abi")]];
+
+[[abi("ms_abi"), link_name("gimple_variadic_entry")]]
+global u32 gimple_variadic_entry(in variadic_callback f, in u8 small, in f32 real) {
+    return f(0u32) + f(1u32, small) + f(2u32, real, 40000000000u64);
+}

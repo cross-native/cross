@@ -1367,10 +1367,11 @@ and `clo` are SPECIAL functions 0x16 and 0x17, not the MIPS32 encodings.
   reinterprets it without a wrapper; see
   [language.md](language.md#function-pointers).
 - `-emit-gimple` rejects what GCC's `__GIMPLE` input cannot express or the
-  serializer does not encode, among them aggregate static initializers,
-  variadic functions and calls through a variadic function pointer, label
-  addresses, `$::patch` values, bit intrinsics that
-  compile to instructions, and `[[musttail]]` calls.
+  serializer does not encode, including variadic state in a function body,
+  label addresses, `$::patch` values, bit intrinsics that compile to
+  instructions, and `[[musttail]]` calls. It emits indirect variadic calls
+  with their argument types, atomic operations with GCC's sized built-ins,
+  and aggregate static data with the target bytes and address relocations.
 - `-emit-gimple` writes floating intrinsics with the GCC math built-ins
   for the operand type. Minima and maxima preserve the selected operand
   for equal values and NaNs.

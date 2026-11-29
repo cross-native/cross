@@ -7854,6 +7854,17 @@ if(BUILD_TESTING)
                         -P "${CMAKE_SOURCE_DIR}/test/backend/gcc/gimple_runtime.cmake")
             set_tests_properties(cross_gcc_gimple_vla PROPERTIES
                 LABELS "check.runtime;arch.x86_64;backend.gcc;feature.array;feature.frame;opt.O0;opt.O2")
+            add_test(NAME cross_gcc_gimple_atomics
+                COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc>
+                        -DGCC=${CROSS_TEST_GCC}
+                        -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/gcc/gimple_atomics.x
+                        -DHARNESS=${CMAKE_SOURCE_DIR}/test/backend/gcc/gimple_wrapv_harness.c
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/gimple-atomics
+                        -DCC_FLAGS=-mabi=ms_abi -DEXPECTED=0 -DPATTERN=__atomic_exchange_8
+                        -P "${CMAKE_SOURCE_DIR}/test/backend/gcc/gimple_runtime.cmake")
+            set_tests_properties(cross_gcc_gimple_atomics PROPERTIES
+                LABELS "check.runtime;arch.x86_64;backend.gcc;feature.atomics;opt.O0;opt.O2")
             add_test(NAME cross_gcc_gimple_aggregate
                 COMMAND "${CMAKE_COMMAND}"
                         -DCC=$<TARGET_FILE:cross_cc>

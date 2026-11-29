@@ -22,3 +22,18 @@ global u32 gimple_aggregate_entry(in u32 index) {
     if (*pointers[1] != 33u32 || pointers[0] != &targets[0]) return 5u32;
     return 0u32;
 }
+
+typedef u32 (*map)(in u32 n) [[abi("sysv_abi")]];
+[[abi("sysv_abi")]] static u32 next(in u32 n) { return n + 1u32; }
+struct reference [[packed]] { u8 tag; u32 *pointer; map transform; };
+[[link_name("gimple_reference_table")]]
+global struct reference reference_table[2] = {
+    { 17u8, &targets[2], next }, { 23u8, &targets[1], next }
+};
+
+[[link_name("gimple_wide_table")]]
+global u128 wide_table[2] = { 5u128, 0xf23456789abcdef00123456789abcdefu128 };
+[[link_name("gimple_extended_table")]]
+global f80 extended_table[2] = { -0.0f80, 0x1.0000000000000002p0f80 };
+[[link_name("gimple_quad_table")]]
+global f128 quad_table[2] = { 0.5f128, -1.25f128 };
