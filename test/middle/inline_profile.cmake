@@ -124,3 +124,30 @@ foreach(config "x86_64|call|jmp|-target;x86_64-unknown-linux-gnu"
           CALLS hot_once:scramble widen_loop:widen rare_loop:scramble
           INLINED rare_loop:pick)
 endforeach()
+
+# Each caller can afford the copy by itself. The later caller ranks first
+# across the group with samples. Ties without samples follow source order.
+set(SOURCE "${CMAKE_CURRENT_LIST_DIR}/inline_group_growth.x")
+set(profile "-fprofile-sample-use=${CMAKE_CURRENT_LIST_DIR}/inline_group_growth.prof")
+foreach(config "x86_64|call|jmp|-target;x86_64-unknown-linux-gnu"
+               "mips|jal|j|-mprofile=vr4300-o32"
+               "aarch64|bl|b|-target;aarch64-unknown-linux-gnu")
+    string(REPLACE "|" ";" fields "${config}")
+    list(POP_FRONT fields name call jump)
+    set(pattern "${call}|${jump}")
+    set(flags -O2 ${fields} -finline-growth-outside-loops=1000
+        -fno-inline-functions-called-once)
+    check(${name}-group-zero "${pattern}" FLAGS ${flags} ${profile} -finline-group-growth=0
+          CALLS earlier:expand later:expand
+          INLINED required_user:required_expand private_user:private_expand)
+    check(${name}-group-too-small "${pattern}" FLAGS ${flags} ${profile} -finline-group-growth=11
+          CALLS earlier:expand later:expand)
+    check(${name}-group-budget "${pattern}" FLAGS ${flags} ${profile} -finline-group-growth=12
+          CALLS earlier:expand INLINED later:expand required_user:required_expand)
+    check(${name}-group-unprofiled "${pattern}" FLAGS ${flags} -finline-group-growth=12
+          CALLS later:expand INLINED earlier:expand)
+    check(${name}-group-room "${pattern}" FLAGS ${flags} ${profile} -finline-group-growth=256
+          INLINED earlier:expand later:expand)
+    check(${name}-group-limits "${pattern}" FLAGS ${flags} ${profile} -finline-group-growth=256
+          -finline-limit=0 -finline-hot-limit=0 CALLS earlier:expand later:expand)
+endforeach()

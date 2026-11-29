@@ -8650,53 +8650,62 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/inline_profile.cmake")
     set_tests_properties(cross_inline_profile_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;feature.optimization;feature.calls;feature.profile;profile.o32;profile.n64;isa.vr4300;isa.mips64;opt.O2;opt.Os")
-    foreach(level O2 O3)
+    foreach(mode O2 O3 O2-budget)
+        set(level ${mode})
+        set(inline_profile_budget "")
+        if(mode STREQUAL "O2-budget")
+            set(level O2)
+            set(inline_profile_budget "-finline-group-growth=128")
+        endif()
         set(inline_profile_flags "-${level};-fno-eval-calls;-fprofile-sample-use=${inline_profile}")
-        add_test(NAME cross_inline_profile_runtime_x86_64_${level}
+        if(inline_profile_budget)
+            list(APPEND inline_profile_flags ${inline_profile_budget})
+        endif()
+        add_test(NAME cross_inline_profile_runtime_x86_64_${mode}
             COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
                 -DSOURCE=${inline_profile_source}
                 -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-profile-runtime-x86_64-${level}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-profile-runtime-x86_64-${mode}
                 -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${inline_profile_flags}"
                 -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
-        set_tests_properties(cross_inline_profile_runtime_x86_64_${level} PROPERTIES
+        set_tests_properties(cross_inline_profile_runtime_x86_64_${mode} PROPERTIES
             LABELS "check.runtime;arch.x86_64;middle;backend.native;feature.optimization;feature.calls;feature.profile;opt.${level}")
-        add_test(NAME cross_inline_profile_runtime_mips_${level}
+        add_test(NAME cross_inline_profile_runtime_mips_${mode}
             COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
                 -DSOURCE=${inline_profile_source}
                 -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-profile-runtime-mips-${level}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-profile-runtime-mips-${mode}
                 -DEXPECTED=P "-DCC_FLAGS=${inline_profile_flags}"
                 -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
-        set_tests_properties(cross_inline_profile_runtime_mips_${level} PROPERTIES
+        set_tests_properties(cross_inline_profile_runtime_mips_${mode} PROPERTIES
             LABELS "check.runtime;arch.mips;middle;backend.native;feature.optimization;feature.calls;feature.profile;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
         string(REPLACE ";" " " inline_profile_extra "${inline_profile_flags}")
-        add_test(NAME cross_inline_profile_runtime_n64_${level}
+        add_test(NAME cross_inline_profile_runtime_n64_${mode}
             COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
                 -DSOURCE=${inline_profile_source}
                 -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
                 -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
                 -DN64_ENDIAN=big "-DEXTRA_FLAGS=${inline_profile_extra}"
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-profile-runtime-n64-${level}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-profile-runtime-n64-${mode}
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
-        set_tests_properties(cross_inline_profile_runtime_n64_${level} PROPERTIES
+        set_tests_properties(cross_inline_profile_runtime_n64_${mode} PROPERTIES
             LABELS "check.runtime;arch.mips;middle;backend.native;feature.optimization;feature.calls;feature.profile;profile.n64;isa.mips64;endian.big;opt.${level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
-        add_test(NAME cross_inline_profile_runtime_aarch64_${level}
+        add_test(NAME cross_inline_profile_runtime_aarch64_${mode}
             COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
                 -DAS=$<TARGET_FILE:cross_as>
                 -DLD=$<TARGET_FILE:cross_ld>
                 -DSOURCE=${inline_profile_source}
                 -DOPT_LEVEL=-${level}
-                "-DFLAGS=-fno-eval-calls -fprofile-sample-use=${inline_profile}"
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-profile-runtime-aarch64-${level}
+                "-DFLAGS=-fno-eval-calls -fprofile-sample-use=${inline_profile} ${inline_profile_budget}"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-profile-runtime-aarch64-${mode}
                 -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
-        set_tests_properties(cross_inline_profile_runtime_aarch64_${level} PROPERTIES
+        set_tests_properties(cross_inline_profile_runtime_aarch64_${mode} PROPERTIES
             LABELS "check.runtime;arch.aarch64;middle;backend.native;feature.optimization;feature.calls;feature.profile;endian.little;opt.${level}"
             SKIP_REGULAR_EXPRESSION "skipping")
     endforeach()

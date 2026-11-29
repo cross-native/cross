@@ -870,6 +870,8 @@ struct TargetCostModel {
     // Keep forward byte copy and fill as native operations where the target
     // has a more compact form than the portable loop.
     bool (*select_memory_intrinsics)(const CompilerOptions&){};
+    // Estimated bytes per instruction of growth before instruction selection.
+    unsigned inline_instruction_bytes{4};
 };
 
 // Direct typed instruction-memory addressing. These are encoding constraints,

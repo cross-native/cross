@@ -789,6 +789,10 @@ std::span<const OptionDefinition> common_option_definitions() {
          std::uint64_t{0}, {}, 0, 1048576, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,
          "estimated instructions of a callee inlined at a call that a sample profile shows hot"},
+        {"f.inline-group-growth", {}, OptionValueKind::Unsigned,
+         false, {}, 0, ~std::uint64_t{}, OptionCategory::Optimization, true,
+         OptionImplementation::Implemented,
+         "maximum estimated code growth in bytes from ordinary inlining in one compilation group"},
         {"f.inline-cold-ws-permille", {}, OptionValueKind::Unsigned,
          std::uint64_t{0}, {}, 0, 1000, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,
@@ -1324,6 +1328,10 @@ bool resolve_registered_options(
         resolved_unsigned(options, "f.inline-once-growth", 100));
     options.inline_hot_limit = static_cast<unsigned>(
         resolved_unsigned(options, "f.inline-hot-limit", 0));
+    options.inline_group_growth.reset();
+    if (const auto* growth = find_resolved_option(options, "f.inline-group-growth"))
+        if (const auto* bytes = std::get_if<std::uint64_t>(&growth->value))
+            options.inline_group_growth = *bytes;
     options.inline_cold_ws_permille = static_cast<unsigned>(
         resolved_unsigned(options, "f.inline-cold-ws-permille", 0));
     options.omit_frame_pointer =

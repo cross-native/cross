@@ -11312,32 +11312,89 @@ void inline_managed_calls(ManagedModule& module,
             diagnostics.error(location, message);
     };
 
-    for (auto& caller : module.functions) {
+    struct Frame {
+        hir::FunctionId function;
+        std::uint32_t parent{};
+    };
+    struct Caller {
+        ManagedFunction& body;
+        std::ptrdiff_t size;
+        std::size_t expanded_units{};
+        std::vector<Frame> frames;
+        std::vector<std::uint32_t> frame_of;
+        std::vector<BlockId> layout;
+        std::unordered_map<std::uint32_t, std::string> failures;
+        std::vector<unsigned> loop_depth;
+        bool changed{};
+
+        Caller(ManagedFunction& body, std::ptrdiff_t size) : body(body), size(size) {}
+    };
+    struct Candidate {
+        std::size_t caller{};
+        std::uint32_t block;
+        std::size_t position;
+        std::size_t cost;
+        std::size_t own;
+        bool mandatory;
+        bool hot;
+        std::uint64_t bytes{};
+        std::uint64_t benefit{};
+    };
+    const auto budget = data_module ? options.inline_group_growth : std::nullopt;
+    auto remaining = budget.value_or(0);
+    const auto no_body = module.functions.size();
+    std::vector<std::size_t> body_index(hir_module.functions.size(), no_body);
+    for (std::size_t i = 0; i < module.functions.size(); ++i)
+        body_index[module.functions[i].source.value] = i;
+    const auto find_body = [&](hir::FunctionId id) -> const ManagedFunction* {
+        const auto index = body_index[id.value];
+        return index == no_body ? nullptr : &module.functions[index];
+    };
+    const auto initialize = [&](ManagedFunction& caller) {
+        Caller state{caller, static_cast<std::ptrdiff_t>(
+                                inline_cost(caller, hir_module, subtarget, options))};
+        if (!budget) {
+            state.frames.push_back({caller.source});
+            state.frame_of.resize(caller.values.size());
+        }
+        return state;
+    };
+    const auto loop_depth = [](Caller& state, std::uint32_t block) {
+        if (state.loop_depth.empty()) {
+            const DominatorTree dominators(state.body);
+            const LoopForest forest(state.body, dominators);
+            state.loop_depth.resize(state.body.blocks.size());
+            for (const auto& loop : forest.loops())
+                for (const auto member : loop.blocks) ++state.loop_depth[member];
+        }
+        return state.loop_depth[block];
+    };
+    const auto evaluate = [&](Caller& state, std::uint32_t block_index,
+                              std::size_t position, bool required_only)
+        -> std::optional<Candidate> {
+        auto& caller = state.body;
+        const auto call_id = caller.blocks[block_index].values[position];
+        const auto& call = caller.values[call_id.value];
+        if (call.kind != ValueKind::Call || !call.callee) return std::nullopt;
         const auto& caller_entity = hir_module.function(caller.source);
+        const auto& entity = hir_module.function(*call.callee);
+        const auto* callee = find_body(*call.callee);
         const bool naked = caller_entity.naked;
-        // The callers of a function that they must inline decide what its
-        // body inlines, where its loops and their size are known.
         const bool deferred = has_function_attribute(caller_entity, "always_inline");
-        // The caller's estimated size, which grows with what it inlines. A
-        // caller larger than -finline-large-function pays for a callee in
-        // proportion to its size.
-        auto size = static_cast<std::ptrdiff_t>(inline_cost(caller, hir_module, subtarget, options));
         const auto weighted = [&](std::size_t value) {
-            const auto current = static_cast<std::size_t>(std::max<std::ptrdiff_t>(size, 0));
+            const auto current = static_cast<std::size_t>(std::max<std::ptrdiff_t>(state.size, 0));
             return current > large ? value * current / large : value;
         };
-        // Each inlined body is a frame naming its callee and the frame that
-        // called it; frame 0 is the caller's own body. A call never inlines a
-        // function of its own frame chain, which also ends call cycles.
-        struct Frame {
-            hir::FunctionId function;
-            std::uint32_t parent{};
-        };
-        std::vector<Frame> frames{{caller.source}};
-        std::vector<std::uint32_t> frame_of(caller.values.size());
-        const auto recursive = [&](std::uint32_t frame, hir::FunctionId callee) {
-            for (;; frame = frames[frame].parent) {
-                if (frames[frame].function == callee) return true;
+        const auto recursive = [&](ValueId id, hir::FunctionId target) {
+            if (budget) {
+                if (caller.source == target) return true;
+                for (auto site = caller.values[id.value].inline_site; site;
+                     site = caller.inline_sites[site->value].parent)
+                    if (caller.inline_sites[site->value].callee == target) return true;
+                return false;
+            }
+            for (auto frame = state.frame_of[id.value];; frame = state.frames[frame].parent) {
+                if (state.frames[frame].function == target) return true;
                 if (frame == 0) return false;
             }
         };
@@ -11347,146 +11404,150 @@ void inline_managed_calls(ManagedModule& module,
             return has_function_attribute(entity, "always_inline") ||
                    (naked && has_function_attribute(entity, "raw_inline"));
         };
-        // Whether inlining `inlined` at `frame` would bring in, directly or
-        // through required inlining, a required call to a function of the
-        // resulting frame chain, which could not be inlined there.
+        // A required call introduced at this site cannot target a function
+        // already on the resulting inline chain.
         const auto leaves_recursive_requirement = [&](hir::FunctionId inlined,
-                                                      std::uint32_t frame) {
+                                                      ValueId id) {
             std::vector<hir::FunctionId> pending{inlined};
             std::unordered_set<std::uint32_t> seen{inlined.value};
             while (!pending.empty()) {
-                const auto* body = module.find(pending.back());
+                const auto* body = find_body(pending.back());
                 pending.pop_back();
                 if (!body) continue;
                 for (const auto& value : body->values) {
                     if (!required(value)) continue;
-                    if (*value.callee == inlined || recursive(frame, *value.callee)) return true;
+                    if (*value.callee == inlined || recursive(id, *value.callee)) return true;
                     if (seen.insert(value.callee->value).second) pending.push_back(*value.callee);
                 }
             }
             return false;
         };
-        // Inlined blocks follow their call site.
-        std::vector<BlockId> layout;
-        for (const auto& block : caller.blocks) layout.push_back(block.id);
-        std::unordered_map<std::uint32_t, std::string> failures;
-        std::size_t expanded_units = 0;
-        bool changed = false;
-        // The blocks of the caller's loops, after the latest inlining.
-        std::vector<bool> looped;
-        const auto in_loop = [&](std::uint32_t block) {
-            if (looped.empty()) {
-                const DominatorTree dominators(caller);
-                const LoopForest forest(caller, dominators);
-                looped.assign(caller.blocks.size(), false);
-                for (const auto& loop : forest.loops())
-                    for (const auto member : loop.blocks) looped[member] = true;
-            }
-            return looped[block];
-        };
-
-        for (std::uint32_t block_index = 0;
-             block_index < caller.blocks.size(); ++block_index) {
-            for (std::size_t position = 0;
-                 position < caller.blocks[block_index].values.size();) {
-                const auto call_id = caller.blocks[block_index].values[position];
-                const auto& call = caller.values[call_id.value];
-                if (call.kind != ValueKind::Call || !call.callee) {
-                    ++position;
-                    continue;
-                }
-                const auto& entity = hir_module.function(*call.callee);
-                const auto* callee = module.find(*call.callee);
-                // A naked function admits only raw-compatible inlining.
-                const bool mandatory =
-                    has_function_attribute(entity, "always_inline") ||
-                    (naked && has_function_attribute(entity, "raw_inline"));
-                if (!callee || has_function_attribute(entity, "noinline") ||
-                    (!mandatory && (!options.inline_functions || naked))) {
-                    ++position;
-                    continue;
-                }
-                auto blocker =
-                    call.must_tail ? std::optional<std::string>(
-                                         "the call is a musttail call")
-                    : recursive(frame_of[call_id.value], *call.callee)
-                        ? std::optional<std::string>("the call is recursive")
-                        : inline_blocker(*callee, entity, caller_entity, hir_module,
-                                         options.floating_environment, naked, mandatory);
-                if (blocker) {
-                    if (mandatory) failures.emplace(call_id.value, std::move(*blocker));
-                    ++position;
-                    continue;
-                }
-                const auto cost = inline_cost(*callee, hir_module, subtarget, options,
-                                              known_arguments(caller, call, hir_module));
-                const auto own = call_cost(call);
-                const auto growth = inline_growth(caller, *callee, call, cost, own, hir_module);
-                // What inlining the callee at each of its calls adds to the
-                // group, less its body when nothing else keeps it.
-                auto overall = growth;
-                if (sites) {
-                    overall = growth * static_cast<std::ptrdiff_t>(
-                                           std::max(1U, sites->calls[call.callee->value])) -
-                              (sites->kept[call.callee->value] ? 0
-                                                               : static_cast<std::ptrdiff_t>(cost));
-                }
-                const std::size_t hint =
-                    entity.definition && entity.definition->inline_hint ? 2 : 1;
-                const auto sampled = mandatory || !module.sample_profile
-                    ? std::nullopt : sampled_call_count(module, caller, call, hir_module);
-                const bool hot = hot_limit && hot_count && sampled && *sampled >= hot_count;
-                const bool cold = sampled && (*sampled == 0 || *sampled < cold_count);
-                // Like a frame of its own, an inlined variable-length array
-                // is released at the call's end; only a mandatory call pays
-                // for the dynamic frame this gives the caller. A call outside
-                // every loop runs at most once per call of its caller, so
-                // inlining it saves no more than the call itself: it is
-                // inlined when it adds little at its call, or when its callee
-                // adds little at all of its calls.
-                if (!mandatory &&
-                    (deferred ||
-                     leaves_recursive_requirement(*call.callee, frame_of[call_id.value]) ||
-                     (cold && growth > 0 && (cold_ws || overall > 0)) ||
-                     weighted(cost) > (hot ? std::max(hot_limit, ordinary_limit)
-                                           : ordinary_limit) * hint ||
-                     (!hot && expanded_units + cost > expansion_limit) ||
-                     allocates_dynamic_stack(*callee) ||
-                     (!hot && growth > 0 &&
-                      weighted(static_cast<std::size_t>(growth)) > outside_limit * hint &&
-                      overall > 0 &&
-                      weighted(static_cast<std::size_t>(overall)) > callee_limit * hint &&
-                      !in_loop(block_index)))) {
-                    ++position;
-                    continue;
-                }
-                const auto frame = static_cast<std::uint32_t>(frames.size());
-                frames.push_back({*call.callee, frame_of[call_id.value]});
-                const auto added = inline_call(caller, {block_index}, position,
-                                               *callee, hir_module);
-                frame_of.resize(caller.values.size(), frame);
-                layout.insert(std::find(layout.begin(), layout.end(),
-                                        BlockId{block_index}) + 1,
-                              added.begin(), added.end());
-                changed = true;
-                looped.clear();
-                size += static_cast<std::ptrdiff_t>(cost) - static_cast<std::ptrdiff_t>(own);
-                if (sites) {
-                    --sites->calls[callee->source.value];
-                    for (const auto& block : callee->blocks)
-                        for (const auto id : block.values)
-                            if (const auto& value = callee->values[id.value];
-                                value.kind == ValueKind::Call && value.callee)
-                                ++sites->calls[value.callee->value];
-                }
-                // Required inlining makes the body that ordinary inlining
-                // starts from, as GCC's early inlining of always_inline
-                // functions does.
-                if (!mandatory && !hot) expanded_units += cost;
-                // The inserted body can itself contain profitable calls.
-            }
+        const bool mandatory = required(call);
+        if (!callee || has_function_attribute(entity, "noinline") ||
+            (!mandatory && (required_only || !options.inline_functions || naked)))
+            return std::nullopt;
+        auto blocker = call.must_tail ? std::optional<std::string>("the call is a musttail call")
+            : recursive(call_id, *call.callee) ? std::optional<std::string>("the call is recursive")
+            : inline_blocker(*callee, entity, caller_entity, hir_module,
+                             options.floating_environment, naked, mandatory);
+        if (blocker) {
+            if (mandatory) state.failures.emplace(call_id.value, std::move(*blocker));
+            return std::nullopt;
         }
+        const auto cost = inline_cost(*callee, hir_module, subtarget, options,
+                                      known_arguments(caller, call, hir_module));
+        const auto own = call_cost(call);
+        const auto growth = inline_growth(caller, *callee, call, cost, own, hir_module);
+        // What inlining the callee at each of its calls adds to the
+        // group, less its body when nothing else keeps it.
+        auto overall = growth;
+        if (sites) {
+            overall = growth * static_cast<std::ptrdiff_t>(
+                                   std::max(1U, sites->calls[call.callee->value])) -
+                      (sites->kept[call.callee->value] ? 0
+                                                       : static_cast<std::ptrdiff_t>(cost));
+        }
+        const std::size_t hint =
+            entity.definition && entity.definition->inline_hint ? 2 : 1;
+        const auto sampled = mandatory || !module.sample_profile
+            ? std::nullopt : sampled_call_count(module, caller, call, hir_module);
+        const bool hot = hot_limit && hot_count && sampled && *sampled >= hot_count;
+        const bool cold = sampled && (*sampled == 0 || *sampled < cold_count);
+        // Like a frame of its own, an inlined variable-length array
+        // is released at the call's end; only a mandatory call pays
+        // for the dynamic frame this gives the caller. A call outside
+        // every loop runs at most once per call of its caller, so
+        // inlining it saves no more than the call itself: it is
+        // inlined when it adds little at its call, or when its callee
+        // adds little at all of its calls.
+        if (!mandatory &&
+            (deferred ||
+             leaves_recursive_requirement(*call.callee, call_id) ||
+             (cold && growth > 0 && (cold_ws || overall > 0)) ||
+             weighted(cost) > (hot ? std::max(hot_limit, ordinary_limit)
+                                   : ordinary_limit) * hint ||
+             (!hot && state.expanded_units + cost > expansion_limit) ||
+             allocates_dynamic_stack(*callee) ||
+             (!hot && growth > 0 &&
+              weighted(static_cast<std::size_t>(growth)) > outside_limit * hint &&
+              overall > 0 &&
+              weighted(static_cast<std::size_t>(overall)) > callee_limit * hint &&
+              !loop_depth(state, block_index)))) {
+            return std::nullopt;
+        }
+        Candidate candidate{0, block_index, position, cost, own, mandatory, hot};
+        if (budget && !mandatory) {
+            auto group_growth = growth;
+            // A last direct call can replace its out-of-line body.
+            if (sites->calls[call.callee->value] == 1 && !sites->kept[call.callee->value])
+                group_growth -= static_cast<std::ptrdiff_t>(
+                    inline_cost(*callee, hir_module, subtarget, options));
+            candidate.bytes = static_cast<std::uint64_t>(std::max<std::ptrdiff_t>(0, group_growth)) *
+                              subtarget.target().cost_model.inline_instruction_bytes;
+            const auto count = sampled ? *sampled :
+                std::uint64_t{1} << (3 * std::min(7U, loop_depth(state, block_index)));
+            candidate.benefit = std::min(count, std::numeric_limits<std::uint64_t>::max() / own) *
+                                own;
+        }
+        return candidate;
+    };
 
+    const auto splice = [&](Caller& state, const Candidate& candidate, bool update_sites) {
+        auto& caller = state.body;
+        const auto block_index = candidate.block;
+        const auto position = candidate.position;
+        const auto cost = candidate.cost;
+        const auto own = candidate.own;
+        const bool mandatory = candidate.mandatory;
+        const bool hot = candidate.hot;
+        const auto call_id = caller.blocks[block_index].values[position];
+        const auto* callee = find_body(*caller.values[call_id.value].callee);
+        if (state.layout.empty())
+            for (const auto& block : caller.blocks) state.layout.push_back(block.id);
+        const auto frame = static_cast<std::uint32_t>(state.frames.size());
+        if (!budget) state.frames.push_back({callee->source, state.frame_of[call_id.value]});
+        const auto added = inline_call(caller, {block_index}, position,
+                                       *callee, hir_module);
+        if (!budget) state.frame_of.resize(caller.values.size(), frame);
+        state.layout.insert(std::find(state.layout.begin(), state.layout.end(),
+                                BlockId{block_index}) + 1,
+                      added.begin(), added.end());
+        state.changed = true;
+        state.loop_depth.clear();
+        state.size += static_cast<std::ptrdiff_t>(cost) - static_cast<std::ptrdiff_t>(own);
+        if (sites && update_sites) {
+            --sites->calls[callee->source.value];
+            for (const auto& block : callee->blocks)
+                for (const auto id : block.values)
+                    if (const auto& value = callee->values[id.value];
+                        value.kind == ValueKind::Call && value.callee)
+                        ++sites->calls[value.callee->value];
+        }
+        // Required inlining makes the body that ordinary inlining
+        // starts from, as GCC's early inlining of always_inline
+        // functions does.
+        if (!mandatory && !hot) state.expanded_units += cost;
+    };
+    const auto compact = [](Caller& state) {
+        if (!state.changed) return;
+        auto& caller = state.body;
+        reorder_blocks(caller, state.layout);
+        prune_unreachable_blocks(caller);
+        compact_effects(caller);
+        compact_managed_values(caller);
+        state.layout.clear();
+        state.loop_depth.clear();
+        state.changed = false;
+    };
+    const auto initial_walk = [&](Caller& state) {
+        auto& caller = state.body;
+        const bool naked = hir_module.function(caller.source).naked;
+        for (std::uint32_t block = 0; block < caller.blocks.size(); ++block)
+            for (std::size_t position = 0; position < caller.blocks[block].values.size();)
+                if (const auto candidate = evaluate(state, block, position, budget.has_value()))
+                    splice(state, *candidate, !budget);
+                else
+                    ++position;
         for (const auto& block : caller.blocks) {
             for (const auto value_id : block.values) {
                 const auto& value = caller.values[value_id.value];
@@ -11494,8 +11555,8 @@ void inline_managed_calls(ManagedModule& module,
                 const auto* callee = value.callee
                     ? &hir_module.function(*value.callee)
                     : nullptr;
-                const auto failure = failures.find(value_id.value);
-                const auto reason = failure == failures.end()
+                const auto failure = state.failures.find(value_id.value);
+                const auto reason = failure == state.failures.end()
                     ? std::string()
                     : ": " + failure->second;
                 if (naked && callee && has_function_attribute(*callee, "raw_inline")) {
@@ -11515,12 +11576,97 @@ void inline_managed_calls(ManagedModule& module,
                 }
             }
         }
-        if (changed) {
-            reorder_blocks(caller, layout);
-            prune_unreachable_blocks(caller);
-            compact_effects(caller);
-            compact_managed_values(caller);
+        compact(state);
+    };
+
+    if (!budget) {
+        for (auto& caller : module.functions) {
+            auto state = initialize(caller);
+            initial_walk(state);
         }
+        return;
+    }
+
+    std::vector<Caller> callers;
+    callers.reserve(module.functions.size());
+    for (auto& caller : module.functions) {
+        auto state = initialize(caller);
+        initial_walk(state);
+        callers.push_back(std::move(state));
+    }
+    if (!options.inline_functions) return;
+
+    // Required inlining and pruning can erase calls along with dead blocks.
+    // From here on refresh the reverse call graph as bodies change.
+    sites = count_call_sites(module, hir_module, *data_module);
+    std::vector<std::set<std::size_t>> called_by(hir_module.functions.size());
+    const auto better = [](const Candidate& a, const Candidate& b) {
+        if ((a.bytes == 0) != (b.bytes == 0)) return a.bytes == 0;
+        const auto left = multiply(UInt128{a.benefit}, UInt128{std::max<std::uint64_t>(1, b.bytes)});
+        const auto right = multiply(UInt128{b.benefit}, UInt128{std::max<std::uint64_t>(1, a.bytes)});
+        if (left != right) return right < left;
+        return std::tie(a.caller, a.block, a.position) < std::tie(b.caller, b.block, b.position);
+    };
+    std::set<Candidate, decltype(better)> queue(better);
+    std::vector<std::optional<Candidate>> queued(callers.size());
+    const auto refresh = [&](std::size_t index) {
+        auto& best = queued[index];
+        if (best) queue.erase(*best);
+        best.reset();
+        auto& state = callers[index];
+        const auto source = state.body.source.value;
+        if (!sites->kept[source] && !sites->calls[source]) return;
+        for (const auto& block : state.body.blocks) {
+            for (std::size_t pos = 0; pos < block.values.size(); ++pos) {
+                const auto& call = state.body.values[block.values[pos].value];
+                if (call.kind != ValueKind::Call || !call.callee) continue;
+                called_by[call.callee->value].insert(index);
+                auto candidate = evaluate(state, block.id.value, pos, false);
+                if (!candidate || candidate->mandatory || candidate->bytes > remaining) continue;
+                candidate->caller = index;
+                if (!best || better(*candidate, *best)) best = *candidate;
+            }
+        }
+        if (best) queue.insert(*best);
+    };
+
+    for (std::size_t i = 0; i < callers.size(); ++i) refresh(i);
+    while (!queue.empty()) {
+        const auto next = *queue.begin();
+        if (next.bytes > remaining) {
+            refresh(next.caller);
+            continue;
+        }
+        auto& state = callers[next.caller];
+        const auto index = state.body.source.value;
+        auto& edges = sites->edges[index];
+        std::map<std::uint32_t, int> changed_counts;
+        for (const auto id : edges) --changed_counts[id.value];
+        edges.clear();
+        // The budget traversal recounts the actual remaining edges after pruning.
+        splice(state, next, false);
+        compact(state);
+        remaining -= next.bytes;
+        for (const auto& block : state.body.blocks)
+            for (const auto id : block.values)
+                if (const auto& value = state.body.values[id.value];
+                    value.kind == ValueKind::Call && value.callee) {
+                    edges.push_back(*value.callee);
+                    ++changed_counts[value.callee->value];
+                }
+        std::set<std::size_t> affected = called_by[index];
+        affected.insert(next.caller);
+        for (const auto [id, delta] : changed_counts) {
+            if (!delta) continue;
+            if (delta < 0)
+                sites->calls[id] -= static_cast<unsigned>(-delta);
+            else
+                sites->calls[id] += static_cast<unsigned>(delta);
+            affected.insert(called_by[id].begin(), called_by[id].end());
+            if (!sites->kept[id] && body_index[id] != no_body)
+                affected.insert(body_index[id]);
+        }
+        for (const auto caller : affected) refresh(caller);
     }
 }
 
