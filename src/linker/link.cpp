@@ -1275,7 +1275,8 @@ bool Link::run() {
             }
         }
     }
-    if (!check_undefined()) return false;
+    relax_tls();
+    if (diagnostics_.errors() || !check_undefined()) return false;
     target_->size_sections(included_sections());
     prune_records();
     // Editing .eh_frame may exclude trailing input sections, which keep
@@ -1321,7 +1322,8 @@ bool Link::run() {
     if (!check_cross_references()) return false;
     target_->finish_sections(gp());
     assign_offsets();
-    if (!write_contents()) return false;
+    finish_tls();
+    if (diagnostics_.errors() || !write_contents()) return false;
     if (!write_images()) return false;
     if (options_.executable_output && !write_executable()) return false;
     if (options_.map) write_map();

@@ -89,15 +89,11 @@ file(WRITE "${OUTPUT}/discard.ld" "SECTIONS { .text 0x40080000 : { *(.text) } /D
 link_fails(discarded "${head}\tbl gone\n\t.section .gone,\"ax\"\n\t.globl gone\ngone:\n\tret\n" "-T;${OUTPUT}/discard.ld"
            "discarded\\.o:\\(\\.text\\+0x0\\): R_AARCH64_CALL26 refers to 'gone', which is in a discarded section")
 
-# Relocations ld does not apply: general and local dynamic TLS,
-# descriptors, and initial-exec moves.
-link_fails(unsupported
-           "${head}\tadrp x0, :tlsdesc:v\n\tldr x1, [x0, :tlsdesc_lo12:v]\n\tadd x2, x2, :dtprel_lo12:v\n\tmovz x3, #:gottprel_g1:v\n\t.section .tbss,\"awT\",@nobits\n\t.globl v\nv:\n\t.zero 8\n"
-           "${text}"
-           "unsupported\\.o:\\(\\.text\\+0x0\\): unsupported R_AARCH64_TLSDESC_ADR_PAGE21 against 'v'"
-           "unsupported\\.o:\\(\\.text\\+0x4\\): unsupported R_AARCH64_TLSDESC_LD64_LO12 against 'v'"
-           "unsupported\\.o:\\(\\.text\\+0x8\\): unsupported R_AARCH64_TLSLD_ADD_DTPREL_LO12 against 'v'"
-           "unsupported\\.o:\\(\\.text\\+0xc\\): unsupported R_AARCH64_TLSIE_MOVW_GOTTPREL_G1 against 'v'")
+# A GD access may only consume the resolver call of its own sequence.
+link_fails(wrong_resolver "${head}\tadrp x0, :tlsgd:v\n\tadd x0, x0, :tlsgd_lo12:v\n\tbl unrelated\n\tnop\n\t.section .tbss,\"awT\",@nobits\nv: .zero 8\n"
+           "${text}" "expected a TLS resolver call to __tls_get_addr")
+link_fails(unsupported "${head}\tmovz x3, #:gottprel_g1:v\n\t.section .tbss,\"awT\",@nobits\nv: .zero 8\n"
+           "${text}" "unsupported R_AARCH64_TLSIE_MOVW_GOTTPREL_G1 against 'v'")
 
 # What a position-independent executable cannot hold.
 link_fails(pie_text "${head}\tret\n\t.section .rodata,\"a\"\n\t.p2align 3\n\t.xword _start\n" "-pie"

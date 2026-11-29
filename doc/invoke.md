@@ -1259,9 +1259,12 @@ their `_NC` forms, `MOVW_SABS_G0` to `G2` (which make the instruction `movz`
 or `movn` for the value's sign, as do the signed TLS moves), `ADR_GOT_PAGE`,
 `LD64_GOT_LO12_NC`, the local-exec relocations `R_AARCH64_TLSLE_*`, and the
 initial-exec relocations `TLSIE_ADR_GOTTPREL_PAGE21` and
-`TLSIE_LD64_GOTTPREL_LO12_NC`; other relocations, such as those of TLS
-descriptors, general and local dynamic TLS, `TLSIE_MOVW_GOTTPREL_*`, and
-`MOVW_PREL_*`, are diagnosed. Each relocation checks the range AAELF64
+`TLSIE_LD64_GOTTPREL_LO12_NC`. In executables, including static PIE,
+the linker relaxes GNU descriptor and general-dynamic sequences and the
+tiny and small local-dynamic sequences to local exec. General-dynamic
+resolver calls require their trailing `nop`. Module-relative moves, adds,
+loads and stores use the offset from the TLS block start. Initial-exec
+GOT-offset moves and `MOVW_PREL_*` are diagnosed. Each relocation checks the range AAELF64
 gives it (`ABS16` and `ABS32` take signed and unsigned values, where GNU ld
 takes unsigned ones) and the alignment of a scaled load or store and of a
 branch or literal target; an error names the file, section, and offset, the

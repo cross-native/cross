@@ -262,6 +262,8 @@ private:
     bool write_relocatable();
     std::string map_expression(const script::Expression& expression);
     void write_map();
+    void relax_tls();
+    void finish_tls();
     std::uint64_t entry_address();
 
     Options options_;

@@ -108,6 +108,7 @@ target_link_libraries(cross_assembler PUBLIC cross_common)
 cross_component(cross_assembler)
 
 add_library(cross_linker
+    src/linker/aarch64_tls.cpp
     src/linker/dynamic.cpp
     src/linker/eh_frame.cpp
     src/linker/input.cpp
