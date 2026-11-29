@@ -12270,7 +12270,7 @@ if(BUILD_TESTING)
     set_tests_properties(cross_runtime_bounds_trap PROPERTIES
         LABELS "check.runtime;check.compile;arch.x86_64;arch.mips;backend.native;middle;feature.array;feature.array_bounds;opt.O0;opt.O2;opt.O3")
     foreach(level O0 O2)
-        foreach(case bounds_ok bounds_past bounds_negative bounds_outer bounds_vla)
+        foreach(case bounds_ok bounds_past bounds_negative bounds_outer bounds_vla bounds_out bounds_inout)
             if(case STREQUAL "bounds_ok")
                 set(bounds_expected P)
             else()

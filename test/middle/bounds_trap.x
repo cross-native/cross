@@ -31,7 +31,20 @@ global struct holder held = {{5u32, 6u32, 7u32}, {{1u16, 2u16, 3u16}, {4u16, 5u1
     return (uptr)&table[i] - (uptr)&table[0];
 }
 
+[[noinline]] global void fill_channel(out u32 x) { x = 11u32; }
+[[noinline]] global void add_channel(inout u32 x) { x += 2u32; }
+
+[[noinline]] global u32 through_out(in u32 *p) { fill_channel(*p); return 0u32; }
+[[noinline]] global u32 through_inout(in u32 *p) { add_channel(*p); return 0u32; }
+global u32 bounds_out() { return through_out((u32 *)0uptr); }
+global u32 bounds_inout() { return through_inout((u32 *)0uptr); }
+
 global u32 bounds_ok() {
+    u32 x;
+    through_out(&x);
+    through_inout(&x);
+    fill_channel(_);
+    if (x != 13u32) return 10u32;
     if (read_table(3u32) != 4u32) return 1u32;
     if (read_signed(2i32) != 3u32) return 2u32;
     if (read_member(2u32) != 7u32) return 3u32;

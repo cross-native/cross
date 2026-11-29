@@ -1398,8 +1398,8 @@ and `clo` are SPECIAL functions 0x16 and 0x17, not the MIPS32 encodings.
 
 ## Limits on all targets
 
-- `-fbounds-trap` checks only subscripts of arrays with a known bound; it
-  does not check subscripts of pointers or `out` and `inout` channels.
+- `-fbounds-trap` checks known array bounds and null output channels.
+  Pointer subscripts have no inferred bound.
 - `-g` describes a scalar variable that the optimizer keeps in registers
   where its value is (in a register, a frame home, or as a constant), and
   frame slots that no other object shares (`-fstack-reuse`),

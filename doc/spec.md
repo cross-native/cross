@@ -4333,7 +4333,9 @@ An implementation may offer optional instrumentation that inserts inline
 checks ending in `$::trap()`, such as array-bound and output-channel checks
 under `-fbounds-trap`; an array-bound check traps when a subscript of an
 array with a known bound is negative or not less than the bound, where the
-operand of `&` may equal the bound. `no_sanitize("name")` suppresses the
+operand of `&` may equal the bound. An output-channel check traps on a
+null channel or captured destination before copy-in, copy-out, or forwarding
+the channel to a tail call. `no_sanitize("name")` suppresses the
 named instrumentation per function, optional instrumentation never applies to
 `naked` functions, and no instrumentation calls a helper.
 The bit intrinsics `$::clz` through `$::bswap` evaluate at translation time

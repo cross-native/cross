@@ -1311,6 +1311,7 @@ private:
             if (transport) {
                 copy_outs_.push_back({binding, value});
                 if (parameter.mode == ParameterMode::InOut) {
+                    require_output_channel(value, parameter.location);
                     const auto incoming =
                         load_pointer(value, parameter.location);
                     if (!incoming) failed_ = true;
@@ -1422,7 +1423,8 @@ private:
         value.type = type;
         value.kind = kind;
         current_.values.push_back(std::move(value));
-        block(*current_block_).values.push_back(id);
+        // An earlier parameter's checked copy-in can split the entry block.
+        block(kind == ValueKind::Parameter ? current_.entry : *current_block_).values.push_back(id);
         return id;
     }
 
@@ -3018,10 +3020,17 @@ private:
         current_.values[in_bounds.value].binary = one_past
             ? BinaryOperation::UnsignedLessEqual : BinaryOperation::UnsignedLess;
         current_.values[in_bounds.value].operands = {wide, limit};
+        require_bounds_condition(in_bounds, location);
+    }
+
+    void require_output_channel(ValueId pointer, SourceLocation location) {
+        if (bounds_checks_) require_bounds_condition(booleanize(pointer, location), location);
+    }
+
+    void require_bounds_condition(ValueId valid, SourceLocation location) {
         const auto ready = new_block(location);
         const auto trap = new_block(location);
-        terminate(TerminatorKind::ConditionalBranch, location, in_bounds,
-                  {ready, trap});
+        terminate(TerminatorKind::ConditionalBranch, location, valid, {ready, trap});
         enter(trap);
         const auto operation = add_effectful(
             ValueKind::Intrinsic, *hir_.builtin(BuiltinType::Void), location);
@@ -3840,6 +3849,7 @@ private:
     // Runs at a normal return, after the return value is saved.
     void copy_out_parameters(SourceLocation location) {
         for (const auto& [cell, pointer] : copy_outs_) {
+            require_output_channel(pointer, location);
             const auto value = load_slot(cell, location);
             current_.values[value.value].copy_out_read = true;
             if (!store_pointer(pointer, value, location)) failed_ = true;
@@ -7214,6 +7224,7 @@ private:
                     co_return std::nullopt;
                 }
                 forwarded[position] = true;
+                require_output_channel(found->second, actual.location);
                 // The callee reads an `inout` value through the pointer.
                 if (parameter.mode == ParameterMode::InOut &&
                     !store_pointer(found->second,
@@ -7257,6 +7268,9 @@ private:
             const LocalBinding temporary{cell, parameter.type, std::nullopt,
                                          std::nullopt};
             if (parameter.mode == ParameterMode::InOut || manual_cell) {
+                if (actual_designator) require_output_channel(actual_designator->address, actual.location);
+                if (actual_lane && actual_lane->memory)
+                    require_output_channel(actual_lane->memory->address, actual.location);
                 std::optional<ValueId> initial;
                 if (manual_cell) {
                     initial = co_await lower_expression_async(actual, parameter.type);
@@ -7343,6 +7357,7 @@ private:
             for (std::size_t index = 0; index < copy_outs_.size(); ++index) {
                 if (forwarded[index]) continue;
                 const auto& [cell, pointer] = copy_outs_[index];
+                require_output_channel(pointer, expression.location);
                 const auto value = load_slot(cell, expression.location);
                 current_.values[value.value].copy_out_read = true;
                 if (!store_pointer(pointer, value, expression.location)) {
@@ -7387,10 +7402,13 @@ private:
                     (void)store_global(hir_.object(*copyout.object), value,
                                        copyout.location);
                 } else if (copyout.lane) {
+                    if (copyout.lane->memory)
+                        require_output_channel(copyout.lane->memory->address, copyout.location);
                     if (!store_vector_lane(*copyout.lane, value, copyout.location))
                         co_return std::nullopt;
                 } else if (copyout.designator) {
                     const auto& destination = *copyout.designator;
+                    require_output_channel(destination.address, copyout.location);
                     const auto stored = destination.bit_field
                         ? store_bit_field(destination, value, copyout.location)
                         : store_pointer(destination.address, value, copyout.location,
