@@ -394,6 +394,8 @@ Other rules:
   unprototyped functions, no implicit declarations, and no overloading.
 - `inline` permits inlining; it never changes linkage. `[[always_inline]]`,
   `[[noinline]]`, `[[hot]]`, `[[cold]]`, and `[[noreturn]]` work as in GCC.
+  A `noreturn` call performs no copy-out, so the compiler warns about each
+  `out` or `inout` parameter even on a declaration without a body.
   A call to an `[[always_inline]]` function that cannot be inlined is an error
   that names the reason: a recursive or `[[musttail]]` call, or a callee that
   is variadic or `[[naked]]`, takes a label's address, contains `$::patch` or a

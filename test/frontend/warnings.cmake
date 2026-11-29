@@ -476,3 +476,18 @@ if(NOT err MATCHES "'recursion::addressed' defined but not used")
 endif()
 expect_count(recursive_statics 2)
 expect_clean(recursive_statics_disabled "${recursive_statics}" -Wno-unused-function)
+
+set(noreturn_outputs [=[
+[[noreturn]] void stop(in u32 reason, out u32 result, inout u32 state);
+[[noreturn]] void spin(in u32 reason) { for (;;) {} }
+void ordinary(out u32 result);
+]=])
+expect(noreturn_outputs "${noreturn_outputs}"
+    "noreturn_outputs[.]x:1:47: warning: output of parameter 'result' is unobservable in a noreturn function")
+if(NOT err MATCHES "noreturn_outputs[.]x:1:65: warning: output of parameter 'state' is unobservable")
+    message(FATAL_ERROR "missing inout warning at the parameter: ${err}")
+endif()
+expect_count(noreturn_outputs 2)
+expect_clean(noreturn_quiet "${noreturn_outputs}" -w)
+expect_error(noreturn_promoted "${noreturn_outputs}"
+    "noreturn_promoted[.]x:1:47: error: output of parameter 'result' is unobservable" -Werror)

@@ -432,6 +432,12 @@ bool validate_attribute_names(const Program& program,
                 if (runtime_contract_attribute(attribute.name))
                     diagnostics.error(attribute.location,
                         runtime_contract_error(attribute, "a translation-only helper"));
+        if (function_entity_attribute(program, *function, "noreturn")) {
+            for (const auto& parameter : function->parameters)
+                if (parameter.mode != ParameterMode::In)
+                    diagnostics.warning(parameter.location, "output of parameter '" + parameter.name +
+                        "' is unobservable in a noreturn function");
+        }
         if (function->attribute("checker")) {
             if (function->linkage != Linkage::Static || !function->generic_parameters.empty() ||
                 !function->body || function->variadic || function->parameters.size() != 1 ||
