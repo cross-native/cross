@@ -820,6 +820,7 @@ and runs no other program.
 | `-Map FILE`, `-M` | Write a link map to FILE, or to standard output. It lists input patterns and script assignment expressions with the final symbol values. |
 | `--print-export-list=FILE` | Write the whole-program export list to FILE. |
 | `-m EMULATION`, `--oformat=FORMAT`, `-EB`, `-EL` | The output class and byte order instead of the first object's: the emulations `elf32btsmip`, `elf32ltsmip`, `elf32ebmip`, `elf32elmip`, `elf64btsmip`, `elf64ltsmip`, `aarch64linux`, and `aarch64elf`, or the formats `elf32-bigmips`, `elf32-littlemips`, `elf32-tradbigmips`, `elf32-tradlittlemips`, their `elf64-` counterparts, and `elf64-littleaarch64`. |
+| `-z relro`, `-z norelro` | Emit a GNU RELRO segment for protected data, or disable it (the default). The last option wins. |
 | `-z max-page-size=SIZE` | The alignment of loadable segments in the file: by default 64 KiB for ELF64 and for the `ts` emulations and `trad` formats, otherwise 4 KiB. |
 | `-s`, `--strip-all` | Omit the symbol table. |
 | `--fatal-warnings` | Treat warnings as errors. |
@@ -1121,8 +1122,10 @@ pattern fills each gap from its start: a hexadecimal literal gives all its
 digits as the pattern, any other value its low four bytes, big-endian.
 `DATA_SEGMENT_ALIGN(MAXPAGESIZE, COMMONPAGESIZE)` gives the next page at the
 same offset, or the form that saves a common page when the data's partial
-first and last pages fit in one; `DATA_SEGMENT_RELRO_END` gives its second
-operand. An input section that no rule matches keeps its name and follows the
+first and last pages fit in one. With `-z relro`, input sections between
+that assignment and `DATA_SEGMENT_RELRO_END(OFFSET, END)` form a protected
+range ending at a page boundary. OFFSET includes a prefix of the following
+section. Without a protected range the expression gives END. An input section that no rule matches keeps its name and follows the
 last output section of its kind (code, read-only data, data, or zero-filled
 data), or of an earlier kind, in that section's regions; non-allocated ones
 follow `.comment` (or come last) at address 0, and `COMMON` goes to `.bss`.
@@ -1132,8 +1135,7 @@ sections and code at 0x400000 (0x120000000 for ELF64), `.eh_frame_hdr`,
 writable, before the data), the data placed by `DATA_SEGMENT_ALIGN`, `_gp`
 32 KiB past the start of the small data, `_etext`, `_edata`, `__bss_start`,
 and `_end`, then `.comment`, the debugging sections, and `.gnu.attributes`
-at address 0. For AArch64 it is GNU ld's `aarch64linux` default without
-RELRO (as GNU ld lays out with `-z norelro`): the file and program headers
+at address 0. For AArch64 it is GNU ld's `aarch64linux` default (with RELRO selected by `-z relro`): the file and program headers
 at 0x400000 (at 0 with `-pie`), then the dynamic symbol, string, and
 relocation tables, `.init`, `.text`, `.fini`, `.rodata`, `.eh_frame_hdr`,
 `.eh_frame`, and `.gcc_except_table`, then from `DATA_SEGMENT_ALIGN` the TLS
@@ -1175,8 +1177,7 @@ in a GOT entry or in an allocated section, in address order; each field also
 holds its value at the link addresses. Absolute and undefined weak symbols
 take none. Such an address in a read-only section, other absolute
 relocations of what moves, and PC-relative relocations of absolute symbols
-are errors in allocated sections. There are no hash tables, `PT_PHDR`, or
-`PT_GNU_RELRO` header. Only AArch64 objects link this way.
+are errors in allocated sections. There are no hash tables or `PT_PHDR` header. Only AArch64 objects link this way.
 
 **Unwind tables.** The input sections of the `.eh_frame` output section are
 edited as GNU ld edits them: an FDE whose function is in a removed section

@@ -2860,6 +2860,11 @@ if(BUILD_TESTING)
     endif()
     if(Python3_Interpreter_FOUND)
         foreach(arch mips aarch64)
+            add_test(NAME cross_${arch}_linker_relro
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/relro.py"
+                        ${arch} $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/${arch}-linker/relro")
+            set_tests_properties(cross_${arch}_linker_relro PROPERTIES SKIP_RETURN_CODE 77
+                LABELS "feature.linker;arch.${arch};check.compile")
             add_test(NAME cross_${arch}_linker_partial_script
                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/partial_script.py"
                         ${arch} $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>

@@ -72,6 +72,7 @@ void print_help() {
                           or elf64-littleaarch64
   -G N                    set the MIPS small common size limit (default 8)
   -EB, -EL                select big- or little-endian output
+  -z relro, -z norelro    enable or disable the GNU RELRO segment
   -z max-page-size=SIZE   align loadable segments in the file to SIZE
   -s, --strip-all         omit the symbol table
   --fatal-warnings        treat warnings as errors
@@ -267,6 +268,10 @@ public:
             } else if ((value = take(argument, {}, "-m", true))) {
                 if (!format(options, *value, emulations, "emulation")) return false;
             } else if ((value = take(argument, {}, "-z", true))) {
+                if (*value == "relro" || *value == "norelro") {
+                    options.relro = *value == "relro";
+                    continue;
+                }
                 const auto size = value->starts_with("max-page-size=")
                                       ? parse_number(std::string_view(*value).substr(14))
                                       : std::nullopt;
