@@ -1581,6 +1581,8 @@ public:
             shuffle();
         } else if (value_.opcode == Op::VsignMask) {
             sign_mask(shape);
+        } else if (value_.opcode == Op::Vmul && !shape.floating && shape.element_bits == 8) {
+            byte_multiply();
         } else if (integer_lane_fallback(shape)) {
             integer_lanes(shape);
         } else if (value_.opcode == Op::Vselect || value_.opcode == Op::VselectSign) {
@@ -4228,6 +4230,37 @@ private:
                 add(destination, x2, destination);
             }
             store_vector(target, destination, chunk);
+        }
+    }
+
+    void byte_multiply() {
+        const auto target = value_.defs.front();
+        const auto x0 = xmm(0);
+        const auto x1 = xmm(1);
+        const auto x2 = xmm(2);
+        const bool vex = avx();
+        const auto shift = [&](bool left, Reg from, Reg to) {
+            if (vex) {
+                form(left ? Op::SimdVpsllw : Op::SimdVpsrlw, {imm(8), r(from)}, r(to));
+            } else {
+                move(Op::SimdMovdqa, from, to);
+                form(left ? Op::SimdPsllw : Op::SimdPsrlw, {imm(8)}, r(to), true);
+            }
+        };
+        for (unsigned chunk = 0; chunk < target.mode.bits / 128; ++chunk) {
+            const auto left = load_vector(value_.uses[0], 0, chunk);
+            const auto right = load_vector(value_.uses[1], 1, chunk);
+            // A word product already has the even byte's product in its low
+            // eight bits. Multiply the odd bytes in separate word lanes.
+            packed_operation(Op::SimdPmullw, Op::SimdVpmullw, left, right, x2, vex);
+            shift(false, left, x0);
+            shift(false, right, x1);
+            packed_operation(Op::SimdPmullw, Op::SimdVpmullw, x0, x1, x0, vex);
+            shift(true, x0, x0);
+            shift(true, x2, x2);
+            shift(false, x2, x2);
+            packed_operation(Op::SimdPor, Op::SimdVpor, x2, x0, x2, vex);
+            store_vector(target, x2, chunk);
         }
     }
 
@@ -7503,6 +7536,7 @@ private:
         const auto operation = value.binary;
         if (operation != BinaryOperation::Add &&
             operation != BinaryOperation::Subtract &&
+            operation != BinaryOperation::Multiply &&
             operation != BinaryOperation::BitAnd &&
             operation != BinaryOperation::BitOr &&
             operation != BinaryOperation::BitXor) {
@@ -7520,6 +7554,7 @@ private:
             switch (operation) {
             case BinaryOperation::Add: result += other; break;
             case BinaryOperation::Subtract: result -= other; break;
+            case BinaryOperation::Multiply: result *= other; break;
             case BinaryOperation::BitAnd: result &= other; break;
             case BinaryOperation::BitOr: result |= other; break;
             default: result ^= other; break;
@@ -10742,6 +10777,30 @@ private:
             }
             return instruction;
         }
+        // A vector of constant lanes loads from a literal pool, which the
+        // medium and large data models cannot reach RIP-relatively.
+        if ((value.kind == ValueKind::InsertElement ||
+             ((value.kind == ValueKind::Binary ||
+               value.kind == ValueKind::Cast) &&
+              is_vector(hir_, value.type))) &&
+            options_.code_model != CodeModel::Medium &&
+            options_.code_model != CodeModel::Large) {
+            if (auto lanes = constant_vector_lanes(value.id)) {
+                const bool zero = std::ranges::all_of(*lanes, [](const auto& lane) {
+                    return lane.value == 0;
+                });
+                auto instruction = target_instruction(
+                    zero ? Opcode::VsplatConstant : Opcode::Vconstant, value.location);
+                if (zero) {
+                    instruction.operands.push_back(lanes->front());
+                } else {
+                    instruction.operands.insert(instruction.operands.end(), lanes->begin(), lanes->end());
+                }
+                instruction.operands.push_back(vector_metadata(value.type));
+                instruction.defs.push_back(reg(value.id));
+                return instruction;
+            }
+        }
         if (value.kind == ValueKind::Cast) {
             const auto source_type =
                 source_->values[value.operands.front().value].type;
@@ -10925,25 +10984,6 @@ private:
                 source_->values[value.operands.front().value].type));
             instruction.defs.push_back(reg(value.id));
             return instruction;
-        }
-        // A vector of constant lanes loads from a literal pool, which the
-        // medium and large data models cannot reach RIP-relatively.
-        if ((value.kind == ValueKind::InsertElement ||
-             ((value.kind == ValueKind::Binary ||
-               value.kind == ValueKind::Cast) &&
-              is_vector(hir_, value.type))) &&
-            options_.code_model != CodeModel::Medium &&
-            options_.code_model != CodeModel::Large) {
-            if (auto lanes = constant_vector_lanes(value.id)) {
-                auto instruction =
-                    target_instruction(Opcode::Vconstant, value.location);
-                for (const auto& lane : *lanes) {
-                    instruction.operands.push_back(lane);
-                }
-                instruction.operands.push_back(vector_metadata(value.type));
-                instruction.defs.push_back(reg(value.id));
-                return instruction;
-            }
         }
         if (value.kind == ValueKind::InsertElement) {
             auto instruction = target_instruction(Opcode::Vinsert, value.location);
@@ -17159,6 +17199,7 @@ private:
                 if (instruction.opcode == Opcode::Vmul ||
                     instruction.opcode == Opcode::VmulImm) {
                     vector_register_safe = floating_vector ||
+                        (vector_shape && vector_shape->value == 8) ||
                         (vector_shape && vector_shape->value == 16) ||
                         (vector_shape && vector_shape->value == 32) ||
                         (vector_shape && vector_shape->value == 64 &&
@@ -17235,6 +17276,8 @@ private:
                         if (!vector_register_safe) return false;
                         if (!vector_shape || floating_vector || (!integer_packed && !byte_swap)) return true;
                         const auto bits = reg.mode.bits;
+                        if (opcode == Opcode::Vmul && vector_shape->value == 8)
+                            return bits == 128;
                         if (byte_swap) return bits == 128 ||
                             (bits == 256 && subtarget_.has_feature(Feature::Avx2)) ||
                             (bits == 512 && subtarget_.has_feature(Feature::Avx512bw));
@@ -20754,7 +20797,98 @@ private:
         return valid;
     }
 
-    void lower_function(const mir::ManagedFunction& source) {
+    // Truncation commutes with arithmetic in the low lane bits. Keep the
+    // promotions in MIR for wider users and use packed narrow lanes when a
+    // truncation is the only observer of the expression.
+    std::optional<mir::ManagedFunction> narrow_vector_expressions(
+        const mir::ManagedFunction& source) const {
+        using mir::BinaryOperation;
+        using mir::CastOperation;
+        using mir::ValueKind;
+        if (!options_.machine_combine) return std::nullopt;
+        std::optional<mir::ManagedFunction> rewritten;
+        std::optional<mir::UseLists> uses;
+        std::unordered_set<std::uint32_t> debug_values;
+        for (const auto& binding : source.debug_bindings)
+            if (binding.value) debug_values.insert(binding.value->value);
+
+        for (const auto& root : source.values) {
+            if (root.kind != ValueKind::Cast || root.cast != CastOperation::Truncate ||
+                !is_vector(hir_, root.type) || vector_is_floating(hir_, root.type) ||
+                type_bits(hir_, root.type) != 128) {
+                continue;
+            }
+            const auto& type = hir_.type(root.type);
+            const auto bits = type_bits(hir_, *type.element);
+            if (bits != 8 && bits != 16) continue;
+            const auto input = root.operands.front();
+            if (source.values[input.value].kind != ValueKind::Binary) continue;
+            if (!uses) uses.emplace(source);
+            std::vector<mir::ValueId> narrow;
+            const auto plan = [&](auto&& self, mir::ValueId id, unsigned depth) -> bool {
+                if (depth == 256 || uses->uses(id).size() != 1 ||
+                    debug_values.contains(id.value)) return false;
+                const auto& value = source.values[id.value];
+                if (!is_vector(hir_, value.type) || vector_is_floating(hir_, value.type) ||
+                    hir_.type(value.type).lanes != type.lanes) return false;
+                if (value.kind == ValueKind::Binary) {
+                    switch (value.binary) {
+                    case BinaryOperation::Add: case BinaryOperation::Subtract:
+                    case BinaryOperation::Multiply: case BinaryOperation::BitAnd:
+                    case BinaryOperation::BitOr: case BinaryOperation::BitXor:
+                        if (!self(self, value.operands[0], depth + 1) ||
+                            !self(self, value.operands[1], depth + 1)) return false;
+                        break;
+                    default:
+                        return false;
+                    }
+                } else if (value.kind == ValueKind::Cast &&
+                           (value.cast == CastOperation::ZeroExtend ||
+                            value.cast == CastOperation::SignExtend)) {
+                    const auto from = source.values[value.operands.front().value].type;
+                    if (!is_vector(hir_, from) || hir_.type(from).lanes != type.lanes ||
+                        type_bits(hir_, from) != 128) return false;
+                } else if (value.kind != ValueKind::Splat) {
+                    return false;
+                }
+                narrow.push_back(id);
+                return true;
+            };
+            if (!plan(plan, input, 0)) continue;
+            if (!rewritten) rewritten = source;
+            for (const auto id : narrow) {
+                auto& value = rewritten->values[id.value];
+                value.type = root.type;
+                if (value.kind == ValueKind::Cast) value.cast = CastOperation::Reinterpret;
+                if (value.kind != ValueKind::Splat) continue;
+                const auto scalar_id = value.operands.front();
+                const auto& scalar = source.values[scalar_id.value];
+                mir::ManagedValue narrowed;
+                narrowed.id = {static_cast<std::uint32_t>(rewritten->values.size())};
+                narrowed.type = *type.element;
+                narrowed.location = value.location;
+                narrowed.inline_site = value.inline_site;
+                if (scalar.kind == ValueKind::ConstantInteger) {
+                    narrowed.kind = ValueKind::ConstantInteger;
+                    narrowed.integer = scalar.integer & ((std::uint64_t{1} << bits) - 1U);
+                } else {
+                    narrowed.kind = ValueKind::Cast;
+                    narrowed.cast = CastOperation::Truncate;
+                    narrowed.operands = {scalar_id};
+                }
+                value.operands[0] = narrowed.id;
+                auto& block = rewritten->blocks[uses->definition_block(id)->value];
+                block.values.insert(std::ranges::find(block.values, id), narrowed.id);
+                rewritten->values.push_back(std::move(narrowed));
+            }
+            rewritten->values[root.id.value].cast = CastOperation::Reinterpret;
+        }
+        return rewritten;
+    }
+
+    void lower_function(const mir::ManagedFunction& original) {
+        auto narrowed = narrow_vector_expressions(original);
+        const auto& source = narrowed ? *narrowed : original;
         current_ = {};
         shared_gpr_ranges_.clear();
         source_ = &source;
@@ -20978,6 +21112,7 @@ private:
         (void)passes.run(current_, native::MachinePrinter(
                                        options_, machine_names(), hir_, diagnostics_));
         result_.functions.push_back(std::move(current_));
+        source_ = nullptr;
     }
 
     const mir::ManagedModule& managed_;

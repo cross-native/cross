@@ -21,6 +21,17 @@ typedef u32 u32x8 [[vector_size(32)]];
     return w[k];
 }
 
+[[noinline]] global u8x16 byte_math(in u8x16 a, in u8x16 b, in u8 bias) {
+    return (a + bias) * b - 157u8;
+}
+
+[[noinline]] global u32 byte_product(in uptr k) {
+    u8x16 v = 11u8;
+    v[7] = 201u8;
+    u8x16 w = v * 47u8;
+    return w[k];
+}
+
 [[noinline]] global u32 halves(in uptr k) {
     u16x8 v = 65535u16;
     v[0] = 1u16;
@@ -89,6 +100,19 @@ global u32 test_entry() {
         if (bytes(k) != ((((lane * 17u32) + 200u32) & 255u32) ^ 15u32)) {
             return 1u32;
         }
+    }
+    u8x16 a = 0u8;
+    u8x16 b = 0u8;
+    for (uptr k = 0; k < 16; ++k) {
+        a[k] = (u8)(k * 17u64 + 3u64);
+        b[k] = (u8)(k * 37u64 + 5u64);
+    }
+    u8x16 product = byte_math(a, b, 251u8);
+    for (uptr k = 0; k < 16; ++k) {
+        const u32 expected = (((u32)a[k] + 251u32) * (u32)b[k] - 157u32) & 255u32;
+        if (product[k] != expected) return 10u32;
+        if (byte_product(k) != (((k == 7 ? 201u32 : 11u32) * 47u32) & 255u32))
+            return 11u32;
     }
     const u32 halves_expected[8] = {65535u32, 65533u32, 65533u32, 298u32,
                                     65533u32, 65533u32, 65533u32, 32766u32};

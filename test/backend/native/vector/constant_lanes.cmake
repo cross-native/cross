@@ -21,7 +21,7 @@ if(NOT status EQUAL 0)
 endif()
 file(READ "${OUTPUT}.s" assembly)
 
-foreach(function words quads singles doubles octets)
+foreach(function bytes byte_product halves words quads singles doubles octets)
     string(FIND "${assembly}" "\n${function}:\n" start)
     if(start EQUAL -1)
         message(FATAL_ERROR "no assembly for ${function}")
@@ -34,3 +34,21 @@ foreach(function words quads singles doubles octets)
         message(FATAL_ERROR "${function} does not load its lanes as one literal\n${text}")
     endif()
 endforeach()
+
+# Byte arithmetic must also stay packed on the SSE2 baseline.
+execute_process(
+    COMMAND "${CC}" -S -O2 -fno-eval-calls -target x86_64-unknown-linux-gnu
+            -march=x86-64 "${SOURCE}" -o "${OUTPUT}.sse2.s"
+    RESULT_VARIABLE status ERROR_VARIABLE error)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "SSE2 byte arithmetic compilation failed\n${error}")
+endif()
+file(READ "${OUTPUT}.sse2.s" assembly)
+string(FIND "${assembly}" "\nbyte_math:\n" start)
+string(SUBSTRING "${assembly}" ${start} -1 text)
+string(FIND "${text}" "\n.size byte_math," end)
+string(SUBSTRING "${text}" 0 ${end} text)
+if(NOT text MATCHES "\tpaddb\t" OR NOT text MATCHES "\tpmullw\t" OR
+   NOT text MATCHES "\tpsubb\t" OR text MATCHES "\tmovslq\t")
+    message(FATAL_ERROR "byte arithmetic lost its packed lanes\n${text}")
+endif()
