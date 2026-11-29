@@ -100,6 +100,16 @@ global u32 jump_register(in label dest "a0") -> "v0" {
     goto dest;
 }
 
+[[naked, clobber()]]
+global u32 exchange(in u32 x "t4", inout u32 count "t5", out f32 twice "f6", in f32 y "f8") -> "t6" {
+    register u32 result "t6";
+    register u32 link "ra";
+    result = count;
+    count = x + count;
+    twice = y + y;
+    $::_jr(link);
+}
+
 [[raw_inline]] static f64 convert_unsigned(in u32 word) { return (f64)word; }
 [[naked, clobber("t0", "t1", "f2", "f3", "f4", "f5", "f6", "f7")]]
 static f64 as_double(in u32 word "a0") -> "f0" {
@@ -129,5 +139,13 @@ global u32 test_entry() {
     if (nonzero_bytes(0x80000001u32) != 2u32) return 11u32;
     if (twice(scale) != 74.0f32) return 12u32;
     if (kept != 111u32 || scale != 37.0f32) return 13u32;
+    u32 count = seed;
+    f32 output;
+    if (exchange(4u32, count, output, scale) != 37u32) return 15u32;
+    if (output != 74.0f32 || count != 41u32) return 16u32;
+    exchange(5u32, count, _, scale);
+    if (count != 46u32) return 17u32;
+    if (exchange(3u32, count, output, seed != 0u32 ? scale : 0.0f32) != 46u32) return 19u32;
+    if (count != 49u32 || output != 74.0f32) return 20u32;
     return 0u32;
 }

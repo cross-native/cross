@@ -89,7 +89,7 @@ foreach(case
         "1|vr4300|target instruction '[$]::_mfc0' requires feature 'mips32'"
         "2|vr4300|target instruction '[$]::_wait' requires feature 'mips32'"
         "3|vr4300|target instruction '[$]::_beq' transfers control and is only available in a naked function"
-        "4|vr4300|calls to a MIPS naked function with out or inout parameters are not implemented"
+        "4|vr4300|must name one target register"
         "5|r3000|MIPS naked function has an interface outside registers that hold its values"
         "6|vr4300|naked function writes '[$]t0'.*outside its clobber contract")
     string(REGEX MATCH "^([0-9]+)[|]([a-z0-9]+)[|](.*)$" ignored "${case}")
@@ -105,3 +105,20 @@ foreach(case
         message(FATAL_ERROR "error case ${index} (${cpu}) lacks '${pattern}'\n${errors}")
     endif()
 endforeach()
+
+# The call's only input travels from the ABI register to the manual one.
+file(WRITE "${OUTPUT}-input.x" "
+[[naked]] global u32 pick(in u32 input \"t4\") -> \"t6\" {
+    register u32 value \"t6\";
+    register u32 link \"ra\";
+    value = input;
+    $::_jr(link);
+}
+global u32 caller(in u32 input) { return pick(input); }
+")
+set(SOURCE "${OUTPUT}-input.x")
+compile(input -mprofile=vr4300-o32 -O2)
+expect(input "${text}" "move[\t ]+[$]t4,[$]a0")
+if(text MATCHES "lw[\t ]+[$]t4,[^\n]*[$]sp")
+    message(FATAL_ERROR "naked input reloaded from a temporary cell")
+endif()

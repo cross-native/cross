@@ -1454,6 +1454,11 @@ bool binds_variadic_kind(const hir::Function& entity, const AbiEntry& abi,
 // parameter `index` instead of storing it through the channel.
 std::optional<std::string_view> planned_output(const hir::Function& entity,
                                                std::size_t index) {
+    if (entity.naked && index < entity.parameters.size()) {
+        const auto& parameter = entity.parameters[index];
+        if (parameter.mode != ParameterMode::In && parameter.physical_location)
+            return *parameter.physical_location;
+    }
     if (!entity.dynamic_registers || index >= entity.dynamic_outputs.size() ||
         entity.dynamic_outputs[index].empty()) {
         return std::nullopt;
@@ -1749,8 +1754,7 @@ std::optional<SignatureLayout> naked_signature_layout(
     SignatureLayout layout;
     for (std::size_t index = 0; index < signature.parameters.size(); ++index) {
         const auto& parameter = signature.parameters[index];
-        if (parameter.mode != ParameterMode::In ||
-            !parameter.physical_location) {
+        if (!parameter.physical_location) {
             return std::nullopt;
         }
         auto value = piece(parameter.type, *parameter.physical_location);
@@ -2572,43 +2576,6 @@ private:
         result.opcode = opcode;
         result.location = location;
         return result;
-    }
-
-    // Loads a scalar cell into a new virtual register, before the
-    // instruction being selected.
-    machine::Register load_cell(mir::SlotId cell, hir::TypeId type,
-                                SourceLocation location) {
-        const auto mode = mode_for(hir_, type);
-        const bool floating = is_floating(hir_, type);
-        const machine::VirtualRegisterId id{
-            static_cast<std::uint32_t>(current_.virtual_registers.size())};
-        current_.virtual_registers.push_back(mode);
-        current_.virtual_register_assignments.push_back(std::nullopt);
-        current_.rematerialized_immediates.push_back(std::nullopt);
-        current_.virtual_register_classes.push_back(
-            floating ? machine::VirtualRegisterClass::Floating
-                     : machine::VirtualRegisterClass::Integer);
-        machine::StackSlot spill;
-        spill.id = {static_cast<std::uint32_t>(current_.stack_slots.size())};
-        spill.kind = machine::StackSlotKind::Spill;
-        spill.size = floating ? std::max(4U, (mode.bits + 7U) / 8U)
-                     : mode.bits > 32 ? 8U
-                                      : 4U;
-        spill.alignment = spill.size >= 8 ? 8U : 4U;
-        spill.location = location;
-        spill.name = "$v" + std::to_string(id.value);
-        spill.spill_for = id;
-        current_.stack_slots.push_back(std::move(spill));
-        const auto target = machine::Register::virtual_register(id, mode);
-        auto load = target_instruction(
-            load_opcode(type, Opcode::LoadSigned, Opcode::LoadUnsigned,
-                        Opcode::Fload),
-            location);
-        load.operands.push_back(stack_operand({cell.value}, mode));
-        load.defs.push_back(target);
-        load.may_load = true;
-        prelude_.push_back(std::move(load));
-        return target;
     }
 
     void unsupported(const mir::ManagedValue& value,
@@ -4102,7 +4069,7 @@ private:
                     counts.push_back(static_cast<std::uint16_t>(pieces.size()));
                     const auto publish = [&](const ValuePiece& piece, std::size_t j) -> machine::Operand {
                         const auto& op = call.operands[range.first + (range.count == 1 ? 0 : j)];
-                        const auto bits = i < signature->parameters.size() &&
+                        const auto bits = (!callee || !callee->naked) && i < signature->parameters.size() &&
                             signature->parameters[i].mode != ParameterMode::In
                             ? hir_.address_bits : type_bits(hir_, call.call_argument_types[i]);
                         if (record && piece.indirect_value_bits) {
@@ -5408,10 +5375,6 @@ private:
                 result.operands.push_back(register_operand(target));
                 result.uses.push_back(target);
             }
-            // A naked callee takes the value of each `in` argument, which
-            // MIR keeps in a cell for its manual location, in a register.
-            const bool naked_callee =
-                value.callee && hir_.function(*value.callee).naked;
             const auto wide_argument = [&](const mir::CallArgument& argument) {
                 return argument.value &&
                        wide_integer(source_->values[argument.value->value].type);
@@ -5444,18 +5407,24 @@ private:
                     const auto source = reg(*argument.value);
                     result.operands.push_back(register_operand(source));
                     result.uses.push_back(source);
-                } else if (naked_callee) {
-                    const auto loaded = load_cell(*argument.cell, argument.type,
-                                                  value.location);
-                    result.operands.push_back(register_operand(loaded));
-                    result.uses.push_back(loaded);
                 } else if (const auto index = result.call_argument_types.size() - 1;
                            value.callee &&
                            planned_output(hir_.function(*value.callee), index)) {
                     // A returned cell passes no channel: an `out` one
                     // nothing, an `inout` one its initial word.
                     const auto input = cell_inputs_.find({value.id.value, index});
-                    if (input == cell_inputs_.end()) {
+                    if (callee.parameters[index].mode == ParameterMode::InOut &&
+                        !vanishing_slots_.contains(argument.cell->value)) {
+                        const auto source = cell_temporary(argument.type, value.location);
+                        auto load = target_instruction(load_opcode(argument.type, Opcode::LoadSigned,
+                            Opcode::LoadUnsigned, Opcode::Fload), value.location);
+                        load.operands = {stack_operand({argument.cell->value}, source.mode)};
+                        load.defs = {source};
+                        load.may_load = true;
+                        prelude_.push_back(std::move(load));
+                        result.operands.push_back(register_operand(source));
+                        result.uses.push_back(source);
+                    } else if (input == cell_inputs_.end()) {
                         result.operands.push_back(immediate_operand(
                             0, 0, {static_cast<std::uint16_t>(hir_.address_bits)}));
                     } else {
@@ -5484,9 +5453,18 @@ private:
                      ++index) {
                     if (!planned_output(hir_.function(*value.callee), index)) continue;
                     const auto copy = cell_definitions_.find({value.id.value, index});
-                    const auto cell = copy != cell_definitions_.end()
-                        ? reg(copy->second)
-                        : create_integer_temporary(current_, {32}, value.location, "cell");
+                    const auto type = value.call_arguments[index].type;
+                    const auto cell = copy != cell_definitions_.end() ? reg(copy->second) :
+                        cell_temporary(type, value.location);
+                    const auto slot = *value.call_arguments[index].cell;
+                    if (!vanishing_slots_.contains(slot.value)) {
+                        auto store = target_instruction(is_floating(hir_, type) ? Opcode::Fstore : Opcode::Store,
+                                                        value.location);
+                        store.operands = {stack_operand({slot.value}, cell.mode), register_operand(cell)};
+                        store.uses = {cell};
+                        store.may_store = true;
+                        postlude_.push_back(std::move(store));
+                    }
                     result.defs.push_back(cell);
                     cell_outputs_.emplace(std::pair{value.id.value, index}, cell);
                 }
@@ -6171,6 +6149,13 @@ private:
     // copy-ins and copy-outs of the cells that their callees return, which
     // plan_dynamic_interfaces found in these places: each copy-in just
     // before its call in its block, and each copy-out after it.
+    machine::Register cell_temporary(hir::TypeId type, SourceLocation loc) {
+        const auto value = create_integer_temporary(current_, mode_for(hir_, type), loc, "cell");
+        if (is_floating(hir_, type))
+            current_.virtual_register_classes[value.id] = machine::VirtualRegisterClass::Floating;
+        return value;
+    }
+
     void prepare_returned_cells(const mir::ManagedFunction& source) {
         returned_channels_.clear();
         block_cells_.clear();
@@ -6180,6 +6165,7 @@ private:
         cell_loads_.clear();
         cell_definitions_.clear();
         cell_outputs_.clear();
+        std::unordered_map<std::uint32_t, mir::BlockId> naked_cells;
         const auto& entity = hir_.function(source.source);
         for (const auto& block : source.blocks) {
             for (const auto id : block.values) {
@@ -6201,7 +6187,25 @@ private:
                     const auto& channel = value.call_arguments[index].cell;
                     if (planned_output(callee, index) && channel) {
                         vanishing_slots_.insert(channel->value);
+                        if (callee.naked) {
+                            const auto [first, inserted] = naked_cells.emplace(channel->value, block.id);
+                            if (!inserted && first->second != block.id)
+                                vanishing_slots_.erase(channel->value);
+                        }
                     }
+                }
+            }
+        }
+        // A later argument can branch after an inout's copy-in. Keep the
+        // actual cell when its accesses span blocks.
+        if (!naked_cells.empty()) {
+            for (const auto& block : source.blocks) {
+                for (const auto id : block.values) {
+                    const auto& v = source.values[id.value];
+                    if (!v.slot || (v.kind != mir::ValueKind::Load && v.kind != mir::ValueKind::Store)) continue;
+                    const auto call = naked_cells.find(v.slot->value);
+                    if (call != naked_cells.end() && call->second != block.id)
+                        vanishing_slots_.erase(v.slot->value);
                 }
             }
         }

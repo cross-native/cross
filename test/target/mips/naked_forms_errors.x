@@ -29,7 +29,7 @@ done:
 }
 #elif NAKED_ERROR == 4
 [[naked, clobber()]]
-global void bump(inout u32 value "t4") {
+global void bump(inout u32 value "*t4") {
     register u32 link "ra";
     value = value + 1u32;
     $::_jr(link);

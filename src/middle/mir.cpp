@@ -7180,7 +7180,9 @@ private:
              ++index) {
             const auto& parameter = signature.parameters[index];
             const auto& actual = *expression.arguments[index];
-            const bool manual_cell = parameter.mode == ParameterMode::In &&
+            const bool naked_register = callee && callee->naked &&
+                target_.naked_lowering == NakedLowering::Constrained;
+            const bool manual_cell = parameter.mode == ParameterMode::In && !naked_register &&
                                      parameter.physical_location &&
                                      *parameter.physical_location != "auto";
             if (parameter.mode == ParameterMode::In && !manual_cell) {

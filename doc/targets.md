@@ -879,9 +879,10 @@ interface, and bound registers (such as `hi` and `lo` for a multiply, which
 `clobber("hi", "lo")` permits) is an error. No `clobber` list can name `gp`,
 `sp`, or `fp`, which hold compiler state across calls. `[[raw_inline]]`
 functions are inlined into it. Other functions call a naked function with
-each argument and the result in the register its parameter and result name;
-a call keeps every register outside the function's clobbers and interface,
-and cannot pass `out` or `inout` parameters.
+the initial values of `in` and `inout` parameters in their named registers.
+After the call the caller takes the result and the final values of `out`
+and `inout` parameters from their named registers. A call keeps every
+register outside the function's clobbers and interface.
 
 A variadic definition reads its unnamed arguments through the states of its
 ABI. Under `o32` and `n64`, `va_list` is the same state as `arg_area`, the
