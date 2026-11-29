@@ -1024,6 +1024,13 @@ follows:
   record or enumeration, as in `struct net::packet`; an instance of a generic
   record or union appends `<`, its argument spellings separated by `,`, and
   `>`, as in `struct list<u32>`.
+- An anonymous record, union, or enumeration at file or namespace scope
+  takes the qualified name of the first declarator in its defining
+  typedef that names the type itself. Pointer, array, and function
+  declarators do not supply that name. When definitions merge within a
+  compilation group, the first definition in input order supplies the
+  spelling. The spelling of a type without such a typedef is unspecified
+  and may differ between source units.
 - A type that an instance of a `global` generic function defines in its
   header or body is qualified by the instance: the function's qualified
   name, its argument spellings in `<` and `>`, `::`, and the tag, as in
@@ -1059,9 +1066,10 @@ and an address constant is its pointer type, `=&`, the object's name, `+`,
 and a byte offset, as in `Pu32=&table+4`.
 
 These spellings are the input of a mangling, not a platform's link names; a
-mangling maps them with operations such as `lookup` and `replace`. Distinct
-types have distinct spellings. A mangling may still map different spellings
-to one link name, and then the usual rules for link-name collisions apply.
+mangling maps them with operations such as `lookup` and `replace`. Types
+spelled with the same qualified name can produce the same link name. A
+mangling can also map different spellings to one link name. In both cases
+the usual rules for link-name collisions apply.
 
 ### Substitutions
 

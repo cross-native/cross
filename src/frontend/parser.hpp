@@ -352,7 +352,8 @@ private:
                                                           std::size_t production_event, std::size_t header_index);
     EvaluationTask<void> parse_typedef_async(std::string name_space,
                        std::vector<Attribute> attributes, TypePtr base_type,
-                       SourceLocation location, bool consume_semicolon = true);
+                       SourceLocation location, bool consume_semicolon = true,
+                       const NominalTypeIdentity* defining_type = nullptr);
     AliasDefinitionPtr register_typedef(SourceLocation location, std::string name, TypePtr type,
                           const std::vector<Attribute>& attributes);
     EvaluationTask<void> parse_enum_declaration_async(Program& program, std::string name_space,

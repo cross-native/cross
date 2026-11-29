@@ -12,6 +12,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <span>
 #include <sstream>
 #include <utility>
 
@@ -5010,7 +5011,8 @@ void Parser::drain_pending_tags(Program& program) {
 
 EvaluationTask<void> Parser::parse_typedef_async(std::string name_space,
                            std::vector<Attribute> attributes, TypePtr base_type,
-                           SourceLocation location, bool consume_semicolon) {
+                           SourceLocation location, bool consume_semicolon,
+                           const NominalTypeIdentity* defining_type) {
     ProductionScope list(*this, SyntaxProduction::InitDeclaratorList);
     do {
         ProductionScope item(*this, SyntaxProduction::InitDeclarator);
@@ -5034,6 +5036,10 @@ EvaluationTask<void> Parser::parse_typedef_async(std::string name_space,
             std::make_move_iterator(trailing.begin()), std::make_move_iterator(trailing.end()));
         apply_region_attributes(item_attributes, {RegionSubject::Typedef, false, false,
             Linkage::Group, callable_signature(type)});
+        if (defining_type && type->nominal_identity.get() == defining_type) {
+            defining_type->mangling_spelling = *name;
+            defining_type = nullptr;
+        }
         auto definition = register_typedef(name_location, std::move(*name), std::move(type), item_attributes);
         remember_alias_binding(name_index, spelling, std::move(definition), true);
     } while ((co_await consume_async(",")));
@@ -5997,6 +6003,8 @@ EvaluationTask<void> Parser::parse_external_impl_async(Program& program, std::st
     }
     const auto location = (co_await current_async()).location;
     SpecifierAttributes specifier_attributes{attributes};
+    const auto first_record = pending_records_.size();
+    const auto first_enumeration = pending_enumerations_.size();
     retaining_shared_specifiers_ = true;
     auto base_type = co_await parse_type_async(false, consume_storage_async, &specifier_attributes);
     if (preparing_header_) prepared_declarator_start_ = index_;
@@ -6005,7 +6013,21 @@ EvaluationTask<void> Parser::parse_external_impl_async(Program& program, std::st
     if (block_storage) { synchronize_external(); co_return; }
     if (typedef_seen) {
         resolve_specifier_attributes(specifier_attributes, true);
-        co_await parse_typedef_async(name_space, std::move(attributes), std::move(base_type), location);
+        const NominalTypeIdentity* defining_type = nullptr;
+        if (base_type && base_type->nominal_identity && binds_at_file_scope() &&
+            !base_type->nominal_identity->function_scope &&
+            !base_type->nominal_identity->generic_owner) {
+            // Only the first definition can supply the name for a merged type.
+            const auto defines_type = [&](const auto& definition) {
+                return definition.name.empty() && !definition.repeated && !definition.carried &&
+                    definition.nominal_identity == base_type->nominal_identity;
+            };
+            if (std::ranges::any_of(std::span(pending_records_).subspan(first_record), defines_type) ||
+                std::ranges::any_of(std::span(pending_enumerations_).subspan(first_enumeration), defines_type))
+                defining_type = base_type->nominal_identity.get();
+        }
+        co_await parse_typedef_async(name_space, std::move(attributes), std::move(base_type), location,
+                                     true, defining_type);
         co_return;
     }
     const bool declares_nothing = (co_await current_async()).is(";");

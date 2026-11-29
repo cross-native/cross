@@ -7676,6 +7676,13 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/model/generic_record_mangling.cmake")
     set_tests_properties(cross_generic_record_mangling PROPERTIES
         LABELS "check.compile;arch.x86_64;feature.names;feature.model;feature.generic;feature.records")
+    add_test(NAME cross_anonymous_typedef_mangling
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/anonymous-typedef-mangling
+                -P "${CMAKE_SOURCE_DIR}/test/model/anonymous_typedef_mangling.cmake")
+    set_tests_properties(cross_anonymous_typedef_mangling PROPERTIES
+        LABELS "check.compile;arch.x86_64;feature.names;feature.model;feature.records")
     add_test(NAME cross_operator_binding
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

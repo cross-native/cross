@@ -62,13 +62,17 @@ bool is_known_attribute(std::string_view name) {
 
 namespace {
 
+struct OwnedTypeSpelling {
+    std::string identity;
+    std::string mangling;
+};
+
 struct NominalInstantiation {
     std::shared_ptr<const GenericTagOwner> owner;
     std::shared_ptr<const FunctionScopeIdentity> function_scope{
         std::make_shared<const FunctionScopeIdentity>()};
     std::string serialization;
-    // Mangling-input spellings of the owned types, when the instance has one.
-    std::unordered_map<const NominalTypeIdentity*, std::string> spellings;
+    std::unordered_map<const NominalTypeIdentity*, OwnedTypeSpelling> spellings;
     // The owners of the anonymous members of generic records that the
     // instance owns. Their copies stay generic, under a fresh owner.
     std::unordered_map<const GenericTagOwner*, std::shared_ptr<const GenericTagOwner>> nested_owners;
@@ -91,8 +95,10 @@ struct NominalInstantiation {
         identity->generic_owner = nested == nested_owners.end() ? nullptr : nested->second;
         identity->function_scope = function_scope;
         identity->instance_key = serialization;
-        if (const auto found = spellings.find(source.get()); found != spellings.end())
-            identity->spelling = found->second;
+        if (const auto found = spellings.find(source.get()); found != spellings.end()) {
+            identity->spelling = found->second.identity;
+            identity->mangling_spelling = found->second.mangling;
+        }
         identities.emplace(source.get(), identity);
         return identity;
     }
@@ -101,9 +107,10 @@ struct NominalInstantiation {
 // The types that `owner` owns are spelled in mangling input as the owning
 // instance's spelling, `::`, and the tag, in source order: a repeated tag
 // adds `#N` for its N-th repetition, and the N-th anonymous type is `{N}`.
-std::unordered_map<const NominalTypeIdentity*, std::string> owned_type_spellings(
+std::unordered_map<const NominalTypeIdentity*, OwnedTypeSpelling> owned_type_spellings(
     const std::vector<RecordDecl>& records, const std::vector<EnumDecl>& enumerations,
-    const std::shared_ptr<const GenericTagOwner>& owner, const std::string& instance) {
+    const std::shared_ptr<const GenericTagOwner>& owner, const std::string& instance,
+    const std::string& mangled_instance) {
     std::vector<std::pair<const NominalTypeIdentity*, const std::string*>> owned;
     const auto add = [&](const auto& declaration) {
         const auto* identity = declaration.nominal_identity.get();
@@ -115,16 +122,19 @@ std::unordered_map<const NominalTypeIdentity*, std::string> owned_type_spellings
     for (const auto& enumeration : enumerations) add(enumeration);
     std::stable_sort(owned.begin(), owned.end(),
         [](const auto& left, const auto& right) { return left.first->ordinal < right.first->ordinal; });
-    std::unordered_map<const NominalTypeIdentity*, std::string> result;
+    std::unordered_map<const NominalTypeIdentity*, OwnedTypeSpelling> result;
     std::unordered_map<std::string, unsigned> repeated;
     unsigned anonymous = 0;
     for (const auto& [identity, name] : owned) {
+        std::string suffix;
         if (name->empty()) {
-            result.emplace(identity, instance + "::{" + std::to_string(anonymous++) + "}");
-            continue;
+            suffix = "::{" + std::to_string(anonymous++) + "}";
+        } else {
+            const auto ordinal = repeated[*name]++;
+            suffix = "::" + *name + (ordinal ? "#" + std::to_string(ordinal) : "");
         }
-        const auto ordinal = repeated[*name]++;
-        result.emplace(identity, instance + "::" + *name + (ordinal ? "#" + std::to_string(ordinal) : ""));
+        result.emplace(identity, OwnedTypeSpelling{instance + suffix,
+            instance == mangled_instance ? std::string{} : mangled_instance + suffix});
     }
     return result;
 }
@@ -1090,56 +1100,56 @@ std::string_view parameter_mode_name(ParameterMode mode) {
     return {};
 }
 
-std::vector<ManglingArgument> generic_argument_descriptors(
-    const std::vector<Expr::GenericArgument>& arguments) {
-    std::vector<ManglingArgument> rendered;
-    rendered.reserve(arguments.size());
-    for (const auto& argument : arguments) {
-        if (argument.type) {
-            rendered.push_back(
-                {ManglingArgument::Kind::Type,
-                 canonical_type_name(argument.type)});
-        } else {
-            std::string spelling = argument.value ? argument.value->text : "<invalid>";
-            if (argument.value && argument.value->name_context &&
-                argument.value->name_context->label_address) {
-                const auto& address = *argument.value->name_context->label_address;
-                if (!address.global_name.empty()) spelling = address.global_name;
-                else {
-                    const auto& owner = *address.owner;
-                    const auto& unit = owner.linkage == Linkage::Static ? owner.source_unit : std::string{};
-                    spelling = "label<" + std::to_string(unit.size()) + ':' + unit + ':' +
-                        std::to_string(owner.name.size()) + ':' + owner.name + ':' +
-                        std::to_string(address.ordinal) + '>';
-                }
-            }
-            if (argument.value && argument.value->evaluated_address) {
-                const auto& address = *argument.value->evaluated_address;
-                spelling = canonical_type_name(argument.value->type) + "=";
-                if (address.kind == AddressConstant::Kind::Absolute) {
-                    spelling += to_decimal(address.absolute);
-                } else {
-                    const auto& name = address.object ? address.object->name
-                                                      : address.function->name;
-                    const auto& unit = address.object ? address.object->source_unit
-                                                      : address.function->source_unit;
-                    const auto linkage = address.object ? address.object->linkage
-                                                         : address.function->linkage;
-                    spelling += '&';
-                    if (linkage == Linkage::Static)
-                        spelling += std::to_string(stable_hash(unit)) + ':';
-                    spelling += name + (address.addend < 0 ? "" : "+") +
-                                std::to_string(address.addend);
-                }
-            }
-            if (argument.value && argument.value->type &&
-                !argument.value->type->nominal_key().empty()) {
-                spelling = canonical_type_name(argument.value->type) + "=" + spelling;
-            }
-            rendered.push_back(
-                {ManglingArgument::Kind::Value, std::move(spelling)});
+ManglingArgument generic_argument_descriptor(const Expr::GenericArgument& argument,
+                                            TypeSpelling mode) {
+    if (argument.type)
+        return {ManglingArgument::Kind::Type, canonical_type_name(argument.type, mode)};
+    std::string spelling = argument.value ? argument.value->text : "<invalid>";
+    if (argument.value && argument.value->name_context &&
+        argument.value->name_context->label_address) {
+        const auto& address = *argument.value->name_context->label_address;
+        if (!address.global_name.empty()) spelling = address.global_name;
+        else {
+            const auto& owner = *address.owner;
+            const auto& unit = owner.linkage == Linkage::Static ? owner.source_unit : std::string{};
+            spelling = "label<" + std::to_string(unit.size()) + ':' + unit + ':' +
+                std::to_string(owner.name.size()) + ':' + owner.name + ':' +
+                std::to_string(address.ordinal) + '>';
         }
     }
+    if (argument.value && argument.value->evaluated_address) {
+        const auto& address = *argument.value->evaluated_address;
+        spelling = canonical_type_name(argument.value->type, mode) + "=";
+        if (address.kind == AddressConstant::Kind::Absolute) {
+            spelling += to_decimal(address.absolute);
+        } else {
+            const auto& name = address.object ? address.object->name
+                                              : address.function->name;
+            const auto& unit = address.object ? address.object->source_unit
+                                              : address.function->source_unit;
+            const auto linkage = address.object ? address.object->linkage
+                                                 : address.function->linkage;
+            spelling += '&';
+            if (linkage == Linkage::Static)
+                spelling += std::to_string(stable_hash(unit)) + ':';
+            spelling += name + (address.addend < 0 ? "" : "+") +
+                        std::to_string(address.addend);
+        }
+    }
+    if (argument.value && argument.value->type &&
+        !argument.value->type->nominal_key().empty()) {
+        spelling = canonical_type_name(argument.value->type, mode) + "=" + spelling;
+    }
+    return {ManglingArgument::Kind::Value, std::move(spelling)};
+}
+
+std::vector<ManglingArgument> generic_argument_descriptors(
+    const std::vector<Expr::GenericArgument>& arguments,
+    TypeSpelling mode = TypeSpelling::Mangling) {
+    std::vector<ManglingArgument> rendered;
+    rendered.reserve(arguments.size());
+    for (const auto& argument : arguments)
+        rendered.push_back(generic_argument_descriptor(argument, mode));
     return rendered;
 }
 
@@ -2474,10 +2484,12 @@ std::vector<RecordDecl> make_record_instance(const Program& program, const Recor
         types.nominal = std::make_shared<NominalInstantiation>();
         types.nominal->owner = generic.generic_tag_owner;
         types.nominal->function_scope = generic.nominal_identity ? generic.nominal_identity->function_scope : nullptr;
-        types.nominal->serialization = generic.name + canonical_nominal_arguments(*arguments);
+        types.nominal->serialization = generic.name +
+            canonical_nominal_arguments(*arguments, TypeSpelling::Identity);
         if (!generic.nominal_identity)
             types.nominal->spellings = owned_type_spellings(program.records, program.enumerations,
-                generic.generic_tag_owner, types.nominal->serialization);
+                generic.generic_tag_owner, types.nominal->serialization,
+                generic.name + canonical_nominal_arguments(*arguments));
     }
     std::vector<RecordDecl> result(1);
     auto& instance = result.front();
@@ -2550,11 +2562,17 @@ EvaluationTask<bool> instantiate_record_use_async(TypePtr type, const FunctionDe
         auto normalized = std::make_shared<NominalArguments>();
         normalized->location = written->location;
         normalized->normalized = true;
-        const auto descriptors = generic_argument_descriptors(arguments);
-        for (std::size_t index = 0; index < arguments.size(); ++index)
-            normalized->items.push_back({arguments[index].type,
-                std::shared_ptr<const Expr>(std::move(arguments[index].value)),
-                arguments[index].type ? std::string{} : descriptors[index].spelling});
+        for (auto& argument : arguments) {
+            NominalArguments::Argument item;
+            item.type = std::move(argument.type);
+            if (!item.type) {
+                item.spelling = generic_argument_descriptor(argument, TypeSpelling::Identity).spelling;
+                auto spelling = generic_argument_descriptor(argument, TypeSpelling::Mangling).spelling;
+                if (item.spelling != spelling) item.mangling_spelling = std::move(spelling);
+            }
+            item.value = std::shared_ptr<const Expr>(std::move(argument.value));
+            normalized->items.push_back(std::move(item));
+        }
         type->nominal_arguments = std::move(normalized);
     }
     const auto key = type->nominal_key();
@@ -2899,12 +2917,16 @@ std::unique_ptr<FunctionDecl> instantiate(
         // A global instance is one program-wide entity, so the types it owns
         // need no source-unit identity in mangling input.
         if (source.linkage == Linkage::Global) {
-            std::string spelling = source.name + '<';
-            const auto descriptors = generic_argument_descriptors(arguments);
-            for (std::size_t index = 0; index < descriptors.size(); ++index)
-                spelling += (index ? "," : "") + descriptors[index].spelling;
+            const auto instance_spelling = [&](TypeSpelling mode) {
+                std::string spelling = source.name + '<';
+                const auto descriptors = generic_argument_descriptors(arguments, mode);
+                for (std::size_t index = 0; index < descriptors.size(); ++index)
+                    spelling += (index ? "," : "") + descriptors[index].spelling;
+                return spelling + '>';
+            };
             types.nominal->spellings = owned_type_spellings(program.records, program.enumerations,
-                source.generic_tag_owner, spelling + '>');
+                source.generic_tag_owner, instance_spelling(TypeSpelling::Identity),
+                instance_spelling(TypeSpelling::Mangling));
         }
         for (const auto& record : program.records)
             if (record.generic_tag_owner && record.nominal_identity &&
@@ -3230,7 +3252,8 @@ EvaluationTask<void> rewrite_generic_expr_async(std::unique_ptr<Expr>& expressio
     };
     append_identity(generic->name);
     append_identity(generic->linkage == Linkage::Static ? generic->source_unit : "");
-    for (const auto& argument : generic_argument_descriptors(expression->generic_arguments)) {
+    for (const auto& argument : generic_argument_descriptors(expression->generic_arguments,
+                                                              TypeSpelling::Identity)) {
         identity += argument.kind == ManglingArgument::Kind::Type ? 'T' : 'V';
         append_identity(argument.spelling);
     }
@@ -3950,7 +3973,7 @@ private:
                 program_.canonical_callable_abi(adapter_abi).value_or(adapter_abi);
         const auto key = source.name + '#' +
                          (source.linkage == Linkage::Static ? source.source_unit : "") + '#' +
-                         canonical_type_name(identity);
+                         canonical_type_name(identity, TypeSpelling::Identity);
         if (const auto found = adapters_.find(key); found != adapters_.end()) {
             return found->second;
         }

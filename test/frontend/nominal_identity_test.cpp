@@ -373,7 +373,8 @@ int main() {
         for (const auto& record : generic_program.records) {
             require(record.nominal_identity && !record.nominal_identity->generic_owner);
             const NominalTypeKey key{record.name, record.nominal_identity};
-            require(keys.insert(key).second && serializations.insert(key.canonical_name()).second);
+            require(keys.insert(key).second &&
+                    serializations.insert(key.canonical_name(TypeSpelling::Identity)).second);
             if (record.name == "Node") {
                 require(record.members[1].type->pointee->nominal_identity == record.nominal_identity);
             } else if (!record.name.empty()) {
@@ -422,7 +423,8 @@ int main() {
         for (const auto& record : header_program.records) {
             require(record.nominal_identity && !record.nominal_identity->generic_owner);
             const NominalTypeKey key{record.name, record.nominal_identity};
-            require(keys.insert(key).second && serializations.insert(key.canonical_name()).second);
+            require(keys.insert(key).second &&
+                    serializations.insert(key.canonical_name(TypeSpelling::Identity)).second);
         }
         for (const auto& function : header_program.functions) {
             if (function->name == "entry") continue;

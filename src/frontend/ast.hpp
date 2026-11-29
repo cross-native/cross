@@ -172,7 +172,8 @@ std::string type_name(const TypePtr& type);
 // Stable structural spelling supplied to model DSLs. Qualifiers and pointers
 // are prefix-coded (K, V, P), so recipes can rewrite leaf type names without
 // compiler-owned mangling decisions.
-std::string canonical_type_name(const TypePtr& type);
+std::string canonical_type_name(const TypePtr& type,
+                                TypeSpelling spelling = TypeSpelling::Mangling);
 bool same_type(const TypePtr& left, const TypePtr& right);
 bool has_context_dependent_type_bound(const TypePtr& type);
 enum class TypeComparison { Different, Same, DeferredBound };

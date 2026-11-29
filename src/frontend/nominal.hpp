@@ -12,10 +12,9 @@ namespace cross {
 // It is not a function name, source spelling, or runtime object.
 struct GenericTagOwner {};
 
-// Private nominal identity for a lexical/anonymous tag. Copies of a type keep
-// this immutable object; its printable spelling is not its semantic identity.
-// Source coordinates, occurrence ordinal and concrete instance are a serialization key
-// for model-driven mangling, never an internal name-lookup interchange format.
+// Private nominal identity for a lexical/anonymous tag. Copies of a type share
+// the same identity. Source coordinates, ordinal and instance form a
+// serialization key for model-driven mangling.
 struct NominalTypeIdentity {
     TokenIdentity declaration;
     std::string source_unit;
@@ -24,10 +23,14 @@ struct NominalTypeIdentity {
     // Serialization-only identity of the enclosing concrete generic instance.
     std::string instance_key{};
     std::shared_ptr<const FunctionScopeIdentity> function_scope{};
-    // The mangling-input spelling of a type that an instance of a global
-    // generic function or of a generic record owns; empty otherwise.
+    // Spelling through the owning generic instance.
     std::string spelling{};
+    // A different spelling used only for mangling. The parser fills this
+    // once at the defining typedef of a file-scope anonymous type.
+    mutable std::string mangling_spelling{};
 };
+
+enum class TypeSpelling { Mangling, Identity };
 
 struct Type;
 struct Expr;
@@ -42,6 +45,7 @@ struct NominalArguments {
         std::shared_ptr<const Expr> value;
         // Descriptor spelling of a normalized value; serialization only.
         std::string spelling;
+        std::string mangling_spelling{};
     };
     std::vector<Argument> items;
     // The written tag of the use, for diagnostics; not part of the identity.
@@ -51,7 +55,8 @@ struct NominalArguments {
 bool same_nominal_arguments(const NominalArguments& left, const NominalArguments& right);
 std::size_t nominal_arguments_hash(const NominalArguments& arguments);
 // `<`, the argument spellings separated by `,`, and `>` (models.md).
-std::string canonical_nominal_arguments(const NominalArguments& arguments);
+std::string canonical_nominal_arguments(const NominalArguments& arguments,
+                                        TypeSpelling spelling = TypeSpelling::Mangling);
 
 struct NominalTypeKey {
     std::string name;
@@ -71,9 +76,11 @@ struct NominalTypeKey {
         return name == other.name;
     }
 
-    [[nodiscard]] std::string canonical_name() const {
-        const auto suffix = arguments ? canonical_nominal_arguments(*arguments) : std::string{};
+    [[nodiscard]] std::string canonical_name(TypeSpelling spelling) const {
+        const auto suffix = arguments ? canonical_nominal_arguments(*arguments, spelling) : std::string{};
         if (!identity) return name + suffix;
+        if (spelling == TypeSpelling::Mangling && !identity->mangling_spelling.empty())
+            return identity->mangling_spelling + suffix;
         if (!identity->spelling.empty()) return identity->spelling + suffix;
         // Delimit/length-prefix fields: paths and source spellings are not
         // restricted to identifier characters. No pointer value is emitted.

@@ -446,13 +446,16 @@ std::size_t nominal_arguments_hash(const NominalArguments& arguments) {
     return result;
 }
 
-std::string canonical_nominal_arguments(const NominalArguments& arguments) {
+std::string canonical_nominal_arguments(const NominalArguments& arguments, TypeSpelling spelling) {
     std::string result = "<";
     for (std::size_t index = 0; index < arguments.items.size(); ++index) {
         const auto& item = arguments.items[index];
         if (index != 0) result += ',';
-        result += item.type ? canonical_type_name(item.type)
-            : !item.spelling.empty() ? item.spelling : item.value ? item.value->text : std::string("<invalid>");
+        if (item.type) result += canonical_type_name(item.type, spelling);
+        else if (spelling == TypeSpelling::Mangling && !item.mangling_spelling.empty())
+            result += item.mangling_spelling;
+        else if (!item.spelling.empty()) result += item.spelling;
+        else result += item.value ? item.value->text : "<invalid>";
     }
     return result + '>';
 }
@@ -552,7 +555,7 @@ std::string type_name(const TypePtr& type) {
     return prefix + names[static_cast<unsigned>(type->builtin)];
 }
 
-std::string canonical_type_name(const TypePtr& type) {
+std::string canonical_type_name(const TypePtr& type, TypeSpelling mode) {
     if (!type) return "<invalid>";
     if (type->kind == Type::Kind::Tokens) return "$::meta::tokens";
     if (type->kind == Type::Kind::SyntaxMatch) return "$::meta::syntax_match";
@@ -574,7 +577,7 @@ std::string canonical_type_name(const TypePtr& type) {
         if (type->address_space != 0) {
             result += "U" + std::to_string(type->address_space) + '_';
         }
-        result += canonical_type_name(type->pointee);
+        result += canonical_type_name(type->pointee, mode);
         return result;
     }
     if (type->kind == Type::Kind::Function && type->function) {
@@ -582,7 +585,7 @@ std::string canonical_type_name(const TypePtr& type) {
         result +=
             "F" + std::to_string(signature.abi.size()) + "_" + signature.abi;
         const auto append = [&](const TypePtr& item) {
-            const auto spelling = canonical_type_name(item);
+            const auto spelling = canonical_type_name(item, mode);
             result += std::to_string(spelling.size()) + "_" + spelling;
         };
         const auto append_text = [&](const std::string& item) {
@@ -614,24 +617,24 @@ std::string canonical_type_name(const TypePtr& type) {
         result += type->scalable ? "Ds" : "Dv";
         result += std::to_string(type->lanes);
         result += '_';
-        result += canonical_type_name(type->element);
+        result += canonical_type_name(type->element, mode);
         return result;
     }
     if (type->kind == Type::Kind::Array) {
         result += 'A';
         result += type->lanes == 0 ? "*" : std::to_string(type->lanes);
         result += '_';
-        result += canonical_type_name(type->element);
+        result += canonical_type_name(type->element, mode);
         return result;
     }
     if (type->kind == Type::Kind::Record) {
         result += type->is_union ? "union " : "struct ";
-        result += type->nominal_key().canonical_name();
+        result += type->nominal_key().canonical_name(mode);
         return result;
     }
     if (!type->nominal_key().empty()) {
         result += "enum ";
-        result += type->nominal_key().canonical_name();
+        result += type->nominal_key().canonical_name(mode);
         return result;
     }
     static constexpr std::string_view names[] = {
