@@ -136,8 +136,27 @@ std::uint32_t move_wide(std::uint32_t word, std::uint64_t value, bool signed_val
     return (word & ~(0xffffU << 5U)) | ((immediate & 0xffffU) << 5U);
 }
 
+enum : std::uint32_t {
+    movw_prel_g0 = 0x11f, movw_prel_g0_nc, movw_prel_g1, movw_prel_g1_nc,
+    movw_prel_g2, movw_prel_g2_nc, movw_prel_g3, got_ld_prel19 = 0x135,
+    ld64_gotpage_lo15 = 0x139, plt32 = 0x13a, gotpcrel32 = 0x13b,
+    tlsld_movw_g1 = 0x208, tlsld_movw_g0_nc = 0x209, tlsld_ld_prel19 = 0x20a,
+    tlsie_ld_gottprel_prel19 = 0x21f,
+};
+
+enum class Slot { Address, TpOffset, ModuleIndex };
+
+Slot slot_kind(std::uint32_t type) {
+    if (type >= tlsld_movw_g1 && type <= tlsld_ld_prel19) return Slot::ModuleIndex;
+    if (type == tlsie_ld_gottprel_prel19 || type == r_aarch64_tlsie_movw_gottprel_g1 ||
+        type == r_aarch64_tlsie_movw_gottprel_g0_nc) return Slot::TpOffset;
+    return Slot::Address;
+}
+
 bool got_relocation(std::uint32_t type) {
-    return type == r_aarch64_adr_got_page || type == r_aarch64_ld64_got_lo12_nc;
+    return slot_kind(type) != Slot::Address || type == r_aarch64_adr_got_page ||
+           type == r_aarch64_ld64_got_lo12_nc || type == got_ld_prel19 ||
+           type == ld64_gotpage_lo15 || type == gotpcrel32;
 }
 
 bool branch26(std::uint32_t type) { return type == r_aarch64_call26 || type == r_aarch64_jump26; }
@@ -160,16 +179,20 @@ struct Destination {
     const void* symbol{};
     std::uint32_t index{};
     std::int64_t addend{};
+    Slot kind{};
     auto operator<=>(const Destination&) const = default;
 };
 
 Destination destination(const InputSection& section, const assembler::Relocation& relocation) {
     const auto& file = *section.file;
     const auto index = relocation.symbol.value;
+    const auto kind = slot_kind(relocation.type);
+    if (kind == Slot::ModuleIndex) return {nullptr, 0, 0, kind};
+    const auto addend = relocation.type == gotpcrel32 || relocation.type == plt32 ? 0 : relocation.addend;
     if (index < file.symbols.size() && file.symbols[index].global) {
-        return {file.symbols[index].global, 0, relocation.addend};
+        return {file.symbols[index].global, 0, addend, kind};
     }
-    return {&file, index, relocation.addend};
+    return {&file, index, addend, kind};
 }
 
 // S + A, with a merged section's offset mapped.
@@ -268,7 +291,7 @@ public:
                 if (!got_relocation(relocation.type)) continue;
                 const auto key = destination(*section, relocation);
                 if (seen.emplace(key, uses.size()).second) {
-                    uses.push_back({key, {section, relocation.symbol.value, relocation.addend}, uses.size()});
+                    uses.push_back({key, {section, relocation.symbol.value, key.addend, key.kind}, uses.size()});
                 }
             }
         }
@@ -281,11 +304,13 @@ public:
         std::sort(uses.begin(), uses.end(), [&](const Use& a, const Use& b) { return rank(a) < rank(b); });
         got_entries_.clear();
         got_index_.clear();
-        for (const auto& use : uses) {
-            got_index_.emplace(use.key, got_entries_.size());
+        got_->size = 0;
+        for (auto& use : uses) {
+            use.entry.offset = got_->size;
+            got_index_.emplace(use.key, use.entry.offset);
+            got_->size += use.key.kind == Slot::ModuleIndex ? 16 : 8;
             got_entries_.push_back(use.entry);
         }
-        got_->size = 8 * got_entries_.size();
         got_->data.assign(got_->size, 0);
     }
 
@@ -309,7 +334,7 @@ public:
             }
         }
         for (const auto& entry : got_entries_) {
-            if (moves(context(*entry.section)->symbol(entry.symbol))) ++count;
+            if (entry.kind == Slot::Address && moves(context(*entry.section)->symbol(entry.symbol))) ++count;
         }
         return count;
     }
@@ -343,6 +368,8 @@ private:
         const InputSection* section{};
         std::uint32_t symbol{};
         std::int64_t addend{};
+        Slot kind{};
+        std::uint64_t offset{};
     };
 
     struct Veneer {
@@ -440,7 +467,7 @@ bool Aarch64Linker::add_thunks(std::span<OutputSection* const> outputs, const li
             const auto view = context(*section);
             const auto& file = *section->file;
             for (const auto& relocation : section->relocations) {
-                if (!branch26(relocation.type)) continue;
+                if (!branch26(relocation.type) && relocation.type != plt32) continue;
                 const auto symbol = view->symbol(relocation.symbol.value);
                 if (symbol.undefined || symbol.removed) continue;
                 // GNU ld: a branch within its section to a symbol other than
@@ -454,16 +481,18 @@ bool Aarch64Linker::add_thunks(std::span<OutputSection* const> outputs, const li
                                                                             : nullptr;
                     if (type != elf::stt_func && home == section) continue;
                 }
-                if (branch_reaches(target_address(*view, symbol, relocation.addend), view->place(relocation.offset))) {
-                    continue;
-                }
                 const auto key = destination(*section, relocation);
+                const auto target = target_address(*view, symbol, key.addend);
+                const auto place = view->place(relocation.offset);
+                if (relocation.type == plt32) {
+                    if (symbol.absolute || std::in_range<std::int32_t>(static_cast<std::int64_t>(target - place))) continue;
+                } else if (branch_reaches(target, place)) continue;
                 if (stub.index.contains(key)) continue;
                 // GNU ld names a veneer after its symbol, or the branch's
                 // section when the symbol has no name.
                 std::string name = symbol.name.empty() ? section->name : std::string(symbol.name);
                 stub.index.emplace(key, stub.veneers.size());
-                stub.veneers.push_back({section, index, relocation.addend, "__" + name + "_veneer"});
+                stub.veneers.push_back({section, index, key.addend, "__" + name + "_veneer"});
                 changed = true;
             }
         }
@@ -508,14 +537,27 @@ bool Aarch64Linker::add_thunks(std::span<OutputSection* const> outputs, const li
 void Aarch64Linker::fill_sections(std::span<InputSection* const> /*sections*/, const linker::ContextFactory& context) {
     if (got_) {
         const auto got_view = context(*got_);
-        for (std::size_t index = 0; index < got_entries_.size(); ++index) {
-            const auto& entry = got_entries_[index];
+        for (const auto& entry : got_entries_) {
             const auto view = context(*entry.section);
             const auto symbol = view->symbol(entry.symbol);
-            const auto value = symbol.undefined ? 0 : target_address(*view, symbol, entry.addend);
-            write_bytes(got_->data, 8 * index, value, 8);
-            if (got_view->position_independent() && moves(symbol)) {
-                got_view->relative(8 * index, value, "the GOT entry of '" + std::string(symbol.name) + "'");
+            if (entry.kind == Slot::ModuleIndex) {
+                // A static executable is module one, with DTP offset zero.
+                write_bytes(got_->data, entry.offset, 1, 8);
+                continue;
+            }
+            auto value = symbol.undefined ? 0 : target_address(*view, symbol, entry.addend);
+            if (entry.kind == Slot::TpOffset) {
+                const auto base = view->tls_base();
+                if (!base || symbol.undefined) {
+                    view->error(0, "initial-exec GOT entry requires a defined TLS symbol and TLS segment");
+                    continue;
+                }
+                const auto alignment = view->tls_alignment();
+                value = value - *base + ((16 + alignment - 1) & ~(alignment - 1));
+            }
+            write_bytes(got_->data, entry.offset, value, 8);
+            if (entry.kind == Slot::Address && got_view->position_independent() && moves(symbol)) {
+                got_view->relative(entry.offset, value, "the GOT entry of '" + std::string(symbol.name) + "'");
             }
         }
     }
@@ -678,11 +720,16 @@ void Aarch64Linker::relocate(const linker::RelocationContext& context, std::span
             if (absolute_in_pie() || !check_either(s_a, 16)) continue;
             write_bytes(bytes, offset, s_a, 2);
             break;
+        case plt32:
         case r_aarch64_prel64:
         case r_aarch64_prel32:
         case r_aarch64_prel16: {
             if (relative_to_absolute()) continue;
-            const auto value = symbol.undefined ? static_cast<std::uint64_t>(addend) : s_a - p;
+            auto value = symbol.undefined ? static_cast<std::uint64_t>(addend) : s_a - p;
+            if (type == plt32 && !std::in_range<std::int32_t>(static_cast<std::int64_t>(symbol.value - p))) {
+                if (const auto veneer = veneer_address(context, relocation))
+                    value = *veneer + static_cast<std::uint64_t>(addend) - p;
+            }
             if (size < 8 && !check_signed(value, size * 8)) continue;
             write_bytes(bytes, offset, value, size);
             break;
@@ -762,6 +809,23 @@ void Aarch64Linker::relocate(const linker::RelocationContext& context, std::span
             store(move_wide(word, s_a >> (16 * group), true));
             break;
         }
+        case movw_prel_g0: case movw_prel_g0_nc: case movw_prel_g1: case movw_prel_g1_nc:
+        case movw_prel_g2: case movw_prel_g2_nc: case movw_prel_g3: {
+            if (relative_to_absolute()) continue;
+            const unsigned group = (type - movw_prel_g0) / 2;
+            const auto value = symbol.undefined ? static_cast<std::uint64_t>(addend) : s_a - p;
+            if (group < 3 && (type - movw_prel_g0) % 2 == 0 &&
+                !check_signed(value, 16 * (group + 1) + 1)) continue;
+            // MOVN complements the selected halfword for a negative
+            // displacement, including when G3 selects the top halfword.
+            const auto part = static_cast<std::int64_t>(value) >> (16 * group);
+            store(move_wide(word, static_cast<std::uint64_t>(part), true));
+            break;
+        }
+        case got_ld_prel19: case tlsie_ld_gottprel_prel19: case tlsld_ld_prel19:
+        case r_aarch64_tlsie_movw_gottprel_g1: case r_aarch64_tlsie_movw_gottprel_g0_nc:
+        case tlsld_movw_g1: case tlsld_movw_g0_nc:
+        case ld64_gotpage_lo15: case gotpcrel32:
         case r_aarch64_adr_got_page:
         case r_aarch64_ld64_got_lo12_nc: {
             const auto found = got_index_.find(destination(section, relocation));
@@ -769,11 +833,25 @@ void Aarch64Linker::relocate(const linker::RelocationContext& context, std::span
                 context.error(offset, "internal error: " + what + " has no GOT entry");
                 continue;
             }
-            const auto entry = context.merged(*got_, 8 * found->second);
+            const auto entry = context.merged(*got_, found->second);
             if (type == r_aarch64_adr_got_page) {
                 const auto value = page(entry) - page(p);
                 if (!check_signed(value, 33)) continue;
                 store(adr_immediate(word, value >> 12U));
+            } else if (type == gotpcrel32) {
+                const auto value = entry - p + static_cast<std::uint64_t>(addend);
+                if (check_signed(value, 32)) store(static_cast<std::uint32_t>(value));
+            } else if (type == ld64_gotpage_lo15) {
+                const auto value = entry - page(context.merged(*got_, 0));
+                if (check_unsigned(value, 15) && check_aligned(value, 8)) store(imm12(word, value >> 3));
+            } else if (type == got_ld_prel19 || type == tlsie_ld_gottprel_prel19 || type == tlsld_ld_prel19) {
+                const auto value = entry - p;
+                if (check_signed(value, 21) && check_aligned(value, 4))
+                    store((word & ~(0x7ffffU << 5)) | (static_cast<std::uint32_t>((value >> 2) & 0x7ffffU) << 5));
+            } else if (slot_kind(type) != Slot::Address) {
+                const auto value = entry - context.merged(*got_, 0);
+                const bool high = type == tlsld_movw_g1 || type == r_aarch64_tlsie_movw_gottprel_g1;
+                if (!high || check_signed(value, 33)) store(move_wide(word, high ? value >> 16 : value, high));
             } else {
                 low12(entry, 8);
             }

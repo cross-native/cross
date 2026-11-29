@@ -9,6 +9,7 @@ namespace {
 using namespace aarch64;
 constexpr std::uint32_t gd_adr = 0x200, gd_g1 = 0x203, gd_g0 = 0x204;
 constexpr std::uint32_t ld_adr = 0x205, ld_page = 0x206, ld_add = 0x207;
+constexpr std::uint32_t ld_g1 = 0x208, ld_g0 = 0x209;
 constexpr std::uint32_t desc_literal = 0x230, desc_adr = 0x231, desc_g1 = 0x235,
                         desc_g0 = 0x236, desc_ldr = 0x237, desc_add = 0x238, desc_call = 0x239;
 constexpr std::uint32_t nop = 0xd503201f, read_tp_x0 = 0xd53bd040, read_tp_x1 = 0xd53bd041;
@@ -18,6 +19,12 @@ using Relocation = assembler::Relocation;
 
 void instruction(InputSection& section, std::uint64_t offset, std::uint32_t word) {
     for (unsigned i = 0; i < 4; ++i) section.data[offset + i] = static_cast<std::uint8_t>(word >> (8 * i));
+}
+
+std::uint32_t word_at(const InputSection& section, std::uint64_t at) {
+    std::uint32_t word = 0;
+    for (unsigned i = 0; i < 4; ++i) word |= std::uint32_t{section.data[at + i]} << (8 * i);
+    return word;
 }
 
 bool is_nop(const InputSection& section, std::uint64_t offset) {
@@ -30,6 +37,33 @@ void relax_section(InputSection& section, Diagnostics& diagnostics) {
     for (std::size_t i = 0; i < relocs.size(); ++i) {
         auto& rel = relocs[i];
         const auto type = rel.type;
+        // Large LD: MOVZ/MOVK x0, ADD x0,xGOT,x0, BL __tls_get_addr.
+        // Other uses still address the static module-index pair in the GOT.
+        if (type == ld_g1 && i + 2 < relocs.size()) {
+            auto& low = relocs[i + 1];
+            auto& call = relocs[i + 2];
+            const auto at = rel.offset;
+            if (at <= section.data.size() && section.data.size() - at >= 16 &&
+                low.type == ld_g0 && low.offset == at + 4 && low.symbol == rel.symbol &&
+                !rel.addend && !low.addend && call.type == r_aarch64_call26 &&
+                call.offset == at + 12 && !call.addend && call.symbol.value < section.file->symbols.size() &&
+                section.file->symbols[call.symbol.value].name == "__tls_get_addr" &&
+                (word_at(section, at) & 0xbfe0001f) == 0x92a00000 &&
+                (word_at(section, at + 4) & 0xffe0001f) == movk0_lo &&
+                (word_at(section, at + 8) & 0xfffffc1f) == 0x8b000000 &&
+                (word_at(section, at + 12) >> 26) == 0x25) {
+                instruction(section, at, read_tp_x0);
+                rel.type = r_aarch64_none;
+                rel.symbol = {};
+                low.type = ld_add;
+                instruction(section, at + 8, nop);
+                instruction(section, at + 12, nop);
+                call.type = r_aarch64_none;
+                call.symbol = {};
+                i += 2;
+                continue;
+            }
+        }
         if (!(type >= gd_adr && type <= ld_add) && !(type >= desc_literal && type <= desc_call)) continue;
         const auto at = rel.offset;
         if (at > section.data.size() || section.data.size() - at < 4) {

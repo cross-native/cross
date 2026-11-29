@@ -92,9 +92,6 @@ link_fails(discarded "${head}\tbl gone\n\t.section .gone,\"ax\"\n\t.globl gone\n
 # A GD access may only consume the resolver call of its own sequence.
 link_fails(wrong_resolver "${head}\tadrp x0, :tlsgd:v\n\tadd x0, x0, :tlsgd_lo12:v\n\tbl unrelated\n\tnop\n\t.section .tbss,\"awT\",@nobits\nv: .zero 8\n"
            "${text}" "expected a TLS resolver call to __tls_get_addr")
-link_fails(unsupported "${head}\tmovz x3, #:gottprel_g1:v\n\t.section .tbss,\"awT\",@nobits\nv: .zero 8\n"
-           "${text}" "unsupported R_AARCH64_TLSIE_MOVW_GOTTPREL_G1 against 'v'")
-
 # What a position-independent executable cannot hold.
 link_fails(pie_text "${head}\tret\n\t.section .rodata,\"a\"\n\t.p2align 3\n\t.xword _start\n" "-pie"
            "pie_text\\.o:\\(\\.rodata\\+0x0\\): R_AARCH64_ABS64 against '_start' needs a dynamic relocation in read-only section '\\.rodata'")

@@ -1325,7 +1325,12 @@ the linker relaxes GNU descriptor and general-dynamic sequences and the
 tiny and small local-dynamic sequences to local exec. General-dynamic
 resolver calls require their trailing `nop`. Module-relative moves, adds,
 loads and stores use the offset from the TLS block start. Initial-exec
-GOT-offset moves and `MOVW_PREL_*` are diagnosed. Each relocation checks the range AAELF64
+GOT-offset moves and literal loads address a GOT slot holding the TLS offset.
+Local-dynamic module-index moves and literal loads address the static module's
+index/offset pair. The large local-dynamic resolver sequence relaxes to a
+thread-pointer read and an add. `MOVW_PREL_*` builds a signed PC-relative
+displacement. `GOT_LD_PREL19`, `LD64_GOTPAGE_LO15` and `GOTPCREL32` address
+GOT entries, and `PLT32` encodes a signed displacement to the function. Each relocation checks the range AAELF64
 gives it (`ABS16` and `ABS32` take signed and unsigned values, where GNU ld
 takes unsigned ones) and the alignment of a scaled load or store and of a
 branch or literal target; an error names the file, section, and offset, the
@@ -1341,7 +1346,7 @@ a 16-byte control block before the TLS block, which starts at the TLS
 segment's alignment (variant 1). Initial exec relaxes to local exec, as in
 GNU ld and ld.lld: the `adrp` becomes a `movz` of bits 16 to 31 of the
 offset and the load a `movk` of bits 0 to 15, each into its own destination
-register, so the GOT holds no TLS entries. A `B` or `BL` whose target is out
+register. A `B` or `BL` whose target is out
 of reach goes through a veneer, as in GNU ld: the code sections of an output
 section that lie within 127 MiB of a group's first one, and those that end
 within 127 MiB after the group, share a stub section that follows the
