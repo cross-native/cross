@@ -10985,6 +10985,14 @@ if(BUILD_TESTING)
     set_tests_properties(cross_runtime_range_tests_mips_O2 PROPERTIES
         LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;isa.vr4300;isa.r3000;endian.big;endian.little;opt.O2"
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    add_test(NAME cross_mips_literal_homes_codegen
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/range_tests.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-literal-homes.s
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/literal_homes.cmake")
+    set_tests_properties(cross_mips_literal_homes_codegen PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.register_allocation;isa.vr4300;profile.o32;endian.big;opt.O2")
     # Bounded index additions that join address displacements.
     foreach(bounded_level O0 O2 O3 Os)
         add_test(NAME cross_runtime_bounded_indices_${bounded_level}

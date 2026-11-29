@@ -9819,11 +9819,23 @@ private:
             // address read as an access's base, only its high part.
             std::vector<unsigned> formation(count);
             std::vector<bool> high_part(count);
+            std::vector<bool> expensive_literal(count), read_home(count);
             std::vector<std::uint64_t> formed(count);
             for (const auto& block : function.blocks) {
                 for (const auto& instruction : block.instructions) {
                     const auto id = instruction.defs.size() == 1
                         ? virtual_id(instruction.defs.front()) : std::nullopt;
+                    if (id && instruction.opcode == Opcode::Constant &&
+                        !instruction.patch && !instruction.operands.empty() &&
+                        !problem.values[*id].calls.empty()) {
+                        const auto* immediate = std::get_if<machine::ImmediateOperand>(
+                            &instruction.operands.front());
+                        const auto bits = instruction.defs.front().mode.bits;
+                        const auto reload = subtarget_.integer_reload_latency(bits);
+                        expensive_literal[*id] = immediate && reload &&
+                            subtarget_.integer_constant_materialization_cost(
+                                {bits, immediate->value, immediate->high, immediate->is_signed}) > *reload;
+                    }
                     if (id && *id < prepared.formable.size() && prepared.formable[*id]) {
                         formation[*id] = formation_instructions(function, instruction).value_or(0U);
                         high_part[*id] = formation[*id] == 2 &&
@@ -10095,6 +10107,21 @@ private:
                     function.virtual_register_assignments = best;
                 }
             }
+            // Keep an expensive literal in its cell when its reads cost
+            // less than restoring a volatile color around the calls.
+            for (std::uint32_t id = 0; id < count && !size; ++id) {
+                const auto color = function.virtual_register_assignments[id];
+                const auto& value = problem.values[id];
+                if (!expensive_literal[id] || !color || !value.active || value.unspillable) continue;
+                const auto candidate = std::find_if(value.candidates.begin(), value.candidates.end(),
+                    [&](auto entry) { return entry.first == color->value; });
+                if (candidate == value.candidates.end()) continue;
+                const auto [reloads, saves] = split_accesses(id, *candidate);
+                if (reloads > reads[id] && saves >= writes[id]) {
+                    function.virtual_register_assignments[id].reset();
+                    read_home[id] = true;
+                }
+            }
             // A constant or an address that the coloring leaves without a
             // color, or in one that its calls split, is formed again where
             // it is read when that costs no more than its frame accesses.
@@ -10311,7 +10338,7 @@ private:
                 }
                 native::HomeRegisterPolicy homes;
                 homes.frame_cost = [&](std::uint32_t id) -> std::optional<std::uint64_t> {
-                    if (formed_values[id] || capture[id] || problem.values[id].unspillable) {
+                    if (formed_values[id] || read_home[id] || capture[id] || problem.values[id].unspillable) {
                         return std::nullopt;
                     }
                     const bool floating = function.virtual_register_classes[id] ==
