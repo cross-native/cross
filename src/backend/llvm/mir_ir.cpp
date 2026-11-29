@@ -465,8 +465,7 @@ public:
             if (!entity_.parameters.empty()) out_ << ", ";
             out_ << "...";
         }
-        out_ << ')';
-        out_ << " \"target-cpu\"=" << llvm_string(options_.cpu);
+        out_ << ") \"no-builtins\" \"target-cpu\"=" << llvm_string(options_.cpu);
         const auto features = target_features(options_);
         if (!features.empty()) {
             out_ << " \"target-features\"=" << llvm_string(features);

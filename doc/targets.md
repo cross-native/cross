@@ -1374,6 +1374,8 @@ and `clo` are SPECIAL functions 0x16 and 0x17, not the MIPS32 encodings.
 - `-emit-gimple` writes floating intrinsics with the GCC math built-ins
   for the operand type. Minima and maxima preserve the selected operand
   for equal values and NaNs.
+- `-emit-llvm` marks Cross functions with `"no-builtins"` so LLVM keeps
+  copy and fill loops free of implicit library calls.
 - `-emit-llvm` and `-emit-gimple` output ignores the profile's floating
   environment: it is valid only where no exception traps and denormal results
   are kept.

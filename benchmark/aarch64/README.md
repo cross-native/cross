@@ -16,10 +16,8 @@ through:
 
 The driver capability-probes direct Clang lowering and the Cross
 LLVM-IR-to-`llc` path, and adds their rows only when a complete AArch64 `u64`
-probe succeeds. Cross's LLVM IR does not mark functions freestanding, so the
-`llc` path runs `opt` with `--disable-builtin` for `memcpy`, `memmove`, and
-`memset`; otherwise `opt` would turn copy and fill loops into calls of
-functions that no image links.
+probe succeeds. The serializer marks the functions freestanding so LLVM keeps
+copy and fill loops in the standalone image.
 
 The Cross and C sources reuse the paired templates in
 `benchmark/x86_64/kernels`; their global functions use the AAPCS64 C ABI

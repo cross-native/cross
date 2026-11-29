@@ -195,7 +195,7 @@ private:
                 if (!function.parameters.empty()) module << ", ";
                 module << "...";
             }
-            module << ")\n\n";
+            module << ") \"no-builtins\"\n\n";
         }
     }
 

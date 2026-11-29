@@ -14262,6 +14262,20 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/abi/promotion_receivers.cmake")
     set_tests_properties(cross_x86_64_promotion_receivers PROPERTIES
         LABELS "check.codegen;arch.x86_64;backend.native;feature.abi;feature.model;opt.O2")
+    if(CROSS_ENABLE_LLVM_TEXT)
+        find_program(CROSS_TEST_OPT NAMES opt)
+        find_program(CROSS_TEST_LLC NAMES llc)
+        if(CROSS_TEST_OPT AND CROSS_TEST_LLC)
+            add_test(NAME cross_llvm_freestanding_loops
+                COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc> -DOPT=${CROSS_TEST_OPT}
+                        -DLLC=${CROSS_TEST_LLC} -DNM=${CMAKE_NM}
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/llvm-freestanding-loops
+                        -P "${CMAKE_SOURCE_DIR}/test/backend/llvm/freestanding_loops.cmake")
+            set_tests_properties(cross_llvm_freestanding_loops PROPERTIES
+                LABELS "check.compile;arch.x86_64;backend.llvm;feature.ir;opt.O3")
+        endif()
+    endif()
     add_test(NAME cross_x86_64_promotion_llvm
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

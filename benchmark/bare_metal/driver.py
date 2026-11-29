@@ -311,14 +311,6 @@ class Target:
         raise NotImplementedError
 
 
-# Cross's LLVM IR does not mark functions freestanding, so `opt` would turn
-# copy and fill loops into calls of library functions that no image links.
-OPT_FREESTANDING: tuple[str, ...] = (
-    "--disable-builtin=memcpy",
-    "--disable-builtin=memmove",
-    "--disable-builtin=memset",
-)
-
 BASE_COMPILERS: tuple[str, ...] = (
     "cross",
     "gcc-gimple",
@@ -1258,7 +1250,6 @@ async def build_unit(
             (
                 config.tools.opt,
                 f"-{level}",
-                *OPT_FREESTANDING,
                 input_ir,
                 "-S",
                 "-o",
@@ -1328,7 +1319,6 @@ async def probe_llc(config: Configuration) -> tuple[bool, str]:
         (
             config.tools.opt,
             "-O3",
-            *OPT_FREESTANDING,
             input_ir,
             "-S",
             "-o",
