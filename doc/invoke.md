@@ -450,8 +450,9 @@ and scalarized records may have composite locations made up of pieces,
 ordered by their offsets in the object.
 In a copied loop iteration or a threaded branch, assignments describe the
 values computed on that path. A packed iteration can leave a scalar local
-unavailable when its lanes hold different values. A variable's last value
-stays visible after its scope ends.
+unavailable when its lanes hold different values. A local name or typedef is
+visible from its declaration within its lexical scope. Each inline copy has
+its own scopes.
 
 From `-O1`, a function that never returns does not save the preserved
 registers it changes (`-fno-elide-noreturn-saves` keeps the saves); its

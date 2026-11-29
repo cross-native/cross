@@ -112,7 +112,7 @@ foreach(level -Og -O2)
         "\n[$]1 = 2\n[$]2 = 16\n[$]3 = 8\n"
         "Breakpoint 2, bump [(]v=1304[)]"
         "\nt = <optimized out>\n"
-        "\nfirst = <optimized out>\nsecond = 304\nthird = <optimized out>\n")
+        "\nfirst = <optimized out>\n" "\nsecond = 304\n" "\nthird = <optimized out>\n")
     # -Og keeps every value of crowd until the call; -O2 may compute some
     # later, but never shows another value.
     set(values a=912 b=1520 c=2128 d=3344 e=3952 f=5168 g=5776 h=6992 j=8816

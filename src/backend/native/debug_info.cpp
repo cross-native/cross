@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <map>
+#include <set>
 #include <sstream>
 
 namespace cross::native {
@@ -16,7 +17,9 @@ namespace dw {
 constexpr unsigned tag_array_type = 0x01;
 constexpr unsigned tag_enumeration_type = 0x04;
 constexpr unsigned tag_formal_parameter = 0x05;
+constexpr unsigned tag_lexical_block = 0x0b;
 constexpr unsigned tag_member = 0x0d;
+constexpr unsigned tag_typedef = 0x16;
 constexpr unsigned tag_pointer_type = 0x0f;
 constexpr unsigned tag_compile_unit = 0x11;
 constexpr unsigned tag_structure_type = 0x13;
@@ -660,14 +663,102 @@ std::string group_unit(const CompilerOptions& options) {
 
 } // namespace
 
-DebugInfo::DebugInfo(const CompilerOptions& options, const hir::Module& module,
+DebugInfo::DebugInfo(const CompilerOptions& options, hir::Module& module,
                      const mir::ManagedModule& managed,
-                     std::span<const EnumDecl> enumerations,
+                     const Program& program,
                      const Subtarget& subtarget, DebugFiles& files)
     : options_(options), module_(module), managed_(managed),
-      enumerations_(enumerations), subtarget_(subtarget),
+      program_(program), subtarget_(subtarget),
       format_(subtarget.object_format()),
       name_(group_unit(options)), files_(files) {}
+
+std::size_t DebugInfo::ScopeTree::at(std::size_t instance, SourceLocation location) const {
+    if (nodes.empty()) return 0;
+    // A row attributed to the for keyword tests or advances the loop
+    // after its initializer has run.
+    for (const auto& [keyword, test] : nodes[instance].loop_headers) {
+        if (location.file == keyword.file && location.offset == keyword.offset) {
+            location = test;
+            break;
+        }
+    }
+    auto current = instance;
+    for (;;) {
+        const auto& children = nodes[current].lexical_children;
+        const auto child = std::find_if(children.begin(), children.end(), [&](std::size_t id) {
+            const auto& scope = nodes[id];
+            return scope.begin.file == location.file && scope.begin.offset <= location.offset &&
+                   location.offset <= scope.end.offset;
+        });
+        if (child == children.end()) return current;
+        current = *child;
+    }
+}
+
+void DebugInfo::prepare_scopes(hir::FunctionId function) {
+    scopes_ = {};
+    scopes_.nodes.emplace_back();
+    if (!body_) return;
+    scopes_.variables.resize(body_->debug_variables.size());
+    using Interval = std::pair<SourceLocation, SourceLocation>;
+    const auto declarations = [&](std::size_t instance, hir::FunctionId source,
+                                  std::optional<mir::InlineSiteId> site) {
+        const auto* definition = module_.function(source).definition;
+        if (!definition || !definition->body || (!variables() && !options_.debug_info->types)) return;
+        std::vector<Interval> bounds;
+        const auto visit = [&](auto&& self, const Statement* statement) -> void {
+            if (!statement) return;
+            if (statement->scope_end.valid() && statement->location.file == statement->scope_end.file)
+                bounds.emplace_back(statement->location, statement->scope_end);
+            if (statement->kind == Statement::Kind::For && statement->second)
+                scopes_.nodes[instance].loop_headers.emplace_back(statement->location,
+                    statement->condition ? statement->condition->location : statement->second->location);
+            self(self, statement->first.get());
+            self(self, statement->second.get());
+            for (const auto& child : statement->statements) self(self, child.get());
+        };
+        visit(visit, definition->body.get());
+        // A declaration introduces its name from that position to the end
+        // of its innermost source scope. Successive declarations nest.
+        std::vector<SourceLocation> starts;
+        for (const auto& variable : body_->debug_variables)
+            if (!variable.parameter && !variable.fragment && variable.inline_site == site)
+                starts.push_back(variable.location);
+        for (const auto& alias : definition->required_types)
+            if (options_.debug_info->types && alias.kind != TypeRequirement::Kind::GenericInterface)
+                starts.push_back(alias.location);
+        std::stable_sort(starts.begin(), starts.end(), [](auto a, auto b) { return a.offset < b.offset; });
+        for (const auto begin : starts) {
+            const auto block = std::find_if(bounds.rbegin(), bounds.rend(), [&](const Interval& span) {
+                return span.first.file == begin.file && span.first.offset <= begin.offset &&
+                       begin.offset <= span.second.offset;
+            });
+            if (block == bounds.rend()) continue;
+            const auto parent = scopes_.at(instance, begin);
+            if (parent != instance && scopes_.nodes[parent].begin.offset == begin.offset) continue;
+            scopes_.nodes[parent].lexical_children.push_back(scopes_.nodes.size());
+            scopes_.nodes.push_back({parent, {}, begin, block->second});
+        }
+        for (const auto& alias : definition->required_types) {
+            if (options_.debug_info->types && alias.kind != TypeRequirement::Kind::GenericInterface)
+                scopes_.nodes[scopes_.at(instance, alias.location)].aliases.push_back(&alias);
+        }
+    };
+    declarations(0, function, {});
+    for (std::uint32_t i = 0; i < body_->inline_sites.size(); ++i) {
+        const auto& call = body_->inline_sites[i];
+        const auto parent = scopes_.at(call.parent ? scopes_.sites[call.parent->value] : 0, call.location);
+        const auto instance = scopes_.nodes.size();
+        scopes_.sites.push_back(instance);
+        scopes_.nodes.push_back({parent, mir::InlineSiteId{i}});
+        declarations(instance, call.callee, mir::InlineSiteId{i});
+    }
+    for (std::size_t i = 0; i < body_->debug_variables.size(); ++i) {
+        const auto& var = body_->debug_variables[i];
+        const auto instance = var.inline_site ? scopes_.sites[var.inline_site->value] : 0;
+        scopes_.variables[i] = var.parameter ? instance : scopes_.at(instance, var.location);
+    }
+}
 
 void DebugInfo::begin_function(hir::FunctionId function) {
     last_row_.reset();
@@ -687,8 +778,8 @@ void DebugInfo::begin_function(hir::FunctionId function) {
     body_ = managed_.find(function);
     has_fragments_ = body_ && std::any_of(body_->debug_variables.begin(), body_->debug_variables.end(),
         [](const mir::DebugVariable& variable) { return variable.fragment.has_value(); });
-    open_sites_.clear();
-    site_ranges_.assign(body_ ? body_->inline_sites.size() : 0, {});
+    open_scopes_.clear();
+    prepare_scopes(function);
     parameters_.clear();
     for (const auto& parameter : module_.function(function).parameters) {
         if (const auto place = position(parameter.location)) parameters_.push_back(*place);
@@ -768,29 +859,24 @@ void DebugInfo::row(std::ostream& output, SourceLocation location,
         }
     }
     instruction_since_label_ = true;
-    if (!lines()) {
-        ++instruction_;
-        return;
-    }
-    // A label ends the code of the inlined calls the instruction is outside
-    // of and starts that of those it is inside of.
-    std::vector<std::uint32_t> sites;
-    for (; site && site->value < site_ranges_.size();
-         site = body_->inline_sites[site->value].parent)
-        sites.insert(sites.begin(), site->value);
-    if (sites != open_sites_) {
+    std::vector<std::size_t> scopes;
+    const auto instance = site && site->value < scopes_.sites.size() ? scopes_.sites[site->value] : 0;
+    for (auto node = scopes_.at(instance, location); node; node = scopes_.nodes[node].parent)
+        scopes.push_back(node);
+    std::reverse(scopes.begin(), scopes.end());
+    if (scopes != open_scopes_) {
         std::size_t common = 0;
-        while (common < sites.size() && common < open_sites_.size() &&
-               sites[common] == open_sites_[common])
+        while (common < scopes.size() && common < open_scopes_.size() && scopes[common] == open_scopes_[common])
             ++common;
         const auto label = place_label(output);
-        for (auto index = common; index < open_sites_.size(); ++index)
-            site_ranges_[open_sites_[index]].back().end = label;
-        for (auto index = common; index < sites.size(); ++index)
-            site_ranges_[sites[index]].push_back({label, {}});
-        open_sites_ = std::move(sites);
+        for (auto index = common; index < open_scopes_.size(); ++index)
+            scopes_.nodes[open_scopes_[index]].ranges.back().end = label;
+        for (auto index = common; index < scopes.size(); ++index)
+            scopes_.nodes[scopes[index]].ranges.push_back({label, {}});
+        open_scopes_ = std::move(scopes);
     }
     ++instruction_;
+    if (!lines()) return;
     const auto current = position(location);
     if (!current || current == last_row_) return;
     // Copies of parameters into their homes stay in the prologue.
@@ -930,8 +1016,8 @@ void DebugInfo::split_function(std::ostream& output, std::string cold_symbol) {
     // part.
     hot_end_ = place_label(output);
     end_line_sequence(hot_end_.label);
-    for (const auto site : open_sites_) site_ranges_[site].back().end = hot_end_;
-    open_sites_.clear();
+    for (const auto node : open_scopes_) scopes_.nodes[node].ranges.back().end = hot_end_;
+    open_scopes_.clear();
     for (auto& [variable, open] : open_)
         placements_[variable].push_back({{open.first, hot_end_}, open.second});
     open_.clear();
@@ -948,8 +1034,8 @@ std::string DebugInfo::end_function(hir::FunctionId function, std::string symbol
     auto end = assembly_local_prefix(format_) + "cross.debug.end." + hir::label_stem(module_.function(function));
     const CodePosition end_position{end, instruction_};
     end_line_sequence(end);
-    for (const auto site : open_sites_) site_ranges_[site].back().end = end_position;
-    open_sites_.clear();
+    for (const auto node : open_scopes_) scopes_.nodes[node].ranges.back().end = end_position;
+    open_scopes_.clear();
     for (auto& [variable, open] : open_)
         placements_[variable].push_back({{open.first, end_position}, open.second});
     open_.clear();
@@ -958,13 +1044,12 @@ std::string DebugInfo::end_function(hir::FunctionId function, std::string symbol
     functions_.push_back({function, std::move(symbol), end, std::move(hot_end_.label),
                           std::move(cold_symbol_), frame,
                           std::move(homes_), std::move(parameter_homes_),
-                          frame ? base_ : std::nullopt, std::move(site_ranges_),
+                          frame ? base_ : std::nullopt, std::move(scopes_), hot_end_.instruction,
                           std::move(placements_)});
     hot_end_ = {};
     cold_symbol_.clear();
     homes_.clear();
     parameter_homes_.clear();
-    site_ranges_.clear();
     placements_.clear();
     return end;
 }
@@ -1030,7 +1115,7 @@ std::string DebugInfo::finish(std::string assembly) {
     Writer writer(format_, (module_.address_bits + 7U) / 8U,
                   options_.group_sections ? std::to_string(options_.group_sections->unique) + "." : "");
     Scopes scopes;
-    Types types(writer, scopes, module_, subtarget_.target(), enumerations_);
+    Types types(writer, scopes, module_, subtarget_.target(), program_.enumerations);
     const bool line_table = rows_ || (lines() && files_.separate_program());
     // A split function's code is its hot part and its cold part.
     const auto code_ranges = [](const Function& function) {
@@ -1250,6 +1335,43 @@ std::string DebugInfo::finish(std::string assembly) {
             }
         }
     }
+    // GDB inherits unmatched children of an abstract instance. Give the
+    // abstract declarations the same lexical parents as the concrete ones.
+    using SourcePoint = std::pair<const SourceFile*, std::size_t>;
+    struct AbstractScopes {
+        std::map<SourcePoint, std::size_t> at;
+        std::vector<std::size_t> parents{0};
+        std::map<std::uint32_t, std::size_t> locals;
+    };
+    std::unordered_map<std::uint32_t, AbstractScopes> abstract_scopes;
+    using BlockOrigin = std::pair<hir::FunctionId, std::size_t>;
+    std::unordered_map<const Scope*, BlockOrigin> block_origins;
+    for (const auto& function : functions_) {
+        const auto* body = managed_.find(function.source);
+        if (!body) continue;
+        const auto& tree = function.scopes;
+        for (std::size_t id = 1; id < tree.nodes.size(); ++id) {
+            const auto& node = tree.nodes[id];
+            if (node.site) {
+                block_origins.emplace(&node, BlockOrigin{body->inline_sites[node.site->value].callee, 0});
+            } else if (const auto parent = block_origins.find(&tree.nodes[node.parent]); parent != block_origins.end()) {
+                const auto [callee, enclosing] = parent->second;
+                auto& blocks = abstract_scopes[callee.value];
+                auto [at, inserted] = blocks.at.try_emplace({node.begin.file, node.begin.offset}, blocks.parents.size());
+                if (inserted) blocks.parents.push_back(enclosing);
+                block_origins.emplace(&node, BlockOrigin{callee, at->second});
+            }
+        }
+        for (std::size_t id = 0; id < body->debug_variables.size(); ++id) {
+            const auto& local = body->debug_variables[id];
+            if (!local.inline_site || local.parameter || local.fragment) continue;
+            const auto [callee, block] = block_origins.at(&tree.nodes[tree.variables[id]]);
+            abstract_scopes[callee.value].locals.try_emplace(local.origin, block);
+        }
+    }
+    const auto abstract_block = [&](hir::FunctionId callee, std::size_t block) {
+        return writer.label("abstract." + std::to_string(callee.value) + ".block." + std::to_string(block));
+    };
     const auto abstract_variable = [&](hir::FunctionId callee, std::uint32_t index) {
         return writer.label("abstract." + std::to_string(callee.value) + ".var." + std::to_string(index));
     };
@@ -1279,10 +1401,19 @@ std::string DebugInfo::finish(std::string assembly) {
                 die.children.push_back(std::move(item));
             }
             if (const auto found = inline_locals.find(callee.value); found != inline_locals.end()) {
+                auto& layout = abstract_scopes[callee.value];
+                std::vector<Die> blocks(layout.parents.size());
+                for (std::size_t id = 1; id < blocks.size(); ++id)
+                    blocks[id] = {dw::tag_lexical_block, {}, {}, abstract_block(callee, id)};
                 for (const auto& [index, variable] : found->second) {
                     Die item{dw::tag_variable, {}, {}, abstract_variable(callee, index)};
                     describe_variable(item, variable->name, variable->location, variable->type);
-                    die.children.push_back(std::move(item));
+                    const auto block = layout.locals[index];
+                    (block ? blocks[block] : die).children.push_back(std::move(item));
+                }
+                for (auto id = blocks.size(); id-- > 1;) {
+                    const auto parent = layout.parents[id];
+                    (parent ? blocks[parent] : die).children.push_back(std::move(blocks[id]));
                 }
             }
         }
@@ -1291,54 +1422,75 @@ std::string DebugInfo::finish(std::string assembly) {
         scopes.add(path, std::move(die));
         return label;
     };
-    // The inlined calls of a function whose code remains, nested as they
-    // were made.
-    const auto add_inlined = [&](Die& die, const Function& function,
-                                 const mir::ManagedFunction& body) {
-        const auto& sites = body.inline_sites;
-        std::vector<std::optional<Die>> entries(function.sites.size());
-        std::vector<std::vector<std::uint32_t>> nested(function.sites.size());
-        std::vector<std::uint32_t> outermost;
-        for (std::uint32_t index = 0; index < function.sites.size(); ++index) {
-            if (function.sites[index].empty()) continue;
-            const auto& site = sites[index];
-            Die item{dw::tag_inlined_subroutine, {}, {}};
-            item.attributes.push_back({dw::at_abstract_origin, dw::form_ref4,
-                                       writer.reference(abstract(site.callee))});
-            add_ranges(item, function.sites[index]);
-            if (const auto place = position(site.location)) {
-                item.attributes.push_back({dw::at_call_file, dw::form_udata, "\t" + files_.directive(".uleb128", place->file) + '\n'});
-                item.attributes.push_back({dw::at_call_line, dw::form_udata, udata(place->line)});
-                item.attributes.push_back({dw::at_call_column, dw::form_udata,
-                                           udata(place->column)});
+    const auto alias_die = [&](const TypeRequirement& alias, const std::string& name) {
+        Die die{dw::tag_typedef, {}, {}};
+        describe_variable(die, name, alias.location, module_.intern_type(alias.type));
+        return die;
+    };
+    // Keep each concrete scope in one text section, including its children.
+    // A split function can have one concrete instance in each part.
+    const auto add_scopes = [&](Die& die, const Function& function, const mir::ManagedFunction& body) {
+        const auto& tree = function.scopes;
+        const auto used = used_slots(body);
+        for (bool cold : {false, true}) {
+            if (cold && function.cold_symbol.empty()) break;
+            std::vector<std::optional<Die>> nodes(tree.nodes.size());
+            std::vector<std::vector<Range>> parts(tree.nodes.size());
+            for (std::size_t id = 1; id < tree.nodes.size(); ++id) {
+                const auto& node = tree.nodes[id];
+                auto& ranges = parts[id];
+                for (const auto& range : node.ranges)
+                    if (function.cold_symbol.empty() || (range.begin.instruction >= function.split_instruction) == cold)
+                        ranges.push_back(range);
+                if (ranges.empty() && (node.site || !node.ranges.empty() || cold)) continue;
+                if (node.parent && !nodes[node.parent]) continue;
+                Die item{node.site ? dw::tag_inlined_subroutine : dw::tag_lexical_block, {}, {}};
+                if (node.site) {
+                    const auto& call = body.inline_sites[node.site->value];
+                    item.attributes.push_back({dw::at_abstract_origin, dw::form_ref4,
+                                               writer.reference(abstract(call.callee))});
+                    add_ranges(item, ranges);
+                    if (const auto place = position(call.location)) {
+                        item.attributes.push_back({dw::at_call_file, dw::form_udata,
+                            "\t" + files_.directive(".uleb128", place->file) + '\n'});
+                        item.attributes.push_back({dw::at_call_line, dw::form_udata, udata(place->line)});
+                        item.attributes.push_back({dw::at_call_column, dw::form_udata, udata(place->column)});
+                    }
+                } else {
+                    if (const auto at = block_origins.find(&node); at != block_origins.end() &&
+                        inline_locals.contains(at->second.first.value))
+                        item.attributes.push_back({dw::at_abstract_origin, dw::form_ref4,
+                            writer.reference(abstract_block(at->second.first, at->second.second))});
+                    add_ranges(item, ranges);
+                }
+                for (const auto* alias : node.aliases) item.children.push_back(alias_die(*alias, alias->name));
+                nodes[id] = std::move(item);
             }
-            entries[index] = std::move(item);
-            (site.parent ? nested[site.parent->value] : outermost).push_back(index);
-        }
-        if (entry.variables) {
-            const auto used = used_slots(body);
-            for (std::uint32_t index = 0; index < body.debug_variables.size(); ++index) {
-                const auto& variable = body.debug_variables[index];
-                if (!variable.inline_site || variable.fragment) continue;
-                const auto site = variable.inline_site->value;
-                if (!entries[site]) continue;
-                const auto tag = variable.parameter ? dw::tag_formal_parameter : dw::tag_variable;
-                Die child{tag, {}, {}};
-                child.attributes.push_back({dw::at_abstract_origin, dw::form_ref4,
-                    writer.reference(abstract_variable(sites[site].callee, variable.origin))});
-                if (variable.slot && used[variable.slot->value])
-                    add_home(child, function, body.slots[variable.slot->value], index, &function.sites[site]);
-                else
-                    (void)add_placements(child, function, index, &function.sites[site]);
-                entries[site]->children.push_back(std::move(child));
+            if (entry.variables) for (std::uint32_t index = 0; index < body.debug_variables.size(); ++index) {
+                const auto& var = body.debug_variables[index];
+                if (var.fragment || (var.parameter && !var.inline_site)) continue;
+                const auto node = tree.variables[index];
+                if (node ? !nodes[node] : cold) continue;
+                Die child{var.parameter ? dw::tag_formal_parameter : dw::tag_variable, {}, {}};
+                if (var.inline_site) {
+                    const auto callee = body.inline_sites[var.inline_site->value].callee;
+                    child.attributes.push_back({dw::at_abstract_origin, dw::form_ref4,
+                                                writer.reference(abstract_variable(callee, var.origin))});
+                } else {
+                    describe_variable(child, var.name, var.location, var.type);
+                }
+                const auto* ranges = node ? &parts[node] : nullptr;
+                if (var.slot && used[var.slot->value])
+                    add_home(child, function, body.slots[var.slot->value], index, ranges);
+                else (void)add_placements(child, function, index, ranges);
+                (node ? *nodes[node] : die).children.push_back(std::move(child));
+            }
+            for (auto id = nodes.size(); id-- > 1;) {
+                if (!nodes[id]) continue;
+                const auto parent = tree.nodes[id].parent;
+                (parent ? *nodes[parent] : die).children.push_back(std::move(*nodes[id]));
             }
         }
-        // A site's parent precedes it, so its children are complete first.
-        for (auto index = entries.size(); index-- > 0;) {
-            for (const auto child : nested[index])
-                entries[index]->children.push_back(std::move(*entries[child]));
-        }
-        for (const auto index : outermost) die.children.push_back(std::move(*entries[index]));
     };
 
     for (const auto& function : functions_) {
@@ -1406,20 +1558,7 @@ std::string DebugInfo::finish(std::string assembly) {
                 }
                 die.children.push_back(std::move(item));
             }
-            if (variables && !variables->empty()) {
-                for (std::uint32_t index = 0; index < variables->size(); ++index) {
-                    const auto& local = (*variables)[index];
-                    if (local.parameter || local.inline_site || local.fragment) continue;
-                    Die item{dw::tag_variable, {}, {}};
-                    item.attributes.push_back({dw::at_name, dw::form_strp,
-                                               writer.string(local.name)});
-                    add_declaration(item, local.location);
-                    add_type(item, local.type);
-                    if (const auto* slot = held_slot(local)) add_home(item, function, *slot, index);
-                    else (void)add_placements(item, function, index);
-                    die.children.push_back(std::move(item));
-                }
-            } else {
+            if (!variables || variables->empty()) {
                 for (std::uint32_t slot = 0; body && slot < body->slots.size(); ++slot) {
                     const auto& local = body->slots[slot];
                     if (local.source_parameter || local.name.empty() ||
@@ -1435,10 +1574,25 @@ std::string DebugInfo::finish(std::string assembly) {
                 }
             }
         }
-        if (body) add_inlined(die, function, *body);
+        if (body) {
+            for (const auto* alias : function.scopes.nodes[0].aliases)
+                die.children.push_back(alias_die(*alias, alias->name));
+            add_scopes(die, function, *body);
+        }
         scopes.add(path, std::move(die));
     }
 
+    if (entry.types) {
+        std::set<std::string> names;
+        for (const auto& alias : program_.required_types) {
+            if (alias.kind == TypeRequirement::Kind::GenericInterface || alias.name.empty() ||
+                !names.insert(alias.name).second) continue;
+            auto path = name_components(alias.name);
+            const auto name = path.back();
+            path.pop_back();
+            scopes.add(path, alias_die(alias, name));
+        }
+    }
     if (entry.variables) {
         for (const auto& object : module_.objects) {
             if (!object.definition || object.is_thread_local ||

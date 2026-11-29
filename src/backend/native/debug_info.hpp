@@ -61,9 +61,9 @@ private:
 // record each function they emit; finish() appends its debugging sections.
 class DebugInfo {
 public:
-    DebugInfo(const CompilerOptions& options, const hir::Module& module,
+    DebugInfo(const CompilerOptions& options, hir::Module& module,
               const mir::ManagedModule& managed,
-              std::span<const EnumDecl> enumerations,
+              const Program& program,
               const Subtarget& subtarget, DebugFiles& files);
 
     // Whether -g selected an entry, and the contents it asks for.
@@ -165,6 +165,23 @@ private:
         Range range;
         DebugLocation location;
     };
+    struct Scope {
+        std::size_t parent{};
+        std::optional<mir::InlineSiteId> site{};
+        SourceLocation begin{}, end{};
+        std::vector<std::size_t> lexical_children{};
+        std::vector<Range> ranges{};
+        std::vector<const TypeRequirement*> aliases{};
+        std::vector<std::pair<SourceLocation, SourceLocation>> loop_headers{};
+    };
+    struct ScopeTree {
+        // Node zero is the physical function. Each inline copy and each
+        // declaration suffix of a lexical scope has its own node.
+        std::vector<Scope> nodes;
+        std::vector<std::size_t> sites;
+        std::vector<std::size_t> variables;
+        std::size_t at(std::size_t instance, SourceLocation location) const;
+    };
     struct Function {
         hir::FunctionId source;
         std::string symbol;
@@ -178,7 +195,8 @@ private:
         std::unordered_map<std::uint64_t, Home> parameter_homes;
         std::optional<std::pair<unsigned, std::int64_t>> base;
         // The code of each inline site of the MIR function.
-        std::vector<std::vector<Range>> sites;
+        ScopeTree scopes;
+        std::size_t split_instruction{};
         // Where each tracked variable is, by its index in the debug table.
         std::unordered_map<std::uint32_t, std::vector<Placement>> placements;
     };
@@ -188,9 +206,9 @@ private:
     CodePosition place_label(std::ostream& output);
 
     const CompilerOptions& options_;
-    const hir::Module& module_;
+    hir::Module& module_;
     const mir::ManagedModule& managed_;
-    std::span<const EnumDecl> enumerations_;
+    const Program& program_;
     const Subtarget& subtarget_;
     ObjectFormat format_;
     // The compilation unit is named after its group's first input.
@@ -208,8 +226,9 @@ private:
     std::size_t instruction_{};
     bool has_fragments_{};
     const mir::ManagedFunction* body_{};
-    std::vector<std::uint32_t> open_sites_;
-    std::vector<std::vector<Range>> site_ranges_;
+    ScopeTree scopes_;
+    std::vector<std::size_t> open_scopes_;
+    void prepare_scopes(hir::FunctionId function);
     std::optional<Position> last_row_;
     // Where the hot part of the function being emitted ends and its cold
     // part starts, if it is split.

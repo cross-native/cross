@@ -113,7 +113,7 @@ expect("info" "${info}"
     "DW_AT_name\t[(]\"header_add\"[)]\n[^\n]*DW_AT_decl_file\t[(]\"/work/src/debug_info_header[.]x\"[)]"
     "DW_AT_name\t[(]\"exits\"[)]\n[^\n]*DW_AT_decl_file[^\n]*\n[^\n]*DW_AT_decl_line\t[(]22[)]\n[^\n]*DW_AT_type[^\n]*\n[^\n]*DW_AT_external\t[(]true[)]")
 string(REGEX MATCHALL "DW_TAG_subprogram" subprograms "${info}")
-string(REGEX MATCHALL "DW_AT_high_pc" ranges "${info}")
+string(REGEX MATCHALL "DW_TAG_subprogram\n[^\n]*DW_AT_low_pc[^\n]*\n[^\n]*DW_AT_high_pc" ranges "${info}")
 list(LENGTH subprograms subprogram_count)
 list(LENGTH ranges range_count)
 if(NOT subprogram_count EQUAL 6 OR NOT range_count EQUAL 6)
@@ -282,8 +282,10 @@ foreach(target "${linux}" x86_64-apple-darwin)
     compile(shrunk-${target}.o -g -O2 -target ${target} "${FRAMES}")
     verify(shrunk-${target}.o)
     run("shrink-wrapped homes" "${LLVM_DWARFDUMP}" --debug-info "${OUTPUT}/shrunk-${target}.o")
-    expect("shrink-wrapped homes" "${stdout}"
-        "DW_AT_name\t[(]\"shrunk\"[)]\n[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*\n\n[^\n]*DW_TAG_formal_parameter\n([^\n]+\n)+\n[^\n]*DW_TAG_variable\n[^\n]*DW_AT_name\t[(]\"cell\"[)]\n[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*DW_AT_location\t[(]DW_OP_fbreg -[0-9]+[)]")
+    string(FIND "${stdout}" "\"shrunk\"" shrunk)
+    string(SUBSTRING "${stdout}" ${shrunk} -1 shrunk_info)
+    expect("shrink-wrapped homes" "${shrunk_info}"
+        "DW_TAG_lexical_block" "DW_TAG_variable\n[^\n]*DW_AT_name\t[(]\"cell\"[)]\n[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*DW_AT_location\t[(]DW_OP_fbreg -[0-9]+[)]")
 endforeach()
 
 # COFF keeps debug frames beside SEH records. Mach-O uses __DWARF.
@@ -342,8 +344,8 @@ endforeach()
 run("inlined calls" "${LLVM_DWARFDUMP}" --debug-info "${OUTPUT}/inline-${linux}.o")
 expect("inlined calls" "${stdout}"
     "DW_AT_name\t[(]\"square\"[)]\n[^\n]*DW_AT_decl_file[^\n]*\n[^\n]*DW_AT_decl_line\t[(]10[)]\n[^\n]*DW_AT_type[^\n]*\n[^\n]*DW_AT_inline\t[(]DW_INL_inlined[)]"
-    ":     DW_TAG_inlined_subroutine\n[^\n]*DW_AT_abstract_origin\t[(]0x[0-9a-f]+ \"[^\"]*_twice_square\"[)]\n[^\n]*DW_AT_low_pc[^\n]*\n[^\n]*DW_AT_high_pc[^\n]*\n[^\n]*DW_AT_call_file[^\n]*\n[^\n]*DW_AT_call_line\t[(]20[)]\n[^\n]*DW_AT_call_column\t[(]13[)]"
-    "[^\n]*:       DW_TAG_inlined_subroutine\n[^\n]*DW_AT_abstract_origin\t[(]0x[0-9a-f]+ \"[^\"]*_square\"[)]"
+    ": +DW_TAG_inlined_subroutine\n[^\n]*DW_AT_abstract_origin\t[(]0x[0-9a-f]+ \"[^\"]*_twice_square\"[)]\n[^\n]*DW_AT_low_pc[^\n]*\n[^\n]*DW_AT_high_pc[^\n]*\n[^\n]*DW_AT_call_file[^\n]*\n[^\n]*DW_AT_call_line\t[(]20[)]\n[^\n]*DW_AT_call_column\t[(]13[)]"
+    "[^\n]*: +DW_TAG_inlined_subroutine\n[^\n]*DW_AT_abstract_origin\t[(]0x[0-9a-f]+ \"[^\"]*_square\"[)]"
     "DW_AT_call_line\t[(]16[)]\n[^\n]*DW_AT_call_column\t[(]12[)]"
     "DW_AT_call_line\t[(]16[)]\n[^\n]*DW_AT_call_column\t[(]24[)]")
 string(REGEX MATCHALL "DW_TAG_inlined_subroutine" copies "${stdout}")

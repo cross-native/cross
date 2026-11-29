@@ -932,7 +932,7 @@ std::unique_ptr<Statement> clone_statement(
         auto copy = std::make_unique<Statement>();
         copy->kind = input.kind;
         copy->location = input.location;
-        copy->closing_brace = input.closing_brace;
+        copy->scope_end = input.scope_end;
         copy->label_name = input.label_name;
         copy->label_location = input.label_location;
         copy->label_binding = input.label_binding;
@@ -20914,7 +20914,7 @@ public:
             !function_.attribute("naked")) end_.emplace(program_, function_);
         co_await statement_async(*function_.body);
         if (end_ && end_->reaches_end(*function_.body))
-            warn(Warning::ReturnType, function_.body->closing_brace, "control reaches end of non-void function");
+            warn(Warning::ReturnType, function_.body->scope_end, "control reaches end of non-void function");
     }
 
     EvaluationTask<void> root_async(const Expr& expression, const TypePtr& destination = {},

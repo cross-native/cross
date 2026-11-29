@@ -2003,7 +2003,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (group_options.verbose) std::cerr << "cc: emitting raw machine assembly\n";
         native::DebugFiles debug_files(group_options, unit_names.size() > 1, groups.size() > 1);
         native::DebugInfo debug(group_options, hir_module, managed_mir,
-                                program.enumerations, *subtarget, debug_files);
+                                program, *subtarget, debug_files);
         auto raw_assembly = backend->emit_raw_assembly_with_debug(
             raw_mir, managed_mir, hir_module, *subtarget, group_options, debug,
             messages);
