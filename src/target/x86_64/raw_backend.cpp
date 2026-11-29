@@ -4304,6 +4304,9 @@ private:
         if (debug_) output_ << debug_->end_function(function.source, symbol, false) << ":\n";
         if (format_ == ObjectFormat::Elf) {
             output_ << ".size " << symbol << ", .-" << symbol << "\n";
+        } else if (options_.print_inlining) {
+            output_ << assembly_local_prefix(format_) << "cross.inline.end."
+                    << hir::label_stem(entity) << ":\n";
         }
         if (entity.retain && format_ == ObjectFormat::Coff &&
             entity.linkage == Linkage::Global) {

@@ -1439,6 +1439,25 @@ and may change.
 
 ### Direct call interfaces
 
+`--print-inlining` with `-S` or `-c` writes tab-separated records to standard
+error. Each `inline-call` record lists the caller and callee link names, the
+source line of the direct call, its estimated group growth in bytes, its
+benefit, and the decision. The remaining columns give the policy
+(`ordinary` or `hot`), the estimated callee bytes at this site, the call and
+transport bytes, and the out-of-line body credit. Benefit is the estimated
+call and transport operations saved times the sample count or loop weight.
+A decision is `taken` or the reason the call stayed, such as `limit`, `cold`
+or `budget`. A dash marks a quantity the inliner did not compute. Required
+inlining and the separate called-once pass are outside this report.
+
+Each `inline-function` record lists an emitted definition's link name, its
+estimated body bytes after ordinary inlining, and its assembled code bytes
+including any cold part. A specialized copy inherits its original estimate.
+For a raw body the estimate counts its source instructions at the target's
+estimated instruction width. With `-S` the compiler also assembles the
+listing in memory to measure function sizes. These sizes exclude alignment
+between functions and include padding inside a function.
+
 `--print-call-interfaces` goes with `-S` or `-c`. It writes one tab-separated
 line to standard error for each function body, in emission order. Declarations,
 aliases and functions removed by optimization have no entry. A hot/cold split

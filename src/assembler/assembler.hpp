@@ -501,7 +501,15 @@ public:
     }
 };
 
+// A symbol's final size, from its .size expression or a pair of labels.
+struct SymbolExtent {
+    std::string symbol;
+    std::string end_label;
+    std::uint64_t bytes{};
+};
+
 struct Options {
+    std::span<SymbolExtent> symbol_extents;
     std::optional<unsigned> small_data_limit;
     std::vector<std::filesystem::path> include_paths;
     // Directory of the main source for `.include` and `.incbin` lookups.

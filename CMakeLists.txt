@@ -8706,6 +8706,15 @@ if(BUILD_TESTING)
     # results with the profile on each (o32 on both CPUs and byte orders).
     set(inline_profile_source ${CMAKE_SOURCE_DIR}/test/middle/inline_profile.x)
     set(inline_profile ${CMAKE_SOURCE_DIR}/test/middle/inline_profile.prof)
+    foreach(inline_target IN ITEMS x86_64-unknown-linux-gnu mips-unknown-elf aarch64-none-elf)
+        string(REGEX MATCH "^[^-]+" inline_arch "${inline_target}")
+        add_test(NAME cross_inline_report_${inline_arch}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/inline_report.py"
+                    $<TARGET_FILE:cross_cc> "${inline_target}"
+                    "${CMAKE_CURRENT_BINARY_DIR}/inline-report-${inline_arch}.o")
+        set_tests_properties(cross_inline_report_${inline_arch} PROPERTIES
+            LABELS "check.compile;arch.${inline_arch};middle;feature.optimization;feature.calls;feature.profile;opt.O2")
+    endforeach()
     add_test(NAME cross_inline_profile_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

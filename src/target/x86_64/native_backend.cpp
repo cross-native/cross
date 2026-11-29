@@ -26518,6 +26518,9 @@ private:
         if (format_ == ObjectFormat::Elf) {
             const auto& part = cold_part ? cold_symbol : symbol;
             output_ << ".size " << part << ", .-" << part << "\n";
+        } else if (options_.print_inlining) {
+            output_ << assembly_local_prefix(format_) << "cross.inline.end."
+                    << hir::label_stem(entity) << ":\n";
         }
         block_profile.emit(output_);
         if (entity.retain && format_ == ObjectFormat::Coff &&

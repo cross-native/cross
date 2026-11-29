@@ -356,6 +356,7 @@ struct CompilerOptions {
     // to standard error; `all` names every one.
     std::vector<std::string> print_machine_after;
     bool print_call_interfaces{};
+    bool print_inlining{};
     // The listing of this compilation group, shared with its target passes.
     std::shared_ptr<native::CallInterfaces> call_interfaces;
 

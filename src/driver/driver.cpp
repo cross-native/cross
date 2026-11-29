@@ -35,6 +35,7 @@
 #include "middle/mir_profile.hpp"
 #include "model/model.hpp"
 #include "target/backend.hpp"
+#include "target/assembly_format.hpp"
 #include "target/target.hpp"
 #include "target/instruction_constraints.hpp"
 #include "target/subtarget.hpp"
@@ -1924,6 +1925,13 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         return true;
     };
     // Optimize and emit one group's code and data.
+    struct InlineBody {
+        std::string name;
+        std::uint64_t estimate;
+        std::size_t extent;
+    };
+    std::vector<InlineBody> inline_bodies;
+    std::vector<assembler::SymbolExtent> extents;
     const auto generate = [&](CompilationGroup& group, std::string& header,
                               std::string& body, std::string& stack_usage) {
         auto& hir_module = *group.hir;
@@ -2030,6 +2038,29 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         auto functions = std::move(managed.functions);
         functions.insert(functions.end(), raw_assembly.functions.begin(),
                          raw_assembly.functions.end());
+        if (options.print_inlining) {
+            const auto format = subtarget->object_format();
+            std::unordered_map<std::uint32_t, std::uint64_t> estimates;
+            for (const auto& f : managed_mir.functions)
+                estimates.emplace(f.source.value, f.estimated_inline_bytes);
+            for (const auto& f : raw_mir.functions) {
+                auto& estimate = estimates[f.source.value];
+                for (const auto& block : f.blocks)
+                    estimate += block.instructions.size() * target->cost_model.inline_instruction_bytes;
+            }
+            for (const auto& f : functions) {
+                const auto& entity = hir_module.function(f.function);
+                const auto& name = entity.link_symbol;
+                inline_bodies.push_back({name, estimates.at(f.function.value), extents.size()});
+                if (format == ObjectFormat::Elf) {
+                    extents.push_back({name, {}});
+                    extents.push_back({name + ".cold", {}});
+                } else {
+                    extents.push_back({format == ObjectFormat::MachO ? "_" + name : name,
+                        assembly_local_prefix(format) + "cross.inline.end." + hir::label_stem(entity)});
+                }
+            }
+        }
         if (options.stack_usage && diagnostics.errors() == 0)
             stack_usage += native::stack_usage_report(hir_module, group_options, functions);
         body = debug.finish(native::emit_module_assembly(codegen_module, std::move(functions),
@@ -2125,12 +2156,17 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (!write_output(output, assembly, error)) {
             diagnostics.command_error(error);
         }
-    } else if (target->integrated_assembler) {
+        if (!options.print_inlining || diagnostics.errors()) {
+            write_named_outputs();
+            return diagnostics.errors() == 0 ? 0 : 1;
+        }
+    }
+    if (target->integrated_assembler) {
         // The target's own assembler reads the assembly in process;
         // -save-temps keeps it beside the object.
         auto listing = output;
         listing.replace_extension(".s");
-        if (options.save_temps && listing != output) {
+        if (options.emit == EmitKind::Object && options.save_temps && listing != output) {
             std::string error;
             if (!write_file(listing, assembly, error)) diagnostics.command_error(error);
         }
@@ -2141,9 +2177,18 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         const auto* source = sources.add(listing, std::move(assembly));
         assembler::Options assembler_options;
         assembler_options.compiler_output = true;
+        assembler_options.symbol_extents = extents;
         const auto object = target->integrated_assembler(
             {source}, *subtarget, assembler_options, sources, diagnostics);
         if (object) {
+            for (const auto& body : inline_bodies) {
+                auto bytes = extents[body.extent].bytes;
+                if (subtarget->object_format() == ObjectFormat::Elf)
+                    bytes += extents[body.extent + 1].bytes;
+                std::cerr << "inline-function\t" << body.name << '\t' << body.estimate << '\t' << bytes << '\n';
+            }
+        }
+        if (object && options.emit == EmitKind::Object) {
             std::string error;
             if (!write_file(output,
                             std::string_view(reinterpret_cast<const char*>(object->data()),

@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <functional>
 #include <iterator>
+#include <iostream>
 #include <limits>
 #include <map>
 #include <numeric>
@@ -11339,6 +11340,26 @@ void inline_managed_calls(ManagedModule& module,
         bool hot;
         std::uint64_t bytes{};
         std::uint64_t benefit{};
+        std::size_t credit{};
+    };
+    const bool reporting = options.print_inlining && data_module;
+    const auto instruction_bytes = subtarget.target().cost_model.inline_instruction_bytes;
+    const auto decision = [&](const ManagedFunction& caller, const ManagedValue& call,
+                              const Candidate* candidate, std::string_view reason) {
+        const auto location = written_location(call.location);
+        std::cerr << "inline-call\t" << hir_module.function(caller.source).link_symbol
+                  << '\t' << hir_module.function(*call.callee).link_symbol
+                  << '\t' << location.line;
+        if (candidate) {
+            std::cerr << '\t' << candidate->bytes << '\t' << candidate->benefit
+                      << '\t' << reason << '\t' << (candidate->hot ? "hot" : "ordinary")
+                      << '\t' << candidate->cost * instruction_bytes
+                      << '\t' << candidate->own * instruction_bytes
+                      << '\t' << candidate->credit * instruction_bytes;
+        } else {
+            std::cerr << "\t-\t-\t" << reason << "\t-\t-\t-\t-";
+        }
+        std::cerr << '\n';
     };
     const auto budget = data_module ? options.inline_group_growth : std::nullopt;
     auto remaining = budget.value_or(0);
@@ -11370,7 +11391,7 @@ void inline_managed_calls(ManagedModule& module,
         return state.loop_depth[block];
     };
     const auto evaluate = [&](Caller& state, std::uint32_t block_index,
-                              std::size_t position, bool required_only)
+                              std::size_t position, bool required_only, bool explain)
         -> std::optional<Candidate> {
         auto& caller = state.body;
         const auto call_id = caller.blocks[block_index].values[position];
@@ -11423,16 +11444,23 @@ void inline_managed_calls(ManagedModule& module,
             return false;
         };
         const bool mandatory = required(call);
-        if (!callee || has_function_attribute(entity, "noinline") ||
-            (!mandatory && (required_only || !options.inline_functions || naked)))
+        if (!mandatory && required_only) return std::nullopt;
+        const auto reject = [&](std::string_view reason, const Candidate* candidate = nullptr)
+            -> std::optional<Candidate> {
+            if (explain && !mandatory) decision(caller, call, candidate, reason);
             return std::nullopt;
+        };
+        if (!callee) return reject("no-body");
+        if (has_function_attribute(entity, "noinline")) return reject("noinline");
+        if (!mandatory && !options.inline_functions) return reject("disabled");
+        if (!mandatory && naked) return reject("naked-caller");
         auto blocker = call.must_tail ? std::optional<std::string>("the call is a musttail call")
             : recursive(call_id, *call.callee) ? std::optional<std::string>("the call is recursive")
             : inline_blocker(*callee, entity, caller_entity, hir_module,
                              options.floating_environment, naked, mandatory);
         if (blocker) {
-            if (mandatory) state.failures.emplace(call_id.value, std::move(*blocker));
-            return std::nullopt;
+            if (mandatory) state.failures.emplace(call_id.value, *blocker);
+            return reject(*blocker);
         }
         const auto cost = inline_cost(*callee, hir_module, subtarget, options,
                                       known_arguments(caller, call, hir_module));
@@ -11460,34 +11488,36 @@ void inline_managed_calls(ManagedModule& module,
         // inlining it saves no more than the call itself: it is
         // inlined when it adds little at its call, or when its callee
         // adds little at all of its calls.
-        if (!mandatory &&
-            (deferred ||
-             leaves_recursive_requirement(*call.callee, call_id) ||
-             (cold && growth > 0 && (cold_ws || overall > 0)) ||
-             weighted(cost) > (hot ? std::max(hot_limit, ordinary_limit)
-                                   : ordinary_limit) * hint ||
-             (!hot && state.expanded_units + cost > expansion_limit) ||
-             allocates_dynamic_stack(*callee) ||
-             (!hot && growth > 0 &&
-              weighted(static_cast<std::size_t>(growth)) > outside_limit * hint &&
-              overall > 0 &&
-              weighted(static_cast<std::size_t>(overall)) > callee_limit * hint &&
-              !loop_depth(state, block_index)))) {
-            return std::nullopt;
-        }
         Candidate candidate{0, block_index, position, cost, own, mandatory, hot};
-        if (budget && !mandatory) {
+        const auto measure = [&] {
             auto group_growth = growth;
             // A last direct call can replace its out-of-line body.
-            if (sites->calls[call.callee->value] == 1 && !sites->kept[call.callee->value])
-                group_growth -= static_cast<std::ptrdiff_t>(
-                    inline_cost(*callee, hir_module, subtarget, options));
+            if (sites && sites->calls[call.callee->value] == 1 && !sites->kept[call.callee->value])
+                candidate.credit = inline_cost(*callee, hir_module, subtarget, options);
+            group_growth -= static_cast<std::ptrdiff_t>(candidate.credit);
             candidate.bytes = static_cast<std::uint64_t>(std::max<std::ptrdiff_t>(0, group_growth)) *
                               subtarget.target().cost_model.inline_instruction_bytes;
             const auto count = sampled ? *sampled :
                 std::uint64_t{1} << (3 * std::min(7U, loop_depth(state, block_index)));
             candidate.benefit = std::min(count, std::numeric_limits<std::uint64_t>::max() / own) *
                                 own;
+        };
+        if (explain && !mandatory) measure();
+        if (!mandatory) {
+            if (deferred) return reject("required-caller", &candidate);
+            if (leaves_recursive_requirement(*call.callee, call_id))
+                return reject("recursive-requirement", &candidate);
+            if (cold && growth > 0 && (cold_ws || overall > 0)) return reject("cold", &candidate);
+            if (weighted(cost) > (hot ? std::max(hot_limit, ordinary_limit) : ordinary_limit) * hint)
+                return reject("limit", &candidate);
+            if (!hot && state.expanded_units + cost > expansion_limit)
+                return reject("expansion", &candidate);
+            if (allocates_dynamic_stack(*callee)) return reject("dynamic-stack", &candidate);
+            if (!hot && growth > 0 &&
+                weighted(static_cast<std::size_t>(growth)) > outside_limit * hint && overall > 0 &&
+                weighted(static_cast<std::size_t>(overall)) > callee_limit * hint &&
+                !loop_depth(state, block_index)) return reject("outside-loop", &candidate);
+            if (budget && !explain) measure();
         }
         return candidate;
     };
@@ -11501,6 +11531,7 @@ void inline_managed_calls(ManagedModule& module,
         const bool mandatory = candidate.mandatory;
         const bool hot = candidate.hot;
         const auto call_id = caller.blocks[block_index].values[position];
+        if (reporting && !mandatory) decision(caller, caller.values[call_id.value], &candidate, "taken");
         const auto* callee = find_body(*caller.values[call_id.value].callee);
         if (state.layout.empty())
             for (const auto& block : caller.blocks) state.layout.push_back(block.id);
@@ -11544,7 +11575,7 @@ void inline_managed_calls(ManagedModule& module,
         const bool naked = hir_module.function(caller.source).naked;
         for (std::uint32_t block = 0; block < caller.blocks.size(); ++block)
             for (std::size_t position = 0; position < caller.blocks[block].values.size();)
-                if (const auto candidate = evaluate(state, block, position, budget.has_value()))
+                if (const auto candidate = evaluate(state, block, position, budget.has_value(), reporting && !budget))
                     splice(state, *candidate, !budget);
                 else
                     ++position;
@@ -11594,7 +11625,7 @@ void inline_managed_calls(ManagedModule& module,
         initial_walk(state);
         callers.push_back(std::move(state));
     }
-    if (!options.inline_functions) return;
+    if (!options.inline_functions && !reporting) return;
 
     // Required inlining and pruning can erase calls along with dead blocks.
     // From here on refresh the reverse call graph as bodies change.
@@ -11621,7 +11652,7 @@ void inline_managed_calls(ManagedModule& module,
                 const auto& call = state.body.values[block.values[pos].value];
                 if (call.kind != ValueKind::Call || !call.callee) continue;
                 called_by[call.callee->value].insert(index);
-                auto candidate = evaluate(state, block.id.value, pos, false);
+                auto candidate = evaluate(state, block.id.value, pos, false, false);
                 if (!candidate || candidate->mandatory || candidate->bytes > remaining) continue;
                 candidate->caller = index;
                 if (!best || better(*candidate, *best)) best = *candidate;
@@ -11667,6 +11698,21 @@ void inline_managed_calls(ManagedModule& module,
                 affected.insert(body_index[id]);
         }
         for (const auto caller : affected) refresh(caller);
+    }
+    // A queue refresh is a trial. Report the surviving decisions once.
+    if (reporting) {
+        for (auto& state : callers) {
+            const auto source = state.body.source.value;
+            if (!sites->kept[source] && !sites->calls[source]) continue;
+            for (const auto& block : state.body.blocks) {
+                for (std::size_t pos = 0; pos < block.values.size(); ++pos) {
+                    const auto candidate = evaluate(state, block.id.value, pos, false, true);
+                    if (candidate && !candidate->mandatory)
+                        decision(state.body, state.body.values[block.values[pos].value],
+                                 &*candidate, "budget");
+                }
+            }
+        }
     }
 }
 
@@ -30273,6 +30319,11 @@ void optimize(ManagedModule& module, hir::Module& hir_context,
         options.optimize_for == OptimizationGoal::MinimumSize;
     inline_managed_calls(module, hir_context, subtarget, options, diagnostics, data_module,
                          call_transport);
+    if (options.print_inlining && data_module) {
+        for (auto& function : module.functions)
+            function.estimated_inline_bytes = inline_cost(function, hir_context, subtarget, options) *
+                                              subtarget.target().cost_model.inline_instruction_bytes;
+    }
     // Called-once inlining limits a caller's growth by the bodies that
     // ordinary and required inlining left, as GCC measures its growth from
     // the bodies that early inlining leaves.

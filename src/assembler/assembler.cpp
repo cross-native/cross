@@ -5000,6 +5000,19 @@ std::optional<std::vector<std::uint8_t>> Assembler::run(
     if (!impl_->layout(true)) return std::nullopt;
     if (object_.format == Format::MachO) impl_->section_addresses = macho_section_addresses(*this);
     if (!impl_->resolve_fixups() || diagnostics_.errors() != errors) return std::nullopt;
+    for (auto& extent : options_.symbol_extents) {
+        const auto start = impl_->symbol_map.find(extent.symbol);
+        if (start == impl_->symbol_map.end()) continue;
+        const auto& symbol = symbols_[start->second.value];
+        if (symbol.size) {
+            const auto size = evaluate(*symbol.size, true);
+            if (size && size->absolute()) extent.bytes = size->constant;
+        } else if (!extent.end_label.empty()) {
+            const auto end = impl_->symbol_map.find(extent.end_label);
+            if (end != impl_->symbol_map.end())
+                extent.bytes = impl_->address(symbols_[end->second.value]) - impl_->address(symbol);
+        }
+    }
     auto object = impl_->write();
     if (diagnostics_.errors() != errors) return std::nullopt;
     return object;

@@ -447,6 +447,7 @@ using InterfaceRegisters = std::optional<std::vector<std::string_view>> (*)(
 struct ManagedFunction {
     // Target ABI service for pressure queries, retained by function copies.
     InterfaceRegisters interface_registers{};
+    std::uint64_t estimated_inline_bytes{};
     hir::FunctionId source;
     SourceLocation location;
     hir::TypeId result_type;
