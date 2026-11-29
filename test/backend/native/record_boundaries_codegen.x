@@ -45,3 +45,7 @@ global struct big named(in u32 a) {
 global void literal_reads(in struct huge *p, in u32 a) {
     *p = (struct huge){ .v = { p->v[1], a, 7u32 } };
 }
+
+struct pair_words { u64 first; u64 second; };
+global u64 take_words(in struct pair_words words);
+global u64 pass_words(in const struct pair_words *p) { return take_words(*p); }

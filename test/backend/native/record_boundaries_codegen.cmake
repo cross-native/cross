@@ -97,3 +97,11 @@ expect_count(returned_huge "cmpq[\t ]" 1)
 expect_count(returned_huge "movdqu[\t ]" 64)
 expect_count(literal_reads "[a-z]+[\t ][^\n]*%rsp" 0)
 expect_count(named "movdqu[\t ]" 4)
+
+foreach(abi x sysv_abi)
+    compile(x86_64-${abi} -target x86_64-unknown-linux-gnu -mabi=${abi})
+    expect_count(pass_words "movq[	 ][^
+]*[0-8][(]%r[a-z0-9]+[)]" 2)
+    expect_count(pass_words "(mov[a-z]+)[	 ][^
+]*[(]%rsp[)]" 0)
+endforeach()

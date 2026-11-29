@@ -14,6 +14,7 @@
 
 struct w3 { u8 a; u8 b; u8 c; };
 struct w8 { u32 a; u32 b; };
+struct w16 { u64 first; u64 second; };
 struct w13 { u8 v[13]; };
 struct mixed { f64 x; u32 n; f32 y; };
 struct w24 { u32 v[6]; };
@@ -47,6 +48,8 @@ struct outer { u32 head; struct w64 inner; u32 tail; };
 
 [[noinline]] static u32 take3(in struct w3 r) { return (u32)r.a * 65536u32 + (u32)r.b * 256u32 + (u32)r.c; }
 [[noinline]] static u32 take8(in struct w8 r) { return r.a * 3u32 + r.b; }
+[[noinline]] static u64 take16(in struct w16 r) { return r.first * 3u64 + r.second; }
+[[noinline]] static u64 from_pointer16(in const struct w16 *r) { return take16(*r); }
 [[noinline]] static u32 take13(in struct w13 r) { return bytes_digest(r.v, 13u32); }
 [[noinline]] static f64 take_mixed(in struct mixed r) { return r.x + (f64)r.n + (f64)r.y; }
 [[noinline]] static u32 take24(in struct w24 r) { return digest(r.v, 6u32); }
@@ -104,6 +107,8 @@ static i32 arguments() {
     if (take3(r3) != 0x010203u32) return 10;
     struct w8 r8 = { 5u32, 6u32 };
     if (take8(r8) != 21u32) return 11;
+    struct w16 r16 = { 0x100000003u64, 0x100000005u64 };
+    if (from_pointer16(&r16) != 0x40000000eu64) return 29;
     struct w13 r13;
     for (u32 i = 0u32; i < 13u32; ++i) r13.v[i] = (u8)(i * 9u32 + 1u32);
     if (take13(r13) != bytes_digest(r13.v, 13u32)) return 12;

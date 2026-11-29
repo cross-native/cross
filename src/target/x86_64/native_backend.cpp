@@ -149,6 +149,7 @@ bool defines_arithmetic_flags(const machine::Instruction& value) {
 enum class LoweringPass : std::uint16_t {
     HoistParameterCaptures,
     SplitWideRegisterPairs,
+    WidenDwordHighProducts,
     PropagateCopiesInitial,
     FoldSplatConstants,
     FoldVectorQwordMultiplyImmediates,
@@ -3279,6 +3280,12 @@ private:
             const auto amount = immediate.value % bits;
             const auto right = base == Op::Rotr ? amount : (bits - amount) % bits;
             form(bits == 64 ? Op::ScalarRorxq : Op::ScalarRorxl, {imm(right), r(*input)}, r(dest));
+            store_integer(target, dest);
+            return;
+        }
+        if (base == Op::Mul && bits == 64 && input && input->id != dest.id &&
+            std::in_range<std::int32_t>(signed_value)) {
+            wide_form(opcode, {imm(immediate.value, true), r(*input)}, r(dest));
             store_integer(target, dest);
             return;
         }
@@ -16847,6 +16854,100 @@ private:
         }
     }
 
+    void widen_dword_high_products() {
+        if (!options_.machine_combine || !allocates_registers() ||
+            options_.optimize_for != OptimizationGoal::Speed) return;
+
+        const auto count = current_.virtual_registers.size();
+        const auto reads = allocated_value_reads(current_);
+        std::vector<std::optional<std::uint32_t>> constants(count);
+        std::vector<bool> debug_bound(count);
+        for (const auto& state : current_.debug_states)
+            for (const auto& binding : state)
+                if (binding.value && binding.value->kind == machine::RegisterKind::Virtual)
+                    debug_bound[binding.value->id] = true;
+        machine::for_each_instruction(current_, [&](const machine::Instruction& op) {
+            if (op.opcode == Opcode::Constant && !op.patch &&
+                op.defs.front().kind == machine::RegisterKind::Virtual &&
+                op.defs.front().mode.bits == 32)
+                constants[op.defs.front().id] = static_cast<std::uint32_t>(
+                    std::get<machine::ImmediateOperand>(op.operands.front()).value);
+        });
+        for (auto& block : current_.blocks) {
+            std::vector<machine::Instruction> code;
+            std::unordered_set<const machine::Instruction*> fused_shifts;
+            for (auto at = block.instructions.begin(); at != block.instructions.end(); ++at) {
+                auto& op = *at;
+                if (fused_shifts.contains(&op)) continue;
+                const bool sign = op.opcode == Opcode::Mulhs;
+                if ((!sign && op.opcode != Opcode::Mulhu) || op.patch ||
+                    op.defs.front().mode.bits != 32) {
+                    code.push_back(std::move(op));
+                    continue;
+                }
+                const auto constant = [&](machine::Register reg) -> std::optional<std::uint32_t> {
+                    return reg.kind == machine::RegisterKind::Virtual ? constants[reg.id] : std::nullopt;
+                };
+                auto input = op.uses[0];
+                auto factor = constant(op.uses[1]);
+                if (!factor) {
+                    input = op.uses[1];
+                    factor = constant(op.uses[0]);
+                }
+                if (!factor) {
+                    code.push_back(std::move(op));
+                    continue;
+                }
+                auto target = op.defs.front();
+                auto shift = block.instructions.end();
+                if (reads[target.id] == 1 && !debug_bound[target.id]) {
+                    shift = std::find_if(at + 1, block.instructions.end(), [&](const auto& use) {
+                        return (use.opcode == Opcode::ShrUImm || use.opcode == Opcode::ShrSImm) &&
+                            !use.patch && use.uses.front() == target && !defines_arithmetic_flags(use);
+                    });
+                }
+                std::uint64_t amount = 32;
+                auto shift_opcode = Opcode::ShrUImm;
+                if (shift != block.instructions.end()) {
+                    shift_opcode = decode_opcode(shift->opcode);
+                    amount += std::get<machine::ImmediateOperand>(shift->operands[1]).value % 32;
+                    target = shift->defs.front();
+                    fused_shifts.insert(&*shift);
+                }
+
+                const auto temp = [&] { return integer_temporary(machine::i64, op.location); };
+                const auto emit = [&](Opcode opcode, machine::Register result,
+                                      std::initializer_list<machine::Register> uses,
+                                      std::optional<std::uint64_t> immediate = {}) {
+                    auto step = target_instruction(opcode, op.location);
+                    step.inline_site = op.inline_site;
+                    step.debug_state = op.debug_state;
+                    step.defs = {result};
+                    step.uses = uses;
+                    for (auto reg : uses) step.operands.push_back(register_operand(reg));
+                    if (immediate) step.operands.push_back(immediate_operand(*immediate, 0, machine::i64, true));
+                    code.push_back(std::move(step));
+                };
+                const auto extended = temp();
+                const auto product = temp();
+                const auto high = temp();
+                emit(sign ? Opcode::Sext : Opcode::Zext, extended, {input});
+                if (sign || *factor <= std::numeric_limits<std::int32_t>::max()) {
+                    const auto multiplier = sign
+                        ? static_cast<std::uint64_t>(static_cast<std::int32_t>(*factor)) : *factor;
+                    emit(Opcode::MulImm, product, {extended}, multiplier);
+                } else {
+                    const auto multiplier = temp();
+                    emit(Opcode::Constant, multiplier, {}, *factor);
+                    emit(Opcode::Mul, product, {extended, multiplier});
+                }
+                emit(shift_opcode, high, {product}, amount);
+                emit(Opcode::Trunc, target, {high});
+            }
+            block.instructions = std::move(code);
+        }
+    }
+
     void reuse_arithmetic_flags() {
         if (!options_.machine_combine) return;
         const auto flag = machine::Register::physical_register(flags_storage,
@@ -21436,6 +21537,8 @@ private:
             &MachineLowerer::select_binary_immediates);
         add(LoweringPass::SplitWideRegisterPairs, Stage::Legalization,
             "split-wide-register-pairs", &MachineLowerer::split_wide_register_pairs);
+        add(LoweringPass::WidenDwordHighProducts, Stage::InstructionCombining,
+            "widen-dword-high-products", &MachineLowerer::widen_dword_high_products);
         add(LoweringPass::CombineMachineImmediates,
             Stage::InstructionCombining, "combine-machine-immediates",
             &MachineLowerer::combine_machine_immediates);
@@ -21788,8 +21891,20 @@ bool record_argument_in_memory(const hir::Module& hir_module, const Subtarget& s
                piece.value_bit_offset == 0 &&
                (!in_register || (view && view->register_class == RegisterClass::integer));
     }
-    return std::none_of(location.pieces.begin(), location.pieces.end(),
-        [](const ValuePiece& piece) { return piece.location.kind == LocationKind::Register; });
+    return std::all_of(location.pieces.begin(), location.pieces.end(),
+        [](const ValuePiece& piece) {
+            if (piece.location.kind != LocationKind::Register) return true;
+            const auto* view = find_register_view(piece.location.reg);
+            // These pieces can be read into ordinary allocatable temporaries
+            // before any outgoing register is overwritten.
+            return view && view->register_class == RegisterClass::integer &&
+                view->bit_offset == 0 && piece.value_bits >= 8 &&
+                piece.value_bits <= view->bits && piece.value_bits <= 64 &&
+                std::has_single_bit(piece.value_bits) &&
+                piece.value_bit_offset % 8 == 0 &&
+                piece.extension == AbiExtensionKind::None &&
+                piece.promotion == AbiExtensionKind::None;
+        });
 }
 
 ParameterStoragePlan parameter_storage_plan(
