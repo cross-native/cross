@@ -89,6 +89,32 @@ foreach(variant o32-big o32-little n64-big n64-little)
                   "${base}-target.o")
     run_checked("${variant} link" "${LD}" ${arguments} -o "${base}.elf")
 
+    # TLS keys include symbol identity (also for aliases), the input of a
+    # local symbol, and the TLS model. Exercise a table growth and reuse.
+    foreach(part tls_order tls_order_other)
+        run_checked("${variant} ${part}" "${AS}" -target ${triple} -march=mips3
+                    "${sources}/${part}.s" -o "${base}-${part}.o")
+    endforeach()
+    foreach(first tls_order tls_order_other)
+        set(second tls_order_other)
+        if(first STREQUAL tls_order_other)
+            set(second tls_order)
+        endif()
+        set(args -T "${sources}/abicalls.ld" --defsym TEXT_START=${start}
+                 "${base}-${first}.o" "${base}-${second}.o")
+        run_checked("TLS order" "${LD}" ${args} -o "${base}-tls.elf")
+        if(GNU_LD)
+            run_checked("GNU TLS order" "${GNU_LD}" ${gnu_options} ${args} -o "${base}-gnu-tls.elf")
+            foreach(section .text .got)
+                section_hex("${base}-tls.elf" ${section} cross)
+                section_hex("${base}-gnu-tls.elf" ${section} gnu)
+                if(NOT cross STREQUAL gnu)
+                    message(FATAL_ERROR "${variant} ${first}: TLS ${section} differs from GNU ld")
+                endif()
+            endforeach()
+        endif()
+    endforeach()
+
     section_words("${base}.elf" .text ${order} text)
     section_words("${base}.elf" .got ${order} got)
     section_words("${base}.elf" .data ${order} data)

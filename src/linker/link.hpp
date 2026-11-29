@@ -275,6 +275,7 @@ private:
     assembler::ObjectInfo object_{};
     std::uint64_t page_size_{};
     std::vector<std::unique_ptr<InputFile>> files_;
+    std::uint32_t next_input_id_{1};
     std::vector<Archive> archives_;
     // Archive members (archive, member) that undefined references need.
     std::vector<std::pair<std::size_t, std::size_t>> pending_;

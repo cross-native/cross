@@ -353,6 +353,7 @@ bool Link::add_file(std::unique_ptr<InputFile> file) {
                                    " is incompatible with the " + describe(object_) + " output");
         return false;
     }
+    file->input_id = next_input_id_++;
     if (!target_->add_object(*file, diagnostics_)) return false;
     for (const auto& group : file->groups) {
         if (!group.comdat || comdat_signatures_.insert(group.signature).second) continue;
@@ -398,6 +399,7 @@ bool Link::open_input(const Input& input, std::vector<std::uint8_t> bytes, const
         }
         file->sections.clear();
         file->just_symbols = true;
+        file->input_id = next_input_id_++;
         auto& owner = *file;
         files_.push_back(std::move(file));
         for (const auto& entry : owner.symbols) {
@@ -413,6 +415,7 @@ bool Link::open_input(const Input& input, std::vector<std::uint8_t> bytes, const
     if (is_archive(bytes)) {
         auto archive = read_archive(std::move(bytes), path, diagnostics_);
         if (!archive) return false;
+        ++next_input_id_;
         archive->group = input.group;
         const auto archive_index = archives_.size();
         archives_.push_back(std::move(*archive));

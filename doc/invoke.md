@@ -1229,8 +1229,8 @@ executables, the GOT has two reserved entries, the second with only its top
 bit set, then the page and address entries of symbols of local binding, the
 entries of other symbols, and the TLS entries: initial-exec entries hold
 offsets from the thread pointer, global-dynamic pairs module 1 and the
-offset from the DTP, and the local-dynamic pair module 1. Unlike GNU ld,
-`ld` orders the TLS entries by first use. The TLS sections form a `PT_TLS`
+offset from the DTP, and the local-dynamic pair module 1. TLS entries follow
+GNU ld's GOT symbol hash-table order. The TLS sections form a `PT_TLS`
 segment and must be adjacent; the first takes the largest alignment among
 them, `.tbss` takes no address space, TLS symbols hold offsets in the
 segment, and the thread pointer and the DTP lie 0x7000 and 0x8000 past its

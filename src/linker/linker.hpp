@@ -98,6 +98,7 @@ struct InputFile {
     std::string path;
     std::string member;
     assembler::ObjectInfo object;
+    std::uint32_t input_id{}; // Opening order, including archives and their members.
     std::uint32_t flags{};
     // Indexed like the file's section headers; null where no section is
     // linked (string tables, relocations, groups).
