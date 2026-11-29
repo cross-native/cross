@@ -41,6 +41,14 @@ static u32 element(in u32 k) {
     return sum;
 }
 
+// Even when the increment may wrap, a strict comparison excludes the
+// maximum index from the body, so the neighboring access cannot wrap.
+[[noinline]] global u32 unmasked_stride_pairs(in const u32 *data, in u32 count) {
+    u32 sum = 0u32;
+    for (u32 k = 0u32; k < count; k += 2u32) sum += data[k] ^ data[k + 1u32];
+    return sum;
+}
+
 // Two steps past an index below 0xffffffff wraps to zero or one.
 [[noinline]] global u32 skip_pairs(in const u32 *data, in u32 count) {
     u32 sum = 0u32;
@@ -52,6 +60,12 @@ static u32 element(in u32 k) {
     u32 sum = 0u32;
     for (u32 k = start; k < count; ++k) sum += data[k + 2u32];
     return sum;
+}
+
+// A guard on a different index supplies no range for the access.
+[[noinline]] global u32 unrelated_guard(in u32 selector, in const u32 *data, in u32 index) {
+    if (selector < 64u32) return data[index + 1u32];
+    return 0u32;
 }
 
 [[noinline]] global u32 next_after(in u32 i) {
@@ -103,10 +117,12 @@ global u32 test_entry() {
         u32 differences = 0u32;
         u32 strides = 0u32;
         u32 skips = 0u32;
+        u32 unmasked = 0u32;
         for (u32 k = 0u32; k < count; ++k) {
             pairs += element(k) ^ element(k + 1u32);
             differences = differences * 3u32 + (element(k + 1u32) - element(k));
             skips += element(k + 2u32);
+            if ((k & 1u32) == 0u32) unmasked += element(k) ^ element(k + 1u32);
             if ((k & 1u32) == 0u32 && k + 1u32 < count) {
                 strides += element(k) * element(k + 2u32);
             }
@@ -115,8 +131,11 @@ global u32 test_entry() {
         if (pair_differences(table, count) != differences) return 7u32;
         if (stride_pairs(table, count) != strides) return 8u32;
         if (skip_pairs(table, count) != skips) return 9u32;
+        if (unmasked_stride_pairs(table, count) != unmasked) return 11u32;
     }
     if (wrapping_pair_tail(table, 0xfffffffeu32, 0xffffffffu32) != element(0u32)) return 10u32;
+    if (unrelated_guard(33u32, table + 1, 0xffffffffu32) != element(1u32) ||
+        unrelated_guard(64u32, table + 1, 0xffffffffu32) != 0u32) return 12u32;
     return 0u32;
 }
 

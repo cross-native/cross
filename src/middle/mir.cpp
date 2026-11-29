@@ -16828,7 +16828,8 @@ std::optional<BinaryOperation> negated_integer_comparison(
 // dominates BLOCK; zero extensions keep the bound.
 std::optional<UInt128> unsigned_bound_in_block(
     const ManagedFunction& function, const hir::Module& hir_module,
-    const DominatorTree& dominance, BlockId block, ValueId value) {
+    const DominatorTree& dominance, BlockId block, ValueId value,
+    bool use_operand_width = false) {
     // Zero extensions and reinterpretations between integers of one width
     // keep the unsigned value.
     const auto same_width_integers = [&](hir::TypeId left, hir::TypeId right) {
@@ -16900,20 +16901,31 @@ std::optional<UInt128> unsigned_bound_in_block(
             }
             const auto left = unextended(comparison.operands[0]);
             const auto right = unextended(comparison.operands[1]);
-            std::optional<UInt128> limit;
+            ValueId limit_operand;
             bool inclusive{};
             if (left == index) {
-                limit = constant(comparison.operands[1]);
+                limit_operand = comparison.operands[1];
                 inclusive = operation == BinaryOperation::UnsignedLessEqual;
                 if (operation != BinaryOperation::UnsignedLess && !inclusive) {
                     continue;
                 }
             } else if (right == index) {
-                limit = constant(comparison.operands[0]);
+                limit_operand = comparison.operands[0];
                 inclusive = operation == BinaryOperation::UnsignedGreaterEqual;
                 if (operation != BinaryOperation::UnsignedGreater && !inclusive) {
                     continue;
                 }
+            } else {
+                continue;
+            }
+            auto limit = constant(limit_operand);
+            if (!limit && use_operand_width && !inclusive) {
+                // For x < y, the greatest possible unsigned y is already
+                // an exclusive upper bound for x.
+                const auto type = function.values[unextended(limit_operand).value].type;
+                const auto bits = type_bits(hir_module, type);
+                if (integer_type(hir_module, type) && bits < 128)
+                    limit = subtract(range_modulus(bits), UInt128{1});
             }
             if (!limit || (inclusive && limit->high == ~std::uint64_t{0} &&
                            limit->low == ~std::uint64_t{0})) {
@@ -16932,7 +16944,8 @@ std::optional<UInt128> unsigned_bound_in_block(
 // `zext(add nuw)`, which proves the no-wrap flag from ranges.
 bool widen_bounded_index_additions(ManagedFunction& function,
                                    const hir::Module& hir_module,
-                                   unsigned selected_bits) {
+                                   unsigned selected_bits,
+                                   bool use_operand_width) {
     std::optional<DominatorTree> dominance;
     bool changed = false;
     for (auto& block : function.blocks) {
@@ -16974,7 +16987,8 @@ bool widen_bounded_index_additions(ManagedFunction& function,
             const auto variable = sum.operands[1U - constant_side];
             if (!dominance) dominance.emplace(function);
             const auto bound = unsigned_bound_in_block(
-                function, hir_module, *dominance, block.id, variable);
+                function, hir_module, *dominance, block.id, variable,
+                use_operand_width);
             // Every value below the bound plus the addend fits the type.
             if (!bound || *bound == UInt128{} ||
                 range_modulus(narrow) <
@@ -31056,7 +31070,8 @@ void optimize(ManagedModule& module, hir::Module& hir_context,
                 simplify_integer_operations(function, hir_module, subtarget.target(), size_goal,
                                         options.tree_dce);
                 if (widen_bounded_index_additions(function, hir_module,
-                                                  subtarget.selected_integer_bits()) &&
+                                                  subtarget.selected_integer_bits(),
+                                                  subtarget.target().architecture == "x86-64") &&
                     options.tree_fre) {
                     // The widened operand is often extended already.
                     eliminate_fully_redundant_expressions(
