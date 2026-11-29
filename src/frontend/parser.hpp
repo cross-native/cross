@@ -776,7 +776,7 @@ private:
         bool operator==(const RecordTag&) const = default;
     };
     // The generic parameter kinds of the tag a type names, if it is known.
-    const GenericSignature* tag_generic_signature(const TypePtr& type) const;
+    const GenericSignature* tag_generic_signature(const TypePtr& type, SourceLocation use) const;
     // After a tag and `<`: whether a parameter list of a definition or of a
     // standalone forward declaration follows, rather than arguments.
     bool generic_tag_declaration_ahead(bool forward_declaration);

@@ -2822,15 +2822,17 @@ EvaluationTask<void> rewrite_generic_function_async(FunctionDecl& function, Prog
     if (state.resource_failed(program)) co_return;
     if (!function.generic_parameters.empty() ||
         !state.rewritten_functions.insert(&function).second) co_return;
+    const auto local_positions = [&] { return program.record_index.local(program, function.function_scope.get()); };
     std::vector<NominalTypeKey> local_records;
-    for (const auto& record : program.records)
-        if (record.nominal_identity && record.nominal_identity->function_scope == function.function_scope &&
-            record.generic_parameters.empty()) local_records.push_back(record.nominal_key());
+    for (const auto index : local_positions()) {
+        const auto& record = program.records[index];
+        if (record.generic_parameters.empty()) local_records.push_back(record.nominal_key());
+    }
     for (const auto& key : local_records)
         if (!(co_await instantiate_member_records_async(key, program, diagnostics, state, mangling))) co_return;
-    for (const auto& record : program.records) {
-        if (!record.nominal_identity || record.nominal_identity->function_scope != function.function_scope ||
-            !record.generic_parameters.empty()) continue;
+    for (const auto index : local_positions()) {
+        const auto& record = program.records[index];
+        if (!record.generic_parameters.empty()) continue;
         if (const auto error = record_source_error(record, program, program.record_index, &state.record_proofs)) {
             diagnostics.error(error->location, error->message);
             co_return;
@@ -2856,10 +2858,11 @@ EvaluationTask<void> rewrite_generic_function_async(FunctionDecl& function, Prog
     // deduction can project their members. Invocation-private record views
     // have already been prepared and must not be written back to source.
     if (state.invocation_owner != &function) {
-        for (std::size_t index = 0; index < program.records.size(); ++index) {
-            const auto key = program.records[index].nominal_key();
-            if (key.identity && key.identity->function_scope == function.function_scope)
-                (void)(co_await prepare_generic_record_async(key, program, diagnostics, state, mangling));
+        for (std::size_t index = 0;; ++index) {
+            const auto positions = local_positions();
+            if (index == positions.size()) break;
+            const auto key = program.records[positions[index]].nominal_key();
+            (void)(co_await prepare_generic_record_async(key, program, diagnostics, state, mangling));
         }
     }
     co_await rewrite_generic_type_bounds_async(function.return_type, &function, program, diagnostics, state, mangling);
@@ -9727,10 +9730,10 @@ public:
             type(requirement.compatible_with);
         }
         attributes(function.attributes);
-        for (const auto& record : program_.records)
-            if (record.complete && record.nominal_identity &&
-                record.nominal_identity->function_scope == function.function_scope)
-                type(record_type(record));
+        for (const auto index : program_.record_index.local(program_, function.function_scope.get())) {
+            const auto& record = program_.records[index];
+            if (record.complete) type(record_type(record));
+        }
         if (function.body) work.push_back({{}, {}, function.body.get()});
         std::unordered_set<const Type*> seen_types;
         std::unordered_set<const Expr*> seen_expressions;
@@ -9935,10 +9938,12 @@ public:
     }
 
     EvaluationTask<bool> validate_generic_definitions_async() {
-        for (std::size_t index = 0; index < program_.functions.size(); ++index) {
-            const auto* function = program_.functions[index].get();
-            if (!function->invocation_specialization || !function->body ||
-                !generic_definitions_validated_.insert(function).second) continue;
+        for (std::size_t index = 0;; ++index) {
+            // A probe can publish more specializations. Reacquire the span.
+            const auto functions = program_.function_index.invocation_specializations(program_);
+            if (index == functions.size()) break;
+            const auto* function = functions[index];
+            if (!function->body || !generic_definitions_validated_.insert(function).second) continue;
             const auto result = co_await isolated_source_probe_async<bool>(nullptr, true,
                 [&](Evaluator& probe) -> EvaluationTask<std::optional<bool>> {
                     const bool meta = evaluation_only(*function);
@@ -23083,6 +23088,7 @@ bool expand_semantics(Program& program, Diagnostics& diagnostics,
 // specialization. Preserve any surviving direct, indirect or symbolic use,
 // including transitive helpers, before discarding evaluation-only instances.
 void discard_unreferenced_invocation_specializations(Program& program) {
+    if (program.function_index.invocation_specializations(program).empty()) return;
     std::unordered_set<const FunctionDecl*> live;
     std::vector<const FunctionDecl*> work;
     const auto keep = [&](const FunctionDecl* function) {

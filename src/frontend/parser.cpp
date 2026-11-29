@@ -3225,12 +3225,19 @@ TypePtr Parser::resolve_tag_type(std::string_view name, const Token& token) cons
     return {};
 }
 
-const Parser::GenericSignature* Parser::tag_generic_signature(const TypePtr& type) const {
+const Parser::GenericSignature* Parser::tag_generic_signature(const TypePtr& type, SourceLocation use) const {
     if (!type || type->kind != Type::Kind::Record) return nullptr;
     if (!type->nominal_identity) {
         const auto found = record_types_.find(type->nominal_name);
         return found == record_types_.end() ? nullptr : &found->second.generic;
     }
+    const NameKey name(type->nominal_name, use);
+    for (auto scope = local_tag_scopes_.rbegin(); scope != local_tag_scopes_.rend(); ++scope) {
+        const auto tag = scope->find(name);
+        if (tag != scope->end() && tag->second.type && tag->second.type->nominal_identity == type->nominal_identity)
+            return &tag->second.generic;
+    }
+    // A retained tag can be rebound under a different lexical key.
     for (auto scope = local_tag_scopes_.rbegin(); scope != local_tag_scopes_.rend(); ++scope)
         for (const auto& [key, tag] : *scope)
             if (tag.type && tag.type->nominal_identity == type->nominal_identity) return &tag.generic;
@@ -3856,7 +3863,7 @@ EvaluationTask<TypePtr> Parser::parse_type_async(bool record_specifiers,
                         "record attributes on a type use are not yet supported");
                 // Every use of a generic tag names all of its arguments.
                 if (type && type->kind == Type::Kind::Record && generic_parameters.empty()) {
-                    const auto* generic = tag_generic_signature(type);
+                    const auto* generic = tag_generic_signature(type, name_location);
                     if (generic_arguments && (declares_tag || (generic && generic->empty())))
                         diagnostics_.error(name_location, declares_tag
                             ? "generic record '" + *name + "' is not declared"

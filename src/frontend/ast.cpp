@@ -399,11 +399,43 @@ bool same_generic_value(const Expr* left, const Expr* right) {
     return true;
 }
 
+void mix_hash(std::size_t& result, std::size_t value) {
+    result ^= value + 0x9e3779b9U + (result << 6) + (result >> 2);
+}
+
+// Follow the same value categories as same_generic_value. In particular,
+// distinct wide integers and symbolic addresses need distinct hash inputs.
+std::size_t generic_value_hash(const Expr* value) {
+    if (!value) return 0;
+    if (const auto& address = value->evaluated_address) {
+        std::size_t result = static_cast<std::size_t>(address->kind);
+        mix_hash(result, std::hash<const ObjectDecl*>{}(address->object));
+        mix_hash(result, std::hash<const FunctionDecl*>{}(address->function));
+        mix_hash(result, address->absolute.low);
+        mix_hash(result, address->absolute.high);
+        mix_hash(result, std::hash<std::int64_t>{}(address->addend));
+        return result;
+    }
+    if (const auto& integer = value->evaluated_integer) {
+        std::size_t result = integer->value.low;
+        mix_hash(result, integer->value.high);
+        return result;
+    }
+    if (value->name_context && value->name_context->label_address) {
+        const auto& label = *value->name_context->label_address;
+        auto result = std::hash<const FunctionDecl*>{}(label.owner);
+        mix_hash(result, label.global_name.empty() ? std::hash<const Statement*>{}(label.definition)
+                                                   : std::hash<std::string>{}(label.global_name));
+        return result;
+    }
+    return std::hash<std::string>{}(value->text);
+}
+
 // Consistent with same_type: equal types hash equally.
 std::size_t type_identity_hash(const TypePtr& type, unsigned depth) {
     if (!type || depth > 16) return 0;
     std::size_t result = static_cast<std::size_t>(type->kind) * 131 + static_cast<std::size_t>(type->builtin);
-    const auto mix = [&](std::size_t value) { result ^= value + 0x9e3779b9U + (result << 6) + (result >> 2); };
+    const auto mix = [&](std::size_t value) { mix_hash(result, value); };
     mix((type->is_const ? 1U : 0U) | (type->is_volatile ? 2U : 0U) | (type->is_restrict ? 4U : 0U) |
         (type->is_atomic ? 8U : 0U));
     if (type->kind == Type::Kind::Array || type->kind == Type::Kind::Vector) mix(type->lanes);
@@ -413,7 +445,7 @@ std::size_t type_identity_hash(const TypePtr& type, unsigned depth) {
         if (type->nominal_arguments)
             for (const auto& item : type->nominal_arguments->items)
                 mix(item.type ? type_identity_hash(item.type, depth + 1)
-                    : item.value && item.value->evaluated_integer ? item.value->evaluated_integer->value.low : 0);
+                    : generic_value_hash(item.value.get()));
     }
     mix(type_identity_hash(type->pointee, depth + 1));
     mix(type_identity_hash(type->element, depth + 1));
@@ -440,9 +472,7 @@ bool same_nominal_arguments(const NominalArguments& left, const NominalArguments
 std::size_t nominal_arguments_hash(const NominalArguments& arguments) {
     std::size_t result = arguments.items.size();
     for (const auto& item : arguments.items)
-        result ^= (item.type ? type_identity_hash(item.type, 0)
-                   : item.value && item.value->evaluated_integer ? item.value->evaluated_integer->value.low : 0) +
-            0x9e3779b9U + (result << 6) + (result >> 2);
+        mix_hash(result, item.type ? type_identity_hash(item.type, 0) : generic_value_hash(item.value.get()));
     return result;
 }
 
@@ -772,6 +802,8 @@ void RecordSourceIndex::extend(const Program& program) {
     for (; indexed_ < program.records.size(); ++indexed_) {
         const auto& record = program.records[indexed_];
         declarations_[record.nominal_key()].push_back(indexed_);
+        if (record.nominal_identity)
+            scopes_[record.nominal_identity->function_scope.get()].push_back(indexed_);
         if (record.nominal_identity && record.nominal_identity->generic_owner)
             owners_[record.nominal_identity->generic_owner.get()].push_back(indexed_);
     }
@@ -797,6 +829,21 @@ std::span<const std::size_t> RecordSourceIndex::owned(const Program& program, co
     const auto found = owners_.find(&owner);
     if (found == owners_.end()) return {};
     return found->second;
+}
+
+std::span<const std::size_t> RecordSourceIndex::local(const Program& program, const FunctionScopeIdentity* scope) {
+    extend(program);
+    const auto found = scopes_.find(scope);
+    if (found == scopes_.end()) return {};
+    return found->second;
+}
+
+std::span<FunctionDecl* const> FunctionSourceIndex::invocation_specializations(const Program& program) {
+    for (; indexed_ < program.functions.size(); ++indexed_) {
+        auto* function = program.functions[indexed_].get();
+        if (function->invocation_specialization) specializations_.push_back(function);
+    }
+    return specializations_;
 }
 
 std::span<const std::size_t> Program::EnumeratorIndex::owned(const Program& program, const GenericTagOwner& owner) {

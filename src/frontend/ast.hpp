@@ -882,12 +882,14 @@ public:
     const RecordDecl* definition(const Program& program, const NominalTypeKey& key);
     std::optional<std::size_t> declaration(const Program& program, const NominalTypeKey& key);
     std::span<const std::size_t> owned(const Program& program, const GenericTagOwner& owner);
+    std::span<const std::size_t> local(const Program& program, const FunctionScopeIdentity* scope);
 private:
     void extend(const Program& program);
     const Program* program_{};
     std::size_t indexed_{};
     std::unordered_map<NominalTypeKey, std::vector<std::size_t>, NominalTypeKeyHash> declarations_;
     std::unordered_map<const GenericTagOwner*, std::vector<std::size_t>> owners_;
+    std::unordered_map<const FunctionScopeIdentity*, std::vector<std::size_t>> scopes_;
 };
 
 // The values of constant objects that the evaluators of one evaluation phase
@@ -920,6 +922,14 @@ public:
 private:
     std::size_t indexed_{};
     std::unordered_map<std::string_view, std::vector<Decl*>> names_;
+};
+
+class FunctionSourceIndex : public SourceNameIndex<FunctionDecl> {
+public:
+    std::span<FunctionDecl* const> invocation_specializations(const Program& program);
+private:
+    std::size_t indexed_{};
+    std::vector<FunctionDecl*> specializations_;
 };
 
 struct Program {
@@ -1066,7 +1076,7 @@ struct Program {
     // snapshots are not ordinary callable symbols and never enter runtime HIR.
     std::vector<std::unique_ptr<FunctionDecl>> expansion_definitions;
     std::vector<std::unique_ptr<ObjectDecl>> objects;
-    mutable SourceNameIndex<FunctionDecl> function_index;
+    mutable FunctionSourceIndex function_index;
     mutable SourceNameIndex<FunctionDecl> evaluation_definition_index;
     mutable SourceNameIndex<ObjectDecl> object_index;
     std::span<FunctionDecl* const> functions_named(std::string_view name) const {
