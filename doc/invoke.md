@@ -799,7 +799,14 @@ or the number of bytes transferred. The table also has the aliases of GNU as, am
 `sxtb` to `uxth`, `cset`, `cinc`, and the bit-field extracts and inserts.
 `.arch NAME`, `.cpu NAME` (each with `+FEATURE` and `+noFEATURE`), and
 `.arch_extension [no]FEATURE` change the features; `.inst` emits instruction
-words and `.xword` 8-byte data. A64 instructions start on a word: one that
+words and `.xword` 8-byte data. `ldr REG, =VALUE` loads through a PC-relative
+literal pool and accepts W, X, S, D, and Q registers. `.ltorg` and
+`.pool` emit the pending pool of the current section and subsection.
+Any remaining pools are emitted at the end of assembly. Entries are
+aligned to their width. `NAME .req REG` defines a register alias and
+`.unreq NAME` removes it. A vector alias names the bare register and
+takes its arrangement or lane suffix at each use. A64 instructions
+start on a word: one that
 follows data in its section is preceded by zeros up to the next word.
 
 The objects are little-endian ELF64 with RELA relocations. Code sections are

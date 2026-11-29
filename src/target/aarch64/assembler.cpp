@@ -3,6 +3,7 @@
 #include "target/aarch64/assembler.hpp"
 
 #include "assembler/assembler.hpp"
+#include "common/uint128.hpp"
 #include "model/model.hpp"
 #include "target/aarch64/elf.hpp"
 #include "target/aarch64/instructions.hpp"
@@ -17,6 +18,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <span>
 #include <string>
 #include <string_view>
@@ -184,15 +186,14 @@ std::string_view trim(std::string_view text) {
     return text;
 }
 
-// A SIMD register with the expected arrangement or element after its dot.
-std::optional<unsigned> vector_number(std::string_view text, std::string_view view) {
-    const auto name = lower(trim(text));
-    const auto dot = name.find('.');
-    if (!name.starts_with('v') || dot == std::string::npos ||
-        std::string_view(name).substr(dot + 1) != view) {
-        return std::nullopt;
+constexpr auto untyped_vector = static_cast<unsigned>(vector_arrangements.size() + 1);
+
+std::optional<Register> bare_vector(std::string_view name) {
+    if (!name.starts_with('v')) return std::nullopt;
+    if (const auto number = simd_number(name.substr(1))) {
+        return Register{RegisterKind::V, *number, untyped_vector};
     }
-    return simd_number(std::string_view(name).substr(1, dot - 1));
+    return std::nullopt;
 }
 
 struct VectorList {
@@ -202,10 +203,11 @@ struct VectorList {
 
 // Registers in a structure or table operand form a consecutive list and
 // can wrap from v31 to v0.
-std::optional<VectorList> vector_list(std::string_view text, std::string_view view) {
+template <typename Lookup>
+std::optional<VectorList> vector_list(std::string_view text, Lookup number) {
     if (const auto dash = text.find('-'); dash != std::string_view::npos) {
-        const auto first = vector_number(text.substr(0, dash), view);
-        const auto last = vector_number(text.substr(dash + 1), view);
+        const auto first = number(text.substr(0, dash));
+        const auto last = number(text.substr(dash + 1));
         if (!first || !last) return std::nullopt;
         const auto count = ((*last + 32 - *first) % 32) + 1;
         if (count < 2 || count > 4) return std::nullopt;
@@ -214,7 +216,7 @@ std::optional<VectorList> vector_list(std::string_view text, std::string_view vi
     VectorList list;
     do {
         const auto comma = text.find(',');
-        const auto reg = vector_number(text.substr(0, comma), view);
+        const auto reg = number(text.substr(0, comma));
         if (!reg || list.count == 4) return std::nullopt;
         if (list.count == 0) list.first = *reg;
         if (*reg != (list.first + list.count) % 32) return std::nullopt;
@@ -223,6 +225,27 @@ std::optional<VectorList> vector_list(std::string_view text, std::string_view vi
         text.remove_prefix(comma + 1);
     } while (true);
     return list;
+}
+
+// A single integer in a literal pool can use all 128 bits of a Q register.
+std::optional<UInt128> pool_integer(std::string_view text) {
+    text = trim(text);
+    const bool negative = text.starts_with('-');
+    if (negative || text.starts_with('+')) text = trim(text.substr(1));
+    if (text.empty() || text.front() < '0' || text.front() > '9') return std::nullopt;
+    unsigned base = 10;
+    if (text.starts_with("0x") || text.starts_with("0X")) {
+        base = 16;
+        text.remove_prefix(2);
+    } else if (text.starts_with("0b") || text.starts_with("0B")) {
+        base = 2;
+        text.remove_prefix(2);
+    } else if (text.starts_with('0') && text.size() > 1) {
+        base = 8;
+    }
+    const auto value = parse_uint128(text, base);
+    if (!value) return std::nullopt;
+    return negative ? negate(*value) : *value;
 }
 
 struct Named {
@@ -420,6 +443,7 @@ enum class Field : std::uint8_t {
     Ldst64,
     Ldst128,
     Move16,
+    Pool128,
 };
 
 enum class Operator : std::uint8_t {
@@ -779,6 +803,24 @@ struct PendingFixup {
     SourceLocation location;
 };
 
+struct PoolValue {
+    ExpressionId expression{};
+    std::optional<UInt128> integer;
+    SourceLocation location;
+};
+
+struct PoolEntry {
+    PoolValue value;
+    std::optional<assembler::Value> key;
+    SymbolId label;
+};
+
+using SectionPosition = std::pair<std::uint32_t, std::int64_t>;
+
+SectionPosition section_position(const Assembler& as) {
+    return {as.current_section().value, as.current_subsection()};
+}
+
 // An operand's field value: a register's number, an immediate's encoding,
 // or for memory its offset's, with its base; and a value that a fixup adds.
 struct OperandValue {
@@ -786,6 +828,7 @@ struct OperandValue {
     std::int64_t base{};
     std::optional<PendingFixup> fixup;
     SourceLocation location;
+    std::optional<PoolValue> literal;
 };
 
 // A form of a mnemonic: the entry as spelled, the entry that encodes it,
@@ -853,7 +896,7 @@ public:
     }
     [[nodiscard]] bool hash_comments() const override { return false; }
     [[nodiscard]] std::optional<unsigned> dwarf_register(std::string_view name) const override {
-        const auto reg = parse_register(name);
+        const auto reg = lookup_register(name);
         if (!reg) return std::nullopt;
         switch (reg->kind) {
         case RegisterKind::X:
@@ -867,6 +910,7 @@ public:
     }
     [[nodiscard]] assembler::FixupInfo fixup_info(FixupKind kind) const override {
         const auto field = decode(kind).second;
+        if (field == Field::Pool128) return {16, false, false};
         return {4, pc_relative(field), field == Field::Page21};
     }
     void code_padding(std::span<std::uint8_t> bytes) const override {
@@ -887,14 +931,7 @@ public:
     void data(Assembler& as) override;
     // Code sections are aligned to words, as in LLVM MC and GNU as, also
     // without instructions.
-    void finish(Assembler& as) override {
-        for (std::uint32_t index = 0; index < as.sections().size(); ++index) {
-            auto& section = as.section(assembler::SectionId{index});
-            if ((section.flags & elf::shf_execinstr) != 0) {
-                section.alignment = std::max<std::uint64_t>(section.alignment, 4);
-            }
-        }
-    }
+    void finish(Assembler& as) override;
     bool apply_fixup(Assembler& as, const assembler::Fixup& fixup, std::int64_t value,
                      std::span<std::uint8_t> bytes, bool relocated) const override;
     std::optional<assembler::RelocationChoice> relocation(
@@ -907,6 +944,14 @@ private:
     enum class Mapping : std::uint8_t { None, Code, Data };
     void map(Assembler& as, Mapping state);
     void mapping_symbol(Assembler& as, std::string_view name, bool at_start);
+
+    std::optional<Register> lookup_register(std::string_view text) const;
+    std::optional<unsigned> vector_number(std::string_view text, std::string_view view) const;
+    void define_alias(Assembler& as, const Statement& statement, Cursor operands);
+
+    using LiteralPool = std::array<std::vector<PoolEntry>, 3>;
+    SymbolId pool_label(Assembler& as, PoolValue value, unsigned size);
+    void emit_pool(Assembler& as, LiteralPool& pool);
 
     [[nodiscard]] bool available(const Form& form) const {
         const auto on = [&](std::size_t index) { return index < enabled_.size() && enabled_[index]; };
@@ -950,9 +995,13 @@ private:
     // those that `.arch_extension noNAME` turned off.
     std::vector<bool> enabled_;
     std::unordered_set<std::string> disabled_;
-    // By section.
-    std::vector<Mapping> mapping_;
-    std::vector<bool> early_data_;
+    struct MappingState {
+        Mapping kind{};
+        bool early_data{};
+    };
+    std::map<SectionPosition, MappingState> mapping_;
+    std::map<SectionPosition, LiteralPool> pools_;
+    std::unordered_map<std::string, Register> aliases_;
 };
 
 std::string Aarch64Target::needs(const Form& form) const {
@@ -974,6 +1023,51 @@ std::string Aarch64Target::needs(const Form& form) const {
     return result;
 }
 
+std::optional<Register> Aarch64Target::lookup_register(std::string_view text) const {
+    if (const auto reg = parse_register(text)) return reg;
+    const auto name = lower(text);
+    if (const auto reg = bare_vector(name)) return reg;
+    if (const auto exact = aliases_.find(name); exact != aliases_.end()) return exact->second;
+    const auto dot = name.rfind('.');
+    if (dot == std::string::npos) return std::nullopt;
+    const auto found = aliases_.find(name.substr(0, dot));
+    if (found == aliases_.end()) return std::nullopt;
+    const auto reg = found->second;
+    if (reg.kind != RegisterKind::V) return std::nullopt;
+    return parse_register("v" + std::to_string(reg.number) + name.substr(dot));
+}
+
+std::optional<unsigned> Aarch64Target::vector_number(std::string_view text,
+                                                     std::string_view view) const {
+    const auto name = lower(trim(text));
+    const auto dot = name.rfind('.');
+    if (dot == std::string::npos || std::string_view(name).substr(dot + 1) != view) {
+        return std::nullopt;
+    }
+    const auto reg = lookup_register(std::string_view(name).substr(0, dot));
+    if (reg && reg->kind == RegisterKind::V && reg->arrangement == untyped_vector) return reg->number;
+    return std::nullopt;
+}
+
+void Aarch64Target::define_alias(Assembler& as, const Statement& statement, Cursor operands) {
+    const auto location = operands.location();
+    const auto name = lower(statement.name);
+    const auto spelling = trim(operands.rest());
+    const auto reg = lookup_register(spelling);
+    if (!reg || (reg->kind == RegisterKind::V && reg->arrangement != untyped_vector)) {
+        as.warning(location, "unknown register '" + std::string(spelling) + "' in .req");
+        return;
+    }
+    const auto previous = lookup_register(name);
+    if (previous) {
+        if (*previous != *reg) {
+            as.warning(statement.location, "ignoring redefinition of register alias '" + name + "'");
+        }
+        return;
+    }
+    aliases_.emplace(name, *reg);
+}
+
 void Aarch64Target::mapping_symbol(Assembler& as, std::string_view name, bool at_start) {
     const auto id = as.temporary_label();
     auto& symbol = as.symbol(id);
@@ -981,35 +1075,109 @@ void Aarch64Target::mapping_symbol(Assembler& as, std::string_view name, bool at
     symbol.temporary = false;
     symbol.binding = assembler::Symbol::Binding::Local;
     if (at_start) {
-        symbol.fragment = 0;
+        const auto& fragments = as.section(as.current_section()).fragments;
+        const auto first = std::find_if(fragments.begin(), fragments.end(), [&](const auto& fragment) {
+            return fragment.subsection == as.current_subsection();
+        });
+        symbol.fragment = static_cast<std::uint32_t>(first - fragments.begin());
         symbol.offset = 0;
     }
 }
 
 void Aarch64Target::map(Assembler& as, Mapping state) {
-    const auto section = as.current_section().value;
-    if (mapping_.size() <= section) {
-        mapping_.resize(section + 1, Mapping::None);
-        early_data_.resize(section + 1, false);
-    }
-    auto& current = mapping_[section];
-    if (current == state) return;
+    auto& mapping = mapping_[section_position(as)];
+    if (mapping.kind == state) return;
     const bool code_section = (as.section(as.current_section()).flags & elf::shf_execinstr) != 0;
     if (state == Mapping::Data) {
         // Data of a section without code needs no mapping symbol until code
         // follows it.
-        if (current == Mapping::None && !code_section) {
-            early_data_[section] = true;
+        if (mapping.kind == Mapping::None && !code_section) {
+            mapping.early_data = true;
             return;
         }
         mapping_symbol(as, "$d", false);
     } else {
-        if (current == Mapping::None && early_data_[section]) mapping_symbol(as, "$d", true);
+        if (mapping.kind == Mapping::None && mapping.early_data) mapping_symbol(as, "$d", true);
         // Instructions start on a word.
-        if (current == Mapping::Data || early_data_[section]) as.emit_alignment(4, 0, 0);
+        if (mapping.kind == Mapping::Data || mapping.early_data) as.emit_alignment(4, 0, 0);
         mapping_symbol(as, "$x", false);
     }
-    current = state;
+    mapping.kind = state;
+}
+
+SymbolId Aarch64Target::pool_label(Assembler& as, PoolValue value, unsigned size) {
+    const auto index = static_cast<unsigned>(std::countr_zero(size / 4));
+    auto& entries = pools_[section_position(as)][index];
+    if (!value.integer) {
+        if (const auto absolute = as.constant_now(value.expression)) {
+            value.integer = UInt128{static_cast<std::uint64_t>(*absolute), *absolute < 0 ? ~0ULL : 0};
+        }
+    }
+    if (value.integer && size != 16) {
+        const unsigned bits = size * 8;
+        const auto truncated = mask_to(*value.integer, bits);
+        const auto high_mask = bit_not(mask_to(bit_not(UInt128{}), bits));
+        const auto extended = bit(truncated, bits - 1) ? bit_or(truncated, high_mask) : truncated;
+        if (*value.integer != truncated && *value.integer != extended) {
+            as.warning(value.location, "literal pool value truncated to " + hex(truncated.low));
+        }
+        value.integer = truncated;
+    }
+    const auto key = value.integer ? std::nullopt : as.evaluate(value.expression, false, true);
+    for (const auto& entry : entries) {
+        if ((value.integer && value.integer == entry.value.integer) ||
+            (key && entry.key && key->add == entry.key->add && key->subtract == entry.key->subtract &&
+             key->constant == entry.key->constant && key->specifier == entry.key->specifier)) {
+            return entry.label;
+        }
+    }
+    const auto label = as.temporary_label();
+    entries.push_back({value, key, label});
+    return label;
+}
+
+void Aarch64Target::emit_pool(Assembler& as, LiteralPool& pool) {
+    for (unsigned i = 0; i < pool.size(); ++i) {
+        auto& entries = pool[i];
+        if (entries.empty()) continue;
+        const unsigned size = 4U << i;
+        as.emit_alignment(size, 0, 0);
+        map(as, Mapping::Data);
+        for (const auto& entry : entries) {
+            as.move_label(entry.label);
+            const auto& value = entry.value;
+            if (value.integer) {
+                as.emit_integer(value.integer->low, std::min(size, 8U));
+                if (size == 16) as.emit_integer(value.integer->high, 8);
+            } else if (size == 16) {
+                as.add_fixup(fixup_kind(Operator::None, Field::Pool128), value.expression,
+                             value.location);
+                as.emit_integer(0, 8);
+                as.emit_integer(0, 8);
+            } else {
+                as.emit_value(value.expression, size, value.location);
+            }
+        }
+        entries.clear();
+    }
+}
+
+void Aarch64Target::finish(Assembler& as) {
+    const auto [section, subsection] = section_position(as);
+    for (auto& [position, pool] : pools_) {
+        if (std::all_of(pool.begin(), pool.end(), [](const auto& entries) { return entries.empty(); })) {
+            continue;
+        }
+        as.switch_section(assembler::SectionId{position.first}, position.second);
+        emit_pool(as, pool);
+    }
+    as.switch_section(assembler::SectionId{section}, subsection);
+    for (std::uint32_t index = 0; index < as.sections().size(); ++index) {
+        auto& each = as.section(assembler::SectionId{index});
+        if ((each.flags & elf::shf_execinstr) != 0) {
+            each.alignment = std::max<std::uint64_t>(each.alignment, 4);
+        }
+    }
 }
 
 void Aarch64Target::data(Assembler& as) { map(as, Mapping::Data); }
@@ -1030,10 +1198,6 @@ std::optional<Aarch64Target::Immediate> Aarch64Target::immediate(Assembler& as,
     at.set_position(item.begin);
     Immediate result;
     result.location = at.location();
-    if (at.peek() == '=') {
-        as.error(result.location, "literal pool loads (ldr REGISTER, =VALUE) are not supported");
-        return std::nullopt;
-    }
     if (at.peek() == '#') at.set_position(at.position() + 1);
     if (at.peek() == ':') {
         const auto text = at.text();
@@ -1156,7 +1320,7 @@ Outcome Aarch64Target::parse_operand(Assembler& as, const Cursor& cursor,
         next += consumed;
         return Outcome::Parsed;
     };
-    const auto reg = parse_register(text);
+    const auto reg = lookup_register(text);
     // A literal register of the form.
     if (operand.name.empty()) {
         if (!reg || reg != parse_register(operand.type_name)) {
@@ -1225,7 +1389,8 @@ Outcome Aarch64Target::parse_operand(Assembler& as, const Cursor& cursor,
         if (!listed) {
             number = vector_number(regs, view);
         } else if (regs.size() >= 2 && regs.front() == '{' && regs.back() == '}') {
-            const auto list = vector_list(regs.substr(1, regs.size() - 2), view);
+            const auto list = vector_list(regs.substr(1, regs.size() - 2),
+                                          [&](std::string_view each) { return vector_number(each, view); });
             if (list && list->count == count) number = list->first;
         }
         if (!number || (indexed ? open == std::string_view::npos || !text.ends_with(']')
@@ -1431,6 +1596,25 @@ Outcome Aarch64Target::parse_operand(Assembler& as, const Cursor& cursor,
         return parse_memory(as, cursor, items, next, operand, value, report);
     default:
         break;
+    }
+    if (id == Id::Literal19 && entry.mnemonic == "ldr" && text.starts_with('=')) {
+        auto at_value = cursor;
+        at_value.set_position(item.begin + 1);
+        at_value.skip_space();
+        PoolValue literal;
+        literal.location = at_value.location();
+        literal.integer = pool_integer(at_value.rest().substr(0, item.end - at_value.position()));
+        if (!literal.integer) {
+            const auto expression = as.parse_expression(at_value);
+            if (!expression) return Outcome::Abort;
+            at_value.skip_space();
+            if (at_value.position() != item.end) {
+                return misfit(at_value.location(), "unexpected text in a literal pool value");
+            }
+            literal.expression = *expression;
+        }
+        value.literal = literal;
+        return parsed(0);
     }
     // Immediates and labels.
     // ADR and ADRP have only a target expression in this position.
@@ -1664,7 +1848,7 @@ Outcome Aarch64Target::parse_memory(Assembler& as, const Cursor& cursor,
     if (!memory) return mismatch("expected a memory operand such as [x0, #8]");
     const auto& parts = memory->parts;
     const auto text_of = [&](Item part) { return source.substr(part.begin, part.end - part.begin); };
-    const auto base = parse_register(text_of(parts[0]));
+    const auto base = lookup_register(text_of(parts[0]));
     if (!base || !register_fits(Id::XSp, *base)) {
         return mismatch("expected x0-x30 or sp as the base register");
     }
@@ -1692,7 +1876,7 @@ Outcome Aarch64Target::parse_memory(Assembler& as, const Cursor& cursor,
         return mismatch("expected a base register without an offset");
     }
     if (structure_post) {
-        const auto index = parse_register(text_of(*offset));
+        const auto index = lookup_register(text_of(*offset));
         if (index) {
             if (index->kind != RegisterKind::X) {
                 return misfit(location_of(offset->begin), "expected x0-x30 as the post-index register");
@@ -1715,7 +1899,7 @@ Outcome Aarch64Target::parse_memory(Assembler& as, const Cursor& cursor,
         if (parts.size() < 2 || parts.size() > 3) {
             return mismatch("expected a register offset such as [x0, x1, lsl #3]");
         }
-        const auto index = parse_register(text_of(parts[1]));
+        const auto index = lookup_register(text_of(parts[1]));
         const bool x = index && register_fits(Id::X, *index);
         const bool w = index && register_fits(Id::W, *index);
         if (!x && !w) return mismatch("expected an index register such as [x0, x1]", parts[1].begin);
@@ -1768,7 +1952,7 @@ Outcome Aarch64Target::parse_memory(Assembler& as, const Cursor& cursor,
     std::int64_t number = 0;
     if (offset) {
         const auto offset_text = text_of(*offset);
-        if (parse_register(offset_text) || !modifier_keyword(offset_text).empty()) {
+        if (lookup_register(offset_text) || !modifier_keyword(offset_text).empty()) {
             return mismatch("expected an immediate offset", offset->begin);
         }
         const auto parsed_value = immediate(as, cursor, *offset);
@@ -1858,6 +2042,12 @@ void Aarch64Target::emit(Assembler& as, const ModelInstruction& entry,
 
 void Aarch64Target::instruction(Assembler& as, Statement& statement) {
     const auto name = lower(statement.name);
+    auto operands = statement.operands;
+    if (const auto directive = operands.identifier();
+        directive && lower(*directive) == ".req" && !operands.at_end()) {
+        define_alias(as, statement, operands);
+        return;
+    }
     const auto found = forms_.find(name);
     if (found == forms_.end()) {
         as.error(statement.location, "unknown instruction '" + std::string(statement.name) + "'");
@@ -1937,6 +2127,15 @@ void Aarch64Target::instruction(Assembler& as, Statement& statement) {
                 }
             }
         }
+    }
+    if (values.size() == 2 && values[1].literal) {
+        using Id = OperandTypeId;
+        const auto type = type_id(entry.operands.front());
+        const unsigned size = type == Id::Q ? 16 : type == Id::X || type == Id::D ? 8 : 4;
+        auto& operand = values[1];
+        const auto label = pool_label(as, *operand.literal, size);
+        operand.fixup = PendingFixup{fixup_kind(Operator::None, Field::Literal19),
+                                     as.symbol_reference(label, operand.location), operand.location};
     }
     emit(as, entry, values);
 }
@@ -2043,6 +2242,29 @@ bool Aarch64Target::directive(Assembler& as, Statement& statement) {
         cursor.set_position(cursor.text().size());
         return std::string(text);
     };
+    if (name == ".ltorg" || name == ".pool") {
+        if (!cursor.at_end()) {
+            as.error(cursor.location(), "unexpected text after " + name);
+        } else if (const auto pool = pools_.find(section_position(as)); pool != pools_.end()) {
+            emit_pool(as, pool->second);
+        }
+        return true;
+    }
+    if (name == ".unreq") {
+        const auto location = cursor.location();
+        const auto alias = cursor.identifier();
+        if (!alias || !cursor.at_end()) {
+            as.error(location, "expected a register alias after .unreq");
+            return true;
+        }
+        const auto key = lower(*alias);
+        if (parse_register(key) || bare_vector(key)) {
+            as.warning(location, "ignoring attempt to undefine built-in register '" + key + "'");
+        } else if (aliases_.erase(key) == 0) {
+            as.error(location, "unknown register alias '" + key + "'");
+        }
+        return true;
+    }
     if (name == ".arch" || name == ".cpu" || name == ".arch_extension") {
         const auto location = cursor.location();
         const auto text = lower(rest());
@@ -2087,6 +2309,10 @@ bool Aarch64Target::apply_fixup(Assembler& as, const assembler::Fixup& fixup, st
     };
     std::int64_t encoded = 0;
     switch (field) {
+    case Field::Pool128:
+        as.write_integer(bytes.first(8), static_cast<std::uint64_t>(value));
+        as.write_integer(bytes.subspan(8), value < 0 ? ~0ULL : 0);
+        return true;
     case Field::Branch26:
     case Field::Call26:
     case Field::Branch19:
@@ -2189,6 +2415,10 @@ std::optional<assembler::RelocationChoice> Aarch64Target::relocation(
         return std::nullopt;
     }
     const auto [op, field] = decode(fixup.kind);
+    if (field == Field::Pool128) {
+        as.error(fixup.location, "AArch64 has no relocation for a 16-byte literal pool entry");
+        return std::nullopt;
+    }
     const auto type = relocation_type(op, field);
     if (type == 0) {
         as.error(fixup.location, "a symbol in this immediate needs a relocation operator such "

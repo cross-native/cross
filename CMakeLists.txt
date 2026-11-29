@@ -7682,14 +7682,16 @@ if(BUILD_TESTING)
                 -P "${aarch64_assembler}/gnu.cmake")
     set_tests_properties(cross_aarch64_assembler_gnu PROPERTIES
         LABELS "feature.assembler;arch.aarch64;check.compile;feature.object;feature.tls")
-    add_test(NAME cross_aarch64_assembler_words
-        COMMAND "${CMAKE_COMMAND}"
-                -DAS=$<TARGET_FILE:cross_as>
-                -DSOURCE=${aarch64_assembler}/words.s
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-assembler/words
-                -P "${aarch64_assembler}/words.cmake")
-    set_tests_properties(cross_aarch64_assembler_words PROPERTIES
-        LABELS "feature.assembler;arch.aarch64;check.compile")
+    foreach(case words pools)
+        add_test(NAME cross_aarch64_assembler_${case}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DAS=$<TARGET_FILE:cross_as>
+                    -DSOURCE=${aarch64_assembler}/${case}.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-assembler/${case}
+                    -P "${aarch64_assembler}/words.cmake")
+        set_tests_properties(cross_aarch64_assembler_${case} PROPERTIES
+            LABELS "feature.assembler;arch.aarch64;check.compile")
+    endforeach()
     add_test(NAME cross_aarch64_register_symbols
         COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc>

@@ -127,7 +127,6 @@ expect_errors(operands "" [=[
 	add x0, x1, :foo:sym
 	add x0, x1, :lo12:sym, lsl #12
 	movz x0, #:abs_g1:sym, lsl #16
-	ldr x0, =0x12345678
 ]=]
     "1:6: error: 'add' needs 3 operands"
     "2:18: error: expected lsl, lsr, or asr"
@@ -144,8 +143,7 @@ expect_errors(operands "" [=[
     "13:11: error: relocation operator ':abs_g2:' needs a 64-bit register"
     "14:14: error: unknown relocation operator ':foo:'"
     "15:14: error: relocation operator ':lo12:' takes no lsl #12"
-    "16:25: error: a relocation operator gives the shift"
-    "17:10: error: literal pool loads (ldr REGISTER, =VALUE) are not supported")
+    "16:25: error: a relocation operator gives the shift")
 
 # Features: the CPU's, and those that .arch and .arch_extension select.
 expect_errors(features "-march=armv8-a+nofp" [=[
@@ -246,3 +244,20 @@ tlbi vae1os, x0
     "1:1: error: instruction 'pacia' needs feature 'pauth'"
     "2:1: error: instruction 'casp' needs feature 'lse'"
     "3:1: error: instruction 'tlbi' needs feature 'armv8.4-a'")
+
+expect_errors(pool_fixups "" [=[
+ldr q0, =unknown
+.ltorg
+ldr x0, =0x2345678912345678
+.space 1048576
+.pool
+]=]
+    "1:10: error: AArch64 has no relocation for a 16-byte literal pool entry"
+    "3:9: error: the literal is out of range")
+
+expect_errors(expired_alias "" [=[
+gone .req x1
+.unreq gone
+.unreq gone
+]=]
+    "3:8: error: unknown register alias 'gone'")
