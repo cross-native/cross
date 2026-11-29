@@ -2,6 +2,7 @@
 // made of each relocation: it exits through semihosting with 0, or with the
 // number of the first check that fails.
 	.section .text.start,"ax",@progbits
+	.p2align	2
 	.globl	_start
 	.type	_start, %function
 _start:
@@ -207,6 +208,7 @@ fail:
 	b	exit
 
 	.section .text.other,"ax",@progbits
+	.p2align	2
 	.type	answer, %function
 answer:
 	mov	x0, #42

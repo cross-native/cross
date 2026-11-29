@@ -111,6 +111,7 @@ buffer:
 	.word	4
 
 	.section .text.unlikely,"ax",@progbits
+	.p2align	2
 	.cpu	cortex-a57+crc
 	crc32cx	w0, w1, x2
 	.arch_extension lse

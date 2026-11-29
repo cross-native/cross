@@ -101,6 +101,7 @@ local_literal:
 	.size	start, . - start
 
 	.section .text.other,"ax",@progbits
+	.p2align	2
 other_section_function:
 	ret
 

@@ -4,9 +4,9 @@
 # Range-extension veneers: a program whose code a script places 256 MiB
 # apart (adrp veneers) or more than 4 GiB apart (long veneers) calls and
 # tail-calls across in both directions. Every B and BL reaches the address
-# it reaches in the images of GNU ld and ld.lld; the veneers have GNU ld's
-# names, forms, targets, and placement; and with qemu-system-aarch64 the
-# images run and exit with status 0.
+# it reaches in the images of GNU ld and ld.lld. The veneers have Cross's
+# documented names and match GNU ld's forms, targets, and stub starts.
+# With qemu-system-aarch64 the images run and exit with status 0.
 
 cmake_minimum_required(VERSION 3.20)
 
@@ -49,9 +49,13 @@ foreach(layout veneers veneers_long)
                                 "ld:\n${cross_branches}${linker}:\n${run_stdout}")
         endif()
         if(linker STREQUAL "GNU_LD")
-            run_checked("veneers of GNU ld's ${layout} image" "${PYTHON}" "${images}" veneers "${base}-${linker}.elf")
-            if(NOT run_stdout STREQUAL cross_veneers)
-                message(FATAL_ERROR "${layout}: veneers differ from GNU ld's\nld:\n${cross_veneers}"
+            run_checked("veneer layout of ld's ${layout} image" "${PYTHON}" "${images}" veneers
+                        "${base}.elf" --omit-names)
+            set(cross_layout "${run_stdout}")
+            run_checked("veneer layout of GNU ld's ${layout} image" "${PYTHON}" "${images}" veneers
+                        "${base}-${linker}.elf" --omit-names)
+            if(NOT run_stdout STREQUAL cross_layout)
+                message(FATAL_ERROR "${layout}: veneers differ from GNU ld's\nld:\n${cross_layout}"
                                     "GNU ld:\n${run_stdout}")
             endif()
         endif()

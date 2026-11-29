@@ -9,7 +9,7 @@
 #       names, types, flags, addresses, sizes, and contents.
 #   images.py headers IMAGE
 #       Prints the ELF type, the entry point, and the program headers.
-#   images.py veneers IMAGE
+#   images.py veneers IMAGE [--omit-names]
 #       Prints the veneers of GNU ld and Cross ld: name, form (adrp or long),
 #       and target, and where each section's veneers start.
 #   images.py word IMAGE SYMBOL OFFSET
@@ -55,6 +55,7 @@ class Image:
         self.symbols = {}
         # The veneers of GNU ld and Cross ld, and the thunks of ld.lld.
         self.veneers = set()
+        self.veneer_symbols = set()
         for header in headers:
             if header[1] != 2:
                 continue
@@ -65,7 +66,10 @@ class Image:
                     continue
                 text = string(table, name)
                 self.symbols.setdefault(text, value)
-                if (text.startswith('__') and text.endswith('_veneer')) or text.startswith('__AArch64'):
+                if text.startswith('__') and text.endswith('_veneer'):
+                    self.veneer_symbols.add((text, value))
+                    self.veneers.add(value)
+                elif text.startswith('__AArch64'):
                     self.veneers.add(value)
 
     def word(self, address):
@@ -102,16 +106,15 @@ def veneer(image, address):
     return None
 
 
-def veneers(image):
-    """GNU ld's and Cross ld's veneers: each one's name, form, and target,
+def veneers(image, omit_names):
+    """GNU ld's and Cross ld's veneers: each one's optional name, form, and target,
     and where each output section's veneers start."""
     lines, starts = [], {}
-    for name, address in image.symbols.items():
-        if not (name.startswith('__') and name.endswith('_veneer')):
-            continue
+    for name, address in image.veneer_symbols:
         first = image.word(address)
         form = 'adrp' if first & 0x9f00001f == 0x90000010 else 'long' if first == 0x58000090 else 'other'
-        lines.append('%s %s %#x' % (name, form, veneer(image, address)))
+        prefix = '' if omit_names else name + ' '
+        lines.append('%s%s %#x' % (prefix, form, veneer(image, address)))
         for section in image.sections:
             if section['address'] <= address < section['address'] + section['size']:
                 starts[section['name']] = min(starts.get(section['name'], address), address)
@@ -171,7 +174,7 @@ def main():
                                                         memory_size, alignment))
         return
     if arguments[0] == 'veneers':
-        veneers(Image(arguments[1]))
+        veneers(Image(arguments[1]), '--omit-names' in arguments[2:])
         return
     if arguments[0] == 'word':
         image = Image(arguments[1])

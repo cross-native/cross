@@ -7716,6 +7716,7 @@ if(BUILD_TESTING)
                         -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/gimple-bridge
                         -P "${CMAKE_SOURCE_DIR}/test/backend/gcc/gimple_bridge.cmake")
             set_tests_properties(cross_gcc_gimple_bridge PROPERTIES
+                SKIP_REGULAR_EXPRESSION "skipping GIMPLE test:"
                 LABELS "check.compile;arch.x86_64;backend.gcc")
             add_test(NAME cross_gcc_gimple_may_alias
                 COMMAND "${CMAKE_COMMAND}"
@@ -7735,8 +7736,10 @@ if(BUILD_TESTING)
                         -DHARNESS=${CMAKE_SOURCE_DIR}/test/backend/gcc/gimple_division_harness.c
                         -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/gimple-division
                         "-DLEVELS=O2;O3" -DEXPECTED=0 -DPATTERN=__MULT_HIGHPART
+                        -DGCC_MINIMUM_VERSION=15
                         -P "${CMAKE_SOURCE_DIR}/test/backend/gcc/gimple_runtime.cmake")
             set_tests_properties(cross_gcc_gimple_division PROPERTIES
+                SKIP_REGULAR_EXPRESSION "skipping GIMPLE test:"
                 LABELS "check.runtime;arch.x86_64;backend.gcc;middle;feature.optimization;opt.O2;opt.O3")
             add_test(NAME cross_gcc_gimple_aligned_typedef
                 COMMAND "${CMAKE_COMMAND}"
@@ -7745,9 +7748,10 @@ if(BUILD_TESTING)
                         -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/gcc/gimple_aligned_typedef.x
                         -DHARNESS=${CMAKE_SOURCE_DIR}/test/backend/gcc/gimple_aligned_typedef_harness.c
                         -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/gimple-aligned-typedef
-                        -DEXPECTED=1 -DPATTERN=cross_storage_
+                        -DEXPECTED=1 -DPATTERN=cross_storage_ -DGCC_MINIMUM_VERSION=14
                         -P "${CMAKE_SOURCE_DIR}/test/backend/gcc/gimple_runtime.cmake")
             set_tests_properties(cross_gcc_gimple_aligned_typedef PROPERTIES
+                SKIP_REGULAR_EXPRESSION "skipping GIMPLE test:"
                 LABELS "check.runtime;arch.x86_64;backend.gcc;feature.layout;opt.O0;opt.O2")
             add_test(NAME cross_gcc_gimple_indirect
                 COMMAND "${CMAKE_COMMAND}"
@@ -7756,9 +7760,10 @@ if(BUILD_TESTING)
                         -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/gcc/gimple_indirect.x
                         -DHARNESS=${CMAKE_SOURCE_DIR}/test/backend/gcc/gimple_indirect_harness.c
                         -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/gimple-indirect
-                        -DEXPECTED=0 -DPATTERN=cross_gimple_call_
+                        -DEXPECTED=0 -DPATTERN=cross_gimple_call_ -DGCC_MINIMUM_VERSION=14
                         -P "${CMAKE_SOURCE_DIR}/test/backend/gcc/gimple_runtime.cmake")
             set_tests_properties(cross_gcc_gimple_indirect PROPERTIES
+                SKIP_REGULAR_EXPRESSION "skipping GIMPLE test:"
                 LABELS "check.runtime;arch.x86_64;backend.gcc;feature.calls;feature.abi;opt.O0;opt.O2")
             add_test(NAME cross_gcc_gimple_vla
                 COMMAND "${CMAKE_COMMAND}"

@@ -78,15 +78,16 @@ run_output("cc -E" preprocessed "${CC}" ${mips} "--model=${model}" -E "${FIXTURE
 expect_text("$::has_instruction" "${preprocessed}" "return 1;")
 
 # The listings show it, and cpu entries cost it.
+file(REAL_PATH "${model}" model_path)
 run_output("--print-instructions" listing "${CC}" ${mips} "--model=${model}"
            --print-instructions)
 expect_text("--print-instructions" "${listing}" "$::_vmix instruction [mips] volatile\n")
 expect_text("--print-instructions" "${listing}"
-            "vmix rd:gpr32, rs:gpr32, rt:gpr32  [mips]  $::_vmix  source: ${model}:4\n")
+            "vmix rd:gpr32, rs:gpr32, rt:gpr32  [mips]  $::_vmix  source: ${model_path}:4\n")
 expect_text("--print-instructions" "${listing}"
-            "vblend rd:gpr32, rs:gpr32, rt:gpr32  [mips]  alias of vmix  $::_vblend  source: ${model}:24\n")
+            "vblend rd:gpr32, rs:gpr32, rt:gpr32  [mips]  alias of vmix  $::_vblend  source: ${model_path}:24\n")
 expect_text("--print-instructions" "${listing}"
-            "vmix rd:gpr32, rs:gpr32, value:imm  [mips]  macro  source: ${model}:16\n")
+            "vmix rd:gpr32, rs:gpr32, value:imm  [mips]  macro  source: ${model_path}:16\n")
 expect_text("--print-instructions" "${listing}" "$::_vrot instruction [mips]\n")
 run_output("--print-costs" costs "${CC}" ${mips} "--model=${model}" --print-costs)
 expect_text("default costs" "${costs}" "vmix  latency: 4  issue: 1  available: yes\n")

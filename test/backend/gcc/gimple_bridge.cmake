@@ -5,6 +5,12 @@ if(NOT DEFINED CC OR NOT DEFINED GCC OR NOT DEFINED SOURCE OR
     message(FATAL_ERROR "CC, GCC, SOURCE, HARNESS, and OUTPUT are required")
 endif()
 
+include("${CMAKE_CURRENT_LIST_DIR}/require_version.cmake")
+gimple_gcc_supported(14 gcc_supported)
+if(NOT gcc_supported)
+    return()
+endif()
+
 foreach(mode gimple rtl)
     if(mode STREQUAL "rtl")
         set(emit "-emit-gimple=rtl")
