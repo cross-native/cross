@@ -6,7 +6,9 @@
 #include "common/control_flow.hpp"
 
 #include <algorithm>
+#include <iterator>
 #include <limits>
+#include <set>
 #include <string>
 #include <unordered_set>
 
@@ -382,7 +384,7 @@ std::vector<std::uint32_t> reverse_postorder(const Function& function) {
 // those saves and restores with the weight of their code.
 struct Region {
     std::uint32_t head{};
-    std::vector<bool> member;
+    std::vector<std::uint32_t> members;
     std::vector<std::uint32_t> exits;
     std::uint64_t cost{};
 };
@@ -420,8 +422,10 @@ public:
         }
         if (!any) return std::nullopt;
         // A PHI's copies run at the end of its block's predecessors.
+        std::vector<bool> touching_phi(count);
         for (std::uint32_t block = 0; block < count; ++block) {
-            if (!phi_touches(block)) continue;
+            touching_phi[block] = phi_touches(block);
+            if (!touching_phi[block]) continue;
             for (const auto predecessor : function_.blocks[block].predecessors) {
                 if (predecessor.value < count && tree_.reachable(predecessor.value)) {
                     needs[predecessor.value] = true;
@@ -454,41 +458,76 @@ public:
             }
             groups[*group_of[root]].push_back(block);
         }
+        facts_.resize(count);
+        for (std::uint32_t block = 0; block < count; ++block) {
+            if (!tree_.reachable(block)) continue;
+            const auto& value = function_.blocks[block];
+            auto& facts = facts_[block];
+            for (const auto pred : value.predecessors) {
+                if (!tree_.reachable(pred.value)) continue;
+                ++facts.predecessors;
+                facts.back_edge |= tree_.dominates(block, pred.value);
+                // Count each entry from the predecessor lists in both
+                // directions. A branch can list the same target twice.
+                facts_[pred.value].entered.push_back(block);
+            }
+            facts.restorable = restorable(block, touching_phi);
+            facts.forbidden =
+                (value.successors.empty() && !value.instructions.empty() &&
+                 value.instructions.back().kind == InstructionKind::Return &&
+                 !facts.restorable) ||
+                std::any_of(value.instructions.begin(), value.instructions.end(),
+                            [](const Instruction& instruction) {
+                                return instruction.kind == InstructionKind::Call &&
+                                    instruction.must_tail;
+                            });
+        }
+
         std::vector<Region> regions;
         for (const auto& group : groups) {
             auto region = region_for(group);
             if (!region) return std::nullopt;
             regions.push_back(std::move(*region));
         }
-        // Overlapping regions merge their groups.
-        for (bool merged = true; merged;) {
-            merged = false;
-            for (std::size_t left = 0; left < regions.size() && !merged; ++left) {
-                for (std::size_t right = left + 1; right < regions.size() && !merged;
-                     ++right) {
-                    bool overlap = false;
-                    for (std::uint32_t block = 0; block < count && !overlap; ++block) {
-                        overlap = regions[left].member[block] &&
-                            regions[right].member[block];
-                    }
-                    if (!overlap) continue;
-                    groups[left].insert(groups[left].end(), groups[right].begin(),
-                                        groups[right].end());
-                    groups.erase(groups.begin() + static_cast<std::ptrdiff_t>(right));
-                    regions.erase(regions.begin() + static_cast<std::ptrdiff_t>(right));
-                    auto region = region_for(groups[left]);
-                    if (!region) return std::nullopt;
-                    regions[left] = std::move(*region);
-                    merged = true;
-                }
+        if (regions.size() == 1) return regions;
+
+        // The first two owners of any block give its earliest overlapping pair.
+        // Keep the original group indices so merges preserve the pair order.
+        using Pair = std::pair<std::size_t, std::size_t>;
+        std::vector<std::set<std::size_t>> owners(count);
+        std::multiset<Pair> overlaps;
+        const auto first_pair = [](const auto& indices) -> Pair {
+            return {*indices.begin(), *std::next(indices.begin())};
+        };
+        const auto update = [&](std::size_t index, bool insert) {
+            for (const auto block : regions[index].members) {
+                auto& indices = owners[block];
+                if (indices.size() >= 2) overlaps.erase(overlaps.find(first_pair(indices)));
+                if (insert) indices.insert(index);
+                else indices.erase(index);
+                if (indices.size() >= 2) overlaps.insert(first_pair(indices));
             }
+        };
+        for (std::size_t index = 0; index < regions.size(); ++index) update(index, true);
+        while (!overlaps.empty()) {
+            const auto [left, right] = *overlaps.begin();
+            groups[left].insert(groups[left].end(), groups[right].begin(), groups[right].end());
+            auto region = region_for(groups[left]);
+            if (!region) return std::nullopt;
+            update(left, false);
+            update(right, false);
+            regions[right].members.clear();
+            regions[left] = std::move(*region);
+            update(left, true);
         }
+        std::erase_if(regions, [](const Region& region) { return region.members.empty(); });
         return regions;
     }
 
+private:
     // Whether the component may be restored before `block`'s terminator,
     // which, like the PHI copies after it, leaves the component alone.
-    bool restorable(std::uint32_t block) const {
+    bool restorable(std::uint32_t block, const std::vector<bool>& touching_phi) const {
         const auto& value = function_.blocks[block];
         if (value.instructions.empty()) return false;
         const auto& terminator = value.instructions.back();
@@ -500,7 +539,7 @@ public:
         const auto effect = touch(function_, terminator, component_);
         return !effect.reads && !effect.changes &&
             std::none_of(value.successors.begin(), value.successors.end(),
-                         [&](BlockId successor) { return phi_touches(successor.value); });
+                         [&](BlockId successor) { return touching_phi[successor.value]; });
     }
 
     // Whether a PHI of `block` reads or writes what the component keeps.
@@ -514,130 +553,119 @@ public:
                            });
     }
 
-private:
-    // The cheapest region for `group`, headed by the nearest common
-    // dominator of its blocks or one of that block's dominators up to the
-    // frame's head; the lowest of equally cheap ones.
+    // The cheapest region for the group, preferring the lowest head at a tie.
     std::optional<Region> region_for(const std::vector<std::uint32_t>& group) const {
         auto head = group.front();
         for (const auto block : group) {
             while (!tree_.dominates(head, block)) head = *tree_.immediate_dominator(head);
         }
-        std::optional<Region> best;
-        for (;;) {
-            if (auto region = region_at(head, group);
-                region && (!best || region->cost < best->cost)) {
-                best = std::move(region);
-            }
-            const auto up = tree_.immediate_dominator(head);
-            if (head == frame_head_ || !up) return best;
-            head = *up;
-        }
-    }
 
-    std::uint64_t weight(std::uint32_t block) const {
-        return block < frequency_.size() ? frequency_[block] : 1U;
-    }
-
-    std::optional<Region> region_at(std::uint32_t head,
-                                    const std::vector<std::uint32_t>& group) const {
         const auto count = function_.blocks.size();
-        if (!framed_[head] || !tree_.reachable(head)) return std::nullopt;
-        // The blocks on paths from the head to the group, within the
-        // head's dominance.
-        std::vector<bool> forward(count);
-        std::vector<std::uint32_t> pending{head};
-        forward[head] = true;
-        while (!pending.empty()) {
-            const auto block = pending.back();
-            pending.pop_back();
-            for (const auto successor : function_.blocks[block].successors) {
-                const auto next = successor.value;
-                if (next == head) return std::nullopt;
-                if (next < count && !forward[next] && tree_.dominates(head, next)) {
-                    forward[next] = true;
-                    pending.push_back(next);
-                }
-            }
-        }
-        Region region{head, std::vector<bool>(count), {}, 0};
-        for (const auto block : group) {
-            if (!forward[block]) return std::nullopt;
-            if (!region.member[block]) {
-                region.member[block] = true;
-                pending.push_back(block);
-            }
-        }
-        while (!pending.empty()) {
-            const auto block = pending.back();
-            pending.pop_back();
-            for (const auto predecessor : function_.blocks[block].predecessors) {
-                const auto previous = predecessor.value;
-                if (previous < count && forward[previous] && !region.member[previous]) {
-                    region.member[previous] = true;
-                    pending.push_back(previous);
-                }
-            }
-        }
-        // A block that leaves the region with some edges and stays with
-        // others, or that cannot restore before its terminator, takes its
-        // other successors in.
-        for (bool grew = true; grew;) {
-            grew = false;
-            for (std::uint32_t block = 0; block < count; ++block) {
-                if (!region.member[block]) continue;
-                const auto& successors = function_.blocks[block].successors;
-                bool inside = false;
-                bool outside = false;
-                for (const auto successor : successors) {
-                    (region.member[successor.value] ? inside : outside) = true;
-                }
-                if (!outside || (!inside && restorable(block))) continue;
-                for (const auto successor : successors) {
-                    const auto next = successor.value;
-                    if (region.member[next]) continue;
-                    if (next == head || !tree_.dominates(head, next)) return std::nullopt;
-                    region.member[next] = true;
-                    grew = true;
-                }
-            }
-        }
-        for (std::uint32_t block = 0; block < count; ++block) {
-            if (!region.member[block]) continue;
+        std::vector<bool> in_slice(count), stays(count);
+        std::vector<std::size_t> member_at(count, count);
+        std::vector<std::uint32_t> members, reverse, expand;
+        auto common = head;
+        std::uint64_t exit_cost = 0;
+        std::size_t entries = 0;
+        bool forbidden = false;
+        const auto contains = [&](std::uint32_t block) { return member_at[block] != count; };
+        const auto add_member = [&](std::uint32_t block) {
+            if (contains(block)) return;
+            member_at[block] = members.size();
+            members.push_back(block);
+            while (!tree_.dominates(common, block)) common = *tree_.immediate_dominator(common);
+            forbidden |= facts_[block].forbidden;
+
+            // Count edges entering from outside and the restores at members
+            // that have no successor inside. A new inside successor may also
+            // force the rest of its predecessor's successors into the region.
             const auto& value = function_.blocks[block];
-            // Every edge into the region enters the head, and none from
-            // inside it does.
-            for (const auto predecessor : value.predecessors) {
-                if (!tree_.reachable(predecessor.value)) continue;
-                if (region.member[predecessor.value] == (block == head)) {
-                    return std::nullopt;
+            for (const auto pred : value.predecessors) {
+                const auto previous = pred.value;
+                if (!tree_.reachable(previous)) continue;
+                if (!contains(previous)) ++entries;
+                if (stays[previous]) continue;
+                stays[previous] = true;
+                if (previous != block && contains(previous) && facts_[previous].restorable) {
+                    exit_cost -= cost(previous);
+                    expand.push_back(previous);
                 }
             }
-            for (const auto& instruction : value.instructions) {
-                if (instruction.kind == InstructionKind::Call && instruction.must_tail) {
-                    return std::nullopt;
+            for (const auto successor : facts_[block].entered) {
+                if (successor != block && contains(successor)) --entries;
+            }
+            if (stays[block] || !facts_[block].restorable) expand.push_back(block);
+            else exit_cost += cost(block);
+        };
+        const auto add_to_slice = [&](std::uint32_t block) {
+            if (in_slice[block]) return;
+            in_slice[block] = true;
+            reverse.push_back(block);
+            add_member(block);
+        };
+        for (const auto block : group) add_to_slice(block);
+
+        std::optional<Region> best;
+        std::size_t best_size = 0;
+        for (;;) {
+            // Every dominated block is reachable from the head along a
+            // dominated path. Only the old head can have predecessors that
+            // enter its subtree, so resume the reverse slice there as we climb.
+            while (!reverse.empty()) {
+                const auto block = reverse.back();
+                reverse.pop_back();
+                for (const auto pred : function_.blocks[block].predecessors) {
+                    if (tree_.dominates(head, pred.value)) add_to_slice(pred.value);
                 }
             }
-            if (value.successors.empty() && !value.instructions.empty() &&
-                value.instructions.back().kind == InstructionKind::Return &&
-                !restorable(block)) {
-                return std::nullopt;
+            // Successor closure is monotone as the slice grows. Keep forced
+            // members even outside the current subtree, and reject this head
+            // until it dominates all of them.
+            while (!expand.empty()) {
+                const auto block = expand.back();
+                expand.pop_back();
+                for (const auto succ : function_.blocks[block].successors) add_member(succ.value);
+            }
+            if (forbidden) break;
+            const auto& facts = facts_[head];
+            const auto total = cost(head) + exit_cost;
+            if (framed_[head] && !facts.back_edge && tree_.dominates(head, common) &&
+                entries == facts.predecessors && (!best || total < best->cost)) {
+                best = Region{head, {}, {}, total};
+                best_size = members.size();
+            }
+            const auto parent = tree_.immediate_dominator(head);
+            if (head == frame_head_ || !parent) break;
+            reverse.push_back(head);
+            head = *parent;
+        }
+        if (!best) return std::nullopt;
+        members.resize(best_size);
+        std::sort(members.begin(), members.end());
+        for (const auto block : members) {
+            if (facts_[block].restorable &&
+                std::none_of(function_.blocks[block].successors.begin(),
+                             function_.blocks[block].successors.end(),
+                             [&](BlockId succ) { return member_at[succ.value] < best_size; })) {
+                best->exits.push_back(block);
             }
         }
-        region.cost = weight(head) + instruction_weight_;
-        for (std::uint32_t block = 0; block < count; ++block) {
-            if (!region.member[block]) continue;
-            const auto& successors = function_.blocks[block].successors;
-            const bool stays = std::any_of(successors.begin(), successors.end(),
-                [&](BlockId successor) { return region.member[successor.value]; });
-            if (!stays && restorable(block)) {
-                region.exits.push_back(block);
-                region.cost += weight(block) + instruction_weight_;
-            }
-        }
-        return region;
+        best->members = std::move(members);
+        return best;
     }
 
+    std::uint64_t cost(std::uint32_t block) const {
+        return (block < frequency_.size() ? frequency_[block] : 1U) + instruction_weight_;
+    }
+
+    struct BlockFacts {
+        std::vector<std::uint32_t> entered;
+        std::size_t predecessors{};
+        bool back_edge{};
+        bool restorable{};
+        bool forbidden{};
+    };
+    std::vector<BlockFacts> facts_;
     const Function& function_;
     const Dominance& tree_;
     const std::vector<bool>& framed_;

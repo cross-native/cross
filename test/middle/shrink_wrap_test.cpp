@@ -397,6 +397,25 @@ int main() {
                         std::vector<std::vector<std::size_t>>{{}, {}, {}},
                     "no block should start with the register saved") && ok;
     }
+    // The cheapest region for each of two calls starts at the same cold
+    // block. Merge the regions and restore only after the second call.
+    {
+        auto function = graph({{1, 6}, {2, 2}, {3}, {4}, {5}, {6}, {}});
+        function.blocks[2].predecessors.resize(1);
+        clobbering_call(function, 2);
+        clobbering_call(function, 4);
+        terminate(function);
+        save_preserved(function);
+        const std::vector<std::uint64_t> frequency{64, 8, 20, 20, 20, 20, 64};
+        ok = expect(wrap_components_separately(function, frequency, rules()) &&
+                        transfers(function.blocks[1].instructions.front(), FrameOperation::Save) &&
+                        function.blocks[2].instructions.size() == 2 &&
+                        function.blocks[3].instructions.size() == 1 &&
+                        function.blocks[4].instructions.size() == 3 &&
+                        transfers(function.blocks[4].instructions[1], FrameOperation::Restore) &&
+                        invalid_components(function).empty(),
+                    "overlapping call regions did not share a save and restore") && ok;
+    }
     // The same call in a hot loop keeps the save in the prologue:
     // 0 -> 1; 1 -> {2, 3}; 2 calls -> 1; 3 returns.
     {
