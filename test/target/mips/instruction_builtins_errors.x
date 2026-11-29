@@ -12,17 +12,10 @@ global u32 macro() {
 #elif BUILTIN_ERROR == 1
 global void target();
 global void call() { $::_jal(target); }
-#elif BUILTIN_ERROR == 2
-[[naked]]
-global void condition_branch() {
-    $::_bc1t(done);
-done:
-    $::_eret();
-}
 #elif BUILTIN_ERROR == 3
 global u32 condition_move(in u32 value) {
     u32 result = 0u32;
-    $::_movt(result, value, 0);
+    $::_movt(result, value, 8);
     return result;
 }
 #elif BUILTIN_ERROR == 4
@@ -47,12 +40,6 @@ global void constant_store(in u32 value, in const u32 *cell) {
 }
 #elif BUILTIN_ERROR == 7
 global void removed(in u32 a, in u32 b) { $::_multu(a, b); }
-#elif BUILTIN_ERROR == 8
-global u64 constrained(in u64 value) {
-    u64 result;
-    $::_daui(result, value, 1);
-    return result;
-}
 #elif BUILTIN_ERROR == 9
 // MTHI writes HI, which the clobber contract does not name.
 [[naked]]

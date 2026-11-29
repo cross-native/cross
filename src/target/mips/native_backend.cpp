@@ -2314,7 +2314,7 @@ bool select_integer_branches(machine::Function& function) {
         auto& branch = block.instructions.back();
         if (branch.kind != machine::InstructionKind::ConditionalBranch) continue;
         const auto predicate = decode_opcode(branch.condition_predicate);
-        if (floating_predicate(predicate) || (predicate >= Opcode::Beq && predicate <= Opcode::Bnez)) continue;
+        if (predicate == Opcode::Machine || floating_predicate(predicate) || (predicate >= Opcode::Beq && predicate <= Opcode::Bnez)) continue;
         const auto left = branch.uses.front();
         const auto zero = machine::Register::physical_register({0}, left.mode);
         const auto* immediate = branch.operands.size() == 4
@@ -2372,7 +2372,11 @@ const ModelInstruction& registry_entry(const TargetInfo& target, const Instructi
 void select_registry_fields(machine::Instruction& value, const ModelInstruction& entry,
                             const InstructionEntry& form) {
     std::size_t supplied = 0;
-    for (const auto& operand : entry.operands) {
+    for (unsigned slot = 0; slot < entry.operands.size(); ++slot) {
+        const auto& operand = entry.operands[slot];
+        if (std::ranges::find(form.repeated_registers, slot,
+                              &std::pair<unsigned, unsigned>::first) != form.repeated_registers.end())
+            continue;
         if (!operand.name.empty() && supplied < form.operands.size()) {
             ++supplied;
         } else if (operand.default_operand) {
@@ -5873,6 +5877,7 @@ private:
             instruction_form_id(target, *form).value, 0, machine::i32));
         std::size_t next = 0;
         for (const auto& field : form->operands) {
+            if (field.allow_label && !field.pc_relative_label) continue;
             // The result; a register that the form also reads takes its
             // input value as the next operand.
             if (field.allow_register &&
@@ -5892,10 +5897,20 @@ private:
             }
             const auto operand = value.operands[next++];
             const auto& source = source_->values[operand.value];
+            if (field.pc_relative_label) {
+                const auto& label = hir_.labels.at(source.label->value);
+                result.operands.emplace_back(machine::SymbolOperand{
+                    hir::local_label_symbol(hir_, label), 0, true, std::nullopt,
+                    label.owner, label.id});
+                continue;
+            }
             if (field.allow_register || field.allow_memory) {
                 auto input = reg(operand);
-                if (field.allow_register && field.role == InstructionOperandRole::InOut &&
-                    options_.register_allocation && !naked_) {
+                const bool repeated =
+                    std::ranges::find(result.uses, input) != result.uses.end() &&
+                    (!form->distinct.empty() || !form->register_constraints.empty());
+                if (!naked_ && (repeated || (options_.register_allocation && field.allow_register &&
+                                             field.role == InstructionOperandRole::InOut))) {
                     const auto stage = create_integer_temporary(current_, input.mode, value.location, "tied");
                     current_.virtual_register_classes[stage.id] = field.register_class == "floating"
                         ? machine::VirtualRegisterClass::Floating : machine::VirtualRegisterClass::Integer;
@@ -5934,7 +5949,8 @@ private:
                    resources.end();
         };
         select_registry_fields(result, registry_entry(target, *form), *form);
-        if (form->control != InstructionControlEffect::None && form->delay_slot) {
+        if (form->control != InstructionControlEffect::None && form->delay_slot &&
+            !encoded_branch_condition(form->branch_condition)) {
             const auto slot = form->name == "$::_rfe" ? Opcode::LateRfe : Opcode::LateNop;
             result.operands.push_back(immediate_operand(static_cast<unsigned>(slot), 0, machine::i32));
         }
@@ -5953,6 +5969,12 @@ private:
             }
         }
         return result;
+    }
+
+    bool encoded_branch(const mir::ManagedValue& value) const {
+        return value.kind == mir::ValueKind::MachineInstruction &&
+            encoded_branch_condition(instruction_form(subtarget_.target(),
+                                                     value.instruction_form).branch_condition);
     }
 
     machine::Instruction lower_terminator(
@@ -6101,12 +6123,21 @@ private:
             break;
         case mir::TerminatorKind::ConditionalBranch: {
             result.kind = machine::InstructionKind::ConditionalBranch;
-            const auto condition = reg(*terminator.value);
-            result.operands.push_back(register_operand(condition));
-            result.uses.push_back(condition);
-            for (const auto successor : terminator.successors) {
-                result.operands.push_back(
-                    block_operand({successor.value}));
+            const auto& predicate = source_->values[terminator.value->value];
+            if (encoded_branch(predicate)) {
+                result = lower_machine_instruction(predicate);
+                result.kind = machine::InstructionKind::ConditionalBranch;
+                result.opcode = {};
+                result.condition_predicate = Opcode::Machine;
+                auto at = result.operands.begin() + 1;
+                for (const auto successor : terminator.successors)
+                    at = std::next(result.operands.insert(at, block_operand({successor.value})));
+            } else {
+                const auto condition = reg(*terminator.value);
+                result.operands.push_back(register_operand(condition));
+                result.uses.push_back(condition);
+                for (const auto successor : terminator.successors)
+                    result.operands.push_back(block_operand({successor.value}));
             }
             break;
         }
@@ -6397,7 +6428,7 @@ private:
                 previous = value;
                 const auto& managed_value = source.values[value.value];
                 if (managed_value.parameter_unused || managed_value.kind == mir::ValueKind::VoidValue ||
-                    returned_in_place(managed_value))
+                    returned_in_place(managed_value) || encoded_branch(managed_value))
                     continue;
                 // A returned cell's channel and copy-in vanish, and its
                 // copy-out names the cell that the return delivers.
@@ -7094,6 +7125,46 @@ private:
                                                          const machine::Instruction& instruction) const {
         native::InstructionConstraints result;
         if (instruction.kind != machine::InstructionKind::Target) return result;
+        if (instruction.opcode == Opcode::Machine) {
+            const auto& form = subtarget_.target().instructions.at(
+                std::get<machine::ImmediateOperand>(instruction.operands.front()).value);
+            if (!form.distinct.empty() || !form.register_constraints.empty()) {
+                std::vector<std::optional<machine::Register>> registers;
+                std::size_t next = 1;
+                for (const auto& field : form.operands) {
+                    auto& reg = registers.emplace_back();
+                    if (const auto* operand = std::get_if<machine::RegisterOperand>(
+                            &instruction.operands.at(next))) reg = operand->value;
+                    next += field.allow_memory || field.role == InstructionOperandRole::InOut ? 2 : 1;
+                }
+                for (const auto& group : form.distinct) {
+                    for (auto i = group.begin(); i != group.end(); ++i)
+                        for (auto j = group.begin(); j != i; ++j)
+                            result.distinct.emplace_back(*registers[*i], *registers[*j]);
+                }
+                for (const auto& relation : form.register_constraints) {
+                    if (relation.terms.size() == 1) {
+                        const auto [index, negated] = relation.terms.front();
+                        const auto reg = *registers[index];
+                        const auto base = form.operands[index].register_class == "floating"
+                            ? fpr_physical_base : 0;
+                        for (unsigned number = 0; number < 32; ++number) {
+                            if (!relation.holds(relation.constant +
+                                  (negated ? -static_cast<int>(number) : static_cast<int>(number))))
+                                result.distinct.emplace_back(reg,
+                                    machine::Register::physical_register({base + number}, reg.mode));
+                        }
+                    } else if (relation.terms.size() == 2 &&
+                               relation.terms[0].second != relation.terms[1].second &&
+                               registers[relation.terms[0].first] &&
+                               registers[relation.terms[1].first] &&
+                               !relation.holds(relation.constant)) {
+                        result.distinct.emplace_back(*registers[relation.terms[0].first],
+                                                     *registers[relation.terms[1].first]);
+                    }
+                }
+            }
+        }
         if (instruction.opcode == Opcode::Reinterpret && instruction.uses.size() == 1 && instruction.defs.size() == 1) {
             const auto integer = [&](machine::Register reg) {
                 return reg.kind == machine::RegisterKind::Virtual &&
@@ -9370,6 +9441,23 @@ private:
                             };
                             for (const auto& [other, unit] : selected) {
                                 if (overlaps(other, unit)) return false;
+                            }
+                            if (word == Opcode::Machine) {
+                                for (const auto& [a, b] : constraints.distinct) {
+                                    if (a != old && b != old) continue;
+                                    const auto other = a == old ? b : a;
+                                    if (other.kind == machine::RegisterKind::Physical) {
+                                        if (overlaps(other, other.id)) return false;
+                                    } else if (const auto color = machine::storage_register(function, other.id)) {
+                                        if (overlaps(other, color->value)) return false;
+                                    }
+                                    for (const auto& [reg, unit] : reads) {
+                                        if (reg == other && overlaps(reg, unit)) return false;
+                                    }
+                                    for (const auto& [reg, unit] : writes) {
+                                        if (reg == other && overlaps(reg, unit)) return false;
+                                    }
+                                }
                             }
                             if (&selected == &writes) {
                                 if (local_splits && !simple && std::ranges::any_of(reads, [&](auto input) {

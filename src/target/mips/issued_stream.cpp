@@ -168,7 +168,7 @@ bool FunctionPlanner::extension_entry(const ModelInstruction& entry) const {
 }
 
 void FunctionPlanner::emit_machine_form(const machine::Function& function,
-                       const machine::Instruction& value) {
+                       const machine::Instruction& value, std::string_view branch_target) {
     const auto& form = machine_form(value);
     const auto& entry = registry_entry(subtarget_.target(), form);
     std::vector<std::string> texts;
@@ -177,6 +177,12 @@ void FunctionPlanner::emit_machine_form(const machine::Function& function,
     std::optional<std::string_view> output;
     std::size_t next = 1;
     for (const auto& field : form.operands) {
+        if (field.allow_label && !field.pc_relative_label) {
+            texts.emplace_back(branch_target);
+            numbers.push_back(0);
+            bases.push_back(0);
+            continue;
+        }
         const auto& operand = value.operands.at(next++);
         std::int64_t number = 0, base = 0;
         if (const auto* r = std::get_if<machine::RegisterOperand>(&operand)) {
@@ -194,6 +200,8 @@ void FunctionPlanner::emit_machine_form(const machine::Function& function,
                 if (field.role != InstructionOperandRole::Input) output = name;
                 if (field.role == InstructionOperandRole::InOut) ++next;
             }
+        } else if (const auto* symbol = std::get_if<machine::SymbolOperand>(&operand)) {
+            texts.push_back(assembly_symbol(symbol->name));
         } else {
             const auto& imm = std::get<machine::ImmediateOperand>(operand);
             const unsigned shift = imm.mode.bits && imm.mode.bits < 64 ? 64 - imm.mode.bits : 0;
@@ -201,25 +209,53 @@ void FunctionPlanner::emit_machine_form(const machine::Function& function,
                                      static_cast<std::int64_t>(imm.value);
             immediates[texts.size()] = static_cast<std::uint64_t>(number);
             const auto text = imm.is_signed ? std::to_string(number) : std::to_string(imm.value);
-            texts.push_back(field.assembly_register_number ? "$" + text : text);
+            texts.push_back(std::string(field.assembly_immediate_prefix) + text);
         }
         numbers.push_back(number);
         bases.push_back(base);
     }
     std::string operands;
-    const auto literals = [&](std::size_t position) {
-        for (const auto& literal : form.assembly_literals) {
-            if (literal.position != position) continue;
-            if (!operands.empty()) operands += ',';
-            operands += literal.text;
-        }
-    };
-    for (std::size_t index = 0; index < texts.size(); ++index) {
-        literals(index);
+    const auto append_operand = [&](std::string_view text) {
         if (!operands.empty()) operands += ',';
-        operands += texts[index];
+        operands += text;
+    };
+    for (unsigned slot = 0, position = 0; slot < entry.operands.size(); ++slot) {
+        const auto& operand = entry.operands[slot];
+        if (operand.name.empty()) {
+            append_operand(operand.spelling);
+        } else if (const auto repeat = std::ranges::find(form.repeated_registers, slot,
+                       &std::pair<unsigned, unsigned>::first);
+                   repeat != form.repeated_registers.end()) {
+            append_operand(texts[repeat->second]);
+        } else if (position < texts.size()) {
+            append_operand(texts[position++]);
+        }
     }
-    literals(texts.size());
+    for (const auto& relation : form.register_constraints) {
+        auto sum = relation.constant;
+        for (const auto& [index, negated] : relation.terms)
+            sum += negated ? -numbers[index] : numbers[index];
+        if (!relation.holds(sum)) {
+            diagnostics_.error(value.location, "allocated MIPS instruction '" +
+                std::string(form.name) + "' violates its register constraints");
+            return;
+        }
+    }
+    for (const auto& group : form.distinct) {
+        for (auto i = group.begin(); i != group.end(); ++i) {
+            for (auto j = group.begin(); j != i; ++j) {
+                const auto number = [&](unsigned index) {
+                    const auto& field = form.operands[index];
+                    if (field.allow_memory) return bases[index];
+                    return numbers[index] + (field.register_class == "floating" ? fpr_physical_base : 0);
+                };
+                if (number(*i) != number(*j)) continue;
+                diagnostics_.error(value.location, "allocated MIPS instruction '" +
+                    std::string(form.name) + "' needs distinct registers");
+                return;
+            }
+        }
+    }
     // A naked function writes only its contract's registers.
     if (plan_.naked_writable) {
         std::vector<std::string> written;
@@ -240,6 +276,10 @@ void FunctionPlanner::emit_machine_form(const machine::Function& function,
             const auto& operand = entry.operands[slot];
             if (operand.name.empty()) {
                 values[slot] = static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(value.operands.at(next++)).value);
+            } else if (const auto repeat = std::ranges::find(form.repeated_registers, slot,
+                           &std::pair<unsigned, unsigned>::first);
+                       repeat != form.repeated_registers.end()) {
+                values[slot] = numbers[repeat->second];
             } else if (position < numbers.size()) {
                 values[slot] = numbers[position];
                 entry_bases[slot] = bases[position];
@@ -611,6 +651,13 @@ void FunctionPlanner::instruction(const machine::Instruction& selected, std::str
             word.effects.forwarded_merge_input = word.effects.delayed_result;
     }
     if (form) {
+        if (word.form && !subtarget_.has_feature(Feature::FpuCompareInterlocks)) {
+            const auto hazard = [&](std::string_view name) {
+                return std::ranges::find(word.form->hazards, name) != word.form->hazards.end();
+            };
+            word.effects.reads_fcc |= hazard("condition-read");
+            word.effects.writes_fcc |= hazard("condition-write");
+        }
         resolve_form_accesses(word.effects, *form, immediates);
         const auto implicit = [](const auto& resources, auto& units) {
             for (auto name : resources) {
@@ -1195,7 +1242,11 @@ void FunctionPlanner::issue_target(const machine::Function& function,
 void FunctionPlanner::emit_condition_transfer(const machine::Function& function,
     const machine::Instruction& word, const std::string& destination, bool likely) {
     const auto test = decode_opcode(word.condition_predicate);
-    if (test == Opcode::BranchFloatTrue || test == Opcode::BranchFloatFalse) {
+    if (test == Opcode::Machine) {
+        auto encoded = word;
+        encoded.operands.erase(encoded.operands.begin());
+        emit_machine_form(function, encoded, destination);
+    } else if (test == Opcode::BranchFloatTrue || test == Opcode::BranchFloatFalse) {
         floating_branch(word, test == Opcode::BranchFloatTrue, destination, likely,
                         fpr_name({word.uses.front().id}));
     } else {
@@ -1327,8 +1378,15 @@ void FunctionPlanner::emit_terminator(
             emit_delay_slot(function, *phi);
             return;
         }
-        if (selected.successor_slot) emit_successor_delay_instruction(function, *value.delay_slot);
-        else emit_delay();
+        if (selected.word.condition_predicate == Opcode::Machine) {
+            // A delayed form has an empty slot. A compact form needs
+            // an ordinary word before a following control transfer.
+            instruction({}, "nop");
+        } else if (selected.successor_slot) {
+            emit_successor_delay_instruction(function, *value.delay_slot);
+        } else {
+            emit_delay();
+        }
         if (planned_block.edge_jump) emit_edge_jump(function, *planned_block.edge_jump);
         else if (selected.after_slot)
             emit_phi_edge_copies(function, layout, predecessor, *selected.after_slot, true);

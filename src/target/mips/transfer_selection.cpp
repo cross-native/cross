@@ -466,6 +466,7 @@ void FunctionPlanner::select_transfer_templates(const machine::Function& functio
             const bool yes_copies = edge_has_phi_copies(function, id, yes);
             const bool no_copies = edge_has_phi_copies(function, id, no);
             const auto& branch = plan.condition_branch ? *plan.condition_branch : exit;
+            const bool encoded = branch.condition_predicate == Opcode::Machine;
             const auto select = [&](bool truth, bool likely,
                                     const SuccessorDelayEntry* resume, bool stub) {
                 ConditionalTransfer selected;
@@ -498,19 +499,29 @@ void FunctionPlanner::select_transfer_templates(const machine::Function& functio
                         "internal error: MIPS conditional branch into the other part of a split function");
                 }
                 word.operands.emplace_back(std::move(label));
+                if (encoded) {
+                    word.location = branch.location;
+                    word.operands.push_back(branch.operands.front());
+                    word.operands.insert(word.operands.end(), branch.operands.begin() + 3,
+                                         branch.operands.end());
+                }
                 return selected;
             };
-            const bool truth = yes_copies == no_copies ? yes_copies || next != yes : !yes_copies;
+            const bool truth = encoded ||
+                (yes_copies == no_copies ? yes_copies || next != yes : !yes_copies);
             const auto* taken = plan.branch_slot == BranchSlot::Successor
                 ? layout.edge(id, truth ? yes : no) : nullptr;
-            plan.primary = select(truth, taken && !taken->speculative, taken, yes_copies && no_copies);
+            plan.primary = select(truth, taken && !taken->speculative, taken,
+                                  yes_copies && (encoded || no_copies));
             if (plan.phi_slot) plan.phi_branch = select(next == no, plan.inspect_likely_phi, nullptr, false);
-            if (next != yes && next != no && !yes_copies && !no_copies) jump = no;
+            if (encoded ? !no_copies && (next != no || yes_copies)
+                        : next != yes && next != no && !yes_copies && !no_copies)
+                jump = no;
             if (next && (*next == yes || *next == no) && !yes_copies && !no_copies)
                 fallthrough(block_label(function, *next));
             if (yes_copies) {
-                const bool falls_through = (!no_copies && next == yes) ||
-                    falls_through_to(function, layout, id, yes);
+                const bool falls_through = !encoded && ((!no_copies && next == yes) ||
+                    falls_through_to(function, layout, id, yes));
                 select_phi(yes, falls_through ? std::nullopt : std::optional{yes});
             }
             if (no_copies && no != yes) {

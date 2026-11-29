@@ -1094,6 +1094,7 @@ instruction "bc1t" {
     reads = ["fcsr"];
     hazards = ["condition-read"];
     control = "branch";
+    condition = "fcc-true";
     delay_slot = true;
 }
 
@@ -1107,6 +1108,7 @@ instruction "bc1t/cc" {
     reads = ["fcsr"];
     hazards = ["condition-read"];
     control = "branch";
+    condition = "fcc-true";
     delay_slot = true;
 }
 
@@ -1118,6 +1120,7 @@ instruction "bc1f" {
     reads = ["fcsr"];
     hazards = ["condition-read"];
     control = "branch";
+    condition = "fcc-false";
     delay_slot = true;
 }
 
@@ -1131,6 +1134,7 @@ instruction "bc1f/cc" {
     reads = ["fcsr"];
     hazards = ["condition-read"];
     control = "branch";
+    condition = "fcc-false";
     delay_slot = true;
 }
 
@@ -1247,6 +1251,7 @@ instruction "bc1tl" {
     reads = ["fcsr"];
     hazards = ["condition-read"];
     control = "branch";
+    condition = "fcc-true";
     delay_slot = true;
     likely = true;
 }
@@ -1261,6 +1266,7 @@ instruction "bc1tl/cc" {
     reads = ["fcsr"];
     hazards = ["condition-read"];
     control = "branch";
+    condition = "fcc-true";
     delay_slot = true;
     likely = true;
 }
@@ -1274,6 +1280,7 @@ instruction "bc1fl" {
     reads = ["fcsr"];
     hazards = ["condition-read"];
     control = "branch";
+    condition = "fcc-false";
     delay_slot = true;
     likely = true;
 }
@@ -1288,6 +1295,7 @@ instruction "bc1fl/cc" {
     reads = ["fcsr"];
     hazards = ["condition-read"];
     control = "branch";
+    condition = "fcc-false";
     delay_slot = true;
     likely = true;
 }
@@ -4251,6 +4259,19 @@ instruction "bc1eqz" {
     features = ["mips32r6", "mips64r6"];
     reads = ["ft"];
     control = "branch";
+    condition = "fpr-bit-zero";
+    delay_slot = true;
+}
+
+instruction "bc1eqz/single" {
+    mnemonic = "bc1eqz";
+    architecture = "mips";
+    operands = ["ft:fpr32", "target:branch"];
+    encoding = "010001 01001 ft:5 target:16";
+    features = ["mips32r6", "mips64r6"];
+    reads = ["ft"];
+    control = "branch";
+    condition = "fpr-bit-zero";
     delay_slot = true;
 }
 
@@ -4261,6 +4282,19 @@ instruction "bc1nez" {
     features = ["mips32r6", "mips64r6"];
     reads = ["ft"];
     control = "branch";
+    condition = "fpr-bit-nonzero";
+    delay_slot = true;
+}
+
+instruction "bc1nez/single" {
+    mnemonic = "bc1nez";
+    architecture = "mips";
+    operands = ["ft:fpr32", "target:branch"];
+    encoding = "010001 01101 ft:5 target:16";
+    features = ["mips32r6", "mips64r6"];
+    reads = ["ft"];
+    control = "branch";
+    condition = "fpr-bit-nonzero";
     delay_slot = true;
 }
 
@@ -4540,6 +4574,7 @@ instruction "bovc" {
     constraints = ["rs-rt >= 0"];
     reads = ["rs", "rt"];
     control = "branch";
+    condition = "overflow";
     hazards = ["no-delay-slot"];
 }
 
@@ -4552,6 +4587,7 @@ instruction "bovc/swapped" {
     constraints = ["rt-rs > 0"];
     reads = ["rs", "rt"];
     control = "branch";
+    condition = "overflow";
     hazards = ["no-delay-slot"];
 }
 
@@ -4563,6 +4599,7 @@ instruction "bnvc" {
     constraints = ["rs-rt >= 0"];
     reads = ["rs", "rt"];
     control = "branch";
+    condition = "no-overflow";
     hazards = ["no-delay-slot"];
 }
 
@@ -4575,6 +4612,7 @@ instruction "bnvc/swapped" {
     constraints = ["rt-rs > 0"];
     reads = ["rs", "rt"];
     control = "branch";
+    condition = "no-overflow";
     hazards = ["no-delay-slot"];
 }
 

@@ -1469,17 +1469,23 @@ choose an encoding, and the first stands for both.
 from `rn` and `rt2`; it imposes no relation between `rn` and `rt2`.
 Each name shall identify a register or memory operand of the instruction.
 A group with fewer than two names, a repeated name, or an unknown name is an
-error. Assemblers check these relations on physical operands.
+error. Assemblers check these relations on physical operands. MIPS
+built-ins keep these relations through allocation. A register-number
+equality between two fields of the same register type gives one built-in
+operand, with the combined effects of both fields. The assembler spelling
+repeats that register.
 
 No built-in is given by a macro or an expansion; by a form whose operand
 types cannot be built-in operands; by a `jump` or `branch` without a label
 operand, with effects other than reading the registers it compares, or, for
-a `branch`, without a `condition`; by a form other than a branch whose
-`constraints` or `distinct` groups name its registers; or by a form with
+a `branch`, without a `condition`; by a form for a target whose allocator cannot accept its register-number
+constraints; or by a form with
 `builtin = false`. Built-in lookup omits the names of those forms.
-A built-in of a branch is a
-comparison and a branch to a label, whatever instruction does them, so its
-register constraints do not apply. Calling a name that no form gives is an
+A branch built-in compares and transfers control to its label. An
+integer comparison may lower to other branch instructions. A form with
+`fcc-true`, `fcc-false`, `fpr-bit-zero`, `fpr-bit-nonzero`, `overflow`,
+or `no-overflow` uses the encoding of its instruction. Register constraints
+of equivalent branch encodings select the encoding after allocation. Calling a name that no form gives is an
 error that says why, and so is `builtin = "NAME"` on such a form.
 `cc --print-instructions` lists each form's built-in or why it has none.
 
@@ -1492,7 +1498,7 @@ MIPS instructions have 32 bits. The operand types:
 | `gpr`, `gpr32`, `gpr64` | A general register, such as `$4` or `$a0`. | Its number. | A general register of 32 or 64 bits, 32 bits, or 64 bits; 64 bits need `mips3`. |
 | `fpr32`, `fpr64` | `$f0` to `$f31`. An odd register holds a 32-bit value only where odd single-precision registers exist, and a 64-bit value only with 64-bit FPRs. | Its number. | A floating register of 32 or 64 bits; needs `hard-float`, and for 64 bits not `single-float`. |
 | `cpr`, `cpr64` | As `fpr32` and `fpr64`, or a coprocessor register `$0` to `$31`, which counts in no register mask and no hazard. | Its number. | As `fpr32` and `fpr64`. |
-| `fcc` | `$fcc0` to `$fcc7`. | Its number. | None. |
+| `fcc` | `$fcc0` to `$fcc7`. | Its number. | An integer constant from 0 to 7. It needs `hard-float`. |
 | `cp0`, `hwr`, `fcr` | A coprocessor 0 register `$0` to `$31`; a hardware register of `rdhwr` `$0` to `$31`; an FPU control register `$0` to `$31` or `$f0` to `$f31`. | Its number. | A constant written in register syntax; `fcr` needs `hard-float`. |
 | `uimmN`, `simmN` | An unsigned or signed integer of `N` bits, from 1 to 32. | The value. | A constant of `N` bits. |
 | `LOW..HIGH` | An integer from `LOW` to `HIGH`. | The value. | A constant. |
@@ -1501,12 +1507,19 @@ MIPS instructions have 32 bits. The operand types:
 | `mem_simmK`, `memN_simmK` | As `mem` and `memN`, with a signed offset of `K` bits, from 1 to 16, that takes no relocation operator. | Parts `.base` and `.offset`. | As `mem` and `memN`. |
 | `branch`, `jump` | A label, reached PC-relative in 16 bits, or in the current 256 MB region in 26. | The relocated value. | A label of the function. |
 | `branch21`, `branch26` | A label, reached PC-relative in 21 or 26 bits, as a `branch` counting words from the next instruction. | The relocated value. | A label of the function. |
-| `pcrel19s2`, `pcrel18s3` | A label, or a byte offset that is a multiple of 4 or 8, reached from the instruction in 19 bits of words or 18 bits of doublewords; the doubleword's counts from the instruction's doubleword. | The relocated value, or the offset in words or doublewords. | None. |
+| `pcrel19s2`, `pcrel18s3` | A label, or a byte offset that is a multiple of 4 or 8, reached from the instruction in 19 bits of words or 18 bits of doublewords; the doubleword's counts from the instruction's doubleword. | The relocated value, or the offset in words or doublewords. | A label of the enclosing function. |
 
 `simm16`, `uimm16`, and memory offsets also take `%hi`, `%lo`, `%gp_rel`,
 `%higher`, and `%highest` and values that only layout settles; their field
 is bits 15-0, that of a `branch` too, that of a `jump` bits 25-0, and those
 of `branch21`, `branch26`, `pcrel19s2`, and `pcrel18s3` their low bits.
+
+The conditions `fcc-true` and `fcc-false` read the condition code named
+by the form's `fcc` operand, or FCC0 when the form has no such operand.
+`fpr-bit-zero` and `fpr-bit-nonzero` test bit zero of a floating register.
+`overflow` and `no-overflow` test the signed addition of the two integer
+register operands for overflow. A likely branch annuls its delay slot
+when the branch is untaken.
 
 The hazard classes are those of GNU as's reordering in `.set reorder` code.
 `load`: a load's register is ready one instruction late without

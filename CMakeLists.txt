@@ -3157,6 +3157,58 @@ if(BUILD_TESTING)
                 SKIP_REGULAR_EXPRESSION "skipping MIPS")
         endforeach()
     endforeach()
+    set(builtin_condition_sources "${CMAKE_SOURCE_DIR}/test/target/mips")
+    add_test(NAME cross_mips_builtin_conditions_assembly COMMAND "${CMAKE_COMMAND}"
+        -DCC=$<TARGET_FILE:cross_cc> -DSOURCES=${builtin_condition_sources}
+        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-builtin-conditions
+        -P "${builtin_condition_sources}/builtin_conditions.cmake")
+    set_tests_properties(cross_mips_builtin_conditions_assembly PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.model;feature.raw;isa.mips32r2;isa.mips64r6")
+    foreach(level O0 O2)
+        foreach(cpu vr4300 mips32r2 mips32r6)
+            set(builtin_flags -${level} -fno-eval-calls)
+            if(cpu STREQUAL "vr4300")
+                set(builtin_qemu R4000)
+                set(builtin_r6 OFF)
+            elseif(cpu STREQUAL "mips32r2")
+                set(builtin_qemu MIPS64R2-generic)
+                set(builtin_r6 OFF)
+                list(APPEND builtin_flags -mfp32 -DTEST_CUSTOM
+                    "--model=${builtin_condition_sources}/builtin_conditions.xm")
+            else()
+                set(builtin_qemu mips32r6-generic)
+                set(builtin_r6 ON)
+            endif()
+            set(name cross_mips_builtin_conditions_${cpu}_${level})
+            add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${builtin_condition_sources}/builtin_conditions.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-builtin-conditions-${cpu}-${level}
+                -DMIPS_CPUS=${cpu} -DQEMU_CPU=${builtin_qemu}
+                -DMIPS_RELEASE6=${builtin_r6} -DEXPECTED=P "-DCC_FLAGS=${builtin_flags}"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.model;feature.raw;isa.${cpu};endian.big;endian.little;opt.${level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+        foreach(endian big little)
+            set(name cross_mips_builtin_conditions_mips64r6_${endian}_${level})
+            add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${builtin_condition_sources}/builtin_conditions.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                -DLINKER=${builtin_condition_sources}/bare-n64.ld
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-builtin-conditions-mips64r6-${endian}-${level}
+                -DN64_ENDIAN=${endian} -DN64_QEMU_CPU=I6400 -DMIPS_RELEASE6=ON
+                -DLD=$<TARGET_FILE:cross_ld>
+                "-DEXTRA_FLAGS=-${level} -fno-eval-calls -march=mips64r6 -DTEST_WIDE"
+                -P "${builtin_condition_sources}/n64_runtime.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.raw;isa.mips64r6;endian.${endian};opt.${level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS n64")
+        endforeach()
+    endforeach()
     # Pointer differences divide exactly by element sizes of every shape.
     foreach(level O0 O2)
         add_test(NAME cross_runtime_pointer_difference_${level}

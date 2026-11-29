@@ -945,7 +945,8 @@ private:
     bool level_gives(std::string_view level, std::string_view feature) const;
     bool extension_entry(const ModelInstruction& entry) const;
     void emit_machine_form(const machine::Function& function,
-                           const machine::Instruction& value);
+                           const machine::Instruction& value,
+                           std::string_view branch_target = {});
     bool check_naked_storage(const machine::Function& function);
     std::unordered_set<std::string> naked_registers(
         const machine::Function& function) const;

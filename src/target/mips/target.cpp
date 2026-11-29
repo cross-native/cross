@@ -569,11 +569,17 @@ std::optional<OperandType> operand_type(std::string_view name) {
     if (name == "fpr64") return fpr(Id::Fpr64, 64);
     if (name == "cpr") return fpr(Id::Cpr, 32);
     if (name == "cpr64") return fpr(Id::Cpr64, 64);
-    if (name == "fcc") return number(Id::Fcc, 7);
+    if (name == "fcc") {
+        auto result = number(Id::Fcc, 7);
+        result.exposable = true;
+        result.immediate_prefix = "$fcc";
+        result.required_features = {"hard-float"};
+        return result;
+    }
     if (name == "cp0" || name == "hwr" || name == "fcr") {
         auto result = number(name == "cp0" ? Id::Cp0 : name == "hwr" ? Id::Hwr : Id::Fcr, 31);
         result.exposable = true;
-        result.register_syntax = true;
+        result.immediate_prefix = "$";
         if (name == "fcr") result.required_features = {"hard-float"};
         return result;
     }
@@ -600,9 +606,8 @@ std::optional<OperandType> operand_type(std::string_view name) {
         if (name != spelling) continue;
         OperandType result{OperandKind::Label};
         result.relocated_bits = bits;
-        // A compact branch built-in takes a label of its function; a
-        // PC-relative operand names data.
-        result.exposable = type == Id::Branch21 || type == Id::Branch26;
+        result.exposable = true;
+        result.pc_relative_label = type == Id::PcRelative19 || type == Id::PcRelative18;
         result.id = id(type);
         return result;
     }

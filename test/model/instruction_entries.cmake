@@ -250,15 +250,6 @@ instruction "frob" {
     otherwise = ["addu rd, rd, rd"];
 }
 ]=])
-expect_rejected(builtin 6 "instruction 'frob' cannot be a built-in: its operand 'cc:fcc' cannot be a built-in operand" [=[
-instruction "frob" {
-    architecture = "mips";
-    operands = ["cc:fcc"];
-    encoding = "011101 cc:3 00000000000000000000000";
-    reads = ["fcsr"];
-    builtin = "frob";
-}
-]=])
 expect_rejected(builtin-link 8 "instruction 'frob' cannot be a built-in: it writes 'ra' as it transfers control" [=[
 instruction "frob" {
     architecture = "mips";
@@ -299,7 +290,7 @@ instruction "frob" {
     condition = "less-than";
 }
 ]=])
-expect_rejected(condition 5 "condition must be 'equal', 'not-equal', 'less-than-zero', 'greater-equal-zero', 'less-equal-zero', 'greater-than-zero', 'less-than', 'greater-equal', 'less-than-unsigned', or 'greater-equal-unsigned', on a 'branch'" [=[
+expect_rejected(condition 5 "condition must be .* on a 'branch'" [=[
 instruction "frob" {
     architecture = "mips";
     encoding = "011100 00000 00000 00000 00000 111111";

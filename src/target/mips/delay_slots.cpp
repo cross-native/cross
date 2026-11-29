@@ -880,6 +880,7 @@ bool FunctionPlanner::can_fill_delay_slot(const machine::Function& function,
                          const machine::Instruction& terminator,
                          machine::BlockId predecessor,
                          bool materializations) const {
+    if (terminator.condition_predicate == Opcode::Machine) return false;
     const bool frame_save = movable_frame_save(candidate) &&
         (terminator.kind == machine::InstructionKind::Branch ||
          terminator.kind == machine::InstructionKind::ConditionalBranch);
@@ -1713,6 +1714,7 @@ void FunctionPlanner::plan_fallthrough_delays(const machine::Function& function,
         }
         const auto& branch = block.instructions.back();
         if (branch.kind != machine::InstructionKind::ConditionalBranch ||
+            branch.condition_predicate == Opcode::Machine ||
             branch.operands.size() < 3) {
             continue;
         }
@@ -2212,6 +2214,7 @@ void FunctionPlanner::plan_successor_delay_slots(const machine::Function& functi
         }
         if (branch.kind !=
                 machine::InstructionKind::ConditionalBranch ||
+            branch.condition_predicate == Opcode::Machine ||
             branch.operands.size() < 3) {
             continue;
         }
@@ -2598,6 +2601,7 @@ void FunctionPlanner::plan_block_slots(machine::Function& function,
         const auto& terminator = code.back();
         bool straightforward_conditional = false;
         using Kind = machine::InstructionKind;
+        if (terminator.condition_predicate == Opcode::Machine) continue;
         if (terminator.kind == Kind::ConditionalBranch) {
             const auto yes = std::get<machine::BlockOperand>(terminator.operands[1]).target;
             const auto no = std::get<machine::BlockOperand>(terminator.operands[2]).target;

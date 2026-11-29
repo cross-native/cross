@@ -6604,6 +6604,11 @@ private:
             const auto& field = form->operands[index];
             const auto& argument =
                 without_parentheses(*expression.arguments[index]);
+            if (field.pc_relative_label) {
+                operands.push_back(label_address(*hir_.label(current_.source, argument),
+                                                 argument.location));
+                continue;
+            }
             if (field.allow_memory && memory_designator(argument)) {
                 const auto designator =
                     co_await lower_designator_address_async(argument);
@@ -6690,12 +6695,25 @@ private:
             co_return result;
         }
         std::vector<ValueId> operands;
+        const bool encoded = encoded_branch_condition(form.branch_condition);
         for (std::size_t index = 0; index + 1 < form.operands.size();
              ++index) {
             const auto value = co_await lower_expression_async(
                 without_parentheses(*expression.arguments[index]));
             if (!value) co_return std::nullopt;
             operands.push_back(*value);
+        }
+        if (encoded) {
+            const auto condition = add_effectful(
+                ValueKind::MachineInstruction, *hir_.builtin(BuiltinType::Bool), location);
+            auto& predicate = current_.values[condition.value];
+            predicate.instruction_form = instruction_form_id(target_, form);
+            predicate.operands = std::move(operands);
+            const auto next = new_block(location);
+            terminate(TerminatorKind::ConditionalBranch, location, condition,
+                      {found->second, next});
+            enter(next);
+            co_return result;
         }
         const auto type =
             hir_.unqualified(current_.values[operands.front().value].type);
@@ -6706,6 +6724,12 @@ private:
         }
         auto operation = BinaryOperation::Equal;
         switch (form.branch_condition) {
+        case InstructionBranchCondition::FccTrue:
+        case InstructionBranchCondition::FccFalse:
+        case InstructionBranchCondition::FprBitZero:
+        case InstructionBranchCondition::FprBitNonzero:
+        case InstructionBranchCondition::Overflow:
+        case InstructionBranchCondition::NoOverflow:
         case InstructionBranchCondition::None:
         case InstructionBranchCondition::Equal:
             break;
@@ -17253,6 +17277,7 @@ bool if_convert_one_diamond(ManagedFunction& function,
     }
     const auto condition = *owner.terminator.value;
     if (condition.value >= function.values.size() ||
+        function.values[condition.value].kind == ValueKind::MachineInstruction ||
         !integer_type(hir_module, function.values[condition.value].type)) {
         return false;
     }
@@ -17729,6 +17754,7 @@ bool combine_branch_conditions(
         !owner.terminator.value || owner.terminator.successors.size() != 2 ||
         owner.terminator.successors[0] == owner.terminator.successors[1] ||
         !boolean ||
+        function.values[owner.terminator.value->value].kind == ValueKind::MachineInstruction ||
         function.values[owner.terminator.value->value].type != *boolean) {
         return false;
     }
@@ -17754,6 +17780,7 @@ bool combine_branch_conditions(
             inner.terminator.kind != TerminatorKind::ConditionalBranch ||
             !inner.terminator.value || inner.terminator.successors.size() != 2 ||
             inner.terminator.successors[1U - side] != common_id ||
+            function.values[inner.terminator.value->value].kind == ValueKind::MachineInstruction ||
             function.values[inner.terminator.value->value].type != *boolean) {
             continue;
         }

@@ -172,7 +172,7 @@ foreach(row "$::_addu instruction [mips]"
             "ror rd:gpr32, rt:gpr32, sa:uimm5  [mips32r2|mips64r2|allegrex]  alias of rotr  $::_ror  source: "
             "li rt:gpr32, value:imm  [mips]  macro  source: "
             "jal target:jump  [mips]  no built-in (it writes 'ra' as it transfers control)  source: "
-            "movt rd:gpr, rs:gpr, cc:fcc  [mips4|mips32|mips64,!mips32r6,!mips64r6]  no built-in (its operand 'cc:fcc' cannot be a built-in operand)  source: ")
+            "movt rd:gpr, rs:gpr, cc:fcc  [mips4|mips32|mips64,!mips32r6,!mips64r6]  $::_movt  source: ")
     string(FIND "${listing}" "${row}" position)
     if(NOT status EQUAL 0 OR position EQUAL -1)
         message(FATAL_ERROR "--print-instructions lacks '${row}'\n${listing}${errors}")
@@ -183,13 +183,11 @@ endforeach()
 set(error_cases
     "0|mips32r2|target instruction '[$]::_li' is an assembler macro, not a machine instruction"
     "1|mips32r2|target instruction '[$]::_jal' has no built-in form: it writes 'ra' as it transfers control"
-    "2|vr4300|target instruction '[$]::_bc1t' has no built-in form: it branches on a condition that its entry does not state"
-    "3|mips32r2|target instruction '[$]::_movt' has no built-in form: its operand 'cc:fcc' cannot be a built-in operand"
+    "3|mips32r2|no typed form of target instruction '[$]::_movt' matches these operands"
     "4|mips32r2|no typed form of target instruction '[$]::_ext' matches these operands"
     "5|mips32r2|target instruction '[$]::_mflo' reads 'lo', which a multiplication, division, call, or branch of the function may change after the built-in that writes it"
     "6|mips32r2|no typed form of target instruction '[$]::_sw' matches these operands"
     "7|mips32r6|target instruction '[$]::_multu' is unavailable with feature 'mips32r6'"
-    "8|mips64r6|target instruction '[$]::_daui' has no built-in form: its register operands must satisfy 'rs != 0', which register allocation does not arrange"
     "9|vr4300|naked function writes '[$]hi' in 'mthi [$]a0', outside its clobber contract"
     "10|vr4300|target instruction '[$]::_j' transfers control and is only available in a naked function"
     "11|mips32r2|target instruction '[$]::_max' requires feature 'allegrex'"

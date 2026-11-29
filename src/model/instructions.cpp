@@ -106,6 +106,12 @@ constexpr std::pair<std::string_view, InstructionBranchCondition> branch_conditi
     {"greater-equal", InstructionBranchCondition::GreaterEqual},
     {"less-than-unsigned", InstructionBranchCondition::LessThanUnsigned},
     {"greater-equal-unsigned", InstructionBranchCondition::GreaterEqualUnsigned},
+    {"fcc-true", InstructionBranchCondition::FccTrue},
+    {"fcc-false", InstructionBranchCondition::FccFalse},
+    {"fpr-bit-zero", InstructionBranchCondition::FprBitZero},
+    {"fpr-bit-nonzero", InstructionBranchCondition::FprBitNonzero},
+    {"overflow", InstructionBranchCondition::Overflow},
+    {"no-overflow", InstructionBranchCondition::NoOverflow},
 };
 
 constexpr std::size_t property_index(std::string_view name) {
@@ -1001,37 +1007,37 @@ InstructionOperandRole operand_role(const ModelInstruction& entry, unsigned inde
 
 // Why an encoded entry gives no built-in form, completing "has no built-in
 // form: "; empty when it gives forms.
-std::string builtin_unavailability(const ModelInstruction& entry) {
+std::string builtin_unavailability(const TargetInfo& target, const ModelInstruction& entry) {
     const bool transfers = entry.control == InstructionControlEffect::UnconditionalBranch ||
                            entry.control == InstructionControlEffect::ConditionalBranch;
+    for (const auto& effect : entry.writes) {
+        if (effect.kind == ModelEffect::Kind::Operand &&
+            entry.operands[effect.operand].type.kind == OperandKind::Memory) {
+            return "it writes the base of a memory operand";
+        }
+    }
     bool label = false;
     for (const auto& operand : entry.operands) {
         if (operand.name.empty()) continue;
         if (!operand.type.exposable) {
             return "its operand '" + operand.spelling + "' cannot be a built-in operand";
         }
-        if (operand.type.kind == OperandKind::Label) {
-            for (const auto& effect : entry.writes) {
-        if (effect.kind == ModelEffect::Kind::Operand &&
-            entry.operands[effect.operand].type.kind == OperandKind::Memory) {
-            return "it writes the base of a memory operand";
-        }
-    }
-    if (!transfers) {
+        if (operand.type.kind == OperandKind::Label && !operand.type.pc_relative_label) {
+            if (!transfers) {
                 return "its label operand '" + operand.spelling + "' needs a jump or a branch";
             }
             label = true;
         }
     }
     if (!transfers) {
-        if (!entry.distinct.empty()) {
-            return "its register operands must be distinct, which managed instruction built-ins do not arrange";
-        }
-        for (const auto& constraint : entry.constraints) {
-            for (const auto& term : constraint.terms) {
-                if (entry.operands[term.operand].type.kind == OperandKind::Register) {
-                    return "its register operands must satisfy '" + constraint.text +
-                           "', which register allocation does not arrange";
+        if (target.architecture != "mips") {
+            if (!entry.distinct.empty())
+                return "its register operands must be distinct, which managed instruction built-ins do not arrange";
+            for (const auto& constraint : entry.constraints) {
+                for (const auto& term : constraint.terms) {
+                    if (entry.operands[term.operand].type.kind == OperandKind::Register)
+                        return "its register operands must satisfy '" + constraint.text +
+                               "', which register allocation does not arrange";
                 }
             }
         }
@@ -1048,7 +1054,10 @@ std::string builtin_unavailability(const ModelInstruction& entry) {
         return "it branches on a condition that its entry does not state";
     }
     for (const auto& effect : entry.reads) {
-        if (effect.kind != ModelEffect::Kind::Operand) {
+        if (effect.kind != ModelEffect::Kind::Operand &&
+            !(effect.name == "fcsr" &&
+              (entry.branch_condition == InstructionBranchCondition::FccTrue ||
+               entry.branch_condition == InstructionBranchCondition::FccFalse))) {
             return "it reads '" + effect.name + "' as it transfers control";
         }
     }
@@ -1092,6 +1101,28 @@ void add_builtin_forms(const TargetInfo& target, std::string_view name,
         if (!operand.default_value && !operand.default_operand) ++required;
         widths = std::max(widths, operand.type.widths.size());
     }
+    // Equal-number register fields encode one register. Expose it once.
+    std::vector<unsigned> register_source(entry.operands.size());
+    for (unsigned slot = 0; slot < register_source.size(); ++slot)
+        register_source[slot] = slot;
+    if (entry.control == InstructionControlEffect::None) {
+        for (const auto& relation : entry.constraints) {
+            if (relation.comparison != InstructionConstraint::Comparison::Equal ||
+                relation.bound != relation.constant || relation.terms.size() != 2)
+                continue;
+            const auto& a = relation.terms[0];
+            const auto& b = relation.terms[1];
+            if (a.negative == b.negative || a.part || b.part ||
+                entry.operands[a.operand].type.kind != OperandKind::Register ||
+                entry.operands[a.operand].type_name != entry.operands[b.operand].type_name)
+                continue;
+            auto low = register_source[a.operand];
+            auto high = register_source[b.operand];
+            if (low > high) std::swap(low, high);
+            for (auto& slot : register_source)
+                if (slot == high) slot = low;
+        }
+    }
     for (const auto alternative : alternatives) {
         for (std::size_t width = 0; width < widths; ++width) {
             for (auto count = required; count <= entry.operands.size(); ++count) {
@@ -1109,6 +1140,16 @@ void add_builtin_forms(const TargetInfo& target, std::string_view name,
                     if (operand.name.empty()) {
                         form.assembly_literals.push_back(
                             {static_cast<unsigned>(form.operands.size()), operand.spelling});
+                        continue;
+                    }
+                    if (register_source[slot] != slot) {
+                        const auto first = register_source[slot];
+                        const auto position = *positions[first];
+                        positions[slot] = position;
+                        form.repeated_registers.emplace_back(slot, position);
+                        const auto role = operand_role(entry, static_cast<unsigned>(slot), count);
+                        auto& original = form.operands[position].role;
+                        if (role != original) original = InstructionOperandRole::InOut;
                         continue;
                     }
                     InstructionOperandEntry field;
@@ -1135,7 +1176,7 @@ void add_builtin_forms(const TargetInfo& target, std::string_view name,
                         field.immediate_range = true;
                         field.immediate_minimum = type.minimum;
                         field.immediate_maximum = type.maximum;
-                        field.assembly_register_number = type.register_syntax;
+                        field.assembly_immediate_prefix = type.immediate_prefix;
                         break;
                     case OperandKind::Memory:
                         field.allow_memory = true;
@@ -1146,6 +1187,7 @@ void add_builtin_forms(const TargetInfo& target, std::string_view name,
                     case OperandKind::Label:
                         // A label of the function the built-in is in.
                         field.allow_label = true;
+                        field.pc_relative_label = type.pc_relative_label;
                         field.label_scope = InstructionLabelScope::SameFunction;
                         break;
                     case OperandKind::Expression: break;
@@ -1158,17 +1200,15 @@ void add_builtin_forms(const TargetInfo& target, std::string_view name,
                     positions[slot] = static_cast<unsigned>(form.operands.size());
                     form.operands.push_back(field);
                 }
-                // Omitted operands keep their defaults in the constraints;
-                // a branch's constraints on its registers concern only its
-                // own encoding.
+                // Branch alternatives select their encoding after allocation.
                 for (const auto& constraint : entry.constraints) {
-                    if (std::any_of(constraint.terms.begin(), constraint.terms.end(),
-                                    [&](const ModelTerm& term) {
-                                        return entry.operands[term.operand].type.kind ==
-                                               OperandKind::Register;
-                                    })) {
+                    const bool uses_register = std::ranges::any_of(
+                        constraint.terms, [&](const ModelTerm& term) {
+                            return entry.operands[term.operand].type.kind ==
+                                   OperandKind::Register;
+                        });
+                    if (uses_register && entry.control == InstructionControlEffect::ConditionalBranch)
                         continue;
-                    }
                     InstructionConstraint relation;
                     relation.constant = constraint.constant;
                     relation.comparison = constraint.comparison;
@@ -1182,8 +1222,12 @@ void add_builtin_forms(const TargetInfo& target, std::string_view name,
                             relation.constant += term.negative ? -value : value;
                         }
                     }
-                    form.constraints.push_back(std::move(relation));
+                    auto& constraints = uses_register ? form.register_constraints : form.constraints;
+                    constraints.push_back(std::move(relation));
                 }
+                if (entry.branch_condition == InstructionBranchCondition::FccTrue ||
+                    entry.branch_condition == InstructionBranchCondition::FccFalse)
+                    required_features.push_back("hard-float");
                 std::vector<std::string_view> unique;
                 for (const auto feature : required_features) {
                     if (!implies(target, alternative, feature) &&
@@ -1217,7 +1261,9 @@ void add_builtin_forms(const TargetInfo& target, std::string_view name,
                 for (const auto& group : entry.distinct) {
                     std::vector<unsigned> mapped;
                     for (auto operand_index : group) {
-                        if (positions[operand_index]) mapped.push_back(*positions[operand_index]);
+                        if (positions[operand_index] &&
+                            std::ranges::find(mapped, *positions[operand_index]) == mapped.end())
+                            mapped.push_back(*positions[operand_index]);
                     }
                     if (mapped.size() > 1) form.distinct.push_back(std::move(mapped));
                 }
@@ -1472,7 +1518,7 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
             entry.unexposed = "is an assembler macro, not a machine instruction";
             continue;
         }
-        if (auto reason = builtin_unavailability(form); !reason.empty()) {
+        if (auto reason = builtin_unavailability(target, form); !reason.empty()) {
             entry.unexposed = "has no built-in form: " + reason;
             continue;
         }
@@ -1765,7 +1811,9 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
                         "condition must be 'equal', 'not-equal', 'less-than-zero', "
                         "'greater-equal-zero', 'less-equal-zero', 'greater-than-zero', "
                         "'less-than', 'greater-equal', 'less-than-unsigned', or "
-                        "'greater-equal-unsigned', on a 'branch'");
+                        "'greater-equal-unsigned', 'fcc-true', 'fcc-false', "
+                        "'fpr-bit-zero', 'fpr-bit-nonzero', 'overflow', or 'no-overflow', "
+                        "on a 'branch'");
             return std::nullopt;
         }
         // A comparison with zero takes one register, an ordering of two
@@ -1775,7 +1823,19 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
                 return !operand.name.empty() && operand.type.kind == OperandKind::Register;
             });
         using Condition = InstructionBranchCondition;
-        const auto compared = found->second == Condition::Equal ||
+        const auto fcc = found->second == Condition::FccTrue ||
+                         found->second == Condition::FccFalse;
+        const auto fpr = found->second == Condition::FprBitZero ||
+                         found->second == Condition::FprBitNonzero;
+        const auto floating = std::ranges::count_if(entry.operands, [](const ModelOperand& op) {
+            return op.type.register_class == "floating";
+        });
+        const auto compared = fcc ? registers == 0 && names_resource(entry.reads, "fcsr")
+                            : fpr ? registers == 1 && floating == 1
+                            : found->second == Condition::Overflow ||
+                              found->second == Condition::NoOverflow
+                                ? registers == 2 && floating == 0
+                            : found->second == Condition::Equal ||
                                       found->second == Condition::NotEqual
                                   ? registers == 1 || registers == 2
                               : found->second == Condition::LessThan ||
@@ -1817,7 +1877,7 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
             reader.fail(reader.line("builtin"), "invalid built-in name '" + *builtin + "'");
             return std::nullopt;
         }
-        if (const auto reason = builtin_unavailability(entry); !reason.empty()) {
+        if (const auto reason = builtin_unavailability(*target, entry); !reason.empty()) {
             reader.fail(reader.line("builtin"),
                         "instruction '" + entry.name + "' cannot be a built-in: " + reason);
             return std::nullopt;

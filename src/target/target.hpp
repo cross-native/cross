@@ -387,7 +387,8 @@ struct InstructionOperandEntry {
     unsigned value_bits{};
     // The immediate names an architectural register by number and prints in
     // register syntax, such as a MIPS coprocessor register `$12`.
-    bool assembly_register_number{};
+    std::string_view assembly_immediate_prefix{};
+    bool pc_relative_label{};
     // The displacements a memory operand's encoding holds.
     std::int64_t memory_offset_minimum{-32768};
     std::int64_t memory_offset_maximum{32767};
@@ -452,7 +453,17 @@ enum class InstructionBranchCondition {
     GreaterEqual,
     LessThanUnsigned,
     GreaterEqualUnsigned,
+    FccTrue,
+    FccFalse,
+    FprBitZero,
+    FprBitNonzero,
+    Overflow,
+    NoOverflow,
 };
+
+inline bool encoded_branch_condition(InstructionBranchCondition condition) {
+    return condition >= InstructionBranchCondition::FccTrue;
+}
 
 // A relation that a form's immediate operands keep: the sum of the
 // operands `terms` names (each negated where it says so) and `constant`,
@@ -536,6 +547,9 @@ struct InstructionEntry {
     // Relations of the immediate operands that the form needs.
     std::vector<InstructionConstraint> constraints{};
     std::vector<AssemblyLiteral> assembly_literals{};
+    // Encoding operand, followed by the built-in operand it repeats.
+    std::vector<std::pair<unsigned, unsigned>> repeated_registers{};
+    std::vector<InstructionConstraint> register_constraints{};
     std::vector<std::vector<unsigned>> distinct{};
 
     InstructionEntry() = default;
@@ -959,7 +973,8 @@ struct OperandType {
     std::vector<OperandWidth> widths{};
     std::vector<std::string_view> required_features{};
     std::vector<std::string_view> forbidden_features{};
-    bool register_syntax{};
+    std::string_view immediate_prefix{};
+    bool pc_relative_label{};
     // The target's identity of the type.
     std::uint16_t id{};
     // Where the word holds a relocated value, from its low bits up.
