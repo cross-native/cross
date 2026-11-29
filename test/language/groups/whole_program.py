@@ -89,8 +89,11 @@ def execute(image):
 
 
 exports = work / "exports"
-exports.write_bytes(f"{entry}\r\n\r\nwp_listed_object\r\n".encode())
-whole = ["-fwhole-program", f"-fwhole-program-exports={exports}"]
+exports.write_bytes(f"{entry}\r\n\r\n".encode())
+more_exports = work / "more-exports"
+more_exports.write_text("wp_listed_object\n")
+whole = ["-fwhole-program", f"-fwhole-program-exports={exports}",
+         f"-fwhole-program-exports={more_exports}"]
 compile_flags = [*flags, "-O2", "-fno-eval-calls", f'-DWP_ABI="{abi}"', f"-DWP_START={entry}"]
 if arch == "x86_64":
     compile_flags += ["-DWP_HOST"]
@@ -128,7 +131,7 @@ run(cc, *compile_flags, *whole, "-fno-whole-program", "-c", provider, caller, "-
 assert (work / "plain.o").read_bytes() == (work / "disabled.o").read_bytes()
 assert bindings("plain.o")["wp_local"] == "GLOBAL"
 deps = run(cc, *compile_flags, *whole, "-M", provider, caller).stdout
-assert str(exports) in deps, deps
+assert str(exports) in deps and str(more_exports) in deps, deps
 missing = run(cc, *compile_flags, "-fwhole-program", "-fwhole-program-exports=absent",
               "-S", provider, caller, "-o", "absent.s", fails=True)
 assert "cannot read whole-program exports file 'absent'" in missing.stderr, missing.stderr

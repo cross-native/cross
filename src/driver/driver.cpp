@@ -1099,10 +1099,10 @@ std::string dependency_text(
                 if (seen.insert(dependency_identity(path)).second) group.push_back(path);
         for (const auto& path : options.response_files)
             if (seen.insert(dependency_identity(path)).second) group.push_back(path);
-        if (options.whole_program && !options.whole_program_exports.empty() &&
-            (options.emit != EmitKind::Preprocess || options.dependency_mode == DependencyMode::Only) &&
-            seen.insert(dependency_identity(options.whole_program_exports)).second)
-            group.emplace_back(options.whole_program_exports);
+        if (options.whole_program &&
+            (options.emit != EmitKind::Preprocess || options.dependency_mode == DependencyMode::Only))
+            for (const auto& path : options.whole_program_exports)
+                if (seen.insert(dependency_identity(path)).second) group.emplace_back(path);
     }
     std::ostringstream output;
     for (std::size_t index = 0; index < rules.size(); ++index) {
@@ -1362,18 +1362,19 @@ bool read_whole_program_exports(const CompilerOptions& options,
                                 std::unordered_set<std::string>& exports,
                                 Diagnostics& diagnostics) {
     exports.insert(default_entry_symbol);
-    if (options.whole_program_exports.empty()) return true;
-    std::ifstream input(options.whole_program_exports, std::ios::binary);
-    if (input) {
-        for (std::string name; std::getline(input, name);) {
-            if (!name.empty() && name.back() == '\r') name.pop_back();
-            if (!name.empty()) exports.insert(std::move(name));
+    for (const auto& path : options.whole_program_exports) {
+        std::ifstream input(path, std::ios::binary);
+        if (input) {
+            for (std::string name; std::getline(input, name);) {
+                if (!name.empty() && name.back() == '\r') name.pop_back();
+                if (!name.empty()) exports.insert(std::move(name));
+            }
+            if (input.eof() && !input.bad()) continue;
         }
-        if (input.eof() && !input.bad()) return true;
+        diagnostics.command_error("cannot read whole-program exports file '" + path + "'");
+        return false;
     }
-    diagnostics.command_error("cannot read whole-program exports file '" +
-                              options.whole_program_exports + "'");
-    return false;
+    return true;
 }
 
 template<class Entity>

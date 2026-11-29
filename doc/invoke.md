@@ -141,8 +141,9 @@ definitions that retain external linkage.
 Mark interfaces used by startup code, C or assembly objects, and linker
 scripts with `[[export]]`, or list their exact link names with
 `-fwhole-program-exports=FILE`. Use one link name per line, before
-any object-format prefix. Empty lines are ignored. The compiler accepts LF
-and CRLF and includes the file in dependency output.
+any object-format prefix. Empty lines are ignored. The option may be repeated,
+and the names of every file accumulate. The compiler accepts LF and CRLF and
+includes the files in dependency output.
 
 ```sh
 cc -O2 -c -fwhole-program -fwhole-program-exports=exports.txt app.x library.x -o app.o

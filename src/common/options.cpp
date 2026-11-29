@@ -1373,7 +1373,24 @@ bool resolve_registered_options(
         options.resolved_options["f.file-prefix-map"].value = prefix_maps;
     }
     options.whole_program = resolved_bool(options, "f.whole-program");
-    options.whole_program_exports = resolved_text(options, "f.whole-program-exports");
+    // -fwhole-program-exports is repeatable: each file adds names.
+    options.whole_program_exports.clear();
+    std::string export_files;
+    for (const auto settings : {profile_options,
+                                std::span<const OptionAssignment>(
+                                    options.command_options)}) {
+        for (const auto& setting : settings) {
+            if (setting.name != "f.whole-program-exports") continue;
+            const auto& path = std::get<std::string>(setting.value);
+            if (path.empty()) continue;
+            options.whole_program_exports.push_back(path);
+            if (!export_files.empty()) export_files += ' ';
+            export_files += path;
+        }
+    }
+    if (!options.whole_program_exports.empty()) {
+        options.resolved_options["f.whole-program-exports"].value = export_files;
+    }
     options.mark_cross_object = resolved_bool(options, "f.mark-cross-object");
     options.function_sections =
         resolved_bool(options, "f.function-sections");
@@ -1904,7 +1921,8 @@ void print_cc_help() {
   -g0                   emit no debugging information
   -fwhole-program      internalize globals outside the program's external interface
   -fwhole-program-exports=FILE
-                         preserve the listed link names under -fwhole-program
+                         preserve the listed link names under -fwhole-program;
+                         repeatable, the files' names accumulate
   -fmark-cross-object    mark ELF output for ld --print-export-list
   -fOPTION/-fno-OPTION  set a registered common boolean option
   -fOPTION=VALUE        set a registered common valued option
