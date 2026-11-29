@@ -1447,6 +1447,56 @@ bool whole_program_exported(const Entity& entity) {
            });
 }
 
+// Apply after code liveness so omitting literal storage cannot also drop
+// functions that its initialization happened to reference.
+void discard_unused_compound_literals(hir::Module& hir, data::Module& data,
+                                      const mir::ManagedModule& managed, const mir::RawModule& raw) {
+    const auto compound = [&](const data::Object& object) {
+        const auto* declaration = hir.object(object.source).definition;
+        return declaration && declaration->compound_literal;
+    };
+    if (std::ranges::none_of(data.objects, compound)) return;
+
+    std::vector<bool> live(hir.objects.size());
+    std::vector<hir::ObjectId> work;
+    const auto keep = [&](hir::ObjectId id) {
+        if (live[id.value]) return;
+        live[id.value] = true;
+        work.push_back(id);
+    };
+    const auto address = [&](const data::AddressConstant& value) {
+        if (value.object) keep(*value.object);
+    };
+    for (const auto& object : data.objects)
+        if (!compound(object)) keep(object.source);
+    for (const auto id : raw.object_references) keep({id});
+    for (const auto id : raw.object_definitions) keep({id});
+    for (const auto id : managed.object_definitions) keep({id});
+    for (const auto& function : managed.functions)
+        for (const auto& block : function.blocks)
+            for (const auto id : block.values) {
+                const auto& value = function.values[id.value];
+                if (value.object) keep(*value.object);
+                if (value.patch_sink) keep(value.patch_sink->object);
+                if (value.patch_initial_address) address(*value.patch_initial_address);
+            }
+    while (!work.empty()) {
+        const auto* object = data.find(work.back());
+        work.pop_back();
+        if (!object) continue;
+        if (object->address) address(*object->address);
+        for (const auto& relocation : object->relocations) address(relocation.address);
+    }
+    if (std::erase_if(data.objects, [&](const data::Object& object) {
+            if (live[object.source.value]) return false;
+            hir.objects[object.source.value].discarded = true;
+            data.object_indices.erase(object.source.value);
+            return true;
+        }))
+        for (std::size_t i = 0; i < data.objects.size(); ++i)
+            data.object_indices.at(data.objects[i].source.value) = i;
+}
+
 void internalize_whole_program(
     const std::vector<std::unique_ptr<CompilationGroup>>& groups,
     std::unordered_set<std::string>& exports) {
@@ -1985,6 +2035,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                                                 data_module);
         }
         if (!mir::check_patch_owners(managed_mir, hir_module, messages)) return false;
+        discard_unused_compound_literals(hir_module, data_module, managed_mir, raw_mir);
         if (group_options.verbose) std::cerr << "cc: emitting raw machine assembly\n";
         native::DebugFiles debug_files(group_options, unit_names.size() > 1, groups.size() > 1);
         native::DebugInfo debug(group_options, hir_module, managed_mir,

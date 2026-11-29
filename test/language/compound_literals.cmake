@@ -164,3 +164,31 @@ global i32 anchor;
         message(FATAL_ERROR "${target}: emitted a translation-only compound literal")
     endif()
 endforeach()
+
+# Folded scalar and aggregate reads require no storage. Pointers still name
+# their literal, including the literal reached through another initializer.
+set(initializer_storage [=[
+struct sample { i32 x; i32 y; };
+struct holder { i32 *p; };
+struct callback_entry { i32 (*call)(); i32 value; };
+[[noinline]] static i32 literal_callback() { return 41; }
+global i32 callback_value = ((struct callback_entry){ literal_callback, 27 }).value;
+global i32 value = ((struct sample){ 33, 44 }).x;
+global i32 values[] = { ((struct sample){ 11, 22 }).y };
+global struct holder *saved = &(struct holder){ &(struct sample){ 55, 66 }.y };
+]=])
+foreach(target x86_64-unknown-linux-gnu mips-unknown-elf aarch64-none-elf)
+    foreach(level O0 Og O1 O2 O3 Os Oz)
+        set(name initializer_storage_${target}_${level})
+        accept(${name} "${initializer_storage}" -${level} -g -target ${target})
+        file(READ "${OUTPUT}/${name}.s" assembly)
+        string(REGEX MATCHALL "\n[^ \t\n]*_compound_[^ \t\n]*:" objects "${assembly}")
+        list(LENGTH objects count)
+        if(NOT count EQUAL 2)
+            message(FATAL_ERROR "${name}: expected two compound literals, found ${count}")
+        endif()
+        if((level STREQUAL "O0" OR level STREQUAL "Og") AND NOT assembly MATCHES "literal_callback:")
+            message(FATAL_ERROR "${name}: storage elision also removed a function")
+        endif()
+    endforeach()
+endforeach()
