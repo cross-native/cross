@@ -124,3 +124,10 @@ if(bits_r3000 MATCHES "\tb\t" OR
         "a comparison's value in compare_bits jumped or did not set its 1 "
         "in the branch's slot on the R3000\n${bits_r3000}")
 endif()
+
+compile_function(arm "-mprofile=vr4300-o32" write_mode arm)
+compile_function(arm-off "-mprofile=vr4300-o32 ${off}" write_mode arm_off)
+set(filled "\tlw\t[^\n]*\n\taddu\t[^\n]*\n\tb(eq|ne)")
+if(NOT arm MATCHES "${filled}" OR arm_off MATCHES "${filled}")
+    message(FATAL_ERROR "integer arm did not fill the branch's load gap with scheduling\n${arm}")
+endif()

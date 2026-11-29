@@ -155,7 +155,26 @@ static u32 bits_of(in f32 value) {
     return lt | ne << 1u32 | ge << 2u32 | eq << 3u32;
 }
 
+[[noinline]] global void write_mode(in u32 *dest, in const u32 *data, in u32 scale, in u32 raw) {
+    if (data[0] != 0u32) {
+        dest[0] = (scale + raw) ^ data[0];
+        dest[2] = scale - raw;
+    } else {
+        dest[1] = data[1];
+        dest[3] = raw;
+    }
+}
+
 global u32 test_entry() {
+    u32 data[2] = {19u32, 41u32};
+    u32 dest[4] = {0u32, 0u32, 0u32, 0u32};
+    write_mode(&dest[0], &data[0], 12u32, 5u32);
+    if (dest[0] != (17u32 ^ 19u32) || dest[2] != 7u32 ||
+        dest[1] != 0u32 || dest[3] != 0u32) return 41u32;
+    data[0] = 0u32;
+    write_mode(&dest[0], &data[0], 23u32, 9u32);
+    if (dest[1] != 41u32 || dest[3] != 9u32 ||
+        dest[0] != (17u32 ^ 19u32) || dest[2] != 7u32) return 42u32;
     if (classify(&samples[0], 16u32, 5.0f32) != 5040u32) return 1u32;
     if (classify(&samples[0], 7u32, 0.0f32) != 2047u32) return 2u32;
     if (classify(&samples[3], 13u32, 10.0f32) != 4026u32) return 3u32;

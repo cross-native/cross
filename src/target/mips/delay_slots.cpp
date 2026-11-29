@@ -2293,8 +2293,94 @@ ExitSlot FunctionPlanner::plan_exit_slot(
     return slot;
 }
 
+// Fill a load's last waiting cycle with an arm's first integer word.
+bool FunctionPlanner::fill_branch_load_gaps(machine::Function& function,
+                                           const SlotPlanning& slots) {
+    using Kind = machine::InstructionKind;
+    if (!options_.schedule_insns2 || options_.optimize_for != OptimizationGoal::Speed ||
+        pic_ != PicModel::None || plan_.live_in.empty()) {
+        return false;
+    }
+    bool changed = false;
+    for (const auto id : function.layout) {
+        auto& source = function.blocks[id.value];
+        if (source.successors.size() != 2 || source.instructions.empty()) continue;
+        auto& code = source.instructions;
+        const auto& branch = code.back();
+        if (branch.kind != Kind::ConditionalBranch || branch.delay_slot ||
+            floating_predicate(decode_opcode(branch.condition_predicate))) {
+            continue;
+        }
+        const auto gap = branch_load_gap(subtarget_, function, code);
+        if (!gap || gap->spare != -1) continue;
+        const auto& load = code[gap->load];
+        if (load.defs.size() != 1) continue;
+        auto point = code.end() - 1;
+        if (std::ranges::find(branch.uses, load.defs.front()) == branch.uses.end()) {
+            if (point == code.begin() || !order_test(point[-1]) ||
+                point[-1].defs.size() != 1 ||
+                std::ranges::find(branch.uses, point[-1].defs.front()) == branch.uses.end() ||
+                std::ranges::find(point[-1].uses, load.defs.front()) == point[-1].uses.end()) {
+                continue;
+            }
+            --point;
+        }
+        PhysicalSet test;
+        for (auto reg : branch.uses) test |= physical_registers(function, reg);
+        for (auto reg : point->uses) test |= physical_registers(function, reg);
+        for (auto reg : point->defs) test |= physical_registers(function, reg);
+        auto pending = physical_registers(function, load.defs.front());
+        for (auto reg : point->defs) pending |= physical_registers(function, reg);
+        if (const auto local = scan_local_slot(function, source)) {
+            for (auto reg : code[local->candidate].defs) pending |= physical_registers(function, reg);
+        }
+        if (const auto preceding = slots.preceding.find(id.value); preceding != slots.preceding.end()) {
+            const auto& donor = function.blocks[preceding->second.source.value]
+                                    .instructions[preceding->second.instruction];
+            for (auto reg : donor.defs) pending |= physical_registers(function, reg);
+        }
+        for (const auto arm_id : source.successors) {
+            auto& arm = function.blocks[arm_id.value];
+            if (arm_id == id || arm_id == function.entry ||
+                arm.predecessors.size() != 1 || arm.cold != source.cold ||
+                plan_.framed[id.value] != plan_.framed[arm_id.value] ||
+                slots.forwarded.contains(arm_id.value) || labeled_block(function, arm_id) ||
+                edge_has_phi_copies(function, id, arm_id)) {
+                continue;
+            }
+            const auto first = std::ranges::find_if_not(arm.instructions,
+                [&](const auto& op) { return no_output_prefix(function, op); });
+            if (first == arm.instructions.end() || first->kind != Kind::Target ||
+                first->may_load || first->frame_effect || first->defs.size() != 1 ||
+                !assigned_gpr(function, first->defs.front()) ||
+                hilo_access(function, *first) ||
+                !speculative_delay_instruction(function, *first)) continue;
+            const auto index = static_cast<std::size_t>(first - arm.instructions.begin());
+            if (slots.lent.contains(arm_id.value) ||
+                (slots.resume.contains(arm_id.value) && slots.resume.at(arm_id.value).instruction == index) ||
+                given_delay_instruction(slots, arm_id) == index) continue;
+            const auto local = scan_local_slot(function, arm);
+            if (local && local->candidate == index) continue;
+
+            auto written = physical_registers(function, first->defs.front());
+            for (auto clobber : first->clobbers) written |= physical_registers(function, clobber);
+            const auto other = source.successors[source.successors.front() == arm_id ? 1 : 0];
+            if ((written & (test | live_on_edge(function, id, other))).any() ||
+                std::ranges::any_of(first->uses, [&](auto operand) {
+                    return (physical_registers(function, operand) & pending).any();
+                })) continue;
+
+            code.insert(point, std::move(*first));
+            arm.instructions.erase(first);
+            changed = true;
+            break;
+        }
+    }
+    return changed;
+}
+
 BlockTransfers FunctionPlanner::plan_function(
-    machine::Function& function) {
+    machine::Function& function, bool speculate) {
     // Before the body, entry homes run outside any shrink-wrapped frame.
     const auto active = std::exchange(plan_.frame_active, !function.frame.prologue_block);
     SlotPlanning slots;
@@ -2344,6 +2430,10 @@ BlockTransfers FunctionPlanner::plan_function(
     }
     plan_elided_returns(function, slots);
     settle_fallthrough_delays(function, slots);
+    if (speculate && fill_branch_load_gaps(function, slots)) {
+        plan_.frame_active = active;
+        return plan_function(function, false);
+    }
     BlockTransfers layout;
     layout.blocks.resize(function.blocks.size());
     layout.resume_labels = slots.resume_labels;
