@@ -68,7 +68,7 @@ set(removed mult multu dmult dmultu mfhi mflo mthi mtlo madd maddu msub msubu
     lwl lwr swl swr ldl ldr sdl sdr)
 set(added_words mul muhu mod modu seleqz selnez sel.s sel.d cmp.slt.s
     cmp.slt.d cmp.sle.d cmp.eq.s cmp.eq.d cmp.lt.d cmp.un.d bc1eqz bc1nez
-    bc beqc beqzc jrc jr lsa aui align bitswap)
+    bc beqc beqzc jrc jr lsa aui align bitswap lapc)
 set(added_doublewords dmul dmuhu ddiv dmod ddivu dmodu dlsa daui dahi dati)
 set(o32 "-target mips-unknown-elf -mabi=o32")
 set(o32el "-target mipsel-unknown-elf -mabi=o32")

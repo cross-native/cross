@@ -9,6 +9,7 @@
 
 #include <charconv>
 #include <cassert>
+#include <ranges>
 
 namespace cross::mips::detail {
 
@@ -1485,6 +1486,96 @@ void FunctionPlanner::select_compact_transfers() {
         if (drop_slot) ++i;
     }
     plan_.hazards.rebuild(std::move(selected));
+}
+
+void FunctionPlanner::select_pc_relative_addresses() {
+    const auto& before = plan_.hazards.code();
+    std::unordered_set<std::string_view> labels;
+    std::uint64_t bound = 0;
+    for (const auto& item : before) {
+        if (const auto* label = std::get_if<PlannedLabel>(&item)) {
+            labels.insert(label->name);
+        } else if (const auto* directive = std::get_if<LayoutDirective>(&item)) {
+            if (directive->new_part) return;
+            bound += static_cast<std::uint64_t>(directive->alignment) - 1 + directive->bytes;
+        } else {
+            bound += 4ULL * std::get<IssuedInstruction>(item).width;
+        }
+    }
+    const bool short_form = bound < (1U << 20);
+    if (bound >= (1U << 30) || unavailable_.contains(short_form ? "addiupc" : "auipc"))
+        return;
+
+    const auto symbol = [](std::string_view field, std::string_view prefix) {
+        if (!field.starts_with(prefix)) return std::string_view{};
+        const auto close = field.find(')', prefix.size());
+        if (close == field.npos) return std::string_view{};
+        return field.substr(prefix.size(), close - prefix.size());
+    };
+    std::vector<PlannedCode> selected;
+    for (std::size_t i = 0; i + 1 < before.size(); ++i) {
+        const auto* high = std::get_if<IssuedInstruction>(&before[i]);
+        const auto* low = std::get_if<IssuedInstruction>(&before[i + 1]);
+        if (!high || !low || high->encoding || low->encoding ||
+            high->block != low->block || !high->effects.resources.empty() ||
+            !low->effects.resources.empty() || high->field_ends.size() != 2 ||
+            low->field_ends.size() != 3 || high->field(0) != low->field(0) ||
+            high->field(0) != low->field(1) ||
+            (low->mnemonic != "addiu" && low->mnemonic != "daddiu"))
+            continue;
+        const auto target = high->mnemonic == "lui" ? symbol(high->field(1), "%hi(") :
+            high->mnemonic == "lw" ? symbol(high->field(1), "%got(") :
+            high->mnemonic == "ld" ? symbol(high->field(1), "%got_page(") : std::string_view{};
+        if (!labels.contains(target) ||
+            (symbol(low->field(2), "%lo(") != target &&
+             symbol(low->field(2), "%got_ofst(") != target))
+            continue;
+        const IssuedInstruction* previous = nullptr;
+        for (auto position = i; position != 0 && !previous;) {
+            previous = std::get_if<IssuedInstruction>(&before[--position]);
+        }
+        if (previous && previous->form && previous->form->delay_slot) continue;
+
+        if (selected.empty()) selected.assign(before.begin(), before.end());
+        const auto make = [&](std::string_view mnemonic, std::string operands,
+                              const IssuedInstruction& old) {
+            auto word = issued_word(mnemonic, operands);
+            word.block = old.block;
+            word.directive_offset = old.directive_offset;
+            word.effects = word_effects({}, mnemonic, false);
+            word.effects.writes = old.effects.writes;
+            return word;
+        };
+        const auto dest = std::string(high->field(0));
+        const auto name = std::string(target);
+        if (short_form) {
+            selected[i] = make("addiupc", dest + ',' + name, *high);
+            std::get<IssuedInstruction>(selected[i]).targets = {name};
+            selected[i + 1] = LayoutDirective{};
+        } else {
+            selected[i] = make("auipc", dest + ",%pcrel_hi(" + name + ')', *high);
+            auto lower = make(low->mnemonic, dest + ',' + dest + ",%pcrel_lo(" + name + "+4)", *low);
+            lower.effects.reads = low->effects.reads;
+            selected[i + 1] = std::move(lower);
+        }
+        ++i;
+    }
+    // Shrinking across an alignment directive can move a signed branch
+    // across its exact range boundary. Keep the original placement there.
+    if (selected.empty()) return;
+    auto original = plan_.hazards.take_code();
+    plan_.hazards.rebuild(std::move(selected));
+    const auto& code = plan_.hazards.code();
+    const bool separated_pair = std::ranges::any_of(std::views::iota(std::size_t{1}, code.size()),
+        [&](std::size_t index) {
+            const auto* upper = std::get_if<IssuedInstruction>(&code[index - 1]);
+            const auto* lower = std::get_if<IssuedInstruction>(&code[index]);
+            return upper && upper->mnemonic == "auipc" &&
+                upper->operands.find("%pcrel_hi(") != std::string::npos &&
+                (!lower || lower->operands.find("%pcrel_lo(") == std::string::npos);
+        });
+    if (separated_pair || !branch_overflows(code, plan_.entry_alignment).empty())
+        plan_.hazards.rebuild(std::move(original));
 }
 
 void FunctionPlanner::relax_function_branches(const machine::Function& function) {

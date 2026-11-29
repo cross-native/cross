@@ -24,10 +24,12 @@ std::vector<std::size_t> measure(std::span<const PlannedCode> code, unsigned ent
             pc += data->bytes;
         } else {
             const auto& word = std::get<IssuedInstruction>(code[i]);
-            if (word.form && word.flow != WordFlow::Next && !word.targets.empty() && !word.field_ends.empty()) {
+            if (word.form && !word.targets.empty() && !word.field_ends.empty()) {
                 const auto& type = word.form->operands[word.field_ends.size() - 1].type;
                 const auto id = static_cast<OperandTypeId>(type.id);
-                if (id == OperandTypeId::Branch || id == OperandTypeId::Branch21 || id == OperandTypeId::Branch26) {
+                if (id == OperandTypeId::PcRelative19) {
+                    layout.branch(i, {part, pc}, word.targets.front(), -(1 << 20), 1 << 20);
+                } else if (id == OperandTypeId::Branch || id == OperandTypeId::Branch21 || id == OperandTypeId::Branch26) {
                     const auto reach = std::int64_t{2} << type.relocated_bits;
                     layout.branch(i, {part, pc + 4}, word.targets.front(), -reach, reach);
                 } else if (id == OperandTypeId::Jump) {

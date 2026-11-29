@@ -293,6 +293,9 @@ bool FunctionPlanner::lower_function_plan(machine::Function& function, const Bou
             *needs_branch_base = true;
     } else {
         relax_function_branches(function);
+        if (release6(subtarget_) && options_.machine_combine &&
+            !hir_.function(function.source).naked)
+            select_pc_relative_addresses();
     }
     if (!measure && !needs_branch_base) {
         const auto error = plan_.hazards.verify([](const IssuedInstruction& word) {

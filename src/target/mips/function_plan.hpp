@@ -1035,6 +1035,7 @@ private:
     void relax_function_branches(const machine::Function&);
     void build_issued_stream(const machine::Function& function, const BlockTransfers& layout);
     void select_compact_transfers();
+    void select_pc_relative_addresses();
     void describe_homes(const machine::Function& function);
 
     bool loads_literal(const machine::Function& function,

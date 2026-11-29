@@ -73,6 +73,14 @@ static u64 bits_of64(in f64 value) { union bits64 cell; cell.value = value; retu
 [[noinline, runtime_only]] global u64 doubleword_constant() {
     return 0x1234fedc87654321u64;
 }
+[[noinline, runtime_only]] global u32 dispatch_label(in u32 which) {
+    label target = which ? dispatch_label::first : dispatch_label::second;
+    goto target;
+first:
+    return 11u32;
+second:
+    return 13u32;
+}
 
 [[noinline, runtime_only]] global u32 select32(in u32 c, in u32 a, in u32 b) {
     return c != 0u32 ? a : b;
@@ -155,6 +163,7 @@ global u32 [[atomic]] counter;
 [[noinline, runtime_only]] global u32 atomics() {
     counter = 7u32;
     u32 wrong = 0u32;
+    if (dispatch_label(0u32) != 13u32 || dispatch_label(7u32) != 11u32) wrong += 1u32;
     if ($::atomic_fetch_add(&counter, 5u32, $::memory::seq_cst) != 7u32) wrong = wrong + 1u32;
     if ($::atomic_exchange(&counter, 40u32, $::memory::seq_cst) != 12u32) wrong = wrong + 1u32;
     u32 expected = 40u32;
