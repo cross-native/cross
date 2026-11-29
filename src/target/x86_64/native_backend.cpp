@@ -26518,7 +26518,7 @@ private:
         if (format_ == ObjectFormat::Elf) {
             const auto& part = cold_part ? cold_symbol : symbol;
             output_ << ".size " << part << ", .-" << part << "\n";
-        } else if (options_.print_inlining) {
+        } else if (options_.print_inlining || options_.measure_inline_sizes) {
             output_ << assembly_local_prefix(format_) << "cross.inline.end."
                     << hir::label_stem(entity) << ":\n";
         }

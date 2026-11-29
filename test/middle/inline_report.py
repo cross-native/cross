@@ -12,11 +12,11 @@ flags = ["-target", target, "-O2", "-fno-eval-calls", "-fno-inline-functions-cal
          "-finline-growth-outside-loops=1000", "-fprofile-sample-use=" + str(source.with_suffix(".prof"))]
 
 
-def compile(mode, budget, report=True):
-    command = [cc, mode, *flags, "-finline-group-growth=" + str(budget)]
+def compile(mode, budget, report=True, unit=source, options=flags):
+    command = [cc, mode, *options, "-finline-group-growth=" + str(budget)]
     if report:
         command.append("--print-inlining")
-    result = subprocess.run([*command, source, "-o", output], check=True, capture_output=True)
+    result = subprocess.run([*command, unit, "-o", output], check=True, capture_output=True)
     assert not result.stdout
     return Path(output).read_bytes(), [line.split("\t") for line in result.stderr.decode().splitlines()]
 
@@ -44,6 +44,54 @@ if reader:
     sizes = {v[7]: int(v[2], 0) for line in symbols.splitlines() if len(v := line.split()) >= 8
              and v[3] == "FUNC" and v[6] != "UND"}
     assert {n: size for n, (_, size) in rows.items()} == sizes
+
+# A batch whose ABI moves mostly coalesce leaves room for further calls.
+# Check the published choice against an independently assembled object and
+# ensure rejected attempts leak neither decisions nor additional diagnostics.
+many = Path(output).with_suffix(".x")
+many.write_text(source.read_text().split("global u32 earlier")[0] + "".join(
+    f"global u32 user_{i}(in u32 value) {{ return expand(value) + {i + 1}u32; }}\n"
+    for i in range(96)) +
+    '[[link_name("expand.cold")]] global u32 other() { return 42u32; }\n')
+ordinary = [flag for flag in flags if not flag.startswith("-fprofile-sample-use")]
+_, zero = compile("-c", 0, unit=many, options=ordinary)
+obj, fitted = compile("-c", 840, unit=many, options=ordinary)
+plain, quiet = compile("-c", 840, False, unit=many, options=ordinary)
+assert not quiet and plain == obj
+record, = [r for r in fitted if r[0] == "inline-budget"]
+request, allowance, floor_bytes, growth = map(int, record[1:])
+def function_bytes(report):
+    return sum(int(r[3]) for r in report if r[0] == "inline-function")
+assert request == 840 and allowance > request, record
+assert floor_bytes == function_bytes(zero)
+assert growth == max(0, function_bytes(fitted) - floor_bytes) <= request
+calls = [r for r in fitted if r[0] == "inline-call" and r[2] == "expand"]
+assert len(calls) == len({r[1] for r in calls}) == 96
+if reader:
+    symbols = subprocess.check_output([reader, "-sW", output], text=True)
+    actual = sum(int(v[2], 0) for line in symbols.splitlines() if len(v := line.split()) >= 8
+                 and v[3] == "FUNC" and v[6] != "UND")
+    assert actual == function_bytes(fitted)
+
+# Doubleword shifts expand after selection on o32. On x86-64 the encoded
+# operations also cost more than their nominal instruction width here.
+wide = Path(output).with_suffix(".wide.x")
+wide.write_text("global u64 mix(in u64 v) {\n" + "".join(
+    f"v ^= v {('<<', '>>')[i % 2]} {i + 2}u64;\n" for i in range(8)) +
+    "return v; }\n" + "".join(
+    f"global u64 from_{i}(in u64 v) {{ return mix(v) + {i + 1}u64; }}\n"
+    for i in range(8)))
+wide_flags = [*ordinary, "-finline-limit=1000"]
+_, zero = compile("-c", 0, unit=wide, options=wide_flags)
+site = next(r for r in zero if r[0] == "inline-call" and r[2] == "mix")
+budget = 5 * int(site[4])
+_, fitted = compile("-c", budget, unit=wide, options=wide_flags)
+record, = [r for r in fitted if r[0] == "inline-budget"]
+request, allowance, floor_bytes, growth = map(int, record[1:])
+assert request == budget and floor_bytes == function_bytes(zero)
+assert growth == max(0, function_bytes(fitted) - floor_bytes) <= request
+if target.startswith(("mips", "x86_64")):
+    assert 0 < allowance < request, record
 
 invalid = subprocess.run([cc, "-E", "--print-inlining", source], capture_output=True)
 assert invalid.returncode and b"--print-inlining requires -S or -c" in invalid.stderr

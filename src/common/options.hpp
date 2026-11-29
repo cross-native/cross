@@ -357,6 +357,7 @@ struct CompilerOptions {
     std::vector<std::string> print_machine_after;
     bool print_call_interfaces{};
     bool print_inlining{};
+    bool measure_inline_sizes{};
     // The listing of this compilation group, shared with its target passes.
     std::shared_ptr<native::CallInterfaces> call_interfaces;
 

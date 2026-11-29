@@ -1928,12 +1928,36 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     struct InlineBody {
         std::string name;
         std::uint64_t estimate;
-        std::size_t extent;
+        std::uint64_t optimized;
+        std::size_t first_extent;
+        std::size_t end_extent;
     };
     std::vector<InlineBody> inline_bodies;
     std::vector<assembler::SymbolExtent> extents;
-    const auto generate = [&](CompilationGroup& group, std::string& header,
-                              std::string& body, std::string& stack_usage) {
+    const auto append_extent = [&](const hir::Function& entity, const mir::FunctionAssembly& body,
+                                   std::vector<assembler::SymbolExtent>& sizes) {
+        const auto& name = entity.link_symbol;
+        const auto format = subtarget->object_format();
+        if (format == ObjectFormat::Elf) {
+            sizes.push_back({name, {}});
+            // An unrelated function is allowed to use this link name. Look
+            // for the partition's definition in its owner's assembly.
+            const auto cold = name + ".cold";
+            if (body.text.find('\n' + assembly_symbol(format, cold) + ":\n") != std::string::npos)
+                sizes.push_back({cold, {}});
+        } else {
+            sizes.push_back({format == ObjectFormat::MachO ? "_" + name : name,
+                assembly_local_prefix(format) + "cross.inline.end." + hir::label_stem(entity)});
+        }
+    };
+    struct GroupAssembly {
+        std::string header;
+        std::string body;
+        std::string stack_usage;
+    };
+    const auto generate = [&](CompilationGroup& group, const Program& program, GroupAssembly& output,
+                              Diagnostics& messages, std::vector<assembler::SymbolExtent>& sizes,
+                              mir::InlineBudgetUsage* usage = nullptr) {
         auto& hir_module = *group.hir;
         const auto& group_options = group.options;
         const auto* backend = target_backend_for(*target);
@@ -1948,20 +1972,20 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         // The inliner reads call counts from the profile.
         managed_mir.sample_profile = sample_profile;
         mir::optimize(
-            managed_mir, hir_module, *subtarget, group_options, diagnostics,
+            managed_mir, hir_module, *subtarget, group_options, messages,
             &data_module, [&](const hir::Function& callee) {
                 return backend->call_transport(hir_module, *subtarget, group_options, callee);
-            });
-        if (!mir::verify(managed_mir, hir_module, diagnostics)) return false;
+            }, usage);
+        if (!mir::verify(managed_mir, hir_module, messages)) return false;
         // Line tables and sample profiles tell blocks on one line apart by
         // the discriminators of the optimized MIR.
         if ((group_options.debug_info && group_options.debug_info->lines) || sample_profile)
             mir::assign_discriminators(managed_mir);
-        if (options.verbose) {
+        if (group_options.verbose) {
             std::cerr << "cc: validating target ABI plans and managed legality\n";
         }
         if (!backend->prepare_managed(
-                managed_mir, hir_module, *subtarget, group_options, diagnostics)) {
+                managed_mir, hir_module, *subtarget, group_options, messages)) {
             return false;
         }
         if (subtarget->target().round_overaligned_locals)
@@ -1975,98 +1999,201 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             mir::discard_unreferenced_functions(managed_mir, hir_module,
                                                 data_module);
         }
-        if (!mir::check_patch_owners(managed_mir, hir_module, diagnostics)) return false;
-        if (options.verbose) std::cerr << "cc: emitting raw machine assembly\n";
+        if (!mir::check_patch_owners(managed_mir, hir_module, messages)) return false;
+        if (group_options.verbose) std::cerr << "cc: emitting raw machine assembly\n";
         native::DebugFiles debug_files(group_options, unit_names.size() > 1, groups.size() > 1);
         native::DebugInfo debug(group_options, hir_module, managed_mir,
-                                group.program.enumerations, *subtarget, debug_files);
+                                program.enumerations, *subtarget, debug_files);
         auto raw_assembly = backend->emit_raw_assembly_with_debug(
             raw_mir, managed_mir, hir_module, *subtarget, group_options, debug,
-            diagnostics);
-        if (diagnostics.errors() != 0) return false;
+            messages);
+        if (messages.errors() != 0) return false;
         const codegen::ModuleView patch_data_module{
             hir_module, data_module, managed_mir, raw_mir, raw_assembly};
         raw_assembly.module_assembly += native::emit_patch_data_assembly(
-            patch_data_module, *subtarget, group_options, diagnostics);
-        if (diagnostics.errors() != 0) return false;
+            patch_data_module, *subtarget, group_options, messages);
+        if (messages.errors() != 0) return false;
         const codegen::ModuleView codegen_module{
             hir_module, data_module, managed_mir, raw_mir, raw_assembly};
-        if (!codegen::verify(codegen_module, diagnostics)) return false;
+        if (!codegen::verify(codegen_module, messages)) return false;
         if (!codegen_module.fully_lowered()) {
-            diagnose_codegen_ownership_gaps(hir_module, diagnostics);
+            diagnose_codegen_ownership_gaps(hir_module, messages);
             return false;
         }
 
-        if (options.emit == EmitKind::LlvmTextDebug) {
+        if (group_options.emit == EmitKind::LlvmTextDebug) {
 #if CROSS_ENABLE_LLVM_TEXT
-            if (options.verbose) {
+            if (group_options.verbose) {
                 std::cerr << "cc: serializing debug/compatibility LLVM IR\n";
             }
-            debug::LlvmTextSerializer serializer(group_options, diagnostics);
-            body = serializer.serialize(codegen_module);
+            debug::LlvmTextSerializer serializer(group_options, messages);
+            output.body = serializer.serialize(codegen_module);
 #else
-            diagnostics.command_error(
+            messages.command_error(
                 "LLVM text serialization is unavailable in this build; "
                 "configure with -DCROSS_ENABLE_LLVM_TEXT=ON");
 #endif
-            return diagnostics.errors() == 0;
+            return messages.errors() == 0;
         }
-        if (options.emit == EmitKind::GimpleTextDebug ||
-            options.emit == EmitKind::GimpleRtlTextDebug) {
+        if (group_options.emit == EmitKind::GimpleTextDebug ||
+            group_options.emit == EmitKind::GimpleRtlTextDebug) {
 #if CROSS_ENABLE_GCC_GIMPLE_TEXT
-            if (options.verbose) {
+            if (group_options.verbose) {
                 std::cerr << "cc: serializing GCC GIMPLE backend-validation input\n";
             }
-            const auto start = options.emit == EmitKind::GimpleRtlTextDebug
+            const auto start = group_options.emit == EmitKind::GimpleRtlTextDebug
                 ? debug::GimpleStart::Rtl
                 : debug::GimpleStart::Gimple;
-            debug::GimpleTextSerializer serializer(group_options, diagnostics, start);
-            body = serializer.serialize(codegen_module);
+            debug::GimpleTextSerializer serializer(group_options, messages, start);
+            output.body = serializer.serialize(codegen_module);
 #else
-            diagnostics.command_error(
+            messages.command_error(
                 "GCC GIMPLE serialization is unavailable in this build; "
                 "configure with -DCROSS_ENABLE_GCC_GIMPLE_TEXT=ON");
 #endif
-            return diagnostics.errors() == 0;
+            return messages.errors() == 0;
         }
-        if (options.verbose) {
+        if (group_options.verbose) {
             std::cerr << "cc: selecting native " << backend->architecture()
                       << " Machine IR and emitting target assembly\n";
         }
         auto managed = backend->emit_managed_assembly(
-            managed_mir, hir_module, *subtarget, group_options, debug, diagnostics);
+            managed_mir, hir_module, *subtarget, group_options, debug, messages);
         auto functions = std::move(managed.functions);
         functions.insert(functions.end(), raw_assembly.functions.begin(),
                          raw_assembly.functions.end());
-        if (options.print_inlining) {
-            const auto format = subtarget->object_format();
-            std::unordered_map<std::uint32_t, std::uint64_t> estimates;
+        if (group_options.print_inlining) {
+            std::unordered_map<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>> estimates;
             for (const auto& f : managed_mir.functions)
-                estimates.emplace(f.source.value, f.estimated_inline_bytes);
+                estimates.emplace(f.source.value, std::pair{f.estimated_inline_bytes,
+                    mir::estimated_body_bytes(f, hir_module, *subtarget, group_options)});
             for (const auto& f : raw_mir.functions) {
-                auto& estimate = estimates[f.source.value];
+                std::uint64_t estimate = 0;
                 for (const auto& block : f.blocks)
                     estimate += block.instructions.size() * target->cost_model.inline_instruction_bytes;
+                estimates.emplace(f.source.value, std::pair{estimate, estimate});
             }
             for (const auto& f : functions) {
-                const auto& entity = hir_module.function(f.function);
-                const auto& name = entity.link_symbol;
-                inline_bodies.push_back({name, estimates.at(f.function.value), extents.size()});
-                if (format == ObjectFormat::Elf) {
-                    extents.push_back({name, {}});
-                    extents.push_back({name + ".cold", {}});
-                } else {
-                    extents.push_back({format == ObjectFormat::MachO ? "_" + name : name,
-                        assembly_local_prefix(format) + "cross.inline.end." + hir::label_stem(entity)});
-                }
+                const auto& name = hir_module.function(f.function).link_symbol;
+                const auto [estimate, optimized] = estimates.at(f.function.value);
+                const auto first = sizes.size();
+                append_extent(hir_module.function(f.function), f, sizes);
+                inline_bodies.push_back({name, estimate, optimized, first, sizes.size()});
             }
+        } else if (group_options.measure_inline_sizes) {
+            for (const auto& f : functions) append_extent(hir_module.function(f.function), f, sizes);
         }
-        if (options.stack_usage && diagnostics.errors() == 0)
-            stack_usage += native::stack_usage_report(hir_module, group_options, functions);
-        body = debug.finish(native::emit_module_assembly(codegen_module, std::move(functions),
-                                                         *subtarget, group_options, diagnostics));
-        header = std::move(managed.header) + debug_files.directives();
-        return diagnostics.errors() == 0;
+        if (group_options.stack_usage && messages.errors() == 0)
+            output.stack_usage = native::stack_usage_report(hir_module, group_options, functions);
+        output.body = debug.finish(native::emit_module_assembly(codegen_module, std::move(functions),
+                                                         *subtarget, group_options, messages));
+        output.header = std::move(managed.header) + debug_files.directives();
+        return messages.errors() == 0;
+    };
+
+    // Size observations run on independent copies of the group's lowering.
+    // Only publish the diagnostics and optional listings of the chosen result.
+    const auto emit_group = [&](CompilationGroup& group, GroupAssembly& output) {
+        auto& opt = group.options;
+        const auto emit = [&] {
+            return generate(group, group.program, output, diagnostics, extents);
+        };
+        if (!opt.inline_group_growth || !*opt.inline_group_growth || !opt.inline_functions ||
+            !target->integrated_assembler) return emit();
+        struct Observation {
+            GroupAssembly assembly;
+            DiagnosticBuffer messages;
+            std::shared_ptr<GroupSections> sections;
+            mir::InlineBudgetUsage usage;
+            std::uint64_t bytes{};
+        };
+        const auto measure = [&](std::uint64_t budget) -> std::optional<Observation> {
+            Observation result;
+            CompilationGroup trial;
+            trial.hir = group.hir;
+            trial.lowered = group.lowered;
+            trial.options = opt;
+            if (opt.group_sections)
+                trial.options.group_sections = std::make_shared<GroupSections>(*opt.group_sections);
+            trial.options.inline_group_growth = budget;
+            trial.options.emit = EmitKind::Assembly;
+            trial.options.measure_inline_sizes = true;
+            trial.options.print_inlining = false;
+            trial.options.verbose = false;
+            trial.options.print_machine_after.clear();
+            trial.options.call_interfaces.reset();
+            Diagnostics pending(diagnostics, result.messages);
+            std::vector<assembler::SymbolExtent> sizes;
+            if (!generate(trial, group.program, result.assembly, pending, sizes, &result.usage))
+                return std::nullopt;
+            result.sections = trial.options.group_sections;
+            std::string text = result.assembly.header;
+            if (result.sections) text += group_preamble(*result.sections);
+            text += result.assembly.body;
+            SourceManager listings;
+            const auto* listing = listings.add("<inline-size>", std::move(text));
+            assembler::Options as;
+            as.compiler_output = true;
+            as.symbol_extents = sizes;
+            std::ostringstream discarded;
+            Diagnostics quiet(discarded);
+            if (!target->integrated_assembler({listing}, *subtarget, as, listings, quiet))
+                return std::nullopt;
+            for (const auto& symbol : sizes) result.bytes += symbol.bytes;
+            return result;
+        };
+        const auto requested = *opt.inline_group_growth;
+        auto sample = measure(requested);
+        if (!sample) return emit();
+        const auto publish = [&](Observation& best) {
+            if (opt.print_inlining || opt.call_interfaces || !opt.print_machine_after.empty() ||
+                opt.verbose || serializer(opt.emit)) return emit();
+            output = std::move(best.assembly);
+            opt.group_sections = std::move(best.sections);
+            best.messages.replay(diagnostics);
+            group.lowered.reset();
+            return !diagnostics.errors();
+        };
+        if (!sample->usage.growing_sites) return publish(*sample);
+        auto best = measure(0);
+        if (!best) return publish(*sample);
+        const auto floor = best->bytes;
+        std::uint64_t lo = 0, lo_growth = 0, budget = requested;
+        std::optional<std::uint64_t> hi;
+        std::uint64_t hi_growth = 0;
+        // A clone or a loop can make size nonmonotone. Keep a measured fit
+        // even if the next observation overshoots or cannot be assembled.
+        for (unsigned attempt = 1; ; ++attempt) {
+            const auto growth = sample->bytes - std::min(sample->bytes, floor);
+            if (growth <= requested) {
+                lo = budget;
+                lo_growth = growth;
+                best = std::move(sample);
+                // Use a batch of observed growth decisions before extrapolating
+                // their price. A sparse group keeps the conservative charge.
+                if (best->usage.growing_sites < 32 || !best->usage.refused_sites ||
+                    requested - growth <= requested / 16) break;
+            } else {
+                hi = budget;
+                hi_growth = growth;
+            }
+            if (attempt == 5 || (hi && *hi - lo <= 1) || lo == UINT64_MAX) break;
+            const auto goal = requested - requested / 32;
+            const long double next = hi
+                ? lo + static_cast<long double>(*hi - lo) * (goal - lo_growth) / (hi_growth - lo_growth)
+                : static_cast<long double>(budget) * (growth ? static_cast<long double>(goal) / growth : 2);
+            const auto upper = hi ? *hi - 1 : UINT64_MAX;
+            const auto projected = next >= static_cast<long double>(upper)
+                ? upper : static_cast<std::uint64_t>(next);
+            budget = std::max(lo + 1, projected);
+            sample = measure(budget);
+            if (!sample) break;
+        }
+        opt.inline_group_growth = lo;
+        if (opt.print_inlining)
+            std::cerr << "inline-budget\t" << requested << '\t' << lo << '\t'
+                      << floor << '\t' << lo_growth << '\n';
+        return publish(*best);
     };
 
     for (auto& group : groups)
@@ -2113,18 +2240,18 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     std::vector<std::string> module_text;
     for (std::size_t index = 0; index < groups.size(); ++index) {
         if (!options.whole_program && !lower(*groups[index])) return 1;
-        std::string group_header;
-        std::string body;
-        if (!generate(*groups[index], group_header, body, stack_usage)) return 1;
+        GroupAssembly output;
+        if (!emit_group(*groups[index], output)) return 1;
+        stack_usage += output.stack_usage;
         if (serializer(options.emit)) {
-            module_text.push_back(std::move(body));
+            module_text.push_back(std::move(output.body));
             continue;
         }
         // Every group's module directives are the same; they precede all code.
-        if (index == 0) header = std::move(group_header);
+        if (index == 0) header = std::move(output.header);
         if (const auto& sections = groups[index]->options.group_sections)
             assembly += group_preamble(*sections);
-        assembly += body;
+        assembly += output.body;
     }
     const auto output = options.output.value_or(default_output(options));
     if (serializer(options.emit)) {
@@ -2182,10 +2309,10 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             {source}, *subtarget, assembler_options, sources, diagnostics);
         if (object) {
             for (const auto& body : inline_bodies) {
-                auto bytes = extents[body.extent].bytes;
-                if (subtarget->object_format() == ObjectFormat::Elf)
-                    bytes += extents[body.extent + 1].bytes;
-                std::cerr << "inline-function\t" << body.name << '\t' << body.estimate << '\t' << bytes << '\n';
+                std::uint64_t bytes = 0;
+                for (auto i = body.first_extent; i < body.end_extent; ++i) bytes += extents[i].bytes;
+                std::cerr << "inline-function\t" << body.name << '\t' << body.estimate << '\t' << bytes
+                          << '\t' << body.optimized << '\n';
             }
         }
         if (object && options.emit == EmitKind::Object) {

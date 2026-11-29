@@ -488,6 +488,8 @@ bool verify(const ManagedModule& module, const hir::Module& hir_module,
 // Lists the variables of a lowered function for -g and binds the `in`
 // parameters that have no cell to their values.
 void describe_debug_variables(ManagedFunction& function, const hir::Module& module);
+std::uint64_t estimated_body_bytes(const ManagedFunction& function, const hir::Module& module,
+                                   const Subtarget& subtarget, const CompilerOptions& options);
 // Moves each debug binding after the nearest value before it that its block
 // still holds; a pass that changes a function's values calls it after.
 void refresh_debug_bindings(ManagedFunction& function);
@@ -505,6 +507,12 @@ void lose_copied_variables(ManagedFunction& function, const DebugCopyCounts& bef
 // classifies that interface.
 using CallTransport = std::function<std::optional<unsigned>(const hir::Function&)>;
 
+struct InlineBudgetUsage {
+    std::size_t growing_sites{};
+    std::size_t refused_sites{};
+};
+
+
 // `data_module` supplies const initializers and the complete data-reference
 // graph for called-once inlining. Without it, cleanup keeps the function set.
 // Without `call_transport`, inlining prices a call's transport at one
@@ -513,7 +521,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
               const Subtarget& subtarget, const CompilerOptions& options,
               Diagnostics& diagnostics,
               const data::Module* data_module = nullptr,
-              const CallTransport& call_transport = {});
+              const CallTransport& call_transport = {}, InlineBudgetUsage* usage = nullptr);
 
 // After the target has prepared its interfaces: gives each local whose
 // alignment the stack does not provide, and whose address the body takes,

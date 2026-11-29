@@ -795,7 +795,7 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.inline-group-growth", {}, OptionValueKind::Unsigned,
          false, {}, 0, ~std::uint64_t{}, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,
-         "maximum estimated code growth in bytes from ordinary inlining in one compilation group"},
+         "function-code growth budget in bytes for ordinary and hot inlining in one compilation group"},
         {"f.inline-cold-ws-permille", {}, OptionValueKind::Unsigned,
          std::uint64_t{0}, {}, 0, 1000, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,

@@ -11268,7 +11268,8 @@ void inline_managed_calls(ManagedModule& module,
                           const CompilerOptions& options,
                           Diagnostics& diagnostics,
                           const data::Module* data_module,
-                          const CallTransport& call_transport) {
+                          const CallTransport& call_transport,
+                          InlineBudgetUsage* usage = nullptr) {
     const auto ordinary_limit =
         static_cast<std::size_t>(options.inline_unit_limit);
     const auto outside_limit =
@@ -11495,8 +11496,17 @@ void inline_managed_calls(ManagedModule& module,
             if (sites && sites->calls[call.callee->value] == 1 && !sites->kept[call.callee->value])
                 candidate.credit = inline_cost(*callee, hir_module, subtarget, options);
             group_growth -= static_cast<std::ptrdiff_t>(candidate.credit);
+            if (group_growth > 0) {
+                // An ABI move may already have coalesced. CFG edges can require
+                // transfers, and loop duplication can repeat a newly exposed body.
+                group_growth += own - 1;
+                for (const auto& block : callee->blocks)
+                    group_growth += block.terminator.successors.size();
+                if (options.peel_loops)
+                    group_growth += cost * loop_depth(state, block_index);
+            }
             candidate.bytes = static_cast<std::uint64_t>(std::max<std::ptrdiff_t>(0, group_growth)) *
-                              subtarget.target().cost_model.inline_instruction_bytes;
+                              instruction_bytes;
             const auto count = sampled ? *sampled :
                 std::uint64_t{1} << (3 * std::min(7U, loop_depth(state, block_index)));
             candidate.benefit = std::min(count, std::numeric_limits<std::uint64_t>::max() / own) *
@@ -11678,6 +11688,9 @@ void inline_managed_calls(ManagedModule& module,
         splice(state, next, false);
         compact(state);
         remaining -= next.bytes;
+        if (usage && next.bytes) {
+            ++usage->growing_sites;
+        }
         for (const auto& block : state.body.blocks)
             for (const auto id : block.values)
                 if (const auto& value = state.body.values[id.value];
@@ -11700,16 +11713,19 @@ void inline_managed_calls(ManagedModule& module,
         for (const auto caller : affected) refresh(caller);
     }
     // A queue refresh is a trial. Report the surviving decisions once.
-    if (reporting) {
+    if (reporting || usage) {
         for (auto& state : callers) {
             const auto source = state.body.source.value;
             if (!sites->kept[source] && !sites->calls[source]) continue;
             for (const auto& block : state.body.blocks) {
                 for (std::size_t pos = 0; pos < block.values.size(); ++pos) {
-                    const auto candidate = evaluate(state, block.id.value, pos, false, true);
-                    if (candidate && !candidate->mandatory)
-                        decision(state.body, state.body.values[block.values[pos].value],
-                                 &*candidate, "budget");
+                    const auto candidate = evaluate(state, block.id.value, pos, false, reporting);
+                    if (candidate && !candidate->mandatory) {
+                        if (usage) ++usage->refused_sites;
+                        if (reporting)
+                            decision(state.body, state.body.values[block.values[pos].value],
+                                     &*candidate, "budget");
+                    }
                 }
             }
         }
@@ -30310,19 +30326,24 @@ bool schedule_loop_test_loads(ManagedModule& module, hir::Module& hir_module,
     return pipeline.run(module);
 }
 
+std::uint64_t estimated_body_bytes(const ManagedFunction& function, const hir::Module& module,
+                                   const Subtarget& subtarget, const CompilerOptions& options) {
+    return inline_cost(function, module, subtarget, options) *
+           subtarget.target().cost_model.inline_instruction_bytes;
+}
+
 void optimize(ManagedModule& module, hir::Module& hir_context,
               const Subtarget& subtarget, const CompilerOptions& options,
               Diagnostics& diagnostics, const data::Module* data_module,
-              const CallTransport& call_transport) {
+              const CallTransport& call_transport, InlineBudgetUsage* usage) {
     const bool size_goal =
         options.optimize_for == OptimizationGoal::Size ||
         options.optimize_for == OptimizationGoal::MinimumSize;
     inline_managed_calls(module, hir_context, subtarget, options, diagnostics, data_module,
-                         call_transport);
+                         call_transport, usage);
     if (options.print_inlining && data_module) {
         for (auto& function : module.functions)
-            function.estimated_inline_bytes = inline_cost(function, hir_context, subtarget, options) *
-                                              subtarget.target().cost_model.inline_instruction_bytes;
+            function.estimated_inline_bytes = estimated_body_bytes(function, hir_context, subtarget, options);
     }
     // Called-once inlining limits a caller's growth by the bodies that
     // ordinary and required inlining left, as GCC measures its growth from

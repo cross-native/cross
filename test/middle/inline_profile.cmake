@@ -140,11 +140,11 @@ foreach(config "x86_64|call|jmp|-target;x86_64-unknown-linux-gnu"
     check(${name}-group-zero "${pattern}" FLAGS ${flags} ${profile} -finline-group-growth=0
           CALLS earlier:expand later:expand
           INLINED required_user:required_expand private_user:private_expand)
-    check(${name}-group-too-small "${pattern}" FLAGS ${flags} ${profile} -finline-group-growth=11
+    check(${name}-group-too-small "${pattern}" FLAGS ${flags} ${profile} -finline-group-growth=19
           CALLS earlier:expand later:expand)
-    check(${name}-group-budget "${pattern}" FLAGS ${flags} ${profile} -finline-group-growth=12
+    check(${name}-group-budget "${pattern}" FLAGS ${flags} ${profile} -finline-group-growth=20
           CALLS earlier:expand INLINED later:expand required_user:required_expand)
-    check(${name}-group-unprofiled "${pattern}" FLAGS ${flags} -finline-group-growth=12
+    check(${name}-group-unprofiled "${pattern}" FLAGS ${flags} -finline-group-growth=20
           CALLS later:expand INLINED earlier:expand)
     check(${name}-group-room "${pattern}" FLAGS ${flags} ${profile} -finline-group-growth=256
           INLINED earlier:expand later:expand)
