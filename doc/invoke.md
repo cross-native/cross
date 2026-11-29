@@ -436,6 +436,8 @@ value, in the frame home of a value without a register or
 of one that a call saves around itself, or a known constant; such a variable
 has a location list in `.debug_loclists`. On AArch64 a spill home describes
 the value after its store, until another value takes the same frame storage.
+On MIPS a call-save cell can still describe a value after a reload into
+either register bank.
 Where no place holds its value,
 the compiler may describe a scalar parameter by the initial contents of its
 incoming register when the parameter still holds its entry value. Debuggers

@@ -1101,7 +1101,8 @@ std::string DebugInfo::finish(std::string assembly) {
         if (found != function.homes.end() && found->second.name == slot.name)
             add_location(die, function, found->second, slot.rounded_alignment);
     };
-    const auto location_bytes = [&](auto&& self, const Function& function, const DebugLocation& location)
+    const auto location_bytes = [&](auto&& self, const Function& function, const DebugLocation& location,
+                                    std::uint64_t value_size)
         -> std::vector<std::uint8_t> {
         std::vector<std::uint8_t> bytes;
         switch (location.kind) {
@@ -1109,14 +1110,14 @@ std::string DebugInfo::finish(std::string assembly) {
             break;
         case DebugLocation::Kind::Composite:
             for (const auto& piece : location.pieces) {
-                const auto code = self(self, function, piece);
+                const auto code = self(self, function, piece, piece.bytes);
                 bytes.insert(bytes.end(), code.begin(), code.end());
                 bytes.push_back(static_cast<std::uint8_t>(dw::op_piece));
                 append_uleb(bytes, piece.bytes);
             }
             break;
         case DebugLocation::Kind::EntryRegister: {
-            const auto code = self(self, function, DebugLocation{DebugLocation::Kind::Register, location.reg});
+            const auto code = self(self, function, DebugLocation{DebugLocation::Kind::Register, location.reg}, value_size);
             bytes.push_back(static_cast<std::uint8_t>(dw::op_entry_value));
             append_uleb(bytes, code.size());
             bytes.insert(bytes.end(), code.begin(), code.end());
@@ -1131,19 +1132,24 @@ std::string DebugInfo::finish(std::string assembly) {
                 append_uleb(bytes, location.reg);
             }
             break;
-        case DebugLocation::Kind::Memory:
+        case DebugLocation::Kind::Memory: {
+            auto offset = location.offset;
+            if (subtarget_.target().data_layout.byte_order == ByteOrder::Big && value_size &&
+                location.storage_bytes > value_size)
+                offset += static_cast<std::int64_t>(location.storage_bytes - value_size);
             if (function.base && function.base->first == location.reg) {
                 bytes.push_back(static_cast<std::uint8_t>(dw::op_fbreg));
-                append_sleb(bytes, location.offset - function.base->second);
+                append_sleb(bytes, offset - function.base->second);
             } else if (location.reg < 32) {
                 bytes.push_back(static_cast<std::uint8_t>(dw::op_breg0 + location.reg));
-                append_sleb(bytes, location.offset);
+                append_sleb(bytes, offset);
             } else {
                 bytes.push_back(static_cast<std::uint8_t>(dw::op_bregx));
                 append_uleb(bytes, location.reg);
-                append_sleb(bytes, location.offset);
+                append_sleb(bytes, offset);
             }
             break;
+        }
         case DebugLocation::Kind::Constant:
             if (location.is_signed) {
                 bytes.push_back(static_cast<std::uint8_t>(dw::op_consts));
@@ -1165,8 +1171,10 @@ std::string DebugInfo::finish(std::string assembly) {
         const auto found = function.placements.find(variable);
         if (found == function.placements.end()) return false;
         std::vector<std::pair<Range, std::vector<std::uint8_t>>> entries;
+        const auto type = managed_.find(function.source)->debug_variables[variable].type;
+        const auto size = hir::natural_size(module_, type, subtarget_.target()).value_or(0);
         for (const auto& placement : found->second) {
-            auto bytes = location_bytes(location_bytes, function, placement.location);
+            auto bytes = location_bytes(location_bytes, function, placement.location, size);
             if (bytes.empty()) continue;
             if (!scope) {
                 entries.emplace_back(placement.range, std::move(bytes));

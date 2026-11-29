@@ -91,7 +91,9 @@ public:
         // The debug states already say where the variables are: in the
         // registers of the values and the constants they hold (resolve).
         bool resolved{};
-        std::function<DebugLocation(machine::StackSlotId)> spill_location;
+        std::function<std::optional<DebugLocation>(machine::StackSlotId)> spill_location;
+        // Explicitly saved call-split values. Their cells may outlive a reload.
+        std::vector<std::optional<machine::StackSlotId>> saved_slots;
     };
 
     using State = std::vector<std::pair<std::uint32_t, DebugLocation>>;

@@ -32,6 +32,8 @@ struct DebugLocation {
     // Used only for a composite expression, in memory order.
     std::vector<DebugLocation> pieces{};
     std::uint64_t bytes{};
+    // Width of a stored register, which can exceed the source value's size.
+    std::uint32_t storage_bytes{};
     friend bool operator==(const DebugLocation&, const DebugLocation&) = default;
 };
 

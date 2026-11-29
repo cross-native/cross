@@ -889,44 +889,47 @@ void FunctionPlanner::prepare_variable_locations(const machine::Function& functi
     const unsigned base = plan_.frame_pointer_active ? 30 : 29;
     std::vector<std::optional<native::DebugLocation>> homes(function.virtual_registers.size());
     std::vector<bool> shared(function.virtual_registers.size());
+    native::VariableLocations::Target target;
+    target.spill_location = [&function, base](machine::StackSlotId id) -> std::optional<native::DebugLocation> {
+        const auto& slot = function.stack_slots[id.value];
+        if (!slot.frame_offset || slot.elided) return {};
+        native::DebugLocation location{native::DebugLocation::Kind::Memory, base, *slot.frame_offset};
+        location.storage_bytes = slot.size;
+        return location;
+    };
     if ((plan_.cfi && !plan_.realignment) || !function.frame.prologue_block) {
         for (const auto& slot : function.stack_slots) {
             if (!slot.spill_for || slot.spill_for->value >= homes.size() || slot.elided ||
                 !slot.frame_offset)
                 continue;
-            homes[slot.spill_for->value] = native::DebugLocation{
-                native::DebugLocation::Kind::Memory, base, *slot.frame_offset, false};
+            homes[slot.spill_for->value] = target.spill_location(slot.id);
             shared[slot.spill_for->value] = slot.frame_color.has_value();
         }
     }
-    // A home register holds its value only while the value lives, and
-    // not while a call that splits the value runs, whose cell holds it
-    // only from the first store: such a value has no location.
-    for (std::uint32_t id = 0; id < homes.size(); ++id) {
-        if (const auto home = machine::home_register(function, id)) {
-            const auto* cell = spill_slot(function, machine::Register::virtual_register(
-                {id}, function.virtual_registers[id]));
-            if (cell && !cell->elided) {
-                homes[id].reset();
-            } else {
-                homes[id] = native::DebugLocation{native::DebugLocation::Kind::Register,
-                                                  home->value, 0, false};
+    // A value kept in either register bank can have an explicit call-save
+    // cell. Keep following the cell when a reload starts a new SSA range.
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block.instructions) {
+            for (const auto value : instruction.live_across_call) {
+                if (value.id >= homes.size() || !homes[value.id]) continue;
+                if (target.saved_slots.empty()) target.saved_slots.resize(homes.size());
+                target.saved_slots[value.id] = spill_slot(function, value)->id;
             }
-            shared[id] = true;
         }
     }
-    native::VariableLocations::Target target;
     target.is_phi = phi_instruction;
     target.reg = [&function](machine::Register value) -> std::optional<unsigned> {
         if (value.kind == machine::RegisterKind::Physical) {
             if (value.id < fpr_physical_base + 32) return value.id;
             return std::nullopt;
         }
-        if (value.id < function.virtual_register_assignments.size() &&
-            function.virtual_register_assignments[value.id])
-            return function.virtual_register_assignments[value.id]->value;
+        if (const auto storage = machine::storage_register(function, value.id)) return storage->value;
         return std::nullopt;
     };
+    for (std::uint32_t id = 0; id < homes.size(); ++id) {
+        if (machine::home_register(function, id) &&
+            (target.saved_slots.empty() || !target.saved_slots[id])) homes[id].reset();
+    }
     target.home = [homes = std::move(homes)](machine::Register value)
         -> std::optional<native::DebugLocation> {
         if (value.kind != machine::RegisterKind::Virtual || value.id >= homes.size())
@@ -972,11 +975,16 @@ void FunctionPlanner::show_locations(const machine::Function& function, native::
 void FunctionPlanner::defer_locations(const machine::Function& function, native::VariableLocations::State& state,
                      machine::BlockId block, std::size_t index) {
     using Kind = native::DebugLocation::Kind;
+    const auto overwritten = [](const auto& writes, const native::DebugLocation& location) {
+        return std::any_of(writes.begin(), writes.end(), [&](const auto& write) {
+            if (location.kind == Kind::Memory && write.kind == Kind::Memory)
+                return write.reg == location.reg && write.offset == location.offset;
+            return write == location;
+        });
+    };
     for (const auto& deferred : plan_.deferred_locations) {
         const auto stale = [&](const native::DebugLocation& location) {
-            return location.kind != Kind::Constant &&
-                   std::find(deferred.written.begin(), deferred.written.end(), location) !=
-                       deferred.written.end();
+            return location.kind != Kind::Constant && overwritten(deferred.written, location);
         };
         std::erase_if(state, [&](const auto& entry) { return stale(entry.second); });
         // What the instructions between the deferred one and this one
@@ -1018,7 +1026,7 @@ void FunctionPlanner::defer_locations(const machine::Function& function, native:
         }
         for (const auto& entry : plan_.locations->before({deferred.source_block}, deferred.source)) {
             if (!same_binding(entry.first) || stale(entry.second) ||
-                std::find(between.begin(), between.end(), entry.second) != between.end() ||
+                overwritten(between, entry.second) ||
                 std::any_of(state.begin(), state.end(),
                             [&](const auto& held) { return held.first == entry.first; }))
                 continue;

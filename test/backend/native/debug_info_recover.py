@@ -51,3 +51,38 @@ if arch == "aarch64":
     picked = info.split('("picked")', 1)[1].split("\n0x", 1)[0]
     assert any(int(a, 16) <= pc < int(b, 16) for a, b in
                re.findall(r"\[(0x[\da-f]+), (0x[\da-f]+)\): DW_OP_fbreg", picked))
+
+if arch == "mips":
+    # The invariant floating factors in the GPR bank survive the call and
+    # its reloads in their save cells.
+    source = Path(__file__).with_name("register_homes.x")
+    subprocess.run([cc, "-c", "-O2", "-g", "-fno-eval-calls", *flags, source, "-o", obj], check=True)
+    info = subprocess.check_output([dump, "--debug-info", obj], text=True)
+    lines = subprocess.check_output([dump, "--debug-line", obj], text=True)
+    line = next(i for i, s in enumerate(source.read_text().splitlines(), 1) if "total += (a0 * a1" in s)
+    pc = int(re.search(r"^(0x[\da-f]+)\s+" + str(line) + r"\s+", lines, re.M)[1], 16)
+    body = info.split('("across_calls")', 1)[1].split("DW_TAG_subprogram", 1)[0]
+    for factor in range(7, 13):
+        die = body.split(f'("a{factor}")', 1)[1].split("\n0x", 1)[0]
+        assert any(int(lo, 16) <= pc < int(hi, 16) for lo, hi in
+                   re.findall(r"\[(0x[\da-f]+), (0x[\da-f]+)\): DW_OP_\w+", die)), factor
+
+    # A register-sized save word holds a byte in its low bits.
+    narrow = work / "narrow.x"
+    names = [f"a{i}" for i in range(30)]
+    narrow.write_text("global volatile u8 incoming[30];\nglobal volatile u32 seen;\n"
+                      "[[noinline, runtime_only]] global u32 probe(in u32 n) { seen = n; return seen; }\n"
+                      "global u32 entry(in u32 n) {\n" +
+                      "".join(f"    u8 {name} = incoming[{i}];\n" for i, name in enumerate(names)) +
+                      "    u32 tick = probe(n);\n    seen = tick;\n    return tick + " +
+                      " + ".join("(u32)" + name for name in names) + ";\n}\n")
+    for target, low in [(["-mprofile=vr4300-o32"], 3), (["-target", "mipsel-unknown-elf",
+                                                         "-mabi=o32", "-march=mips32r2"], 0)]:
+        subprocess.run([cc, "-c", "-g", "-O2", "-fno-ipa-ra", "-fno-eval-calls",
+                        *target, narrow, "-o", obj], check=True)
+        subprocess.run([dump, "--verify", obj], check=True)
+        info = subprocess.check_output([dump, "--debug-info", obj], text=True)
+        offsets = [int(offset) for die in re.split(r"\n0x[0-9a-f]+:", info)
+                   if re.search(r'DW_AT_name\s+\("a\d+"\)', die)
+                   for offset in re.findall(r"DW_OP_fbreg (-?\d+)", die)]
+        assert offsets and all(offset % 4 == low for offset in offsets), (target, offsets)
