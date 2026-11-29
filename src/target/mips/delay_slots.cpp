@@ -3,6 +3,8 @@
 
 #include "target/mips/function_plan.hpp"
 
+#include "backend/native/machine_transform.hpp"
+
 #include "backend/native/machine_liveness.hpp"
 #include "backend/native/machine_transform.hpp"
 
@@ -452,13 +454,20 @@ bool FunctionPlanner::return_transfers(const machine::Function& function,
     return direct_return() || !fallthrough_epilogue;
 }
 
-// A short fixed epilogue at a return saves the jump to the shared one.
-// Size goals keep sharing; speed goals allow up to four jump-and-slot
-// pairs, including the return itself. Late frames keep their one exit.
+// A scheduled local restore already executed part of the exit sequence.
 bool FunctionPlanner::duplicate_epilogue(const machine::Function& function,
                         machine::BlockId block) const {
-    return plan_.frame_size != 0 && plan_.framed[block.value] &&
-        !last_in_layout(function, block) && short_epilogue(function);
+    if (plan_.frame_size == 0 || !plan_.framed[block.value] ||
+        !plan_.duplicated_epilogues[block.value]) return false;
+    if (!last_in_layout(function, block)) return true;
+    const bool partial = std::ranges::any_of(find_block(function, block)->instructions,
+        [](const auto& op) { return in_frame_region(op, machine::FrameRegion::BodyRestore); });
+    return partial && std::ranges::any_of(function.blocks, [&](const auto& other) {
+        return other.reachable && other.cold == function.blocks[block.value].cold &&
+            plan_.framed[other.id.value] && !plan_.duplicated_epilogues[other.id.value] &&
+            !other.instructions.empty() &&
+            other.instructions.back().kind == machine::InstructionKind::Return;
+    });
 }
 
 bool FunctionPlanner::short_epilogue(const machine::Function& function) const {
@@ -473,6 +482,44 @@ bool FunctionPlanner::short_epilogue(const machine::Function& function) const {
             ? effect.transfers.size() : 1;
     }
     return words <= 8;
+}
+
+std::vector<bool> FunctionPlanner::price_epilogue_copies(
+    const machine::Function& function, const std::vector<bool>& framed) const {
+    std::vector<bool> copies(function.blocks.size());
+    if (!short_epilogue(function)) return copies;
+    std::array<unsigned, 2> exits{};
+    for (const auto& block : function.blocks) {
+        if (!block.reachable || !framed[block.id.value] || block.instructions.empty() ||
+            block.instructions.back().kind != machine::InstructionKind::Return) continue;
+        copies[block.id.value] = true;
+        ++exits[block.cold];
+    }
+    // A local return and a jump to the shared return each issue a transfer
+    // and its slot. Each extra restore adds one word to the local return.
+    unsigned growth = 0;
+    for (const auto& op : function.frame.program->epilogue) {
+        if (op.opcode != Opcode::FrameAdjust) {
+            growth += std::max<std::size_t>(1, op.frame_effect->transfers.size());
+        }
+    }
+    // Spend up to two four-word cache lines per part before pricing the
+    // additional words. Then charge one branch saved per 32 entries for
+    // each additional word, and keep copies where the return pays for it.
+    if (std::ranges::max(exits) <= 1 || growth == 0 ||
+        (std::ranges::max(exits) - 1) * growth <= 8) return copies;
+    constexpr std::uint64_t entry_weight = 1024;
+    const auto weights = native::estimated_block_frequencies(function, entry_weight, 8);
+    for (const auto& block : function.blocks) {
+        if (copies[block.id.value] && (exits[block.cold] - 1) * growth > 8 &&
+            weights[block.id.value] < growth * (entry_weight / 32) &&
+            std::ranges::none_of(block.instructions, [](const auto& op) {
+                return in_frame_region(op, machine::FrameRegion::BodyRestore);
+            })) {
+            copies[block.id.value] = false;
+        }
+    }
+    return copies;
 }
 
 // Whether a branch tests a floating comparison that may trap in place
@@ -2392,6 +2439,7 @@ BlockTransfers FunctionPlanner::plan_function(
     index_layout(function);
     plan_.profile_edges = options_.optimize_for == OptimizationGoal::Speed
         ? profiled_edges(function) : EdgeCounts{};
+    plan_.duplicated_epilogues = price_epilogue_copies(function, plan_.framed);
     lead_branch_targets(function);
     plan_.sibling_stores.clear();
     for (const auto& block : function.blocks) {

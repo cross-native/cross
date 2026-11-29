@@ -669,6 +669,7 @@ struct FunctionPlan {
     // Blocks of the active function that run with its frame, and whether the
     // code being emitted does.
     std::vector<bool> framed;
+    std::vector<bool> duplicated_epilogues;
     bool frame_active{true};
     // The separately wrapped registers' saves in effect on entry to each
     // block, by block ID.
@@ -1047,6 +1048,8 @@ private:
     bool duplicate_epilogue(const machine::Function& function,
                             machine::BlockId block) const;
     bool short_epilogue(const machine::Function& function) const;
+    std::vector<bool> price_epilogue_copies(const machine::Function& function,
+                                           const std::vector<bool>& framed) const;
     bool trapping_branch(const machine::Instruction& terminator) const;
     bool single_delay_slot_instruction(
         const machine::Function& function,

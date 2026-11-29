@@ -122,6 +122,7 @@ void FunctionPlanner::materialize_frame(machine::Function& function) {
         program.epilogue.front().frame_effect->base.id == 29 &&
         program.epilogue.front().defs.front().id == 31;
     const bool duplicate_short = short_epilogue(function);
+    const auto copies = price_epilogue_copies(function, framed);
     if (can_schedule_reload) index_layout(function);
     for (auto& block : function.blocks) {
         if (!block.reachable) continue;
@@ -142,7 +143,7 @@ void FunctionPlanner::materialize_frame(machine::Function& function) {
             code.back().kind != InstructionKind::Return) continue;
         bool reload = false;
         if (can_schedule_reload && code.size() >= 2 &&
-            (duplicate_short ||
+            (copies[block.id.value] ||
              (returns[block.cold] == 1 && last_in_layout(function, block.id))) &&
             !can_emit_tail_call(function, code[code.size() - 2], code.back())) {
             const auto body = std::find_if_not(

@@ -4369,6 +4369,7 @@ if(BUILD_TESTING)
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
                 -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/shared_epilogue.x
+                -DMANY_EXITS=${CMAKE_SOURCE_DIR}/test/middle/floating_select.x
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-shared-epilogue
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/shared_epilogue.cmake")
     set_tests_properties(cross_mips_shared_epilogue_codegen PROPERTIES
@@ -10753,6 +10754,18 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.floating;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${select_level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    add_test(NAME cross_mips_shared_epilogue_runtime
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/floating_select.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-shared-epilogue-runtime
+            -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=b -DMIPS_SINGLE_CASE=ON
+            -DQEMU_CPU=R4000 -DEXPECTED=P -DCC_FLAGS=-O2
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_mips_shared_epilogue_runtime PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.frame;isa.vr4300;profile.o32;endian.big;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
     # MIPS IV and MIPS32 select floating values with MOVT/MOVN.fmt; the MIPS
     # profiles leave ordinary if-conversion off, so the tests set a budget.
     foreach(select_mode mips4-O2 mips4-O3 mips4-O2-no-compare-select-fusion
