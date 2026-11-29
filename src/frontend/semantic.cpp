@@ -11191,9 +11191,32 @@ private:
             : value(std::move(initial)), initialized(assigned), read_only(immutable), type_only(unavailable) {}
     };
 
+    // Exact local uses borrow the binding already retained by the source.
+    // Like NameKey, they compare placement, expansion mark and fresh identity.
+    struct PlacedLocal {
+        const ValuePlacementIdentity* placement;
+        ExpansionId mark;
+        const FreshIdentifier* fresh;
+
+        bool operator==(const NameKey& name) const {
+            return !name.uses_spelling() && name.binding.placement.get() == placement &&
+                name.context == mark && name.fresh.get() == fresh;
+        }
+    };
+    struct CellNameHash {
+        using is_transparent = void;
+        std::size_t operator()(const NameKey& name) const {
+            if (name.uses_spelling()) return NameKeyHash{}(name);
+            return std::hash<const ValuePlacementIdentity*>{}(name.binding.placement.get());
+        }
+        std::size_t operator()(PlacedLocal name) const {
+            return std::hash<const ValuePlacementIdentity*>{}(name.placement);
+        }
+    };
+
     // A block activation: its cells and the objects of the compound literals
     // evaluated in it, each named by the literal's location.
-    struct Scope : NameMap<Cell> {
+    struct Scope : std::unordered_map<NameKey, Cell, CellNameHash, std::equal_to<>> {
         std::vector<std::pair<SourceLocation, EvalValue>> literals;
     };
 
@@ -13543,15 +13566,28 @@ private:
         return false;
     }
 
-    Cell* lookup_mutable(const Expr& expression) {
-        if (scopes_.size() <= frame_base_) return nullptr;
-        const auto key = name_key(expression);
+    template<class Key>
+    Cell* lookup_cell(const Key& key) {
         for (auto index = scopes_.size(); index > frame_base_;) {
             auto& scope = scopes_[--index];
             const auto found = scope.find(key);
             if (found != scope.end()) return &found->second;
         }
         return nullptr;
+    }
+
+    Cell* lookup_mutable(const Expr& expression) {
+        if (scopes_.size() <= frame_base_) return nullptr;
+        if (expression.name_context) {
+            const auto& binding = expression.name_context->value_binding;
+            if (binding.kind == ValueBinding::Kind::Local && binding.placement) {
+                const auto at = expression.location;
+                const auto* origin = at.file ? at.file->token_origin_at(at.offset) : nullptr;
+                return lookup_cell(PlacedLocal{binding.placement.get(), binding.mark,
+                                               origin ? origin->fresh.get() : nullptr});
+            }
+        }
+        return lookup_cell(name_key(expression));
     }
 
     bool translation_cell(const Cell& cell, SourceLocation location) {
