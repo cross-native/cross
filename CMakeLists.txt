@@ -115,6 +115,7 @@ cross_component(cross_assembler)
 add_library(cross_linker
     src/linker/aarch64_tls.cpp
     src/linker/properties.cpp
+    src/linker/inflate.cpp
     src/linker/dynamic.cpp
     src/linker/eh_frame.cpp
     src/linker/input.cpp
@@ -12757,6 +12758,11 @@ if(BUILD_TESTING)
     set_tests_properties(cross_merge_strings_sections PROPERTIES
         LABELS "check.compile;arch.mips;arch.x86_64;backend.native;feature.object")
     foreach(arch x86_64 aarch64)
+        add_test(NAME cross_${arch}_linker_compressed
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/compressed.py"
+                    ${arch} $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/${arch}-compressed")
+        set_tests_properties(cross_${arch}_linker_compressed PROPERTIES SKIP_RETURN_CODE 77
+            LABELS "check.runtime;arch.${arch};feature.linker;feature.debug")
         add_test(NAME cross_${arch}_linker_properties
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/properties.py"
                     ${arch} $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/${arch}-properties")

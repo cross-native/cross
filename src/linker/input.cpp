@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "linker/input.hpp"
+#include "linker/inflate.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -481,7 +482,23 @@ std::unique_ptr<InputFile> read_object(std::span<const std::uint8_t> bytes, std:
         section->alignment = std::max<std::uint64_t>(header.alignment, 1);
         section->entry_size = header.entry_size;
         section->size = header.size;
-        if (header.type != elf::sht_nobits) {
+        constexpr std::uint64_t shf_compressed = 0x800;
+        if (header.flags & shf_compressed) {
+            const auto error = [&](std::string reason) { return fail(section->name + ": " + reason); };
+            const unsigned prefix = wide ? 24 : 12;
+            if (section->alloc() || section->nobits() || header.size < prefix ||
+                (wide && in.u32(header.offset + 4) != 0)) return error("invalid ELF compression header");
+            const auto algorithm = in.u32(header.offset);
+            if (algorithm == 2) return error("ELFCOMPRESS_ZSTD is unsupported; use zlib or uncompressed input");
+            if (algorithm != 1) return error("unknown ELF compression type " + std::to_string(algorithm));
+            section->size = wide ? in.u64(header.offset + 8) : in.u32(header.offset + 4);
+            const auto align = wide ? in.u64(header.offset + 16) : in.u32(header.offset + 8);
+            if (align && (align & (align - 1))) return error("invalid uncompressed alignment");
+            section->alignment = std::max<std::uint64_t>(1, align);
+            section->flags &= ~shf_compressed;
+            const auto compressed = bytes.subspan(header.offset + prefix, header.size - prefix);
+            if (!inflate_zlib(compressed, section->size, section->data)) return error("invalid zlib stream or uncompressed size");
+        } else if (header.type != elf::sht_nobits) {
             const auto begin = bytes.begin() + static_cast<std::ptrdiff_t>(header.offset);
             section->data.assign(begin, begin + static_cast<std::ptrdiff_t>(header.size));
         }

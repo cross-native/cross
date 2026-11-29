@@ -1250,6 +1250,11 @@ linker writes System V and GNU hash tables linked to `.dynsym` and tags
 them with `DT_HASH` and `DT_GNU_HASH`. Its default program headers include
 `PT_PHDR` when a load segment maps the header table. AArch64 and x86-64 objects link this way.
 
+**Compressed debug sections.** For `SHF_COMPRESSED` input, `ld` expands
+an `ELFCOMPRESS_ZLIB` section to its original size and alignment before
+applying relocations. Both final and partial links write it uncompressed.
+`ELFCOMPRESS_ZSTD` inputs require decompression before linking.
+
 **Unwind tables.** The input sections of the `.eh_frame` output section are
 edited as GNU ld edits them: an FDE whose function is in a removed section
 (a duplicate COMDAT copy, a `/DISCARD/` match, or a section `--gc-sections`
