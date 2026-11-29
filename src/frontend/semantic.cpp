@@ -10317,14 +10317,72 @@ public:
         return EvalValue{entry->second->value, integer_value_type(entry->second->type)};
     }
 
-    EvaluationTask<std::optional<EvalValue>> expression_async(const Expr& expression) {
-        if (resource_exhausted_ || context_unavailable_) co_return std::nullopt;
-        if (!step(expression.location)) co_return std::nullopt;
-        if (expression.runtime_staged) {
-            fail(expression.location,
-                 "the operand of $::runtime is invalid where a translation-time value is required");
-            co_return std::nullopt;
+    // Charge the source step when the operand is reached. A leaf can supply
+    // its value directly; other operands resume their operation on the pump.
+    struct ExpressionOperand {
+        Evaluator& evaluator;
+        const Expr& expression;
+        std::optional<EvalValue> value;
+        std::optional<EvaluationTask<std::optional<EvalValue>>> task;
+
+        bool await_ready() {
+            auto& e = evaluator;
+            if (e.resource_exhausted_ || e.context_unavailable_ || !e.step(expression.location)) return true;
+            if (expression.runtime_staged) {
+                e.fail(expression.location,
+                       "the operand of $::runtime is invalid where a translation-time value is required");
+                return true;
+            }
+            switch (expression.kind) {
+            case Expr::Kind::Integer:
+                value = e.integer_literal(expression);
+                if (!value) e.fail(expression.location, unrepresentable_integer_literal);
+                return true;
+            case Expr::Kind::Name:
+                if (const auto* cell = e.lookup_mutable(expression)) {
+                    if (!cell->storage && !cell->value.extra().object) {
+                        if (e.readable_cell(*cell, expression.location)) value = cell->value;
+                        return true;
+                    }
+                    task.emplace(e.read_cell_async(*cell, expression.location));
+                } else {
+                    task.emplace(e.lookup_nonlocal_async(expression));
+                }
+                break;
+            case Expr::Kind::Unary:
+                task.emplace(e.unary_async(expression));
+                break;
+            case Expr::Kind::Binary:
+                task.emplace(e.binary_async(expression, expression.text, *expression.left, *expression.right));
+                break;
+            case Expr::Kind::Assign:
+                if (!expression.left || !expression.right) return true;
+                task.emplace(e.assign_async(expression, expression.text, *expression.left, *expression.right));
+                break;
+            case Expr::Kind::Call:
+                task.emplace(e.call_expression_async(expression));
+                break;
+            default:
+                task.emplace(e.other_expression_async(expression));
+                break;
+            }
+            return false;
         }
+        template<class Parent>
+        void await_suspend(std::coroutine_handle<Parent> parent) { task->await_suspend(parent); }
+        std::optional<EvalValue> await_resume() {
+            return task ? task->await_resume() : std::move(value);
+        }
+        std::optional<EvalValue> run() && {
+            return await_ready() ? std::move(value) : std::move(*task).run();
+        }
+    };
+
+    ExpressionOperand expression_async(const Expr& expression) {
+        return {*this, expression, {}, {}};
+    }
+
+    EvaluationTask<std::optional<EvalValue>> other_expression_async(const Expr& expression) {
         switch (expression.kind) {
         case Expr::Kind::VoidValue:
             co_return EvalValue{0, builtin_type(BuiltinType::Void)};
@@ -10403,11 +10461,6 @@ public:
             }
             fail(expression.location, "materialized bytes are not an expression");
             co_return std::nullopt;
-        case Expr::Kind::Integer: {
-            auto value = integer_literal(expression);
-            if (!value) fail(expression.location, unrepresentable_integer_literal);
-            co_return value;
-        }
         case Expr::Kind::Floating: {
             auto value = parse_floating_value(expression, program_.address_bits);
             if (!value) fail(expression.location,
@@ -10431,8 +10484,6 @@ public:
             if (current_function_) value.edit().literal_scope = current_function_->function_scope;
             co_return value;
         }
-        case Expr::Kind::Name:
-            co_return (co_await lookup_async(expression));
         case Expr::Kind::Address: {
             // A folded relocatable address stays one.
             if (expression.evaluated_address && expression.type && expression.type->kind == Type::Kind::Pointer &&
@@ -10580,10 +10631,6 @@ public:
             }
             co_return EvalValue{UInt128{offset}, builtin_type(BuiltinType::Uptr)};
         }
-        case Expr::Kind::Unary:
-            co_return (co_await unary_async(expression));
-        case Expr::Kind::Binary:
-            co_return co_await binary_async(expression, expression.text, *expression.left, *expression.right);
         case Expr::Kind::Conditional: {
             const auto type = expression_type(expression);
             auto condition = (co_await this->expression_async(*expression.left));
@@ -10595,15 +10642,11 @@ public:
             if (!value) co_return std::nullopt;
             co_return co_await convert_async(*value, type, expression.location);
         }
-        case Expr::Kind::Assign:
-            if (!expression.left || !expression.right) co_return std::nullopt;
-            co_return co_await assign_async(expression, expression.text, *expression.left, *expression.right);
-        case Expr::Kind::Call:
-            co_return (co_await call_expression_async(expression));
         case Expr::Kind::AggregateInitializer:
             fail(expression.location,
                  "an aggregate initializer is not a scalar expression");
             co_return std::nullopt;
+        default: break;
         }
         co_return std::nullopt;
     }
@@ -13517,24 +13560,30 @@ private:
         return false;
     }
 
+    bool readable_cell(const Cell& cell, SourceLocation location) {
+        if (!translation_cell(cell, location)) return false;
+        if (cell.storage) return true;
+        if (!cell.initialized) {
+            fail(location, "read of uninitialized value during translation-time evaluation");
+            return false;
+        }
+        if (cell.value.type->is_volatile || cell.value.type->is_atomic) {
+            fail(location, "volatile or atomic access is not permitted during translation-time evaluation");
+            return false;
+        }
+        if (cell.value.extra().buffer && cell.value.extra().buffer->frozen) {
+            fail(location, "buffer handle was used after freeze");
+            return false;
+        }
+        return true;
+    }
+
     EvaluationTask<std::optional<EvalValue>> read_cell_async(const Cell& cell, SourceLocation location) {
-        if (!translation_cell(cell, location)) co_return std::nullopt;
+        if (!readable_cell(cell, location)) co_return std::nullopt;
         if (cell.storage) {
             EvalValue storage{UInt128{}, cell.value.type};
             storage.edit().object = cell.storage;
             co_return (co_await read_meta_pointer_async(object_pointer(storage), location));
-        }
-        if (!cell.initialized) {
-            fail(location, "read of uninitialized value during translation-time evaluation");
-            co_return std::nullopt;
-        }
-        if (cell.value.type->is_volatile || cell.value.type->is_atomic) {
-            fail(location, "volatile or atomic access is not permitted during translation-time evaluation");
-            co_return std::nullopt;
-        }
-        if (cell.value.extra().buffer && cell.value.extra().buffer->frozen) {
-            fail(location, "buffer handle was used after freeze");
-            co_return std::nullopt;
         }
         if (cell.value.extra().object)
             co_return co_await read_meta_pointer_async(object_pointer(cell.value, meta_leaf_const(cell.value.type)), location);
@@ -13915,10 +13964,9 @@ private:
                                                pointer.type, location);
     }
 
-    EvaluationTask<std::optional<EvalValue>> lookup_async(const Expr& expression) {
+    EvaluationTask<std::optional<EvalValue>> lookup_nonlocal_async(const Expr& expression) {
         const auto& name = expression.text;
         const auto location = expression.location;
-        if (auto* cell = lookup_mutable(expression)) co_return (co_await read_cell_async(*cell, location));
         if (const auto* object = resolve_object(program_, current_function_, expression);
             object && object->compound_literal && object->initializer && constant_object_error(program_, *object)) {
             // A read-only view of the initial value; its address stays symbolic.
