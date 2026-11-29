@@ -7,6 +7,8 @@
 # relocations are compared; labels, symbol tables, and metadata may differ.
 # VARIANTS replaces the default "name|flags" compilation variants.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCES OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

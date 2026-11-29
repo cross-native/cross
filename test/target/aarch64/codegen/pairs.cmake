@@ -9,6 +9,8 @@
 # bytes at any alignment, which -mstrict-align keeps to the alignment.
 # Cross as and llvm-mc encode the results alike.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC AS SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

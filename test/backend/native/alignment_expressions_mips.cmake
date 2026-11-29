@@ -1,6 +1,8 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+cmake_minimum_required(VERSION 3.20)
+
 find_program(LLVM_READOBJ NAMES llvm-readobj REQUIRED)
 foreach(target mips-unknown-elf mipsel-unknown-elf
                mips64-unknown-elf mips64el-unknown-elf)

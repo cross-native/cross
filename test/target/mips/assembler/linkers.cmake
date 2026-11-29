@@ -5,6 +5,8 @@
 # both in a relocatable link and in a final link at a KSEG0 address, and
 # GNU objdump disassembles every word of their code.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCES OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

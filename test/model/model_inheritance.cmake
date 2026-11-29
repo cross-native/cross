@@ -5,6 +5,8 @@
 # of features, the nearest bases' values and blocks, diamonds, conflicts that
 # the entry resolves, ambiguities, cycles, and bases used only for
 # composition.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

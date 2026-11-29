@@ -7,6 +7,8 @@
 # and line, and rejects a model that changes an instruction the compiler
 # selects.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC AS FIXTURES OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

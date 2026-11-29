@@ -6,6 +6,8 @@
 # reloads $ra before its result move, so no shared epilogue remains. At -Os
 # both share one.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

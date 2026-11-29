@@ -5,6 +5,8 @@
 # selects them, and rejected below; a CPU extension follows -march and
 # `.set arch=`, and, as in GNU as, a `.set` ISA level drops it.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required AS OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

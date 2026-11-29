@@ -7,6 +7,8 @@
 # same objects in each PIC mode and byte order. A PIC `jal` to a local
 # symbol defined later, which GNU as relaxes, is diagnosed.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required AS OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

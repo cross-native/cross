@@ -6,6 +6,8 @@
 # comments and data; in an n64 object it has the RELA relocations of
 # relocations-n64.txt.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required AS SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

@@ -6,6 +6,8 @@
 # assertions, generic value arguments, $::eval, eval-only and ordinary calls,
 # and macro expanders. Other static objects stay unreadable, and a cycle
 # through initializers is an error.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

@@ -4,6 +4,8 @@
 # Compile every ```x example in README.md and doc/*.md. Files named by
 # $::embed are supplied as small stand-ins, and outputs that $::io::write
 # names are declared.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE_DIR OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} is required")

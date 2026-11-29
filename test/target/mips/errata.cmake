@@ -10,6 +10,8 @@
 # -mfix-r5900 leaves a NOP in the delay slot of every branch that ends a
 # loop of six instructions or fewer in LOOPS_SOURCE.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE LOOPS_SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

@@ -5,6 +5,8 @@
 # its array, and no test before the loop compares the start with the end:
 # fill has one conditional branch on AArch64, VR4300 o32, and n64.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

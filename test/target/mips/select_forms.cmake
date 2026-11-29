@@ -8,6 +8,8 @@
 # through empty blocks into its target or fills an empty delay slot instead
 # of following a jump.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE MODEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

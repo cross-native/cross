@@ -4,6 +4,8 @@
 # Architecture-wide queries validate every model entry. Compilation checks
 # the selected architecture and reports the same file and line under cc and cpp.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC CPP OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

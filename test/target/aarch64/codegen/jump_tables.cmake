@@ -8,6 +8,8 @@
 # address that br takes. -fno-jump-tables keeps the compare-and-branch
 # ladder, and under -fpic the table's data needs no absolute relocation.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

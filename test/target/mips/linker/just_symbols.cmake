@@ -7,6 +7,8 @@
 # and encodes 0x0c000100 (the N64 case GNU ld once rejected as a region
 # overflow). The symbol file contributes addresses, never contents.
 
+cmake_minimum_required(VERSION 3.20)
+
 include("${CMAKE_CURRENT_LIST_DIR}/common.cmake")
 if(LINKER_TEST_SKIP)
     return()

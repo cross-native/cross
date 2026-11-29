@@ -1,6 +1,8 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+cmake_minimum_required(VERSION 3.20)
+
 execute_process(
     COMMAND "${CC}" ${CC_FLAGS} -emit-llvm "${SOURCE}" -o "${OUTPUT}"
     RESULT_VARIABLE compile_result

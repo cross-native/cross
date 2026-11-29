@@ -4,6 +4,8 @@
 # `as` encodes SOURCE to the words in its comments (`// 12345678`), read in
 # little-endian order from .text.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required AS SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

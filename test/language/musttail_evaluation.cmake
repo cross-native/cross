@@ -3,6 +3,8 @@
 
 # During translation-time evaluation a [[musttail]] return releases the
 # caller's frame, so tail-call chains do not count against the depth limit.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} is required")

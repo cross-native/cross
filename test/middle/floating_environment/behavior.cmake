@@ -9,6 +9,8 @@
 # is an error; a masked profile inlines either way. The attribute takes one
 # behavior and only on a function definition.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE ERRORS MODEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

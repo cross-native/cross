@@ -5,6 +5,8 @@
 # level that has it, to the words in the comments of table.s, in both byte
 # orders.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required AS SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

@@ -6,6 +6,8 @@
 # pointer becomes a bool; a label converts implicitly only to a label or a
 # bool. Every conversion context, static initializers, generic instances, and
 # translation-time helpers apply the same rule.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

@@ -3,6 +3,8 @@
 
 # Integer-derived static pointers are data bytes on every object format:
 # no data directive of the output may name a symbol.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

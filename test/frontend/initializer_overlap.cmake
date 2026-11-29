@@ -3,6 +3,8 @@
 
 # Each case of initializer_overlap.x reports the overlap at the later entry,
 # on either target.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

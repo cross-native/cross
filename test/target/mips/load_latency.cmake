@@ -9,6 +9,8 @@
 # The R3000 does not interlock loads, so no instruction reads a load's
 # result right after it, and third waits with NOPs.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

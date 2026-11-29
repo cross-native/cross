@@ -5,6 +5,8 @@
 # loads with no shift, in both MIPS byte orders, on x86-64, and on AArch64,
 # while `middle` and `reused` keep their shifts.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

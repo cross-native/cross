@@ -3,6 +3,8 @@
 
 # A register object has no address, register and stack storage are block-only,
 # and alignment requested through a typedef reaches the object.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} is required")

@@ -4,6 +4,8 @@
 # Static images of initializers that start from a value, in both byte orders:
 # the parts of a base that no entry replaces, with their relocations, and the
 # zero padding and union bytes around the replaced parts.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

@@ -4,6 +4,8 @@
 # Diagnostics and compile-time checks for member offsets, incomplete arrays,
 # for-clause lists, exhaustive records, fixed addresses, attribute regions,
 # and function-pointer casts.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE_DIR OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

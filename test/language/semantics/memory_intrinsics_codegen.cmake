@@ -1,6 +1,8 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+cmake_minimum_required(VERSION 3.20)
+
 file(MAKE_DIRECTORY "${OUTPUT}")
 function(body name)
     string(REGEX MATCH "\n${name}:\n[^@]*\n.size ${name},[^\n]*" found "${assembly}")

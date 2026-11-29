@@ -4,6 +4,8 @@
 # Braces around a scalar's value or a u8 array's string: malformed braces in
 # each context that checks an initializer, and the code of a braced register
 # initializer and a braced function-pointer initializer.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

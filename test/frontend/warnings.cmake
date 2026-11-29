@@ -5,6 +5,8 @@
 # -Werror and its forms, -w, unknown options, profiles, [[maybe_unused]], and
 # [[fallthrough]]. warning_output.cmake checks that warnings leave the output
 # unchanged.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC CPP OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} is required")

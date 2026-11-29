@@ -6,6 +6,8 @@
 # object metadata, the n64 bridge, private calls under n64, and the
 # address-model and removed-name diagnostics.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC CALLEE CALLER OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

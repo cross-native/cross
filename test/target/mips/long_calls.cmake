@@ -3,6 +3,8 @@
 
 # -mlong-calls reaches every callee through a register; without it a call is
 # a jal and a tail call a j, which name only the caller's 256 MB region.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must be defined")

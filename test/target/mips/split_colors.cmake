@@ -6,6 +6,8 @@
 # stored and reloaded around that call, so that the loop around the first
 # call reloads nothing, under o32 on the VR4300 and R3000 and under n64.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

@@ -4,6 +4,8 @@
 # A phi copy that both edges of a conditional branch perform runs once before
 # the branch: no edge label starts with the copy that the branch's
 # fallthrough path performs.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

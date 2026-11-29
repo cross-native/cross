@@ -14,6 +14,8 @@
 # place. Without the profile, with -finline-hot-limit=0, and at
 # -Os, which sets no hot limit, hot calls keep the static rules.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE PROFILE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

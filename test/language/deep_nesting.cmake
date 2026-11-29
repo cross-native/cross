@@ -3,6 +3,8 @@
 
 # Deeply nested blocks, long operator chains, and deep parentheses compile
 # instead of exhausting the compiler's stack.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} is required")

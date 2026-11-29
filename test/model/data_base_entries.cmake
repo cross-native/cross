@@ -3,6 +3,8 @@
 
 # Data-base entries: the shipped mips-gp entry and its inspection, selection
 # by -mdata-bases and profiles, and the checks of entries and selections.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC CPP OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

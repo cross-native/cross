@@ -1,6 +1,8 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(mode O2 O3 O2-avx2 O3-avx2 no-vectorize)
     string(REGEX MATCH "^O[0-9]" level "${mode}")
     if(NOT level)

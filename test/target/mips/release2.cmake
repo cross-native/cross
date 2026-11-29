@@ -9,6 +9,8 @@
 # field's register. GNU as, when installed, encodes the MIPS64 Release 2
 # assembly as cc -c does.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

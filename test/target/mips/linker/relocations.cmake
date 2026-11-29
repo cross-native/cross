@@ -6,6 +6,8 @@
 # when mips64-elf-ld is available, GNU ld's image byte for byte; with
 # mips64-elf-as, also the relocations only GNU as emits.
 
+cmake_minimum_required(VERSION 3.20)
+
 include("${CMAKE_CURRENT_LIST_DIR}/common.cmake")
 if(LINKER_TEST_SKIP)
     return()

@@ -10,6 +10,8 @@
 # takes compiler constants, a table lies in its section and the dispatch
 # loads the entry %gp_rel off $gp.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE MODEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

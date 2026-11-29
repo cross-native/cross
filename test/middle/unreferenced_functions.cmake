@@ -3,6 +3,8 @@
 
 # Functions that nothing emitted references are absent from native assembly
 # and LLVM text; every kind of root stays.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

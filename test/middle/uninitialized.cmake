@@ -6,6 +6,8 @@
 # protothreads through switch and computed goto with their notes, the
 # computed-goto targets, the groups and severities, and the same reports at
 # every optimization level.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} is required")

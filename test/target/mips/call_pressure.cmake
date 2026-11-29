@@ -13,6 +13,8 @@
 #   its home keeps all the bits that the ABI preserves; a local aligned
 #   beyond the stack takes an address of its own and leaves fp free.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

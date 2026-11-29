@@ -8,6 +8,8 @@
 # names, forms, targets, and placement; and with qemu-system-aarch64 the
 # images run and exit with status 0.
 
+cmake_minimum_required(VERSION 3.20)
+
 include("${CMAKE_CURRENT_LIST_DIR}/common.cmake")
 if(LINKER_TEST_SKIP)
     return()

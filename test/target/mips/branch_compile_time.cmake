@@ -4,6 +4,8 @@
 # One function of 1,500 branches on calls compiles in time about linear in
 # its blocks at the speed and size goals; a pass that scans the whole
 # function again for each of its blocks or scheduling regions takes minutes.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

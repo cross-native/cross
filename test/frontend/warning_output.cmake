@@ -3,6 +3,8 @@
 
 # Warnings never change the output: the same source compiled with and without
 # every warning, including the shipped format checker, gives the same assembly.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC TARGET OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} is required")

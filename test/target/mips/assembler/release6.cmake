@@ -9,6 +9,8 @@
 # slot, which GNU as fills with a nop, also before data, an alignment, and
 # the end of the input. GNU as, when installed, produces the same objects.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required AS OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

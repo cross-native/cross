@@ -11,6 +11,8 @@
 #   so that no store waits for its load;
 # - relative's differences after the call wait on at most one load.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

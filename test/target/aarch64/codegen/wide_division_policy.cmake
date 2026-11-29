@@ -1,6 +1,8 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+cmake_minimum_required(VERSION 3.20)
+
 file(MAKE_DIRECTORY "${OUTPUT}")
 file(WRITE "${OUTPUT}/quotient.x"
     "global u128 quotient(in u128 n, in u128 d) { return n / d; }\n"

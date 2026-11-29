@@ -6,6 +6,8 @@
 # with their stores and what only their initializers name; every kind of
 # root stays, and nothing refers to what went, debugging information
 # included.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

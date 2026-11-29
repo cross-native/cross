@@ -4,6 +4,8 @@
 # Vectors of constant lanes, set lane by lane or computed from such vectors,
 # load from one literal instead of being assembled lane by lane.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

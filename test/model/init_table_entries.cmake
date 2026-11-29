@@ -3,6 +3,8 @@
 
 # Initializer-table entries: the shipped tables and their inspection, user
 # tables that profiles select, and the checks of entries and references.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC CPP OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

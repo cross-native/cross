@@ -5,6 +5,8 @@
 # record instances, through the shipped manglings and a model whose generic
 # rule spells the instance's result and parameter types.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC MODEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

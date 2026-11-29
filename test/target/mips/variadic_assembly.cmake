@@ -3,6 +3,8 @@
 
 # Checks the prologues and state addresses of the variadic definitions in
 # variadic_assembly.x and the count register of a variadic_count.xm call.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE MODEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must be defined")

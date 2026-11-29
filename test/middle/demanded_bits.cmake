@@ -4,6 +4,8 @@
 # Operations that change only bits no user reads are skipped; those whose
 # carries or set bits reach a read bit stay.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

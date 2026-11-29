@@ -8,6 +8,8 @@
 # AArch64 output; -r output links to the same image; -z max-page-size,
 # -s, and -Map apply.
 
+cmake_minimum_required(VERSION 3.20)
+
 include("${CMAKE_CURRENT_LIST_DIR}/common.cmake")
 if(LINKER_TEST_SKIP)
     return()

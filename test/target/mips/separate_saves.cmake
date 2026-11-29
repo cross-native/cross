@@ -8,6 +8,8 @@
 # calls a function that keeps only the low words of the preserved registers
 # on the VR4300, which is all that word_kept keeps of them too.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

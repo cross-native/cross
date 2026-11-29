@@ -5,6 +5,8 @@
 # the __load_start_ and __load_stop_ symbols, the location counter past the
 # largest section, an OVERLAY in MEMORY regions, and NOCROSSREFS.
 
+cmake_minimum_required(VERSION 3.20)
+
 include("${CMAKE_CURRENT_LIST_DIR}/common.cmake")
 if(LINKER_TEST_SKIP)
     return()

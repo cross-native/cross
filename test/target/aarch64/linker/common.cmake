@@ -4,6 +4,8 @@
 # Helpers shared by the AArch64 linker tests: AS and LD name Cross as and
 # ld, OUTPUT the test's directory.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required AS LD OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

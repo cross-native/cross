@@ -6,6 +6,8 @@
 # The same output assembles to identical objects with the Cross as and
 # llvm-mc, which cc -c reproduces, and GNU as accepts it where installed.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC AS SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

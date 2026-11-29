@@ -11,6 +11,8 @@
 # its byte accesses, and -fno-tree-sra keeps the copy through a home, in
 # words.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

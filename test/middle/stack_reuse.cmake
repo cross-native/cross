@@ -5,6 +5,8 @@
 # -fstack-reuse mode and preset: a pair shares storage when its two 64-byte
 # slots have one offset in the final Machine IR.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT TARGET_FLAGS)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

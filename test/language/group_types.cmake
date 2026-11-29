@@ -3,6 +3,8 @@
 
 # Inputs of one compilation group that include the same type-defining header
 # share its types; differing definitions of a tag stay errors.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC HOST_CXX SOURCE_DIR OUTPUT LEVEL)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path or level")

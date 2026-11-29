@@ -6,6 +6,8 @@
 # immediates, misaligned and out-of-range offsets, operands that suit no
 # form, features that the CPU lacks, and fixups that layout cannot settle.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required AS OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

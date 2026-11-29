@@ -3,6 +3,8 @@
 
 # Call checkers written in Cross: [[check]] and [[checker]], the $::meta::call
 # operations, the warning that controls a checker, and their constraints.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} is required")

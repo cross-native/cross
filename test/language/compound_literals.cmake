@@ -3,6 +3,8 @@
 
 # Compound literals: a literal passed to a C function, parse forms, the public
 # syntax tree, and the constraints of the declaration they mirror.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

@@ -3,6 +3,8 @@
 
 # `return !(x)` is a negation whether or not the unit defines macros; a false
 # result starts in zero-filled storage.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

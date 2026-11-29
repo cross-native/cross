@@ -4,6 +4,8 @@
 # Compilation groups in one object: private names per group, global names
 # across groups, response files, the .cross.groups table on each ELF target,
 # and a host link that drops the table.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE_DIR OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} is required")

@@ -4,6 +4,8 @@
 # The `as` tool: target selection, default output a.out, multiple inputs,
 # standard input, and command diagnostics for x86-64.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required AS OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

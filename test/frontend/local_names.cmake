@@ -7,6 +7,8 @@
 # an exact link name that two definitions share is still an error; `cross`
 # keeps names derived from the source unit; and a user mangling's `local`
 # rule applies to local definitions only.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

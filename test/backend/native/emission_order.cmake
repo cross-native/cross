@@ -6,6 +6,8 @@
 # origin. The output is the same from any tree location, and growing one unit
 # leaves the other units' assembly and sections unchanged. With RUNNER and
 # HOST_CXX, the grown group instead runs on the host at several levels.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT TRIPLE)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

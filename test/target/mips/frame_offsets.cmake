@@ -1,6 +1,8 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+cmake_minimum_required(VERSION 3.20)
+
 set(SOURCE "${CMAKE_CURRENT_LIST_DIR}/frame_offsets.x")
 set(CALLEE_SOURCE "${CMAKE_CURRENT_LIST_DIR}/frame_offsets_callee.x")
 set(support "${CMAKE_CURRENT_LIST_DIR}/../../support")

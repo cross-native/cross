@@ -4,6 +4,8 @@
 # File-scope $::eval items: their order across inputs and groups, standard
 # and declared outputs, the calling rule of $::io::write, effects never
 # running outside an item, and cc without an output as a script.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE_DIR OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} is required")

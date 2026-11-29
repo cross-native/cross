@@ -3,6 +3,8 @@
 
 # Runs inlining_runtime.x on the host through its C++ driver. MODE selects
 # mandatory, discretionary, or disabled inlining of the helpers.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC HOST_CXX SOURCE DRIVER MODE LEVEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must be defined")

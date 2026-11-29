@@ -6,6 +6,8 @@
 # their latches join their bodies; without -fschedule-insns a latch stays
 # apart, so `widen` reads its halfword at once.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

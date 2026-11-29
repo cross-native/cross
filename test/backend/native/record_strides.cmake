@@ -5,6 +5,8 @@
 # written at displacements from base plus the shifted index, with no
 # address formed in a register of its own.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

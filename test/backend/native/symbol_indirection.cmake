@@ -1,6 +1,8 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC ALIAS WEAK_ALIAS WEAKREF WEAKREF_DECLS ERRORS HARNESS
                  HOST_CXX OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")

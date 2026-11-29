@@ -5,6 +5,8 @@
 # must not rescan the source table per record, revalidate the chain for each
 # record laid out, or lay the chain out again for each layout query. Each case
 # takes a second or two; the timeout catches a return to that work.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} is required")

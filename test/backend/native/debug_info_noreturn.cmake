@@ -5,6 +5,8 @@
 # overwrites, and its call-frame information marks their incoming values
 # undefined; it stays exact for the registers it keeps. When the host has
 # gdb, a native backtrace through spin reaches its caller and shows RBX lost.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE RUNNER HOST_CXX OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

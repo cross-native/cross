@@ -3,6 +3,8 @@
 
 # GIMPLE keeps may_alias on the accessed type, so GCC's type-based alias
 # analysis does not reorder the accesses at -O2 and -O3.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC GCC SOURCE HARNESS OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} is required")

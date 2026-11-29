@@ -7,6 +7,8 @@
 # reads at a displacement from the loop's pointer, and two steps past an
 # index that may reach 0xffffffff keep computing the index.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

@@ -5,6 +5,8 @@
 # ABI model promotes with signext or zeroext, on definitions, declarations,
 # and calls: sysv_abi arguments, and both under the "promoted" ABI, which
 # MODEL defines. A sysv_abi result is not promoted and stays unmarked.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC MODEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

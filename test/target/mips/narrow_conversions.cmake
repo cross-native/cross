@@ -5,6 +5,8 @@
 # MTC1 without another extension, on o32 and n64; a truncated sum keeps
 # its extension.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

@@ -3,6 +3,8 @@
 #
 # Subsection 1 of .text, written first, follows subsection 0, as `later`
 # and the .data relocation show.
+cmake_minimum_required(VERSION 3.20)
+
 section_words("${OBJECT}" .table big table)
 expect_lines(".table words" "${table}" "a0a11011;20213031;0a04")
 execute_process(COMMAND "${LLVM_READELF}" -s --wide "${OBJECT}" OUTPUT_VARIABLE symbols)

@@ -12,6 +12,8 @@
 # has DW_AT_ranges and every part rows in the line table. On the VR4300 a
 # likely branch reaches cold_likely's rare arm without the profile.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE PROFILE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

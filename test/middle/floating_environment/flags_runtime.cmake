@@ -7,6 +7,8 @@
 # test_entry, which returns zero when every operation raised the expected
 # MXCSR flags.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC HOST_CXX SOURCE MODEL RUNNER OUTPUT LEVEL)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

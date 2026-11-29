@@ -5,6 +5,8 @@
 # qualifiers; implicit conversions stay strict, and function and object
 # pointers stay distinct. Runtime code, static initializers, and
 # translation-time evaluation agree.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

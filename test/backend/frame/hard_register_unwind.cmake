@@ -4,6 +4,8 @@
 # Checks that the prologue saves of registers bound by hard-register objects
 # are described by DWARF CFI and Win64 unwind codes in every frame shape, and
 # on a Windows host that the system unwinder restores them through each frame.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC HOST_CXX SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must be defined")

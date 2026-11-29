@@ -3,6 +3,8 @@
 
 # Links SOURCE, which CC compiles with CC_FLAGS, and C_SOURCE, which CLANG
 # compiles, into a host program whose main must return 0.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE C_SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

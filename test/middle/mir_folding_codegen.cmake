@@ -8,6 +8,8 @@
 # conversion of nonnegative integers follow their controls on x86-64 and
 # MIPS.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE MODEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

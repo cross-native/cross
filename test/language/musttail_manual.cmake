@@ -4,6 +4,8 @@
 # A tail transfer between manual interfaces that would break a physical
 # contract is a precise error.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC ERRORS OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

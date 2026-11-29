@@ -5,6 +5,8 @@
 # LEVEL with shrink-wrapping enabled and disabled, with and without a frame
 # pointer, with unwind tables, and with the caller at -O0. At -O2 it also
 # checks that DWARF CFI and Win64 unwind codes describe the preserved saves.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC HOST_CXX LEVEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must be defined")

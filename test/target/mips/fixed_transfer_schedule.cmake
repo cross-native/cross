@@ -1,6 +1,8 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(profile vr4300-o32 r3000-o32)
     execute_process(COMMAND "${CC}" -S -O2 -fno-eval-calls "-mprofile=${profile}"
         "${SOURCE}" -o - RESULT_VARIABLE status OUTPUT_VARIABLE assembly ERROR_VARIABLE errors)

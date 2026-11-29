@@ -6,6 +6,8 @@
 # PROVIDE, and an INPUT found next to it; INSERT AFTER and INSERT BEFORE
 # into the default layout; and their diagnostics.
 
+cmake_minimum_required(VERSION 3.20)
+
 include("${CMAKE_CURRENT_LIST_DIR}/common.cmake")
 if(LINKER_TEST_SKIP)
     return()

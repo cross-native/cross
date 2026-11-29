@@ -1,6 +1,8 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+cmake_minimum_required(VERSION 3.20)
+
 if(NOT DEFINED CC OR NOT DEFINED SOURCE OR NOT DEFINED OUTPUT)
     message(FATAL_ERROR "CC, SOURCE, and OUTPUT are required")
 endif()

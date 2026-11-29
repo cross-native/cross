@@ -9,6 +9,8 @@
 # half from the next use of the pair, and moves f64 words directly; floating
 # comparisons branch directly into blocks with phis.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE SINGLE_SOURCE BRANCH_SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

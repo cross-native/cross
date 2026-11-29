@@ -6,6 +6,8 @@
 # equals the image of ld.lld --no-relax and, for the families where GNU ld
 # agrees, GNU ld's code and data.
 
+cmake_minimum_required(VERSION 3.20)
+
 include("${CMAKE_CURRENT_LIST_DIR}/common.cmake")
 if(LINKER_TEST_SKIP)
     return()

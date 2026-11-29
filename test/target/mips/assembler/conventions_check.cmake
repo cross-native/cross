@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Facts of conventions.s that do not need GNU as to check.
+cmake_minimum_required(VERSION 3.20)
+
 execute_process(COMMAND "${LLVM_READELF}" -S -s --wide "${OBJECT}" OUTPUT_VARIABLE text)
 foreach(pattern
         "[.]text[.]f +PROGBITS +0+ [0-9a-f]+ 000020 00 +AX +0 +0 +16\n"

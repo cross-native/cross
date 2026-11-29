@@ -5,6 +5,8 @@
 # PIC options select the object's class and MIPS flags; inputs come from files,
 # standard input, .include, and .incbin; command errors are diagnosed.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required AS OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

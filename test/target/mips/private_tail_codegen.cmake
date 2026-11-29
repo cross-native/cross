@@ -1,5 +1,7 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
+cmake_minimum_required(VERSION 3.20)
+
 set(SOURCE "${CMAKE_CURRENT_LIST_DIR}/private_tail.x")
 foreach(mode optimize-sibling-calls no-optimize-sibling-calls)
     execute_process(COMMAND "${CC}" -O2 -mprofile=vr4300-o32 -fno-eval-calls

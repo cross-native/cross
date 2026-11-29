@@ -1,6 +1,8 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+cmake_minimum_required(VERSION 3.20)
+
 file(MAKE_DIRECTORY "${OUTPUT}")
 foreach(target mips aarch64 host)
     if(target STREQUAL mips)

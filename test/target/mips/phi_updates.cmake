@@ -7,6 +7,8 @@
 # follows the first load, and copy_text steps its source in place, on the
 # VR4300 (o32 and the n64 profile) and the R3000.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

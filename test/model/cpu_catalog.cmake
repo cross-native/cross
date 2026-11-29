@@ -6,6 +6,8 @@
 # other spellings that resolve to their CPU; the features of the CPUs that
 # the catalog composes; the costs that composition keeps; and `.set arch=`
 # with MIPS64 Release 2 CPUs.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC AS OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

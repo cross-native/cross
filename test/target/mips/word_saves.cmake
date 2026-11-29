@@ -6,6 +6,8 @@
 # save them with sw; under vr4300-x64, whose ABI preserves doublewords, both
 # save them with sd.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

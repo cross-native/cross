@@ -6,6 +6,8 @@
 # sets to the Cross ld for every test), else ld.lld from PATH. Each accepts
 # the GNU ld command line the tests use (-m EMULATION -T SCRIPT).
 
+cmake_minimum_required(VERSION 3.20)
+
 if((NOT DEFINED LD OR "${LD}" STREQUAL "") AND NOT "$ENV{CROSS_TEST_LD}" STREQUAL "")
     set(LD "$ENV{CROSS_TEST_LD}")
 endif()

@@ -4,6 +4,8 @@
 # A floating argument that o32 passes in an integer register moves there
 # from its FPR with one MFC1, not through $at, on MIPS I and III.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

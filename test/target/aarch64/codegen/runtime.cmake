@@ -6,6 +6,8 @@
 # image on QEMU's virt machine: the test passes when the program exits with
 # status 0 (see start.s for the statuses of failed checks).
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC AS LD SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

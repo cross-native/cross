@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Sibling MIR builders must run in source order on every compiler host.
+cmake_minimum_required(VERSION 3.20)
+
 file(MAKE_DIRECTORY "${OUTPUT}")
 file(WRITE "${OUTPUT}/order.x" [=[
 struct record { u32 values[12]; };

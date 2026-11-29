@@ -5,6 +5,8 @@
 # source-located diagnostic and writes no output; preprocessing and
 # dependency output work for every source.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

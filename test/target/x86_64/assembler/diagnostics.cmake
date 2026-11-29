@@ -4,6 +4,8 @@
 # The x86-64 assembler diagnoses malformed instructions and operands with a
 # source-located message, and never writes an object.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required AS OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

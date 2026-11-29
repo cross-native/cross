@@ -7,6 +7,8 @@
 # sections of symbols assigned from `.` outside them, and DATA_SEGMENT_ALIGN
 # with DATA_SEGMENT_RELRO_END and DATA_SEGMENT_END.
 
+cmake_minimum_required(VERSION 3.20)
+
 include("${CMAKE_CURRENT_LIST_DIR}/common.cmake")
 if(LINKER_TEST_SKIP)
     return()

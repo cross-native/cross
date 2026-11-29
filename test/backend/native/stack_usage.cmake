@@ -4,6 +4,8 @@
 # -fstack-usage writes GCC's .su lines beside the output: the position and
 # link name of each emitted function, the stack it uses itself, and whether
 # it also allocates at run time.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

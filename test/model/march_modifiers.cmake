@@ -4,6 +4,8 @@
 # -march=CPU+FEATURE+noFEATURE on every target: the CPU is the longest
 # prefix that names a cpu entry, and the modifiers change its features in
 # order; explicit -m options override them.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Runs c_forms.x against the C++ reference in c_forms_driver.cpp.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC HOST_CXX SOURCE DRIVER OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

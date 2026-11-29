@@ -9,6 +9,8 @@
 # that of as for the same sources. With CC, the sources must hold one
 # statement per form of the shipped instruction table.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required AS SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

@@ -3,6 +3,8 @@
 
 # Loading checks of uniform_members, max_members, the exhaust register
 # failure, call_preserved_views, and the feature modifiers of m.arch.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC MODEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

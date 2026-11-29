@@ -4,6 +4,8 @@
 # CPU entries: the shipped CPUs and their inspection, user CPUs selected by
 # -march, -mtune, and profiles, unavailable instructions, the multiply cost
 # that decides a constant multiplication, and the load-time checks.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC CPP OUTPUT ROTATE_SOURCE)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

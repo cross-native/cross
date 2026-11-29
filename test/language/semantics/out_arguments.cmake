@@ -3,6 +3,8 @@
 
 # An `out` or `inout` argument is a modifiable lvalue, or `_` for `out`;
 # `_` names nothing else.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT_DIR)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

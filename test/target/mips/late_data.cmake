@@ -1,6 +1,8 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(cpu r3000 vr4300 mips32r2 mips32r6)
     execute_process(COMMAND "${CC}" -S -O2 -fno-eval-calls
         -target mips-unknown-elf -mabi=o32 -march=${cpu}

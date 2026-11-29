@@ -7,6 +7,8 @@
 # SETcc and MOVZX, on AArch64 no CSET or byte test. Without -fthread-jumps
 # the MIPS loop still forms the 0/1 value.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

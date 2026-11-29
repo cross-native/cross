@@ -4,6 +4,8 @@
 # cc compiles two groups into one object, and an image script links each
 # group into its own image: the overlay runs at its slot, calls between the
 # images resolve, and target metadata and empty sections stay outside images.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC LD SOURCE_DIR OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

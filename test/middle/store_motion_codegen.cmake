@@ -7,6 +7,8 @@
 # pointer that may alias, a volatile access, or a floating operation that may
 # raise an enabled trap in the loop under -ffp-exception-behavior=strict.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE MODEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

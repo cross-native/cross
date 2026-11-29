@@ -5,6 +5,8 @@
 # VR4300 a u64 live across a call is reloaded after it. Under x64, with 32-
 # or 64-bit addresses, the whole register survives and the value may stay in
 # it.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must be defined")

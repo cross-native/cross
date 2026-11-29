@@ -7,6 +7,8 @@
 # default ignore speculates it as a masked profile does. -ffast-math creates
 # no intermediate result that could trap under any behavior.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE MODEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

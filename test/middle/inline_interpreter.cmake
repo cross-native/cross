@@ -1,6 +1,8 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+cmake_minimum_required(VERSION 3.20)
+
 set(count 192)
 math(EXPR last "${count} - 1")
 foreach(op RANGE 0 ${last})

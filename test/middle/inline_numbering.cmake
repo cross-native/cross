@@ -5,6 +5,8 @@
 # inlines into probe_all's loop within -finline-limit=20 but not 15, on
 # x86-64, MIPS o32, and AArch64.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

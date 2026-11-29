@@ -7,6 +7,8 @@
 # its branches, and so does any profile that traps the speculated operation,
 # unless the exception behavior is ignore.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE MODEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

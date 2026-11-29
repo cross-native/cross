@@ -1,6 +1,8 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(flags "-mprofile=r3000-o32" "-target mipsel-unknown-elf -march=r3000 -mabi=o32"
               "-target mips-unknown-elf -march=mips32r2 -mabi=o32" "-mprofile=psp-allegrex")
     separate_arguments(options NATIVE_COMMAND "${flags}")

@@ -1,5 +1,7 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
+cmake_minimum_required(VERSION 3.20)
+
 file(MAKE_DIRECTORY "${OUTPUT}")
 set(prefix "struct P { u32 x; u32 values[2]; }; struct N { struct P p; }; ")
 function(reject name body expected)

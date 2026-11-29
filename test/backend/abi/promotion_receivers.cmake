@@ -5,6 +5,8 @@
 # parameter and a result of the "promoted" ABI, which MODEL defines, are
 # extended to 32 bits already, so extending them that far takes no MOVSX or
 # MOVZX, and forwarding them to another promoting boundary none either.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC MODEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

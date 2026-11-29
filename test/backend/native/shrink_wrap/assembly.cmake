@@ -3,6 +3,8 @@
 
 # Checks that the early exit of sw_fib runs without saves, restores, or stack
 # adjustment, and that -fno-shrink-wrap keeps the prologue at entry.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT ARCH)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must be defined")

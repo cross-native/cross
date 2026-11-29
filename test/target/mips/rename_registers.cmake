@@ -9,6 +9,8 @@
 # does not interlock loads, so renaming leaves fewer NOPs after them,
 # translate_rows_wide's FR=0 pairs included.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

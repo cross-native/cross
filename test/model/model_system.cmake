@@ -1,6 +1,8 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC CPP MODEL MODEL_PATH ABI_DSL INVALID_ABI INVALID_MANGLER
         SOURCE COMPOSITION_SOURCE ATTRIBUTE_ERROR UNKNOWN_ATTRIBUTE_ERROR OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")

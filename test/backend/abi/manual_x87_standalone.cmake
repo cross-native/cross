@@ -1,6 +1,8 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(target IN ITEMS x86_64-w64-windows-gnu x86_64-unknown-linux-gnu)
     string(REPLACE "-" "_" suffix "${target}")
     set(output "${OUTPUT}-${suffix}.s")

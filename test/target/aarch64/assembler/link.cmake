@@ -7,6 +7,8 @@
 # installed the images that as's object gives run on the virt machine and
 # exit through semihosting with status 0.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required AS SOURCE SCRIPT OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

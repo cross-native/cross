@@ -4,6 +4,8 @@
 # Checks the MIPS machine-instruction registry: availability per ISA, the
 # effects of the selected forms in managed code, coprocessor 0 hazard
 # spacing, naked functions, and their diagnostics.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE ERROR_SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must be defined")

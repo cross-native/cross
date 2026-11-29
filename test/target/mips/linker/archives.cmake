@@ -5,6 +5,8 @@
 # needs, in any command-line order; weak references and unused members pull
 # nothing; -L/-l and -l:NAME search; diagnostics name archive members.
 
+cmake_minimum_required(VERSION 3.20)
+
 include("${CMAKE_CURRENT_LIST_DIR}/common.cmake")
 if(LINKER_TEST_SKIP)
     return()

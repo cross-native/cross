@@ -3,6 +3,8 @@
 
 # A value that no rule of its ABI entry places is diagnosed at its declaration
 # or call, naming the entry and the value's type.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE MODEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

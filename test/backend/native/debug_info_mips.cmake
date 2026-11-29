@@ -5,6 +5,8 @@
 # bases, variables in their frame homes, inlined calls, and call-frame
 # information in .debug_frame under 32- and 64-bit ABIs in both byte orders;
 # the instructions do not change.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE HEADER FRAMES INLINE ENUMERATIONS OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

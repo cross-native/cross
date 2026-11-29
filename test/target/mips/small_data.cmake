@@ -6,6 +6,8 @@
 # reach the base when the entry is external), -fdata-sections names,
 # %gp_rel loads, stores, and addresses under o32 and n64, the reserved $gp,
 # and the serializers' placement.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

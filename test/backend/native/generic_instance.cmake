@@ -5,6 +5,8 @@
 # as a mergeable definition: a COMDAT group on ELF and COFF, a weak definition
 # on Mach-O. ELF groups are also linked to show that the duplicate is dropped.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC FIRST SECOND OUTPUT TARGETS)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

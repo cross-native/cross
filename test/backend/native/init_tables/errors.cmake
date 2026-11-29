@@ -3,6 +3,8 @@
 
 # Diagnostics of [[constructor]] and [[destructor]]: their subjects, their
 # priorities, the entry type of the object form, and profiles without tables.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

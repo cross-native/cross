@@ -13,6 +13,8 @@
 # a likely branch clears a 1 that separates it from the compare, and
 # without branch-likely forms (R3000) the branch's slot sets the 1.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

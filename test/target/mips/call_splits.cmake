@@ -7,6 +7,8 @@
 # - local_address forms the local's address again after the call instead
 #   of reloading it from the frame.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

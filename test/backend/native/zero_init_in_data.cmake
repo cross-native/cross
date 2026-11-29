@@ -5,6 +5,8 @@
 # bits, start in zero-filled storage; -fzero-init-in-data places them with
 # the initialized data, with and without -fdata-sections, on every object
 # format. A negative zero, an address, and a constant object keep theirs.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

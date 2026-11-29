@@ -6,6 +6,8 @@
 # through that branch and the instruction after it (a MIPS delay slot), the
 # widest such range that holds no return.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

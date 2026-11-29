@@ -1,6 +1,8 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(mode O2 O3 no-fold no-fusion)
     set(flags -O2)
     if(mode STREQUAL "O3")

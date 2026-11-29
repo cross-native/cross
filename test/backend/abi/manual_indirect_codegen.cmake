@@ -3,6 +3,8 @@
 
 # A manual call's result that stays in its frame home leaves RAX and RCX to
 # the other values: the sum after the call stays in registers.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

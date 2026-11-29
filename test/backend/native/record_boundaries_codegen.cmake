@@ -10,6 +10,8 @@
 # destination initializes it after reading them, and a returned local is
 # built in the caller's memory.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

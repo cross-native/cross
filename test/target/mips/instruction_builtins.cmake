@@ -7,6 +7,8 @@
 # extension instructions are words, availability follows each CPU, the
 # listing names every built-in or why an entry has none, and the forms that
 # no built-in can state are diagnosed.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE ERROR_SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must be defined")

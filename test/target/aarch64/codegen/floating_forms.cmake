@@ -9,6 +9,8 @@
 # the call-frame information. Each
 # output assembles to identical objects with the Cross as and llvm-mc.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC AS SOURCE MODEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

@@ -5,6 +5,8 @@
 # whose operation the CPU would compute one lane at a time stays scalar, and
 # vectorizes where the CPU has the packed instruction.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

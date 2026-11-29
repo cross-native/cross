@@ -3,6 +3,8 @@
 
 # Typedef alignment: translation-time layout, the emitted objects, and the
 # diagnostics of one architecture.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT ARCH)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} is required")

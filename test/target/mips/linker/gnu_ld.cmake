@@ -7,6 +7,8 @@
 # names, types, addresses, sizes, and contents (debugging sections
 # included), and the same symbols.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC LD SOURCES OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

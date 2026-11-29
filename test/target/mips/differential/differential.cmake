@@ -12,6 +12,8 @@
 # ADDRESS_MODEL=64 runs the n64 ABI on ELF64 images linked directly at their
 # KSEG0 address; QEMU_CPU selects the emulated CPU.
 
+cmake_minimum_required(VERSION 3.20)
+
 if(NOT DEFINED ADDRESS_MODEL OR "${ADDRESS_MODEL}" STREQUAL "")
     set(ADDRESS_MODEL 32)
 endif()

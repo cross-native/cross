@@ -7,6 +7,8 @@
 # LLVM serializer when CLANG names a compiler for its output; glibc's
 # startup and exit code walk the tables. The sections have the ELF types of
 # their names.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC GCC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

@@ -4,6 +4,8 @@
 # Compiles SOURCE at -O2 for ARCH and fails when an instruction inside a loop
 # (from a local label to a later branch back to it), or anywhere in one of the
 # FLAT functions, addresses the stack frame.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT ARCH TARGET_FLAGS)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must be defined")

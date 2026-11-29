@@ -1,6 +1,8 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+cmake_minimum_required(VERSION 3.20)
+
 if(NOT DEFINED LARGE_SOURCE OR "${LARGE_SOURCE}" STREQUAL "")
     message(FATAL_ERROR "LARGE_SOURCE must name a path")
 endif()

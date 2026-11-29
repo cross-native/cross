@@ -1,5 +1,7 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC CPP OUTPUT MODE MODEL)
     if(NOT DEFINED ${required})
         message(FATAL_ERROR "${required} is required")

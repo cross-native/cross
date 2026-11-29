@@ -12,6 +12,8 @@
 # operations do not implement. A masked pointer chase loads into the index
 # register it replaces.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

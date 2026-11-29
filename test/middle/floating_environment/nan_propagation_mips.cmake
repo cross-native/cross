@@ -5,6 +5,8 @@
 # QEMU's P5600, whose FCSR.NAN2008 is set, in both byte orders. The startup
 # prints P when test_entry returns zero.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE STARTUP LINKER OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

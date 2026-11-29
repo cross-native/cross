@@ -3,6 +3,8 @@
 #
 # Helpers shared by the MIPS linker tests.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required AS LD OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

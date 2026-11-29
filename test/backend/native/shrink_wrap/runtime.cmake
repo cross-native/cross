@@ -3,6 +3,8 @@
 
 # Runs the x86-64 shrink-wrapping kernels at LEVEL with shrink-wrapping
 # enabled and disabled, with and without a frame pointer.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT HOST_CXX LEVEL)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must be defined")

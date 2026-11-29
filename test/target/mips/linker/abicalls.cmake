@@ -8,6 +8,8 @@
 # GNU ld, when available, links the same; a global-dynamic and a
 # local-dynamic GOT entry pair in o32; and a GOT access without _gp.
 
+cmake_minimum_required(VERSION 3.20)
+
 include("${CMAKE_CURRENT_LIST_DIR}/common.cmake")
 if(LINKER_TEST_SKIP)
     return()

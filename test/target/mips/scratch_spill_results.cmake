@@ -1,6 +1,8 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+cmake_minimum_required(VERSION 3.20)
+
 execute_process(
     COMMAND "${CC}" -S -O2 -fno-eval-calls -mabi=o32
             -target mips-unknown-elf -march=mips32r2

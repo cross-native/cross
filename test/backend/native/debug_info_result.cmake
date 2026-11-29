@@ -5,6 +5,8 @@
 # through the hidden result pointer's home on x86-64 and MIPS at -O0 and -O2,
 # -g changes no instruction, and, when the host has gdb, a native -O0 program
 # reads the variable at its return.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE RUNNER HOST_CXX OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

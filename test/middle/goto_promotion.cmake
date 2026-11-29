@@ -5,6 +5,8 @@
 # keeps its locals in registers on x86-64, AArch64, and the VR4300, and
 # accesses no stack slot; at -O0 its locals stay in their slots.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

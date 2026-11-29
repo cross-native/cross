@@ -5,6 +5,8 @@
 # undefined, so translation-time evaluation diagnoses it; the copies in SOURCE,
 # whose overlap is exact or whose source is an object of its own, evaluate
 # for each byte order.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} is required")

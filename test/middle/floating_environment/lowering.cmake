@@ -10,6 +10,8 @@
 # is unused under -ffp-exception-behavior=strict, and fast-math identities
 # keep it under maytrap and strict.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE MODEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

@@ -3,6 +3,8 @@
 
 # --print-machine-after rejects names that are no pass or point of the
 # target, empty names, and compilations that select no Machine IR.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must be set")

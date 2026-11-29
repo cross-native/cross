@@ -12,6 +12,8 @@
 # without the allowance per call the small helper stays a call, and without
 # the allowance per callee the helper of two calls does.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

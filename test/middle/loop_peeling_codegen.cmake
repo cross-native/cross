@@ -10,6 +10,8 @@
 # that the copies keep, without the ones that fold in them, and -fpeel-times
 # bounds the passes, on x86-64, MIPS, and AArch64.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

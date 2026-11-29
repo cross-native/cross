@@ -10,6 +10,8 @@
 # are taken in place (-ffp-exception-behavior=strict) those of trap_after
 # stay before its division, which may trap.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE MODEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

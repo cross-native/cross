@@ -4,6 +4,8 @@
 # Output depends only on the inputs as written: not on the working directory,
 # the tree's location, or the environment; one unit's definitions leave the
 # other units' symbols and sections unchanged.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC CPP OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

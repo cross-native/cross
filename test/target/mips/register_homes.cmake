@@ -18,6 +18,8 @@
 #   transfer and its NOP cost what a reload does, and scaled_rows reloads
 #   its factors from the frame.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

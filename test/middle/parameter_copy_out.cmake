@@ -4,6 +4,8 @@
 # Runs parameter_copy_out.x on the host through its C++ driver. MODE selects
 # the ABI of the private functions: native (dynamic private ABIs), cross (the
 # Cross ABI), or custom (the two-register odd_abi of MODEL).
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC HOST_CXX SOURCE DRIVER MODEL MODE LEVEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must be defined")

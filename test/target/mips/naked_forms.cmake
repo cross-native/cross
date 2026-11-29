@@ -4,6 +4,8 @@
 # Checks the exception returns, coprocessor 0 selects, and exception
 # instructions of naked_forms.x, their encodings, and the diagnostics of
 # naked_forms_errors.x.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE ERROR_SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must be defined")

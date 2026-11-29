@@ -5,6 +5,8 @@
 # unaligned-safe sequences, as packed members do, in both MIPS byte orders,
 # loading into their results directly, and the alignment-sensitive checks see
 # the lowered alignment.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

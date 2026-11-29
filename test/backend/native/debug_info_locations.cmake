@@ -5,6 +5,8 @@
 # location list on every native target: llvm-dwarfdump verifies the objects
 # and GNU readelf reads the lists, which give registers, frame homes, and
 # constants; -g changes no instruction.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must be set")

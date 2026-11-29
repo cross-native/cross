@@ -3,6 +3,8 @@
 
 # --print-machine-after prints Machine IR after a named pass and at the
 # points every target has, and leaves the assembly unchanged.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT ARCH)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must be set")

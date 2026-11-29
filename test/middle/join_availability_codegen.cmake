@@ -1,6 +1,8 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+cmake_minimum_required(VERSION 3.20)
+
 file(MAKE_DIRECTORY "${OUTPUT}")
 function(check_count assembly function pattern expected)
     string(REGEX MATCH "\n${function}:\n([^\n]*\n)*[.]size ${function},[^\n]*|\n${function}:\n([^\n]*\n)*[.]end ${function}" body "${assembly}")

@@ -8,6 +8,8 @@
 # section per part, without the warning that an unmatched R_MIPS_HI16
 # draws. rejoin keeps a cold part.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC AS LD SOURCE PROFILE STARTUP LINKER OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

@@ -5,6 +5,8 @@
 # "-"; an object file cannot go there. Files written beside the output take
 # the names they would have without -o.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC CPP OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

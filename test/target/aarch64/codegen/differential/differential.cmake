@@ -7,6 +7,8 @@
 # the Cross as and ld, runs the image on QEMU's virt machine, and compares
 # every printed kernel result with the host's, line by line.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC AS LD HOST_CXX TEMPLATE STARTUP HOST_MAIN SCRIPT ABI OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

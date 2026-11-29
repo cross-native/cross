@@ -6,6 +6,8 @@
 # threaded past the branches its path decides when the copies cost at most
 # -fthread-jumps-limit, on x86-64 and MIPS.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

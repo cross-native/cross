@@ -5,6 +5,8 @@
 # o32 and a little-endian n64 object, and the object passes
 # `llvm-dwarfdump --verify`.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required AS SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

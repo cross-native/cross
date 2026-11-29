@@ -5,6 +5,8 @@
 # default ABI keep their own names, sections, and table entries with no
 # wrapper, also when a conditional chooses between two of them; a pointer of
 # another ABI goes through an adapter named after the function and that ABI.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

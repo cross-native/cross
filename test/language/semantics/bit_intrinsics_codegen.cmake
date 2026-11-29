@@ -4,6 +4,8 @@
 # The instructions or inline sequences the bit intrinsics select: by the
 # features and the -march CPU's instructions, by the -mtune costs of a user
 # CPU, on x86-64 and on the MIPS CPUs.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT MODEL)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

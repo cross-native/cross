@@ -9,6 +9,8 @@
 # line overrides the profile. The other functions keep their loads in every
 # mode, and `local_copy` reads its local copy's members from the copied values.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE MODEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

@@ -4,6 +4,8 @@
 # User MIPS ABIs get object-level facts from the same model properties and
 # address width as the shipped entries, and their collisions are diagnosed.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC MODEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

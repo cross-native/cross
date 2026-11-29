@@ -1,5 +1,7 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
+cmake_minimum_required(VERSION 3.20)
+
 foreach(case signature count mode object global)
     execute_process(COMMAND "${CC}" -O2 -S
         "${CMAKE_CURRENT_LIST_DIR}/bad_${case}.x" -o "${OUTPUT}-${case}.s"

@@ -3,6 +3,8 @@
 
 # A fully custom unresolved declaration, whose every endpoint is manual and
 # which names no abi base, states its clobbers.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} is required")

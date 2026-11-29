@@ -4,6 +4,8 @@
 # A record quoted from a helper's block keeps its own identity at the
 # expansion site: same-spelled tags there neither capture nor reach it.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

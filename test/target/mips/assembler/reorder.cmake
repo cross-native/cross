@@ -8,6 +8,8 @@
 # -O0 and -O1. Where the model's interlocks are GNU as's, GNU as produces
 # the same object.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required AS OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

@@ -1,6 +1,8 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE PARSER_ERRORS LOWERING_ERRORS STACK_SOURCE HOME_ERROR
                  REUSE_HOME_SOURCE CUSTOM_RESULT_ERROR CUSTOM_RESULT_SOURCE
                  CUSTOM_MODEL CLOBBER_ERROR OUTPUT)

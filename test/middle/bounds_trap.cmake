@@ -5,6 +5,8 @@
 # and every other entry must stop at the inline trap. Without the option the
 # in-range entry runs unchanged, no preset enables the checks, the checks call
 # no helper, and a naked function is not instrumented.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC HOST_CXX SOURCE RUNNER OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

@@ -17,6 +17,8 @@
 # callee that no other definition may replace without an s-register. Without
 # -fipa-ra both keep the Cross convention.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

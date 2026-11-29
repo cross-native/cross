@@ -4,6 +4,8 @@
 # Checks the callee home areas and state values of variadic_home.x: n64 and
 # eabi32 definitions store the unnamed argument registers directly below the
 # incoming stack arguments, and eabi32 fills GCC's va_list record.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must be defined")

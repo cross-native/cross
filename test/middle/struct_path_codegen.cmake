@@ -8,6 +8,8 @@
 # `loose_element` load their key again after their store. With
 # -fno-strict-aliasing every loop loads it and `forwarded` loads it twice.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

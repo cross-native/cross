@@ -6,6 +6,8 @@
 # null unequal to every object or function, and an error where the layout or
 # linking decides: an order or difference across objects, a one-past pointer
 # against another object, two string literals, two labels, a weak entity.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

@@ -5,6 +5,8 @@
 # symbol, so its o32 in-place addend fits; `.2byte symbol` in an n64 object
 # is R_MIPS_REL16, as GNU as writes it (o32 has no 2-byte data relocation).
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required AS OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

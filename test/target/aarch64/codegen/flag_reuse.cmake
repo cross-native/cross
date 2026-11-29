@@ -5,6 +5,8 @@
 # bool under -fmachine-combine, and a test of the bool without the option.
 # Cross as and llvm-mc encode both alike.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC AS SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

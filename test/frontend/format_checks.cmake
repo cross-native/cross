@@ -4,6 +4,8 @@
 # The shipped $::format::printf and $::format::scanf checkers under the C
 # type sizes of each shipped C ABI of ARCH: x86-64 System V and Microsoft, or
 # MIPS o32, n64, and EABI32.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC ARCH OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} is required")

@@ -6,6 +6,8 @@
 # adapters that keep what ms_abi preserves, Mach-O's typed sections without
 # priorities, and the ELF arrays of o32 and n64 with entries of the address
 # width.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

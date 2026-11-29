@@ -9,6 +9,8 @@
 # not find, and forms of instructions that code generation selects, at
 # their file and line.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required AS CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

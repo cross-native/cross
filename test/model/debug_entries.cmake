@@ -3,6 +3,8 @@
 
 # Debug entries: the shipped entries, -g, -g=NAME, and -g0 selection through
 # profiles, their inspection, and the load-time checks of every entry.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

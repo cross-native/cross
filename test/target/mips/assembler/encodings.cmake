@@ -5,6 +5,8 @@
 # comments, in both byte orders. With mips64-elf-as installed, GNU as must
 # produce the same words.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required AS SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

@@ -4,6 +4,8 @@
 # The AArch64 models: the architecture and its registers, the features and
 # their implications, -march modifiers, every CPU name of GCC and LLVM with
 # its features and issue width, the ABIs, and the profiles.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC CPP CATALOG OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

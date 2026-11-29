@@ -7,6 +7,8 @@
 # -fomit-frame-pointer and remains the plain frame pointer under
 # -fno-omit-frame-pointer and with a variable-length array.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

@@ -8,6 +8,8 @@
 # aliases, and section types. As in GNU as, .float, .double, and .word align
 # their values and the code section ends padded to its alignment.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required AS SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

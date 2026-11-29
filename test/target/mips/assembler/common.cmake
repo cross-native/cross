@@ -3,6 +3,8 @@
 #
 # Helpers shared by the MIPS assembler tests.
 
+cmake_minimum_required(VERSION 3.20)
+
 if(DEFINED OUTPUT)
     get_filename_component(output_directory "${OUTPUT}" DIRECTORY)
     file(MAKE_DIRECTORY "${output_directory}")

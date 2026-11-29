@@ -5,6 +5,8 @@
 # .debug_frame (or .eh_frame when the entry asks), and the compile unit with
 # its namespaces, subprograms, inlined calls, variables, and types; the code
 # itself does not change.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE HEADER PROBE FRAMES INLINE ENUMERATIONS OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

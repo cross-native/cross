@@ -4,6 +4,8 @@
 # With aarch64-linux-gnu-as installed, `as` assembles SOURCE, which uses
 # GNU as's own syntax, into the .text and relocations that GNU as writes.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required AS SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

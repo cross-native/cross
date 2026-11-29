@@ -4,6 +4,8 @@
 # A call's result returned as is leaves as a tail call, also when a copy
 # places it in the result register.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

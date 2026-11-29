@@ -6,6 +6,8 @@
 # -fcode-hoisting at -O2, and in each arm without it; the divisions of
 # `divided` stay in their arms.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

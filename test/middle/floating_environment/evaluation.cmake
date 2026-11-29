@@ -8,6 +8,8 @@
 # denormal is such an operation. Sign operations copy bits and never flush.
 # The default profile evaluates the same source with gradual underflow.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE MODEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

@@ -4,6 +4,8 @@
 # Division by a constant selects multiply-high sequences under a speed
 # objective, keeps the divide under a size objective or -fno-div-by-constant,
 # and honors an explicit -fdiv-by-constant at -O0.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

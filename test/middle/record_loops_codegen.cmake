@@ -7,6 +7,8 @@
 # of an unrolled pass of 12-byte records reads its third member 20 bytes on;
 # -fno-ivopts keeps the scaled index.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

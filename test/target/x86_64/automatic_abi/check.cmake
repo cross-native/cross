@@ -1,6 +1,8 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+cmake_minimum_required(VERSION 3.20)
+
 set(source "${CMAKE_CURRENT_LIST_DIR}/transport.x")
 set(flags -target x86_64-unknown-linux-gnu -mabi=sysv_abi "-${LEVEL}"
           "--model=${CMAKE_CURRENT_LIST_DIR}/transport.xm")

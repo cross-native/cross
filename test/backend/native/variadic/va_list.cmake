@@ -4,6 +4,8 @@
 # Forwards unnamed arguments through the va_list state (va_list.x) to glibc
 # and to GCC-compiled walkers (va_list_driver.c), at -O0 and -O2, and through
 # the LLVM serializer when CLANG names a compiler for its output.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC GCC SOURCE DRIVER OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

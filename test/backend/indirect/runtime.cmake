@@ -1,6 +1,8 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The driver declares the entry points with the host's C ABI.
+cmake_minimum_required(VERSION 3.20)
+
 if(WIN32)
   set(HOST_ABI ms_abi)
 else()

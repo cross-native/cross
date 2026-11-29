@@ -5,6 +5,8 @@
 # optional CC_FLAGS, compiles it with GCC, links the C HARNESS, and requires
 # the harness to exit with EXPECTED. The GIMPLE text must match PATTERN when
 # one is given.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC GCC SOURCE HARNESS OUTPUT EXPECTED)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} is required")

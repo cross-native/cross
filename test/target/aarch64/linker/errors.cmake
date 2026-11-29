@@ -6,6 +6,8 @@
 # independent executable cannot hold, each reported at its file, section,
 # and offset with the relocation and its symbol.
 
+cmake_minimum_required(VERSION 3.20)
+
 include("${CMAKE_CURRENT_LIST_DIR}/common.cmake")
 if(LINKER_TEST_SKIP)
     return()

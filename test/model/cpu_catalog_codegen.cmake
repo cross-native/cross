@@ -5,6 +5,8 @@
 # instructions, FMA, and AVX-512 forms, and on MIPS LL/SC atomics, 64-bit
 # multiplies, conditional moves, rotates, branch-likely forms, and the FPU
 # a CPU has or lacks.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

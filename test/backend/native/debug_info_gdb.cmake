@@ -9,6 +9,8 @@
 # callers are where their values are: in registers, in the frame homes of
 # the values a call splits, and nowhere once a value is dead or before it is
 # computed.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE VALUES START LINKER TRIPLE ABI QEMU_NAME QEMU_CPU
                  MC_CPU EMULATION OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")

@@ -10,6 +10,8 @@
 # relocations. MODEL's ABIs show that pic_call_clobbers decides whether
 # callers reload $gp, and invalid combinations are diagnosed.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE MODEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

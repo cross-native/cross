@@ -7,6 +7,8 @@
 # and symbols, or with GNU_WORDS set, the same .text words. CHECK names an
 # optional script run afterwards with OBJECT set.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required AS SOURCE OUTPUT OPTIONS GNU_OPTIONS)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must be set")

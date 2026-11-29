@@ -12,6 +12,8 @@
 # With -g, rows of one line in different blocks carry different
 # discriminators, and the code does not change.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE HOT COLD OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

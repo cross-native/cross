@@ -5,6 +5,8 @@
 # manual's extension, scripts that keep their state in their record compile
 # without a warning, and a local that a yield loses is reported with notes at
 # the dispatch and at the yield.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE_DIR OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} is required")

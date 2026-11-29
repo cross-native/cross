@@ -3,6 +3,8 @@
 
 # Each case compiles one section of the source and expects one source-located
 # diagnostic.
+cmake_minimum_required(VERSION 3.20)
+
 function(expect_error target case expected)
     execute_process(
         COMMAND "${CC}" -target ${target} -D${case} -S "${SOURCE}"

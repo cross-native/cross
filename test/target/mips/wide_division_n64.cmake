@@ -1,6 +1,8 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+cmake_minimum_required(VERSION 3.20)
+
 find_program(QEMU NAMES qemu-system-mips64${ENDIAN_SUFFIX})
 if(NOT QEMU)
     message(STATUS "skipping MIPS: QEMU is required")

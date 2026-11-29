@@ -1,6 +1,8 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(setting on off)
     set(flags -O2 -mprofile=n64 -fno-eval-calls -fno-tree-tail-merge -fno-if-conversion)
     if(setting STREQUAL off)

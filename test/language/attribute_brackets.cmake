@@ -4,6 +4,8 @@
 # Attribute brackets follow C23: two consecutive '[' tokens open an attribute
 # where one may appear and are an error elsewhere, so ']]' may close two
 # subscripts. Spacing never matters, in source, quotes, or macro input.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

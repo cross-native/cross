@@ -4,6 +4,8 @@
 # Runs mips_caller.x and mips_callee.x, compiled separately under ABI for one
 # CPU and byte order, at -O0, -O2 with and without shrink-wrapping and with a
 # frame pointer, -Os, and with the callee at -O0 under an -O2 caller.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC ABI OUTPUT MIPS_CPUS MIPS_ENDIANS)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must be defined")

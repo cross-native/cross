@@ -6,6 +6,8 @@
 # contents, relocations, and symbols. SOURCE names the .s file and TRIPLE the
 # target.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required AS SOURCE TRIPLE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

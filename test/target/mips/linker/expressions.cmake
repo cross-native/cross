@@ -6,6 +6,8 @@
 # empty output sections: what keeps one, what leaves it out, and when a
 # section of assignments alone is allocated.
 
+cmake_minimum_required(VERSION 3.20)
+
 include("${CMAKE_CURRENT_LIST_DIR}/common.cmake")
 if(LINKER_TEST_SKIP)
     return()

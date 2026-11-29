@@ -6,6 +6,8 @@
 # calls together, -finline-callee-growth, and a call in a loop within
 # -finline-limit.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

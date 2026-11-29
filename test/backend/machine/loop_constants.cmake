@@ -7,6 +7,8 @@
 # address; two branches on one comparison each test it; and a byte loop
 # exits on its pointer. Each control turns its rule off.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")

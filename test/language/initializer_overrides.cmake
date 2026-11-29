@@ -5,6 +5,8 @@
 # aggregate member initialized from a value, and later entries that replace
 # parts of either. Every other overlap of entries stays an error, in automatic,
 # block-static, and file-scope initializers and in compound literals.
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")

@@ -1,5 +1,7 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
+cmake_minimum_required(VERSION 3.20)
+
 set(root "${OUTPUT}")
 file(MAKE_DIRECTORY "${root}")
 find_program(GNU_AS NAMES aarch64-none-elf-as aarch64-linux-gnu-as)

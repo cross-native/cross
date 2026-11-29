@@ -1,6 +1,8 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE PAIR_SOURCE BIT_SOURCE BUILTIN_SOURCE RUNTIME MODULE_INFO LINKER
                  OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")

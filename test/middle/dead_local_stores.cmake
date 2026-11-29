@@ -5,6 +5,8 @@
 # whose address is taken disappears when forwarding has replaced every load and the
 # address does not escape; a call that receives the address keeps it.
 
+cmake_minimum_required(VERSION 3.20)
+
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")
