@@ -646,6 +646,12 @@ HI/LO read (`hilo-interlocks`). A branch takes the place of the instruction
 before it, which moves into the delay slot, unless that instruction is in a
 `.set noreorder` block or has a label, the branch depends on it, or the move
 would create a hazard at either end; otherwise the delay slot gets a `nop`.
+On Release 6, `ll`, `sc`, `lld`, `scd`, `cache`, and `pref` expand an
+address outside the signed nine-bit field through a temporary register.
+`lapc`, `lwpc`, `lwupc`, and `ldpc` take addresses. A numeric `addiupc`
+operand is a byte displacement. Use `%pcrel_hi` and `%pcrel_lo` for
+paired PC-relative halfwords. `nal` is available from MIPS I.
+
 Branch-likely instructions always get a `nop`. A Release 6 conditional
 compact branch gets a `nop` in its forbidden slot before a control transfer,
 data, an alignment, or the end of the input, and the instruction in that
@@ -701,12 +707,6 @@ as:
   ([targets.md](targets.md#mips)), with the instructions of their ISA level
   and Allegrex's, but not the instructions that other CPUs add, such as the
   Octeon and Loongson ones;
-- the Release 6 `ll`, `sc`, `lld`, `scd`, `cache`, and `pref`, whose offsets
-  have 9 bits, take no larger offset or symbol, which GNU as adds into a
-  register first;
-- a constant operand of `lapc`, `lwpc`, `lwupc`, and `ldpc` is an offset
-  from the instruction, where GNU as reads an address that a relocation
-  reaches, and `addiupc` also takes a label;
 - `-mfix-loongson3-llsc` does not add the `sync` that GNU as emits before an
   `sc` when a branch between the `ll` and the `sc` targets a label before the
   `ll`, which would put the `sync` inside the sequence.

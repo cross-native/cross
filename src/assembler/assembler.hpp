@@ -369,6 +369,10 @@ struct FixupInfo {
     // The field takes a relocation even when its target is in the same
     // section, as GNU as keeps MIPS Release 6 PC-relative relocations.
     bool relocate{};
+    // ELF relocation against STN_UNDEF when the operand is an address constant.
+    std::uint32_t absolute_relocation{};
+    // A PC-relative operator may also extract a field from a literal.
+    bool absolute_immediate{};
 };
 
 struct RelocationChoice {
@@ -400,6 +404,7 @@ struct Relocation {
     std::uint32_t sequence{};
     SymbolId target{};
     std::int64_t target_addend{};
+    bool absolute_target{};
 };
 
 class Assembler;

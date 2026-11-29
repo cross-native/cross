@@ -4441,7 +4441,16 @@ bool Assembler::Impl::record_elf(std::size_t section_index, Fragment& fragment, 
         }
     }
     if (value.absolute()) {
-        if (info.pc_relative) {
+        if (info.absolute_relocation) {
+            if (!as.object_.rela && !apply(fixup, info, value.constant, bytes, true)) return false;
+            Relocation record{place, info.absolute_relocation, {}, value.constant};
+            record.sequence = sequence;
+            record.target_addend = value.constant;
+            record.absolute_target = true;
+            relocations[section_index].push_back(record);
+            return true;
+        }
+        if (info.pc_relative && !info.absolute_immediate) {
             as.error(fixup.location, "the target of a PC-relative field must be a symbol");
             return false;
         }
@@ -4918,7 +4927,7 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
         rel.info = section_index[index];
         ByteWriter entries(big);
         for (const auto& relocation : relocations[index]) {
-            const auto symbol = symbol_index[relocation.symbol.value];
+            const auto symbol = relocation.absolute_target ? 0U : symbol_index[relocation.symbol.value];
             if (wide) {
                 entries.u64(relocation.offset);
                 if (as.object_.machine == 8) {

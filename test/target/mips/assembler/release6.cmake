@@ -122,18 +122,41 @@ rejects(daui-zero "daui $2, $0, 1" "must satisfy")
 rejects(dahi-registers "dahi $2, $3, 1" "must satisfy")
 rejects(lsa-range "lsa $2, $3, $4, 5" "out of range")
 rejects(addiupc-word "addiupc $2, 6" "not a multiple of 4")
-# The re-encoded LL, SC, CACHE, and PREF take 9-bit offsets, which GNU as
-# extends through a register.
-foreach(instruction "ll $2, 1000($4)" "sc $2, -257($4)" "lld $2, 256($4)"
-        "cache 1, 1000($4)" "pref 1, -1000($4)")
-    set(input "${OUTPUT}.offset-${checked}.s")
-    file(WRITE "${input}" ".set noreorder\n        ${instruction}\n")
-    execute_process(COMMAND "${AS}" ${cpu} "${input}" -o "${OUTPUT}.offset-${checked}.o"
-                    RESULT_VARIABLE status ERROR_VARIABLE stderr)
-    if(status EQUAL 0 OR NOT stderr MATCHES "is out of range \\[-256, 255\\]")
-        message(FATAL_ERROR "'${instruction}' is not rejected for its offset\n${stderr}")
+level("nal" "mips1;mips2;mips3;mips32r2;mips64r2;mips32r6;mips64r6" "")
+rejects(noat-offset ".set noat\nsc $2, 1000($4)" "needs [$]at")
+set(source "${OUTPUT}.address.s")
+foreach(bits 32 64)
+    set(triple mips)
+    set(abi o32)
+    set(extra "")
+    if(bits EQUAL 64)
+        set(triple mips64)
+        set(abi n64)
+        set(extra "lld $2, %hi(obj)($4)\nscd $2, -257($4)\nlwupc $3, 8\nldpc $3, 16")
     endif()
-    math(EXPR checked "${checked} + 1")
+    file(WRITE "${source}" ".set noreorder\nnal\n"
+         "ll $2,1000($4)\nll $2,-256($4)\nll $2,0x123456($2)\nsc $2,obj+8($4)\n"
+         "ll $3,obj\ncache 1,255($3)\npref 4,0x101ff($4)\nsc $2,%lo(obj)($3)\n"
+         "addiupc $2,16\nlapc $3,16\nlwpc $4,16\n"
+         "auipc $2,%pcrel_hi(obj)\naddiu $2,$2,%pcrel_lo(obj+4)\n${extra}\n")
+    file(APPEND "${source}" "ll $2,%lo(4)($4)\nsc $3,%lo(0x8001)($4)\nll $2,small($4)\n"
+         ".sdata\nsmall: .word 0\n")
+    foreach(endian EB EL)
+        compare_with_gnu("address-${bits}-${endian}" "${source}"
+            "-target ${triple}-unknown-elf -march=mips${bits}r6 -mabi=${abi} -${endian} -G8"
+            "-march=mips${bits}r6 -mabi=${bits} -${endian} -G8")
+    endforeach()
+endforeach()
+
+# Earlier ISAs can resolve the two fields against a label in this section.
+set(source "${OUTPUT}.pcrel.s")
+file(WRITE "${source}" ".set noreorder\nnop\nstart:\nlui $2,%pcrel_hi(start+0x8000)\n"
+     "addiu $2,$2,%pcrel_lo(start+0x8004)\nlui $3,%pcrel_hi(0x18001)\n"
+     "addiu $3,$3,%pcrel_lo(0x18001)\n")
+foreach(isa mips1 mips32r2 mips32r6)
+    compare_with_gnu("pcrel-${isa}" "${source}"
+        "-target mips-unknown-elf -march=${isa} -mabi=o32 -EB"
+        "-march=${isa} -mabi=32 -EB")
 endforeach()
 
 # The forbidden slot in `.set reorder` code.

@@ -959,6 +959,14 @@ instruction "b" {
     builtin = "b";
 }
 
+instruction "nal" {
+    architecture = "mips";
+    encoding = "000001 00000 10000 0000000000000000";
+    writes = ["ra"];
+    control = "branch";
+    delay_slot = true;
+}
+
 instruction "bal" {
     architecture = "mips";
     operands = ["target:branch"];

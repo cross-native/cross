@@ -55,6 +55,8 @@ inline constexpr std::uint32_t r_mips_pc21_s2 = 60;
 inline constexpr std::uint32_t r_mips_pc26_s2 = 61;
 inline constexpr std::uint32_t r_mips_pc18_s3 = 62;
 inline constexpr std::uint32_t r_mips_pc19_s2 = 63;
+inline constexpr std::uint32_t r_mips_pchi16 = 64;
+inline constexpr std::uint32_t r_mips_pclo16 = 65;
 inline constexpr std::uint32_t r_mips_pc32 = 248;
 
 // The thread pointer (UserLocal, which `rdhwr $3, $29` reads) points 0x7000
