@@ -72,6 +72,13 @@ std::optional<OperandType> operand_type(std::string_view name) {
     if (name == "w") return reg(Id::W, "integer", 32, true);
     if (name == "xsp") return reg(Id::XSp, "integer", 64, false);
     if (name == "wsp") return reg(Id::WSp, "integer", 32, false);
+    if (name == "x_pair_even") return reg(Id::XPairEven, "integer", 0, false);
+    if (name == "w_pair_even") return reg(Id::WPairEven, "integer", 0, false);
+    if (name == "x_pair_next" || name == "w_pair_next") {
+        auto result = reg(name.front() == 'x' ? Id::XPairNext : Id::WPairNext, "integer", 0, false);
+        result.maximum = 0;
+        return result;
+    }
     for (const auto& [spelling, type, bits] :
          {std::tuple{std::string_view{"b"}, Id::B, 8U}, std::tuple{std::string_view{"h"}, Id::H, 16U},
           std::tuple{std::string_view{"s"}, Id::S, 32U}, std::tuple{std::string_view{"d"}, Id::D, 64U},
@@ -171,6 +178,8 @@ std::optional<OperandType> operand_type(std::string_view name) {
     if (name == "barrier") return encoded(Id::Barrier, 15);
     if (name == "prfop") return encoded(Id::Prefetch, 31);
     if (name == "pstate") return encoded(Id::PstateField, 0x3f);
+    if (name == "sys_cr") return encoded(Id::SystemCR, 15);
+    if (name.starts_with("kw_") && name.size() > 3) return encoded(Id::Keyword, 0);
     if (name == "sysreg") {
         auto result = encoded(Id::SystemRegister, 0xffff);
         result.minimum = 0x8000;
@@ -204,6 +213,8 @@ std::optional<OperandType> operand_type(std::string_view name) {
         if (!bytes || *bytes < 1 || *bytes > 64) return std::nullopt;
         return memory(Id::MemoryStructurePost, 0, 31, static_cast<unsigned>(*bytes) * 8);
     }
+    if (name == "mem_auth") return memory(Id::MemoryAuth, -512, 511, 64);
+    if (name == "mem_auth_pre") return memory(Id::MemoryAuthPre, -512, 511, 64);
     if (name == "mem_simm9") return memory(Id::MemoryUnscaled, -256, 255, 0);
     if (name == "mem_pre") return memory(Id::MemoryPre, -256, 255, 0);
     if (name == "mem_post") return memory(Id::MemoryPost, -256, 255, 0);

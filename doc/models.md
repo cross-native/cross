@@ -1557,6 +1557,8 @@ with or without `#`. The operand types:
 | Type | Assembler operand | Field value | As a built-in operand |
 | --- | --- | --- | --- |
 | `x`, `w` | A general register: `x0` to `x30` or `xzr`, and `w0` to `w30` or `wzr`; `fp` and `lr` name `x29` and `x30`. | Its number, 31 for the zero register. | A general register of 64 or 32 bits. |
+| `x_pair_even`, `w_pair_even` | An even general register starting a pair. | Its number. | None. |
+| `x_pair_next`, `w_pair_next` | The successor of the preceding pair's first register. | An implied operand with no encoding field. | None. |
 | `xsp`, `wsp` | `x0` to `x30` or `sp`, and `w0` to `w30` or `wsp`. | Its number, 31 for `sp`. | None. |
 | `b`, `h`, `s`, `d`, `q` | A view of a SIMD and floating-point register, such as `d0` to `d31`. | Its number. | A floating register of 8, 16, 32, 64, or 128 bits; needs `fp`. |
 | `v8b`, `v16b`, `v4h`, `v8h`, `v2s`, `v4s`, `v1d`, `v2d`, `v2h` | A vector register with that arrangement, such as `v0.4s` for `v4s`. | Its number. | None. |
@@ -1579,6 +1581,8 @@ with or without `#`. The operand types:
 | `extend32` | `uxtb`, `uxth`, `uxtw`, `uxtx`, `sxtb`, `sxth`, `sxtw`, or `sxtx`, or `lsl` for `uxtw`, and an optional amount from 0 to 4. | option:amount in 6 bits. | None. |
 | `extend64_w`, `extend64_x` | As `extend32`: `uxtb` to `sxtw` but `uxtx` and `sxtx`; and `uxtx`, `sxtx`, or `lsl` for `uxtx`. | option:amount. | None. |
 | `cond`, `cond_inverted` | A condition: `eq`, `ne`, `cs` or `hs`, `cc` or `lo`, `mi`, `pl`, `vs`, `vc`, `hi`, `ls`, `ge`, `lt`, `gt`, `le`, `al`, or `nv`; not `al` or `nv` for `cond_inverted`. | Its number, or for `cond_inverted` that of the opposite condition. | None. |
+| `sys_cr` | `c0` through `c15` in `sys` or `sysl`. | The number. | None. |
+| `kw_NAME` | The keyword `NAME`, matched without regard to case. | An implied operand with no encoding field. | None. |
 | `sysreg` | A system register by name, such as `tpidr_el0`, or as `sOP0_OP1_cN_cM_OP2`. | op0:op1:CRn:CRm:op2 in 16 bits. | None. |
 | `pstate` | A PSTATE field of `msr`: `spsel`, `daifset`, `daifclr`, `uao`, `pan`, `dit`, `ssbs`, or `tco`. | op1:op2 in 6 bits. | None. |
 | `barrier` | `sy`, `st`, `ld`, `ish`, `ishst`, `ishld`, `nsh`, `nshst`, `nshld`, `osh`, `oshst`, `oshld`, or an integer from 0 to 15. | CRm. | None. |
@@ -1587,6 +1591,7 @@ with or without `#`. The operand types:
 | `mem8` to `mem128` | `[BASE]` or `[BASE, OFFSET]`, a multiple of the access size of that many bits from 0 to 4095 times it. | Parts `.base` and `.offset`, `scaled` in 12 bits. | None. |
 | `mem_base` | `[BASE]`. | Part `.base`. | None. |
 | `mem_post_structN` | `[BASE], Xm` with `x0` to `x30`, or `[BASE], #N` with the transfer size in bytes. | Parts `.base` and `.offset`, 31 for the immediate. | None. |
+| `mem_auth`, `mem_auth_pre` | `[BASE, OFFSET]` or `[BASE, OFFSET]!` with an offset of −4096 through 4088 in multiples of 8 bytes. An omitted offset is zero. | Parts `.base` and `.offset`, scaled in 10 bits. | None. |
 | `mem_simm9` | `[BASE]` or `[BASE, OFFSET]`, from −256 to 255. | Parts `.base` and `.offset`. | None. |
 | `mem_pre`, `mem_post` | `[BASE, OFFSET]!` and `[BASE], OFFSET`, from −256 to 255. | Parts `.base` and `.offset`. | None. |
 | `mem8_reg` to `mem128_reg` | `[BASE, Xm{, lsl #A}]`, `[BASE, Xm, sxtx {#A}]`, or `[BASE, Wm, uxtw` or `sxtw {#A}]`, the shift A 0 or the access size's logarithm (only 0 for bytes). | Parts `.base` and `.offset`, Rm:option:S in 9 bits. | None. |

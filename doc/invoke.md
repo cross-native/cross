@@ -781,8 +781,13 @@ extract, shifts, multiply and divide, conditional select and compare, and the
 `crc` checksums), the loads and stores of every addressing mode with pairs,
 literals, unprivileged, exclusive, and acquire-release forms and the `lse`
 atomics, the branches, `adr` and `adrp`, exception generation, hints,
-barriers, `mrs` and `msr`, and scalar floating point, with half precision
-under `fp16`; Advanced SIMD (`simd`) integer and floating arithmetic,
+barriers, `mrs`, `msr`, `sys`, `sysl`, and the `dc`, `ic`, `tlbi`, and
+`at` aliases. The named hints include `bti`, `csdb`, and the pointer
+authentication hints. The `pauth` extension adds authenticated branches,
+returns, loads, and register operations. The `lse` extension includes
+`casp`, whose two register pairs must each begin at an even register and
+name its successor. The table includes scalar floating point, with half
+precision under `fp16`; Advanced SIMD (`simd`) integer and floating arithmetic,
 logic, comparisons, and shifts of vectors, conversions, `xtn`, `uxtl`, and
 `sxtl`, `dup`, `ins`, and `umov`, the reductions `addv`, `addp`, `umaxp`, and
 `faddp`, `movi` and `fmov` immediates, indexed-element arithmetic, saturating

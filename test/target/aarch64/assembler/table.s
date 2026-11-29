@@ -2172,3 +2172,289 @@
 	sqrshrun v1.2s, v31.2d, #1 // sqrshrun/v2s
 	sqrshrun2 v1.4s, v31.2d, #1 // sqrshrun2/v4s
 	sqrshrun s1, d31, #1 // sqrshrun/s
+
+	// System instructions, named hints, authentication and CASP.
+	sys #0, c0, c0, #0 // sys/implicit
+	sys #0, c0, c0, #0, xzr // sys/register
+	sysl x13, #0, c0, c0, #0 // sysl
+	dc zva, x11 // dc/zva
+	dc gva, x11 // dc/gva
+	dc gzva, x11 // dc/gzva
+	dc ivac, x11 // dc/ivac
+	dc igvac, x11 // dc/igvac
+	dc igsw, x11 // dc/igsw
+	dc isw, x11 // dc/isw
+	dc igdvac, x11 // dc/igdvac
+	dc igdsw, x11 // dc/igdsw
+	dc cvac, x11 // dc/cvac
+	dc cgvac, x11 // dc/cgvac
+	dc cgdvac, x11 // dc/cgdvac
+	dc csw, x11 // dc/csw
+	dc cgsw, x11 // dc/cgsw
+	dc cgdsw, x11 // dc/cgdsw
+	dc cvau, x11 // dc/cvau
+	dc cvap, x11 // dc/cvap
+	dc cgvap, x11 // dc/cgvap
+	dc cgdvap, x11 // dc/cgdvap
+	dc cvadp, x11 // dc/cvadp
+	dc cgvadp, x11 // dc/cgvadp
+	dc cgdvadp, x11 // dc/cgdvadp
+	dc civac, x11 // dc/civac
+	dc cigvac, x11 // dc/cigvac
+	dc cigdvac, x11 // dc/cigdvac
+	dc cisw, x11 // dc/cisw
+	dc cigsw, x11 // dc/cigsw
+	dc cigdsw, x11 // dc/cigdsw
+	dc cipae, x11 // dc/cipae
+	dc cigdpae, x11 // dc/cigdpae
+	dc cipapa, x11 // dc/cipapa
+	dc cigdpapa, x11 // dc/cigdpapa
+	ic ialluis // ic/ialluis
+	ic iallu // ic/iallu
+	ic ivau, x11 // ic/ivau
+	at s1e1r, x11 // at/s1e1r
+	at s1e1w, x11 // at/s1e1w
+	at s1e0r, x11 // at/s1e0r
+	at s1e0w, x11 // at/s1e0w
+	at s12e1r, x11 // at/s12e1r
+	at s12e1w, x11 // at/s12e1w
+	at s12e0r, x11 // at/s12e0r
+	at s12e0w, x11 // at/s12e0w
+	at s1e2r, x11 // at/s1e2r
+	at s1e2w, x11 // at/s1e2w
+	at s1e3r, x11 // at/s1e3r
+	at s1e3w, x11 // at/s1e3w
+	at s1e1rp, x11 // at/s1e1rp
+	at s1e1wp, x11 // at/s1e1wp
+	tlbi rpaos, x11 // tlbi/rpaos
+	tlbi rpalos, x11 // tlbi/rpalos
+	tlbi paallos // tlbi/paallos
+	tlbi paall // tlbi/paall
+	tlbi vmalle1is // tlbi/vmalle1is
+	tlbi vmalle1isnxs // tlbi/vmalle1isnxs
+	tlbi vmalls12e1is // tlbi/vmalls12e1is
+	tlbi vmalls12e1isnxs // tlbi/vmalls12e1isnxs
+	tlbi alle2is // tlbi/alle2is
+	tlbi alle2isnxs // tlbi/alle2isnxs
+	tlbi alle1is // tlbi/alle1is
+	tlbi alle1isnxs // tlbi/alle1isnxs
+	tlbi vae1is, x11 // tlbi/vae1is
+	tlbi vae1isnxs, x11 // tlbi/vae1isnxs
+	tlbi vaae1is, x11 // tlbi/vaae1is
+	tlbi vaae1isnxs, x11 // tlbi/vaae1isnxs
+	tlbi ipas2e1is, x11 // tlbi/ipas2e1is
+	tlbi ipas2e1isnxs, x11 // tlbi/ipas2e1isnxs
+	tlbi ipas2le1is, x11 // tlbi/ipas2le1is
+	tlbi ipas2le1isnxs, x11 // tlbi/ipas2le1isnxs
+	tlbi vale1is, x11 // tlbi/vale1is
+	tlbi vale1isnxs, x11 // tlbi/vale1isnxs
+	tlbi vaale1is, x11 // tlbi/vaale1is
+	tlbi vaale1isnxs, x11 // tlbi/vaale1isnxs
+	tlbi vae2is, x11 // tlbi/vae2is
+	tlbi vae2isnxs, x11 // tlbi/vae2isnxs
+	tlbi vale2is, x11 // tlbi/vale2is
+	tlbi vale2isnxs, x11 // tlbi/vale2isnxs
+	tlbi vmalle1 // tlbi/vmalle1
+	tlbi vmalle1nxs // tlbi/vmalle1nxs
+	tlbi vmalls12e1 // tlbi/vmalls12e1
+	tlbi vmalls12e1nxs // tlbi/vmalls12e1nxs
+	tlbi alle2 // tlbi/alle2
+	tlbi alle2nxs // tlbi/alle2nxs
+	tlbi alle1 // tlbi/alle1
+	tlbi alle1nxs // tlbi/alle1nxs
+	tlbi alle3 // tlbi/alle3
+	tlbi alle3nxs // tlbi/alle3nxs
+	tlbi alle3is // tlbi/alle3is
+	tlbi alle3isnxs // tlbi/alle3isnxs
+	tlbi vae1, x11 // tlbi/vae1
+	tlbi vae1nxs, x11 // tlbi/vae1nxs
+	tlbi aside1, x11 // tlbi/aside1
+	tlbi aside1nxs, x11 // tlbi/aside1nxs
+	tlbi vaae1, x11 // tlbi/vaae1
+	tlbi vaae1nxs, x11 // tlbi/vaae1nxs
+	tlbi aside1is, x11 // tlbi/aside1is
+	tlbi aside1isnxs, x11 // tlbi/aside1isnxs
+	tlbi ipas2e1, x11 // tlbi/ipas2e1
+	tlbi ipas2e1nxs, x11 // tlbi/ipas2e1nxs
+	tlbi ipas2le1, x11 // tlbi/ipas2le1
+	tlbi ipas2le1nxs, x11 // tlbi/ipas2le1nxs
+	tlbi vae2, x11 // tlbi/vae2
+	tlbi vae2nxs, x11 // tlbi/vae2nxs
+	tlbi vae3, x11 // tlbi/vae3
+	tlbi vae3nxs, x11 // tlbi/vae3nxs
+	tlbi vae3is, x11 // tlbi/vae3is
+	tlbi vae3isnxs, x11 // tlbi/vae3isnxs
+	tlbi vale3is, x11 // tlbi/vale3is
+	tlbi vale3isnxs, x11 // tlbi/vale3isnxs
+	tlbi vale1, x11 // tlbi/vale1
+	tlbi vale1nxs, x11 // tlbi/vale1nxs
+	tlbi vale2, x11 // tlbi/vale2
+	tlbi vale2nxs, x11 // tlbi/vale2nxs
+	tlbi vale3, x11 // tlbi/vale3
+	tlbi vale3nxs, x11 // tlbi/vale3nxs
+	tlbi vaale1, x11 // tlbi/vaale1
+	tlbi vaale1nxs, x11 // tlbi/vaale1nxs
+	tlbi vmalle1os // tlbi/vmalle1os
+	tlbi vmalle1osnxs // tlbi/vmalle1osnxs
+	tlbi vmalls12e1os // tlbi/vmalls12e1os
+	tlbi vmalls12e1osnxs // tlbi/vmalls12e1osnxs
+	tlbi alle2os // tlbi/alle2os
+	tlbi alle2osnxs // tlbi/alle2osnxs
+	tlbi alle1os // tlbi/alle1os
+	tlbi alle1osnxs // tlbi/alle1osnxs
+	tlbi vmallws2e1is // tlbi/vmallws2e1is
+	tlbi vmallws2e1isnxs // tlbi/vmallws2e1isnxs
+	tlbi vmallws2e1os // tlbi/vmallws2e1os
+	tlbi vmallws2e1osnxs // tlbi/vmallws2e1osnxs
+	tlbi vae1os, x11 // tlbi/vae1os
+	tlbi vae1osnxs, x11 // tlbi/vae1osnxs
+	tlbi vaae1os, x11 // tlbi/vaae1os
+	tlbi vaae1osnxs, x11 // tlbi/vaae1osnxs
+	tlbi vale1os, x11 // tlbi/vale1os
+	tlbi vale1osnxs, x11 // tlbi/vale1osnxs
+	tlbi vaale1os, x11 // tlbi/vaale1os
+	tlbi vaale1osnxs, x11 // tlbi/vaale1osnxs
+	tlbi ipas2e1os, x11 // tlbi/ipas2e1os
+	tlbi ipas2e1osnxs, x11 // tlbi/ipas2e1osnxs
+	tlbi ipas2le1os, x11 // tlbi/ipas2le1os
+	tlbi ipas2le1osnxs, x11 // tlbi/ipas2le1osnxs
+	tlbi vae2os, x11 // tlbi/vae2os
+	tlbi vae2osnxs, x11 // tlbi/vae2osnxs
+	tlbi vale2os, x11 // tlbi/vale2os
+	tlbi vale2osnxs, x11 // tlbi/vale2osnxs
+	tlbi rvae1is, x11 // tlbi/rvae1is
+	tlbi rvae1isnxs, x11 // tlbi/rvae1isnxs
+	tlbi rvaae1is, x11 // tlbi/rvaae1is
+	tlbi rvaae1isnxs, x11 // tlbi/rvaae1isnxs
+	tlbi rvale1is, x11 // tlbi/rvale1is
+	tlbi rvale1isnxs, x11 // tlbi/rvale1isnxs
+	tlbi rvaale1is, x11 // tlbi/rvaale1is
+	tlbi rvaale1isnxs, x11 // tlbi/rvaale1isnxs
+	tlbi rvae1os, x11 // tlbi/rvae1os
+	tlbi rvae1osnxs, x11 // tlbi/rvae1osnxs
+	tlbi rvaae1os, x11 // tlbi/rvaae1os
+	tlbi rvaae1osnxs, x11 // tlbi/rvaae1osnxs
+	tlbi rvale1os, x11 // tlbi/rvale1os
+	tlbi rvale1osnxs, x11 // tlbi/rvale1osnxs
+	tlbi rvaale1os, x11 // tlbi/rvaale1os
+	tlbi rvaale1osnxs, x11 // tlbi/rvaale1osnxs
+	tlbi ripas2e1is, x11 // tlbi/ripas2e1is
+	tlbi ripas2e1isnxs, x11 // tlbi/ripas2e1isnxs
+	tlbi ripas2le1is, x11 // tlbi/ripas2le1is
+	tlbi ripas2le1isnxs, x11 // tlbi/ripas2le1isnxs
+	tlbi ripas2e1os, x11 // tlbi/ripas2e1os
+	tlbi ripas2e1osnxs, x11 // tlbi/ripas2e1osnxs
+	tlbi ripas2le1os, x11 // tlbi/ripas2le1os
+	tlbi ripas2le1osnxs, x11 // tlbi/ripas2le1osnxs
+	tlbi rvae2is, x11 // tlbi/rvae2is
+	tlbi rvae2isnxs, x11 // tlbi/rvae2isnxs
+	tlbi rvale2is, x11 // tlbi/rvale2is
+	tlbi rvale2isnxs, x11 // tlbi/rvale2isnxs
+	tlbi rvae2os, x11 // tlbi/rvae2os
+	tlbi rvae2osnxs, x11 // tlbi/rvae2osnxs
+	tlbi rvale2os, x11 // tlbi/rvale2os
+	tlbi rvale2osnxs, x11 // tlbi/rvale2osnxs
+	tlbi alle3os // tlbi/alle3os
+	tlbi alle3osnxs // tlbi/alle3osnxs
+	tlbi aside1os, x11 // tlbi/aside1os
+	tlbi aside1osnxs, x11 // tlbi/aside1osnxs
+	tlbi vae3os, x11 // tlbi/vae3os
+	tlbi vae3osnxs, x11 // tlbi/vae3osnxs
+	tlbi vale3os, x11 // tlbi/vale3os
+	tlbi vale3osnxs, x11 // tlbi/vale3osnxs
+	tlbi rvae1, x11 // tlbi/rvae1
+	tlbi rvae1nxs, x11 // tlbi/rvae1nxs
+	tlbi rvaae1, x11 // tlbi/rvaae1
+	tlbi rvaae1nxs, x11 // tlbi/rvaae1nxs
+	tlbi rvale1, x11 // tlbi/rvale1
+	tlbi rvale1nxs, x11 // tlbi/rvale1nxs
+	tlbi rvaale1, x11 // tlbi/rvaale1
+	tlbi rvaale1nxs, x11 // tlbi/rvaale1nxs
+	tlbi ripas2e1, x11 // tlbi/ripas2e1
+	tlbi ripas2e1nxs, x11 // tlbi/ripas2e1nxs
+	tlbi ripas2le1, x11 // tlbi/ripas2le1
+	tlbi ripas2le1nxs, x11 // tlbi/ripas2le1nxs
+	tlbi rvae2, x11 // tlbi/rvae2
+	tlbi rvae2nxs, x11 // tlbi/rvae2nxs
+	tlbi rvale2, x11 // tlbi/rvale2
+	tlbi rvale2nxs, x11 // tlbi/rvale2nxs
+	tlbi rvae3, x11 // tlbi/rvae3
+	tlbi rvae3nxs, x11 // tlbi/rvae3nxs
+	tlbi rvale3, x11 // tlbi/rvale3
+	tlbi rvale3nxs, x11 // tlbi/rvale3nxs
+	tlbi rvae3is, x11 // tlbi/rvae3is
+	tlbi rvae3isnxs, x11 // tlbi/rvae3isnxs
+	tlbi rvale3is, x11 // tlbi/rvale3is
+	tlbi rvale3isnxs, x11 // tlbi/rvale3isnxs
+	tlbi rvae3os, x11 // tlbi/rvae3os
+	tlbi rvae3osnxs, x11 // tlbi/rvae3osnxs
+	tlbi rvale3os, x11 // tlbi/rvale3os
+	tlbi rvale3osnxs, x11 // tlbi/rvale3osnxs
+	bti // bti
+	bti c // bti/c
+	bti j // bti/j
+	bti jc // bti/jc
+	dgh // dgh
+	esb // esb
+	psb csync // psb/csync
+	tsb csync // tsb/csync
+	gcsb dsync // gcsb/dsync
+	csdb // csdb
+	clrbhb // clrbhb
+	chkfeat x16 // chkfeat
+	xpaclri // xpaclri
+	pacia1716 // pacia1716
+	pacib1716 // pacib1716
+	autia1716 // autia1716
+	autib1716 // autib1716
+	paciaz // paciaz
+	paciasp // paciasp
+	pacibz // pacibz
+	pacibsp // pacibsp
+	autiaz // autiaz
+	autiasp // autiasp
+	autibz // autibz
+	autibsp // autibsp
+	pacia x1, x28 // pacia
+	paciza x1 // paciza
+	pacib x1, x28 // pacib
+	pacizb x1 // pacizb
+	pacda x1, x28 // pacda
+	pacdza x1 // pacdza
+	pacdb x1, x28 // pacdb
+	pacdzb x1 // pacdzb
+	autia x1, x28 // autia
+	autiza x1 // autiza
+	autib x1, x28 // autib
+	autizb x1 // autizb
+	autda x1, x28 // autda
+	autdza x1 // autdza
+	autdb x1, x28 // autdb
+	autdzb x1 // autdzb
+	xpaci x1 // xpaci
+	xpacd x1 // xpacd
+	pacga x0, x30, sp // pacga
+	braa x20, sp // braa
+	braaz x20 // braaz
+	brab x20, sp // brab
+	brabz x20 // brabz
+	blraa x20, sp // blraa
+	blraaz x20 // blraaz
+	blrab x20, sp // blrab
+	blrabz x20 // blrabz
+	retaa // retaa
+	retab // retab
+	eretaa // eretaa
+	eretab // eretab
+	ldraa x1, [sp, #-4096] // ldraa/offset
+	ldraa x1, [sp, #-4096]! // ldraa/pre
+	ldrab x1, [sp, #-4096] // ldrab/offset
+	ldrab x1, [sp, #-4096]! // ldrab/pre
+	casp w2, w3, w4, w5, [x18] // casp/w
+	casp x2, x3, x4, x5, [x18] // casp/x
+	caspa w2, w3, w4, w5, [x18] // caspa/w
+	caspa x2, x3, x4, x5, [x18] // caspa/x
+	caspl w2, w3, w4, w5, [x18] // caspl/w
+	caspl x2, x3, x4, x5, [x18] // caspl/x
+	caspal w2, w3, w4, w5, [x18] // caspal/w
+	caspal x2, x3, x4, x5, [x18] // caspal/x

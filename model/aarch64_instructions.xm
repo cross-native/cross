@@ -22228,3 +22228,3022 @@ instruction "sqrshrun/s" {
     reads = ["rn"];
     writes = ["rd", "fpsr"];
 }
+
+# System instructions, named hints, pointer authentication and CASP.
+
+instruction "sys/implicit" {
+    architecture = "aarch64";
+    mnemonic = "sys";
+    operands = ["op1:uimm3", "cn:sys_cr", "cm:sys_cr", "op2:uimm3"];
+    encoding = "1101010100001 op1:3 cn:4 cm:4 op2:3 11111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "sys/register" {
+    architecture = "aarch64";
+    mnemonic = "sys";
+    operands = ["op1:uimm3", "cn:sys_cr", "cm:sys_cr", "op2:uimm3", "rt:x"];
+    encoding = "1101010100001 op1:3 cn:4 cm:4 op2:3 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "sysl" {
+    architecture = "aarch64";
+    operands = ["rt:x", "op1:uimm3", "cn:sys_cr", "cm:sys_cr", "op2:uimm3"];
+    encoding = "1101010100101 op1:3 cn:4 cm:4 op2:3 rt:5";
+    writes = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/zva" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_zva", "rt:x"];
+    encoding = "110101010000101101110100001 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/gva" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_gva", "rt:x"];
+    encoding = "110101010000101101110100011 rt:5";
+    features = ["memtag"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/gzva" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_gzva", "rt:x"];
+    encoding = "110101010000101101110100100 rt:5";
+    features = ["memtag"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/ivac" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_ivac", "rt:x"];
+    encoding = "110101010000100001110110001 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/igvac" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_igvac", "rt:x"];
+    encoding = "110101010000100001110110011 rt:5";
+    features = ["memtag"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/igsw" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_igsw", "rt:x"];
+    encoding = "110101010000100001110110100 rt:5";
+    features = ["memtag"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/isw" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_isw", "rt:x"];
+    encoding = "110101010000100001110110010 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/igdvac" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_igdvac", "rt:x"];
+    encoding = "110101010000100001110110101 rt:5";
+    features = ["memtag"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/igdsw" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_igdsw", "rt:x"];
+    encoding = "110101010000100001110110110 rt:5";
+    features = ["memtag"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/cvac" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_cvac", "rt:x"];
+    encoding = "110101010000101101111010001 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/cgvac" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_cgvac", "rt:x"];
+    encoding = "110101010000101101111010011 rt:5";
+    features = ["memtag"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/cgdvac" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_cgdvac", "rt:x"];
+    encoding = "110101010000101101111010101 rt:5";
+    features = ["memtag"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/csw" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_csw", "rt:x"];
+    encoding = "110101010000100001111010010 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/cgsw" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_cgsw", "rt:x"];
+    encoding = "110101010000100001111010100 rt:5";
+    features = ["memtag"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/cgdsw" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_cgdsw", "rt:x"];
+    encoding = "110101010000100001111010110 rt:5";
+    features = ["memtag"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/cvau" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_cvau", "rt:x"];
+    encoding = "110101010000101101111011001 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/cvap" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_cvap", "rt:x"];
+    encoding = "110101010000101101111100001 rt:5";
+    features = ["armv8.2-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/cgvap" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_cgvap", "rt:x"];
+    encoding = "110101010000101101111100011 rt:5";
+    features = ["memtag"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/cgdvap" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_cgdvap", "rt:x"];
+    encoding = "110101010000101101111100101 rt:5";
+    features = ["memtag"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/cvadp" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_cvadp", "rt:x"];
+    encoding = "110101010000101101111101001 rt:5";
+    features = ["armv8.5-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/cgvadp" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_cgvadp", "rt:x"];
+    encoding = "110101010000101101111101011 rt:5";
+    features = ["memtag"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/cgdvadp" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_cgdvadp", "rt:x"];
+    encoding = "110101010000101101111101101 rt:5";
+    features = ["memtag"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/civac" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_civac", "rt:x"];
+    encoding = "110101010000101101111110001 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/cigvac" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_cigvac", "rt:x"];
+    encoding = "110101010000101101111110011 rt:5";
+    features = ["memtag"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/cigdvac" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_cigdvac", "rt:x"];
+    encoding = "110101010000101101111110101 rt:5";
+    features = ["memtag"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/cisw" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_cisw", "rt:x"];
+    encoding = "110101010000100001111110010 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/cigsw" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_cigsw", "rt:x"];
+    encoding = "110101010000100001111110100 rt:5";
+    features = ["memtag"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/cigdsw" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_cigdsw", "rt:x"];
+    encoding = "110101010000100001111110110 rt:5";
+    features = ["memtag"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/cipae" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_cipae", "rt:x"];
+    encoding = "110101010000110001111110000 rt:5";
+    features = ["armv8.7-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/cigdpae" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_cigdpae", "rt:x"];
+    encoding = "110101010000110001111110111 rt:5";
+    features = ["armv8.7-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/cipapa" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_cipapa", "rt:x"];
+    encoding = "110101010000111001111110001 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dc/cigdpapa" {
+    architecture = "aarch64";
+    mnemonic = "dc";
+    operands = ["op:kw_cigdpapa", "rt:x"];
+    encoding = "110101010000111001111110101 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "ic/ialluis" {
+    architecture = "aarch64";
+    mnemonic = "ic";
+    operands = ["op:kw_ialluis"];
+    encoding = "11010101000010000111000100011111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "ic/iallu" {
+    architecture = "aarch64";
+    mnemonic = "ic";
+    operands = ["op:kw_iallu"];
+    encoding = "11010101000010000111010100011111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "ic/ivau" {
+    architecture = "aarch64";
+    mnemonic = "ic";
+    operands = ["op:kw_ivau", "rt:x"];
+    encoding = "110101010000101101110101001 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "at/s1e1r" {
+    architecture = "aarch64";
+    mnemonic = "at";
+    operands = ["op:kw_s1e1r", "rt:x"];
+    encoding = "110101010000100001111000000 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "at/s1e1w" {
+    architecture = "aarch64";
+    mnemonic = "at";
+    operands = ["op:kw_s1e1w", "rt:x"];
+    encoding = "110101010000100001111000001 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "at/s1e0r" {
+    architecture = "aarch64";
+    mnemonic = "at";
+    operands = ["op:kw_s1e0r", "rt:x"];
+    encoding = "110101010000100001111000010 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "at/s1e0w" {
+    architecture = "aarch64";
+    mnemonic = "at";
+    operands = ["op:kw_s1e0w", "rt:x"];
+    encoding = "110101010000100001111000011 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "at/s12e1r" {
+    architecture = "aarch64";
+    mnemonic = "at";
+    operands = ["op:kw_s12e1r", "rt:x"];
+    encoding = "110101010000110001111000100 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "at/s12e1w" {
+    architecture = "aarch64";
+    mnemonic = "at";
+    operands = ["op:kw_s12e1w", "rt:x"];
+    encoding = "110101010000110001111000101 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "at/s12e0r" {
+    architecture = "aarch64";
+    mnemonic = "at";
+    operands = ["op:kw_s12e0r", "rt:x"];
+    encoding = "110101010000110001111000110 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "at/s12e0w" {
+    architecture = "aarch64";
+    mnemonic = "at";
+    operands = ["op:kw_s12e0w", "rt:x"];
+    encoding = "110101010000110001111000111 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "at/s1e2r" {
+    architecture = "aarch64";
+    mnemonic = "at";
+    operands = ["op:kw_s1e2r", "rt:x"];
+    encoding = "110101010000110001111000000 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "at/s1e2w" {
+    architecture = "aarch64";
+    mnemonic = "at";
+    operands = ["op:kw_s1e2w", "rt:x"];
+    encoding = "110101010000110001111000001 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "at/s1e3r" {
+    architecture = "aarch64";
+    mnemonic = "at";
+    operands = ["op:kw_s1e3r", "rt:x"];
+    encoding = "110101010000111001111000000 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "at/s1e3w" {
+    architecture = "aarch64";
+    mnemonic = "at";
+    operands = ["op:kw_s1e3w", "rt:x"];
+    encoding = "110101010000111001111000001 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "at/s1e1rp" {
+    architecture = "aarch64";
+    mnemonic = "at";
+    operands = ["op:kw_s1e1rp", "rt:x"];
+    encoding = "110101010000100001111001000 rt:5";
+    features = ["armv8.2-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "at/s1e1wp" {
+    architecture = "aarch64";
+    mnemonic = "at";
+    operands = ["op:kw_s1e1wp", "rt:x"];
+    encoding = "110101010000100001111001001 rt:5";
+    features = ["armv8.2-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rpaos" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rpaos", "rt:x"];
+    encoding = "110101010000111010000100011 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rpalos" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rpalos", "rt:x"];
+    encoding = "110101010000111010000100111 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/paallos" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_paallos"];
+    encoding = "11010101000011101000000110011111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/paall" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_paall"];
+    encoding = "11010101000011101000011110011111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vmalle1is" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vmalle1is"];
+    encoding = "11010101000010001000001100011111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vmalle1isnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vmalle1isnxs"];
+    encoding = "11010101000010001001001100011111";
+    features = ["xs"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vmalls12e1is" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vmalls12e1is"];
+    encoding = "11010101000011001000001111011111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vmalls12e1isnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vmalls12e1isnxs"];
+    encoding = "11010101000011001001001111011111";
+    features = ["xs"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/alle2is" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_alle2is"];
+    encoding = "11010101000011001000001100011111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/alle2isnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_alle2isnxs"];
+    encoding = "11010101000011001001001100011111";
+    features = ["xs"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/alle1is" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_alle1is"];
+    encoding = "11010101000011001000001110011111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/alle1isnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_alle1isnxs"];
+    encoding = "11010101000011001001001110011111";
+    features = ["xs"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vae1is" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vae1is", "rt:x"];
+    encoding = "110101010000100010000011001 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vae1isnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vae1isnxs", "rt:x"];
+    encoding = "110101010000100010010011001 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vaae1is" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vaae1is", "rt:x"];
+    encoding = "110101010000100010000011011 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vaae1isnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vaae1isnxs", "rt:x"];
+    encoding = "110101010000100010010011011 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/ipas2e1is" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_ipas2e1is", "rt:x"];
+    encoding = "110101010000110010000000001 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/ipas2e1isnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_ipas2e1isnxs", "rt:x"];
+    encoding = "110101010000110010010000001 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/ipas2le1is" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_ipas2le1is", "rt:x"];
+    encoding = "110101010000110010000000101 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/ipas2le1isnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_ipas2le1isnxs", "rt:x"];
+    encoding = "110101010000110010010000101 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vale1is" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vale1is", "rt:x"];
+    encoding = "110101010000100010000011101 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vale1isnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vale1isnxs", "rt:x"];
+    encoding = "110101010000100010010011101 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vaale1is" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vaale1is", "rt:x"];
+    encoding = "110101010000100010000011111 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vaale1isnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vaale1isnxs", "rt:x"];
+    encoding = "110101010000100010010011111 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vae2is" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vae2is", "rt:x"];
+    encoding = "110101010000110010000011001 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vae2isnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vae2isnxs", "rt:x"];
+    encoding = "110101010000110010010011001 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vale2is" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vale2is", "rt:x"];
+    encoding = "110101010000110010000011101 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vale2isnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vale2isnxs", "rt:x"];
+    encoding = "110101010000110010010011101 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vmalle1" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vmalle1"];
+    encoding = "11010101000010001000011100011111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vmalle1nxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vmalle1nxs"];
+    encoding = "11010101000010001001011100011111";
+    features = ["xs"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vmalls12e1" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vmalls12e1"];
+    encoding = "11010101000011001000011111011111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vmalls12e1nxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vmalls12e1nxs"];
+    encoding = "11010101000011001001011111011111";
+    features = ["xs"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/alle2" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_alle2"];
+    encoding = "11010101000011001000011100011111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/alle2nxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_alle2nxs"];
+    encoding = "11010101000011001001011100011111";
+    features = ["xs"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/alle1" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_alle1"];
+    encoding = "11010101000011001000011110011111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/alle1nxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_alle1nxs"];
+    encoding = "11010101000011001001011110011111";
+    features = ["xs"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/alle3" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_alle3"];
+    encoding = "11010101000011101000011100011111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/alle3nxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_alle3nxs"];
+    encoding = "11010101000011101001011100011111";
+    features = ["xs"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/alle3is" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_alle3is"];
+    encoding = "11010101000011101000001100011111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/alle3isnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_alle3isnxs"];
+    encoding = "11010101000011101001001100011111";
+    features = ["xs"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vae1" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vae1", "rt:x"];
+    encoding = "110101010000100010000111001 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vae1nxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vae1nxs", "rt:x"];
+    encoding = "110101010000100010010111001 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/aside1" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_aside1", "rt:x"];
+    encoding = "110101010000100010000111010 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/aside1nxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_aside1nxs", "rt:x"];
+    encoding = "110101010000100010010111010 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vaae1" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vaae1", "rt:x"];
+    encoding = "110101010000100010000111011 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vaae1nxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vaae1nxs", "rt:x"];
+    encoding = "110101010000100010010111011 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/aside1is" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_aside1is", "rt:x"];
+    encoding = "110101010000100010000011010 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/aside1isnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_aside1isnxs", "rt:x"];
+    encoding = "110101010000100010010011010 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/ipas2e1" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_ipas2e1", "rt:x"];
+    encoding = "110101010000110010000100001 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/ipas2e1nxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_ipas2e1nxs", "rt:x"];
+    encoding = "110101010000110010010100001 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/ipas2le1" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_ipas2le1", "rt:x"];
+    encoding = "110101010000110010000100101 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/ipas2le1nxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_ipas2le1nxs", "rt:x"];
+    encoding = "110101010000110010010100101 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vae2" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vae2", "rt:x"];
+    encoding = "110101010000110010000111001 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vae2nxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vae2nxs", "rt:x"];
+    encoding = "110101010000110010010111001 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vae3" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vae3", "rt:x"];
+    encoding = "110101010000111010000111001 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vae3nxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vae3nxs", "rt:x"];
+    encoding = "110101010000111010010111001 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vae3is" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vae3is", "rt:x"];
+    encoding = "110101010000111010000011001 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vae3isnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vae3isnxs", "rt:x"];
+    encoding = "110101010000111010010011001 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vale3is" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vale3is", "rt:x"];
+    encoding = "110101010000111010000011101 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vale3isnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vale3isnxs", "rt:x"];
+    encoding = "110101010000111010010011101 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vale1" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vale1", "rt:x"];
+    encoding = "110101010000100010000111101 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vale1nxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vale1nxs", "rt:x"];
+    encoding = "110101010000100010010111101 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vale2" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vale2", "rt:x"];
+    encoding = "110101010000110010000111101 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vale2nxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vale2nxs", "rt:x"];
+    encoding = "110101010000110010010111101 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vale3" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vale3", "rt:x"];
+    encoding = "110101010000111010000111101 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vale3nxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vale3nxs", "rt:x"];
+    encoding = "110101010000111010010111101 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vaale1" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vaale1", "rt:x"];
+    encoding = "110101010000100010000111111 rt:5";
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vaale1nxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vaale1nxs", "rt:x"];
+    encoding = "110101010000100010010111111 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vmalle1os" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vmalle1os"];
+    encoding = "11010101000010001000000100011111";
+    features = ["armv8.4-a"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vmalle1osnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vmalle1osnxs"];
+    encoding = "11010101000010001001000100011111";
+    features = ["xs"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vmalls12e1os" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vmalls12e1os"];
+    encoding = "11010101000011001000000111011111";
+    features = ["armv8.4-a"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vmalls12e1osnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vmalls12e1osnxs"];
+    encoding = "11010101000011001001000111011111";
+    features = ["xs"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/alle2os" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_alle2os"];
+    encoding = "11010101000011001000000100011111";
+    features = ["armv8.4-a"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/alle2osnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_alle2osnxs"];
+    encoding = "11010101000011001001000100011111";
+    features = ["xs"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/alle1os" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_alle1os"];
+    encoding = "11010101000011001000000110011111";
+    features = ["armv8.4-a"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/alle1osnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_alle1osnxs"];
+    encoding = "11010101000011001001000110011111";
+    features = ["xs"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vmallws2e1is" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vmallws2e1is"];
+    encoding = "11010101000011001000001001011111";
+    features = ["armv8.4-a"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vmallws2e1isnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vmallws2e1isnxs"];
+    encoding = "11010101000011001001001001011111";
+    features = ["xs"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vmallws2e1os" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vmallws2e1os"];
+    encoding = "11010101000011001000010101011111";
+    features = ["armv8.4-a"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vmallws2e1osnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vmallws2e1osnxs"];
+    encoding = "11010101000011001001010101011111";
+    features = ["xs"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vae1os" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vae1os", "rt:x"];
+    encoding = "110101010000100010000001001 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vae1osnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vae1osnxs", "rt:x"];
+    encoding = "110101010000100010010001001 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vaae1os" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vaae1os", "rt:x"];
+    encoding = "110101010000100010000001011 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vaae1osnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vaae1osnxs", "rt:x"];
+    encoding = "110101010000100010010001011 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vale1os" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vale1os", "rt:x"];
+    encoding = "110101010000100010000001101 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vale1osnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vale1osnxs", "rt:x"];
+    encoding = "110101010000100010010001101 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vaale1os" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vaale1os", "rt:x"];
+    encoding = "110101010000100010000001111 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vaale1osnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vaale1osnxs", "rt:x"];
+    encoding = "110101010000100010010001111 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/ipas2e1os" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_ipas2e1os", "rt:x"];
+    encoding = "110101010000110010000100000 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/ipas2e1osnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_ipas2e1osnxs", "rt:x"];
+    encoding = "110101010000110010010100000 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/ipas2le1os" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_ipas2le1os", "rt:x"];
+    encoding = "110101010000110010000100100 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/ipas2le1osnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_ipas2le1osnxs", "rt:x"];
+    encoding = "110101010000110010010100100 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vae2os" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vae2os", "rt:x"];
+    encoding = "110101010000110010000001001 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vae2osnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vae2osnxs", "rt:x"];
+    encoding = "110101010000110010010001001 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vale2os" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vale2os", "rt:x"];
+    encoding = "110101010000110010000001101 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vale2osnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vale2osnxs", "rt:x"];
+    encoding = "110101010000110010010001101 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvae1is" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvae1is", "rt:x"];
+    encoding = "110101010000100010000010001 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvae1isnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvae1isnxs", "rt:x"];
+    encoding = "110101010000100010010010001 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvaae1is" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvaae1is", "rt:x"];
+    encoding = "110101010000100010000010011 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvaae1isnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvaae1isnxs", "rt:x"];
+    encoding = "110101010000100010010010011 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvale1is" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvale1is", "rt:x"];
+    encoding = "110101010000100010000010101 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvale1isnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvale1isnxs", "rt:x"];
+    encoding = "110101010000100010010010101 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvaale1is" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvaale1is", "rt:x"];
+    encoding = "110101010000100010000010111 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvaale1isnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvaale1isnxs", "rt:x"];
+    encoding = "110101010000100010010010111 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvae1os" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvae1os", "rt:x"];
+    encoding = "110101010000100010000101001 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvae1osnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvae1osnxs", "rt:x"];
+    encoding = "110101010000100010010101001 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvaae1os" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvaae1os", "rt:x"];
+    encoding = "110101010000100010000101011 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvaae1osnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvaae1osnxs", "rt:x"];
+    encoding = "110101010000100010010101011 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvale1os" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvale1os", "rt:x"];
+    encoding = "110101010000100010000101101 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvale1osnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvale1osnxs", "rt:x"];
+    encoding = "110101010000100010010101101 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvaale1os" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvaale1os", "rt:x"];
+    encoding = "110101010000100010000101111 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvaale1osnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvaale1osnxs", "rt:x"];
+    encoding = "110101010000100010010101111 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/ripas2e1is" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_ripas2e1is", "rt:x"];
+    encoding = "110101010000110010000000010 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/ripas2e1isnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_ripas2e1isnxs", "rt:x"];
+    encoding = "110101010000110010010000010 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/ripas2le1is" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_ripas2le1is", "rt:x"];
+    encoding = "110101010000110010000000110 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/ripas2le1isnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_ripas2le1isnxs", "rt:x"];
+    encoding = "110101010000110010010000110 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/ripas2e1os" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_ripas2e1os", "rt:x"];
+    encoding = "110101010000110010000100011 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/ripas2e1osnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_ripas2e1osnxs", "rt:x"];
+    encoding = "110101010000110010010100011 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/ripas2le1os" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_ripas2le1os", "rt:x"];
+    encoding = "110101010000110010000100111 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/ripas2le1osnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_ripas2le1osnxs", "rt:x"];
+    encoding = "110101010000110010010100111 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvae2is" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvae2is", "rt:x"];
+    encoding = "110101010000110010000010001 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvae2isnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvae2isnxs", "rt:x"];
+    encoding = "110101010000110010010010001 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvale2is" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvale2is", "rt:x"];
+    encoding = "110101010000110010000010101 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvale2isnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvale2isnxs", "rt:x"];
+    encoding = "110101010000110010010010101 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvae2os" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvae2os", "rt:x"];
+    encoding = "110101010000110010000101001 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvae2osnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvae2osnxs", "rt:x"];
+    encoding = "110101010000110010010101001 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvale2os" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvale2os", "rt:x"];
+    encoding = "110101010000110010000101101 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvale2osnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvale2osnxs", "rt:x"];
+    encoding = "110101010000110010010101101 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/alle3os" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_alle3os"];
+    encoding = "11010101000011101000000100011111";
+    features = ["armv8.4-a"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/alle3osnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_alle3osnxs"];
+    encoding = "11010101000011101001000100011111";
+    features = ["xs"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vmallws2e1" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vmallws2e1"];
+    encoding = "11010101000011001000011001111111";
+    features = ["armv8.4-a"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vmallws2e1nxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vmallws2e1nxs"];
+    encoding = "11010101000011001001011001111111";
+    features = ["xs"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/aside1os" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_aside1os", "rt:x"];
+    encoding = "110101010000100010000001010 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/aside1osnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_aside1osnxs", "rt:x"];
+    encoding = "110101010000100010010001010 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vae3os" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vae3os", "rt:x"];
+    encoding = "110101010000111010000001001 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vae3osnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vae3osnxs", "rt:x"];
+    encoding = "110101010000111010010001001 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vale3os" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vale3os", "rt:x"];
+    encoding = "110101010000111010000001101 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/vale3osnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_vale3osnxs", "rt:x"];
+    encoding = "110101010000111010010001101 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvae1" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvae1", "rt:x"];
+    encoding = "110101010000100010000110001 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvae1nxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvae1nxs", "rt:x"];
+    encoding = "110101010000100010010110001 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvaae1" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvaae1", "rt:x"];
+    encoding = "110101010000100010000110011 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvaae1nxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvaae1nxs", "rt:x"];
+    encoding = "110101010000100010010110011 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvale1" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvale1", "rt:x"];
+    encoding = "110101010000100010000110101 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvale1nxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvale1nxs", "rt:x"];
+    encoding = "110101010000100010010110101 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvaale1" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvaale1", "rt:x"];
+    encoding = "110101010000100010000110111 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvaale1nxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvaale1nxs", "rt:x"];
+    encoding = "110101010000100010010110111 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/ripas2e1" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_ripas2e1", "rt:x"];
+    encoding = "110101010000110010000100010 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/ripas2e1nxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_ripas2e1nxs", "rt:x"];
+    encoding = "110101010000110010010100010 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/ripas2le1" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_ripas2le1", "rt:x"];
+    encoding = "110101010000110010000100110 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/ripas2le1nxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_ripas2le1nxs", "rt:x"];
+    encoding = "110101010000110010010100110 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvae2" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvae2", "rt:x"];
+    encoding = "110101010000110010000110001 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvae2nxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvae2nxs", "rt:x"];
+    encoding = "110101010000110010010110001 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvale2" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvale2", "rt:x"];
+    encoding = "110101010000110010000110101 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvale2nxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvale2nxs", "rt:x"];
+    encoding = "110101010000110010010110101 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvae3" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvae3", "rt:x"];
+    encoding = "110101010000111010000110001 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvae3nxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvae3nxs", "rt:x"];
+    encoding = "110101010000111010010110001 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvale3" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvale3", "rt:x"];
+    encoding = "110101010000111010000110101 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvale3nxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvale3nxs", "rt:x"];
+    encoding = "110101010000111010010110101 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvae3is" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvae3is", "rt:x"];
+    encoding = "110101010000111010000010001 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvae3isnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvae3isnxs", "rt:x"];
+    encoding = "110101010000111010010010001 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvale3is" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvale3is", "rt:x"];
+    encoding = "110101010000111010000010101 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvale3isnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvale3isnxs", "rt:x"];
+    encoding = "110101010000111010010010101 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvae3os" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvae3os", "rt:x"];
+    encoding = "110101010000111010000101001 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvae3osnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvae3osnxs", "rt:x"];
+    encoding = "110101010000111010010101001 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvale3os" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvale3os", "rt:x"];
+    encoding = "110101010000111010000101101 rt:5";
+    features = ["armv8.4-a"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tlbi/rvale3osnxs" {
+    architecture = "aarch64";
+    mnemonic = "tlbi";
+    operands = ["op:kw_rvale3osnxs", "rt:x"];
+    encoding = "110101010000111010010101101 rt:5";
+    features = ["xs"];
+    reads = ["rt"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "bti" {
+    architecture = "aarch64";
+    encoding = "11010101000000110010010000011111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "bti/r" {
+    architecture = "aarch64";
+    mnemonic = "bti";
+    operands = ["arg:kw_r"];
+    encoding = "11010101000000110010010000011111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "bti/c" {
+    architecture = "aarch64";
+    mnemonic = "bti";
+    operands = ["arg:kw_c"];
+    encoding = "11010101000000110010010001011111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "bti/j" {
+    architecture = "aarch64";
+    mnemonic = "bti";
+    operands = ["arg:kw_j"];
+    encoding = "11010101000000110010010010011111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "bti/jc" {
+    architecture = "aarch64";
+    mnemonic = "bti";
+    operands = ["arg:kw_jc"];
+    encoding = "11010101000000110010010011011111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "dgh" {
+    architecture = "aarch64";
+    encoding = "11010101000000110010000011011111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "esb" {
+    architecture = "aarch64";
+    encoding = "11010101000000110010001000011111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "psb/csync" {
+    architecture = "aarch64";
+    mnemonic = "psb";
+    operands = ["arg:kw_csync"];
+    encoding = "11010101000000110010001000111111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "tsb/csync" {
+    architecture = "aarch64";
+    mnemonic = "tsb";
+    operands = ["arg:kw_csync"];
+    encoding = "11010101000000110010001001011111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "gcsb/dsync" {
+    architecture = "aarch64";
+    mnemonic = "gcsb";
+    operands = ["arg:kw_dsync"];
+    encoding = "11010101000000110010001001111111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "csdb" {
+    architecture = "aarch64";
+    encoding = "11010101000000110010001010011111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "clearbhb" {
+    architecture = "aarch64";
+    encoding = "11010101000000110010001011011111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "clrbhb" {
+    architecture = "aarch64";
+    encoding = "11010101000000110010001011011111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "stshh/keep" {
+    architecture = "aarch64";
+    mnemonic = "stshh";
+    operands = ["arg:kw_keep"];
+    encoding = "11010101000000110010011000011111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "stshh/strm" {
+    architecture = "aarch64";
+    mnemonic = "stshh";
+    operands = ["arg:kw_strm"];
+    encoding = "11010101000000110010011000111111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "shuh/ph" {
+    architecture = "aarch64";
+    mnemonic = "shuh";
+    operands = ["arg:kw_ph"];
+    encoding = "11010101000000110010011001111111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "shuh" {
+    architecture = "aarch64";
+    encoding = "11010101000000110010011001011111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "stcph" {
+    architecture = "aarch64";
+    encoding = "11010101000000110010011010011111";
+    volatile = true;
+    builtin = false;
+}
+
+instruction "chkfeat" {
+    architecture = "aarch64";
+    operands = ["$x16"];
+    encoding = "11010101000000110010010100011111";
+    reads = ["x16"];
+    writes = ["x16"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "xpaclri" {
+    architecture = "aarch64";
+    encoding = "11010101000000110010000011111111";
+    reads = ["x30"];
+    writes = ["x30"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "pacia1716" {
+    architecture = "aarch64";
+    encoding = "11010101000000110010000100011111";
+    reads = ["x17", "x16"];
+    writes = ["x17"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "pacib1716" {
+    architecture = "aarch64";
+    encoding = "11010101000000110010000101011111";
+    reads = ["x17", "x16"];
+    writes = ["x17"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "autia1716" {
+    architecture = "aarch64";
+    encoding = "11010101000000110010000110011111";
+    reads = ["x17", "x16"];
+    writes = ["x17"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "autib1716" {
+    architecture = "aarch64";
+    encoding = "11010101000000110010000111011111";
+    reads = ["x17", "x16"];
+    writes = ["x17"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "paciaz" {
+    architecture = "aarch64";
+    encoding = "11010101000000110010001100011111";
+    reads = ["x30"];
+    writes = ["x30"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "paciasp" {
+    architecture = "aarch64";
+    encoding = "11010101000000110010001100111111";
+    reads = ["x30", "sp"];
+    writes = ["x30"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "pacibz" {
+    architecture = "aarch64";
+    encoding = "11010101000000110010001101011111";
+    reads = ["x30"];
+    writes = ["x30"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "pacibsp" {
+    architecture = "aarch64";
+    encoding = "11010101000000110010001101111111";
+    reads = ["x30", "sp"];
+    writes = ["x30"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "autiaz" {
+    architecture = "aarch64";
+    encoding = "11010101000000110010001110011111";
+    reads = ["x30"];
+    writes = ["x30"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "autiasp" {
+    architecture = "aarch64";
+    encoding = "11010101000000110010001110111111";
+    reads = ["x30", "sp"];
+    writes = ["x30"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "autibz" {
+    architecture = "aarch64";
+    encoding = "11010101000000110010001111011111";
+    reads = ["x30"];
+    writes = ["x30"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "autibsp" {
+    architecture = "aarch64";
+    encoding = "11010101000000110010001111111111";
+    reads = ["x30", "sp"];
+    writes = ["x30"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "pacia" {
+    architecture = "aarch64";
+    operands = ["rd:x", "modifier:xsp"];
+    encoding = "1101101011000001000000 modifier:5 rd:5";
+    features = ["pauth"];
+    reads = ["rd", "modifier"];
+    writes = ["rd"];
+    builtin = false;
+}
+
+instruction "paciza" {
+    architecture = "aarch64";
+    operands = ["rd:x"];
+    encoding = "110110101100000100100011111 rd:5";
+    features = ["pauth"];
+    reads = ["rd"];
+    writes = ["rd"];
+    builtin = false;
+}
+
+instruction "pacib" {
+    architecture = "aarch64";
+    operands = ["rd:x", "modifier:xsp"];
+    encoding = "1101101011000001000001 modifier:5 rd:5";
+    features = ["pauth"];
+    reads = ["rd", "modifier"];
+    writes = ["rd"];
+    builtin = false;
+}
+
+instruction "pacizb" {
+    architecture = "aarch64";
+    operands = ["rd:x"];
+    encoding = "110110101100000100100111111 rd:5";
+    features = ["pauth"];
+    reads = ["rd"];
+    writes = ["rd"];
+    builtin = false;
+}
+
+instruction "pacda" {
+    architecture = "aarch64";
+    operands = ["rd:x", "modifier:xsp"];
+    encoding = "1101101011000001000010 modifier:5 rd:5";
+    features = ["pauth"];
+    reads = ["rd", "modifier"];
+    writes = ["rd"];
+    builtin = false;
+}
+
+instruction "pacdza" {
+    architecture = "aarch64";
+    operands = ["rd:x"];
+    encoding = "110110101100000100101011111 rd:5";
+    features = ["pauth"];
+    reads = ["rd"];
+    writes = ["rd"];
+    builtin = false;
+}
+
+instruction "pacdb" {
+    architecture = "aarch64";
+    operands = ["rd:x", "modifier:xsp"];
+    encoding = "1101101011000001000011 modifier:5 rd:5";
+    features = ["pauth"];
+    reads = ["rd", "modifier"];
+    writes = ["rd"];
+    builtin = false;
+}
+
+instruction "pacdzb" {
+    architecture = "aarch64";
+    operands = ["rd:x"];
+    encoding = "110110101100000100101111111 rd:5";
+    features = ["pauth"];
+    reads = ["rd"];
+    writes = ["rd"];
+    builtin = false;
+}
+
+instruction "autia" {
+    architecture = "aarch64";
+    operands = ["rd:x", "modifier:xsp"];
+    encoding = "1101101011000001000100 modifier:5 rd:5";
+    features = ["pauth"];
+    reads = ["rd", "modifier"];
+    writes = ["rd"];
+    builtin = false;
+}
+
+instruction "autiza" {
+    architecture = "aarch64";
+    operands = ["rd:x"];
+    encoding = "110110101100000100110011111 rd:5";
+    features = ["pauth"];
+    reads = ["rd"];
+    writes = ["rd"];
+    builtin = false;
+}
+
+instruction "autib" {
+    architecture = "aarch64";
+    operands = ["rd:x", "modifier:xsp"];
+    encoding = "1101101011000001000101 modifier:5 rd:5";
+    features = ["pauth"];
+    reads = ["rd", "modifier"];
+    writes = ["rd"];
+    builtin = false;
+}
+
+instruction "autizb" {
+    architecture = "aarch64";
+    operands = ["rd:x"];
+    encoding = "110110101100000100110111111 rd:5";
+    features = ["pauth"];
+    reads = ["rd"];
+    writes = ["rd"];
+    builtin = false;
+}
+
+instruction "autda" {
+    architecture = "aarch64";
+    operands = ["rd:x", "modifier:xsp"];
+    encoding = "1101101011000001000110 modifier:5 rd:5";
+    features = ["pauth"];
+    reads = ["rd", "modifier"];
+    writes = ["rd"];
+    builtin = false;
+}
+
+instruction "autdza" {
+    architecture = "aarch64";
+    operands = ["rd:x"];
+    encoding = "110110101100000100111011111 rd:5";
+    features = ["pauth"];
+    reads = ["rd"];
+    writes = ["rd"];
+    builtin = false;
+}
+
+instruction "autdb" {
+    architecture = "aarch64";
+    operands = ["rd:x", "modifier:xsp"];
+    encoding = "1101101011000001000111 modifier:5 rd:5";
+    features = ["pauth"];
+    reads = ["rd", "modifier"];
+    writes = ["rd"];
+    builtin = false;
+}
+
+instruction "autdzb" {
+    architecture = "aarch64";
+    operands = ["rd:x"];
+    encoding = "110110101100000100111111111 rd:5";
+    features = ["pauth"];
+    reads = ["rd"];
+    writes = ["rd"];
+    builtin = false;
+}
+
+instruction "xpaci" {
+    architecture = "aarch64";
+    operands = ["rd:x"];
+    encoding = "110110101100000101000011111 rd:5";
+    features = ["pauth"];
+    reads = ["rd"];
+    writes = ["rd"];
+    builtin = false;
+}
+
+instruction "xpacd" {
+    architecture = "aarch64";
+    operands = ["rd:x"];
+    encoding = "110110101100000101000111111 rd:5";
+    features = ["pauth"];
+    reads = ["rd"];
+    writes = ["rd"];
+    builtin = false;
+}
+
+instruction "pacga" {
+    architecture = "aarch64";
+    operands = ["rd:x", "rn:x", "modifier:xsp"];
+    encoding = "10011010110 modifier:5 001100 rn:5 rd:5";
+    features = ["pauth"];
+    reads = ["rn", "modifier"];
+    writes = ["rd"];
+    builtin = false;
+}
+
+instruction "braa" {
+    architecture = "aarch64";
+    operands = ["rn:x", "modifier:xsp"];
+    encoding = "1101011100011111000010 rn:5 modifier:5";
+    features = ["pauth"];
+    reads = ["rn", "modifier"];
+    control = "exit";
+    builtin = false;
+}
+
+instruction "braaz" {
+    architecture = "aarch64";
+    operands = ["rn:x"];
+    encoding = "1101011000011111000010 rn:5 11111";
+    features = ["pauth"];
+    reads = ["rn"];
+    control = "exit";
+    builtin = false;
+}
+
+instruction "brab" {
+    architecture = "aarch64";
+    operands = ["rn:x", "modifier:xsp"];
+    encoding = "1101011100011111000011 rn:5 modifier:5";
+    features = ["pauth"];
+    reads = ["rn", "modifier"];
+    control = "exit";
+    builtin = false;
+}
+
+instruction "brabz" {
+    architecture = "aarch64";
+    operands = ["rn:x"];
+    encoding = "1101011000011111000011 rn:5 11111";
+    features = ["pauth"];
+    reads = ["rn"];
+    control = "exit";
+    builtin = false;
+}
+
+instruction "blraa" {
+    architecture = "aarch64";
+    operands = ["rn:x", "modifier:xsp"];
+    encoding = "1101011100111111000010 rn:5 modifier:5";
+    features = ["pauth"];
+    reads = ["rn", "modifier"];
+    writes = ["x30"];
+    control = "jump";
+    builtin = false;
+}
+
+instruction "blraaz" {
+    architecture = "aarch64";
+    operands = ["rn:x"];
+    encoding = "1101011000111111000010 rn:5 11111";
+    features = ["pauth"];
+    reads = ["rn"];
+    writes = ["x30"];
+    control = "jump";
+    builtin = false;
+}
+
+instruction "blrab" {
+    architecture = "aarch64";
+    operands = ["rn:x", "modifier:xsp"];
+    encoding = "1101011100111111000011 rn:5 modifier:5";
+    features = ["pauth"];
+    reads = ["rn", "modifier"];
+    writes = ["x30"];
+    control = "jump";
+    builtin = false;
+}
+
+instruction "blrabz" {
+    architecture = "aarch64";
+    operands = ["rn:x"];
+    encoding = "1101011000111111000011 rn:5 11111";
+    features = ["pauth"];
+    reads = ["rn"];
+    writes = ["x30"];
+    control = "jump";
+    builtin = false;
+}
+
+instruction "retaa" {
+    architecture = "aarch64";
+    encoding = "11010110010111110000101111111111";
+    features = ["pauth"];
+    reads = ["x30", "sp"];
+    control = "exit";
+    builtin = false;
+}
+
+instruction "retab" {
+    architecture = "aarch64";
+    encoding = "11010110010111110000111111111111";
+    features = ["pauth"];
+    reads = ["x30", "sp"];
+    control = "exit";
+    builtin = false;
+}
+
+instruction "eretaa" {
+    architecture = "aarch64";
+    encoding = "11010110100111110000101111111111";
+    features = ["pauth"];
+    reads = ["sp"];
+    control = "exit";
+    builtin = false;
+}
+
+instruction "eretab" {
+    architecture = "aarch64";
+    encoding = "11010110100111110000111111111111";
+    features = ["pauth"];
+    reads = ["sp"];
+    control = "exit";
+    builtin = false;
+}
+
+instruction "ldraa/offset" {
+    architecture = "aarch64";
+    mnemonic = "ldraa";
+    operands = ["rt:x", "address:mem_auth"];
+    encoding = "111110000 address.offset[9] 1 address.offset[8:0] 01 address.base:5 rt:5";
+    features = ["pauth"];
+    reads = ["memory"];
+    writes = ["rt"];
+    builtin = false;
+}
+
+instruction "ldraa/pre" {
+    architecture = "aarch64";
+    mnemonic = "ldraa";
+    operands = ["rt:x", "address:mem_auth_pre"];
+    encoding = "111110000 address.offset[9] 1 address.offset[8:0] 11 address.base:5 rt:5";
+    features = ["pauth"];
+    reads = ["memory"];
+    writes = ["rt"];
+    distinct = [["rt", "address"]];
+    builtin = false;
+}
+
+instruction "ldrab/offset" {
+    architecture = "aarch64";
+    mnemonic = "ldrab";
+    operands = ["rt:x", "address:mem_auth"];
+    encoding = "111110001 address.offset[9] 1 address.offset[8:0] 01 address.base:5 rt:5";
+    features = ["pauth"];
+    reads = ["memory"];
+    writes = ["rt"];
+    builtin = false;
+}
+
+instruction "ldrab/pre" {
+    architecture = "aarch64";
+    mnemonic = "ldrab";
+    operands = ["rt:x", "address:mem_auth_pre"];
+    encoding = "111110001 address.offset[9] 1 address.offset[8:0] 11 address.base:5 rt:5";
+    features = ["pauth"];
+    reads = ["memory"];
+    writes = ["rt"];
+    distinct = [["rt", "address"]];
+    builtin = false;
+}
+
+instruction "casp/w" {
+    architecture = "aarch64";
+    mnemonic = "casp";
+    operands = ["rs:w_pair_even", "rs2:w_pair_next", "rt:w_pair_even", "rt2:w_pair_next", "address:mem"];
+    encoding = "00001000001 rs:5 011111 address.base:5 rt:5";
+    features = ["lse"];
+    reads = ["rs", "rs2", "rt", "rt2", "memory"];
+    writes = ["rs", "rs2", "memory"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "casp/x" {
+    architecture = "aarch64";
+    mnemonic = "casp";
+    operands = ["rs:x_pair_even", "rs2:x_pair_next", "rt:x_pair_even", "rt2:x_pair_next", "address:mem"];
+    encoding = "01001000001 rs:5 011111 address.base:5 rt:5";
+    features = ["lse"];
+    reads = ["rs", "rs2", "rt", "rt2", "memory"];
+    writes = ["rs", "rs2", "memory"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "caspa/w" {
+    architecture = "aarch64";
+    mnemonic = "caspa";
+    operands = ["rs:w_pair_even", "rs2:w_pair_next", "rt:w_pair_even", "rt2:w_pair_next", "address:mem"];
+    encoding = "00001000011 rs:5 011111 address.base:5 rt:5";
+    features = ["lse"];
+    reads = ["rs", "rs2", "rt", "rt2", "memory"];
+    writes = ["rs", "rs2", "memory"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "caspa/x" {
+    architecture = "aarch64";
+    mnemonic = "caspa";
+    operands = ["rs:x_pair_even", "rs2:x_pair_next", "rt:x_pair_even", "rt2:x_pair_next", "address:mem"];
+    encoding = "01001000011 rs:5 011111 address.base:5 rt:5";
+    features = ["lse"];
+    reads = ["rs", "rs2", "rt", "rt2", "memory"];
+    writes = ["rs", "rs2", "memory"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "caspl/w" {
+    architecture = "aarch64";
+    mnemonic = "caspl";
+    operands = ["rs:w_pair_even", "rs2:w_pair_next", "rt:w_pair_even", "rt2:w_pair_next", "address:mem"];
+    encoding = "00001000001 rs:5 111111 address.base:5 rt:5";
+    features = ["lse"];
+    reads = ["rs", "rs2", "rt", "rt2", "memory"];
+    writes = ["rs", "rs2", "memory"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "caspl/x" {
+    architecture = "aarch64";
+    mnemonic = "caspl";
+    operands = ["rs:x_pair_even", "rs2:x_pair_next", "rt:x_pair_even", "rt2:x_pair_next", "address:mem"];
+    encoding = "01001000001 rs:5 111111 address.base:5 rt:5";
+    features = ["lse"];
+    reads = ["rs", "rs2", "rt", "rt2", "memory"];
+    writes = ["rs", "rs2", "memory"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "caspal/w" {
+    architecture = "aarch64";
+    mnemonic = "caspal";
+    operands = ["rs:w_pair_even", "rs2:w_pair_next", "rt:w_pair_even", "rt2:w_pair_next", "address:mem"];
+    encoding = "00001000011 rs:5 111111 address.base:5 rt:5";
+    features = ["lse"];
+    reads = ["rs", "rs2", "rt", "rt2", "memory"];
+    writes = ["rs", "rs2", "memory"];
+    volatile = true;
+    builtin = false;
+}
+
+instruction "caspal/x" {
+    architecture = "aarch64";
+    mnemonic = "caspal";
+    operands = ["rs:x_pair_even", "rs2:x_pair_next", "rt:x_pair_even", "rt2:x_pair_next", "address:mem"];
+    encoding = "01001000011 rs:5 111111 address.base:5 rt:5";
+    features = ["lse"];
+    reads = ["rs", "rs2", "rt", "rt2", "memory"];
+    writes = ["rs", "rs2", "memory"];
+    volatile = true;
+    builtin = false;
+}

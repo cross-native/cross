@@ -922,7 +922,7 @@ private:
                            bool report);
     Outcome parse_operand(Assembler& as, const Cursor& cursor, const std::vector<Item>& items,
                           std::size_t& next, const ModelInstruction& entry, std::size_t index,
-                          OperandValue& value, bool report);
+                          std::vector<OperandValue>& values, bool report);
     Outcome parse_memory(Assembler& as, const Cursor& cursor, const std::vector<Item>& items,
                          std::size_t& next, const ModelOperand& operand, OperandValue& value,
                          bool report);
@@ -1112,7 +1112,7 @@ Outcome Aarch64Target::parse_operands(Assembler& as, const Cursor& cursor,
             break;
         }
         const auto outcome =
-            parse_operand(as, cursor, items, next, entry, index, values[index], report);
+            parse_operand(as, cursor, items, next, entry, index, values, report);
         if (outcome != Outcome::Parsed) return outcome;
     }
     if (next < items.size()) {
@@ -1132,8 +1132,9 @@ Outcome Aarch64Target::parse_operands(Assembler& as, const Cursor& cursor,
 Outcome Aarch64Target::parse_operand(Assembler& as, const Cursor& cursor,
                                      const std::vector<Item>& items, std::size_t& next,
                                      const ModelInstruction& entry, std::size_t index,
-                                     OperandValue& value, bool report) {
+                                     std::vector<OperandValue>& values, bool report) {
     using Id = OperandTypeId;
+    auto& value = values[index];
     const auto& operand = entry.operands[index];
     const auto item = items[next];
     const auto source = cursor.text();
@@ -1271,6 +1272,37 @@ Outcome Aarch64Target::parse_operand(Assembler& as, const Cursor& cursor,
     case Id::V2H:
         if (!reg || !register_fits(id, *reg)) return mismatch("expected " + register_expectation(id));
         return parsed(reg->number);
+    case Id::XPairEven:
+    case Id::WPairEven:
+    case Id::XPairNext:
+    case Id::WPairNext: {
+        const auto width = id == Id::XPairEven || id == Id::XPairNext ? Id::X : Id::W;
+        if (!reg || !register_fits(width, *reg)) return mismatch("expected " + register_expectation(width));
+        if (id == Id::XPairEven || id == Id::WPairEven) {
+            if (reg->number % 2 != 0) {
+                return misfit(value.location, "the first register in the pair must be even");
+            }
+            return parsed(reg->number);
+        }
+        const auto head = width == Id::X ? Id::XPairEven : Id::WPairEven;
+        if (index == 0 || type_id(entry.operands[index - 1]) != head ||
+            reg->number != values[index - 1].value + 1) {
+            return misfit(value.location, "the second register in the pair must follow the first");
+        }
+        return parsed(0);
+    }
+    case Id::SystemCR: {
+        const auto name = lower(text);
+        if (!name.starts_with('c')) return mismatch("expected a system operand c0-c15");
+        const auto number = simd_number(std::string_view(name).substr(1));
+        if (!number || *number > 15) return mismatch("expected a system operand c0-c15");
+        return parsed(*number);
+    }
+    case Id::Keyword: {
+        const auto keyword = std::string_view(operand.type_name).substr(3);
+        if (lower(text) != keyword) return mismatch("expected '" + std::string(keyword) + "'");
+        return parsed(0);
+    }
     case Id::Condition:
     case Id::InvertedCondition: {
         const auto condition = find_named(conditions, text);
@@ -1386,6 +1418,8 @@ Outcome Aarch64Target::parse_operand(Assembler& as, const Cursor& cursor,
     case Id::Memory:
     case Id::MemoryBase:
     case Id::MemoryStructurePost:
+    case Id::MemoryAuth:
+    case Id::MemoryAuthPre:
     case Id::MemoryScaled:
     case Id::MemoryUnscaled:
     case Id::MemoryPre:
@@ -1635,7 +1669,7 @@ Outcome Aarch64Target::parse_memory(Assembler& as, const Cursor& cursor,
         return mismatch("expected x0-x30 or sp as the base register");
     }
     value.base = base->number;
-    const bool pre = id == Id::MemoryPre || id == Id::PairPre;
+    const bool pre = id == Id::MemoryPre || id == Id::PairPre || id == Id::MemoryAuthPre;
     const bool structure_post = id == Id::MemoryStructurePost;
     const bool post = id == Id::MemoryPost || id == Id::PairPost || structure_post;
     if (memory->writeback != pre) {
@@ -1767,7 +1801,8 @@ Outcome Aarch64Target::parse_memory(Assembler& as, const Cursor& cursor,
         return mismatch("expected a post-indexed memory operand such as [x0], #8");
     }
     const std::int64_t scale = id == Id::MemoryScaled || id == Id::Pair || id == Id::PairPre ||
-                                       id == Id::PairPost
+                                       id == Id::PairPost || id == Id::MemoryAuth ||
+                                       id == Id::MemoryAuthPre
                                    ? operand.type.memory_bits / 8
                                    : 1;
     const auto minimum = operand.type.offset_minimum;

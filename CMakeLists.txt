@@ -7653,9 +7653,9 @@ if(BUILD_TESTING)
                 -DCC=$<TARGET_FILE:cross_cc>
                 -DSOURCE=${aarch64_assembler}/table.s
                 -DGNU_SOURCES=${aarch64_assembler}/table_gnu.s
-                "-DOPTIONS=-march=armv8.6-a+fp16+sb"
-                "-DMC_OPTIONS=-mattr=+v8.6a,+fullfp16,+fp16fml,+sb"
-                "-DGNU_OPTIONS=-march=armv8.6-a+fp16+fp16fml+sb"
+                "-DOPTIONS=-march=armv8.7-a+fp16+memtag+sb"
+                "-DMC_OPTIONS=-mattr=+v8.7a,+fullfp16,+fp16fml,+sb,+mte,+spe,+gcs,+pcdphint,+mec,+rme,+tlbiw"
+                "-DGNU_OPTIONS=-march=armv8.7-a+fp16+fp16fml+memtag+sb"
                 -DGNU_TEXT=1
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-assembler/table
                 -P "${aarch64_assembler}/differential.cmake")

@@ -218,3 +218,31 @@ ext v0.8b, v1.8b, v2.8b, #8
     "5:19: error: the indexed halfword source must be v0-v15"
     "6:20: error: lane index must be a constant in [0, 3]"
     "7:26: error: immediate 8 is out of range [0, 7]")
+
+expect_errors(system "-march=armv8.7-a" [=[
+sys #8, c7, c6, #0
+sys #0, c16, c6, #0
+ic iallu, x0
+dc civac
+casp x1, x2, x4, x5, [sp]
+casp w2, w5, w4, w5, [sp]
+casp x2, x3, x30, w31, [sp]
+ldraa x0, [x1, #4096]
+]=]
+    "1:5: error: immediate 8 is out of range [0, 7]"
+    "2:9: error: expected a system operand c0-c15"
+    "3:11: error: 'ic' takes 1 operand"
+    "4:4: error: 'dc' needs 2 operands"
+    "5:6: error: the first register in the pair must be even"
+    "6:10: error: the second register in the pair must follow the first"
+    "7:19: error: expected a 64-bit general register, x0-x30 or xzr"
+    "8:16: error: offset 4096 is not a multiple of 8 in [-4096, 4088]")
+
+expect_errors(system_features "-march=armv8-a" [=[
+pacia x0, x1
+casp x0, x1, x2, x3, [sp]
+tlbi vae1os, x0
+]=]
+    "1:1: error: instruction 'pacia' needs feature 'pauth'"
+    "2:1: error: instruction 'casp' needs feature 'lse'"
+    "3:1: error: instruction 'tlbi' needs feature 'armv8.4-a'")
