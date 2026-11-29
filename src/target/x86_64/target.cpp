@@ -11,6 +11,9 @@
 #include "target/x86_64/select_operations.hpp"
 #include "target/x86_64/vector_operations.hpp"
 
+#include <bit>
+#include <utility>
+
 namespace cross {
 namespace {
 
@@ -1020,6 +1023,9 @@ TargetInfo with_instruction_costs(TargetInfo info) {
     info.integrated_assembler = &x86_64::assemble;
     info.cost_model.register_pressure = register_pressure;
     info.cost_model.memory_access = memory_access_instructions;
+    info.cost_model.indexed_displacement = [](std::uint64_t scale, std::int64_t bytes) {
+        return std::has_single_bit(scale) && scale <= 8 && std::in_range<std::int32_t>(bytes);
+    };
     info.cost_model.select_memory_intrinsics = [](const CompilerOptions& options) {
         return options.optimize_for == OptimizationGoal::MinimumSize &&
             (options.emit == EmitKind::Assembly || options.emit == EmitKind::Object ||

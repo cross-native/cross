@@ -20995,7 +20995,7 @@ bool loop_pressure_fits(const ManagedFunction& function,
                         unsigned extra_integer, bool entries_only);
 
 bool reduce_affine_address_inductions(
-    ManagedFunction& function, const hir::Module& hir_module,
+    ManagedFunction& function, hir::Module& hir_module,
     const Subtarget& subtarget, const CompilerOptions& options,
     const LoopForest& forest) {
     const auto& target = subtarget.target();
@@ -21030,6 +21030,7 @@ bool reduce_affine_address_inductions(
     };
 
     bool changed = false;
+    bool widened_indices = false;
     auto loops = forest.canonical_loops();
     // An entry edge can hold the initial address even when its predecessor
     // has another successor. Split it only for a selected recurrence.
@@ -21850,6 +21851,13 @@ bool reduce_affine_address_inductions(
                 return result;
             };
 
+            struct IndexOffset {
+                ValueId extension;
+                BlockId block;
+                std::int64_t offset;
+            };
+            std::vector<IndexOffset> index_offsets;
+            const auto indexed_displacement = target.cost_model.indexed_displacement;
             std::vector<Group> groups;
             for (const auto raw_block : loop.blocks) {
                 if (raw_block >= function.blocks.size()) continue;
@@ -21947,6 +21955,22 @@ bool reduce_affine_address_inductions(
                             displacement_limit / element_size) {
                         continue;
                     }
+                    if (indexed_displacement && options.combine_addresses &&
+                        options.tree_slsr && narrow && affine->scale == 1 &&
+                        *offset != 0 && indexed_displacement(
+                            element_size, *offset * static_cast<std::int64_t>(element_size))) {
+                        const auto& extension = function.values[index->value];
+                        const auto definition = definition_blocks[index->value];
+                        if (extension.kind == ValueKind::Cast &&
+                            extension.cast == CastOperation::ZeroExtend &&
+                            unsigned_integer_type(hir_module, index_type) &&
+                            exact_affine(*affine,
+                                function.values[extension.operands.front().value].type) &&
+                            definition && *definition != loop.header &&
+                            loop.blocks.contains(definition->value)) {
+                            index_offsets.push_back({*index, *definition, *offset});
+                        }
+                    }
                     auto group = std::find_if(
                         groups.begin(), groups.end(),
                         [&](const Group& candidate) {
@@ -21963,6 +21987,33 @@ bool reduce_affine_address_inductions(
                     group->accesses.push_back(
                         {id, block_id, *offset, address_id, member});
                 }
+            }
+
+            // Keep a single extended induction index when each offset fits
+            // both the original counter width and the target's addressing mode.
+            for (const auto& offset : index_offsets) {
+                const auto& value = function.values[offset.extension.value];
+                if (value.kind != ValueKind::Cast) continue;
+                ManagedValue extended = value;
+                extended.operands = {index_phi_id};
+                ManagedValue constant;
+                constant.type = value.type;
+                constant.location = value.location;
+                constant.inline_site = value.inline_site;
+                make_integer_constant(constant, UInt128{static_cast<std::uint64_t>(offset.offset)});
+                const auto base = append(std::move(extended));
+                const auto delta = append(std::move(constant));
+                auto& addition = function.values[offset.extension.value];
+                addition.kind = ValueKind::Binary;
+                addition.binary = BinaryOperation::Add;
+                addition.operands = {base, delta};
+                auto& values = function.blocks[offset.block.value].values;
+                values.insert(std::ranges::find(values, offset.extension), {base, delta});
+                definition_blocks.resize(function.values.size());
+                definition_blocks[base.value] = offset.block;
+                definition_blocks[delta.value] = offset.block;
+                widened_indices = true;
+                changed = true;
             }
 
             std::erase_if(groups, [&](Group& group) {
@@ -22609,6 +22660,9 @@ bool reduce_affine_address_inductions(
             if (extended) condition.binary = BinaryOperation::NotEqual;
             condition.operands = {pointer_id, end_id};
         }
+    }
+    if (widened_indices && options.tree_fre) {
+        eliminate_fully_redundant_expressions(function, hir_module, subtarget, options);
     }
     return changed;
 }

@@ -48,6 +48,12 @@ static u32 element(in u32 k) {
     return sum;
 }
 
+[[noinline]] global u32 wrapping_pair_tail(in const u32 *data, in u32 start, in u32 count) {
+    u32 sum = 0u32;
+    for (u32 k = start; k < count; ++k) sum += data[k + 2u32];
+    return sum;
+}
+
 [[noinline]] global u32 next_after(in u32 i) {
     const u32 low = table[i];
     return i < 64u32 ? table[i + 1u32] - low : low;
@@ -110,6 +116,7 @@ global u32 test_entry() {
         if (stride_pairs(table, count) != strides) return 8u32;
         if (skip_pairs(table, count) != skips) return 9u32;
     }
+    if (wrapping_pair_tail(table, 0xfffffffeu32, 0xffffffffu32) != element(0u32)) return 10u32;
     return 0u32;
 }
 

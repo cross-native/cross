@@ -51,6 +51,38 @@ if(text MATCHES "\t[1-9][0-9]*[(]%r[a-z0-9]+,%r[a-z0-9]+,4[)]")
     message(FATAL_ERROR "byte_wrapping lost its wrap\n${text}")
 endif()
 
+# Each safe neighbor uses a displacement from the very same index, including
+# in the unrolled loop. A possibly wrapping sum stays in the narrow domain.
+foreach(flags "" "-fno-unroll-loops")
+    compile(x86_64-induction -target x86_64-unknown-linux-gnu -mabi=sysv_abi ${flags})
+    foreach(function pair_sum pair_differences stride_pairs)
+        body(${function} text)
+        set(offset 4)
+        if(function STREQUAL "stride_pairs")
+            set(offset 8)
+        endif()
+        if(NOT text MATCHES "${offset}[(](%r[a-z0-9]+),(%r[a-z0-9]+),4[)]")
+            message(FATAL_ERROR "${function} does not use a scaled displacement\n${text}")
+        endif()
+        set(address "[(]${CMAKE_MATCH_1},${CMAKE_MATCH_2},4[)]")
+        if(NOT text MATCHES "[\t ,]${address}")
+            message(FATAL_ERROR "${function} does not share its extended index\n${text}")
+        endif()
+    endforeach()
+    body(wrapping_pair_tail text)
+    if(text MATCHES "8[(]%r[a-z0-9]+,%r[a-z0-9]+,4[)]")
+        message(FATAL_ERROR "wrapping_pair_tail lost its wrap\n${text}")
+    endif()
+    body(skip_pairs text)
+    if(flags STREQUAL "-fno-unroll-loops")
+        if(text MATCHES "8[(]%r[a-z0-9]+,%r[a-z0-9]+,4[)]")
+            message(FATAL_ERROR "skip_pairs lost its wrap\n${text}")
+        endif()
+    elseif(text MATCHES "12[(]%r[a-z0-9]+,%r[a-z0-9]+,4[)]")
+        message(FATAL_ERROR "skip_pairs lost its unrolled wrap\n${text}")
+    endif()
+endforeach()
+
 # Without unrolling, each loop steps once per element, or twice in
 # stride_pairs.
 foreach(config "n64|-target;mips64-unknown-elf;-mabi=n64"
