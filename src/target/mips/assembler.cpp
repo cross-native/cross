@@ -317,14 +317,6 @@ bool doubleword_fpu_memory(const Subtarget& subtarget) {
            subtarget.has_instruction(*store);
 }
 
-// The width of the ABI's integer registers.
-unsigned abi_gpr_bits(const AbiEntry& abi) {
-    for (const auto& bank : abi.banks) {
-        if (bank.register_class == "integer" && bank.register_bits != 0) return bank.register_bits;
-    }
-    return abi.address_bits;
-}
-
 // .MIPS.abiflags FP ABI facts of GNU as for the file-level convention.
 void gnu_floating_abi(Model& model) {
     if (model.soft_float) {
@@ -386,10 +378,10 @@ Model model_for(const Subtarget& subtarget, bool compiler_output) {
     } else if (model.single_float) {
         model.fp_abi = 2;
     } else if (has(Feature::Fp64)) {
-        // With 64-bit FPRs every register holds a single, as GNU as assumes.
         model.cpr1_size = 2;
         model.fr1 = true;
-        model.fp_abi = 6;
+        model.odd_spreg = !fp64a(subtarget);
+        model.fp_abi = model.odd_spreg ? 6 : 7;
     } else if (has(Feature::Fpxx) ||
                (has(Feature::Fp32) && doubleword_fpu_memory(subtarget) &&
                 !has(Feature::OddSpreg))) {
@@ -891,7 +883,7 @@ private:
     // Single-precision arithmetic may name odd registers: GNU as's rule for
     // assembler input, the object's tag for compiler output.
     [[nodiscard]] bool odd_singles() const {
-        if (!model_.gnu) return model_.fr1 || model_.odd_spreg;
+        if (!model_.gnu) return model_.odd_spreg;
         return (options_.architecture.odd_single || options_.fpr == FprMode::Fp64) &&
                options_.odd_spreg;
     }
@@ -2657,6 +2649,9 @@ void MipsTarget::set_directive(Assembler& as, Statement& statement) {
 void MipsTarget::module_directive(Assembler& as, Statement& statement) {
     auto& cursor = statement.operands;
     const auto option = lower(trimmed(cursor.rest()));
+    // The integrated assembler gets the compiler's FP64A mode directly.
+    if (!model_.gnu && model_.fp_abi == 7 &&
+        (option == "fp=64" || option == "nooddspreg")) return;
     const auto location = statement.location;
     if (started_) {
         as.error(location, ".module is not permitted after code or a .set directive");

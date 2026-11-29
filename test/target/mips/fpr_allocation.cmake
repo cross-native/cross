@@ -106,6 +106,22 @@ foreach(cpu mips32 mips32r2)
     endforeach()
 endforeach()
 
+# FP64A still has 64-bit FPRs, but single-precision values and
+# Release 6 comparison results must use even registers.
+foreach(cpu mips32r2 mips64r2 mips32r6)
+    compile(${cpu}-fp64a "${SINGLE_SOURCE}"
+            -target mips-unknown-elf -mabi=o32 -march=${cpu} -mfp64 -mno-odd-spreg)
+    function_body("${assembly}" pressure32 body)
+    if(body MATCHES "[$]f[0-9]*[13579][,\n]")
+        message(FATAL_ERROR "${cpu}: FP64A singles used an odd register\n${body}")
+    endif()
+    compile(${cpu}-fp64a-branch "${BRANCH_SOURCE}"
+            -target mips-unknown-elf -mabi=o32 -march=${cpu} -mfp64 -mno-odd-spreg)
+    if(assembly MATCHES "\tcmp[.][^\n]*[.]s\t[$]f[0-9]*[13579],")
+        message(FATAL_ERROR "${cpu}: FP64A single compare used an odd result register")
+    endif()
+endforeach()
+
 # Their objects are FP32 with odd single registers; FPXX code, and MIPS II
 # code, which has no odd single registers, is FPXX without them. The 32-bit
 # carrier ABIs select FP32 on MIPS64 CPUs too, and MIPS IV, which has no odd
@@ -122,6 +138,7 @@ if(LLVM_READELF)
             "eabi32|mips64r2||Hard float [(]double precision[)]|00000001"
             "o32|r10000||Hard float [(]32-bit CPU, Any FPU[)]|00000000"
             "o32|mips64r2|-mfp64|Hard float [(]32-bit CPU, 64-bit FPU[)]|00000001"
+            "o32|mips64r2|-mfp64 -mno-odd-spreg|Hard float compat [(]32-bit CPU, 64-bit FPU[)]|00000000"
             "x64|mips64r2||Hard float [(]32-bit CPU, 64-bit FPU[)]|00000001")
         string(REPLACE "|" ";" fields "${case}")
         list(GET fields 0 abi)
@@ -129,7 +146,9 @@ if(LLVM_READELF)
         list(GET fields 2 fpu)
         list(GET fields 3 fp_abi)
         list(GET fields 4 flags)
-        set(object "${OUTPUT}.${abi}-${cpu}${fpu}.o")
+        string(REPLACE " " "" fpu_suffix "${fpu}")
+        separate_arguments(fpu UNIX_COMMAND "${fpu}")
+        set(object "${OUTPUT}.${abi}-${cpu}${fpu_suffix}.o")
         execute_process(
             COMMAND "${CC}" -c -O2 -target mips-unknown-elf -mabi=${abi}
                     -march=${cpu} ${fpu} "${SINGLE_SOURCE}" -o "${object}"

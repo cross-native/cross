@@ -86,7 +86,6 @@ std::string_view gpr_name(machine::PhysicalRegisterId id);
 std::string_view fpr_name(machine::PhysicalRegisterId id);
 std::optional<machine::PhysicalRegisterId> physical_register_id(
     std::string_view name);
-bool odd_single_fprs(const Subtarget& subtarget);
 std::string_view release6_condition_fpr(const Subtarget& subtarget);
 machine::PhysicalRegisterId release6_condition_register(const Subtarget& subtarget);
 bool fpr_words_through_memory(const Subtarget& subtarget);

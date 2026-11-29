@@ -225,26 +225,15 @@ bool colorable_floating(const Subtarget& subtarget, unsigned bits) {
             (bits <= 64 && !subtarget.has_feature(Feature::SingleFloat)));
 }
 
-// Whether code may name odd single-precision registers: every FPR of an
-// FR=1 FPU, or an FR=0 FPU's odd ones (`odd-spreg`, which MIPS I-IV lack)
-// outside FPXX code, whose objects keep to even registers.
-bool odd_single_fprs(const Subtarget& subtarget) {
-    return subtarget.has_feature(Feature::HardFloat) &&
-           (subtarget.has_feature(Feature::Fp64) ||
-            (subtarget.has_feature(Feature::OddSpreg) &&
-             !subtarget.has_feature(Feature::Fpxx)));
-}
-
 // The FPR that holds a floating comparison's result on Release 6, which no
-// value takes: F1, or in FPXX code, which keeps 64-bit values such as a
-// double comparison's result in even registers, F4.
+// value takes: F1, or F4 when the result must use an even register.
 std::string_view release6_condition_fpr(const Subtarget& subtarget) {
-    return subtarget.has_feature(Feature::Fp64) ? "f1" : "f4";
+    return odd_single_fprs(subtarget) ? "f1" : "f4";
 }
 
 // release6_condition_fpr as a physical register.
 machine::PhysicalRegisterId release6_condition_register(const Subtarget& subtarget) {
-    return {fpr_physical_base + (subtarget.has_feature(Feature::Fp64) ? 1U : 4U)};
+    return {fpr_physical_base + (odd_single_fprs(subtarget) ? 1U : 4U)};
 }
 
 // Whether the function's code may write release6_condition_fpr, which its
@@ -6623,7 +6612,7 @@ private:
         const auto add_colors = [&](unsigned first, unsigned last,
                                     unsigned step) {
             for (unsigned number = first; number <= last; number += step) {
-                if (number % 2U == 0 || odd_fpr_colors_) {
+                if (number % 2U == 0 || odd_fpr_colors_ || odd_double_fprs(subtarget_)) {
                     floating_colors.push_back({fpr_physical_base + number});
                 }
             }
@@ -6654,7 +6643,8 @@ private:
         }
         for (const auto color : allocatable_fprs()) {
             const auto first = static_cast<std::uint16_t>(color.value);
-            file.classes[1].order.push_back({first});
+            if (first % 2U == 0 || odd_fpr_colors_)
+                file.classes[1].order.push_back({first});
             if (!paired_fprs(subtarget_) || first % 2U == 0) {
                 file.classes[2].order.push_back({first,
                     static_cast<std::uint16_t>(paired_fprs(subtarget_) ? 2 : 1)});
@@ -7863,8 +7853,7 @@ private:
                 }
                 if (physical->value < fpr_physical_base) {
                     integer_colors.push_back(*physical);
-                } else if ((physical->value - fpr_physical_base) % 2U == 0 ||
-                           odd_fpr_colors_) {
+                } else {
                     floating_colors.push_back(*physical);
                 }
             }
@@ -7876,7 +7865,9 @@ private:
                 value.candidates.clear();
                 if (cls) for (auto color : colors) {
                     const auto first = static_cast<std::uint16_t>(color.value);
-                    if (*cls == 2 && paired_fprs(subtarget_) && first % 2U != 0) continue;
+                    if (first % 2U != 0 &&
+                        ((*cls == 1 && !odd_fpr_colors_) ||
+                         (*cls == 2 && !odd_double_fprs(subtarget_)))) continue;
                     value.candidates.push_back({first, static_cast<std::uint16_t>(*cls == 2 && paired_fprs(subtarget_) ? 2 : 1)});
                 }
             }
@@ -17015,7 +17006,7 @@ private:
     // conversion; a narrow source is first extended by its signedness, so
     // that the word converts as a signed one.
     bool split_fpu_transfers(machine::Function& function) {
-        if (subtarget_.has_feature(Feature::FpuTransferInterlocks)) {
+        if (subtarget_.has_feature(Feature::FpuTransferInterlocks) && !fp64a(subtarget_)) {
             return false;
         }
         bool changed = false;

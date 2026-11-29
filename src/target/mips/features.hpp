@@ -30,4 +30,30 @@ enum class Feature : std::uint16_t {
     return {};
 }
 
+// The ABI bank can use words even on a CPU that has doubleword GPRs.
+inline unsigned abi_gpr_bits(const AbiEntry& abi) {
+    for (const auto& bank : abi.banks) {
+        if (bank.register_class == "integer" && bank.register_bits != 0) return bank.register_bits;
+    }
+    return abi.address_bits;
+}
+
+inline bool fp64a(const Subtarget& subtarget) {
+    return subtarget.has_feature(Feature::Fp64) &&
+           abi_gpr_bits(subtarget.abi_info()) == 32 &&
+           !subtarget.has_feature(Feature::OddSpreg);
+}
+
+// With word GPRs a doubleword can cross banks as two word transfers.
+inline bool odd_double_fprs(const Subtarget& subtarget) {
+    return subtarget.has_feature(Feature::Fp64) &&
+           (!fp64a(subtarget) || subtarget.has_feature(Feature::Mips3));
+}
+
+inline bool odd_single_fprs(const Subtarget& subtarget) {
+    return subtarget.has_feature(Feature::HardFloat) &&
+           (subtarget.has_feature(Feature::Fp64) ? !fp64a(subtarget) :
+            subtarget.has_feature(Feature::OddSpreg) && !subtarget.has_feature(Feature::Fpxx));
+}
+
 } // namespace cross::mips

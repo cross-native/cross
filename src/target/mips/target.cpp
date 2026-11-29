@@ -124,10 +124,9 @@ RegisterPressureModel register_pressure(
         const bool fp64 = subtarget.has_feature(Feature::Fp64);
         const bool paired = !fp64 &&
                            !subtarget.has_feature(Feature::SingleFloat);
-        const bool odd = fp64 ||
-            (subtarget.has_feature(Feature::OddSpreg) &&
-             !subtarget.has_feature(Feature::Fpxx) &&
-             (!paired || query.floating_bits <= 32));
+        const bool odd = fp64 && query.floating_bits > 32
+            ? mips::odd_double_fprs(subtarget)
+            : (!paired || query.floating_bits <= 32) && mips::odd_single_fprs(subtarget);
         floating.register_bits = paired || fp64 ? 64U : 32U;
         for (unsigned i = 0; i < 32; ++i) {
             if (i == 0 || i == 2 || i == 4 ||

@@ -5588,6 +5588,20 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/fpr_allocation.cmake")
     set_tests_properties(cross_mips_fpr_allocation PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.register_allocation;feature.floating;isa.r3000;isa.mips2;isa.mips32;isa.mips32r2;isa.vr4300;isa.allegrex;endian.big;endian.little;opt.O2")
+    foreach(endian b l)
+        add_test(NAME cross_mips_fp64a_runtime_${endian}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DSTARTUP_AS=$<TARGET_FILE:cross_as> "-DSTARTUP_AS_FLAGS=-mfp64;-mno-odd-spreg;-W"
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/fpr_allocation.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-fp64a-runtime-${endian}
+                -DMIPS_CPUS=mips64r2 -DMIPS_ENDIANS=${endian} -DQEMU_CPU=MIPS64R2-generic
+                -DEXPECTED=P "-DCC_FLAGS=-O2;-fno-eval-calls;-mfp64;-mno-odd-spreg"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_fp64a_runtime_${endian} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.floating;profile.o32;isa.mips64r2;opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     # Each entry: name|-march CPUs, comma-separated|QEMU CPU|level. The
     # harness runs both byte orders.
     foreach(fpr_case

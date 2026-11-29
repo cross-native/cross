@@ -66,7 +66,8 @@ mir::ManagedAssembly FunctionPlanner::run(
     }
     // EF_MIPS_NAN2008 tells linkers and loaders the NaN encoding, also of
     // an object without functions.
-    if (subtarget_.has_feature(Feature::Nan2008)) result.header = ".nan 2008\n";
+    if (fp64a(subtarget_)) result.header = ".module fp=64\n.module nooddspreg\n";
+    if (subtarget_.has_feature(Feature::Nan2008)) result.header += ".nan 2008\n";
     // SVR4 abicalls code: EF_MIPS_PIC and EF_MIPS_CPIC, as GNU as and
     // LLVM MC set them for both directives.
     if (pic_ != PicModel::None) result.header += ".abicalls\n.option pic2\n";
