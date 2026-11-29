@@ -665,6 +665,7 @@ ContinuationTask<std::unique_ptr<Expr>> clone_expr_async(const Expr& source,
             for (auto& fragment : copy->quote_fragments)
                 instantiate_token_bindings(fragment, types, *active_values);
         copy->evaluated_integer = node->evaluated_integer;
+        copy->known_vector_lane = node->known_vector_lane;
         copy->evaluated_floating = node->evaluated_floating;
         copy->evaluated_address = node->evaluated_address;
         copy->object_relocations = node->object_relocations;
@@ -7770,6 +7771,9 @@ private:
                         value->value.high != 0 || value->value.low >=
                             (base->lanes ? base->lanes : std::numeric_limits<std::uint32_t>::max())))
                     error(node.right->location, "fixed-vector lane index is out of range");
+                else if (phase_ == SourceValidationPhase::Definition)
+                    node.known_vector_lane = value ? std::optional(static_cast<std::uint32_t>(value->value.low))
+                                                   : std::nullopt;
             }
         }
         if (!valid_) co_return;

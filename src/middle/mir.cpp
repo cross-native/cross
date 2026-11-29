@@ -974,6 +974,7 @@ private:
         std::optional<DesignatorAddress> memory;
         ValueId index;
         hir::TypeId element_type;
+        ManagedValue::LaneAccess access;
     };
 
     enum class ObjectAccess { Designator, Value };
@@ -2221,7 +2222,7 @@ private:
             memory->alignment = std::min(memory->alignment,
                                          storage_alignment(hir_, element, target_));
         }
-        co_return VectorLane{local, memory, *index, element};
+        co_return VectorLane{local, memory, *index, element, {expression.known_vector_lane}};
     }
 
     std::optional<VectorLane> lower_vector_lane(const Expr& expression,
@@ -2236,6 +2237,7 @@ private:
                                 lane.memory->alignment, accessed_record(*lane.memory));
         }
         const auto vector = load_slot(*lane.local, location);
+        current_.values[vector.value].lane_access = lane.access;
         const auto value = add_value(
             ValueKind::ExtractElement,
             *hir_.type(current_.values[vector.value].type).element, location);
@@ -2261,7 +2263,8 @@ private:
             const auto inserted = add_value(ValueKind::InsertElement,
                                              lane.local->type, location);
             current_.values[inserted.value].operands = {vector, lane.index, value};
-            (void)store_slot(*lane.local, inserted, location);
+            const auto store = store_slot(*lane.local, inserted, location);
+            current_.values[store.value].lane_access = lane.access;
         }
         return value;
     }

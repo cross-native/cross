@@ -324,9 +324,8 @@ std::optional<BitRange> access_bits(const ManagedFunction& function,
     return BitRange{begin, end};
 }
 
-// Whether a union that contains `range` of an object of `type` has one
-// complete alternative in `assigned`: any member assigns a union.
-bool union_assigned(const hir::Module& module, const TargetInfo& target,
+// The outermost union containing this access with a complete alternative.
+std::optional<BitRange> assigned_union(const hir::Module& module, const TargetInfo& target,
                     hir::TypeId type, BitRange range, const BitRanges& assigned) {
     std::uint64_t base = 0;
     for (;;) {
@@ -334,25 +333,26 @@ bool union_assigned(const hir::Module& module, const TargetInfo& target,
         if (entity.kind == hir::Type::Kind::Record && entity.record) {
             const auto& record = module.record(*entity.record);
             if (record.is_union && type_complete(module, target, type, base, assigned))
-                return true;
+                return BitRange{base, base + storage_size(module, type, target) * 8};
             const auto inner = std::find_if(record.members.begin(), record.members.end(),
                 [&](const hir::RecordMember& member) {
                     const auto begin = base + member.offset * 8;
                     return !member.bit_width && begin <= range.begin &&
                            range.end <= begin + storage_size(module, member.type, target) * 8;
                 });
-            if (inner == record.members.end()) return false;
+            if (inner == record.members.end()) return std::nullopt;
             base += inner->offset * 8;
             type = inner->type;
         } else if (entity.kind == hir::Type::Kind::Array && entity.element) {
             const auto element_bits = storage_size(module, *entity.element, target) * 8;
-            if (element_bits == 0) return false;
+            if (element_bits == 0) return std::nullopt;
             const auto index = (range.begin - base) / element_bits;
-            if (index >= entity.lanes) return false;
+            if (index >= entity.lanes) return std::nullopt;
             base += index * element_bits;
+            if (range.end > base + element_bits) return std::nullopt;
             type = *entity.element;
         } else {
-            return false;
+            return std::nullopt;
         }
     }
 }
@@ -476,17 +476,29 @@ void check_out_assignment(const ManagedFunction& function,
                 ? access_bits(function, module, target, value, address, write)
                 : std::nullopt;
         };
+        const auto slot_range = [&](const ManagedValue& access) -> BitRange {
+            if (!access.lane_access) return {0, slot_size * 8};
+            const auto lane = access.lane_access->index;
+            if (!lane) return {}; // No particular lane is definitely assigned.
+            const auto width = storage_size(module, *module.type(slot.type).element, target) * 8;
+            const auto begin = *lane * width;
+            return {begin, begin + width};
+        };
         const auto transfer_value = [&](const ManagedValue& value, BitRanges& assigned) {
             if (value.kind == ValueKind::LifetimeStart && value.slot == slot.id) {
                 assigned.clear();
             } else if (value.kind == ValueKind::Store && value.slot == slot.id) {
-                add_range(assigned, {0, slot_size * 8});
+                add_range(assigned, slot_range(value));
             } else if ((value.kind == ValueKind::PointerStore ||
                         (value.kind == ValueKind::Atomic && value.atomic == AtomicOperation::Store)) &&
                        !value.operands.empty()) {
                 if (const auto address = pointers.targets(value.operands.front()).definite())
-                    if (const auto region = pointer_region(value, *address, true))
+                    if (const auto region = pointer_region(value, *address, true)) {
                         add_range(assigned, *region);
+                        // Publish a complete union before intersecting incoming paths.
+                        if (const auto whole = assigned_union(module, target, slot.type, *region, assigned))
+                            add_range(assigned, *whole);
+                    }
             }
         };
         AssignmentFlow<AssignmentState> flow(function, module, shape, {},
@@ -523,9 +535,13 @@ void check_out_assignment(const ManagedFunction& function,
             auto assigned = flow.entry(block.id).must;
             for (const auto id : block.values) {
                 const auto& value = function.values[id.value];
-                const bool direct_read = value.kind == ValueKind::Load &&
-                                         value.slot == slot.id &&
-                                         !value.copy_out_read;
+                bool direct_read_ready = true;
+                if (value.kind == ValueKind::Load && value.slot == slot.id &&
+                    !value.copy_out_read && !value.partial_update_read) {
+                    direct_read_ready = value.lane_access && value.lane_access->index
+                        ? covers(assigned, slot_range(value))
+                        : type_complete(module, target, slot.type, 0, assigned);
+                }
                 const bool pointer_read = !value.partial_update_read &&
                     !value.copy_out_read &&
                     (value.kind == ValueKind::PointerLoad ||
@@ -541,16 +557,14 @@ void check_out_assignment(const ManagedFunction& function,
                         } else if (region) {
                             const auto kind = module.type(value.type).kind;
                             pointer_read_ready &= !value.bit_field_region &&
-                                (kind == hir::Type::Kind::Record || kind == hir::Type::Kind::Array)
+                                (kind == hir::Type::Kind::Record || kind == hir::Type::Kind::Array ||
+                                 kind == hir::Type::Kind::Vector)
                                 ? type_complete(module, target, value.type, region->begin, assigned)
                                 : covers(assigned, *region);
                         }
                     }
                 }
-                if (!read_reported &&
-                    ((direct_read &&
-                      !type_complete(module, target, slot.type, 0, assigned)) ||
-                     !pointer_read_ready)) {
+                if (!read_reported && (!direct_read_ready || !pointer_read_ready)) {
                     diagnostics.error(value.location,
                         "read of 'out' parameter '" + parameter.name +
                         "' before assignment");
@@ -938,7 +952,7 @@ void check_automatic_assignment(const ManagedFunction& function,
             }, &active);
         const auto satisfied = [&](BitRange range, const BitRanges& assigned) {
             return covers(assigned, range) ||
-                   union_assigned(module, target, slot.type, range, assigned);
+                   assigned_union(module, target, slot.type, range, assigned).has_value();
         };
         // An unresolved write may have assigned what it covers on its paths.
         const auto possibly_assigned = [&](BitRange range, const AssignmentState& state) {

@@ -330,6 +330,8 @@ struct Expr {
         BuiltinType type;
     };
     std::optional<IntegerConstant> evaluated_integer;
+    // Known index of a fixed-vector subscript, for the assignment proof.
+    mutable std::optional<std::uint32_t> known_vector_lane;
     struct FloatingConstant {
         UInt128 bits;
         BuiltinType type;

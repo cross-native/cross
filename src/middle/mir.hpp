@@ -277,6 +277,9 @@ struct ManagedValue {
     // The load of a bit-field carrier or a vector that a store of one field
     // or lane adds: not a source read of the otherwise unassigned rest.
     bool partial_update_read{};
+    // A source lane access can lower to a whole-vector slot load or store.
+    struct LaneAccess { std::optional<std::uint32_t> index; };
+    std::optional<LaneAccess> lane_access;
     // The load that copies an `out`/`inout` cell out at a normal return.
     // Definite assignment checks it as that return, not as a source read.
     bool copy_out_read{};

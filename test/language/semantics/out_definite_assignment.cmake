@@ -78,3 +78,47 @@ endforeach()
 string(REPLACE "value.child" "value.selected.child" union_access "${access}")
 file(WRITE "${OUTPUT_DIR}/deep_union_partial.x" "${source}union Choice { struct Layer40 selected; uptr alternate; };\nglobal void invalid(out union Choice value) { ${union_access}.tag = 7u8; }\n")
 reject("${OUTPUT_DIR}/deep_union_partial.x" deep_union_partial "normal return leaves 'out' parameter")
+
+file(WRITE "${OUTPUT_DIR}/union_sibling.x" [=[
+union choice { u8 small; u32 wide; };
+struct pair { union choice u; u32 other; };
+global void set(out struct pair v) {
+    v.u.small = 1;
+    v.other = v.other + 1;
+}
+]=])
+reject("${OUTPUT_DIR}/union_sibling.x" union_sibling
+    "union_sibling[.]x:5:17: error: read of 'out' parameter 'v' before assignment")
+if(MODE STREQUAL native)
+    file(WRITE "${OUTPUT_DIR}/lane_padding.x" [=[
+typedef u32 aligned_lanes [[ext_vector_type(4), aligned(32)]];
+global u32 fill(out aligned_lanes v, in u32 i) {
+    v[0] = 1;
+    v[1] = 2;
+    v[2] = 3;
+    v[3] = 4;
+    return v[i];
+}
+]=])
+    accept("${OUTPUT_DIR}/lane_padding.x" lane_padding)
+    set(vector "typedef u32 lanes [[ext_vector_type(4)]];\n")
+    file(WRITE "${OUTPUT_DIR}/lane_read.x" "${vector}" [=[
+global void set(out lanes v) {
+    v[0] = 1;
+    v[1] = v[2];
+    v[2] = 3;
+    v[3] = 4;
+}
+]=])
+    reject("${OUTPUT_DIR}/lane_read.x" lane_read
+        "lane_read[.]x:4:12: error: read of 'out' parameter 'v' before assignment")
+    file(WRITE "${OUTPUT_DIR}/lane_return.x" "${vector}" [=[
+global void set(out lanes v, in u32 index) {
+    v[0] = 1;
+    v[index] = 2;
+    return;
+}
+]=])
+    reject("${OUTPUT_DIR}/lane_return.x" lane_return
+        "lane_return[.]x:5:5: error: normal return leaves 'out' parameter 'v' unassigned")
+endif()

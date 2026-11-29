@@ -44,6 +44,11 @@ bool initialized_type(const hir::Module& module, hir::TypeId id,
                 finish(true);
                 continue;
             }
+            if (type.kind == hir::Type::Kind::Vector && !type.scalable && type.element) {
+                const auto lane_bits = storage_size(*type.element) * 8;
+                finish(covers(assigned, frame.base_bits, frame.base_bits + type.lanes * lane_bits));
+                continue;
+            }
             if (type.kind == hir::Type::Kind::Array && type.element)
                 frame.element_bits = storage_size(*type.element) * 8;
         }

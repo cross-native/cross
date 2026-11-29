@@ -385,7 +385,9 @@ Every parameter is a distinct copy, so modes never create aliases. Copy-out
 happens left to right after the return value is computed. An `out` or `inout`
 argument must be a modifiable lvalue; `_` discards an `out` result. The
 compiler rejects a read of an `out` parameter before it is assigned and a
-return that leaves it unassigned, and it follows `&&`, `||`, `!`, and `?:` as
+return that leaves it unassigned. Assigning any member assigns a union.
+A store to one fixed-vector lane leaves the other lanes as they were.
+The assignment proof follows `&&`, `||`, `!`, and `?:` as
 C# does: after `if (!p || !parse(p, v)) return -1;`, `v` is assigned.
 
 Other rules:
