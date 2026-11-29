@@ -14,6 +14,7 @@
 #include "target/mips/hazards.hpp"
 #include "target/mips/machine_description.hpp"
 #include "target/mips/native_backend.hpp"
+#include "target/mips/select_operations.hpp"
 
 #include <bit>
 #include <functional>
@@ -283,7 +284,7 @@ private:
 // word to the caller. The callback gets the instruction, whether it reads
 // the register it writes, and its immediate field.
 template <typename Emit>
-void immediate_parts(std::uint64_t value, unsigned bits, Emit emit) {
+void immediate_parts(std::uint64_t value, unsigned bits, Emit emit, bool release6_upper = false) {
     const auto word = static_cast<std::int32_t>(value);
     if (bits <= 32 || static_cast<std::int64_t>(value) == word) {
         emit(Instruction::Li, false, word);
@@ -313,6 +314,15 @@ void immediate_parts(std::uint64_t value, unsigned bits, Emit emit) {
               64U - static_cast<unsigned>(std::bit_width(shifted)));
         shift(Instruction::Dsll, Instruction::Dsll32, low_bit);
         return;
+    }
+    if (release6_upper) {
+        const auto [mid, top] = upper_immediates(value);
+        if (word_instructions(low) + unsigned(mid != 0) + unsigned(top != 0) < generic) {
+            emit(Instruction::Li, false, word);
+            if (mid) emit(Instruction::Dahi, true, mid);
+            if (top) emit(Instruction::Dati, true, top);
+            return;
+        }
     }
     if (high) emit(Instruction::Li, false, static_cast<std::int32_t>(high));
     if ((low >> 16U) != 0) {

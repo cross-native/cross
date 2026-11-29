@@ -377,7 +377,11 @@ unsigned integer_constant_materialization_cost(
                    static_cast<std::uint32_t>(value >> 32U));
     }
 
-    return mips64_constant_materialization_cost(value);
+    const auto ordinary = mips64_constant_materialization_cost(value);
+    if (!mips::has_upper_immediates(subtarget)) return ordinary;
+    const auto [mid, top] = mips::upper_immediates(value);
+    const auto low = word_constant_materialization_cost(static_cast<std::uint32_t>(value));
+    return std::min(ordinary, low + unsigned(mid != 0) + unsigned(top != 0));
 }
 
 const SubtargetTable subtargets{

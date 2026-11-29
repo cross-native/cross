@@ -181,6 +181,18 @@ public:
             constant();
         } else if (op == O::GlobalHigh || (op >= O::LuiHi && op <= O::LoadGotDisp)) {
             relocation_word(op);
+        } else if (op == O::ScaledAdd || op == O::AlignBytes) {
+            const bool d = wide(def());
+            const auto selected = op == O::ScaledAdd ? (d ? O::DataDlsa : O::DataLsa)
+                                                     : (d ? O::DataDalign : O::DataAlign);
+            word(selected, {def(), use(), use(1), value.operands.back()});
+        } else if (op == O::ReverseByteBits) {
+            word(wide(def()) ? O::DataDbitswap : O::DataBitswap, {def(), use()});
+        } else if (op == O::AddUpper) {
+            if (use().id == 0) word(O::DataLui, {def(), value.operands.back()});
+            else word(wide(def()) ? O::DataDaui : O::DataAui, {def(), use(), value.operands.back()});
+        } else if (op == O::Dahi || op == O::Dati) {
+            word(op == O::Dahi ? O::DataDahi : O::DataDati, {def(), use(), value.operands.back()});
         } else if (op >= O::Add && op <= O::CmpUge) {
             binary(op);
         } else if (split_hilo_start(op)) {
@@ -506,9 +518,10 @@ private:
             const auto source = reuse ? dst : zero();
             const auto selected = op == Instruction::Addiu ? O::DataAddiu : op == Instruction::Ori ? O::DataOri :
                 op == Instruction::Dsll ? O::DataDsll : op == Instruction::Dsll32 ? O::DataDsll32 :
-                op == Instruction::Dsrl ? O::DataDsrl : O::DataDsrl32;
+                op == Instruction::Dsrl ? O::DataDsrl : op == Instruction::Dsrl32 ? O::DataDsrl32 :
+                op == Instruction::Dahi ? O::DataDahi : O::DataDati;
             word(selected, {dst, source, field});
-        });
+        }, has_upper_immediates(subtarget_));
     }
 
     void add(R dst, const Address& address, bool suppress_zero = false) {
@@ -633,6 +646,11 @@ private:
         const auto scale = static_cast<unsigned>(std::get<machine::ImmediateOperand>(value_->operands.back()).value);
         if (!scale) word(O::DataMove, {address, base});
         else if (scale == 1) word(add_address(), {address, base, index});
+        else if (release6(subtarget_) && std::has_single_bit(scale) && scale <= 16 &&
+                 (!wide_address() || feature(Feature::Mips64r6))) {
+            word(wide_address() ? O::DataDlsa : O::DataLsa,
+                 {address, index, base, std::countr_zero(scale)});
+        }
         else {
             const bool naked = hir_.function(function_.source).naked;
             const auto temp = address_reg(naked ? 11 : 1);

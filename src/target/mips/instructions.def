@@ -408,3 +408,7 @@ X(Sdl, "sdl",
   "rt:gpr64, address:mem64 | reads=rt writes=memory")
 X(Sdr, "sdr",
   "rt:gpr64, address:mem64 | reads=rt writes=memory")
+X(Dahi, "dahi",
+  "rs:gpr64, rt:gpr64, imm:uimm16 | reads=rs writes=rs")
+X(Dati, "dati",
+  "rs:gpr64, rt:gpr64, imm:uimm16 | reads=rs writes=rs")

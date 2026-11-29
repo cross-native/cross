@@ -711,13 +711,19 @@ bool FunctionPlanner::single_delay_slot_instruction(
         return candidate.uses.front().mode.bits == 32 &&
             subtarget_.has_feature(Feature::Allegrex);
     }
-    // An unscaled indexed address is one add.
+    if (opcode == Opcode::ScaledAdd || opcode == Opcode::AddUpper ||
+        opcode == Opcode::AlignBytes || opcode == Opcode::ReverseByteBits ||
+        opcode == Opcode::Dahi || opcode == Opcode::Dati) return true;
+    // Unscaled and Release 6 scaled addresses can take one word.
     if (opcode == Opcode::IndexedAddress) {
         const auto* scale = candidate.operands.empty()
             ? nullptr
             : std::get_if<machine::ImmediateOperand>(
                   &candidate.operands.back());
-        return scale && scale->value == 1 && candidate.uses.size() == 2;
+        return scale && candidate.uses.size() == 2 &&
+            (scale->value == 1 ||
+             (release6(subtarget_) && scale->value <= 16 && std::has_single_bit(scale->value) &&
+              (!wide_addresses_ || subtarget_.has_feature(Feature::Mips64r6))));
     }
     // ANDI, SEB, SEH, or the SLL that sign-extends a word.
     if (opcode == Opcode::Zext || opcode == Opcode::Sext ||

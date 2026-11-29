@@ -11581,6 +11581,9 @@ private:
                 index.mode.bits != hir_.address_bits) {
                 return std::nullopt;
             }
+            if (release6(subtarget_) && scale->value <= 16 &&
+                (hir_.address_bits == 32 || subtarget_.has_feature(Feature::Mips64r6)))
+                return std::nullopt;
             return std::pair{index, scale->value};
         };
 
@@ -12708,6 +12711,82 @@ private:
             };
             return std::pair{immediate(position), immediate(size)};
         };
+        const auto byte_swap_stage = [&](const machine::Instruction& root, unsigned bits,
+                                         unsigned amount, std::uint64_t low)
+            -> std::optional<machine::Register> {
+            if (root.opcode != Opcode::Or || root.uses.size() != 2) return std::nullopt;
+            const auto lane = [&](machine::Register reg, bool left) -> std::optional<machine::Register> {
+                const auto shift = left ? Opcode::Shl : Opcode::ShrU;
+                const auto input_mask = left ? low : low << amount;
+                const auto output_mask = left ? low << amount : low;
+                if (const auto* shifted = single(reg, shift, bits);
+                    shifted && amount_of(*shifted, bits) == amount) {
+                    const auto* in = single(shifted->uses.front(), Opcode::And, bits);
+                    if (const auto value = in ? masked(*in, bits) : std::nullopt;
+                        value && value->mask == input_mask) return value->source;
+                }
+                const auto* out = single(reg, Opcode::And, bits);
+                if (const auto value = out ? masked(*out, bits) : std::nullopt;
+                    value && value->mask == output_mask) {
+                    const auto* shifted = single(value->source, shift, bits);
+                    if (shifted && amount_of(*shifted, bits) == amount) return shifted->uses.front();
+                }
+                return std::nullopt;
+            };
+            for (unsigned side = 0; side < 2; ++side) {
+                const auto left = lane(root.uses[side], true);
+                if (left && left == lane(root.uses[1 - side], false)) return left;
+            }
+            return std::nullopt;
+        };
+        const auto release6_combine = [&](machine::Instruction& instruction, unsigned bits) {
+            if (!options_.machine_dce || !release6(subtarget_) ||
+                (bits == 64 && !subtarget_.has_feature(Feature::Mips64r6)) ||
+                instruction.uses.size() != 2) return false;
+            const auto replace = [&](Opcode opcode, machine::Register left,
+                                     machine::Register right, unsigned field) {
+                instruction.opcode = opcode;
+                instruction.uses = {left, right};
+                instruction.operands = {register_operand(left), register_operand(right),
+                                        immediate_operand(field, 0, machine::i32)};
+            };
+            if (instruction.opcode == Opcode::Add) {
+                for (unsigned side = 0; side < 2; ++side) {
+                    const auto* shift = single(instruction.uses[side], Opcode::Shl, bits);
+                    const auto amount = shift ? amount_of(*shift, bits) : std::nullopt;
+                    if (amount && *amount <= 4) {
+                        replace(Opcode::ScaledAdd, shift->uses.front(), instruction.uses[1 - side], *amount);
+                        return true;
+                    }
+                }
+            }
+            if (instruction.opcode != Opcode::Or) return false;
+            for (unsigned side = 0; side < 2; ++side) {
+                const auto* left = single(instruction.uses[side], Opcode::Shl, bits);
+                const auto* right = single(instruction.uses[1 - side], Opcode::ShrU, bits);
+                const auto count = left ? amount_of(*left, bits) : std::nullopt;
+                if (count && *count % 8 == 0 && right && amount_of(*right, bits) == bits - *count) {
+                    replace(Opcode::AlignBytes, right->uses.front(), left->uses.front(), *count / 8);
+                    return true;
+                }
+            }
+            const auto mask = low_mask(bits);
+            const auto previous_stage = [&](machine::Register value) {
+                return integer(value, bits) && uses[value.id] == 2 ? definitions[value.id] : nullptr;
+            };
+            const auto fourth = byte_swap_stage(instruction, bits, 4, 0x0f0f0f0f0f0f0f0fULL & mask);
+            const auto* second = fourth ? previous_stage(*fourth) : nullptr;
+            const auto half = second ? byte_swap_stage(*second, bits, 2, 0x3333333333333333ULL & mask) : std::nullopt;
+            const auto* first = half ? previous_stage(*half) : nullptr;
+            if (const auto input = first ? byte_swap_stage(*first, bits, 1, 0x5555555555555555ULL & mask) :
+                                          std::nullopt) {
+                instruction.opcode = Opcode::ReverseByteBits;
+                instruction.uses = {*input};
+                instruction.operands = {register_operand(*input)};
+                return true;
+            }
+            return false;
+        };
         // Inserts first, so the masks that clear their fields stay masks.
         bool changed = false;
         for (const bool inserts : {true, false}) {
@@ -12725,6 +12804,10 @@ private:
                     }
                     const auto opcode = decode_opcode(instruction.opcode);
                     if (inserts != (opcode == Opcode::Or)) continue;
+                    if (release6_combine(instruction, bits)) {
+                        changed = true;
+                        continue;
+                    }
                     const auto extract = [&](machine::Register source,
                                              unsigned position, unsigned size) {
                         const auto [first, second] = field_operands(position, size);
@@ -14711,6 +14794,14 @@ private:
                         selected.high = 0;
                         selected.is_signed = true;
                         instruction.opcode = Opcode::Add;
+                        encodable = true;
+                    } else if (release6(subtarget_) && !naked_ &&
+                               (variable.mode.bits == 32 || subtarget_.has_feature(Feature::Mips64r6)) &&
+                               static_cast<std::int32_t>(amount) == amount &&
+                               (amount & 0xffff) == 0) {
+                        selected.value = static_cast<std::uint32_t>(amount) >> 16;
+                        selected.is_signed = false;
+                        instruction.opcode = Opcode::AddUpper;
                         encodable = true;
                     }
                 } else if (opcode == Opcode::And || opcode == Opcode::Or ||
@@ -18089,6 +18180,10 @@ private:
         case Opcode::GlobalHigh:
         case Opcode::StackAddress:
         case Opcode::PointerOffset:
+        case Opcode::ScaledAdd:
+        case Opcode::AddUpper:
+        case Opcode::AlignBytes:
+        case Opcode::ReverseByteBits:
         case Opcode::Reinterpret:
         case Opcode::Neg:
         case Opcode::Not:
@@ -21895,9 +21990,11 @@ private:
                     inst == I::Addiu ? Opcode::Addiu :
                     inst == I::Dsll ? Opcode::Dsll :
                     inst == I::Dsll32 ? Opcode::Dsll32 :
-                    inst == I::Dsrl ? Opcode::Dsrl : Opcode::Dsrl32;
+                    inst == I::Dsrl ? Opcode::Dsrl :
+                    inst == I::Dsrl32 ? Opcode::Dsrl32 :
+                    inst == I::Dahi ? Opcode::Dahi : Opcode::Dati;
                 append_immediate(part, dest, {reads_dest ? dest : zero}, imm);
-            });
+            }, has_upper_immediates(subtarget_));
         };
         if ((opcode == Opcode::Fptosi || opcode == Opcode::Fptoui) && target_gpr &&
             value.uses.size() == 1 && (opcode == Opcode::Fptosi || target.mode.bits < 32) &&

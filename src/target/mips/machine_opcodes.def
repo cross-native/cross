@@ -152,6 +152,12 @@ X(Bswap, "mips.bswap")
 // position and size are immediate operands.
 X(Extract, "mips.extract")
 X(Insert, "mips.insert")
+X(ScaledAdd, "mips.scaled.add")
+X(AddUpper, "mips.add.upper")
+X(AlignBytes, "mips.align.bytes")
+X(ReverseByteBits, "mips.reverse.byte.bits")
+X(Dahi, "mips.dahi")
+X(Dati, "mips.dati")
 // A registry instruction form. Operand 0 is the form ID; the form's
 // operands follow, with a memory operand as base register and displacement.
 X(Machine, "mips.machine")

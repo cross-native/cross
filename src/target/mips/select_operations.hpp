@@ -11,6 +11,26 @@
 
 namespace cross::mips {
 
+// Start with the sign-extended low word. DAHI adds a signed field, so
+// the remaining high field must also account for carry from that add.
+struct UpperImmediates {
+    std::uint16_t high;
+    std::uint16_t top;
+};
+
+inline UpperImmediates upper_immediates(std::uint64_t value) {
+    const auto low = static_cast<std::int32_t>(value);
+    const auto upper = static_cast<std::uint32_t>((value - static_cast<std::uint64_t>(low)) >> 32);
+    const auto high = static_cast<std::uint16_t>(upper);
+    const auto remainder = upper - static_cast<std::uint32_t>(static_cast<std::int16_t>(high));
+    return {high, static_cast<std::uint16_t>(remainder >> 16)};
+}
+
+inline bool has_upper_immediates(const Subtarget& subtarget) {
+    return subtarget.has_feature(Feature::Mips64r6) &&
+        subtarget.has_instruction(Instruction::Dahi) && subtarget.has_instruction(Instruction::Dati);
+}
+
 // The instructions MIPS selects with under the conditional-move feature:
 // MOVN for an integer of at most 32 bits; for an f32 or f64, which MIPS IV,
 // MIPS32, and MIPS64 FPUs select, MOVT.fmt after a C.cond.fmt comparison of

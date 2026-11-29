@@ -50,6 +50,30 @@ static u64 bits_of64(in f64 value) { union bits64 cell; cell.value = value; retu
     return table[index * 3u32];
 }
 
+[[noinline, runtime_only]] global u32 scaled_word(in u32 a, in u32 b) {
+    return a + (b << 2u32);
+}
+[[noinline, runtime_only]] global u32 align_word(in u32 a, in u32 b) {
+    return (a << 8u32) | (b >> 24u32);
+}
+[[noinline, runtime_only]] global u32 upper_word(in u32 a) {
+    return a + 0xfedc0000u32;
+}
+[[noinline, runtime_only]] global u32 reverse_byte_bits(in u32 x) {
+    u32 a = ((x & 0x55555555u32) << 1u32) | ((x >> 1u32) & 0x55555555u32);
+    u32 b = ((a & 0x33333333u32) << 2u32) | ((a >> 2u32) & 0x33333333u32);
+    return ((b & 0x0f0f0f0fu32) << 4u32) | ((b >> 4u32) & 0x0f0f0f0fu32);
+}
+[[noinline, runtime_only]] global u64 scaled_doubleword(in u64 a, in u64 b) {
+    return a + (b << 4u64);
+}
+[[noinline, runtime_only]] global u64 upper_doubleword(in u64 a) {
+    return a + 0xfffffffffedc0000u64;
+}
+[[noinline, runtime_only]] global u64 doubleword_constant() {
+    return 0x1234fedc87654321u64;
+}
+
 [[noinline, runtime_only]] global u32 select32(in u32 c, in u32 a, in u32 b) {
     return c != 0u32 ? a : b;
 }
@@ -181,6 +205,13 @@ global u32 [[atomic]] counter;
 
 global u32 test_entry() {
     u32 wrong = 0u32;
+    if (scaled_word(3u32, 0xffffffffu32) != 0xffffffffu32 ||
+        align_word(0x01234567u32, 0xfedcba98u32) != 0x234567feu32 ||
+        upper_word(0x01230001u32) != 0xffff0001u32 ||
+        reverse_byte_bits(0x01234567u32) != 0x80c4a2e6u32 ||
+        scaled_doubleword(0x100000001u64, 0x100000001u64) != 0x1100000011u64 ||
+        upper_doubleword(0x100000001u64) != 0xfedc0001u64 ||
+        doubleword_constant() != 0x1234fedc87654321u64) wrong += 1u32;
     if (mul32(0x12345u32, 0x6789u32) != 0x75cca2edu32) wrong = wrong + 1u32;
     if (mulhu32(0xdeadbeefu32, 0xfeedfaceu32) != 0xddbf6473u32) wrong = wrong + 1u32;
     if (mulhs32(-123456789i32, 987654321i32) != -28389653i32) wrong = wrong + 1u32;
