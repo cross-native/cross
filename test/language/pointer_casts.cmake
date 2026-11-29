@@ -25,6 +25,7 @@ endfunction()
 
 function(reject name expected source)
     compile(${name} "${source}" ${ARGN})
+    set(diagnostics "${diagnostics}" PARENT_SCOPE)
     string(FIND "${diagnostics}" "error: ${expected}" position)
     if(status EQUAL 0 OR position EQUAL -1 OR
        NOT diagnostics MATCHES "${name}\\.x:[0-9]+:[0-9]+: error:")
@@ -82,8 +83,16 @@ reject(function_to_object "${mixed}"
     "typedef u32 (*fn)(in u32 x);\nglobal void *f(in fn value) { return (void *)value; }")
 reject(object_to_function "${mixed}"
     "typedef u32 (*fn)(in u32 x);\nglobal fn f(in u32 *value) { return (fn)value; }")
-reject(static_function_to_object "global pointer/label initializer is not an address constant"
+reject(static_function_to_object "${mixed}"
     "static u32 target(in u32 x) { return x; }\nglobal void *saved = (void *)&target;")
+if(NOT diagnostics MATCHES "static_function_to_object\\.x:2:22: error:")
+    message(FATAL_ERROR "expected a diagnostic at the cast: ${diagnostics}")
+endif()
+reject(static_nested_cast "${mixed}"
+    "typedef void (*fn)();\nstatic u32 object;\nglobal fn callbacks[1] = { (fn)&object };")
+if(NOT diagnostics MATCHES "static_nested_cast\\.x:3:28: error:")
+    message(FATAL_ERROR "expected a diagnostic at the nested cast: ${diagnostics}")
+endif()
 # Translation-time evaluation does not know whether the object itself is
 # const, so it refuses a write through a pointer whose const was cast away.
 reject(evaluated_write "translation-time evaluation cannot write through a pointer whose const was cast away"

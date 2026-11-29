@@ -51,8 +51,8 @@ endif()
 execute_process(
     COMMAND "${CC}" -S "${BAD_CAST_SOURCE}" -o "${OUTPUT}-bad-cast.s"
     RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
-if(status EQUAL 0 OR NOT err MATCHES "not an address constant" OR
-   NOT err MATCHES "relocatable_addresses_bad_cast\\.x:[0-9]+:[0-9]+")
+if(NOT status EQUAL 1 OR NOT err MATCHES
+   "relocatable_addresses_bad_cast[.]x:6:22: error: explicit cast cannot convert between a function pointer and an object pointer")
     message(FATAL_ERROR "incompatible static pointer cast was accepted\n${out}\n${err}")
 endif()
 

@@ -146,6 +146,9 @@ void materialize_enumerators(Program& program, Diagnostics& diagnostics);
 bool evaluation_only(const FunctionDecl& function);
 bool has_attribute(const std::vector<Attribute>& attributes, std::string_view name);
 std::optional<std::uint32_t> fixed_array_bound_value(Expr::IntegerConstant value, unsigned address_bits);
+template<class Visitor>
+void visit_source_expressions(const Expr* root, Visitor&& visitor);
+
 const Expr* first_unrepresentable_literal(const Expr& root, unsigned address_bits);
 
 constexpr const char* unrepresentable_integer_literal =
@@ -8994,6 +8997,19 @@ public:
         std::span<const std::pair<NameKey, TypePtr>> local_types) {
         push_source_types(local_types);
         struct Pop { Evaluator& evaluator; ~Pop() { evaluator.pop_scope(); } } pop{*this};
+        // Relocations can bypass evaluation. Check their written pointer casts
+        // before lowering loses the source types and cast locations.
+        std::vector<const Expr*> casts;
+        visit_source_expressions(&source, [&](const Expr& node) {
+            if (node.kind == Expr::Kind::Cast && node.type && node.type->kind == Type::Kind::Pointer)
+                casts.push_back(&node);
+        });
+        for (const auto* cast : casts) {
+            if (const auto reason = co_await expression_conversion_error_async(*cast)) {
+                fail(cast->location, *reason);
+                co_return false;
+            }
+        }
         co_return co_await static_conversions_async(source, destination);
     }
 

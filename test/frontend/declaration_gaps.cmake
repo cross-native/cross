@@ -86,7 +86,7 @@ global void (*signal_call)() = (void (*)())(uptr)(void *)(uptr)signal_point;
 check(direct_pointer_kind [=[
 global void signal_point() {}
 global void *signal_address = (void *)signal_point;
-]=] "function.*object.*pointer|object.*function.*pointer|not an address constant")
+]=] "explicit cast cannot convert between a function pointer and an object pointer")
 # A qualifier without a type is an error, not a crash, at block and file scope.
 function(reject_qualifier name source)
     check(${name} "${source}" "expected Cross type")
