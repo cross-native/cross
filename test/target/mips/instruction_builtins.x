@@ -90,8 +90,7 @@ global u32 quotient(in u32 a, in u32 b) {
 }
 #endif
 
-// LWL and LWR merge into their register: on MIPS I its next reader waits
-// one instruction.
+// LWL/LWR share a merge register, which the R3000 forwards to the pair.
 #if $::has_instruction($::_lwl)
 global u32 unaligned_word(in u8 *bytes) {
     u32 *first = (u32 *)(void *)bytes;
@@ -104,6 +103,13 @@ global u32 unaligned_word(in u8 *bytes) {
     $::_lwl(value, *last);
     $::_lwr(value, *first);
 #endif
+    return value + 1u32;
+}
+
+global u32 ordinary_then_merge(in u32 *first, in u32 *last) {
+    u32 value;
+    $::_lw(value, *first);
+    $::_lwr(value, *last);
     return value + 1u32;
 }
 #endif

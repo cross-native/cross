@@ -1420,6 +1420,7 @@ cpu "mips64r6" {
 cpu "r3000" {
     architecture = "mips";
     inherits = "mips1";
+    features = ["mips1", "hard-float", "fp32", "load-merge-forwarding"];
     instruction "lb" { latency = 2; }
     instruction "lbu" { latency = 2; }
     instruction "lh" { latency = 2; }

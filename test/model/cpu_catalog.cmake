@@ -176,8 +176,8 @@ function(expect_features arch name)
 endfunction()
 expect_features(mips mips1 fp32 hard-float mips1)
 expect_features(mips generic fp32 hard-float mips1)
-expect_features(mips r3000 fp32 hard-float mips1)
-expect_features(mips r2000 fp32 hard-float mips1)
+expect_features(mips r3000 fp32 hard-float load-merge-forwarding mips1)
+expect_features(mips r2000 fp32 hard-float load-merge-forwarding mips1)
 expect_features(mips mips2 branch-likely fp32 hard-float llsc load-interlocks
     mips2)
 expect_features(mips r6000 branch-likely fp32 hard-float llsc load-interlocks

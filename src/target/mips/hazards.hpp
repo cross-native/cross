@@ -51,9 +51,11 @@ struct WordEffects {
     std::bitset<5> events;
     std::bitset<67> reads, writes;
     std::optional<machine::PhysicalRegisterId> delayed_result;
+    std::optional<machine::PhysicalRegisterId> forwarded_merge_input;
     std::vector<HazardAccess> resources;
     bool may_load{}, may_store{};
     bool transfer_delay{};
+    bool forwardable_merge{};
     bool reads_fcc{};
     bool writes_fcc{};
     bool writes_fcsr{};
@@ -237,13 +239,12 @@ public:
 
     void finish_delayed_result(std::optional<machine::PhysicalRegisterId> result) {
         last_effects().delayed_result = result;
-        state_.delayed.reset();
-        if (result) state_.delayed.set(result->value);
+        record_delayed_result(last_effects());
     }
 
     void resume_delayed_result() {
         last_effects().result_at_resume = true;
-        state_.delayed.reset();
+        clear_delayed_result();
     }
 
     std::vector<PlannedCode> take_code() { return std::move(code_); }
@@ -281,7 +282,7 @@ private:
 
     struct State {
         std::vector<Pending> pending;
-        std::bitset<64> delayed;
+        std::bitset<64> delayed, nonforwardable;
         unsigned hilo{};
         bool transfer{}, fcc{}, fcsr{}, multiply{};
 
@@ -397,8 +398,11 @@ private:
         const auto& effects = word.effects;
         if (state_.delayed.any()) {
             for (unsigned unit = 0; unit < state_.delayed.size(); ++unit) {
-                if (state_.delayed.test(unit) && effects.reads.test(unit))
-                    return state_.transfer ? HazardGap::Transfer : HazardGap::Load;
+                if (!state_.delayed.test(unit) || !effects.reads.test(unit)) continue;
+                if (effects.forwarded_merge_input &&
+                    effects.forwarded_merge_input->value == unit &&
+                    !state_.nonforwardable.test(unit)) continue;
+                return state_.transfer ? HazardGap::Transfer : HazardGap::Load;
             }
         }
         if (state_.fcc && effects.reads_fcc) return HazardGap::Fcc;
@@ -418,14 +422,27 @@ private:
         }
     }
 
+    void clear_delayed_result() {
+        state_.delayed.reset();
+        state_.nonforwardable.reset();
+    }
+
+    void record_delayed_result(const WordEffects& effects) {
+        clear_delayed_result();
+        if (effects.delayed_result) {
+            const auto unit = effects.delayed_result->value;
+            state_.delayed.set(unit);
+            state_.nonforwardable.set(unit, !effects.forwardable_merge);
+        }
+    }
+
     void advance(const IssuedInstruction& word) {
         const auto& effects = word.effects;
         separate(effects);
         if (word.opcode == InstructionCostId{Instruction::Ehb})
             std::erase_if(state_.pending, [](const Pending& p) { return !p.class_write; });
         record_writes(effects);
-        state_.delayed.reset();
-        if (effects.delayed_result) state_.delayed.set(effects.delayed_result->value);
+        record_delayed_result(effects);
         state_.transfer = effects.transfer_delay;
         state_.fcc = effects.writes_fcc;
         state_.fcsr = effects.writes_fcsr;
@@ -444,6 +461,7 @@ private:
             changed |= old != a;
         };
         join(into.delayed, from.delayed);
+        join(into.nonforwardable, from.nonforwardable);
         join(into.transfer, from.transfer);
         join(into.fcc, from.fcc);
         join(into.fcsr, from.fcsr);
@@ -591,7 +609,7 @@ public:
             if (gap != HazardGap::None)
                 return std::string(gap_name(gap)) + " before '" + std::string(word->mnemonic) + "'";
             audit.advance(*word);
-            if (word->effects.result_at_resume) audit.state_.delayed.reset();
+            if (word->effects.result_at_resume) audit.clear_delayed_result();
             if (previous == WordFlow::Call || word->flow == WordFlow::CompactCall) audit.seed_entry();
             previous = word->flow;
         }

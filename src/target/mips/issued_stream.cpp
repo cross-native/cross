@@ -279,9 +279,9 @@ void FunctionPlanner::emit_machine_form(const machine::Function& function,
         }
     }
     // A load without load interlocks: the next instruction must not read
-    // the register (memory_load's instructions follow this already).
+    // the register (ordinary and merge loads follow this already).
     if (output && !subtarget_.has_feature(Feature::LoadInterlocks) &&
-        !memory_load(form.assembly_mnemonic) &&
+        !hazard_load(form.assembly_mnemonic) &&
         std::find(entry.hazards.begin(), entry.hazards.end(), "load") !=
             entry.hazards.end()) {
         mark_delayed_result(*output);
@@ -535,7 +535,7 @@ WordEffects FunctionPlanner::word_effects(const machine::Instruction& selected, 
             (opcode == "mfc1" || opcode == "dmfc1" || opcode == "cfc1");
         const bool to_fpu = transfers && (opcode == "mtc1" || opcode == "dmtc1");
         effects.transfer_delay = from_fpu || to_fpu || opcode == "mfc0" || opcode == "dmfc0";
-        const bool load = loads && ((!defer_load_delay && memory_load(opcode)) ||
+        const bool load = loads && ((!defer_load_delay && hazard_load(opcode)) ||
                                    opcode == "mfc0" || opcode == "dmfc0");
         if ((load || from_fpu || to_fpu) && !selected.defs.empty()) {
             if (const auto id = storage_id(*plan_.issued_function, selected.defs.front()); id && *id < 64)
@@ -601,6 +601,14 @@ void FunctionPlanner::instruction(const machine::Instruction& selected, std::str
     if (word.mnemonic.empty()) return;
     word.encoding = encoding;
     word.effects = word_effects(selected, opcode, defer_load_delay);
+    if (word.form && word.effects.delayed_result && (opcode == "lwl" || opcode == "lwr") &&
+        subtarget_.has_feature(Feature::LoadMergeForwarding)) {
+        word.effects.forwardable_merge = true;
+        // The memory address still reads the old GPR value if it aliases
+        // the merge register.
+        if (register_operand(word.field(0), 0) != register_operand(word.field(1), 0))
+            word.effects.forwarded_merge_input = word.effects.delayed_result;
+    }
     if (form) {
         resolve_form_accesses(word.effects, *form, immediates);
         const auto implicit = [](const auto& resources, auto& units) {
@@ -1098,9 +1106,6 @@ void FunctionPlanner::issue_target(const machine::Function& function,
             } else {
                 const auto data = value.may_load ? value.defs.front() : value.uses[1];
                 instruction(value, name, gpr(data) + "," + memory(imm, gpr_name(physical_storage(value.uses.front()))));
-                if ((opcode == Opcode::MemoryLwr || opcode == Opcode::MemoryLdr) &&
-                    !subtarget_.has_feature(Feature::LoadInterlocks))
-                    mark_delayed_result(gpr_name(physical_storage(data)));
             }
         }
         return;

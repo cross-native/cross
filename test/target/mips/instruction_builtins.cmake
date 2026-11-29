@@ -95,11 +95,13 @@ body("${text}" vector code)
 expect(vector "${code}" "\tmfc0\t[$]k0,[$]13\n")
 expect(vector "${code}" "\tmtc0\t[$]k0,[$]13\n([^\n]*:\n)*\tehb\n\teret\n")
 
-# MIPS I: LWR reads the register that LWL loaded a delay earlier.
+# R3000 forwards the merge operand, while ordinary reads still wait.
 compile(r3000 -target mips-unknown-elf -march=r3000)
 body("${text}" unaligned_word code)
-expect(unaligned_word "${code}" "\tlwl\t[$]v0,0[(][$]a0[)]\n\tnop\n\tlwr\t[$]v0,3[(][$]a0[)]\n")
+expect(unaligned_word "${code}" "\tlwl\t[$]v0,0[(][$]a0[)]\n\tlwr\t[$]v0,3[(][$]a0[)]\n")
 reject(unaligned_word "${code}" "\tlwr\t[^\n]*\n\taddiu\t")
+body("${text}" ordinary_then_merge code)
+expect(ordinary_then_merge "${code}" "\tlw\t[^\n]*\n\tnop\n\tlwr\t")
 reject(r3000 "${text}" "\n(movn|ins|teq|vector):")
 body("${text}" signed_immediates code)
 expect(signed_immediates "${code}" "\taddiu\t[$][a-z0-9]+,[$]a0,-1\n")
@@ -112,6 +114,10 @@ execute_process(COMMAND "${CC}" -c -O2 -target mips-unknown-elf -march=r3000 "${
 if(NOT status EQUAL 0)
     message(FATAL_ERROR "r3000 object failed\n${errors}")
 endif()
+
+compile(mips1 -target mips-unknown-elf -march=mips1)
+body("${text}" unaligned_word code)
+expect(unaligned_word "${code}" "\tlwl\t[^\n]*\n\tnop\n\tlwr\t")
 
 # Allegrex instructions are words with the mnemonic in a comment.
 compile(allegrex -mprofile=psp-allegrex)

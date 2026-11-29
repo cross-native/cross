@@ -441,6 +441,9 @@ const SubtargetTable subtargets{
         // Ordinary loads and stores take misaligned addresses, in hardware
         // or through the system's emulation, as Release 6 requires.
         {"unaligned-access", false, true, {"mips1"}, {}},
+        // Partial word loads forward the merge operand before the GPR is
+        // available for ordinary reads.
+        {"load-merge-forwarding", false, false, {"mips1"}, {}},
     },
 };
 
