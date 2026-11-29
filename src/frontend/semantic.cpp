@@ -10321,18 +10321,25 @@ public:
     // its value directly; other operands resume their operation on the pump.
     struct ExpressionOperand {
         Evaluator& evaluator;
-        const Expr& expression;
+        const Expr& root;
         std::optional<EvalValue> value;
         std::optional<EvaluationTask<std::optional<EvalValue>>> task;
 
         bool await_ready() {
             auto& e = evaluator;
-            if (e.resource_exhausted_ || e.context_unavailable_ || !e.step(expression.location)) return true;
-            if (expression.runtime_staged) {
-                e.fail(expression.location,
-                       "the operand of $::runtime is invalid where a translation-time value is required");
-                return true;
+            const Expr* node = &root;
+            for (;;) {
+                if (e.resource_exhausted_ || e.context_unavailable_ || !e.step(node->location)) return true;
+                if (node->runtime_staged) {
+                    e.fail(node->location,
+                           "the operand of $::runtime is invalid where a translation-time value is required");
+                    return true;
+                }
+                if (node->kind != Expr::Kind::Parenthesized) break;
+                node = node->left.get();
+                if (!node) return true;
             }
+            const auto& expression = *node;
             switch (expression.kind) {
             case Expr::Kind::Integer:
                 value = e.integer_literal(expression);
@@ -10341,7 +10348,7 @@ public:
             case Expr::Kind::Name:
                 if (const auto* cell = e.lookup_mutable(expression)) {
                     if (!cell->storage && !cell->value.extra().object) {
-                        if (e.readable_cell(*cell, expression.location)) value = cell->value;
+                        if (e.readable_cell(*cell, expression.location)) value.emplace(cell->value);
                         return true;
                     }
                     task.emplace(e.read_cell_async(*cell, expression.location));
@@ -10499,9 +10506,6 @@ public:
             }
             co_return co_await resolve_pointer_async(clone_expr(expression), expression.type);
         }
-        case Expr::Kind::Parenthesized:
-            if (expression.left) co_return co_await this->expression_async(*expression.left);
-            co_return std::nullopt;
         case Expr::Kind::Cast: {
             std::optional<EvalValue> value;
             if (expression.left) value = co_await this->expression_async(*expression.left);
@@ -12582,6 +12586,11 @@ private:
     }
 
     IntegerType integer_type(const TypePtr& type) const {
+        if (is_integer(type)) {
+            auto& shape = integer_shapes_[static_cast<std::size_t>(type->builtin)];
+            if (!shape.bits) shape = evaluation_integer_type(type, program_.address_bits);
+            return shape;
+        }
         return evaluation_integer_type(type, program_.address_bits);
     }
 
@@ -15993,6 +16002,8 @@ private:
         }
         auto right = (co_await this->expression_async(rhs));
         if (!right) co_return std::nullopt;
+        if (operation != "index" && left->integer_scalar() && right->integer_scalar())
+            co_return integer_binary_value(operation, *left, *right, expression.location);
         if (is_label_type(left->type) || is_label_type(right->type)) {
             if ((operation == "==" || operation == "!=") &&
                 is_label_type(left->type) && is_label_type(right->type)) {
@@ -16077,8 +16088,6 @@ private:
             fail(expression.location, "emitted object addresses cannot be inspected during translation-time evaluation");
             co_return std::nullopt;
         }
-        if (is_integer(left->type) && is_integer(right->type) && !left->floating && !right->floating)
-            co_return integer_binary_value(operation, *left, *right, expression.location);
         co_return co_await scalar_binary_values_async(operation, *left, *right, expression.location);
     }
 
@@ -16513,8 +16522,8 @@ private:
             result = co_await this->expression_async(right);
         } else {
             if (previous_value) {
-                *previous_value = co_await read_cell_async(*destination, designator->location);
-                if (!*previous_value) co_return std::nullopt;
+                if (!readable_cell(*destination, designator->location)) co_return std::nullopt;
+                previous_value->emplace(destination->value);
             }
             result = co_await binary_async(expression, operation.substr(0, operation.size() - 1), left, right);
         }
@@ -18289,6 +18298,7 @@ private:
     std::uint64_t constant_phase_{};
     EvaluationConstantValues::Work* work_{};
     std::unordered_map<std::string, std::optional<Expr::IntegerConstant>> integer_literals_;
+    mutable std::array<IntegerType, static_cast<std::size_t>(BuiltinType::Uptr) + 1> integer_shapes_{};
     std::array<TypePtr, static_cast<std::size_t>(BuiltinType::Label) + 1> integer_value_types_{};
     // The storage of the record value read last, which an assignment from
     // an lvalue compares with its destination.
