@@ -73,6 +73,8 @@ function has a section of its own named after its link name `NAME`
 (`-ffunction-sections`, `[[hot]]`, `[[cold]]`, `[[retain]]`, or a `global`
 generic instance), in `.rodata.NAME` (COFF `.rdata$NAME`), which joins an
 instance's COMDAT group and holds the function's own copy of each constant.
+On Mach-O, a global generic instance's jump tables follow its code within
+the same weak definition's atom and are marked as 32-bit jump-table data.
 The cold part of a function that `-freorder-blocks-and-partition` splits is
 the local function `NAME.cold`, typed and sized like a function, in
 `.text.unlikely.NAME` when the function has a section of its own and in

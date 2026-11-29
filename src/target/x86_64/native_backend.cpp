@@ -21800,8 +21800,11 @@ public:
                         emitted_tables_.push_back(*std::get<machine::SymbolOperand>(op.operands.front()).jump_table);
             stack_usage_ = {};
             emit_function(function);
-            if (literal_pool_.emit(output_, format_, options_, diagnostics_, !emitted_tables_.empty()))
-                emit_jump_tables(function);
+            const bool tables_in_code = entity.mergeable && format_ == ObjectFormat::MachO;
+            if (tables_in_code) emit_jump_tables(function, true);
+            const bool tables_in_pool = !tables_in_code && !emitted_tables_.empty();
+            if (literal_pool_.emit(output_, format_, options_, diagnostics_, tables_in_pool) && tables_in_pool)
+                emit_jump_tables(function, false);
             result.functions.push_back({function.source, output_.str(), stack_usage_});
             output_.str({});
         }
@@ -23022,13 +23025,15 @@ private:
                entity.temperature != hir::FunctionTemperature::Normal;
     }
 
-    void emit_jump_tables(const machine::Function& function) {
+    void emit_jump_tables(const machine::Function& function, bool in_code) {
         if (!emitted_tables_.empty()) output_ << ".p2align 2\n";
         for (const auto index : emitted_tables_) {
             const auto label = jump_table_label(function, index);
+            if (in_code) output_ << ".data_region jt32\n";
             output_ << label << ":\n";
             for (const auto target : function.jump_tables[index].entries)
                 output_ << "\t.long " << block_label(function, target) << '-' << label << '\n';
+            if (in_code) output_ << ".end_data_region\n";
         }
     }
 

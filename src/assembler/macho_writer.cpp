@@ -14,6 +14,7 @@ namespace {
 constexpr std::uint32_t mh_magic_64 = 0xfeedfacf;
 constexpr std::uint32_t mh_object = 1;
 constexpr std::uint32_t mh_subsections_via_symbols = 0x2000;
+constexpr std::uint32_t lc_data_in_code = 0x29;
 constexpr std::uint32_t lc_segment_64 = 0x19;
 constexpr std::uint32_t lc_symtab = 0x2;
 constexpr std::uint32_t lc_dysymtab = 0xb;
@@ -64,7 +65,8 @@ std::vector<std::uint64_t> macho_section_addresses(const Assembler& as) {
 
 std::vector<std::uint8_t> write_macho(Assembler& as,
                                       const std::vector<std::vector<Relocation>>& relocations,
-                                      bool subsections_via_symbols) {
+                                      bool subsections_via_symbols,
+                                      const std::vector<MachDataRegion>& data_regions) {
     const auto& sections = as.sections();
     const auto& symbols = as.symbols();
     if (sections.size() > 255) {
@@ -123,9 +125,42 @@ std::vector<std::uint8_t> write_macho(Assembler& as,
     const auto symbol_count =
         static_cast<std::uint32_t>(locals.size() + externals.size() + undefined.size());
 
+    struct DataEntry {
+        std::uint32_t offset;
+        std::uint16_t length;
+        std::uint16_t kind;
+    };
+    std::vector<DataEntry> data_entries;
+    for (const auto& region : data_regions) {
+        if (!region.end) {
+            as.error(region.location, "missing .end_data_region");
+            return {};
+        }
+        const auto& begin = as.symbol(region.begin);
+        auto offset = as.address(begin);
+        const auto end = as.address(as.symbol(*region.end));
+        const auto base = as.section_address(*begin.section);
+        if (end < offset || base + end > UINT32_MAX) {
+            as.error(region.location, "invalid Mach-O data region bounds");
+            return {};
+        }
+        while (offset < end) {
+            // Each length is 16 bits. Split on a whole table entry.
+            const auto length = static_cast<std::uint16_t>(
+                end - offset <= UINT16_MAX ? end - offset : 0xfffc);
+            data_entries.push_back({static_cast<std::uint32_t>(base + offset), length, region.kind});
+            offset += length;
+        }
+    }
+    std::ranges::sort(data_entries, {}, &DataEntry::offset);
+
     // Sizes and offsets.
     std::uint32_t command_count = 1;
     std::uint32_t command_size = 72 + 80 * static_cast<std::uint32_t>(sections.size());
+    if (!data_entries.empty()) {
+        ++command_count;
+        command_size += 16;
+    }
     if (symbol_count != 0) {
         command_count += 2;
         command_size += 24 + 80;
@@ -144,7 +179,8 @@ std::vector<std::uint8_t> write_macho(Assembler& as,
     std::uint64_t relocation_offset = data_start + file_size;
     std::uint64_t relocation_count = 0;
     for (const auto& list : relocations) relocation_count += list.size();
-    const std::uint64_t symbol_offset = relocation_offset + 8 * relocation_count;
+    const std::uint64_t region_offset = relocation_offset + 8 * relocation_count;
+    const std::uint64_t symbol_offset = region_offset + 8 * data_entries.size();
     const std::uint64_t string_offset = symbol_offset + 16ULL * symbol_count;
 
     ByteWriter out(false);
@@ -193,6 +229,12 @@ std::vector<std::uint8_t> write_macho(Assembler& as,
         out.u32(0);
         next_relocation += 8 * count;
     }
+    if (!data_entries.empty()) {
+        out.u32(lc_data_in_code);
+        out.u32(16);
+        out.u32(region_offset);
+        out.u32(8 * data_entries.size());
+    }
     if (symbol_count != 0) {
         out.u32(lc_symtab);
         out.u32(24);
@@ -238,6 +280,11 @@ std::vector<std::uint8_t> write_macho(Assembler& as,
         }
     }
 
+    for (const auto& entry : data_entries) {
+        out.u32(entry.offset);
+        out.u16(entry.length);
+        out.u16(entry.kind);
+    }
     for (const auto* list : {&locals, &externals, &undefined}) {
         for (const auto& entry : *list) {
             const auto& symbol = symbols[entry.symbol];

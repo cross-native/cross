@@ -303,6 +303,7 @@ struct Assembler::Impl {
     std::optional<SymbolId> coff_definition;
     // Mach-O: `.subsections_via_symbols`.
     bool subsections_via_symbols{};
+    std::vector<MachDataRegion> data_regions;
 
     // Sections ---------------------------------------------------------------
     std::map<std::tuple<std::string, std::uint32_t, std::uint64_t>, SectionId>
@@ -2521,6 +2522,29 @@ bool Assembler::Impl::macho_directive(std::string_view name, Statement& statemen
         expect_end();
         return true;
     }
+    if (name == ".data_region") {
+        if (!data_regions.empty() && !data_regions.back().end) {
+            as.error(statement.location, "nested .data_region");
+            return true;
+        }
+        const auto type = trim_text(cursor.rest());
+        const std::uint16_t kind = type.empty() ? 1 : type == "jt8" ? 2 : type == "jt16" ? 3 :
+                                   type == "jt32" ? 4 : 0;
+        if (kind == 0) as.error(statement.location, "expected jt8, jt16 or jt32 after .data_region");
+        else data_regions.push_back({as.temporary_label(), {}, kind, statement.location});
+        return true;
+    }
+    if (name == ".end_data_region") {
+        expect_end();
+        if (data_regions.empty() || data_regions.back().end) {
+            as.error(statement.location, ".end_data_region without .data_region");
+        } else if (as.symbol(data_regions.back().begin).section != as.current_section()) {
+            as.error(statement.location, "data region must end in its original section");
+        } else {
+            data_regions.back().end = as.temporary_label();
+        }
+        return true;
+    }
     if (name == ".subsections_via_symbols") {
         expect_end();
         subsections_via_symbols = true;
@@ -4661,7 +4685,7 @@ std::vector<std::uint8_t> Assembler::Impl::write() {
     switch (as.object_.format) {
     case Format::Elf: return write_elf_object();
     case Format::Coff: return write_coff(as, relocations, file_symbols);
-    case Format::MachO: return write_macho(as, relocations, subsections_via_symbols);
+    case Format::MachO: return write_macho(as, relocations, subsections_via_symbols, data_regions);
     }
     return {};
 }

@@ -689,7 +689,9 @@ layout pass selects. Short branches whose targets move out of reach relax to
 their near forms. Objects carry `.cfi_*` tables (`.eh_frame` and
 `.debug_frame`), `.loc`/`.file` line tables, and the relocations each format
 needs; Win64 `.seh_*` directives produce `.pdata` and `.xdata`, and Mach-O
-objects honor `.subsections_via_symbols`. Only 64-bit AT&T syntax is
+objects honor `.subsections_via_symbols`. In Mach-O assembly,
+`.data_region` and `.end_data_region` mark inline data. An optional
+`jt8`, `jt16`, or `jt32` identifies the width of jump-table entries. Only 64-bit AT&T syntax is
 accepted: Intel syntax, `.code16` and `.code32`, the APX and AVX10 encodings,
 and `.reloc` are rejected, and an unknown mnemonic is an error.
 

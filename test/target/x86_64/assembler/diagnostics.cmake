@@ -47,4 +47,7 @@ case(macho_frame_label "_f:\n\t.cfi_startproc\n\t.globl _g\n_g:\n\tretq\n\t.cfi_
      x86_64-apple-darwin)
 case(macho_long_zerofill "\t.zerofill __DATA,__seventeen_chars,_buffer,64"
      "at most 16 characters" x86_64-apple-darwin)
+case(macho_nested_region ".data_region jt32\n.data_region" "nested .data_region" x86_64-apple-darwin)
+case(macho_open_region ".data_region" "missing .end_data_region" x86_64-apple-darwin)
+case(macho_stray_region_end ".end_data_region" "without .data_region" x86_64-apple-darwin)
 message(STATUS "diagnostics checks passed")
