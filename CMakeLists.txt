@@ -12769,7 +12769,7 @@ if(BUILD_TESTING)
         set_tests_properties(cross_${arch}_linker_properties PROPERTIES SKIP_RETURN_CODE 77
             LABELS "check.runtime;arch.${arch};feature.linker;feature.object")
     endforeach()
-    foreach(family IN ITEMS static tls pie options)
+    foreach(family IN ITEMS static tls pie options ifunc)
         add_test(NAME cross_x86_64_linker_${family}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/x86_64/linker/check.py"
                     $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> ${family}

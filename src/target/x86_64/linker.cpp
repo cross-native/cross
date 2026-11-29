@@ -40,14 +40,13 @@ bool uses_got_base(const InputSection& section, const Relocation& rel) {
 
 enum class Direct { None, Load, Call, Jump, Immediate };
 
-Direct direct_form(const RelocationContext& view, const Relocation& rel) {
+Direct direct_form(const RelocationContext& view, const Relocation& rel, const linker::SymbolValue& symbol) {
     if ((rel.type != r_x86_64_gotpcrelx && rel.type != r_x86_64_rex_gotpcrelx) || rel.addend != -4)
         return Direct::None;
     const auto& bytes = view.section().data;
     const auto at = rel.offset;
     if (at < 2 || at > bytes.size() || bytes.size() - at < 4 || (bytes[at - 1] & 0xc7) != 5)
         return Direct::None;
-    const auto symbol = view.symbol(rel.symbol.value);
     if (symbol.undefined || symbol.removed || symbol.merge) return Direct::None;
     const auto op = bytes[at - 2], modrm = bytes[at - 1];
     if (!view.position_independent() || !symbol.absolute) {
@@ -76,6 +75,13 @@ const void* symbol_key(const InputSection& section, std::uint32_t index) {
     const auto& entry = section.file->symbols[index];
     if (entry.global) return entry.global;
     return &entry;
+}
+
+bool ifunc_reference(const InputSection& section, const Relocation& rel) {
+    if (!rel.symbol.value || !section.alloc() || rel.type == r_x86_64_none ||
+        rel.type == r_x86_64_size32 || rel.type == r_x86_64_size64) return false;
+    const auto& entry = section.file->symbols[rel.symbol.value];
+    return entry.global ? entry.global->defined() && entry.global->type == 10 : entry.type == 10;
 }
 
 class X86Linker final : public linker::Target {
@@ -119,22 +125,51 @@ public:
     }
 
     std::vector<std::unique_ptr<InputSection>> create_sections(std::span<InputSection* const> sections) override {
+        std::vector<std::unique_ptr<InputSection>> result;
+        const auto make = [&](const InputSection& use, std::string name, std::uint32_t type,
+                              std::uint64_t flags, unsigned alignment, unsigned entry_size) {
+            auto section = std::make_unique<InputSection>();
+            section->file = use.file;
+            section->name = std::move(name);
+            section->type = type;
+            section->flags = elf::shf_alloc | flags;
+            section->alignment = alignment;
+            section->entry_size = entry_size;
+            auto* ptr = section.get();
+            result.push_back(std::move(section));
+            return ptr;
+        };
         for (auto* section : sections) {
             for (const auto& rel : section->relocations) {
-                if (!got_entry(rel.type) && !uses_got_base(*section, rel)) continue;
-                auto got = std::make_unique<InputSection>();
-                got->file = section->file;
-                got->name = ".got";
-                got->flags = elf::shf_alloc | elf::shf_write;
-                got->alignment = got->entry_size = 8;
-                got_ = got.get();
-                std::vector<std::unique_ptr<InputSection>> result;
-                result.push_back(std::move(got));
-                return result;
+                if (!got_ && (got_entry(rel.type) || uses_got_base(*section, rel)))
+                    got_ = make(*section, ".got", elf::sht_progbits, elf::shf_write, 8, 8);
+                if (!iplt_ && ifunc_reference(*section, rel)) {
+                    iplt_ = make(*section, ".iplt", elf::sht_progbits, elf::shf_execinstr, 16, 16);
+                    igot_ = make(*section, ".igot.plt", elf::sht_progbits, elf::shf_write, 8, 8);
+                    irela_ = make(*section, ".rela.iplt", elf::sht_rela, elf::shf_info_link, 8, 24);
+                }
             }
         }
-        return {};
+        return result;
     }
+    InputSection* iplt_relocations() const override { return irela_; }
+    InputSection* iplt_got() const override { return igot_; }
+
+    void size_sections(std::span<InputSection* const> sections) override {
+        if (!iplt_) return;
+        for (auto* section : sections) {
+            for (const auto& rel : section->relocations) {
+                if (ifunc_reference(*section, rel) &&
+                    ifunc_slots_.emplace(symbol_key(*section, rel.symbol.value), resolvers_.size()).second)
+                    resolvers_.push_back({section, rel.symbol.value});
+            }
+        }
+        for (auto* section : {iplt_, igot_, irela_}) {
+            section->size = resolvers_.size() * section->entry_size;
+            section->data.resize(section->size);
+        }
+    }
+
     std::vector<std::pair<std::string, InputSection*>> created_symbols() const override {
         if (got_) return {{"_GLOBAL_OFFSET_TABLE_", got_}};
         return {};
@@ -149,7 +184,7 @@ public:
                 const auto view = context(*section);
                 for (const auto& rel : section->relocations) {
                     if (uses_got_base(*section, rel)) needs_base_ = true;
-                    if (!got_entry(rel.type) || direct_form(*view, rel) != Direct::None) continue;
+                    if (!got_entry(rel.type) || direct_form(*view, rel, callable_symbol(*view, rel.symbol.value)) != Direct::None) continue;
                     if (slots_.emplace(symbol_key(*section, rel.symbol.value), entries_.size()).second)
                         entries_.push_back({section, rel.symbol.value});
                 }
@@ -177,10 +212,38 @@ public:
         return count;
     }
     void fill_sections(std::span<InputSection* const>, const linker::ContextFactory& context) override {
+        if (!resolvers_.empty()) {
+            const auto table = context(*irela_);
+            if (!irela_->included() || !irela_->output || !iplt_->included() || !iplt_->output ||
+                !igot_->included() || !igot_->output) {
+                table->error(0, "indirect functions require .iplt, .igot.plt and .rela.iplt");
+                return;
+            }
+            const auto plt = context(*iplt_);
+            const auto got = context(*igot_);
+            for (std::size_t i = 0; i < resolvers_.size(); ++i) {
+                const auto& entry = resolvers_[i];
+                const auto slot = got->place(i * 8);
+                const auto at = i * 16;
+                // ENDBR64; jmp *slot(%rip). The entry is also callable
+                // through function pointers on an IBT-enabled machine.
+                const auto displacement = static_cast<std::int64_t>(slot - plt->place(at + 10));
+                if (!std::in_range<std::int32_t>(displacement)) {
+                    plt->error(at, "indirect function GOT slot is out of RIP-relative range");
+                    continue;
+                }
+                store(iplt_->data, at, 0x25fffa1e0ff3ULL, 6);
+                store(iplt_->data, at + 6, static_cast<std::uint32_t>(displacement), 4);
+                std::fill_n(iplt_->data.data() + at + 10, 6, 0x90);
+                store(irela_->data, i * 24, slot, 8);
+                store(irela_->data, i * 24 + 8, 37, 8); // R_X86_64_IRELATIVE
+                store(irela_->data, i * 24 + 16, context(*entry.section)->symbol(entry.symbol).value, 8);
+            }
+        }
         for (std::size_t i = 0; i < entries_.size(); ++i) {
             const auto& entry = entries_[i];
             const auto view = context(*entry.section);
-            const auto symbol = view->symbol(entry.symbol);
+            const auto symbol = callable_symbol(*view, entry.symbol);
             const auto value = symbol.merge ? view->merged(*symbol.merge, 0) : symbol.value;
             store(got_->data, 8 * i, value, 8);
             if (view->position_independent() && moves(symbol))
@@ -191,6 +254,19 @@ public:
     void relocate(const RelocationContext& view, std::span<std::uint8_t> bytes) const override;
 
 private:
+    linker::SymbolValue callable_symbol(const RelocationContext& view, std::uint32_t index) const {
+        auto symbol = view.symbol(index);
+        if (iplt_ && iplt_->output && view.section().alloc()) {
+            const auto slot = ifunc_slots_.find(symbol_key(view.section(), index));
+            if (slot != ifunc_slots_.end()) symbol.value = view.merged(*iplt_, slot->second * 16);
+        }
+        return symbol;
+    }
+    InputSection* iplt_{};
+    InputSection* igot_{};
+    InputSection* irela_{};
+    std::map<const void*, std::size_t> ifunc_slots_;
+    std::vector<GotEntry> resolvers_;
     InputSection* got_{};
     bool needs_base_{};
     std::map<const void*, std::size_t> slots_;
@@ -302,15 +378,7 @@ void X86Linker::relocate(const RelocationContext& view, std::span<std::uint8_t> 
     for (const auto& rel : section.relocations) {
         if (rel.type == r_x86_64_none) continue;
         const auto at = rel.offset;
-        const auto symbol = view.symbol(rel.symbol.value);
-        if (rel.symbol.value) {
-            const auto& entry = section.file->symbols[rel.symbol.value];
-            constexpr unsigned stt_gnu_ifunc = 10;
-            if ((entry.global ? entry.global->type : entry.type) == stt_gnu_ifunc) {
-                view.error(at, "GNU indirect functions require resolver relocations");
-                continue;
-            }
-        }
+        const auto symbol = callable_symbol(view, rel.symbol.value);
         const auto addend = static_cast<std::uint64_t>(rel.addend);
         const auto place = view.place(at);
         const auto got = got_ && got_->output ? got_->output->address + got_->offset : 0;
@@ -349,7 +417,7 @@ void X86Linker::relocate(const RelocationContext& view, std::span<std::uint8_t> 
         case r_x86_64_plt32:
         case r_x86_64_pc16:
         case r_x86_64_pc8:
-            if (pie && !moves(symbol) && !symbol.removed) {
+            if (pie && !moves(symbol) && !symbol.removed && !(symbol.undefined && rel.type == r_x86_64_plt32)) {
                 view.error(at, "PC-relative reference to a fixed address in a position-independent executable");
                 continue;
             }
@@ -408,7 +476,7 @@ void X86Linker::relocate(const RelocationContext& view, std::span<std::uint8_t> 
         case r_x86_64_gotpcrel:
         case r_x86_64_gotpcrelx:
         case r_x86_64_rex_gotpcrelx: {
-            const auto form = direct_form(view, rel);
+            const auto form = direct_form(view, rel, symbol);
             signed_field = true;
             if (form != Direct::None) {
                 value -= place;
@@ -470,8 +538,11 @@ std::string X86Linker::default_script(linker::OutputKind kind) const {
         return "SECTIONS { .text : { *(.text) } .rodata : { *(.rodata) } .eh_frame : { KEEP(*(.eh_frame)) }"
                " .tdata : { *(.tdata) } .tbss : { *(.tbss) } .data : { *(.data) } .bss : { *(.bss) } }";
     const auto base = std::to_string(*separate_code_base(kind));
+    const std::string iplt_rela = kind == linker::OutputKind::Executable ?
+        "  .rela.plt : { *(.rela.plt) PROVIDE_HIDDEN (__rela_iplt_start = .); *(.rela.iplt)"
+        " PROVIDE_HIDDEN (__rela_iplt_end = .); }" : "  .rela.plt : { *(.rela.plt .rela.iplt) }";
     return "SECTIONS {\n PROVIDE (__executable_start = SEGMENT_START(\"text-segment\", " + base + "));\n"
-           " . = SEGMENT_START(\"text-segment\", " + base + ") + SIZEOF_HEADERS;\n" + R"ld(
+           " . = SEGMENT_START(\"text-segment\", " + base + "); PROVIDE_HIDDEN (__ehdr_start = .); . += SIZEOF_HEADERS;\n" + R"ld(
   .note.gnu.property : { *(.note.gnu.property) }
   .note.gnu.build-id : { *(.note.gnu.build-id) }
   .hash : { *(.hash) }
@@ -479,8 +550,10 @@ std::string X86Linker::default_script(linker::OutputKind kind) const {
   .dynsym : { *(.dynsym) }
   .dynstr : { *(.dynstr) }
   .rela.dyn : { *(.rela.dyn) }
+)ld" + iplt_rela + R"ld(
   . = ALIGN(CONSTANT(MAXPAGESIZE));
   .init : { KEEP(*(.init)) } =0x90
+  .plt : { *(.plt .iplt) }
   .text : { *(.text.unlikely .text.unlikely.*) *(.text.exit .text.exit.*)
             *(.text.startup .text.startup.*) *(.text.hot .text.hot.*) *(SORT(.text.sorted.*))
             *(.text .stub .text.* .gnu.linkonce.t.*) } =0x90

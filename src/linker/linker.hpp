@@ -280,6 +280,9 @@ public:
         std::span<InputSection* const> /*sections*/) {
         return {};
     }
+    // Resolver relocations and the GOT slots they initialize at startup.
+    virtual InputSection* iplt_relocations() const { return nullptr; }
+    virtual InputSection* iplt_got() const { return nullptr; }
     // Symbols at the start of created sections, such as MIPS
     // _GLOBAL_OFFSET_TABLE_, which the link defines hidden unless an input
     // defines them.

@@ -256,6 +256,16 @@ bool Link::write_executable() {
     link_to(dynamic_symbols_, dynamic_strings_, 1);
     link_to(dynamic_relocations_, dynamic_symbols_, 0);
 
+    if (const auto* rel = target_->iplt_relocations(); rel && rel->output && rel->output->index) {
+        const auto* got = target_->iplt_got();
+        auto& header = sections[rel->output->index - 1];
+        if (got && got->output) {
+            header.flags |= elf::shf_info_link;
+            header.info = got->output->index;
+        }
+        if (dynamic_symbols_ && dynamic_symbols_->output) header.link = dynamic_symbols_->output->index;
+    }
+
     const bool wide = object_.elf64;
     assembler::ByteWriter symtab(object_.big_endian);
     assembler::StringTable strings;

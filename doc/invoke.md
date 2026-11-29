@@ -1250,6 +1250,14 @@ linker writes System V and GNU hash tables linked to `.dynsym` and tags
 them with `DT_HASH` and `DT_GNU_HASH`. Its default program headers include
 `PT_PHDR` when a load segment maps the header table. AArch64 and x86-64 objects link this way.
 
+**x86-64 indirect functions.** A call or function pointer to a defined
+`STT_GNU_IFUNC` uses a callable PLT entry backed by a writable GOT slot.
+Each `R_X86_64_IRELATIVE` record names the slot and gives the resolver
+address as its addend. Startup calls the resolver and stores its return
+value in the slot before the program calls the function. The default
+static executable script supplies `__rela_iplt_start` and `__rela_iplt_end`
+when referenced. Static PIE exposes the records through `DT_JMPREL`.
+
 **Compressed debug sections.** For `SHF_COMPRESSED` input, `ld` expands
 an `ELFCOMPRESS_ZLIB` section to its original size and alignment before
 applying relocations. Both final and partial links write it uncompressed.

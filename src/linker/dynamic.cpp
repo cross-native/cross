@@ -80,6 +80,10 @@ void Link::create_dynamic_sections() {
 }
 
 void Link::size_dynamic_relocations(std::size_t count) {
+    const auto* iplt = target_->iplt_relocations();
+    dynamic_->size = dynamic_->entry_size * (dynamic_tags + (options_.allow_textrel ? 2 : 0) +
+                                              (iplt && iplt->size ? 3 : 0));
+    dynamic_->data.resize(dynamic_->size);
     relative_count_ = count;
     dynamic_relocations_->size = count * dynamic_relocations_->entry_size;
     dynamic_relocations_->data.assign(dynamic_relocations_->size, 0);
@@ -152,6 +156,11 @@ void Link::write_dynamic_sections() {
     if (options_.allow_textrel) {
         tags.emplace_back(22, 0); // DT_TEXTREL
         tags.emplace_back(30, 4); // DT_FLAGS, DF_TEXTREL
+    }
+    if (const auto* iplt = target_->iplt_relocations(); iplt && iplt->size) {
+        tags.emplace_back(23, address_of(iplt)); // DT_JMPREL
+        tags.emplace_back(2, iplt->size);        // DT_PLTRELSZ
+        tags.emplace_back(20, dt_rela);          // DT_PLTREL
     }
     tags.emplace_back(dt_null, 0);
     at = 0;

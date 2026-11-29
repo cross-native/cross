@@ -182,3 +182,33 @@ if case == "options":
     run(linker, "-T", "image.ld", "main=common.o", "-o", "app=raw", "-o", "grouped")
     run(work / "grouped")
     assert (work / "raw").read_bytes().startswith(sections("grouped")["app.text"][1])
+
+if case == "ifunc":
+    gas = shutil.which("as")
+    if not gas:
+        sys.exit(77)
+    run(gas, src / "ifunc.s", "-o", "ifunc.o")
+    for ld in (linker, *references):
+        for opts in ([], ["--gc-sections"]):
+            run(ld, *opts, "ifunc.o", "-o", "image")
+            run(work / "image")
+            rows = run("llvm-readelf", "-Wr", "image").decode()
+            assert "R_X86_64_IRELATIVE" in rows
+            syms = symbols("image")
+            assert syms["__rela_iplt_end"] - syms["__rela_iplt_start"] == 24 * rows.count("R_X86_64_IRELATIVE")
+
+    gcc = shutil.which("gcc")
+    if gcc:
+        def library(name):
+            return Path(run(gcc, "-print-file-name=" + name).decode().strip())
+        archives = [library(name) for name in ("libgcc.a", "libgcc_eh.a", "libc.a")]
+        for pie in (False, True):
+            head = [library(name) for name in (("rcrt1.o", "crti.o", "crtbeginS.o") if pie else
+                                               ("crt1.o", "crti.o", "crtbeginT.o"))]
+            tail = [library(name) for name in (("crtendS.o", "crtn.o") if pie else ("crtend.o", "crtn.o"))]
+            if not all(path.is_file() for path in [*head, *archives, *tail]):
+                continue
+            run(gcc, "-fPIE" if pie else "-fno-pie", "-O2", "-c", src / "ifunc.c", "-o", "main.o")
+            run(linker, *(["-pie"] if pie else []), *head, "main.o", "--start-group", *archives,
+                "--end-group", *tail, "-o", "glibc")
+            run(work / "glibc")
