@@ -1598,11 +1598,13 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     std::vector<std::string> preprocessed;
     std::vector<std::vector<std::filesystem::path>> dependencies;
     std::vector<const SourceFile*> preprocessed_sources;
+    diagnostics.defer_warning_errors(options.emit != EmitKind::Preprocess &&
+                                     options.dependency_mode != DependencyMode::Only);
     if (!preprocess_inputs(options, sources, diagnostics, preprocessed, dependencies,
                            preprocessed_sources, true)) return 1;
     const auto modules = module_outputs(options, diagnostics);
     if (diagnostics.errors() != 0) return 1;
-    if (!emit_dependencies(options, dependencies, true, diagnostics, modules)) return 1;
+    if (!diagnostics.failed() && !emit_dependencies(options, dependencies, true, diagnostics, modules)) return 1;
     if (options.dependency_mode == DependencyMode::Only) return 0;
     if (options.emit == EmitKind::Preprocess) {
         std::ostringstream joined;
@@ -2038,6 +2040,8 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     for (auto& group : groups)
         if (!analyze(*group)) return 1;
     if (groups.size() > 1 && !check_group_symbols(groups, diagnostics)) return 1;
+    diagnostics.defer_warning_errors(false);
+    if (diagnostics.failed()) return 1;
 
     // $::eval items run in command-line order of their units, then in
     // source order.

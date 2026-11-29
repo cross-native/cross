@@ -664,3 +664,52 @@ global u32 negative() { switch (-1i8) { case -1: return 2; } }
 global u32 spins() { while (!0) {} }
 global u32 boolean(in bool b) { switch (b) { case 0: return 1; case 1: return 2; } }
 ]=] -Wreturn-type)
+
+# Promotions leave valid source for later frontend checks. The evaluation
+# items, their named output, and code generation require analysis to succeed.
+set(stages [=[
+#warning boundary
+global u8 narrow(in u32 n) {
+    u32 spare;
+    return n;
+}
+$::eval($::io::write("-", "ran-item"));
+$::eval($::io::write("marker", "ran-item"));
+]=])
+set(marker "${OUTPUT}/stage-marker")
+expect_error(stages "${stages}" "stages.x:1:1: error: #warning boundary \\[-Werror=cpp\\]"
+    -Wall -Wconversion -Werror -o "marker=${marker}")
+foreach(diagnostic
+        "stages.x:3:9: error: unused variable 'spare' \\[-Werror=unused-variable\\]"
+        "stages.x:4:12: error: conversion from 'u32' to 'u8' may change value \\[-Werror=conversion\\]")
+    if(NOT err MATCHES "${diagnostic}")
+        message(FATAL_ERROR "stages: missing '${diagnostic}'\n${err}")
+    endif()
+endforeach()
+string(REGEX MATCHALL ": error:" reports "${err}")
+list(LENGTH reports total)
+if(NOT total EQUAL 3 OR err MATCHES "ran-item" OR EXISTS "${marker}" OR EXISTS "${OUTPUT}/stages.s")
+    message(FATAL_ERROR "stages: expected three promotions and no output\n${err}")
+endif()
+expect_error(stages_one "${stages}" "stages_one.x:3:9: error: unused variable" -Werror=unused-variable
+    -Wconversion -o "marker=${marker}")
+if(NOT err MATCHES "stages_one.x:4:12: warning: conversion" OR err MATCHES "ran-item" OR EXISTS "${marker}")
+    message(FATAL_ERROR "stages_one: continue past a selective promotion\n${err}")
+endif()
+expect_error(stages_invalid "#error invalid\n${stages}" "stages_invalid.x:1:1: error: #error invalid"
+    -Wall -Wconversion -Werror -o "marker=${marker}")
+if(err MATCHES "unused variable|conversion from|ran-item" OR EXISTS "${marker}")
+    message(FATAL_ERROR "stages_invalid: a preprocessing error reached analysis\n${err}")
+endif()
+set(invalid_body [=[
+global u8 narrow(in u32 n) {
+    u32 spare;
+    [[fallthrough]];
+    return n;
+}
+]=])
+expect_error(stages_invalid_body "${invalid_body}"
+    "stages_invalid_body.x:3:7: error: a fallthrough statement must precede" -Wall -Wconversion -Werror)
+if(err MATCHES "conversion from" OR NOT err MATCHES "stages_invalid_body.x:2:9: error: unused variable")
+    message(FATAL_ERROR "stages_invalid_body: expected the source checks only\n${err}")
+endif()

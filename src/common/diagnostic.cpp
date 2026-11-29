@@ -88,6 +88,7 @@ void Diagnostics::report(DiagnosticLevel level, SourceLocation location,
     }
     if (policy_.all_errors) {
         promoted_ = true;
+        ++warning_errors_;
         emit(DiagnosticLevel::Error, location, std::string(message) + " [-Werror]");
         return;
     }
@@ -105,7 +106,10 @@ void Diagnostics::warning(Warning warning, SourceLocation location,
     }
     const auto name = warning_name(warning);
     const bool error = policy_.error[index].value_or(policy_.all_errors);
-    if (error && !policy_.error[index]) promoted_ = true;
+    if (error) {
+        ++warning_errors_;
+        if (!policy_.error[index]) promoted_ = true;
+    }
     emit(error ? DiagnosticLevel::Error : DiagnosticLevel::Warning, location,
          std::string(message) + (error ? " [-Werror=" : " [-W") + std::string(name) + "]");
 }

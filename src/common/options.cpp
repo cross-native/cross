@@ -1524,7 +1524,7 @@ WarningPolicy warning_policy(const CompilerOptions& options) {
 void report_warning_summary(const CompilerOptions& options, Diagnostics& diagnostics) {
     if (diagnostics.promoted_warnings())
         diagnostics.command_note("all warnings being treated as errors");
-    if (diagnostics.errors() == 0 && diagnostics.warnings() == 0) return;
+    if (!diagnostics.failed() && diagnostics.warnings() == 0) return;
     for (const auto& option : options.ignored_warning_options) {
         diagnostics.command_note("unrecognized command-line option '" + option +
                                  "' may have been intended to silence earlier diagnostics");

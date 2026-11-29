@@ -529,7 +529,10 @@ and enables them, and `-Wno-error=NAME` keeps a warning a warning under
 `-Werror`. `-w` reports no warnings. A profile may set warnings, such as
 `w.all = true` ([models.md](models.md#option-properties)), and
 `--print-options=warning` lists every warning option with its value and the
-groups that enable it.
+groups that enable it. A warning promoted during preprocessing or source
+analysis permits the remaining frontend checks on valid input. The compiler
+then stops before running file-scope `$::eval` items or generating code. A
+source error still stops any stage that requires valid input.
 
 An unknown `-WNAME` is an error. As in GCC, an unknown `-Wno-NAME` is accepted
 and noted only when the compilation reports a diagnostic that it may have been

@@ -114,7 +114,13 @@ public:
     // Whether -Werror made a warning an error.
     [[nodiscard]] bool promoted_warnings() const { return promoted_; }
 
-    [[nodiscard]] unsigned errors() const { return errors_; }
+    // Source analysis can continue after a warning promoted on valid input.
+    // Output and evaluation-item gates always consult the complete count.
+    void defer_warning_errors(bool defer) { defer_warning_errors_ = defer; }
+    [[nodiscard]] bool failed() const { return errors_ != 0; }
+    [[nodiscard]] unsigned errors() const {
+        return defer_warning_errors_ ? errors_ - warning_errors_ : errors_;
+    }
     [[nodiscard]] unsigned warnings() const { return warnings_; }
 
 private:
@@ -130,6 +136,8 @@ private:
     std::set<std::tuple<const SourceFile*, std::size_t, std::string>> reported_;
     unsigned errors_{};
     unsigned warnings_{};
+    unsigned warning_errors_{};
+    bool defer_warning_errors_{};
     bool promoted_{};
     // Notes after a warning that was not reported are dropped with it.
     bool suppress_notes_{};
