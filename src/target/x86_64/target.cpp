@@ -1021,6 +1021,8 @@ std::vector<InstructionCostEntry> declared_instructions() {
 TargetInfo with_instruction_costs(TargetInfo info) {
     set_instruction_costs(info, declared_instructions());
     info.integrated_assembler = &x86_64::assemble;
+    info.max_source_integer_vector_lane_bits = 64;
+    info.supports_manual_variadic_parameters = true;
     info.cost_model.register_pressure = register_pressure;
     info.cost_model.memory_access = memory_access_instructions;
     info.cost_model.indexed_displacement = [](std::uint64_t scale, std::int64_t bytes) {

@@ -1070,6 +1070,10 @@ struct TargetInfo {
     // (mir::ManagedSlot::rounded_alignment), instead of a frame that the
     // prologue realigns.
     bool round_overaligned_locals{};
+    // A missing source lane limit leaves lane legality to the backend.
+    std::optional<unsigned> max_source_integer_vector_lane_bits{};
+    // Whether named variadic arguments may overlay their automatic locations.
+    bool supports_manual_variadic_parameters{};
 
     [[nodiscard]] bool matches(std::string_view triple) const;
     // The address width of `triple`'s objects; 0 when no prefix matches.

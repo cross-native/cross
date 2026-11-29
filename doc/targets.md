@@ -1268,8 +1268,9 @@ allocation checks its bound and size and traps on an invalid bound or overflow.
 `cc` reports the following with an error at their source location instead:
 `f80` and `f128` values, floating-point values without the `fp` extension
 (`-mno-fp`), vectors without the `simd` extension and vectors other than
-64- and 128-bit ones of two or more integer, `f32`, or `f64` lanes (binary
-operators promote more than four 8- or 16-bit lanes to such vectors),
+64- and 128-bit ones of two or more lanes of up to 64-bit integers, `f32`,
+or `f64` (binary operators promote more than four 8- or 16-bit lanes to
+such vectors),
 `[[naked]]` functions, manual register locations of parameters and results,
 an object aligned to more than 16 bytes that an `out` or `inout` argument or
 a record parameter passes in its cell (other locals take rounded addresses

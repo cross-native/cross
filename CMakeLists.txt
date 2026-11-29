@@ -1116,6 +1116,14 @@ if(BUILD_TESTING)
                      -P "${CMAKE_SOURCE_DIR}/test/frontend/meta_switch_checks.cmake")
     set_tests_properties(cross_meta_switch_checks PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;frontend;feature.meta;feature.control")
+    add_test(NAME cross_target_source_capabilities
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DLANES=${CMAKE_SOURCE_DIR}/test/backend/native/vector/wide_integer_lanes.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/target-source-capabilities
+                -P "${CMAKE_SOURCE_DIR}/test/frontend/target_source_capabilities.cmake")
+    set_tests_properties(cross_target_source_capabilities PROPERTIES
+        LABELS "check.compile;arch.x86_64;arch.aarch64;arch.mips;frontend;feature.abi;feature.variadic;feature.vector")
     add_test(NAME cross_meta_operator_checks
              COMMAND "${CMAKE_COMMAND}"
                      -DCC=$<TARGET_FILE:cross_cc>

@@ -350,15 +350,17 @@ public:
             if (!source || !visited.insert(source.get()).second) return;
             if (source->array_bound) retained_bounds.push_back(source->array_bound.get());
             if (source->vector_bound) retained_bounds.push_back(source->vector_bound.get());
-            if (target_.architecture == "x86-64" &&
-                source->kind == cross::Type::Kind::Vector && source->element &&
-                source->element->kind == cross::Type::Kind::Builtin &&
-                (source->element->builtin == BuiltinType::I128 ||
-                 source->element->builtin == BuiltinType::U128)) {
-                const auto location = source->vector_bound
-                    ? source->vector_bound->location : fallback;
-                diagnostics_.error(location,
-                    "x86-64 does not support 128-bit integer vector lanes");
+            if (target_.max_source_integer_vector_lane_bits &&
+                source->kind == cross::Type::Kind::Vector && is_integer(source->element)) {
+                const auto& lane = source->element;
+                const auto bits = lane->builtin == BuiltinType::Iptr || lane->builtin == BuiltinType::Uptr
+                    ? module_.address_bits : type_bits(lane);
+                if (bits > *target_.max_source_integer_vector_lane_bits) {
+                    const auto location = source->vector_bound
+                        ? source->vector_bound->location : fallback;
+                    diagnostics_.error(location, std::string(target_.architecture) +
+                        " does not support " + std::to_string(bits) + "-bit integer vector lanes");
+                }
             }
             for (const auto& request : source->alignment_requests) retained_bounds.push_back(request.get());
             if (source->pending_address_space) {
@@ -2006,11 +2008,10 @@ private:
                             parameter.location,
                             "every fixed parameter of a variadic function must use 'in'");
                     }
-                    if (target_.architecture != "x86-64" && parameter.physical_location &&
-                        *parameter.physical_location != "auto") {
-                        diagnostics_.error(
-                            parameter.location,
-                            "bootstrap variadic lowering requires automatic fixed-parameter locations");
+                    if (!target_.supports_manual_variadic_parameters &&
+                        !automatic(parameter.physical_location)) {
+                        diagnostics_.error(parameter.location, std::string(target_.architecture) +
+                            " variadic interfaces require automatic fixed-parameter locations");
                     }
                 }
                 if (!selected_abi || !selected_abi->variadic_supported) {
