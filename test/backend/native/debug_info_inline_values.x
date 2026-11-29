@@ -19,3 +19,6 @@ global u32 entry(in u32 seed) {
     u32 first = outer(seed);
     return first + outer(seed + 10);
 }
+
+// Taking the address keeps the out-of-line definition beside the two copies.
+global u32 (*volatile saved_leaf)(in u32) = &leaf;

@@ -28,4 +28,15 @@ assert info.count("DW_TAG_inlined_subroutine") == 4
 for name, tag in [("base", "formal_parameter"), ("shifted", "variable"),
                   ("value", "formal_parameter"), ("adjusted", "variable")]:
     pattern = rf'DW_TAG_{tag}\n\s+DW_AT_abstract_origin\s+\(0x[0-9a-f]+ "{name}"\)\n\s+DW_AT_location'
-    assert len(re.findall(pattern, info)) == 2, (arch, name)
+    assert len(re.findall(pattern, info)) == (3 if name == "value" or name == "adjusted" else 2), (arch, name)
+
+# All three concrete instances refer to the same function declaration.
+instances = re.split(r"\n0x[0-9a-f]+:", info)[1:]
+origins = {tag: [] for tag in ("DW_TAG_subprogram", "DW_TAG_inlined_subroutine")}
+for die in instances:
+    tag = die.strip().splitlines()[0]
+    origin = re.search(r'DW_AT_abstract_origin\s+\((0x[0-9a-f]+) "[^"]*leaf"\)', die)
+    if origin and tag in origins:
+        origins[tag].append(origin[1])
+bodies, copies = origins.values()
+assert len(bodies) == 1 and copies == bodies * 2, (arch, origins)

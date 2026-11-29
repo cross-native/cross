@@ -1344,6 +1344,7 @@ std::string DebugInfo::finish(std::string assembly) {
         std::map<std::uint32_t, std::size_t> locals;
     };
     std::unordered_map<std::uint32_t, AbstractScopes> abstract_scopes;
+    std::set<std::uint32_t> needed_abstracts;
     using BlockOrigin = std::pair<hir::FunctionId, std::size_t>;
     std::unordered_map<const Scope*, BlockOrigin> block_origins;
     for (const auto& function : functions_) {
@@ -1353,7 +1354,9 @@ std::string DebugInfo::finish(std::string assembly) {
         for (std::size_t id = 1; id < tree.nodes.size(); ++id) {
             const auto& node = tree.nodes[id];
             if (node.site) {
-                block_origins.emplace(&node, BlockOrigin{body->inline_sites[node.site->value].callee, 0});
+                const auto callee = body->inline_sites[node.site->value].callee;
+                if (!node.ranges.empty()) needed_abstracts.insert(callee.value);
+                block_origins.emplace(&node, BlockOrigin{callee, 0});
             } else if (const auto parent = block_origins.find(&tree.nodes[node.parent]); parent != block_origins.end()) {
                 const auto [callee, enclosing] = parent->second;
                 auto& blocks = abstract_scopes[callee.value];
@@ -1422,6 +1425,11 @@ std::string DebugInfo::finish(std::string assembly) {
         scopes.add(path, std::move(die));
         return label;
     };
+    // Out-of-line bodies can precede their callers.
+    for (const auto id : needed_abstracts) (void)abstract(hir::FunctionId{id});
+    const auto add_origin = [&](Die& die, const std::string& label) {
+        die.attributes.push_back({dw::at_abstract_origin, dw::form_ref4, writer.reference(label)});
+    };
     const auto alias_die = [&](const TypeRequirement& alias, const std::string& name) {
         Die die{dw::tag_typedef, {}, {}};
         describe_variable(die, name, alias.location, module_.intern_type(alias.type));
@@ -1457,10 +1465,16 @@ std::string DebugInfo::finish(std::string assembly) {
                         item.attributes.push_back({dw::at_call_column, dw::form_udata, udata(place->column)});
                     }
                 } else {
-                    if (const auto at = block_origins.find(&node); at != block_origins.end() &&
-                        inline_locals.contains(at->second.first.value))
-                        item.attributes.push_back({dw::at_abstract_origin, dw::form_ref4,
-                            writer.reference(abstract_block(at->second.first, at->second.second))});
+                    if (const auto at = block_origins.find(&node); at != block_origins.end()) {
+                        const auto [callee, id] = at->second;
+                        if (inline_locals.contains(callee.value))
+                            add_origin(item, abstract_block(callee, id));
+                    } else if (abstracts.contains(function.source.value) && inline_locals.contains(function.source.value)) {
+                        const auto& layout = abstract_scopes.at(function.source.value);
+                        const auto block = layout.at.find({node.begin.file, node.begin.offset});
+                        if (block != layout.at.end())
+                            add_origin(item, abstract_block(function.source, block->second));
+                    }
                     add_ranges(item, ranges);
                 }
                 for (const auto* alias : node.aliases) item.children.push_back(alias_die(*alias, alias->name));
@@ -1476,6 +1490,9 @@ std::string DebugInfo::finish(std::string assembly) {
                     const auto callee = body.inline_sites[var.inline_site->value].callee;
                     child.attributes.push_back({dw::at_abstract_origin, dw::form_ref4,
                                                 writer.reference(abstract_variable(callee, var.origin))});
+                } else if (abstracts.contains(function.source.value) &&
+                           inline_locals[function.source.value].contains(index)) {
+                    add_origin(child, abstract_variable(function.source, index));
                 } else {
                     describe_variable(child, var.name, var.location, var.type);
                 }
@@ -1504,7 +1521,9 @@ std::string DebugInfo::finish(std::string assembly) {
             die.attributes.push_back({dw::at_frame_base, dw::form_exprloc,
                                       expression({static_cast<std::uint8_t>(dw::op_call_frame_cfa)})});
         }
-        add_identity(die, entity, name);
+        const auto origin = abstracts.find(function.source.value);
+        if (origin != abstracts.end()) add_origin(die, origin->second);
+        else add_identity(die, entity, name);
         const auto* body = managed_.find(function.source);
         if (entry.variables) {
             // Parameters, then the locals with source names. A variable whose
@@ -1527,10 +1546,9 @@ std::string DebugInfo::finish(std::string assembly) {
             for (std::size_t index = 0; index < entity.parameters.size(); ++index) {
                 const auto& parameter = entity.parameters[index];
                 Die item{dw::tag_formal_parameter, {}, {}};
-                item.attributes.push_back({dw::at_name, dw::form_strp,
-                                           writer.string(parameter.name)});
-                add_declaration(item, parameter.location);
-                add_type(item, parameter.type);
+                if (origin != abstracts.end())
+                    add_origin(item, abstract_variable(function.source, static_cast<std::uint32_t>(index)));
+                else describe_variable(item, parameter.name, parameter.location, parameter.type);
                 // A parameter cell holds the current value; an `in` value
                 // without one keeps the value's own home.
                 const mir::ManagedSlot* cell{};

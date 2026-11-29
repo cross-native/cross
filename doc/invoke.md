@@ -443,7 +443,9 @@ the compiler may describe a scalar parameter by the initial contents of its
 incoming register when the parameter still holds its entry value. Debuggers
 can recover this value when the caller supplies call-site information. Elsewhere,
 the variable has no location and debuggers report it as optimized out.
-Each inlined call has its own parameter and local entries, scoped to the
+An out-of-line definition and the calls that inline it refer to the same
+abstract function and source declarations. Each inlined call has its own
+parameter and local entries, scoped to the
 instructions attributed to that call. These entries use the caller's frame
 and the locations of the values computed at that call site. Split integers
 and scalarized records may have composite locations made up of pieces,
