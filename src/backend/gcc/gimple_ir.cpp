@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <iomanip>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -34,6 +35,30 @@ std::string c_string(std::string_view text) {
     }
     out << '"';
     return out.str();
+}
+
+std::string floating_builtin(mir::IntrinsicOperation operation, unsigned bits) {
+    using mir::IntrinsicOperation;
+    std::string name;
+    switch (operation) {
+    case IntrinsicOperation::Sqrt: name = "sqrt"; break;
+    case IntrinsicOperation::Fabs: name = "fabs"; break;
+    case IntrinsicOperation::Copysign: name = "copysign"; break;
+    case IntrinsicOperation::Fmin: name = "fmin"; break;
+    case IntrinsicOperation::Fmax: name = "fmax"; break;
+    default: return {};
+    }
+    switch (bits) {
+    case 32: return name + 'f';
+    case 80: return name + 'l';
+    case 128: return name + "f128";
+    default: return name;
+    }
+}
+
+bool floating_minmax(mir::IntrinsicOperation operation) {
+    return operation == mir::IntrinsicOperation::Fmin ||
+           operation == mir::IntrinsicOperation::Fmax;
 }
 
 std::string indirect_call_helper(hir::TypeId signature) {
@@ -810,7 +835,8 @@ private:
                    value.atomic != AtomicOperation::ThreadFence &&
                    value.atomic != AtomicOperation::SignalFence;
         case ValueKind::Intrinsic:
-            return value.intrinsic == IntrinsicOperation::Expect;
+            return value.intrinsic == IntrinsicOperation::Expect ||
+                   mir::floating_intrinsic_operation(value.intrinsic);
         default: return true;
         }
     }
@@ -1353,12 +1379,17 @@ private:
             case mir::IntrinsicOperation::Fabs:
             case mir::IntrinsicOperation::Copysign:
             case mir::IntrinsicOperation::Fmin:
-            case mir::IntrinsicOperation::Fmax:
-                diagnostics_.error(
-                    value.location,
-                    "the GCC GIMPLE serializer does not represent floating "
-                    "intrinsics");
+            case mir::IntrinsicOperation::Fmax: {
+                out_ << "  " << reference(value.id) << " = "
+                     << (floating_minmax(value.intrinsic) ? "cross_gimple_" : "__builtin_")
+                     << floating_builtin(value.intrinsic, types_.bits(value.type))
+                     << " (" << reference(value.operands.front());
+                if (value.operands.size() == 2) {
+                    out_ << ", " << reference(value.operands.back());
+                }
+                out_ << ");\n";
                 break;
+            }
             case mir::IntrinsicOperation::Clz:
             case mir::IntrinsicOperation::Ctz:
             case mir::IntrinsicOperation::Popcount:
@@ -1661,6 +1692,7 @@ public:
         types_.emit(out);
         emit_rotate_helpers(out);
         emit_floating_division_helpers(out);
+        emit_minmax_helpers(out);
         emit_indirect_call_helpers(out);
         emit_function_declarations(out);
         emit_object_declarations(out);
@@ -1820,6 +1852,26 @@ private:
             out << "); }\n";
         }
         if (!signatures.empty()) out << '\n';
+    }
+
+    // C fmin/fmax may choose either equal zero or quiet a signaling NaN.
+    // Use them only for unequal numbers, preserving the selected operand otherwise.
+    void emit_minmax_helpers(std::ostringstream& out) const {
+        std::set<std::string> emitted;
+        for (const auto& function : managed_.functions) {
+            for (const auto& value : function.values) {
+                if (value.kind != mir::ValueKind::Intrinsic ||
+                    !floating_minmax(value.intrinsic)) continue;
+                const auto name = floating_builtin(value.intrinsic, types_.bits(value.type));
+                if (!emitted.insert(name).second) continue;
+                const auto type = types_.name(value.type);
+                out << "static __attribute__((always_inline, artificial)) inline "
+                    << type << " cross_gimple_" << name << '(' << type << " a, "
+                    << type << " b) { if (a != a) return b; "
+                    << "if (b != b || a == b) return a; return __builtin_"
+                    << name << "(a, b); }\n";
+            }
+        }
     }
 
     void emit_floating_division_helpers(std::ostringstream& out) const {

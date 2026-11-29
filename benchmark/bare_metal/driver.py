@@ -445,11 +445,7 @@ def grouped_categories(kernels: Sequence[Kernel]) -> dict[str, tuple[str, ...]]:
 # Kernel features that a comparison pipeline cannot compile on any target.
 # Each such pipeline omits the kernels that need one; ratios against it use
 # the kernels both pipelines ran.
-PIPELINE_GAPS: Mapping[str, frozenset[str]] = {
-    # The GCC GIMPLE serializer does not represent $::sqrt and its kin.
-    "gcc-gimple": frozenset({"float_intrinsics"}),
-    "gcc-rtl": frozenset({"float_intrinsics"}),
-}
+PIPELINE_GAPS: Mapping[str, frozenset[str]] = {}
 
 
 def supported(value: Kernel, target: Target) -> bool:

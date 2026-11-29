@@ -47,7 +47,7 @@ foreach(level IN LISTS LEVELS)
         message(FATAL_ERROR "GCC rejected Cross GIMPLE:\n${err}")
     endif()
     execute_process(
-        COMMAND "${GCC}" -O2 "${HARNESS}" "${OUTPUT}.${level}.o" -o "${executable}"
+        COMMAND "${GCC}" -O2 "${HARNESS}" "${OUTPUT}.${level}.o" ${LINK_FLAGS} -o "${executable}"
         RESULT_VARIABLE status ERROR_VARIABLE err)
     if(NOT status EQUAL 0)
         message(FATAL_ERROR "GCC could not link the harness:\n${err}")

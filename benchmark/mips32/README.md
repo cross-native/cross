@@ -51,8 +51,7 @@ candidate is linked with the same GCC-built freestanding runner and executed on
 QEMU's R4000 Malta model. Checksums must agree bit-for-bit across every
 pipeline and preset. A comparison pipeline that cannot compile a kernel omits
 it, the report lists the omission, and that pipeline's ratios use only the
-kernels both pipelines ran: the GCC GIMPLE serializer behind `gcc-gimple` and
-`gcc-rtl` does not represent `$::sqrt`, so they omit `game_normals`.
+kernels both pipelines ran.
 
 Runtime results use the median CP0 Count delta under QEMU `-icount shift=0`.
 Every executed instruction advances virtual time by one nanosecond and Count

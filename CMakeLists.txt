@@ -7794,6 +7794,18 @@ if(BUILD_TESTING)
                         -P "${CMAKE_SOURCE_DIR}/test/backend/gcc/gimple_may_alias.cmake")
             set_tests_properties(cross_gcc_gimple_may_alias PROPERTIES
                 LABELS "check.runtime;arch.x86_64;backend.gcc;feature.attributes;opt.O2;opt.O3")
+            add_test(NAME cross_gcc_gimple_floating_intrinsics
+                COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc>
+                        -DGCC=${CROSS_TEST_GCC}
+                        -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/semantics/floating_intrinsics.x
+                        -DHARNESS=${CMAKE_SOURCE_DIR}/test/backend/gcc/gimple_wrapv_harness.c
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/gimple-floating-intrinsics
+                        -DCC_FLAGS=-mabi=ms_abi -DLINK_FLAGS=-lm -DEXPECTED=0
+                        -DPATTERN=__builtin_sqrtf
+                        -P "${CMAKE_SOURCE_DIR}/test/backend/gcc/gimple_runtime.cmake")
+            set_tests_properties(cross_gcc_gimple_floating_intrinsics PROPERTIES
+                LABELS "check.runtime;arch.x86_64;backend.gcc;feature.intrinsics;opt.O0;opt.O2")
             add_test(NAME cross_gcc_gimple_division
                 COMMAND "${CMAKE_COMMAND}"
                         -DCC=$<TARGET_FILE:cross_cc>

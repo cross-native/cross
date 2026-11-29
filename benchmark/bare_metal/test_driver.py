@@ -332,13 +332,9 @@ def test_pipeline_gaps_omit_kernels_from_that_pipeline_only() -> None:
 
     target = IntegerTarget()
     target.cross_features = frozenset({"float", "float_intrinsics"})
-    assert driver.exclusion_flags(target, "gcc-gimple") == (
-        "-DBENCHMARK_WITHOUT_FLOAT_INTRINSICS",
-    )
-    kept = driver.pipeline_kernels(driver.KERNELS, "gcc-rtl")
-    omitted = set(driver.KERNELS) - set(kept)
-    assert {value.name for value in omitted} == {"game_normals"}
-    assert driver.pipeline_kernels(driver.KERNELS, "gcc") == driver.KERNELS
+    for compiler in ("gcc-gimple", "gcc-rtl", "gcc"):
+        assert driver.exclusion_flags(target, compiler) == ()
+        assert driver.pipeline_kernels(driver.KERNELS, compiler) == driver.KERNELS
     records = [
         driver.RuntimeRecord("cross", "O3", "game-math", "a", 1, 1, 2.0, "0"),
         driver.RuntimeRecord("cross", "O3", "game-math", "b", 1, 1, 50.0, "0"),

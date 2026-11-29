@@ -1369,8 +1369,11 @@ and `clo` are SPECIAL functions 0x16 and 0x17, not the MIPS32 encodings.
 - `-emit-gimple` rejects what GCC's `__GIMPLE` input cannot express or the
   serializer does not encode, among them aggregate static initializers,
   variadic functions and calls through a variadic function pointer, label
-  addresses, `$::patch` values, floating intrinsics, bit intrinsics that
+  addresses, `$::patch` values, bit intrinsics that
   compile to instructions, and `[[musttail]]` calls.
+- `-emit-gimple` writes floating intrinsics with the GCC math built-ins
+  for the operand type. Minima and maxima preserve the selected operand
+  for equal values and NaNs.
 - `-emit-llvm` and `-emit-gimple` output ignores the profile's floating
   environment: it is valid only where no exception traps and denormal results
   are kept.
