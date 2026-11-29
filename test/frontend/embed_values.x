@@ -251,7 +251,8 @@ static $::meta::bytes zero_outer_bytes() {
 
 [[eval_only]] static uptr record_member_ok() {
     $::meta::buffer output = $::meta::alloc(2u32 * sizeof(struct eval_pair));
-    struct eval_pair *first = (struct eval_pair *)$::meta::data(output);
+    const struct eval_pair *view = (const struct eval_pair *)$::meta::data(output);
+    struct eval_pair *first = (struct eval_pair *)view;
     struct eval_pair *second = first + 1u32;
     first->tag = 7u8;
     first->value = 11uptr;

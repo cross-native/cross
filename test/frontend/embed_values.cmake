@@ -147,7 +147,7 @@ foreach(case unassigned_read frozen_pointer const_write view_overread integer_ca
         array_row_misaligned array_row_unassigned array_row_effective_type
         array_row_views array_const_loss array_frozen record_misaligned
         record_out_of_view packed_cast_misaligned record_unassigned
-        record_effective_type record_const_loss record_bit_field
+        record_effective_type record_bit_field
         bit_field_partial_freeze bit_field_storage_read bit_field_const_write
         record_array_overread nested_record_overread nested_record_const_write
         union_unassigned union_invalid_bool union_ordinary_alias
@@ -297,7 +297,7 @@ foreach(case unassigned_read frozen_pointer const_write view_overread integer_ca
             "word_row writable = (word_row)rows;\n"
             "writable[0u32][0u32] = 1u16;\n"
             "return 0u32;")
-        set(expected "translation-time evaluation cannot write through a pointer whose const was cast away")
+        set(expected "meta pointer write requires mutable supported storage")
     elseif(case STREQUAL array_frozen)
         string(CONCAT body
             "$::meta::buffer value = $::meta::alloc(4u32);\n"
@@ -341,14 +341,6 @@ foreach(case unassigned_read frozen_pointer const_write view_overread integer_ca
             "const u16 *wrong = (const u16 *)($::meta::data(value) + $::target::pointer_bytes);\n"
             "return wrong[0u32];")
         set(expected "meta pointer read violates effective type")
-    elseif(case STREQUAL record_const_loss)
-        string(CONCAT body
-            "$::meta::buffer value = $::meta::alloc(sizeof(struct eval_pair));\n"
-            "const struct eval_pair *readonly = (const struct eval_pair *)$::meta::data(value);\n"
-            "struct eval_pair *writable = (struct eval_pair *)readonly;\n"
-            "writable->tag = 1u8;\n"
-            "return 0u32;")
-        set(expected "translation-time evaluation cannot write through a pointer whose const was cast away")
     elseif(case STREQUAL record_bit_field)
         string(CONCAT body
             "$::meta::buffer value = $::meta::alloc(sizeof(struct eval_bits));\n"
@@ -623,7 +615,7 @@ foreach(case unassigned_read frozen_pointer const_write view_overread integer_ca
             "const f32 **pointer = (const f32 **)$::meta::data(value);\n"
             "*pointer = (const f32 *)0uptr;\n"
             "return 0u32;")
-        set(expected "translation-time evaluation cannot write through a pointer whose const was cast away")
+        set(expected "meta pointer write requires mutable supported storage")
     endif()
     set(input "${directory}/${case}.x")
     file(WRITE "${input}"

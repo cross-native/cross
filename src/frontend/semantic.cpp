@@ -4631,9 +4631,14 @@ struct EvalMetaPointer {
     // Access through a union member may reinterpret another active member's
     // representation; ordinary pointer casts do not inherit this permission.
     bool union_member_view{};
-    // An explicit cast discarded const. Whether the object itself is const is
-    // not tracked, so evaluation does not write through this pointer.
-    bool const_cast_away{};
+    // Mutability of the designated storage survives changes of pointer type.
+    struct Range { std::size_t begin{}, end{}; };
+    Range read_only_storage;
+    void protect_view() {
+        const auto end = view_offset + view_length;
+        if (read_only_storage.begin > view_offset || read_only_storage.end < end)
+            read_only_storage = {view_offset, end};
+    }
     // The constant object whose value the backing holds: the pointer stays
     // that object's relocatable address.
     const ObjectDecl* constant_object{};
@@ -12467,11 +12472,12 @@ private:
         return left_bits >= right_bits ? left : right;
     }
 
-    static EvalValue object_pointer(const EvalValue& value) {
+    static EvalValue object_pointer(const EvalValue& value, bool read_only = false) {
         EvalValue result{UInt128{}, pointer_type(clone_type(value.type))};
         EvalMetaPointer pointer;
         pointer.mutable_buffer = value.object;
         pointer.view_length = value.object->data.size();
+        if (read_only) pointer.protect_view();
         result.meta_pointer = std::move(pointer);
         return result;
     }
@@ -13096,8 +13102,6 @@ private:
                 fail(location, "meta data pointers require a compatible scalar, fixed-array, record, fixed-vector, or void pointer conversion without qualifier loss");
                 co_return std::nullopt;
             }
-            if (meta_leaf_const(value.type->pointee) && !meta_leaf_const(type->pointee))
-                value.meta_pointer->const_cast_away = true;
             if (value.meta_pointer->mutable_buffer &&
                 value.meta_pointer->mutable_buffer->frozen) {
                 fail(location, "buffer data pointer was used after freeze");
@@ -13437,7 +13441,8 @@ private:
             fail(location, "buffer handle was used after freeze");
             co_return std::nullopt;
         }
-        if (cell.value.object) co_return (co_await read_meta_pointer_async(object_pointer(cell.value), location));
+        if (cell.value.object)
+            co_return co_await read_meta_pointer_async(object_pointer(cell.value, meta_leaf_const(cell.value.type)), location);
         co_return cell.value;
     }
 
@@ -14599,6 +14604,7 @@ private:
             co_return std::nullopt;
         }
         const auto index = pointer.view_offset + pointer.position;
+        if (write && !writable_meta_range(pointer, size, location)) co_return std::nullopt;
         auto alignment = pointer.access_alignment;
         if (!alignment) alignment = co_await meta_object_alignment_async(base.type->pointee);
         if (!alignment || index % *alignment != 0) {
@@ -14737,6 +14743,7 @@ private:
             static_cast<std::size_t>(layout->offset);
         pointer.view_length = *member_size;
         pointer.position = 0;
+        if (meta_leaf_const(member->type)) pointer.protect_view();
         auto type = clone_type(member->type);
         type->is_const = type->is_const || base.type->pointee->is_const;
         type->is_volatile = type->is_volatile ||
@@ -14812,7 +14819,7 @@ private:
         if (designator->kind == Expr::Kind::CompoundLiteral) {
             const auto object = co_await compound_literal_async(*designator);
             if (!object) co_return std::nullopt;
-            co_return object_pointer(*object);
+            co_return object_pointer(*object, meta_leaf_const(designator->type));
         }
         if (designator->kind == Expr::Kind::Name) {
             auto* cell = lookup_mutable(*designator);
@@ -14830,18 +14837,13 @@ private:
                 }
                 EvalValue value{UInt128{}, cell->value.type};
                 value.object = cell->storage;
-                co_return object_pointer(value);
+                co_return object_pointer(value, cell->read_only || meta_leaf_const(value.type));
             }
             if (cell && cell->value.object && cell->value.type &&
                 (cell->value.type->kind == Type::Kind::Vector ||
                  cell->value.type->kind == Type::Kind::Record ||
                  cell->value.type->kind == Type::Kind::Array)) {
-                EvalValue value{UInt128{}, pointer_type(clone_type(cell->value.type))};
-                EvalMetaPointer pointer;
-                pointer.mutable_buffer = cell->value.object;
-                pointer.view_length = cell->value.object->data.size();
-                value.meta_pointer = std::move(pointer);
-                co_return value;
+                co_return object_pointer(cell->value, cell->read_only || meta_leaf_const(cell->value.type));
             }
             if (const auto* object = cell ? nullptr : resolve_object(program_, current_function_, *designator)) {
                 if (!constant_object_error(program_, *object))
@@ -14852,7 +14854,7 @@ private:
                     // initializer that holds it may use, as a value read does.
                     auto value = co_await compound_literal_async(object->type, *object->initializer);
                     if (!value) co_return std::nullopt;
-                    auto pointer = object_pointer(*value);
+                    auto pointer = object_pointer(*value, true);
                     pointer.type->pointee->is_const = true;
                     co_return pointer;
                 }
@@ -14893,6 +14895,7 @@ private:
             EvalMetaPointer pointer;
             pointer.mutable_buffer = value->object;
             pointer.view_length = value->object->data.size();
+            pointer.protect_view();
             pointer_value.meta_pointer = std::move(pointer);
             co_return pointer_value;
         }
@@ -14912,6 +14915,7 @@ private:
             EvalMetaPointer pointer;
             pointer.mutable_buffer = value->object;
             pointer.view_length = value->object->data.size();
+            pointer.protect_view();
             base->meta_pointer = std::move(pointer);
         }
         if (!base->meta_pointer || !base->type ||
@@ -15901,9 +15905,19 @@ private:
         return std::nullopt;
     }
 
+    bool writable_meta_range(const EvalMetaPointer& pointer, std::size_t size, SourceLocation location) {
+        const auto start = pointer.view_offset + pointer.position;
+        const auto& region = pointer.read_only_storage;
+        if (start < region.end && region.begin < start + size) {
+            fail(location, "translation-time evaluation cannot modify a const object");
+            return false;
+        }
+        return true;
+    }
+
     bool meta_write_target(const EvalValue& pointer, SourceLocation location) {
-        if (pointer.meta_pointer->const_cast_away) {
-            fail(location, "translation-time evaluation cannot write through a pointer whose const was cast away");
+        if (pointer.meta_pointer->constant_object) {
+            fail(location, "translation-time evaluation cannot modify a const object");
             return false;
         }
         if (!pointer.meta_pointer->mutable_buffer || pointer.type->pointee->is_const) {
@@ -15965,6 +15979,7 @@ private:
                 fail(location, "memory intrinsic range is outside its translation-time object");
                 co_return std::nullopt;
             }
+            if (index == 0 && !writable_meta_range(pointer, size, location)) co_return std::nullopt;
             const auto pointee = value.type->pointee;
             const auto alignment = pointee->kind == Type::Kind::Builtin && pointee->builtin == BuiltinType::Void
                 ? std::optional<std::size_t>(1) : co_await meta_object_alignment_async(pointee);

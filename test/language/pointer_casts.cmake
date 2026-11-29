@@ -93,7 +93,23 @@ reject(static_nested_cast "${mixed}"
 if(NOT diagnostics MATCHES "static_nested_cast\\.x:3:28: error:")
     message(FATAL_ERROR "expected a diagnostic at the nested cast: ${diagnostics}")
 endif()
-# Translation-time evaluation does not know whether the object itself is
-# const, so it refuses a write through a pointer whose const was cast away.
-reject(evaluated_write "translation-time evaluation cannot write through a pointer whose const was cast away"
-    "static u32 write_through() { u32 cell = 1u32; const u32 *view = &cell; *(u32 *)view = 2u32; return cell; }\nglobal u32 evaluated = \$::eval(write_through());")
+set(write_const "translation-time evaluation cannot modify a const object")
+reject(evaluated_const "${write_const}" [=[static u32 change() {
+    const u32 cell = 1;
+    *(u32 *)&cell = 2;
+    return cell;
+}
+global u32 evaluated = $::eval(change());]=])
+if(NOT diagnostics MATCHES "evaluated_const\\.x:3:5: error:")
+    message(FATAL_ERROR "expected a diagnostic at the const store: ${diagnostics}")
+endif()
+reject(evaluated_const_member "${write_const}" [=[struct pair { const u32 x; u32 y; };
+static u32 change() {
+    struct pair p = { 1, 2 };
+    *(u32 *)&p.x = 3;
+    return p.x;
+}
+global u32 evaluated = $::eval(change());]=])
+if(NOT diagnostics MATCHES "evaluated_const_member\\.x:4:5: error:")
+    message(FATAL_ERROR "expected a diagnostic at the const member store: ${diagnostics}")
+endif()

@@ -458,7 +458,8 @@ Statements are C99's. The differences in expressions:
   `const` or `volatile`, while an implicit conversion only adds qualifiers.
   Function pointers and object pointers, including `void *`, do not convert,
   apart from a null pointer constant such as `(void *)0`. The same cast
-  constraint applies in static initializers; see
+  constraint applies in static initializers. During translation-time
+  evaluation a cast may restore write access to a mutable object. See
   [Function pointers](#function-pointers) for their casts.
 - A pointer and an integer convert into each other only by a cast, as
   standard C and C++ require: `u32 n = p;`, `u8 *q = n;`, and
