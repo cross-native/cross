@@ -183,6 +183,9 @@ private:
     void allocate_commons();
     void collect_garbage();
     [[nodiscard]] bool gc_root_defined() const;
+    void merge_properties();
+    InputSection* property_{};
+    std::uint32_t feature_bits_{};
     void merge_sections();
     void prune_records();
     bool check_undefined();

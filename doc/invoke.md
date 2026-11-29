@@ -1221,6 +1221,13 @@ one holding `.dynamic` a `PT_DYNAMIC` header. Once an input has a
 is executable: it is when an input's note asks for it or, for MIPS (as in
 GNU ld), an input has no note.
 
+AArch64 and x86-64 links merge GNU property notes across the input objects.
+Feature bits such as BTI, PAC, IBT and SHSTK require every input to declare
+them. Needed bits accumulate across inputs. The default segment layout
+exposes the merged note through `PT_GNU_PROPERTY`. In a BTI image, a
+range-extension veneer that would jump indirectly to an unmarked target
+jumps to a nearby `bti c` landing pad that branches directly to the target.
+
 **Position-independent executables.** With `-pie`, the output is a static
 position-independent executable (ELF type `ET_DYN`) that names no dynamic
 linker: the program or its loader adds the load address to the addresses

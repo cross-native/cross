@@ -239,6 +239,7 @@ enum class OutputKind : std::uint8_t { Executable, PositionIndependent, Relocata
 
 class Target {
 public:
+    virtual void set_gnu_features(std::uint32_t) {}
     virtual ~Target() = default;
     // Checks one input object against the output and merges its header
     // flags; false after a diagnostic.

@@ -372,6 +372,7 @@ private:
         std::uint64_t offset{};
     };
 
+    struct Stub;
     struct Veneer {
         // A branch to the veneer's target, for the target's address.
         const InputSection* section{};
@@ -381,6 +382,9 @@ private:
         // The long form, once a stub cannot reach its target by adrp, stays.
         bool long_form{};
         std::uint64_t offset{};
+        bool landing_pad{};
+        Stub* pad_group{};
+        std::size_t pad_index{};
     };
 
     // GNU ld's stub section of a group of code sections, placed after the
@@ -390,11 +394,16 @@ private:
         InputSection* section{};
         std::vector<Veneer> veneers;
         std::map<Destination, std::size_t> index;
+        std::map<Destination, std::size_t> pads;
     };
 
     void group_sections(std::span<OutputSection* const> outputs);
     // The address a veneer branches to.
     [[nodiscard]] static std::uint64_t veneer_target(const linker::ContextFactory& context, const Veneer& veneer) {
+        if (veneer.pad_group && veneer.pad_group->section && veneer.pad_group->section->output) {
+            const auto& group = *veneer.pad_group;
+            return context(*group.section)->place(group.veneers[veneer.pad_index].offset);
+        }
         const auto view = context(*veneer.section);
         return target_address(*view, view->symbol(veneer.symbol), veneer.addend);
     }
@@ -413,6 +422,8 @@ private:
     InputSection* got_{};
     std::vector<GotEntry> got_entries_;
     std::map<Destination, std::size_t> got_index_;
+    bool bti_{};
+    void set_gnu_features(std::uint32_t bits) override { bti_ = (bits & 1) != 0; }
     bool grouped_{};
     std::vector<std::unique_ptr<Stub>> stubs_;
     std::unordered_map<const InputSection*, Stub*> groups_;
@@ -491,8 +502,35 @@ bool Aarch64Linker::add_thunks(std::span<OutputSection* const> outputs, const li
                 // GNU ld names a veneer after its symbol, or the branch's
                 // section when the symbol has no name.
                 std::string name = symbol.name.empty() ? section->name : std::string(symbol.name);
-                stub.index.emplace(key, stub.veneers.size());
-                stub.veneers.push_back({section, index, key.addend, "__" + name + "_veneer"});
+                Veneer veneer{section, index, key.addend, "__" + name + "_veneer"};
+                if (bti_ && index < file.symbols.size()) {
+                    const auto& entry = file.symbols[index];
+                    auto* home = entry.global ? entry.global->section :
+                        entry.shndx < file.sections.size() ? file.sections[entry.shndx].get() : nullptr;
+                    const auto site = (entry.global ? entry.global->value : entry.value) + static_cast<std::uint64_t>(key.addend);
+                    const auto insn = home && site <= home->data.size() && home->data.size() - site >= 4 ?
+                        read32(home->data, site) : 0;
+                    // BR x16 accepts BTI c/j/jc and PACIASP/PACIBSP.
+                    if (insn != 0xd503245f && insn != 0xd503249f && insn != 0xd50324df &&
+                        insn != 0xd503233f && insn != 0xd503237f) {
+                        const auto target_group = groups_.find(home);
+                        if (target_group == groups_.end()) {
+                            view->error(relocation.offset, "cannot place BTI landing pad near '" + name + "'");
+                            return false;
+                        }
+                        auto& far = *target_group->second;
+                        auto [it, first] = far.pads.emplace(key, far.veneers.size());
+                        if (first) {
+                            Veneer pad{section, index, key.addend, "__" + name + "_bti_veneer"};
+                            pad.landing_pad = true;
+                            far.veneers.push_back(std::move(pad));
+                        }
+                        veneer.pad_group = &far;
+                        veneer.pad_index = it->second;
+                    }
+                }
+                stub.index[key] = stub.veneers.size();
+                stub.veneers.push_back(std::move(veneer));
                 changed = true;
             }
         }
@@ -518,12 +556,12 @@ bool Aarch64Linker::add_thunks(std::span<OutputSection* const> outputs, const li
                               : (context(*stub->after)->place(stub->after->size) + 7) & ~std::uint64_t{7};
         std::uint64_t offset = 8;
         for (auto& veneer : stub->veneers) {
-            if (!veneer.long_form && !page_reaches(veneer_target(context, veneer), base + offset)) {
+            if (!veneer.landing_pad && !veneer.long_form && !page_reaches(veneer_target(context, veneer), base + offset)) {
                 veneer.long_form = true;
                 changed = true;
             }
             veneer.offset = offset;
-            offset += veneer.long_form ? veneer_slot_long : veneer_slot_adrp;
+            offset += veneer.landing_pad ? 8 : veneer.long_form ? veneer_slot_long : veneer_slot_adrp;
         }
         if (stub->section->size != offset) {
             stub->section->size = offset;
@@ -579,7 +617,14 @@ void Aarch64Linker::fill_sections(std::span<InputSection* const> /*sections*/, c
             const auto target = veneer_target(context, veneer);
             const auto place = base + veneer.offset;
             const auto at = veneer.offset;
-            if (veneer.long_form) {
+            if (veneer.landing_pad) {
+                if (!branch_reaches(target, place + 4) || (target & 3)) {
+                    context(section)->error(at, "BTI landing pad cannot reach its destination");
+                    continue;
+                }
+                write_bytes(data, at, 0xd503245f, 4);
+                write_bytes(data, at + 4, 0x14000000U | (((target - place - 4) >> 2) & 0x03ffffffU), 4);
+            } else if (veneer.long_form) {
                 // ldr x16, 1f; adr x17, #0; add x16, x16, x17; br x16;
                 // 1: .xword target - (the adr)
                 write_bytes(data, at, 0x58000090U, 4);
@@ -593,7 +638,7 @@ void Aarch64Linker::fill_sections(std::span<InputSection* const> /*sections*/, c
                 write_bytes(data, at + 4, imm12(0x91000210U, target), 4);
                 write_bytes(data, at + 8, 0xd61f0200U, 4);
             }
-            local(veneer.name, at, veneer.long_form ? 24 : 12, elf::stt_func);
+            local(veneer.name, at, veneer.landing_pad ? 8 : veneer.long_form ? 24 : 12, elf::stt_func);
             local("$x", at, 0, elf::stt_notype);
             if (veneer.long_form) local("$d", at + 16, 0, elf::stt_notype);
         }

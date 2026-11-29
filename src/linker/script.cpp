@@ -40,7 +40,7 @@ constexpr std::array phdr_types{
     PhdrType{"PT_NULL", 0},          PhdrType{"PT_LOAD", 1},
     PhdrType{"PT_DYNAMIC", 2},       PhdrType{"PT_INTERP", 3},
     PhdrType{"PT_NOTE", 4},          PhdrType{"PT_SHLIB", 5},
-    PhdrType{"PT_PHDR", 6},          PhdrType{"PT_TLS", 7},
+    PhdrType{"PT_GNU_PROPERTY", 0x6474e553}, PhdrType{"PT_PHDR", 6},          PhdrType{"PT_TLS", 7},
     PhdrType{"PT_GNU_EH_FRAME", 0x6474e550}, PhdrType{"PT_GNU_STACK", 0x6474e551},
     PhdrType{"PT_GNU_RELRO", 0x6474e552},
 };

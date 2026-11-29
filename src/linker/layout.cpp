@@ -1901,6 +1901,13 @@ bool Link::build_segments() {
             segment.sections.push_back(frame_header_->output);
             segments_.push_back(std::move(segment));
         }
+        if (property_ && property_->included() && property_->output && property_->output->alloc()) {
+            Segment segment;
+            segment.type = 0x6474e553; // PT_GNU_PROPERTY
+            segment.flags = pf_r;
+            segment.sections.push_back(property_->output);
+            segments_.push_back(std::move(segment));
+        }
         if (notes) {
             Segment segment;
             segment.type = pt_gnu_stack;
@@ -2066,6 +2073,14 @@ void Link::assign_offsets() {
                 segment = {};
                 segment.alignment = 0;
             }
+            continue;
+        }
+        if (segment.type == 0x6474e553 && script_.phdrs.empty() && property_) {
+            segment.offset = property_->output->offset + property_->offset;
+            segment.address = address(*property_);
+            segment.physical_address = property_->output->load_address + property_->offset;
+            segment.file_size = segment.memory_size = property_->size;
+            segment.alignment = 8;
             continue;
         }
         if (segment.type == pt_load || segment.sections.empty()) continue;

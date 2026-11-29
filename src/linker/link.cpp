@@ -1219,6 +1219,7 @@ bool Link::run() {
         for (const auto& name : script_references_) require(name);
     } while (references != script_references_.size());
     const auto exports = options_.export_list ? collect_exports() : std::set<std::string>{};
+    merge_properties();
     target_->merge_sections(included_sections(), diagnostics_);
     if (diagnostics_.errors() != 0) return false;
     if (options_.relocatable) {
@@ -1288,6 +1289,7 @@ bool Link::run() {
             }
         }
     }
+    if (property_ && property_->included()) target_->set_gnu_features(feature_bits_);
     relax_tls();
     if (diagnostics_.errors() || !check_undefined()) return false;
     target_->size_sections(included_sections());
