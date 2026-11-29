@@ -23221,14 +23221,17 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
     // The calls each function makes, and the calls that reach each one.
     const bool size_goal = options.optimize_for == OptimizationGoal::Size ||
                            options.optimize_for == OptimizationGoal::MinimumSize;
+    struct CallSite : CallLiveness {
+        std::size_t caller;
+    };
     std::vector<std::vector<CallLiveness>> calls_of(count);
-    std::vector<std::vector<CallLiveness>> sites_of(count);
+    std::vector<std::vector<CallSite>> sites_of(count);
     for (std::size_t index = 0; index < count; ++index) {
         calls_of[index] = call_liveness(managed, module, managed.functions[index], size_goal);
         for (const auto& call : calls_of[index]) {
             if (!call.callee) continue;
             const auto found = indices.find(call.callee->value);
-            if (found != indices.end()) sites_of[found->second].push_back(call);
+            if (found != indices.end()) sites_of[found->second].push_back({call, index});
         }
     }
     static constexpr std::array<std::string_view, 8> preserved_registers{
@@ -23236,8 +23239,7 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
     std::vector<std::vector<std::size_t>> callers(count);
     for (std::size_t index = 0; index < count; ++index) {
         for (const auto callee : callees[index]) {
-            if (std::find(callers[callee].begin(), callers[callee].end(), index) ==
-                callers[callee].end()) {
+            if (callers[callee].empty() || callers[callee].back() != index) {
                 callers[callee].push_back(index);
             }
         }
@@ -23278,6 +23280,54 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
         }
         return kept;
     };
+    // A signature is shared by its direct calls until its plan changes.
+    std::unordered_map<std::uint32_t, std::optional<SignatureLayout>> interfaces;
+    const auto interface = [&](hir::FunctionId id) -> const std::optional<SignatureLayout>& {
+        const auto [entry, inserted] = interfaces.try_emplace(id.value);
+        if (inserted) {
+            const auto& entity = module.function(id);
+            if (const auto* abi = managed_abi_model(module, entity, subtarget, options)) {
+                entry->second = classify_managed_interface(module, entity, subtarget, *abi);
+            }
+        }
+        return entry->second;
+    };
+
+    // A returned channel is exclusive to one callee and parameter
+    // (copies_channels_only). At a load, remember the preceding writer in
+    // the block and look up its current plan only when pricing the use.
+    struct Channel {
+        hir::FunctionId callee;
+        std::size_t parameter;
+    };
+    using Channels = std::unordered_map<std::uint32_t, Channel>;
+    std::vector<std::optional<Channels>> channels_of(count);
+    const auto channels_for = [&](std::size_t caller) -> const Channels& {
+        auto& entry = channels_of[caller];
+        if (entry) return *entry;
+        auto& loads = entry.emplace();
+        const auto& calling = managed.functions[caller];
+        for (const auto& block : calling.blocks) {
+            Channels last_write;
+            for (const auto id : block.values) {
+                const auto& value = calling.values[id.value];
+                if (value.kind == mir::ValueKind::Load && value.slot) {
+                    if (const auto found = last_write.find(value.slot->value);
+                        found != last_write.end()) {
+                        loads.emplace(id.value, found->second);
+                    }
+                }
+                if (value.kind != mir::ValueKind::Call || !value.callee) continue;
+                for (std::size_t parameter = 0; parameter < value.call_arguments.size(); ++parameter) {
+                    if (const auto cell = value.call_arguments[parameter].cell) {
+                        last_write.insert_or_assign(cell->value, Channel{*value.callee, parameter});
+                    }
+                }
+            }
+        }
+        return loads;
+    };
+
     bool changed = false;
     const auto plan = [&](std::size_t index, bool replan) {
         const auto& function = managed.functions[index];
@@ -23306,15 +23356,13 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
             if (registered_abi &&
                 classify_managed_interface(module, entity, subtarget, *registered_abi)) {
                 entity.dynamic_registered_abi = true;
+                interfaces.erase(function.source.value);
                 changed = true;
                 return;
             }
         }
         if (recursive[index]) return;
-        const auto* abi = managed_abi_model(module, entity, subtarget, options);
-        const auto layout =
-            abi ? classify_managed_interface(module, entity, subtarget, *abi)
-                : std::optional<SignatureLayout>{};
+        const auto& layout = interface(function.source);
         if (!layout || !layout->call.implicit_register_values.empty() ||
             layout->call.arguments.size() != entity.parameters.size()) {
             return;
@@ -23529,12 +23577,7 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
                     }
                     // The register of a callee planned before this function,
                     // or of its base layout.
-                    const auto& callee = module.function(*value.callee);
-                    const auto* callee_abi =
-                        managed_abi_model(module, callee, subtarget, options);
-                    const auto callee_layout = callee_abi
-                        ? classify_managed_interface(module, callee, subtarget, *callee_abi)
-                        : std::optional<SignatureLayout>{};
+                    const auto& callee_layout = interface(*value.callee);
                     if (callee_layout && argument < callee_layout->call.arguments.size()) {
                         const auto& pieces = callee_layout->call.arguments[argument].pieces;
                         if (pieces.size() == 1 &&
@@ -23679,62 +23722,31 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
         // in which most of its callers' arguments arrive, unless another
         // parameter's argument arrives there too, which would then move.
         std::vector<std::map<std::string, unsigned>> arrivals(parameters);
-        for (const auto caller : callers[index]) {
-            const auto& calling = managed.functions[caller];
-            std::unordered_map<std::uint32_t, std::string> arrived;
-            for (const auto& block : calling.blocks) {
-                std::unordered_map<std::uint32_t, std::string> channels;
-                for (const auto id : block.values) {
-                    const auto& value = calling.values[id.value];
-                    if (value.kind == mir::ValueKind::Load && value.slot) {
-                        if (const auto found = channels.find(value.slot->value);
-                            found != channels.end()) {
-                            arrived[id.value] = found->second;
-                        }
-                        continue;
-                    }
-                    if (value.kind != mir::ValueKind::Call || !value.callee) continue;
-                    // A call of this function returns where its base layout
-                    // does.
-                    const auto& other = module.function(*value.callee);
-                    const auto* other_abi = *value.callee == function.source
-                        ? nullptr
-                        : managed_abi_model(module, other, subtarget, options);
-                    const auto other_layout = *value.callee == function.source ? layout
-                        : other_abi
-                        ? classify_managed_interface(module, other, subtarget, *other_abi)
-                        : std::optional<SignatureLayout>{};
-                    if (other_layout && other_layout->results.size() == 1 &&
-                        !other_layout->results.front().indirect &&
-                        other_layout->results.front().pieces.size() == 1 &&
-                        other_layout->results.front().pieces.front().location.kind ==
+        for (const auto& site : sites_of[index]) {
+            const auto& calling = managed.functions[site.caller];
+            const auto& call = calling.values[site.call.value];
+            for (std::size_t argument = 0;
+                 argument < parameters && argument < call.call_arguments.size(); ++argument) {
+                const auto passed = call.call_arguments[argument].value;
+                if (!passed) continue;
+                const auto& source = calling.values[passed->value];
+                if (source.kind == mir::ValueKind::Call && source.callee) {
+                    const auto& producer = interface(*source.callee);
+                    if (producer && producer->results.size() == 1 &&
+                        !producer->results.front().indirect &&
+                        producer->results.front().pieces.size() == 1 &&
+                        producer->results.front().pieces.front().location.kind ==
                             LocationKind::Register) {
-                        arrived[id.value] = other_layout->results.front().pieces.front().location.reg;
+                        ++arrivals[argument][producer->results.front().pieces.front().location.reg];
                     }
-                    for (std::size_t argument = 0; argument < value.call_arguments.size();
-                         ++argument) {
-                        const auto output = planned_output(other, argument);
-                        if (output && value.call_arguments[argument].cell) {
-                            channels[value.call_arguments[argument].cell->value] =
-                                std::string(*output);
-                        }
-                    }
-                }
-            }
-            for (const auto& block : calling.blocks) {
-                for (const auto id : block.values) {
-                    const auto& call = calling.values[id.value];
-                    if (call.kind != mir::ValueKind::Call || call.callee != function.source) {
-                        continue;
-                    }
-                    for (std::size_t argument = 0;
-                         argument < parameters && argument < call.call_arguments.size();
-                         ++argument) {
-                        const auto& passed = call.call_arguments[argument].value;
-                        if (!passed) continue;
-                        if (const auto found = arrived.find(passed->value); found != arrived.end()) {
-                            ++arrivals[argument][found->second];
-                        }
+                } else if (source.kind == mir::ValueKind::Load && source.slot) {
+                    const auto& channels = channels_for(site.caller);
+                    const auto found = channels.find(passed->value);
+                    if (found == channels.end()) continue;
+                    const auto& channel = found->second;
+                    if (const auto reg = planned_output(module.function(channel.callee),
+                                                        channel.parameter)) {
+                        ++arrivals[argument][std::string(*reg)];
                     }
                 }
             }
@@ -23803,6 +23815,7 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
         }
         entity.dynamic_registers = std::move(planned);
         entity.dynamic_free = std::move(free);
+        interfaces.erase(function.source.value);
         changed = true;
     };
     for (const auto index : order) plan(index, false);
@@ -23923,6 +23936,7 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
     }
 
     if (replan) {
+        interfaces.clear();
         // Parameter placement depends on the final free sets of both the
         // function and its callees. Rebuild those layouts in callee order.
         for (std::size_t index = 0; index < count; ++index) {
