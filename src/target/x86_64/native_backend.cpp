@@ -22484,8 +22484,9 @@ private:
                 });
                 const bool describe = cfi && !already_saved &&
                     !frame.elide_incoming_saves &&
-                    !boundary_may_clobber(hir_, dynamic_plans_, function.source,
-                                          *canonical_storage_view({scratch.id}));
+                    (format_ == ObjectFormat::MachO ||
+                     !boundary_may_clobber(hir_, dynamic_plans_, function.source,
+                                           *canonical_storage_view({scratch.id})));
                 if (describe) {
                     const auto displacement = -static_cast<std::int64_t>(frame_prefix + word +
                         (fp_save ? 16U : 8U));

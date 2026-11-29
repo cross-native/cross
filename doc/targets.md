@@ -110,7 +110,9 @@ platform unwinder even without tables.
 in all three formats. ELF and COFF objects describe frames in `.debug_frame`,
 beside the SEH records of COFF unwind tables. Mach-O objects describe frames in
 `__DWARF,__debug_frame`. With unwind tables they also carry
-`__TEXT,__eh_frame`.
+`__TEXT,__eh_frame`. On x86-64 the Mach-O frame rows locate the incoming
+`r10` and `r11` while a static stack probe borrows them and follow the
+stack adjustment back to the caller's CFA at the return.
 
 Only address space 0 exists on the current targets, so
 `[[address_space(N)]]` with any other `N` is an error.

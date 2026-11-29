@@ -215,6 +215,38 @@ foreach(target "${linux}" x86_64-apple-darwin)
         "\n\taddq\t[$][0-9]+, %rsp\n[.]cfi_def_cfa_offset 8\n")
 endforeach()
 
+# Check the actual FDEs in both Mach-O frame sections. At each retq
+# the CFA has returned to RSP+8; each probe save lasts until its reload.
+foreach(flag -g -fasynchronous-unwind-tables)
+    set(object "${OUTPUT}/macho-probe${flag}.o")
+    run(probe "${CC}" -c -O2 ${flag} -target x86_64-apple-darwin "${PROBE}" -o "${object}")
+    run(returns "${LLVM_OBJDUMP}" -d --no-show-raw-insn "${object}")
+    string(REGEX MATCHALL "[0-9a-f]+:[ \t]+retq" returns "${stdout}")
+    if(NOT returns)
+        message(FATAL_ERROR "missing probe returns")
+    endif()
+    run(frames "${LLVM_DWARFDUMP}" --debug-frame "${object}")
+    expect("probe saves" "${stdout}"
+        "CFA=RSP[+]16: R10=\\[CFA-16\\]"
+        "CFA=RSP[+]24: R10=\\[CFA-16\\], R11=\\[CFA-24\\]"
+        "DW_CFA_restore: R10" "DW_CFA_restore: R11")
+    string(REGEX MATCHALL "0x[0-9a-f]+: CFA=[^\n]+" rows "${stdout}")
+    foreach(ret IN LISTS returns)
+        string(REGEX MATCH "^[0-9a-f]+" pc "${ret}")
+        math(EXPR pc "0x${pc}")
+        set(rule "")
+        foreach(row IN LISTS rows)
+            string(REGEX MATCH "^(0x[0-9a-f]+): (.*)" ignored "${row}")
+            if(CMAKE_MATCH_1 LESS_EQUAL pc)
+                set(rule "${CMAKE_MATCH_2}")
+            endif()
+        endforeach()
+        if(NOT rule MATCHES "^CFA=RSP[+]8:" OR rule MATCHES "R1[01]=")
+            message(FATAL_ERROR "${ret} has frame rule '${rule}'")
+        endif()
+    endforeach()
+endforeach()
+
 # -g changes no instruction.
 foreach(level -O0 -O2)
     compile(code${level}.o ${level} -target ${linux} "${input}")
