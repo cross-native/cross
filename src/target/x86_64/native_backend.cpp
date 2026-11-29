@@ -1151,7 +1151,8 @@ bool writes_dword_value(const machine::Instruction& value) {
         count && count->value % 32U != 0;
     return base == Opcode::Add || base == Opcode::Sub || base == Opcode::And ||
         base == Opcode::Or || base == Opcode::Xor || op == Opcode::Mul ||
-        shifted || op == Opcode::Neg || op == Opcode::Not ||
+        shifted || op == Opcode::Shlx || op == Opcode::Sarx || op == Opcode::Shrx ||
+        op == Opcode::Neg || op == Opcode::Not ||
         op == Opcode::ScalarCmov || op == Opcode::ScalarCmovInverted ||
         op == Opcode::PointerLoad || op == Opcode::ScalarPointerLoad ||
         op == Opcode::IndexedLoad || op == Opcode::ScalarIndexedLoad ||
@@ -3289,7 +3290,12 @@ private:
             store_integer(target, dest);
             return;
         }
-        load_integer(source, dest);
+        const bool dword_mask = base == Op::And && bits == 64 && immediate.high == 0 &&
+            immediate.value <= std::numeric_limits<std::uint32_t>::max();
+        if (dword_mask && input)
+            move(Op::SimdMovl, view(*input, 32), view(dest, 32));
+        else
+            load_integer(source, dest);
         if (peephole && !flags_needed && (base == Op::Add || base == Op::Sub) &&
             (options_.optimize_for == OptimizationGoal::Size ||
              options_.optimize_for == OptimizationGoal::MinimumSize) &&
@@ -3299,8 +3305,7 @@ private:
             wide_form(base == Op::Add ? inc : dec, {}, r(dest), true);
         } else {
             const bool shift = !variable_shift(base).empty();
-            const unsigned width = base == Op::And && bits == 64 && immediate.high == 0 &&
-                               immediate.value <= std::numeric_limits<std::uint32_t>::max() ? 32 : bits;
+            const unsigned width = dword_mask ? 32 : bits;
             wide_form(width == bits ? opcode : alu_form(base, width),
                       {imm(shift ? immediate.value % bits : immediate.value, !shift && bits == 64)},
                       r(view(dest, width)), true);
