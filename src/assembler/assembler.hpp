@@ -63,6 +63,7 @@ inline constexpr FixupKind image_offset4{24};
 enum class Format : std::uint8_t { Elf, Coff, MachO };
 
 namespace elf {
+inline constexpr std::string_view cross_compiled_section = ".cross.compiled";
 inline constexpr std::uint32_t sht_progbits = 1;
 inline constexpr std::uint32_t sht_symtab = 2;
 inline constexpr std::uint32_t sht_strtab = 3;

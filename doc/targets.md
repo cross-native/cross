@@ -141,6 +141,12 @@ For unlisted assembler-generated `.eh_frame` and MIPS `.pdr` records, the
 linker uses the group of the code identified by each record's initial-PC
 relocation. Other unlisted sections belong to the default group.
 
+With `cc -fmark-cross-object`, ELF output has an empty
+`.cross.compiled` section of type `SHT_PROGBITS` with only `SHF_EXCLUDE`
+set. The assembly from `cc -S` carries the same marker directive. The
+section identifies an original compiler output to
+`ld --print-export-list` and is excluded from the linked image.
+
 An ELF object compiled with a sample profile can carry block counts in
 `.debug_cross_block_profile`. The section is non-allocated and has
 `SHF_EXCLUDE`. It is `SHT_PROGBITS` or, on MIPS, `SHT_MIPS_DWARF`.

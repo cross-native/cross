@@ -63,6 +63,8 @@ void print_help() {
   --no-eh-frame-hdr       do not (the default)
   -nostdlib               accepted; there are no default library directories
   -Map FILE, -M           write a link map to FILE, or to standard output
+  --print-export-list=FILE
+                          write Cross link names used by outside inputs
   -m EMULATION            select the output: elf32btsmip, elf32ltsmip,
                           elf32ebmip, elf32elmip, elf64btsmip, elf64ltsmip,
                           aarch64linux, aarch64elf
@@ -196,6 +198,8 @@ public:
                 options.sample_profile = *value;
             } else if ((value = take(argument, "--print-section-order", {}))) {
                 options.section_order = *value;
+            } else if ((value = take(argument, "--print-export-list", {}))) {
+                options.export_list = *value;
             } else if ((value = take(argument, "-march", {}))) {
                 cpu_ = *value;
             } else if ((value = take(argument, "--model", {}))) {

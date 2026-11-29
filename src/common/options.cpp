@@ -866,6 +866,9 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.whole-program-exports", {}, OptionValueKind::Text, std::string(), {}, 0, 0,
          OptionCategory::CodeGeneration, false, OptionImplementation::Implemented,
          "read link names to preserve under -fwhole-program"},
+        {"f.mark-cross-object", {}, OptionValueKind::Boolean, false, {}, 0, 0,
+         OptionCategory::CodeGeneration, false, OptionImplementation::Implemented,
+         "mark ELF output as Cross-compiled for linker export discovery"},
         {"f.function-sections", {}, OptionValueKind::Boolean, false, {}, 0,
          0, OptionCategory::CodeGeneration, false,
          OptionImplementation::Implemented, "one section per function"},
@@ -1371,6 +1374,7 @@ bool resolve_registered_options(
     }
     options.whole_program = resolved_bool(options, "f.whole-program");
     options.whole_program_exports = resolved_text(options, "f.whole-program-exports");
+    options.mark_cross_object = resolved_bool(options, "f.mark-cross-object");
     options.function_sections =
         resolved_bool(options, "f.function-sections");
     options.merge_constants = resolved_bool(options, "f.merge-constants");
@@ -1901,6 +1905,7 @@ void print_cc_help() {
   -fwhole-program      internalize globals outside the program's external interface
   -fwhole-program-exports=FILE
                          preserve the listed link names under -fwhole-program
+  -fmark-cross-object    mark ELF output for ld --print-export-list
   -fOPTION/-fno-OPTION  set a registered common boolean option
   -fOPTION=VALUE        set a registered common valued option
   -ffixed-REG           reserve every view of REG from automatic allocation

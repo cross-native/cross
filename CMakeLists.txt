@@ -2849,6 +2849,19 @@ if(BUILD_TESTING)
                 LABELS "feature.linker;feature.relocation;arch.${arch};check.compile")
         endforeach()
     endif()
+    if(Python3_Interpreter_FOUND)
+        foreach(arch mips aarch64)
+            foreach(assembler_mode cross gnu)
+                add_test(NAME cross_${arch}_linker_export_list_${assembler_mode}
+                    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/export_list.py"
+                            ${arch} ${assembler_mode} $<TARGET_FILE:cross_cc>
+                            $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CROSS_TEST_CLANG}"
+                            "${CMAKE_CURRENT_BINARY_DIR}/${arch}-linker/export-list-${assembler_mode}")
+                set_tests_properties(cross_${arch}_linker_export_list_${assembler_mode} PROPERTIES
+                    SKIP_RETURN_CODE 77 LABELS "feature.linker;feature.whole-program;arch.${arch};check.compile")
+            endforeach()
+        endforeach()
+    endif()
     # The Cross ld: relocations, the --just-symbols KSEG0 case, linker
     # scripts (overlays, memory regions, fills and section types, inputs
     # and INSERT, expressions and empty sections), archives, options and

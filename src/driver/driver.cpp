@@ -2031,6 +2031,10 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     }
     if (subtarget->object_format() == ObjectFormat::MachO) {
         assembly += ".subsections_via_symbols\n";
+    } else if (options.mark_cross_object && subtarget->object_format() == ObjectFormat::Elf) {
+        assembly += ".section ";
+        assembly += assembler::elf::cross_compiled_section;
+        assembly += ",\"e\",@progbits\n";
     }
     if (diagnostics.errors() != 0) return 1;
     if (options.emit == EmitKind::Assembly) {

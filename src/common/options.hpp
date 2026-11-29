@@ -209,6 +209,7 @@ struct CompilerOptions {
     unsigned loop_alignment{};
     bool whole_program{};
     std::string whole_program_exports;
+    bool mark_cross_object{};
     bool function_sections{};
     bool data_sections{};
     bool merge_constants{};

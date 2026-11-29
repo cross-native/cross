@@ -177,6 +177,8 @@ private:
     void reference(Symbol& symbol, bool weak, InputFile* file);
     void fetch_pending();
     void define_script_symbols(bool provides = false);
+    [[nodiscard]] std::set<std::string> collect_exports() const;
+    bool write_export_list(const std::set<std::string>& names);
     void allocate_commons();
     void collect_garbage();
     [[nodiscard]] bool gc_root_defined() const;

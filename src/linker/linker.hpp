@@ -111,6 +111,7 @@ struct InputFile {
     // for its symbol addresses.
     bool raw{};
     bool just_symbols{};
+    bool cross_compiled{};
     // The file's .note.GNU-stack, and whether it asks for an executable
     // stack.
     bool stack_note{};
@@ -365,6 +366,7 @@ struct Options {
     std::function<const SourceFile*(const std::filesystem::path&, SourceManager&, Diagnostics&)> process_script;
     std::optional<std::string> entry;
     std::optional<std::filesystem::path> map;
+    std::optional<std::filesystem::path> export_list;
     std::vector<std::string> undefined;
     // `--defsym NAME=EXPRESSION`, as script assignments.
     std::vector<std::string> definitions;

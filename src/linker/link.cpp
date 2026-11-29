@@ -34,15 +34,16 @@ std::optional<std::vector<std::uint8_t>> read_file(const std::string& path, Diag
 }
 
 void collect_references(const script::Expression& expression, std::set<std::string>& names,
-                        std::map<std::string, std::size_t>& addressed_sections, std::size_t command) {
-    if (expression.kind == script::Expression::Kind::Function &&
+                        std::map<std::string, std::size_t>* addressed_sections, std::size_t command) {
+    if (addressed_sections && expression.kind == script::Expression::Kind::Function &&
         (expression.name == "ADDR" || expression.name == "LOADADDR")) {
-        auto [at, inserted] = addressed_sections.emplace(expression.operands.front()->name, command);
+        auto [at, inserted] = addressed_sections->emplace(expression.operands.front()->name, command);
         if (!inserted) at->second = std::min(at->second, command);
     }
     if (expression.kind == script::Expression::Kind::Symbol) names.insert(expression.name);
+    // DEFINED observes a definition but does not ask the link to resolve one.
     if (expression.kind == script::Expression::Kind::Function &&
-        (expression.name == "DEFINED" || expression.name == "ADDR" ||
+        ((addressed_sections && expression.name == "DEFINED") || expression.name == "ADDR" ||
          expression.name == "LOADADDR" || expression.name == "SIZEOF" ||
          expression.name == "ALIGNOF" || expression.name == "ORIGIN" ||
          expression.name == "LENGTH" || expression.name == "CONSTANT" ||
@@ -69,12 +70,12 @@ void each_assignment(const script::Script& script, Visit visit) {
 }
 
 template <typename Visit>
-void each_expression(const script::Script& script, Visit visitor) {
+void each_expression(const script::Script& script, Visit visitor, bool all = false) {
     for (std::size_t index = 0; index < script.commands.size(); ++index) {
         const auto& command = script.commands[index];
         const auto visit = [&](const script::Expression& value) { visitor(value, index); };
         if (const auto* assignment = std::get_if<script::Assignment>(&command)) {
-            if (!assignment->provide || assignment->active) visit(*assignment->value);
+            if (all || !assignment->provide || assignment->active) visit(*assignment->value);
         } else if (const auto* assertion = std::get_if<script::Assert>(&command)) {
             visit(*assertion->condition);
         } else if (const auto* section = std::get_if<script::OutputSection>(&command)) {
@@ -84,9 +85,10 @@ void each_expression(const script::Script& script, Visit visitor) {
                   section->fill ? section->fill->value.get() : nullptr}) {
                 if (expression) visit(*expression);
             }
+            if (all && section->type) visit(*section->type);
             for (const auto& item : section->items) {
                 if (const auto* inner = std::get_if<script::Assignment>(&item)) {
-                    if (!inner->provide || inner->active) visit(*inner->value);
+                    if (all || !inner->provide || inner->active) visit(*inner->value);
                 } else if (const auto* data = std::get_if<script::Data>(&item)) {
                     visit(*data->value);
                 } else if (const auto* check = std::get_if<script::Assert>(&item)) {
@@ -95,6 +97,21 @@ void each_expression(const script::Script& script, Visit visitor) {
                     visit(*fill->value);
                 }
             }
+        } else if (all) {
+            if (const auto* image = std::get_if<script::Image>(&command)) {
+                if (image->address) visit(*image->address);
+                if (image->load_address) visit(*image->load_address);
+            }
+        }
+    }
+    if (all) {
+        for (const auto& region : script.regions) {
+            if (region.origin) visitor(*region.origin, 0);
+            if (region.length) visitor(*region.length, 0);
+        }
+        for (const auto& phdr : script.phdrs) {
+            if (phdr.address) visitor(*phdr.address, 0);
+            if (phdr.flags) visitor(*phdr.flags, 0);
         }
     }
 }
@@ -660,6 +677,60 @@ void Link::define_script_symbols(bool provides) {
     });
 }
 
+std::set<std::string> Link::collect_exports() const {
+    std::set<std::string> exports;
+    const auto add = [&](const Symbol* target) {
+        if (target && target->defined() && target->file &&
+            target->file->cross_compiled && !target->file->just_symbols) {
+            exports.insert(target->name);
+        }
+    };
+
+    for (const auto& file : files_) {
+        if (!file->just_symbols && file->cross_compiled) continue;
+        for (const auto& entry : file->symbols) {
+            if (entry.shndx != 0 && !target_->undefined_index(entry.shndx)) continue;
+            if (!file->just_symbols) {
+                add(entry.global);
+            } else if (entry.binding == elf::stb_global || entry.binding == elf::stb_weak) {
+                // A symbols-only input does not participate in binding or
+                // archive extraction through its imports.
+                add(find(entry.name));
+            }
+        }
+        for (const auto& section : file->sections) {
+            if (!section) continue;
+            for (const auto& relocation : section->relocations) {
+                add(file->symbols[relocation.symbol.value].global);
+            }
+        }
+    }
+
+    std::set<std::string> names(options_.undefined.begin(), options_.undefined.end());
+    names.insert(script_.externs.begin(), script_.externs.end());
+    if (!options_.relocatable || options_.entry || script_.entry) {
+        names.insert(options_.entry.value_or(script_.entry.value_or(default_entry_symbol)));
+    }
+    each_assignment(script_, [&](const script::Assignment& assignment) {
+        if (assignment.provide || assignment.op != "=") names.insert(assignment.symbol);
+    });
+    each_expression(script_, [&](const script::Expression& expression, std::size_t command) {
+        collect_references(expression, names, nullptr, command);
+    }, true);
+    for (const auto& name : names) add(find(name));
+    return exports;
+}
+
+bool Link::write_export_list(const std::set<std::string>& names) {
+    if (!options_.export_list) return true;
+    std::ofstream out(*options_.export_list, std::ios::binary);
+    for (const auto& name : names) out << name << '\n';
+    out.close();
+    if (out) return true;
+    diagnostics_.command_error("cannot write export list '" + options_.export_list->string() + "'");
+    return false;
+}
+
 void Link::allocate_commons() {
     // Each file's common symbols share one zero-filled section per kind,
     // in symbol order.
@@ -766,7 +837,7 @@ void Link::collect_garbage() {
                     if (assignment->exported) {
                         if (inputs.empty()) {
                             std::set<std::string> names;
-                            collect_references(*assignment->value, names, addressed_sections_, index);
+                            collect_references(*assignment->value, names, &addressed_sections_, index);
                             if (names.contains(".v") || names.contains(".p")) {
                                 for (auto next = index + 1; next < steps_.size(); ++next) {
                                     const auto* placement = steps_[next].placement;
@@ -1089,7 +1160,7 @@ bool Link::run() {
         if (!definition(options_.definitions[index])) return false;
     }
     if (!script_.images) each_expression(script_, [&](const script::Expression& expression, std::size_t command) {
-        collect_references(expression, script_references_, addressed_sections_, command);
+        collect_references(expression, script_references_, &addressed_sections_, command);
     });
     // Symbols the script defines need no archive member; the entry, -u, and
     // EXTERN symbols and the symbols the script reads may pull one in.
@@ -1121,7 +1192,7 @@ bool Link::run() {
         }
     }
     if (!script_.images) each_expression(script_, [&](const script::Expression& expression, std::size_t command) {
-        collect_references(expression, script_references_, addressed_sections_, command);
+        collect_references(expression, script_references_, &addressed_sections_, command);
     });
     define_script_symbols();
     // An active PROVIDE may reference another provided symbol or an archive.
@@ -1130,10 +1201,11 @@ bool Link::run() {
         references = script_references_.size();
         define_script_symbols(true);
         each_expression(script_, [&](const script::Expression& expression, std::size_t command) {
-            collect_references(expression, script_references_, addressed_sections_, command);
+            collect_references(expression, script_references_, &addressed_sections_, command);
         });
         for (const auto& name : script_references_) require(name);
     } while (references != script_references_.size());
+    const auto exports = options_.export_list ? collect_exports() : std::set<std::string>{};
     target_->merge_sections(included_sections(), diagnostics_);
     if (diagnostics_.errors() != 0) return false;
     if (options_.relocatable) {
@@ -1167,7 +1239,7 @@ bool Link::run() {
         }
         if (!place_sections()) return false;
         edit_frames(true);
-        return write_relocatable();
+        return write_relocatable() && write_export_list(exports);
     }
     allocate_commons();
     parse_frames();
@@ -1253,7 +1325,7 @@ bool Link::run() {
     if (!write_images()) return false;
     if (options_.executable_output && !write_executable()) return false;
     if (options_.map) write_map();
-    return diagnostics_.errors() == 0;
+    return diagnostics_.errors() == 0 && write_export_list(exports);
 }
 
 bool link(const Options& options, TargetLookup lookup, Diagnostics& diagnostics) {

@@ -148,6 +148,12 @@ and CRLF and includes the file in dependency output.
 cc -O2 -c -fwhole-program -fwhole-program-exports=exports.txt app.x library.x -o app.o
 ```
 
+To generate the list, add `-fmark-cross-object` when separately compiling
+the ELF objects that will be compiled as a group, and add
+`--print-export-list=exports.txt` to the trial link.
+Pass the original objects or archives of those objects to the trial link so
+the linker can distinguish Cross output from C and assembly inputs.
+
 The default linker entry `_start` is kept automatically. Export a custom
 entry selected by the linker script or `ld -e`. References between the
 command's groups also keep external linkage and a fixed ABI. See
@@ -804,6 +810,7 @@ and runs no other program.
 | `--gc-keep-exported` | Keep the sections that define global symbols of default or protected visibility. |
 | `--eh-frame-hdr`, `--no-eh-frame-hdr` | Write, or do not write (the default), an `.eh_frame_hdr` search table and its `PT_GNU_EH_FRAME` header. |
 | `-Map FILE`, `-M` | Write a link map to FILE, or to standard output. |
+| `--print-export-list=FILE` | Write the whole-program export list to FILE. |
 | `-m EMULATION`, `--oformat=FORMAT`, `-EB`, `-EL` | The output class and byte order instead of the first object's: the emulations `elf32btsmip`, `elf32ltsmip`, `elf32ebmip`, `elf32elmip`, `elf64btsmip`, `elf64ltsmip`, `aarch64linux`, and `aarch64elf`, or the formats `elf32-bigmips`, `elf32-littlemips`, `elf32-tradbigmips`, `elf32-tradlittlemips`, their `elf64-` counterparts, and `elf64-littleaarch64`. |
 | `-z max-page-size=SIZE` | The alignment of loadable segments in the file: by default 64 KiB for ELF64 and for the `ts` emulations and `trad` formats, otherwise 4 KiB. |
 | `-s`, `--strip-all` | Omit the symbol table. |
@@ -814,6 +821,17 @@ and runs no other program.
 | `--sample-profile=FILE` | Order hot code by the sample profile FILE ([Linking](#linking), code order). |
 | `-march=CPU`, `--model=FILE` | The CPU whose instruction cache the order follows: a `cpu` model entry of the inputs' architecture, spelled as for `cc`, from the shipped models or a model file of your own. |
 | `--print-section-order=FILE` | Write the order to FILE as input section descriptions with a comment giving the cache interference score when cache facts are available. |
+
+**Whole-program exports.** `--print-export-list=FILE` writes one ELF link
+name per line, sorted and without duplicates, after a successful link.
+It lists global and weak definitions resolved to Cross objects marked by
+`-fmark-cross-object` when an unmarked object or an extracted unmarked
+archive member refers to them. Undefined global and weak names recorded in
+`-R` inputs also count. The link's entry, `EXTERN`, `-u`, and symbols
+named in linker-script expressions or by `PROVIDE` count as outside uses.
+The scan precedes section garbage collection and leaves the link unchanged.
+For references from a separate image that no input records, add those
+names with `EXTERN` or `-u`.
 
 **Code order.** `--sample-profile=FILE` reads a sample profile in the
 format of `-fprofile-sample-use` ([Sample profiles](#sample-profiles)) and

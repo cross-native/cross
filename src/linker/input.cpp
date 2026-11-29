@@ -465,6 +465,11 @@ std::unique_ptr<InputFile> read_object(std::span<const std::uint8_t> bytes, std:
             file->executable_stack = (header.flags & elf::shf_execinstr) != 0;
             continue;
         }
+        if (name == elf::cross_compiled_section && header.type == elf::sht_progbits &&
+            header.flags == elf::shf_exclude && header.size == 0) {
+            file->cross_compiled = true;
+            continue;
+        }
         const bool block_profile = name == sample::block_profile_section && header.flags == elf::shf_exclude &&
                                    block_profiles != BlockProfiles::Ignore;
         if ((header.flags & elf::shf_exclude) != 0 && name != ".cross.groups" && !block_profile) continue;
