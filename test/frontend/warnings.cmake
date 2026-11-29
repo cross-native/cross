@@ -516,3 +516,46 @@ foreach(at "4:14" "5:39" "6:7")
 endforeach()
 expect_count(stores 4)
 expect_clean(stores_quiet "${stores}" -Wconversion -Wno-conversion -Wno-sign-conversion -Wno-float-conversion)
+
+# Distinguish an initializer, a discarded store, and a consumed value.
+set(but_set [=[
+struct cell { u32 value; };
+void output(out u32 v);
+global u32 updates(in u32 key, in u32 *p) {
+    u32 assigned;
+    (assigned) = key;
+    u32 incremented = 0;
+    ++incremented;
+    incremented += key;
+    u32 element[2];
+    element[key & 1] = 3;
+    struct cell record;
+    record.value = 1;
+    u32 result;
+    output(result);
+    [[maybe_unused]] u32 marked;
+    marked = key;
+    u32 consumed;
+    *p = consumed = key;
+    u32 addressed;
+    u32 *ptr = &addressed;
+    *ptr = 4;
+    { u32 assigned = 3; *p += assigned; }
+    return *ptr;
+}
+]=])
+expect(but_set "${but_set}" "but_set.x:4:9: warning: variable 'assigned' set but not used \\[-Wunused-but-set-variable\\]" -Wunused-but-set-variable)
+foreach(at "6:9" "9:9" "11:17" "13:9")
+    if(NOT err MATCHES "but_set.x:${at}: warning: variable")
+        message(FATAL_ERROR "but_set: missing warning at ${at}\n${err}")
+    endif()
+endforeach()
+expect_count(but_set 5)
+foreach(group -Wall -Wunused)
+    expect(but_set_group "${but_set}" "set but not used" ${group})
+    expect_count(but_set_group 5)
+endforeach()
+expect_clean(but_set_extra "${but_set}" -Wextra)
+expect_clean(but_set_off "${but_set}" -Wno-unused-but-set-variable -Wall)
+expect_error(but_set_promote "${but_set}"
+    "but_set_promote.x:4:9: error: variable 'assigned' set but not used \\[-Werror=unused-but-set-variable\\]" -Werror=unused-but-set-variable)

@@ -19948,6 +19948,7 @@ public:
         const bool unused_variables = diagnostics_.enabled(Warning::UnusedVariable);
         const bool unused_functions = diagnostics_.enabled(Warning::UnusedFunction);
         const bool names_needed = unused_variables || unused_functions ||
+            diagnostics_.enabled(Warning::UnusedButSetVariable) ||
             diagnostics_.enabled(Warning::UnusedParameter);
         for (const auto& function : program_.functions) {
             if (!function->body) continue;
@@ -20122,23 +20123,27 @@ private:
         bool parameter{};
         bool exempt{};
         bool used{};
+        bool assigned{};
     };
 
-    void declare(Local local) {
+    void declare(Local local, const TypePtr& type) {
+        types_.local_types.emplace_back(local.key, type);
         scopes_.back().push_back(locals_.size());
         locals_.push_back(std::move(local));
     }
 
     // Marks the innermost local that `use` names, or else records the
     // names it may give a function.
-    void use(const Expr& expression) {
+    void use(const Expr& expression, bool write_only) {
         if (expression.kind != Expr::Kind::Name || expression.text.starts_with("$::") ||
             (expression.name_context && expression.name_context->label_address)) return;
         const auto key = name_key(expression);
         for (auto scope = scopes_.rbegin(); scope != scopes_.rend(); ++scope)
             for (auto index = scope->rbegin(); index != scope->rend(); ++index)
                 if (locals_[*index].key == key) {
-                    locals_[*index].used = true;
+                    auto& local = locals_[*index];
+                    if (write_only && !local.parameter) local.assigned = true;
+                    else local.used = true;
                     return;
                 }
         const auto* target = resolve_function(program_, function_, expression,
@@ -20155,8 +20160,49 @@ private:
             referenced_.insert({unit, std::move(candidate), fresh.get()});
     }
 
-    void expressions(const Expr* root) {
-        visit_source_expressions(root, [&](const Expr& expression) { use(expression); });
+    // The named storage a store changes. Indirection reads the pointer,
+    // whereas selecting an array element or a record member uses its storage.
+    const Expr* written_name(const Expr* target, bool update) {
+        while (target) {
+            if (target->kind == Expr::Kind::Name) return target;
+            if (target->kind != Expr::Kind::Parenthesized) {
+                if (update || target->kind != Expr::Kind::Binary || !target->left) return nullptr;
+                if (target->text == "index") {
+                    const auto base = infer_generic_actual(*target->left, function_, program_, types_, false);
+                    if (!base || (base->kind != Type::Kind::Array && base->kind != Type::Kind::Vector))
+                        return nullptr;
+                } else if (target->text != "member") return nullptr;
+            }
+            target = target->left.get();
+        }
+        return nullptr;
+    }
+
+    void expressions(const Expr* root, bool discarded = false) {
+        std::unordered_set<const Expr*> writes;
+        const bool check = diagnostics_.enabled(Warning::UnusedButSetVariable);
+        if (check && discarded) {
+            auto* operation = root;
+            while (operation && operation->kind == Expr::Kind::Parenthesized)
+                operation = operation->left.get();
+            if (operation && (operation->kind == Expr::Kind::Assign ||
+                (operation->kind == Expr::Kind::Unary && (operation->text == "++" ||
+                 operation->text == "--" || operation->text == "post++" || operation->text == "post--"))))
+                writes.insert(written_name(operation->left.get(), operation->text != "="));
+        }
+        visit_source_expressions(root, [&](const Expr& expression) {
+            if (check && expression.kind == Expr::Kind::Call && expression.left) {
+                auto signature = infer_generic_actual(*expression.left, function_, program_, types_);
+                if (signature && signature->kind == Type::Kind::Pointer) signature = signature->pointee;
+                if (signature && signature->function) {
+                    const auto& parameters = signature->function->parameters;
+                    for (std::size_t i = 0; i < parameters.size() && i < expression.arguments.size(); ++i)
+                        if (parameters[i].mode == ParameterMode::Out)
+                            writes.insert(written_name(expression.arguments[i].get(), false));
+                }
+            }
+            use(expression, writes.contains(&expression));
+        });
     }
 
     // The bound expressions of an array or vector type, such as a VLA
@@ -20176,9 +20222,13 @@ private:
             if (local.used || local.exempt) continue;
             if (local.parameter)
                 warn(local.location, Warning::UnusedParameter, "unused parameter '" + local.name + "'");
+            else if (local.assigned)
+                warn(local.location, Warning::UnusedButSetVariable,
+                     "variable '" + local.name + "' set but not used");
             else
                 warn(local.location, Warning::UnusedVariable, "unused variable '" + local.name + "'");
         }
+        types_.local_types.resize(types_.local_types.size() - scopes_.back().size());
         scopes_.pop_back();
     }
 
@@ -20190,16 +20240,16 @@ private:
             const auto& declaration = *node.declaration;
             declare({name_key(declaration), declaration.location, declaration.name, false,
                      declaration.name.starts_with('$') ||
-                         has_attribute(declaration.attributes, "maybe_unused")});
+                         has_attribute(declaration.attributes, "maybe_unused")}, declaration.type);
             expressions(declaration.dynamic_array_bound.get());
             expressions(declaration.initializer.get());
             for (const auto& attribute : declaration.attributes)
                 expressions(attribute.expression_argument.get());
             type_expressions(declaration.type);
         }
-        expressions(node.expression.get());
+        expressions(node.expression.get(), node.kind == Statement::Kind::Expression);
         expressions(node.condition.get());
-        for (const auto& increment : node.increments) expressions(increment.get());
+        for (const auto& increment : node.increments) expressions(increment.get(), true);
         for (const auto& child : node.statements) statement(*child);
         if (node.first && node.kind != Statement::Kind::For) statement(*node.first);
         if (node.second) statement(*node.second);
@@ -20215,12 +20265,12 @@ private:
         for (const auto& parameter : function.parameters) {
             declare({name_key(parameter), parameter.location, parameter.name, true,
                      fixed || parameter.unnamed || parameter.maybe_unused ||
-                         parameter.name.starts_with('$')});
+                         parameter.name.starts_with('$')}, parameter.type);
             type_expressions(parameter.declared_array_type);
         }
         for (const auto& attribute : function.attributes) {
             for (const auto& binding : attribute.variadic_bindings)
-                declare({name_key(binding), binding.location, binding.name, false, true});
+                declare({name_key(binding), binding.location, binding.name, false, true}, binding.type);
             expressions(attribute.expression_argument.get());
         }
         statement(*function.body);
@@ -20334,6 +20384,7 @@ private:
     std::vector<const Statement*> fallthroughs_;
     std::unordered_set<const Statement*> valid_fallthroughs_;
     std::vector<Local> locals_;
+    GenericExpansionState types_;
     std::vector<std::vector<std::size_t>> scopes_;
     std::set<std::tuple<std::string, std::string, const FreshIdentifier*>> referenced_;
     std::set<std::string> alias_targets_;

@@ -483,6 +483,7 @@ keeps that setting whatever groups it also enables, wherever they appear, so
 | `-Wformat` | `-Wall` | Calls whose arguments do not match their format string, as checked by `$::format::printf` and `$::format::scanf` ([language.md](language.md#abis-and-interoperability)) or by any call checker declared for this warning ([metaprogramming.md](metaprogramming.md#call-checkers)). |
 | `-Wuninitialized` | `-Wall`, `-Wextra` | A read of a scalar of a local object that no path to the read assigns. |
 | `-Wmaybe-uninitialized` | `-Wuninitialized` | A read of a scalar of a local object that some path to the read leaves unassigned. |
+| `-Wunused-but-set-variable` | `-Wunused`, which `-Wall` enables | A local assigned after its declaration whose value is never used. A discarded assignment, increment, or compound assignment to the variable counts as a write, as does passing it as an `out` argument. |
 | `-Wunused-variable` | `-Wunused`, which `-Wall` enables | A local variable that nothing uses, and a `static` object outside functions that nothing uses; a `const` one only in the input file itself, not in a file it includes. |
 | `-Wunused-function` | `-Wunused` | A `static` function definition that nothing outside its own definition uses. Inline, translation-only, and generic functions do not count. |
 | `-Wunused-parameter` | `-Wunused` with `-Wextra` | A parameter of a function definition that the body does not use. Unnamed parameters, the parameter of a macro, syntax expander, or call checker, and those of `[[naked]]` functions do not count. |

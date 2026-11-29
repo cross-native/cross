@@ -30,6 +30,7 @@ std::span<const WarningInfo, warning_count> warning_table() {
          "implicit conversions that may change the sign of an integer"},
         {"uninitialized", false,
          "reads of automatic objects that no path assigns"},
+        {"unused-but-set-variable", false, "local variables that are set but never read"},
         {"unused-function", false, "static functions that nothing uses"},
         {"unused-parameter", false, "parameters that the function body does not use"},
         {"unused-variable", false, "local variables that nothing uses"},

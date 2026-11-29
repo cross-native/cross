@@ -516,6 +516,7 @@ static std::vector<OptionDefinition> with_warning_options(std::vector<OptionDefi
         {"sign-compare", {{"w.extra"}}},
         {"sign-conversion", {{"w.conversion"}}},
         {"uninitialized", {{"w.all"}, {"w.extra"}}},
+        {"unused-but-set-variable", {{"w.unused"}}},
         {"unused-function", {{"w.unused"}}},
         {"unused-parameter", {{"w.unused", "w.extra"}}},
         {"unused-variable", {{"w.unused"}}},
