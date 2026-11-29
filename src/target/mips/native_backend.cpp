@@ -19323,6 +19323,48 @@ private:
         for (std::size_t node = 0; node < count; ++node) original[node] = node;
         result.cost = simulate(result.order);
         result.kept = simulate(original);
+        if (!frame_exit && !boundary_motion && options_.optimize_for == OptimizationGoal::Speed) {
+            // Earlier independent work can trade places with a load to
+            // separate two load/use pairs at once. Price both changes
+            // together, including any alternate delay-slot donor.
+            if (result.kept <= result.cost) {
+                result.cost = result.kept;
+                result.order = original;
+            }
+            auto trial = result.order;
+            for (std::size_t pos = 1; pos + 1 < count; ++pos) {
+                const auto load = result.order[pos];
+                if (!at(load).may_load || !load_gap(subtarget_, at(load), &function)) continue;
+                const auto consumer = std::find_if(
+                    result.order.begin() + static_cast<std::ptrdiff_t>(pos + 1),
+                    result.order.end(), [&](auto node) { return !silent[node]; });
+                if (consumer == result.order.end() ||
+                    std::ranges::find(producers[*consumer], load) ==
+                        producers[*consumer].end()) continue;
+                auto best = pos;
+                const auto first = pos - std::min<std::size_t>(pos, 6);
+                for (auto before = pos; before > first;) {
+                    const auto work = result.order[--before];
+                    if (std::ranges::find(earlier[load], work) != earlier[load].end()) break;
+                    if (silent[work] || at(work).may_load || at(work).may_store) continue;
+                    const auto depends_on_work = [&](std::size_t node) {
+                        return std::ranges::find(earlier[node], work) != earlier[node].end();
+                    };
+                    if (std::any_of(result.order.begin() + static_cast<std::ptrdiff_t>(before + 1),
+                                    result.order.begin() + static_cast<std::ptrdiff_t>(pos),
+                                    depends_on_work)) continue;
+                    std::swap(trial[before], trial[pos]);
+                    const auto cost = simulate(trial);
+                    std::swap(trial[before], trial[pos]);
+                    if (cost < result.cost) {
+                        best = before;
+                        result.cost = cost;
+                    }
+                }
+                std::swap(result.order[best], result.order[pos]);
+                std::swap(trial[best], trial[pos]);
+            }
+        }
         return result;
     }
 
