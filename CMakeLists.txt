@@ -2891,7 +2891,7 @@ if(BUILD_TESTING)
     # and INSERT, expressions and empty sections), archives, options and
     # diagnostics, relocatable output, and images that GNU ld links the
     # same.
-    foreach(linker_test relocations just_symbols scripts script_flags merge_strings script_provide overlays regions fills inputs externs expressions
+    foreach(linker_test relocations release6 just_symbols scripts script_flags merge_strings script_provide overlays regions fills inputs externs expressions
             archives tool relocatable cache_order)
         add_test(NAME cross_mips_linker_${linker_test}
             COMMAND "${CMAKE_COMMAND}"

@@ -1201,7 +1201,8 @@ whole, with a warning, and the header then omits its table. `-r` edits
 unwind tables the same way, without sharing CIEs.
 
 **MIPS.** `ld` applies `R_MIPS_16`, `_32`, `_64`, `_26`, `_HI16`, `_LO16`,
-`_GPREL16`, `_GPREL32`, `_LITERAL`, `_PC16`, `_PC32`, `_HIGHER`, and
+`_GPREL16`, `_GPREL32`, `_LITERAL`, `_PC16`, `_PC32`, the Release 6
+`_PC21_S2`, `_PC26_S2`, `_PC18_S3`, `_PC19_S2`, `_PCHI16`, `_PCLO16`, `_HIGHER`, and
 `_HIGHEST`, the n64 combinations with `R_MIPS_64` and with `R_MIPS_SUB` and
 `_HI16` or `_LO16`, the GOT relocations `R_MIPS_GOT16`, `_CALL16`,
 `_GOT_DISP`, `_GOT_PAGE`, `_GOT_OFST`, `_GOT_HI16`, `_GOT_LO16`,

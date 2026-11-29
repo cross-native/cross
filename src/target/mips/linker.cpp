@@ -31,6 +31,8 @@ constexpr std::uint32_t arch_32 = 0x50000000;
 constexpr std::uint32_t arch_64 = 0x60000000;
 constexpr std::uint32_t arch_32r2 = 0x70000000;
 constexpr std::uint32_t arch_64r2 = 0x80000000;
+constexpr std::uint32_t arch_32r6 = 0x90000000;
+constexpr std::uint32_t arch_64r6 = 0xa0000000;
 
 struct ArchEdge {
     std::uint32_t child;
@@ -40,6 +42,7 @@ struct ArchEdge {
 // ISA and machine extensions, each listed before what it extends (LLD's
 // table, plus Allegrex).
 constexpr ArchEdge arch_tree[] = {
+    {arch_64r6, arch_32r6},
     {arch_64r2 | 0x008e0000, arch_64r2}, {arch_64r2 | 0x008d0000, arch_64r2},
     {arch_64r2 | 0x008b0000, arch_64r2}, {arch_64r2 | 0x00a20000, arch_64r2},
     {arch_64 | 0x008a0000, arch_64},     {arch_64 | 0x008c0000, arch_64},
@@ -166,6 +169,12 @@ std::string relocation_name(std::uint32_t type) {
     case r_mips_tls_tprel64: return "R_MIPS_TLS_TPREL64";
     case r_mips_tls_tprel_hi16: return "R_MIPS_TLS_TPREL_HI16";
     case r_mips_tls_tprel_lo16: return "R_MIPS_TLS_TPREL_LO16";
+    case r_mips_pc21_s2: return "R_MIPS_PC21_S2";
+    case r_mips_pc26_s2: return "R_MIPS_PC26_S2";
+    case r_mips_pc18_s3: return "R_MIPS_PC18_S3";
+    case r_mips_pc19_s2: return "R_MIPS_PC19_S2";
+    case r_mips_pchi16: return "R_MIPS_PCHI16";
+    case r_mips_pclo16: return "R_MIPS_PCLO16";
     case r_mips_pc32: return "R_MIPS_PC32";
     default: return "relocation type " + std::to_string(type);
     }
@@ -182,10 +191,29 @@ std::int64_t sign_extend(std::uint64_t value, unsigned bits) {
     return static_cast<std::int64_t>(value << shift) >> shift;
 }
 
+struct ScaledPcField {
+    unsigned bits;
+    unsigned shift;
+    std::uint32_t mask() const { return (1U << bits) - 1; }
+    std::int64_t limit() const { return std::int64_t{1} << (bits + shift - 1); }
+};
+
+std::optional<ScaledPcField> scaled_pc_field(std::uint32_t type) {
+    switch (type) {
+    case r_mips_pc21_s2: return ScaledPcField{21, 2};
+    case r_mips_pc26_s2: return ScaledPcField{26, 2};
+    case r_mips_pc18_s3: return ScaledPcField{18, 3};
+    case r_mips_pc19_s2: return ScaledPcField{19, 2};
+    default: return std::nullopt;
+    }
+}
+
 unsigned field_size(std::uint32_t type) {
     switch (type) {
     case r_mips_16: return 2;
     case r_mips_64: case r_mips_tls_dtprel64: case r_mips_tls_tprel64: return 8;
+    case r_mips_pc21_s2: case r_mips_pc26_s2: case r_mips_pc18_s3: case r_mips_pc19_s2:
+    case r_mips_pchi16: case r_mips_pclo16:
     case r_mips_32: case r_mips_26: case r_mips_hi16: case r_mips_lo16: case r_mips_gprel16:
     case r_mips_literal: case r_mips_pc16: case r_mips_gprel32: case r_mips_higher:
     case r_mips_highest: case r_mips_pc32: case r_mips_got16: case r_mips_call16:
@@ -789,6 +817,11 @@ public:
         const auto replace = [&](std::uint32_t bits, std::uint32_t mask) {
             write_bytes(field, 0, insert_field(static_cast<std::uint32_t>(read(field, 0, 4)), bits, mask), 4);
         };
+        if (const auto pc = scaled_pc_field(type)) {
+            replace(static_cast<std::uint32_t>(value >> pc->shift) & pc->mask(), pc->mask());
+            return (value & ((1U << pc->shift) - 1)) == 0 &&
+                   addend >= -pc->limit() && addend < pc->limit();
+        }
         switch (type) {
         case r_mips_16:
             write_bytes(field, 0, value, 2);
@@ -804,7 +837,9 @@ public:
         case r_mips_26:
             replace(jump26(value), jump26_mask);
             return (value & 3U) == 0 && addend >= 0 && addend < (std::int64_t{1} << 28);
+        case r_mips_pchi16:
         case r_mips_hi16: replace(high16(value), 0xffffU); return true;
+        case r_mips_pclo16:
         case r_mips_lo16: replace(low16(value), 0xffffU); return true;
         case r_mips_gprel16:
         case r_mips_literal:
@@ -993,6 +1028,8 @@ private:
         const auto& data = section.data;
         if (size == 0 || relocation.offset + size > data.size()) return {};
         const auto field = read(data, relocation.offset, size);
+        if (const auto pc = scaled_pc_field(type))
+            return {sign_extend(field, pc->bits) * (1 << pc->shift)};
         switch (type) {
         case r_mips_16: return {sign_extend(field, 16)};
         case r_mips_64: return {static_cast<std::int64_t>(field)};
@@ -1003,19 +1040,24 @@ private:
         case r_mips_got16:
             if (!local_symbol) return {sign_extend(field & 0xffffU, 16)};
             [[fallthrough]];
-        case r_mips_hi16: {
+        case r_mips_hi16:
+        case r_mips_pchi16: {
+            const auto partner = type == r_mips_pchi16 ? r_mips_pclo16 : r_mips_lo16;
             InPlace result{static_cast<std::int64_t>((field & 0xffffU) << 16U), false};
             for (std::size_t next = index + 1; next < relocations.size(); ++next) {
                 const auto& low = relocations[next];
-                if ((low.type & 0xffU) != r_mips_lo16 || low.symbol != relocation.symbol) continue;
+                if ((low.type & 0xffU) != partner || low.symbol != relocation.symbol) continue;
                 if (low.offset + 4 <= data.size()) {
-                    result.value += sign_extend(read(data, low.offset, 4) & 0xffffU, 16);
+                    auto bits = read(data, low.offset, 4);
+                    if (type == r_mips_pchi16) bits -= low.offset - relocation.offset;
+                    result.value += sign_extend(bits, 16);
                 }
                 result.paired = true;
                 break;
             }
             return result;
         }
+        case r_mips_pclo16:
         case r_mips_lo16:
         case r_mips_gprel16:
         case r_mips_literal:
@@ -1361,7 +1403,8 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
             const auto in_place = rel_addend(section, index, symbol.section, symbol.local);
             addend = in_place.value;
             if (!in_place.paired) {
-                context.warning(offset, "can't find matching R_MIPS_LO16 relocation for " +
+                const auto partner = type == r_mips_pchi16 ? r_mips_pclo16 : r_mips_lo16;
+                context.warning(offset, "can't find matching " + relocation_name(partner) + " relocation for " +
                                             relocation_name(type) + " against '" + name + "'");
             }
         }
@@ -1415,6 +1458,26 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
                         found->second * got_entry() - *gp;
             }
         }
+        const auto pc = scaled_pc_field(type);
+        if (pc) {
+            const auto align_mask = (1U << pc->shift) - 1;
+            if (value & align_mask) {
+                context.error(offset, relocation_name(type) + " target '" + name + "' is not aligned to " +
+                                      std::to_string(align_mask + 1) + " bytes");
+                continue;
+            }
+            value -= type == r_mips_pc18_s3 ? p & ~std::uint64_t{7} : p;
+            const auto delta = static_cast<std::int64_t>(value);
+            if (!symbol.undefined && (delta < -pc->limit() || delta >= pc->limit())) {
+                context.error(offset, relocation_name(type) + " against '" + name + "' out of range");
+                continue;
+            }
+            if (store_type == type) {
+                const auto word = static_cast<std::uint32_t>(read(bytes, offset, 4));
+                write_bytes(bytes, offset, insert_field(word, (value >> pc->shift) & pc->mask(), pc->mask()), 4);
+                continue;
+            }
+        }
         switch (type) {
         case r_mips_gprel16:
         case r_mips_literal:
@@ -1429,6 +1492,7 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
             value = value - *gp + (add_gp0 ? static_cast<std::uint64_t>(section.file->gp0) : 0);
             break;
         }
+        case r_mips_pchi16: case r_mips_pclo16:
         case r_mips_pc16:
         case r_mips_pc32:
             value -= p;
@@ -1487,6 +1551,7 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
         case r_mips_64:
             write_bytes(bytes, offset, wide ? value : static_cast<std::uint64_t>(sign_extend(value, 32)), 8);
             break;
+        case r_mips_pchi16:
         case r_mips_hi16:
         case r_mips_got_hi16:
         case r_mips_call_hi16:
@@ -1494,6 +1559,7 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
         case r_mips_tls_dtprel_hi16:
             replace(high16(value), 0xffffU);
             break;
+        case r_mips_pclo16:
         case r_mips_lo16:
         case r_mips_got_lo16:
         case r_mips_call_lo16:
