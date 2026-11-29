@@ -285,7 +285,10 @@ function(reject_literal name literal source)
     string(SUBSTRING "${source}" 0 ${offset} before)
     string(FIND "${before}" "\n" line_start REVERSE)
     math(EXPR column "${offset} - ${line_start}")
-    check(literal_${name} "literal_${name}[.]x:[0-9]+:${column}: error: ${literal_error}" "${source}")
+    string(REGEX MATCHALL "\n" newlines "${definitions}\n${before}")
+    list(LENGTH newlines lines)
+    math(EXPR line "${lines} + 1")
+    check(literal_${name} "literal_${name}[.]x:${line}:${column}: error: ${literal_error}" "${source}")
 endfunction()
 reject_literal(return 128i8 "global i8 entry() { return 128i8; }")
 reject_literal(negated 128i8 "global i8 entry() { return -128i8; }")
@@ -294,6 +297,10 @@ reject_literal(word 2147483648i32 "global i32 entry() { return -2147483648i32; }
 reject_literal(double_word 9223372036854775808i64
     "global i64 entry() { return -9223372036854775808i64; }")
 reject_literal(unsigned 256u8 "global u8 entry() { u8 value = 256u8; return value; }")
+reject_literal(brace_entry 256u8 "global u8 entry() {
+    u8 values[2] = { 0, 256u8 };
+    return values[1];
+}")
 reject_literal(hexadecimal 0x80i8 "global i8 entry() { return 0x80i8; }")
 reject_literal(unsuffixed 1999999999999999999999999999999999999999
     "global i32 entry() { return (i32)1999999999999999999999999999999999999999; }")
