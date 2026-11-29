@@ -503,7 +503,7 @@ static std::vector<OptionDefinition> with_warning_options(std::vector<OptionDefi
                           OptionImplementation::Implemented, std::move(description),
                           std::move(enabled_by)});
     };
-    group("all", "enable -Wunused, -Wformat, -Wuninitialized, and -Wmaybe-uninitialized");
+    group("all", "enable -Wunused, -Wformat, -Wreturn-type, -Wuninitialized, and -Wmaybe-uninitialized");
     group("extra", "enable -Wimplicit-fallthrough, -Wmissing-field-initializers, -Wsign-compare, -Wuninitialized, and, "
                    "with -Wunused, -Wunused-parameter");
     group("unused", "enable every -Wunused- warning", {{"w.all"}});
@@ -514,6 +514,7 @@ static std::vector<OptionDefinition> with_warning_options(std::vector<OptionDefi
         {"implicit-fallthrough", {{"w.extra"}}},
         {"maybe-uninitialized", {{"w.uninitialized"}}},
         {"missing-field-initializers", {{"w.extra"}}},
+        {"return-type", {{"w.all"}}},
         {"sign-compare", {{"w.extra"}}},
         {"sign-conversion", {{"w.conversion"}}},
         {"uninitialized", {{"w.all"}, {"w.extra"}}},

@@ -597,3 +597,70 @@ expect_clean(fields_disabled "${fields}" -Wno-missing-field-initializers -Wextra
 expect_error(fields_promoted "${fields}"
     "fields_promoted.x:15:25: error: missing initializer.*\\[-Werror=missing-field-initializers\\]"
     -Werror=missing-field-initializers)
+
+set(returns [=[
+enum state { idle, busy };
+[[noreturn]] void halt();
+global u32 missing(in u32 v) {
+    if (v) return 9;
+}
+global u32 names(in enum state s) {
+    switch (s) { case idle: return 1; case busy: return 2; }
+}
+global u32 exits(in u32 v) {
+    for (;;) { if (v) break; }
+}
+global u32 complete(in enum state s) {
+    switch (s) {
+    case idle: return 2;
+    default: halt();
+    }
+}
+global u32 loops() { while (1) { continue; break; } }
+global u32 dead() { halt(); u32 dead_code = 0; (void)dead_code; }
+global u32 skips() { goto done; unused: ; done: return 1; }
+global u32 jumps() { goto tail; return 1; tail: ; }
+global void procedure() {}
+]=])
+expect(returns "${returns}"
+    "returns.x:5:1: warning: control reaches end of non-void function \\[-Wreturn-type\\]" -Wreturn-type)
+foreach(at "8:1" "11:1" "21:51")
+    if(NOT err MATCHES "returns.x:${at}: warning: control reaches end")
+        message(FATAL_ERROR "returns: missing warning at ${at}\n${err}")
+    endif()
+endforeach()
+expect_count(returns 4)
+expect(returns_all "${returns}" "control reaches end" -Wall)
+expect_count(returns_all 4)
+expect_clean(returns_extra "${returns}" -Wextra)
+expect_clean(returns_off "${returns}" -Wno-return-type -Wall)
+expect_error(returns_promoted "${returns}"
+    "returns_promoted.x:5:1: error: control reaches end of non-void function \\[-Werror=return-type\\]" -Werror=return-type)
+
+set(indirect_return [=[
+[[noreturn]] u32 terminate();
+global u32 nested_stop() { u32 n = 1 + terminate(); }
+global u32 condition_stop() { if (terminate()) return 1; }
+global u32 indirect(in label where) {
+    goto (where);
+finished:
+    return 2;
+unused_label:
+    ;
+}
+global label dest = indirect::finished;
+]=])
+file(WRITE "${OUTPUT}/indirect_return.x" "${indirect_return}")
+execute_process(COMMAND "${CC}" -Wreturn-type "${OUTPUT}/indirect_return.x"
+    RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
+if(NOT status EQUAL 0 OR NOT "${out}${err}" STREQUAL "")
+    message(FATAL_ERROR "indirect_return: unexpected frontend diagnostics\n${out}${err}")
+endif()
+
+expect_clean(known_paths [=[
+global u32 arithmetic() { if (2 + 2 == 4) return 7; }
+global u32 picks() { switch (1) { case 1: return 3; default: break; } }
+global u32 negative() { switch (-1i8) { case -1: return 2; } }
+global u32 spins() { while (!0) {} }
+global u32 boolean(in bool b) { switch (b) { case 0: return 1; case 1: return 2; } }
+]=] -Wreturn-type)

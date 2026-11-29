@@ -453,6 +453,7 @@ struct Statement {
         While, DoWhile, For, Break, Continue, Label, Goto, StaticAssert, Empty,
     } kind{Kind::Empty};
     SourceLocation location;
+    SourceLocation closing_brace;
     std::vector<std::unique_ptr<Statement>> statements;
     // DeclarationList is ordered, like Compound, but introduces no scope.
     std::unique_ptr<VariableDecl> declaration;

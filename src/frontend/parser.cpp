@@ -7516,6 +7516,7 @@ Parser::StatementTask Parser::parse_compound_async() {
             }
             if (index_ == before && (co_await current_async()).kind != TokenKind::End) ++index_;
         }
+        statement->closing_brace = (co_await current_async()).location;
         (co_await expect_async("}"));
     } catch (const DeferredNameRecognition&) {
         // The complete brace unit is independently bounded. Stop before

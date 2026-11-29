@@ -932,6 +932,7 @@ std::unique_ptr<Statement> clone_statement(
         auto copy = std::make_unique<Statement>();
         copy->kind = input.kind;
         copy->location = input.location;
+        copy->closing_brace = input.closing_brace;
         copy->label_name = input.label_name;
         copy->label_location = input.label_location;
         copy->label_binding = input.label_binding;
@@ -7340,6 +7341,14 @@ private:
     bool valid_{true};
 };
 
+bool label_matches(const Statement& candidate, const NameKey& key, const LabelBinding& binding) {
+    if (binding.scope && binding.scope != candidate.label_binding.scope) return false;
+    if (binding.kind == LabelBinding::Kind::Reference &&
+        binding.declaration != candidate.label_binding.declaration) return false;
+    const auto location = candidate.label_location.valid() ? candidate.label_location : candidate.location;
+    return candidate.global_label || NameKey(candidate.label_name, location) == key;
+}
+
 class SourceTypeValidator {
 public:
     using Report = std::function<void(SourceLocation, EvaluationError)>;
@@ -7974,14 +7983,6 @@ private:
         case_value_(node, *value);
         if (!evaluation_only(function_))
             replace_eval_value(node.expression, EvalValue{value->value, builtin_type(value->type)});
-    }
-
-    static bool label_matches(const Statement& candidate, const NameKey& key, const LabelBinding& binding) {
-        if (binding.scope && binding.scope != candidate.label_binding.scope) return false;
-        if (binding.kind == LabelBinding::Kind::Reference &&
-            binding.declaration != candidate.label_binding.declaration) return false;
-        const auto location = candidate.label_location.valid() ? candidate.label_location : candidate.location;
-        return candidate.global_label || NameKey(candidate.label_name, location) == key;
     }
 
     bool direct_goto(const Expr& target) {
@@ -19925,15 +19926,279 @@ bool role_function(const FunctionDecl& function) {
         function.attribute("checker");
 }
 
-// A written literal that is not zero, such as the condition of `while (1)`.
-bool nonzero_literal(const Expr& expression, unsigned address_bits) {
+// The truth of a written integer or character literal.
+std::optional<bool> literal_truth(const Expr& expression, unsigned address_bits) {
     const auto* node = &expression;
     while (node->kind == Expr::Kind::Parenthesized && node->left) node = node->left.get();
     if (node->kind == Expr::Kind::Character) return decode_character_literal(node->text).value_or(0) != 0;
-    if (node->kind != Expr::Kind::Integer) return false;
+    if (node->kind != Expr::Kind::Integer) return {};
     const auto value = parse_integer_value(*node, address_bits);
-    return value && value->integer != UInt128{};
+    if (!value) return {};
+    return value->integer != UInt128{};
 }
+
+bool noreturn_call(const Expr& expression, Program& program, const FunctionDecl* function) {
+    const auto* call = &expression;
+    while (call->kind == Expr::Kind::Parenthesized && call->left) call = call->left.get();
+    const auto* name = call->left.get();
+    while (name && name->kind == Expr::Kind::Parenthesized) name = name->left.get();
+    if (call->kind != Expr::Kind::Call || !name || name->kind != Expr::Kind::Name ||
+        (name->name_context && name->name_context->kind == NameLookupContext::Kind::Local))
+        return false;
+    if (name->text == "$::unreachable" || name->text == "$::trap") return true;
+    const auto* callee = resolve_function(program, function, *name,
+        [](const FunctionDecl&) { return true; });
+    return callee && function_entity_attribute(program, *callee, "noreturn");
+}
+
+// Reachability of the closing brace, before any optimization or evaluation
+// can erase a source path. TypedWarnings records known selector values.
+class FunctionEnd {
+public:
+    FunctionEnd(Program& program, const FunctionDecl& function)
+        : program_(program), function_(&function) {}
+
+    void constant(const Expr& expr, const EvalValue& value) {
+        if (is_integer(value.type)) {
+            const auto source = evaluation_integer_type(value.type, program_.address_bits);
+            constants_[&expr] = convert_integer(value.integer, source, IntegerType{128, true});
+        } else {
+            constants_[&expr] = UInt128{value.truthy()};
+        }
+    }
+
+    void selector_type(const Expr& selector, const TypePtr& type) {
+        if (is_integer(type))
+            selector_types_[&selector] = evaluation_integer_type(type, program_.address_bits);
+    }
+
+    // Build statement successors backwards from the closing brace. Labels
+    // remain entries even when the preceding statement cannot fall through.
+    bool reaches_end(const Statement& body) {
+        using Kind = Statement::Kind;
+        using Point = std::size_t;
+        constexpr Point end = 0;
+        std::vector<std::vector<Point>> edges(1);
+        struct Cases {
+            std::vector<Point> targets;
+            std::optional<UInt128> selector;
+            Point fallback{};
+            bool matched{};
+            std::optional<IntegerType> domain;
+            std::size_t covered{};
+        };
+        std::vector<std::pair<const Statement*, Point>> labels, jumps;
+        const auto build = [&](const auto& self, const Statement* node, Point next, Point leave,
+                               Point again, Cases* cases) -> Point {
+            if (!node) return next;
+            const auto point = edges.size();
+            edges.emplace_back();
+            const auto child = [&](const Statement* statement, Point after) {
+                return self(self, statement, after, leave, again, cases);
+            };
+            const auto branch = [&](Point yes, Point no) {
+                if (stops(node->condition.get())) return;
+                const auto condition = node->condition ? truth(*node->condition) : std::optional(true);
+                if (condition != false) edges[point].push_back(yes);
+                if (condition != true) edges[point].push_back(no);
+            };
+            switch (node->kind) {
+            case Kind::Compound: case Kind::DeclarationList:
+                for (auto it = node->statements.rbegin(); it != node->statements.rend(); ++it)
+                    next = child(it->get(), next);
+                return next;
+            case Kind::Return: return point;
+            case Kind::Goto: jumps.emplace_back(node, point); return point;
+            case Kind::Break: return leave;
+            case Kind::Continue: return again;
+            case Kind::If: {
+                const auto yes = child(node->first.get(), next);
+                const auto no = child(node->second.get(), next);
+                branch(yes, no);
+                return point;
+            }
+            case Kind::For: case Kind::While: case Kind::DoWhile: {
+                const bool counted = node->kind == Kind::For;
+                auto repeat = point;
+                if (counted && std::any_of(node->increments.begin(), node->increments.end(),
+                        [&](const auto& inc) { return stops(inc.get()); })) {
+                    repeat = edges.size();
+                    edges.emplace_back();
+                }
+                const auto loop = self(self, counted ? node->second.get() : node->first.get(),
+                                       repeat, next, repeat, cases);
+                branch(loop, next);
+                if (counted) return child(node->first.get(), point);
+                return node->kind == Kind::DoWhile ? loop : point;
+            }
+            case Kind::Switch: {
+                Cases owned;
+                owned.fallback = next;
+                if (node->condition) {
+                    owned.selector = constant(*node->condition);
+                    if (const auto it = selector_types_.find(node->condition.get()); it != selector_types_.end())
+                        owned.domain = it->second;
+                }
+                self(self, node->first.get(), next, next, again, &owned);
+                if (stops(node->condition.get())) return point;
+                edges[point] = std::move(owned.targets);
+                const auto bits = owned.domain && owned.domain->is_bool ? 1U :
+                    owned.domain ? owned.domain->bits : 0U;
+                const bool exhaustive = bits && bits < std::numeric_limits<std::size_t>::digits &&
+                    owned.covered == (std::size_t{1} << bits);
+                if (!owned.matched && !exhaustive) edges[point].push_back(owned.fallback);
+                return point;
+            }
+            case Kind::Case: case Kind::Default: case Kind::Label: {
+                const auto target = child(node->first.get(), next);
+                if (node->kind == Kind::Label) labels.emplace_back(node, target);
+                else if (cases && node->kind == Kind::Default) cases->fallback = target;
+                else if (cases && node->expression) {
+                    const auto value = constant(*node->expression);
+                    if (!cases->selector || !value || cases->selector == value)
+                        cases->targets.push_back(target);
+                    if (cases->selector && cases->selector == value) cases->matched = true;
+                    if (value && cases->domain) {
+                        const IntegerType wide{128, true};
+                        const auto narrow = convert_integer(*value, wide, *cases->domain);
+                        if (convert_integer(narrow, *cases->domain, wide) == *value) ++cases->covered;
+                    }
+                }
+                return target;
+            }
+            default:
+                if (stops(node->expression.get()) || (node->declaration &&
+                    (stops(node->declaration->initializer.get()) || stops(node->declaration->dynamic_array_bound.get()))))
+                    return point;
+                return next;
+            }
+        };
+        const auto entry = build(build, &body, end, end, end, nullptr);
+        for (const auto& [jump, point] : jumps) {
+            const auto* target = jump->expression.get();
+            if (!target) continue;
+            if (target->kind == Expr::Kind::Name) {
+                const auto binding = resolved_label_binding(NameUse(*target));
+                const auto direct = std::find_if(labels.begin(), labels.end(), [&](const auto& candidate) {
+                    const auto& label = *candidate.first;
+                    return label.label_name == target->text &&
+                        label_matches(label, NameKey(target->text, target->location), binding);
+                });
+                if (direct != labels.end()) {
+                    edges[point].push_back(direct->second);
+                    continue;
+                }
+            }
+            // An indirect transfer can reach any eligible address in the
+            // function; a constant address names just one such destination.
+            const auto address = resolve_label_constant(*target, function_, program_);
+            for (const auto& [label, destination] : labels)
+                if (address ? address->definition == label : indirect_target(*label))
+                    edges[point].push_back(destination);
+        }
+        std::vector<Point> pending{entry};
+        std::vector<bool> seen(edges.size());
+        while (!pending.empty()) {
+            const auto point = pending.back();
+            pending.pop_back();
+            if (point == end) return true;
+            if (seen[point]) continue;
+            seen[point] = true;
+            pending.insert(pending.end(), edges[point].begin(), edges[point].end());
+        }
+        return false;
+    }
+
+private:
+    std::optional<UInt128> constant(const Expr& expr) const {
+        const auto it = constants_.find(&expr);
+        if (it == constants_.end()) return {};
+        return it->second;
+    }
+
+    std::optional<bool> truth(const Expr& expr) const {
+        if (const auto value = constant(expr)) return *value != UInt128{};
+        return literal_truth(expr, program_.address_bits);
+    }
+
+    // A call in an evaluated operand also ends execution. Short-circuit
+    // operators and conditional expressions select which operands run.
+    bool stops(const Expr* expr) {
+        if (!expr) return false;
+        switch (expr->kind) {
+        case Expr::Kind::Call:
+            if (noreturn_call(*expr, program_, function_)) return true;
+            if (expr->left && expr->left->kind == Expr::Kind::Name && expr->left->text.starts_with("$::"))
+                return false;
+            return stops(expr->left.get()) || std::any_of(expr->arguments.begin(), expr->arguments.end(),
+                [&](const auto& arg) { return stops(arg.get()); });
+        case Expr::Kind::Conditional: {
+            if (!expr->left || stops(expr->left.get())) return true;
+            const auto truth = literal_truth(*expr->left, program_.address_bits);
+            return (truth == false || stops(expr->right.get())) && (truth == true || stops(expr->third.get()));
+        }
+        case Expr::Kind::Assign: case Expr::Kind::Binary:
+            if (stops(expr->left.get())) return true;
+            if (expr->left && (expr->text == "&&" || expr->text == "||") &&
+                literal_truth(*expr->left, program_.address_bits) != (expr->text == "&&")) return false;
+            return stops(expr->right.get());
+        case Expr::Kind::Unary: case Expr::Kind::Cast: case Expr::Kind::Parenthesized:
+        case Expr::Kind::CompoundLiteral:
+            return stops(expr->left.get());
+        case Expr::Kind::AggregateInitializer:
+            return std::any_of(expr->initializer_entries.begin(), expr->initializer_entries.end(),
+                [&](const auto& entry) { return stops(entry.value.get()); });
+        default: return false;
+        }
+    }
+
+    // A computed goto with an unknown value can enter only exported labels
+    // or labels whose address the group takes. Index those names on demand.
+    bool indirect_target(const Statement& label) {
+        if (label.global_label) return true;
+        if (!addressed_labels_) {
+            addressed_labels_.emplace();
+            const auto collect = [&](const Expr* root, const FunctionDecl* owner) {
+                visit_source_expressions(root, [&](const Expr& expr) {
+                    if (expr.kind != Expr::Kind::Name || expr.text.starts_with("$::")) return;
+                    if (expr.text.find("::") == std::string::npos &&
+                        resolved_label_binding(NameUse(expr)).kind != LabelBinding::Kind::Reference &&
+                        !(expr.name_context && expr.name_context->label_address)) return;
+                    if (const auto address = resolve_label_constant(expr, owner, program_))
+                        addressed_labels_->insert(address->definition);
+                });
+            };
+            for (const auto& object : program_.objects)
+                collect(object->initializer.get(), object_lexical_function(program_, *object));
+            for (const auto& function : program_.functions) {
+                std::vector<const Statement*> pending{function->body.get()};
+                while (!pending.empty()) {
+                    const auto* node = pending.back();
+                    pending.pop_back();
+                    if (!node) continue;
+                    // A direct goto never takes its label's address.
+                    if (!(node->kind == Statement::Kind::Goto && node->expression &&
+                          node->expression->kind == Expr::Kind::Name &&
+                          node->expression->text.find("::") == std::string::npos))
+                        collect(node->expression.get(), function.get());
+                    if (node->declaration) collect(node->declaration->initializer.get(), function.get());
+                    collect(node->condition.get(), function.get());
+                    for (const auto& inc : node->increments) collect(inc.get(), function.get());
+                    for (const auto& child : node->statements) pending.push_back(child.get());
+                    pending.push_back(node->first.get());
+                    pending.push_back(node->second.get());
+                }
+            }
+        }
+        return addressed_labels_->contains(&label);
+    }
+
+    Program& program_;
+    const FunctionDecl* function_;
+    std::unordered_map<const Expr*, UInt128> constants_;
+    std::unordered_map<const Expr*, IntegerType> selector_types_;
+    std::optional<std::unordered_set<const Statement*>> addressed_labels_;
+};
 
 // The source checks that read the written program before generic
 // instantiation: [[fallthrough]] placement, which is a constraint, and the
@@ -20014,17 +20279,6 @@ private:
             (statement.second && breaks(*statement.second));
     }
 
-    bool noreturn_call(const Expr& expression) {
-        const auto* call = &expression;
-        while (call->kind == Expr::Kind::Parenthesized && call->left) call = call->left.get();
-        if (call->kind != Expr::Kind::Call || !call->left || call->left->kind != Expr::Kind::Name)
-            return false;
-        if (call->left->text == "$::unreachable" || call->left->text == "$::trap") return true;
-        const auto* callee = resolve_function(program_, function_, *call->left,
-            [](const FunctionDecl&) { return true; });
-        return callee && function_entity_attribute(program_, *callee, "noreturn");
-    }
-
     // How control leaves the last statement before a case label. The
     // fallthrough statements it ends in are valid.
     Completion completion(const Statement& statement) {
@@ -20039,7 +20293,7 @@ private:
             }
             return {Exit::Falls, &statement};
         case Statement::Kind::Expression:
-            if (statement.expression && noreturn_call(*statement.expression))
+            if (statement.expression && noreturn_call(*statement.expression, program_, function_))
                 return {Exit::Jumps, &statement};
             return {Exit::Falls, &statement};
         case Statement::Kind::Compound:
@@ -20062,12 +20316,12 @@ private:
                         ? Exit::Intentional : Exit::Jumps, &statement};
         }
         case Statement::Kind::While: case Statement::Kind::DoWhile:
-            if (statement.condition && nonzero_literal(*statement.condition, program_.address_bits) &&
+            if (statement.condition && literal_truth(*statement.condition, program_.address_bits) == true &&
                 !(statement.first && breaks(*statement.first)))
                 return {Exit::Jumps, &statement};
             return {Exit::Falls, &statement};
         case Statement::Kind::For:
-            if ((!statement.condition || nonzero_literal(*statement.condition, program_.address_bits)) &&
+            if ((!statement.condition || literal_truth(*statement.condition, program_.address_bits) == true) &&
                 !(statement.second && breaks(*statement.second)))
                 return {Exit::Jumps, &statement};
             return {Exit::Falls, &statement};
@@ -20456,7 +20710,7 @@ public:
     // Whether a warning or a checker that may run needs the walk.
     static bool wanted(Program& program, const Diagnostics& diagnostics) {
         if (diagnostics.enabled(Warning::SignCompare) || conversions(diagnostics) ||
-            diagnostics.enabled(Warning::MissingFieldInitializers)) return true;
+            diagnostics.enabled(Warning::MissingFieldInitializers) || diagnostics.enabled(Warning::ReturnType)) return true;
         for (const auto& function : program.functions)
             for (const auto& attribute : function->attributes) {
                 if (attribute.name != "check") continue;
@@ -20476,7 +20730,11 @@ public:
         for (const auto& attribute : function_.attributes)
             for (const auto& binding : attribute.variadic_bindings)
                 types_.local_types.emplace_back(name_key(binding), binding.type);
+        if (!library_ && diagnostics_.enabled(Warning::ReturnType) && !is_void_type(function_.return_type) &&
+            !function_.attribute("naked")) end_.emplace(program_, function_);
         co_await statement_async(*function_.body);
+        if (end_ && end_->reaches_end(*function_.body))
+            warn(Warning::ReturnType, function_.body->closing_brace, "control reaches end of non-void function");
     }
 
     EvaluationTask<void> root_async(const Expr& expression, const TypePtr& destination = {},
@@ -21034,6 +21292,13 @@ private:
         if (node.kind == Statement::Kind::Return && node.expression && function_.return_type)
             co_await conversion_async(*node.expression, function_.return_type);
         if (node.condition) co_await expression_async(*node.condition);
+        if (end_) {
+            const auto* selector = node.kind == Statement::Kind::Case ? node.expression.get() : node.condition.get();
+            if (selector) {
+                if (node.kind == Statement::Kind::Switch) end_->selector_type(*selector, type(*selector));
+                if (const auto value = co_await constant_async(*selector)) end_->constant(*selector, *value);
+            }
+        }
         for (const auto& increment : node.increments) co_await expression_async(*increment);
         for (const auto& child : node.statements) co_await statement_async(*child);
         if (node.first && node.kind != Statement::Kind::For) co_await statement_async(*node.first);
@@ -21050,6 +21315,7 @@ private:
     bool library_{};
     GenericExpansionState types_;
     SourceTypeMemo memo_;
+    std::optional<FunctionEnd> end_;
 };
 
 // Marks the bases of the brace lists of static initializers, local
