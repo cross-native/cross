@@ -1473,7 +1473,9 @@ No built-in is given by a macro or an expansion; by a form whose operand
 types cannot be built-in operands; by a `jump` or `branch` without a label
 operand, with effects other than reading the registers it compares, or, for
 a `branch`, without a `condition`; by a form other than a branch whose
-`constraints` or `distinct` groups name its registers; or by a form with `builtin = false`. A built-in of a branch is a
+`constraints` or `distinct` groups name its registers; or by a form with
+`builtin = false`. Built-in lookup omits the names of those forms.
+A built-in of a branch is a
 comparison and a branch to a label, whatever instruction does them, so its
 register constraints do not apply. Calling a name that no form gives is an
 error that says why, and so is `builtin = "NAME"` on such a form.
@@ -1557,9 +1559,12 @@ with or without `#`. The operand types:
 | `x`, `w` | A general register: `x0` to `x30` or `xzr`, and `w0` to `w30` or `wzr`; `fp` and `lr` name `x29` and `x30`. | Its number, 31 for the zero register. | A general register of 64 or 32 bits. |
 | `xsp`, `wsp` | `x0` to `x30` or `sp`, and `w0` to `w30` or `wsp`. | Its number, 31 for `sp`. | None. |
 | `b`, `h`, `s`, `d`, `q` | A view of a SIMD and floating-point register, such as `d0` to `d31`. | Its number. | A floating register of 8, 16, 32, 64, or 128 bits; needs `fp`. |
-| `v8b`, `v16b`, `v4h`, `v8h`, `v2s`, `v4s`, `v1d`, `v2d` | A vector register with that arrangement, such as `v0.4s` for `v4s`. | Its number. | None. |
+| `v8b`, `v16b`, `v4h`, `v8h`, `v2s`, `v4s`, `v1d`, `v2d`, `v2h` | A vector register with that arrangement, such as `v0.4s` for `v4s`. | Its number. | None. |
 | `lane_b`, `lane_h`, `lane_s`, `lane_d` | A lane of a vector register, such as `v0.s[1]`, of an index below 16, 8, 4, or 2. | The index times 32 plus the register's number, whose slices place the register (`rn[4:0]`) and the index (`rn[6:5]` for `lane_s`). | None. |
-| `list_v8b` to `list_v2d` | A list of one vector register with that arrangement, such as `{v0.4s}` for `list_v4s`. | Its number. | None. |
+| `lane_h_low`, `lane_h2_low`, `lane_h4_low` | A halfword lane in `v0` through `v15` with an index below 8, 2, or 4. | The index times 16 plus the register's number. | None. |
+| `lane_4b`, `lane_2h`, `lane_s2` | A four-byte or two-halfword group with an index below 4, or a word group with an index below 2. | The index times 32 plus the register's number. | None. |
+| `list_v8b` to `list_v2d`, `list_lane_b` to `list_lane_d` | A list of vectors or lanes of that arrangement, with an optional `_2`, `_3`, or `_4` suffix on the type for a list of that many consecutive registers. | The first register's number, plus the index times 32 for lane lists. | None. |
+| `rotation90` | An angle of 0, 90, 180, or 270 degrees. | The angle divided by 90. | None. |
 | `uimmN`, `simmN`, `LOW..HIGH` | An integer, as for MIPS. | The value. | A constant. |
 | `bitmask32`, `bitmask64` | An integer that `bitmask` encodes for 32 or 64 bits; a 32-bit one may be written signed or unsigned. | `bitmask`, without N for 32 bits: 12 and 13 bits. | None. |
 | `fp8` | A floating constant or an integer, such as `#-1.5`. | `fp8`. | None. |
@@ -1580,6 +1585,8 @@ with or without `#`. The operand types:
 | `prfop` | A prefetch operation from `pldl1keep` to `pstslcstrm`, or an integer from 0 to 31. | type:target:policy. | None. |
 | `mem` | `[BASE]` or `[BASE, #0]`; every base is `x0` to `x30` or `sp`. | Part `.base`. | None. |
 | `mem8` to `mem128` | `[BASE]` or `[BASE, OFFSET]`, a multiple of the access size of that many bits from 0 to 4095 times it. | Parts `.base` and `.offset`, `scaled` in 12 bits. | None. |
+| `mem_base` | `[BASE]`. | Part `.base`. | None. |
+| `mem_post_structN` | `[BASE], Xm` with `x0` to `x30`, or `[BASE], #N` with the transfer size in bytes. | Parts `.base` and `.offset`, 31 for the immediate. | None. |
 | `mem_simm9` | `[BASE]` or `[BASE, OFFSET]`, from −256 to 255. | Parts `.base` and `.offset`. | None. |
 | `mem_pre`, `mem_post` | `[BASE, OFFSET]!` and `[BASE], OFFSET`, from −256 to 255. | Parts `.base` and `.offset`. | None. |
 | `mem8_reg` to `mem128_reg` | `[BASE, Xm{, lsl #A}]`, `[BASE, Xm, sxtx {#A}]`, or `[BASE, Wm, uxtw` or `sxtw {#A}]`, the shift A 0 or the access size's logarithm (only 0 for bytes). | Parts `.base` and `.offset`, Rm:option:S in 9 bits. | None. |

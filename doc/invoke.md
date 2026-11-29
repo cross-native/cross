@@ -762,8 +762,8 @@ comments, and `#` comments only at the start of a line; `#` before an
 immediate, which may be left out; registers in either case, with `fp` and
 `lr` for `x29` and `x30`; memory operands `[base, offset]`, `[base, offset]!`,
 `[base], offset`, and `[base, index, extend #amount]`; vector registers by
-arrangement (`v0.4s`), their lanes (`v0.s[1]`), and lists of one register
-(`{v0.4s}`); and the relocation
+arrangement (`v0.4s`), their lanes (`v0.s[1]`), and lists of consecutive registers
+(`{v0.4s, v1.4s}` or `{v0.4s-v1.4s}`) or lanes (`{v0.s, v1.s}[1]`); and the relocation
 operators, written before a symbol as in `adrp x0, :got:name` and `ldr x0,
 [x0, :got_lo12:name]`: `:lo12:`, `:pg_hi21:`, `:pg_hi21_nc:`, `:got:`,
 `:got_lo12:`, the TLS operators (`:tprel_hi12:`, `:tprel_lo12:`,
@@ -785,8 +785,11 @@ barriers, `mrs` and `msr`, and scalar floating point, with half precision
 under `fp16`; Advanced SIMD (`simd`) integer and floating arithmetic,
 logic, comparisons, and shifts of vectors, conversions, `xtn`, `uxtl`, and
 `sxtl`, `dup`, `ins`, and `umov`, the reductions `addv`, `addp`, `umaxp`, and
-`faddp`, `movi` and `fmov` immediates, and `ld1` and `st1` of one register;
-and the aliases of GNU as, among them `mov`, `cmp`, `cmn`,
+`faddp`, `movi` and `fmov` immediates, indexed-element arithmetic, saturating
+arithmetic, and the `zip`, `uzp`, `trn`, `ext`, `tbl` and `tbx` permutes.
+Structure loads and stores include `ld1`–`ld4`, `st1`–`st4`, and the
+replicating `ld1r`–`ld4r` forms. A post-index is either an x register
+or the number of bytes transferred. The table also has the aliases of GNU as, among them `mov`, `cmp`, `cmn`,
 `tst`, `neg`, `mvn`, `lsl`, `lsr`, `asr`, and `ror` by an immediate, `mul`,
 `sxtb` to `uxth`, `cset`, `cinc`, and the bit-field extracts and inserts.
 `.arch NAME`, `.cpu NAME` (each with `+FEATURE` and `+noFEATURE`), and

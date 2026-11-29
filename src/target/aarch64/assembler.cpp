@@ -90,9 +90,12 @@ std::optional<Register> parse_register(std::string_view text) {
     if (name == "lr") return Register{RegisterKind::X, 30};
     if (const auto dot = name.find('.'); name.starts_with('v') && dot != std::string::npos) {
         const auto number = simd_number(std::string_view(name).substr(1, dot - 1));
+        const auto view = std::string_view(name).substr(dot + 1);
         const auto arrangement = std::find(vector_arrangements.begin(), vector_arrangements.end(),
-                                           std::string_view(name).substr(dot + 1));
-        if (!number || arrangement == vector_arrangements.end()) return std::nullopt;
+                                           view);
+        if (!number || (arrangement == vector_arrangements.end() && view != "2h")) {
+            return std::nullopt;
+        }
         return Register{RegisterKind::V, *number,
                         static_cast<unsigned>(arrangement - vector_arrangements.begin())};
     }
@@ -140,18 +143,11 @@ bool register_fits(OperandTypeId type, Register reg) {
     case Id::V4S:
     case Id::V1D:
     case Id::V2D:
+    case Id::V2H:
         return kind == RegisterKind::V &&
                reg.arrangement == static_cast<unsigned>(type) - static_cast<unsigned>(Id::V8B);
     default: return false;
     }
-}
-
-// The arrangement of a vector register or list type.
-std::string_view arrangement_of(OperandTypeId type) {
-    const auto first = static_cast<unsigned>(type) >= static_cast<unsigned>(OperandTypeId::ListV8B)
-                           ? OperandTypeId::ListV8B
-                           : OperandTypeId::V8B;
-    return vector_arrangements[static_cast<unsigned>(type) - static_cast<unsigned>(first)];
 }
 
 std::string register_expectation(OperandTypeId type) {
@@ -174,52 +170,59 @@ std::string register_expectation(OperandTypeId type) {
     case Id::V4S:
     case Id::V1D:
     case Id::V2D:
-        return "a vector register such as v0." + std::string(arrangement_of(type));
+        return "a vector register such as v0." +
+               std::string(vector_arrangements[static_cast<unsigned>(type) -
+                                               static_cast<unsigned>(Id::V8B)]);
+    case Id::V2H: return "a vector register such as v0.2h";
     default: return "a register";
     }
 }
 
-// A lane of a vector register, `vN.T[INDEX]` with T one of b, h, s, d.
-struct Lane {
-    char element{};
-    unsigned number{};
-    unsigned index{};
-};
+std::string_view trim(std::string_view text) {
+    while (!text.empty() && blank(text.front())) text.remove_prefix(1);
+    while (!text.empty() && blank(text.back())) text.remove_suffix(1);
+    return text;
+}
 
-std::optional<Lane> parse_lane(std::string_view text) {
-    const auto name = lower(text);
+// A SIMD register with the expected arrangement or element after its dot.
+std::optional<unsigned> vector_number(std::string_view text, std::string_view view) {
+    const auto name = lower(trim(text));
     const auto dot = name.find('.');
-    const auto open = name.find('[');
-    if (!name.starts_with('v') || dot == std::string::npos || open != dot + 2 ||
-        !name.ends_with(']') || std::string_view("bhsd").find(name[dot + 1]) == std::string_view::npos) {
+    if (!name.starts_with('v') || dot == std::string::npos ||
+        std::string_view(name).substr(dot + 1) != view) {
         return std::nullopt;
     }
-    const auto number = simd_number(std::string_view(name).substr(1, dot - 1));
-    unsigned index{};
-    const auto digits = std::string_view(name).substr(open + 1, name.size() - open - 2);
-    const auto* end = digits.data() + digits.size();
-    const auto parsed = std::from_chars(digits.data(), end, index);
-    if (!number || digits.empty() || parsed.ec != std::errc{} || parsed.ptr != end) return std::nullopt;
-    return Lane{name[dot + 1], *number, index};
+    return simd_number(std::string_view(name).substr(1, dot - 1));
 }
 
-// A list of one lane, `{vN.T}[INDEX]`.
-std::optional<Lane> parse_list_lane(std::string_view text) {
-    const auto close = text.find('}');
-    if (text.empty() || text.front() != '{' || close == std::string_view::npos) return std::nullopt;
-    auto inner = text.substr(1, close - 1);
-    while (!inner.empty() && (inner.front() == ' ' || inner.front() == '\t')) inner.remove_prefix(1);
-    while (!inner.empty() && (inner.back() == ' ' || inner.back() == '\t')) inner.remove_suffix(1);
-    return parse_lane(std::string(inner) + std::string(text.substr(close + 1)));
-}
+struct VectorList {
+    unsigned first{};
+    unsigned count{};
+};
 
-// The register of a list of one vector register, `{vN.T}`.
-std::optional<Register> parse_list(std::string_view text) {
-    if (text.size() < 2 || text.front() != '{' || text.back() != '}') return std::nullopt;
-    text = text.substr(1, text.size() - 2);
-    while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.remove_prefix(1);
-    while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) text.remove_suffix(1);
-    return parse_register(text);
+// Registers in a structure or table operand form a consecutive list and
+// can wrap from v31 to v0.
+std::optional<VectorList> vector_list(std::string_view text, std::string_view view) {
+    if (const auto dash = text.find('-'); dash != std::string_view::npos) {
+        const auto first = vector_number(text.substr(0, dash), view);
+        const auto last = vector_number(text.substr(dash + 1), view);
+        if (!first || !last) return std::nullopt;
+        const auto count = ((*last + 32 - *first) % 32) + 1;
+        if (count < 2 || count > 4) return std::nullopt;
+        return VectorList{*first, count};
+    }
+    VectorList list;
+    do {
+        const auto comma = text.find(',');
+        const auto reg = vector_number(text.substr(0, comma), view);
+        if (!reg || list.count == 4) return std::nullopt;
+        if (list.count == 0) list.first = *reg;
+        if (*reg != (list.first + list.count) % 32) return std::nullopt;
+        ++list.count;
+        if (comma == std::string_view::npos) break;
+        text.remove_prefix(comma + 1);
+    } while (true);
+    return list;
 }
 
 struct Named {
@@ -1197,6 +1200,56 @@ Outcome Aarch64Target::parse_operand(Assembler& as, const Cursor& cursor,
         amount = *known;
         return Outcome::Parsed;
     };
+    if (id >= Id::LaneB && id <= Id::ListVLast) {
+        const auto distance = [&](Id first) {
+            return static_cast<unsigned>(id) - static_cast<unsigned>(first);
+        };
+        const bool listed = id >= Id::ListLaneB;
+        const bool indexed = id < Id::ListV8B;
+        const bool low = id == Id::LaneHLow || id == Id::LaneH2Low || id == Id::LaneH4Low;
+        const auto list_view = listed ? distance(indexed ? Id::ListLaneB : Id::ListV8B) : 0;
+        const auto views = indexed ? 4U : 8U;
+        const auto view = [&]() -> std::string_view {
+            if (id == Id::Lane4B) return "4b";
+            if (id == Id::Lane2H) return "2h";
+            if (id == Id::LaneS2) return "s";
+            if (!indexed) return vector_arrangements[list_view % views];
+            const auto element = listed ? list_view % views : low ? 1U : distance(Id::LaneB);
+            return std::string_view("bhsd").substr(element, 1);
+        }();
+        const auto count = list_view / views + 1;
+        const auto open = text.find('[');
+        const auto regs = trim(text.substr(0, open));
+        std::optional<unsigned> number;
+        if (!listed) {
+            number = vector_number(regs, view);
+        } else if (regs.size() >= 2 && regs.front() == '{' && regs.back() == '}') {
+            const auto list = vector_list(regs.substr(1, regs.size() - 2), view);
+            if (list && list->count == count) number = list->first;
+        }
+        if (!number || (indexed ? open == std::string_view::npos || !text.ends_with(']')
+                                : open != std::string_view::npos)) {
+            return mismatch(listed ? "expected " + std::to_string(count) +
+                                         " consecutive vector registers with ." + std::string(view)
+                                   : "expected a vector lane with ." + std::string(view));
+        }
+        if (!indexed) return parsed(*number);
+        if (low && *number >= 16) {
+            return misfit(value.location, "the indexed halfword source must be v0-v15");
+        }
+        auto lane = cursor;
+        lane.set_position(item.begin + open + 1);
+        const auto expression = as.parse_expression(lane);
+        if (!expression) return Outcome::Abort;
+        lane.skip_space();
+        const auto offset = as.absolute_now(*expression);
+        const auto lanes = (operand.type.maximum + 1) / (low ? 16 : 32);
+        if (lane.position() != item.end - 1 || !offset || *offset < 0 || *offset >= lanes) {
+            return misfit(value.location, "lane index must be a constant in [0, " +
+                                             std::to_string(lanes - 1) + "]");
+        }
+        return parsed(*offset * (low ? 16 : 32) + *number);
+    }
     switch (id) {
     case Id::X:
     case Id::W:
@@ -1215,49 +1268,9 @@ Outcome Aarch64Target::parse_operand(Assembler& as, const Cursor& cursor,
     case Id::V4S:
     case Id::V1D:
     case Id::V2D:
+    case Id::V2H:
         if (!reg || !register_fits(id, *reg)) return mismatch("expected " + register_expectation(id));
         return parsed(reg->number);
-    case Id::ListV8B:
-    case Id::ListV16B:
-    case Id::ListV4H:
-    case Id::ListV8H:
-    case Id::ListV2S:
-    case Id::ListV4S:
-    case Id::ListV1D:
-    case Id::ListV2D: {
-        const auto arrangement = arrangement_of(id);
-        const auto listed = parse_list(text);
-        if (!listed || listed->kind != RegisterKind::V ||
-            vector_arrangements[listed->arrangement] != arrangement) {
-            return mismatch("expected a list of one vector register such as {v0." +
-                            std::string(arrangement) + "}");
-        }
-        return parsed(listed->number);
-    }
-    case Id::LaneB:
-    case Id::LaneH:
-    case Id::LaneS:
-    case Id::LaneD:
-    case Id::ListLaneB:
-    case Id::ListLaneH:
-    case Id::ListLaneS:
-    case Id::ListLaneD: {
-        const bool listed = static_cast<unsigned>(id) >= static_cast<unsigned>(Id::ListLaneB);
-        const char element =
-            "bhsd"[static_cast<unsigned>(id) - static_cast<unsigned>(listed ? Id::ListLaneB : Id::LaneB)];
-        const auto lane = listed ? parse_list_lane(text) : parse_lane(text);
-        if (!lane || lane->element != element) {
-            return mismatch(std::string(listed ? "expected a list of one lane such as {v0." :
-                                                 "expected a lane of a vector register such as v0.") +
-                            element + (listed ? "}[0]" : "[0]"));
-        }
-        const auto lanes = static_cast<unsigned>(operand.type.maximum + 1) / 32U;
-        if (lane->index >= lanes) {
-            return misfit(value.location, "lane index " + std::to_string(lane->index) +
-                                              " is out of range [0, " + std::to_string(lanes - 1) + "]");
-        }
-        return parsed(static_cast<std::int64_t>(lane->index * 32U + lane->number));
-    }
     case Id::Condition:
     case Id::InvertedCondition: {
         const auto condition = find_named(conditions, text);
@@ -1371,6 +1384,8 @@ Outcome Aarch64Target::parse_operand(Assembler& as, const Cursor& cursor,
         return parsed(shift ? (*kind << 6U) | amount_value : (*kind << 3U) | amount_value);
     }
     case Id::Memory:
+    case Id::MemoryBase:
+    case Id::MemoryStructurePost:
     case Id::MemoryScaled:
     case Id::MemoryUnscaled:
     case Id::MemoryPre:
@@ -1386,7 +1401,8 @@ Outcome Aarch64Target::parse_operand(Assembler& as, const Cursor& cursor,
     // Immediates and labels.
     // ADR and ADRP have only a target expression in this position.
     const bool address = id == Id::Adr21 || id == Id::Page21;
-    if (text.empty() || text.front() == '[' || text.front() == '{' || parse_lane(text) ||
+    if (text.empty() || text.front() == '[' || text.front() == '{' ||
+        ((text.front() == 'v' || text.front() == 'V') && text.find('[') != std::string_view::npos) ||
         (!address && (reg || !modifier_keyword(text).empty() || find_named(conditions, text)))) {
         return mismatch(operand.type.kind == OperandKind::Label ? "expected a label"
                                                                 : "expected an immediate");
@@ -1422,6 +1438,12 @@ Outcome Aarch64Target::parse_operand(Assembler& as, const Cursor& cursor,
             return out_of_range(operand.type.minimum, operand.type.maximum);
         }
         return parsed(*number);
+    case Id::Rotation90:
+        if (!number) return needs_constant();
+        if (*number < 0 || *number > 270 || *number % 90 != 0) {
+            return misfit(value.location, "rotation must be 0, 90, 180 or 270 degrees");
+        }
+        return parsed(*number / 90);
     case Id::Bitmask32:
     case Id::Bitmask64: {
         if (!number) return needs_constant();
@@ -1614,7 +1636,8 @@ Outcome Aarch64Target::parse_memory(Assembler& as, const Cursor& cursor,
     }
     value.base = base->number;
     const bool pre = id == Id::MemoryPre || id == Id::PairPre;
-    const bool post = id == Id::MemoryPost || id == Id::PairPost;
+    const bool structure_post = id == Id::MemoryStructurePost;
+    const bool post = id == Id::MemoryPost || id == Id::PairPost || structure_post;
     if (memory->writeback != pre) {
         return mismatch(pre ? "expected a pre-indexed memory operand such as [x0, #8]!"
                             : "unexpected '!' after the memory operand");
@@ -1630,6 +1653,29 @@ Outcome Aarch64Target::parse_memory(Assembler& as, const Cursor& cursor,
         consumed = 2;
     } else if (parts.size() >= 2) {
         offset = parts[1];
+    }
+    if (id == Id::MemoryBase && parts.size() != 1) {
+        return mismatch("expected a base register without an offset");
+    }
+    if (structure_post) {
+        const auto index = parse_register(text_of(*offset));
+        if (index) {
+            if (index->kind != RegisterKind::X) {
+                return misfit(location_of(offset->begin), "expected x0-x30 as the post-index register");
+            }
+            value.value = index->number;
+        } else {
+            const auto increment = immediate(as, cursor, *offset);
+            if (!increment) return Outcome::Abort;
+            const auto bytes = operand.type.memory_bits / 8;
+            if (increment->known != bytes) {
+                return misfit(increment->location, "the post-index increment must be #" +
+                                                      std::to_string(bytes));
+            }
+            value.value = 31;
+        }
+        next += consumed;
+        return Outcome::Parsed;
     }
     if (id == Id::MemoryRegister) {
         if (parts.size() < 2 || parts.size() > 3) {

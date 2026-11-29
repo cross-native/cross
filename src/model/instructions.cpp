@@ -1540,10 +1540,11 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
     table.builtins.resize(kept);
     table.builtin_costs.resize(kept);
     table.builtin_entries.resize(kept);
-    // The names that no form gives, with the reason of their first entry.
+    // The names that no form gives, with the reason of their first entry
+    // that participates in built-in lookup.
     std::unordered_set<std::string_view> reported;
     for (const auto& entry : entries) {
-        if (entry.unexposed.empty() || by_name.contains(entry.builtin) ||
+        if (entry.no_builtin || entry.unexposed.empty() || by_name.contains(entry.builtin) ||
             !reported.insert(entry.builtin).second) {
             continue;
         }

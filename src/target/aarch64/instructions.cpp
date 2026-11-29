@@ -78,30 +78,59 @@ std::optional<OperandType> operand_type(std::string_view name) {
           std::tuple{std::string_view{"q"}, Id::Q, 128U}}) {
         if (name == spelling) return reg(type, "simd", bits, true);
     }
-    // Vector registers by arrangement and lists of one, which no built-in
-    // takes.
-    for (std::size_t index = 0; index < vector_arrangements.size(); ++index) {
-        const auto& arrangement = vector_arrangements[index];
-        if (name == "v" + std::string(arrangement)) {
-            return reg(static_cast<Id>(static_cast<unsigned>(Id::V8B) + index), "simd", 0, false);
+    if (name == "v2h") return reg(Id::V2H, "simd", 0, false);
+    // Vector registers and lists by arrangement or element.
+    const auto list_type = [&](std::string_view prefix, Id first, unsigned views, unsigned view,
+                               std::int64_t maximum) -> std::optional<OperandType> {
+        if (!name.starts_with(prefix)) return std::nullopt;
+        const auto suffix = name.substr(prefix.size());
+        unsigned count = 1;
+        if (!suffix.empty()) {
+            if (suffix.size() != 2 || suffix[0] != '_' || suffix[1] < '2' || suffix[1] > '4') {
+                return std::nullopt;
+            }
+            count = static_cast<unsigned>(suffix[1] - '0');
         }
-        if (name == "list_v" + std::string(arrangement)) {
-            return reg(static_cast<Id>(static_cast<unsigned>(Id::ListV8B) + index), "simd", 0, false);
+        auto result = reg(static_cast<Id>(id(first) + (count - 1) * views + view),
+                          "simd", 0, false);
+        result.maximum = maximum;
+        return result;
+    };
+    for (unsigned view = 0; view < vector_arrangements.size(); ++view) {
+        const auto arrangement = "v" + std::string(vector_arrangements[view]);
+        if (name == arrangement) {
+            return reg(static_cast<Id>(id(Id::V8B) + view), "simd", 0, false);
+        }
+        if (const auto list = list_type("list_" + arrangement, Id::ListV8B, 8, view, 31)) {
+            return list;
         }
     }
-    // Lanes and lists of one lane: the field value is the index times 32
-    // plus the register.
-    for (const auto& [spelling, type, lanes] :
-         {std::tuple{std::string_view{"lane_b"}, Id::LaneB, 16}, std::tuple{std::string_view{"lane_h"}, Id::LaneH, 8},
-          std::tuple{std::string_view{"lane_s"}, Id::LaneS, 4}, std::tuple{std::string_view{"lane_d"}, Id::LaneD, 2},
-          std::tuple{std::string_view{"list_lane_b"}, Id::ListLaneB, 16},
-          std::tuple{std::string_view{"list_lane_h"}, Id::ListLaneH, 8},
-          std::tuple{std::string_view{"list_lane_s"}, Id::ListLaneS, 4},
-          std::tuple{std::string_view{"list_lane_d"}, Id::ListLaneD, 2}}) {
-        if (name != spelling) continue;
-        auto result = reg(type, "simd", 0, false);
-        result.maximum = lanes * 32 - 1;
-        return result;
+    // The field value of a lane is the index times the register count
+    // plus the register number.
+    for (unsigned view = 0; view < 4; ++view) {
+        const auto spelling = std::string("lane_") + "bhsd"[view];
+        const auto maximum = (512 >> view) - 1;
+        if (name == spelling) {
+            auto result = reg(static_cast<Id>(id(Id::LaneB) + view), "simd", 0, false);
+            result.maximum = maximum;
+            return result;
+        }
+        if (const auto list = list_type("list_" + spelling, Id::ListLaneB, 4, view, maximum)) {
+            return list;
+        }
+    }
+    for (const auto& [spelling, type, registers, lanes] :
+         {std::tuple{"lane_h_low", Id::LaneHLow, 16, 8},
+          std::tuple{"lane_4b", Id::Lane4B, 32, 4},
+          std::tuple{"lane_2h", Id::Lane2H, 32, 4},
+          std::tuple{"lane_h2_low", Id::LaneH2Low, 16, 2},
+          std::tuple{"lane_h4_low", Id::LaneH4Low, 16, 4},
+          std::tuple{"lane_s2", Id::LaneS2, 32, 2}}) {
+        if (name == spelling) {
+            auto result = reg(type, "simd", 0, false);
+            result.maximum = registers * lanes - 1;
+            return result;
+        }
     }
     // Immediates whose field value is not the value itself, which no
     // built-in takes: field values from 0 to `maximum`.
@@ -113,6 +142,7 @@ std::optional<OperandType> operand_type(std::string_view name) {
     if (name == "bitmask32") return encoded(Id::Bitmask32, 0xfff);
     if (name == "bitmask64") return encoded(Id::Bitmask64, 0x1fff);
     if (name == "fp8") return encoded(Id::Fp8, 0xff);
+    if (name == "rotation90") return encoded(Id::Rotation90, 3);
     if (name == "fzero") return encoded(Id::FpZero, 0);
     const auto relocated = [](OperandType result, unsigned bits) {
         result.relocated_bits = bits;
@@ -168,6 +198,12 @@ std::optional<OperandType> operand_type(std::string_view name) {
         return result;
     };
     if (name == "mem") return memory(Id::Memory, 0, 0, 0);
+    if (name == "mem_base") return memory(Id::MemoryBase, 0, 0, 0);
+    if (name.starts_with("mem_post_struct")) {
+        const auto bytes = number(name.substr(std::string_view("mem_post_struct").size()));
+        if (!bytes || *bytes < 1 || *bytes > 64) return std::nullopt;
+        return memory(Id::MemoryStructurePost, 0, 31, static_cast<unsigned>(*bytes) * 8);
+    }
     if (name == "mem_simm9") return memory(Id::MemoryUnscaled, -256, 255, 0);
     if (name == "mem_pre") return memory(Id::MemoryPre, -256, 255, 0);
     if (name == "mem_post") return memory(Id::MemoryPost, -256, 255, 0);

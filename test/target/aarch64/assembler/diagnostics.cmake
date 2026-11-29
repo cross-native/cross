@@ -201,3 +201,20 @@ end:
     "9:15: error: offset 1081344 is not a multiple of 8 in [0, 32760]")
 
 message(STATUS "${cases} diagnostic cases passed")
+
+expect_errors(simd "" [=[
+ld2 {v0.4s, v2.4s}, [x0]
+ld1 {v0.8b}, [x0, #0]
+st4 {v0.d-v3.d}[1], [x1], #8
+st1 {v0.8b}, [x0], xzr
+mla v0.8h, v1.8h, v16.h[7]
+fmla v0.4s, v1.4s, v2.s[4]
+ext v0.8b, v1.8b, v2.8b, #8
+]=]
+    "1:5: error: expected 2 consecutive vector registers with .8b"
+    "2:14: error: expected a base register without an offset"
+    "3:27: error: the post-index increment must be #32"
+    "4:20: error: expected x0-x30 as the post-index register"
+    "5:19: error: the indexed halfword source must be v0-v15"
+    "6:20: error: lane index must be a constant in [0, 3]"
+    "7:26: error: immediate 8 is out of range [0, 7]")

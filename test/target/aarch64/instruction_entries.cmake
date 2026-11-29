@@ -170,3 +170,18 @@ instruction "csel/always" {
 }
 ]=])
 message(STATUS "${cases} faults reported")
+
+
+# SIMD EXT is an assembler form. It does not introduce a Cross built-in of
+# the same name as the MIPS instruction.
+file(WRITE "${OUTPUT}/asm-only.x" [=[
+global void f() {
+    u32 value;
+    $::_ext(value, 1u32, 8, 8);
+}
+]=])
+execute_process(COMMAND "${CC}" -target aarch64-none-elf -S "${OUTPUT}/asm-only.x"
+    -o "${OUTPUT}/asm-only.s" RESULT_VARIABLE status ERROR_VARIABLE err)
+if(status EQUAL 0 OR NOT err MATCHES "[$]::_ext' is not registered for the selected target")
+    message(FATAL_ERROR "assembler-only EXT participated in built-in lookup\n${err}")
+endif()

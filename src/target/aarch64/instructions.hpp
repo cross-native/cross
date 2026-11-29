@@ -46,32 +46,33 @@ enum class OperandTypeId : std::uint16_t {
     V4S,
     V1D,
     V2D,
+    V2H,
     // A lane of a vector register, such as v0.s[1]: its index times 32 plus
     // the register's number.
     LaneB,
     LaneH,
     LaneS,
     LaneD,
-    // A list of one lane, such as {v0.s}[1], whose value is a lane's.
+    // An indexed halfword whose encoding limits the source to v0-v15.
+    LaneHLow,
+    Lane4B,
+    Lane2H,
+    LaneH2Low,
+    LaneH4Low,
+    LaneS2,
+    // Lists of one through four consecutive registers, first by list
+    // length, then by lane element or vector arrangement.
     ListLaneB,
-    ListLaneH,
-    ListLaneS,
-    ListLaneD,
-    // A list of one vector register, such as {v0.4s}.
+    ListLaneLast = ListLaneB + 4 * 4 - 1,
     ListV8B,
-    ListV16B,
-    ListV4H,
-    ListV8H,
-    ListV2S,
-    ListV4S,
-    ListV1D,
-    ListV2D,
+    ListVLast = ListV8B + 4 * 8 - 1,
     Immediate,
     // Encoded immediates.
     Bitmask32,
     Bitmask64,
     Fp8,
     FpZero,
+    Rotation90,
     AddImmediate,
     AddImmediateNegated,
     Wide32,
@@ -97,6 +98,8 @@ enum class OperandTypeId : std::uint16_t {
     Prefetch,
     // Memory operands.
     Memory,
+    MemoryBase,
+    MemoryStructurePost,
     MemoryScaled,
     MemoryUnscaled,
     MemoryPre,
@@ -115,8 +118,7 @@ enum class OperandTypeId : std::uint16_t {
     Page21,
 };
 
-// The vector arrangements in the order of the V8B..V2D and ListV8B..ListV2D
-// operand types.
+// The vector arrangements in the order of the vector operand types.
 inline constexpr std::array<std::string_view, 8> vector_arrangements{
     "8b", "16b", "4h", "8h", "2s", "4s", "1d", "2d"};
 

@@ -1386,3 +1386,789 @@
 	uminp v1.2s, v18.2s, v31.2s // uminp/v2s
 	sminp v1.2s, v18.2s, v31.2s // sminp/v2s
 	smaxp v1.2s, v18.2s, v31.2s // smaxp/v2s
+
+	// Structure, permute, indexed and saturating SIMD.
+	st1 {v3.8b}, [sp], #8 // st1/v8b-post
+	st1 {v3.16b}, [sp], #16 // st1/v16b-post
+	st1 {v3.4h}, [sp], #8 // st1/v4h-post
+	st1 {v3.8h}, [sp], #16 // st1/v8h-post
+	st1 {v3.2s}, [sp], #8 // st1/v2s-post
+	st1 {v3.4s}, [sp], #16 // st1/v4s-post
+	st1 {v3.1d}, [sp], #8 // st1/v1d-post
+	st1 {v3.2d}, [sp], #16 // st1/v2d-post
+	st1 {v3.8b, v4.8b}, [x20] // st1/v8b-2
+	st1 {v3.8b, v4.8b}, [sp], #16 // st1/v8b-2-post
+	st1 {v3.16b, v4.16b}, [x20] // st1/v16b-2
+	st1 {v3.16b, v4.16b}, [sp], #32 // st1/v16b-2-post
+	st1 {v3.4h, v4.4h}, [x20] // st1/v4h-2
+	st1 {v3.4h, v4.4h}, [sp], #16 // st1/v4h-2-post
+	st1 {v3.8h, v4.8h}, [x20] // st1/v8h-2
+	st1 {v3.8h, v4.8h}, [sp], #32 // st1/v8h-2-post
+	st1 {v3.2s, v4.2s}, [x20] // st1/v2s-2
+	st1 {v3.2s, v4.2s}, [sp], #16 // st1/v2s-2-post
+	st1 {v3.4s, v4.4s}, [x20] // st1/v4s-2
+	st1 {v3.4s, v4.4s}, [sp], #32 // st1/v4s-2-post
+	st1 {v3.1d, v4.1d}, [x20] // st1/v1d-2
+	st1 {v3.1d, v4.1d}, [sp], #16 // st1/v1d-2-post
+	st1 {v3.2d, v4.2d}, [x20] // st1/v2d-2
+	st1 {v3.2d, v4.2d}, [sp], #32 // st1/v2d-2-post
+	st1 {v3.8b, v4.8b, v5.8b}, [x20] // st1/v8b-3
+	st1 {v3.8b, v4.8b, v5.8b}, [sp], #24 // st1/v8b-3-post
+	st1 {v3.16b, v4.16b, v5.16b}, [x20] // st1/v16b-3
+	st1 {v3.16b, v4.16b, v5.16b}, [sp], #48 // st1/v16b-3-post
+	st1 {v3.4h, v4.4h, v5.4h}, [x20] // st1/v4h-3
+	st1 {v3.4h, v4.4h, v5.4h}, [sp], #24 // st1/v4h-3-post
+	st1 {v3.8h, v4.8h, v5.8h}, [x20] // st1/v8h-3
+	st1 {v3.8h, v4.8h, v5.8h}, [sp], #48 // st1/v8h-3-post
+	st1 {v3.2s, v4.2s, v5.2s}, [x20] // st1/v2s-3
+	st1 {v3.2s, v4.2s, v5.2s}, [sp], #24 // st1/v2s-3-post
+	st1 {v3.4s, v4.4s, v5.4s}, [x20] // st1/v4s-3
+	st1 {v3.4s, v4.4s, v5.4s}, [sp], #48 // st1/v4s-3-post
+	st1 {v3.1d, v4.1d, v5.1d}, [x20] // st1/v1d-3
+	st1 {v3.1d, v4.1d, v5.1d}, [sp], #24 // st1/v1d-3-post
+	st1 {v3.2d, v4.2d, v5.2d}, [x20] // st1/v2d-3
+	st1 {v3.2d, v4.2d, v5.2d}, [sp], #48 // st1/v2d-3-post
+	st1 {v3.8b, v4.8b, v5.8b, v6.8b}, [x20] // st1/v8b-4
+	st1 {v3.8b, v4.8b, v5.8b, v6.8b}, [sp], #32 // st1/v8b-4-post
+	st1 {v3.16b, v4.16b, v5.16b, v6.16b}, [x20] // st1/v16b-4
+	st1 {v3.16b, v4.16b, v5.16b, v6.16b}, [sp], #64 // st1/v16b-4-post
+	st1 {v3.4h, v4.4h, v5.4h, v6.4h}, [x20] // st1/v4h-4
+	st1 {v3.4h, v4.4h, v5.4h, v6.4h}, [sp], #32 // st1/v4h-4-post
+	st1 {v3.8h, v4.8h, v5.8h, v6.8h}, [x20] // st1/v8h-4
+	st1 {v3.8h, v4.8h, v5.8h, v6.8h}, [sp], #64 // st1/v8h-4-post
+	st1 {v3.2s, v4.2s, v5.2s, v6.2s}, [x20] // st1/v2s-4
+	st1 {v3.2s, v4.2s, v5.2s, v6.2s}, [sp], #32 // st1/v2s-4-post
+	st1 {v3.4s, v4.4s, v5.4s, v6.4s}, [x20] // st1/v4s-4
+	st1 {v3.4s, v4.4s, v5.4s, v6.4s}, [sp], #64 // st1/v4s-4-post
+	st1 {v3.1d, v4.1d, v5.1d, v6.1d}, [x20] // st1/v1d-4
+	st1 {v3.1d, v4.1d, v5.1d, v6.1d}, [sp], #32 // st1/v1d-4-post
+	st1 {v3.2d, v4.2d, v5.2d, v6.2d}, [x20] // st1/v2d-4
+	st1 {v3.2d, v4.2d, v5.2d, v6.2d}, [sp], #64 // st1/v2d-4-post
+	st1 {v3.b}[0], [sp], #1 // st1/lane_b-post
+	st1 {v3.h}[0], [sp], #2 // st1/lane_h-post
+	st1 {v3.s}[0], [sp], #4 // st1/lane_s-post
+	st1 {v3.d}[0], [sp], #8 // st1/lane_d-post
+	ld1 {v3.8b}, [sp], #8 // ld1/v8b-post
+	ld1 {v3.16b}, [sp], #16 // ld1/v16b-post
+	ld1 {v3.4h}, [sp], #8 // ld1/v4h-post
+	ld1 {v3.8h}, [sp], #16 // ld1/v8h-post
+	ld1 {v3.2s}, [sp], #8 // ld1/v2s-post
+	ld1 {v3.4s}, [sp], #16 // ld1/v4s-post
+	ld1 {v3.1d}, [sp], #8 // ld1/v1d-post
+	ld1 {v3.2d}, [sp], #16 // ld1/v2d-post
+	ld1 {v3.8b, v4.8b}, [x20] // ld1/v8b-2
+	ld1 {v3.8b, v4.8b}, [sp], #16 // ld1/v8b-2-post
+	ld1 {v3.16b, v4.16b}, [x20] // ld1/v16b-2
+	ld1 {v3.16b, v4.16b}, [sp], #32 // ld1/v16b-2-post
+	ld1 {v3.4h, v4.4h}, [x20] // ld1/v4h-2
+	ld1 {v3.4h, v4.4h}, [sp], #16 // ld1/v4h-2-post
+	ld1 {v3.8h, v4.8h}, [x20] // ld1/v8h-2
+	ld1 {v3.8h, v4.8h}, [sp], #32 // ld1/v8h-2-post
+	ld1 {v3.2s, v4.2s}, [x20] // ld1/v2s-2
+	ld1 {v3.2s, v4.2s}, [sp], #16 // ld1/v2s-2-post
+	ld1 {v3.4s, v4.4s}, [x20] // ld1/v4s-2
+	ld1 {v3.4s, v4.4s}, [sp], #32 // ld1/v4s-2-post
+	ld1 {v3.1d, v4.1d}, [x20] // ld1/v1d-2
+	ld1 {v3.1d, v4.1d}, [sp], #16 // ld1/v1d-2-post
+	ld1 {v3.2d, v4.2d}, [x20] // ld1/v2d-2
+	ld1 {v3.2d, v4.2d}, [sp], #32 // ld1/v2d-2-post
+	ld1 {v3.8b, v4.8b, v5.8b}, [x20] // ld1/v8b-3
+	ld1 {v3.8b, v4.8b, v5.8b}, [sp], #24 // ld1/v8b-3-post
+	ld1 {v3.16b, v4.16b, v5.16b}, [x20] // ld1/v16b-3
+	ld1 {v3.16b, v4.16b, v5.16b}, [sp], #48 // ld1/v16b-3-post
+	ld1 {v3.4h, v4.4h, v5.4h}, [x20] // ld1/v4h-3
+	ld1 {v3.4h, v4.4h, v5.4h}, [sp], #24 // ld1/v4h-3-post
+	ld1 {v3.8h, v4.8h, v5.8h}, [x20] // ld1/v8h-3
+	ld1 {v3.8h, v4.8h, v5.8h}, [sp], #48 // ld1/v8h-3-post
+	ld1 {v3.2s, v4.2s, v5.2s}, [x20] // ld1/v2s-3
+	ld1 {v3.2s, v4.2s, v5.2s}, [sp], #24 // ld1/v2s-3-post
+	ld1 {v3.4s, v4.4s, v5.4s}, [x20] // ld1/v4s-3
+	ld1 {v3.4s, v4.4s, v5.4s}, [sp], #48 // ld1/v4s-3-post
+	ld1 {v3.1d, v4.1d, v5.1d}, [x20] // ld1/v1d-3
+	ld1 {v3.1d, v4.1d, v5.1d}, [sp], #24 // ld1/v1d-3-post
+	ld1 {v3.2d, v4.2d, v5.2d}, [x20] // ld1/v2d-3
+	ld1 {v3.2d, v4.2d, v5.2d}, [sp], #48 // ld1/v2d-3-post
+	ld1 {v3.8b, v4.8b, v5.8b, v6.8b}, [x20] // ld1/v8b-4
+	ld1 {v3.8b, v4.8b, v5.8b, v6.8b}, [sp], #32 // ld1/v8b-4-post
+	ld1 {v3.16b, v4.16b, v5.16b, v6.16b}, [x20] // ld1/v16b-4
+	ld1 {v3.16b, v4.16b, v5.16b, v6.16b}, [sp], #64 // ld1/v16b-4-post
+	ld1 {v3.4h, v4.4h, v5.4h, v6.4h}, [x20] // ld1/v4h-4
+	ld1 {v3.4h, v4.4h, v5.4h, v6.4h}, [sp], #32 // ld1/v4h-4-post
+	ld1 {v3.8h, v4.8h, v5.8h, v6.8h}, [x20] // ld1/v8h-4
+	ld1 {v3.8h, v4.8h, v5.8h, v6.8h}, [sp], #64 // ld1/v8h-4-post
+	ld1 {v3.2s, v4.2s, v5.2s, v6.2s}, [x20] // ld1/v2s-4
+	ld1 {v3.2s, v4.2s, v5.2s, v6.2s}, [sp], #32 // ld1/v2s-4-post
+	ld1 {v3.4s, v4.4s, v5.4s, v6.4s}, [x20] // ld1/v4s-4
+	ld1 {v3.4s, v4.4s, v5.4s, v6.4s}, [sp], #64 // ld1/v4s-4-post
+	ld1 {v3.1d, v4.1d, v5.1d, v6.1d}, [x20] // ld1/v1d-4
+	ld1 {v3.1d, v4.1d, v5.1d, v6.1d}, [sp], #32 // ld1/v1d-4-post
+	ld1 {v3.2d, v4.2d, v5.2d, v6.2d}, [x20] // ld1/v2d-4
+	ld1 {v3.2d, v4.2d, v5.2d, v6.2d}, [sp], #64 // ld1/v2d-4-post
+	ld1 {v3.b}[0], [x20] // ld1/lane_b
+	ld1 {v3.b}[0], [sp], #1 // ld1/lane_b-post
+	ld1 {v3.h}[0], [x20] // ld1/lane_h
+	ld1 {v3.h}[0], [sp], #2 // ld1/lane_h-post
+	ld1 {v3.s}[0], [x20] // ld1/lane_s
+	ld1 {v3.s}[0], [sp], #4 // ld1/lane_s-post
+	ld1 {v3.d}[0], [x20] // ld1/lane_d
+	ld1 {v3.d}[0], [sp], #8 // ld1/lane_d-post
+	ld1r {v3.8b}, [sp], #1 // ld1r/v8b-post
+	ld1r {v3.16b}, [sp], #1 // ld1r/v16b-post
+	ld1r {v3.4h}, [sp], #2 // ld1r/v4h-post
+	ld1r {v3.8h}, [sp], #2 // ld1r/v8h-post
+	ld1r {v3.2s}, [sp], #4 // ld1r/v2s-post
+	ld1r {v3.4s}, [sp], #4 // ld1r/v4s-post
+	ld1r {v3.1d}, [sp], #8 // ld1r/v1d-post
+	ld1r {v3.2d}, [sp], #8 // ld1r/v2d-post
+	st2 {v3.8b, v4.8b}, [x20] // st2/v8b
+	st2 {v3.8b, v4.8b}, [sp], #16 // st2/v8b-post
+	st2 {v3.16b, v4.16b}, [x20] // st2/v16b
+	st2 {v3.16b, v4.16b}, [sp], #32 // st2/v16b-post
+	st2 {v3.4h, v4.4h}, [x20] // st2/v4h
+	st2 {v3.4h, v4.4h}, [sp], #16 // st2/v4h-post
+	st2 {v3.8h, v4.8h}, [x20] // st2/v8h
+	st2 {v3.8h, v4.8h}, [sp], #32 // st2/v8h-post
+	st2 {v3.2s, v4.2s}, [x20] // st2/v2s
+	st2 {v3.2s, v4.2s}, [sp], #16 // st2/v2s-post
+	st2 {v3.4s, v4.4s}, [x20] // st2/v4s
+	st2 {v3.4s, v4.4s}, [sp], #32 // st2/v4s-post
+	st2 {v3.2d, v4.2d}, [x20] // st2/v2d
+	st2 {v3.2d, v4.2d}, [sp], #32 // st2/v2d-post
+	st2 {v3.b, v4.b}[0], [x20] // st2/lane_b
+	st2 {v3.b, v4.b}[0], [sp], #2 // st2/lane_b-post
+	st2 {v3.h, v4.h}[0], [x20] // st2/lane_h
+	st2 {v3.h, v4.h}[0], [sp], #4 // st2/lane_h-post
+	st2 {v3.s, v4.s}[0], [x20] // st2/lane_s
+	st2 {v3.s, v4.s}[0], [sp], #8 // st2/lane_s-post
+	st2 {v3.d, v4.d}[0], [x20] // st2/lane_d
+	st2 {v3.d, v4.d}[0], [sp], #16 // st2/lane_d-post
+	ld2 {v3.8b, v4.8b}, [x20] // ld2/v8b
+	ld2 {v3.8b, v4.8b}, [sp], #16 // ld2/v8b-post
+	ld2 {v3.16b, v4.16b}, [x20] // ld2/v16b
+	ld2 {v3.16b, v4.16b}, [sp], #32 // ld2/v16b-post
+	ld2 {v3.4h, v4.4h}, [x20] // ld2/v4h
+	ld2 {v3.4h, v4.4h}, [sp], #16 // ld2/v4h-post
+	ld2 {v3.8h, v4.8h}, [x20] // ld2/v8h
+	ld2 {v3.8h, v4.8h}, [sp], #32 // ld2/v8h-post
+	ld2 {v3.2s, v4.2s}, [x20] // ld2/v2s
+	ld2 {v3.2s, v4.2s}, [sp], #16 // ld2/v2s-post
+	ld2 {v3.4s, v4.4s}, [x20] // ld2/v4s
+	ld2 {v3.4s, v4.4s}, [sp], #32 // ld2/v4s-post
+	ld2 {v3.2d, v4.2d}, [x20] // ld2/v2d
+	ld2 {v3.2d, v4.2d}, [sp], #32 // ld2/v2d-post
+	ld2 {v3.b, v4.b}[0], [x20] // ld2/lane_b
+	ld2 {v3.b, v4.b}[0], [sp], #2 // ld2/lane_b-post
+	ld2 {v3.h, v4.h}[0], [x20] // ld2/lane_h
+	ld2 {v3.h, v4.h}[0], [sp], #4 // ld2/lane_h-post
+	ld2 {v3.s, v4.s}[0], [x20] // ld2/lane_s
+	ld2 {v3.s, v4.s}[0], [sp], #8 // ld2/lane_s-post
+	ld2 {v3.d, v4.d}[0], [x20] // ld2/lane_d
+	ld2 {v3.d, v4.d}[0], [sp], #16 // ld2/lane_d-post
+	ld2r {v3.8b, v4.8b}, [x20] // ld2r/v8b
+	ld2r {v3.8b, v4.8b}, [sp], #2 // ld2r/v8b-post
+	ld2r {v3.16b, v4.16b}, [x20] // ld2r/v16b
+	ld2r {v3.16b, v4.16b}, [sp], #2 // ld2r/v16b-post
+	ld2r {v3.4h, v4.4h}, [x20] // ld2r/v4h
+	ld2r {v3.4h, v4.4h}, [sp], #4 // ld2r/v4h-post
+	ld2r {v3.8h, v4.8h}, [x20] // ld2r/v8h
+	ld2r {v3.8h, v4.8h}, [sp], #4 // ld2r/v8h-post
+	ld2r {v3.2s, v4.2s}, [x20] // ld2r/v2s
+	ld2r {v3.2s, v4.2s}, [sp], #8 // ld2r/v2s-post
+	ld2r {v3.4s, v4.4s}, [x20] // ld2r/v4s
+	ld2r {v3.4s, v4.4s}, [sp], #8 // ld2r/v4s-post
+	ld2r {v3.1d, v4.1d}, [x20] // ld2r/v1d
+	ld2r {v3.1d, v4.1d}, [sp], #16 // ld2r/v1d-post
+	ld2r {v3.2d, v4.2d}, [x20] // ld2r/v2d
+	ld2r {v3.2d, v4.2d}, [sp], #16 // ld2r/v2d-post
+	st3 {v3.8b, v4.8b, v5.8b}, [x20] // st3/v8b
+	st3 {v3.8b, v4.8b, v5.8b}, [sp], #24 // st3/v8b-post
+	st3 {v3.16b, v4.16b, v5.16b}, [x20] // st3/v16b
+	st3 {v3.16b, v4.16b, v5.16b}, [sp], #48 // st3/v16b-post
+	st3 {v3.4h, v4.4h, v5.4h}, [x20] // st3/v4h
+	st3 {v3.4h, v4.4h, v5.4h}, [sp], #24 // st3/v4h-post
+	st3 {v3.8h, v4.8h, v5.8h}, [x20] // st3/v8h
+	st3 {v3.8h, v4.8h, v5.8h}, [sp], #48 // st3/v8h-post
+	st3 {v3.2s, v4.2s, v5.2s}, [x20] // st3/v2s
+	st3 {v3.2s, v4.2s, v5.2s}, [sp], #24 // st3/v2s-post
+	st3 {v3.4s, v4.4s, v5.4s}, [x20] // st3/v4s
+	st3 {v3.4s, v4.4s, v5.4s}, [sp], #48 // st3/v4s-post
+	st3 {v3.2d, v4.2d, v5.2d}, [x20] // st3/v2d
+	st3 {v3.2d, v4.2d, v5.2d}, [sp], #48 // st3/v2d-post
+	st3 {v3.b, v4.b, v5.b}[0], [x20] // st3/lane_b
+	st3 {v3.b, v4.b, v5.b}[0], [sp], #3 // st3/lane_b-post
+	st3 {v3.h, v4.h, v5.h}[0], [x20] // st3/lane_h
+	st3 {v3.h, v4.h, v5.h}[0], [sp], #6 // st3/lane_h-post
+	st3 {v3.s, v4.s, v5.s}[0], [x20] // st3/lane_s
+	st3 {v3.s, v4.s, v5.s}[0], [sp], #12 // st3/lane_s-post
+	st3 {v3.d, v4.d, v5.d}[0], [x20] // st3/lane_d
+	st3 {v3.d, v4.d, v5.d}[0], [sp], #24 // st3/lane_d-post
+	ld3 {v3.8b, v4.8b, v5.8b}, [x20] // ld3/v8b
+	ld3 {v3.8b, v4.8b, v5.8b}, [sp], #24 // ld3/v8b-post
+	ld3 {v3.16b, v4.16b, v5.16b}, [x20] // ld3/v16b
+	ld3 {v3.16b, v4.16b, v5.16b}, [sp], #48 // ld3/v16b-post
+	ld3 {v3.4h, v4.4h, v5.4h}, [x20] // ld3/v4h
+	ld3 {v3.4h, v4.4h, v5.4h}, [sp], #24 // ld3/v4h-post
+	ld3 {v3.8h, v4.8h, v5.8h}, [x20] // ld3/v8h
+	ld3 {v3.8h, v4.8h, v5.8h}, [sp], #48 // ld3/v8h-post
+	ld3 {v3.2s, v4.2s, v5.2s}, [x20] // ld3/v2s
+	ld3 {v3.2s, v4.2s, v5.2s}, [sp], #24 // ld3/v2s-post
+	ld3 {v3.4s, v4.4s, v5.4s}, [x20] // ld3/v4s
+	ld3 {v3.4s, v4.4s, v5.4s}, [sp], #48 // ld3/v4s-post
+	ld3 {v3.2d, v4.2d, v5.2d}, [x20] // ld3/v2d
+	ld3 {v3.2d, v4.2d, v5.2d}, [sp], #48 // ld3/v2d-post
+	ld3 {v3.b, v4.b, v5.b}[0], [x20] // ld3/lane_b
+	ld3 {v3.b, v4.b, v5.b}[0], [sp], #3 // ld3/lane_b-post
+	ld3 {v3.h, v4.h, v5.h}[0], [x20] // ld3/lane_h
+	ld3 {v3.h, v4.h, v5.h}[0], [sp], #6 // ld3/lane_h-post
+	ld3 {v3.s, v4.s, v5.s}[0], [x20] // ld3/lane_s
+	ld3 {v3.s, v4.s, v5.s}[0], [sp], #12 // ld3/lane_s-post
+	ld3 {v3.d, v4.d, v5.d}[0], [x20] // ld3/lane_d
+	ld3 {v3.d, v4.d, v5.d}[0], [sp], #24 // ld3/lane_d-post
+	ld3r {v3.8b, v4.8b, v5.8b}, [x20] // ld3r/v8b
+	ld3r {v3.8b, v4.8b, v5.8b}, [sp], #3 // ld3r/v8b-post
+	ld3r {v3.16b, v4.16b, v5.16b}, [x20] // ld3r/v16b
+	ld3r {v3.16b, v4.16b, v5.16b}, [sp], #3 // ld3r/v16b-post
+	ld3r {v3.4h, v4.4h, v5.4h}, [x20] // ld3r/v4h
+	ld3r {v3.4h, v4.4h, v5.4h}, [sp], #6 // ld3r/v4h-post
+	ld3r {v3.8h, v4.8h, v5.8h}, [x20] // ld3r/v8h
+	ld3r {v3.8h, v4.8h, v5.8h}, [sp], #6 // ld3r/v8h-post
+	ld3r {v3.2s, v4.2s, v5.2s}, [x20] // ld3r/v2s
+	ld3r {v3.2s, v4.2s, v5.2s}, [sp], #12 // ld3r/v2s-post
+	ld3r {v3.4s, v4.4s, v5.4s}, [x20] // ld3r/v4s
+	ld3r {v3.4s, v4.4s, v5.4s}, [sp], #12 // ld3r/v4s-post
+	ld3r {v3.1d, v4.1d, v5.1d}, [x20] // ld3r/v1d
+	ld3r {v3.1d, v4.1d, v5.1d}, [sp], #24 // ld3r/v1d-post
+	ld3r {v3.2d, v4.2d, v5.2d}, [x20] // ld3r/v2d
+	ld3r {v3.2d, v4.2d, v5.2d}, [sp], #24 // ld3r/v2d-post
+	st4 {v3.8b, v4.8b, v5.8b, v6.8b}, [x20] // st4/v8b
+	st4 {v3.8b, v4.8b, v5.8b, v6.8b}, [sp], #32 // st4/v8b-post
+	st4 {v3.16b, v4.16b, v5.16b, v6.16b}, [x20] // st4/v16b
+	st4 {v3.16b, v4.16b, v5.16b, v6.16b}, [sp], #64 // st4/v16b-post
+	st4 {v3.4h, v4.4h, v5.4h, v6.4h}, [x20] // st4/v4h
+	st4 {v3.4h, v4.4h, v5.4h, v6.4h}, [sp], #32 // st4/v4h-post
+	st4 {v3.8h, v4.8h, v5.8h, v6.8h}, [x20] // st4/v8h
+	st4 {v3.8h, v4.8h, v5.8h, v6.8h}, [sp], #64 // st4/v8h-post
+	st4 {v3.2s, v4.2s, v5.2s, v6.2s}, [x20] // st4/v2s
+	st4 {v3.2s, v4.2s, v5.2s, v6.2s}, [sp], #32 // st4/v2s-post
+	st4 {v3.4s, v4.4s, v5.4s, v6.4s}, [x20] // st4/v4s
+	st4 {v3.4s, v4.4s, v5.4s, v6.4s}, [sp], #64 // st4/v4s-post
+	st4 {v3.2d, v4.2d, v5.2d, v6.2d}, [x20] // st4/v2d
+	st4 {v3.2d, v4.2d, v5.2d, v6.2d}, [sp], #64 // st4/v2d-post
+	st4 {v3.b, v4.b, v5.b, v6.b}[0], [x20] // st4/lane_b
+	st4 {v3.b, v4.b, v5.b, v6.b}[0], [sp], #4 // st4/lane_b-post
+	st4 {v3.h, v4.h, v5.h, v6.h}[0], [x20] // st4/lane_h
+	st4 {v3.h, v4.h, v5.h, v6.h}[0], [sp], #8 // st4/lane_h-post
+	st4 {v3.s, v4.s, v5.s, v6.s}[0], [x20] // st4/lane_s
+	st4 {v3.s, v4.s, v5.s, v6.s}[0], [sp], #16 // st4/lane_s-post
+	st4 {v3.d, v4.d, v5.d, v6.d}[0], [x20] // st4/lane_d
+	st4 {v3.d, v4.d, v5.d, v6.d}[0], [sp], #32 // st4/lane_d-post
+	ld4 {v3.8b, v4.8b, v5.8b, v6.8b}, [x20] // ld4/v8b
+	ld4 {v3.8b, v4.8b, v5.8b, v6.8b}, [sp], #32 // ld4/v8b-post
+	ld4 {v3.16b, v4.16b, v5.16b, v6.16b}, [x20] // ld4/v16b
+	ld4 {v3.16b, v4.16b, v5.16b, v6.16b}, [sp], #64 // ld4/v16b-post
+	ld4 {v3.4h, v4.4h, v5.4h, v6.4h}, [x20] // ld4/v4h
+	ld4 {v3.4h, v4.4h, v5.4h, v6.4h}, [sp], #32 // ld4/v4h-post
+	ld4 {v3.8h, v4.8h, v5.8h, v6.8h}, [x20] // ld4/v8h
+	ld4 {v3.8h, v4.8h, v5.8h, v6.8h}, [sp], #64 // ld4/v8h-post
+	ld4 {v3.2s, v4.2s, v5.2s, v6.2s}, [x20] // ld4/v2s
+	ld4 {v3.2s, v4.2s, v5.2s, v6.2s}, [sp], #32 // ld4/v2s-post
+	ld4 {v3.4s, v4.4s, v5.4s, v6.4s}, [x20] // ld4/v4s
+	ld4 {v3.4s, v4.4s, v5.4s, v6.4s}, [sp], #64 // ld4/v4s-post
+	ld4 {v3.2d, v4.2d, v5.2d, v6.2d}, [x20] // ld4/v2d
+	ld4 {v3.2d, v4.2d, v5.2d, v6.2d}, [sp], #64 // ld4/v2d-post
+	ld4 {v3.b, v4.b, v5.b, v6.b}[0], [x20] // ld4/lane_b
+	ld4 {v3.b, v4.b, v5.b, v6.b}[0], [sp], #4 // ld4/lane_b-post
+	ld4 {v3.h, v4.h, v5.h, v6.h}[0], [x20] // ld4/lane_h
+	ld4 {v3.h, v4.h, v5.h, v6.h}[0], [sp], #8 // ld4/lane_h-post
+	ld4 {v3.s, v4.s, v5.s, v6.s}[0], [x20] // ld4/lane_s
+	ld4 {v3.s, v4.s, v5.s, v6.s}[0], [sp], #16 // ld4/lane_s-post
+	ld4 {v3.d, v4.d, v5.d, v6.d}[0], [x20] // ld4/lane_d
+	ld4 {v3.d, v4.d, v5.d, v6.d}[0], [sp], #32 // ld4/lane_d-post
+	ld4r {v3.8b, v4.8b, v5.8b, v6.8b}, [x20] // ld4r/v8b
+	ld4r {v3.8b, v4.8b, v5.8b, v6.8b}, [sp], #4 // ld4r/v8b-post
+	ld4r {v3.16b, v4.16b, v5.16b, v6.16b}, [x20] // ld4r/v16b
+	ld4r {v3.16b, v4.16b, v5.16b, v6.16b}, [sp], #4 // ld4r/v16b-post
+	ld4r {v3.4h, v4.4h, v5.4h, v6.4h}, [x20] // ld4r/v4h
+	ld4r {v3.4h, v4.4h, v5.4h, v6.4h}, [sp], #8 // ld4r/v4h-post
+	ld4r {v3.8h, v4.8h, v5.8h, v6.8h}, [x20] // ld4r/v8h
+	ld4r {v3.8h, v4.8h, v5.8h, v6.8h}, [sp], #8 // ld4r/v8h-post
+	ld4r {v3.2s, v4.2s, v5.2s, v6.2s}, [x20] // ld4r/v2s
+	ld4r {v3.2s, v4.2s, v5.2s, v6.2s}, [sp], #16 // ld4r/v2s-post
+	ld4r {v3.4s, v4.4s, v5.4s, v6.4s}, [x20] // ld4r/v4s
+	ld4r {v3.4s, v4.4s, v5.4s, v6.4s}, [sp], #16 // ld4r/v4s-post
+	ld4r {v3.1d, v4.1d, v5.1d, v6.1d}, [x20] // ld4r/v1d
+	ld4r {v3.1d, v4.1d, v5.1d, v6.1d}, [sp], #32 // ld4r/v1d-post
+	ld4r {v3.2d, v4.2d, v5.2d, v6.2d}, [x20] // ld4r/v2d
+	ld4r {v3.2d, v4.2d, v5.2d, v6.2d}, [sp], #32 // ld4r/v2d-post
+	uzp1 v1.8b, v18.8b, v31.8b // uzp1/v8b
+	uzp1 v1.16b, v18.16b, v31.16b // uzp1/v16b
+	uzp1 v1.4h, v18.4h, v31.4h // uzp1/v4h
+	uzp1 v1.8h, v18.8h, v31.8h // uzp1/v8h
+	uzp1 v1.2s, v18.2s, v31.2s // uzp1/v2s
+	uzp1 v1.4s, v18.4s, v31.4s // uzp1/v4s
+	uzp1 v1.2d, v18.2d, v31.2d // uzp1/v2d
+	trn1 v1.8b, v18.8b, v31.8b // trn1/v8b
+	trn1 v1.16b, v18.16b, v31.16b // trn1/v16b
+	trn1 v1.4h, v18.4h, v31.4h // trn1/v4h
+	trn1 v1.8h, v18.8h, v31.8h // trn1/v8h
+	trn1 v1.2s, v18.2s, v31.2s // trn1/v2s
+	trn1 v1.4s, v18.4s, v31.4s // trn1/v4s
+	trn1 v1.2d, v18.2d, v31.2d // trn1/v2d
+	zip1 v1.8b, v18.8b, v31.8b // zip1/v8b
+	zip1 v1.16b, v18.16b, v31.16b // zip1/v16b
+	zip1 v1.4h, v18.4h, v31.4h // zip1/v4h
+	zip1 v1.8h, v18.8h, v31.8h // zip1/v8h
+	zip1 v1.2s, v18.2s, v31.2s // zip1/v2s
+	zip1 v1.4s, v18.4s, v31.4s // zip1/v4s
+	zip1 v1.2d, v18.2d, v31.2d // zip1/v2d
+	uzp2 v1.8b, v18.8b, v31.8b // uzp2/v8b
+	uzp2 v1.16b, v18.16b, v31.16b // uzp2/v16b
+	uzp2 v1.4h, v18.4h, v31.4h // uzp2/v4h
+	uzp2 v1.8h, v18.8h, v31.8h // uzp2/v8h
+	uzp2 v1.2s, v18.2s, v31.2s // uzp2/v2s
+	uzp2 v1.4s, v18.4s, v31.4s // uzp2/v4s
+	uzp2 v1.2d, v18.2d, v31.2d // uzp2/v2d
+	trn2 v1.8b, v18.8b, v31.8b // trn2/v8b
+	trn2 v1.16b, v18.16b, v31.16b // trn2/v16b
+	trn2 v1.4h, v18.4h, v31.4h // trn2/v4h
+	trn2 v1.8h, v18.8h, v31.8h // trn2/v8h
+	trn2 v1.2s, v18.2s, v31.2s // trn2/v2s
+	trn2 v1.4s, v18.4s, v31.4s // trn2/v4s
+	trn2 v1.2d, v18.2d, v31.2d // trn2/v2d
+	zip2 v1.8b, v18.8b, v31.8b // zip2/v8b
+	zip2 v1.16b, v18.16b, v31.16b // zip2/v16b
+	zip2 v1.4h, v18.4h, v31.4h // zip2/v4h
+	zip2 v1.8h, v18.8h, v31.8h // zip2/v8h
+	zip2 v1.2s, v18.2s, v31.2s // zip2/v2s
+	zip2 v1.4s, v18.4s, v31.4s // zip2/v4s
+	zip2 v1.2d, v18.2d, v31.2d // zip2/v2d
+	ext v1.8b, v18.8b, v31.8b, #0 // ext/v8b
+	tbl v1.8b, {v3.16b}, v31.8b // tbl/v8b-1
+	tbx v1.8b, {v3.16b}, v31.8b // tbx/v8b-1
+	tbl v1.8b, {v3.16b, v4.16b}, v31.8b // tbl/v8b-2
+	tbx v1.8b, {v3.16b, v4.16b}, v31.8b // tbx/v8b-2
+	tbl v1.8b, {v3.16b, v4.16b, v5.16b}, v31.8b // tbl/v8b-3
+	tbx v1.8b, {v3.16b, v4.16b, v5.16b}, v31.8b // tbx/v8b-3
+	tbl v1.8b, {v3.16b, v4.16b, v5.16b, v6.16b}, v31.8b // tbl/v8b-4
+	tbx v1.8b, {v3.16b, v4.16b, v5.16b, v6.16b}, v31.8b // tbx/v8b-4
+	ext v1.16b, v18.16b, v31.16b, #0 // ext/v16b
+	tbl v1.16b, {v3.16b}, v31.16b // tbl/v16b-1
+	tbx v1.16b, {v3.16b}, v31.16b // tbx/v16b-1
+	tbl v1.16b, {v3.16b, v4.16b}, v31.16b // tbl/v16b-2
+	tbx v1.16b, {v3.16b, v4.16b}, v31.16b // tbx/v16b-2
+	tbl v1.16b, {v3.16b, v4.16b, v5.16b}, v31.16b // tbl/v16b-3
+	tbx v1.16b, {v3.16b, v4.16b, v5.16b}, v31.16b // tbx/v16b-3
+	tbl v1.16b, {v3.16b, v4.16b, v5.16b, v6.16b}, v31.16b // tbl/v16b-4
+	tbx v1.16b, {v3.16b, v4.16b, v5.16b, v6.16b}, v31.16b // tbx/v16b-4
+	mul v27.4h, v18.4h, v15.h[0] // mul/v4h-element
+	mul v27.8h, v18.8h, v15.h[0] // mul/v8h-element
+	mul v27.2s, v18.2s, v31.s[0] // mul/v2s-element
+	mul v27.4s, v18.4s, v31.s[0] // mul/v4s-element
+	mla v27.4h, v18.4h, v15.h[0] // mla/v4h-element
+	mla v27.8h, v18.8h, v15.h[0] // mla/v8h-element
+	mla v27.2s, v18.2s, v31.s[0] // mla/v2s-element
+	mla v27.4s, v18.4s, v31.s[0] // mla/v4s-element
+	mls v27.4h, v18.4h, v15.h[0] // mls/v4h-element
+	mls v27.8h, v18.8h, v15.h[0] // mls/v8h-element
+	mls v27.2s, v18.2s, v31.s[0] // mls/v2s-element
+	mls v27.4s, v18.4s, v31.s[0] // mls/v4s-element
+	sqdmulh v27.4h, v18.4h, v15.h[0] // sqdmulh/v4h-element
+	sqdmulh v27.8h, v18.8h, v15.h[0] // sqdmulh/v8h-element
+	sqdmulh v27.2s, v18.2s, v31.s[0] // sqdmulh/v2s-element
+	sqdmulh v27.4s, v18.4s, v31.s[0] // sqdmulh/v4s-element
+	sqdmulh h27, h18, v15.h[0] // sqdmulh/h-element
+	sqdmulh s27, s18, v31.s[0] // sqdmulh/s-element
+	sqrdmulh v27.4h, v18.4h, v15.h[0] // sqrdmulh/v4h-element
+	sqrdmulh v27.8h, v18.8h, v15.h[0] // sqrdmulh/v8h-element
+	sqrdmulh v27.2s, v18.2s, v31.s[0] // sqrdmulh/v2s-element
+	sqrdmulh v27.4s, v18.4s, v31.s[0] // sqrdmulh/v4s-element
+	sqrdmulh h27, h18, v15.h[0] // sqrdmulh/h-element
+	sqrdmulh s27, s18, v31.s[0] // sqrdmulh/s-element
+	sqrdmlah v27.4h, v18.4h, v15.h[0] // sqrdmlah/v4h-element
+	sqrdmlah v27.8h, v18.8h, v15.h[0] // sqrdmlah/v8h-element
+	sqrdmlah v27.2s, v18.2s, v31.s[0] // sqrdmlah/v2s-element
+	sqrdmlah v27.4s, v18.4s, v31.s[0] // sqrdmlah/v4s-element
+	sqrdmlah h27, h18, v15.h[0] // sqrdmlah/h-element
+	sqrdmlah s27, s18, v31.s[0] // sqrdmlah/s-element
+	sqrdmlsh v27.4h, v18.4h, v15.h[0] // sqrdmlsh/v4h-element
+	sqrdmlsh v27.8h, v18.8h, v15.h[0] // sqrdmlsh/v8h-element
+	sqrdmlsh v27.2s, v18.2s, v31.s[0] // sqrdmlsh/v2s-element
+	sqrdmlsh v27.4s, v18.4s, v31.s[0] // sqrdmlsh/v4s-element
+	sqrdmlsh h27, h18, v15.h[0] // sqrdmlsh/h-element
+	sqrdmlsh s27, s18, v31.s[0] // sqrdmlsh/s-element
+	smlal v27.4s, v18.4h, v15.h[0] // smlal/v4s-element
+	smlal2 v27.4s, v18.8h, v15.h[0] // smlal2/v4s-element
+	smlal v27.2d, v18.2s, v31.s[0] // smlal/v2d-element
+	smlal2 v27.2d, v18.4s, v31.s[0] // smlal2/v2d-element
+	sqdmlal v27.4s, v18.4h, v15.h[0] // sqdmlal/v4s-element
+	sqdmlal2 v27.4s, v18.8h, v15.h[0] // sqdmlal2/v4s-element
+	sqdmlal s27, h18, v15.h[0] // sqdmlal/s-element
+	sqdmlal v27.2d, v18.2s, v31.s[0] // sqdmlal/v2d-element
+	sqdmlal2 v27.2d, v18.4s, v31.s[0] // sqdmlal2/v2d-element
+	sqdmlal d27, s18, v31.s[0] // sqdmlal/d-element
+	smlsl v27.4s, v18.4h, v15.h[0] // smlsl/v4s-element
+	smlsl2 v27.4s, v18.8h, v15.h[0] // smlsl2/v4s-element
+	smlsl v27.2d, v18.2s, v31.s[0] // smlsl/v2d-element
+	smlsl2 v27.2d, v18.4s, v31.s[0] // smlsl2/v2d-element
+	sqdmlsl v27.4s, v18.4h, v15.h[0] // sqdmlsl/v4s-element
+	sqdmlsl2 v27.4s, v18.8h, v15.h[0] // sqdmlsl2/v4s-element
+	sqdmlsl s27, h18, v15.h[0] // sqdmlsl/s-element
+	sqdmlsl v27.2d, v18.2s, v31.s[0] // sqdmlsl/v2d-element
+	sqdmlsl2 v27.2d, v18.4s, v31.s[0] // sqdmlsl2/v2d-element
+	sqdmlsl d27, s18, v31.s[0] // sqdmlsl/d-element
+	smull v27.4s, v18.4h, v15.h[0] // smull/v4s-element
+	smull2 v27.4s, v18.8h, v15.h[0] // smull2/v4s-element
+	smull v27.2d, v18.2s, v31.s[0] // smull/v2d-element
+	smull2 v27.2d, v18.4s, v31.s[0] // smull2/v2d-element
+	sqdmull v27.4s, v18.4h, v15.h[0] // sqdmull/v4s-element
+	sqdmull2 v27.4s, v18.8h, v15.h[0] // sqdmull2/v4s-element
+	sqdmull s27, h18, v15.h[0] // sqdmull/s-element
+	sqdmull v27.2d, v18.2s, v31.s[0] // sqdmull/v2d-element
+	sqdmull2 v27.2d, v18.4s, v31.s[0] // sqdmull2/v2d-element
+	sqdmull d27, s18, v31.s[0] // sqdmull/d-element
+	umlal v27.4s, v18.4h, v15.h[0] // umlal/v4s-element
+	umlal2 v27.4s, v18.8h, v15.h[0] // umlal2/v4s-element
+	umlal v27.2d, v18.2s, v31.s[0] // umlal/v2d-element
+	umlal2 v27.2d, v18.4s, v31.s[0] // umlal2/v2d-element
+	umlsl v27.4s, v18.4h, v15.h[0] // umlsl/v4s-element
+	umlsl2 v27.4s, v18.8h, v15.h[0] // umlsl2/v4s-element
+	umlsl v27.2d, v18.2s, v31.s[0] // umlsl/v2d-element
+	umlsl2 v27.2d, v18.4s, v31.s[0] // umlsl2/v2d-element
+	umull v27.4s, v18.4h, v15.h[0] // umull/v4s-element
+	umull2 v27.4s, v18.8h, v15.h[0] // umull2/v4s-element
+	umull v27.2d, v18.2s, v31.s[0] // umull/v2d-element
+	umull2 v27.2d, v18.4s, v31.s[0] // umull2/v2d-element
+	fmla v27.4h, v18.4h, v15.h[0] // fmla/v4h-element
+	fmla v27.8h, v18.8h, v15.h[0] // fmla/v8h-element
+	fmla h27, h18, v15.h[0] // fmla/h-element
+	fmla s27, s18, v31.s[0] // fmla/s-element
+	fmla d27, d18, v31.d[0] // fmla/d-element
+	fmls v27.4h, v18.4h, v15.h[0] // fmls/v4h-element
+	fmls v27.8h, v18.8h, v15.h[0] // fmls/v8h-element
+	fmls h27, h18, v15.h[0] // fmls/h-element
+	fmls s27, s18, v31.s[0] // fmls/s-element
+	fmls d27, d18, v31.d[0] // fmls/d-element
+	fmul v27.4h, v18.4h, v15.h[0] // fmul/v4h-element
+	fmul v27.8h, v18.8h, v15.h[0] // fmul/v8h-element
+	fmul h27, h18, v15.h[0] // fmul/h-element
+	fmul s27, s18, v31.s[0] // fmul/s-element
+	fmul d27, d18, v31.d[0] // fmul/d-element
+	fmulx v27.4h, v18.4h, v15.h[0] // fmulx/v4h-element
+	fmulx v27.8h, v18.8h, v15.h[0] // fmulx/v8h-element
+	fmulx v27.2s, v18.2s, v31.s[0] // fmulx/v2s-element
+	fmulx v27.4s, v18.4s, v31.s[0] // fmulx/v4s-element
+	fmulx v27.2d, v18.2d, v31.d[0] // fmulx/v2d-element
+	fmulx h27, h18, v15.h[0] // fmulx/h-element
+	fmulx s27, s18, v31.s[0] // fmulx/s-element
+	fmulx d27, d18, v31.d[0] // fmulx/d-element
+	sdot v27.2s, v18.8b, v31.4b[0] // sdot/v2s-element
+	sdot v27.4s, v18.16b, v31.4b[0] // sdot/v4s-element
+	udot v27.2s, v18.8b, v31.4b[0] // udot/v2s-element
+	udot v27.4s, v18.16b, v31.4b[0] // udot/v4s-element
+	usdot v27.2s, v18.8b, v31.4b[0] // usdot/v2s-element
+	usdot v27.4s, v18.16b, v31.4b[0] // usdot/v4s-element
+	sudot v27.2s, v18.8b, v31.4b[0] // sudot/v2s-element
+	sudot v27.4s, v18.16b, v31.4b[0] // sudot/v4s-element
+	bfdot v27.2s, v18.4h, v31.2h[0] // bfdot/v2s-element
+	bfdot v27.4s, v18.8h, v31.2h[0] // bfdot/v4s-element
+	fmlal v27.2s, v18.2h, v15.h[0] // fmlal/v2s-element
+	fmlal v27.4s, v18.4h, v15.h[0] // fmlal/v4s-element
+	fmlsl v27.2s, v18.2h, v15.h[0] // fmlsl/v2s-element
+	fmlsl v27.4s, v18.4h, v15.h[0] // fmlsl/v4s-element
+	fmlal2 v27.2s, v18.2h, v15.h[0] // fmlal2/v2s-element
+	fmlal2 v27.4s, v18.4h, v15.h[0] // fmlal2/v4s-element
+	fmlsl2 v27.2s, v18.2h, v15.h[0] // fmlsl2/v2s-element
+	fmlsl2 v27.4s, v18.4h, v15.h[0] // fmlsl2/v4s-element
+	bfmlalb v27.4s, v18.8h, v15.h[0] // bfmlalb/v4s-element
+	bfmlalt v27.4s, v18.8h, v15.h[0] // bfmlalt/v4s-element
+	fcmla v27.4h, v18.4h, v15.h[0], #0 // fcmla/v4h-element
+	fcmla v27.8h, v18.8h, v15.h[0], #0 // fcmla/v8h-element
+	fcmla v27.4s, v18.4s, v31.s[0], #0 // fcmla/v4s-element
+	sqadd v1.8b, v18.8b, v31.8b // sqadd/v8b
+	sqadd v1.16b, v18.16b, v31.16b // sqadd/v16b
+	sqadd v1.4h, v18.4h, v31.4h // sqadd/v4h
+	sqadd v1.8h, v18.8h, v31.8h // sqadd/v8h
+	sqadd v1.2s, v18.2s, v31.2s // sqadd/v2s
+	sqadd v1.4s, v18.4s, v31.4s // sqadd/v4s
+	sqadd v1.2d, v18.2d, v31.2d // sqadd/v2d
+	sqadd b1, b18, b31 // sqadd/b
+	sqadd h1, h18, h31 // sqadd/h
+	sqadd s1, s18, s31 // sqadd/s
+	sqadd d1, d18, d31 // sqadd/d
+	uqadd v1.8b, v18.8b, v31.8b // uqadd/v8b
+	uqadd v1.16b, v18.16b, v31.16b // uqadd/v16b
+	uqadd v1.4h, v18.4h, v31.4h // uqadd/v4h
+	uqadd v1.8h, v18.8h, v31.8h // uqadd/v8h
+	uqadd v1.2s, v18.2s, v31.2s // uqadd/v2s
+	uqadd v1.4s, v18.4s, v31.4s // uqadd/v4s
+	uqadd v1.2d, v18.2d, v31.2d // uqadd/v2d
+	uqadd b1, b18, b31 // uqadd/b
+	uqadd h1, h18, h31 // uqadd/h
+	uqadd s1, s18, s31 // uqadd/s
+	uqadd d1, d18, d31 // uqadd/d
+	sqsub v1.8b, v18.8b, v31.8b // sqsub/v8b
+	sqsub v1.16b, v18.16b, v31.16b // sqsub/v16b
+	sqsub v1.4h, v18.4h, v31.4h // sqsub/v4h
+	sqsub v1.8h, v18.8h, v31.8h // sqsub/v8h
+	sqsub v1.2s, v18.2s, v31.2s // sqsub/v2s
+	sqsub v1.4s, v18.4s, v31.4s // sqsub/v4s
+	sqsub v1.2d, v18.2d, v31.2d // sqsub/v2d
+	sqsub b1, b18, b31 // sqsub/b
+	sqsub h1, h18, h31 // sqsub/h
+	sqsub s1, s18, s31 // sqsub/s
+	sqsub d1, d18, d31 // sqsub/d
+	uqsub v1.8b, v18.8b, v31.8b // uqsub/v8b
+	uqsub v1.16b, v18.16b, v31.16b // uqsub/v16b
+	uqsub v1.4h, v18.4h, v31.4h // uqsub/v4h
+	uqsub v1.8h, v18.8h, v31.8h // uqsub/v8h
+	uqsub v1.2s, v18.2s, v31.2s // uqsub/v2s
+	uqsub v1.4s, v18.4s, v31.4s // uqsub/v4s
+	uqsub v1.2d, v18.2d, v31.2d // uqsub/v2d
+	uqsub b1, b18, b31 // uqsub/b
+	uqsub h1, h18, h31 // uqsub/h
+	uqsub s1, s18, s31 // uqsub/s
+	uqsub d1, d18, d31 // uqsub/d
+	sqshl v1.8b, v18.8b, v31.8b // sqshl/v8b
+	sqshl v1.16b, v18.16b, v31.16b // sqshl/v16b
+	sqshl v1.4h, v18.4h, v31.4h // sqshl/v4h
+	sqshl v1.8h, v18.8h, v31.8h // sqshl/v8h
+	sqshl v1.2s, v18.2s, v31.2s // sqshl/v2s
+	sqshl v1.4s, v18.4s, v31.4s // sqshl/v4s
+	sqshl v1.2d, v18.2d, v31.2d // sqshl/v2d
+	sqshl b1, b18, b31 // sqshl/b
+	sqshl h1, h18, h31 // sqshl/h
+	sqshl s1, s18, s31 // sqshl/s
+	sqshl d1, d18, d31 // sqshl/d
+	uqshl v1.8b, v18.8b, v31.8b // uqshl/v8b
+	uqshl v1.16b, v18.16b, v31.16b // uqshl/v16b
+	uqshl v1.4h, v18.4h, v31.4h // uqshl/v4h
+	uqshl v1.8h, v18.8h, v31.8h // uqshl/v8h
+	uqshl v1.2s, v18.2s, v31.2s // uqshl/v2s
+	uqshl v1.4s, v18.4s, v31.4s // uqshl/v4s
+	uqshl v1.2d, v18.2d, v31.2d // uqshl/v2d
+	uqshl b1, b18, b31 // uqshl/b
+	uqshl h1, h18, h31 // uqshl/h
+	uqshl s1, s18, s31 // uqshl/s
+	uqshl d1, d18, d31 // uqshl/d
+	sqrshl v1.8b, v18.8b, v31.8b // sqrshl/v8b
+	sqrshl v1.16b, v18.16b, v31.16b // sqrshl/v16b
+	sqrshl v1.4h, v18.4h, v31.4h // sqrshl/v4h
+	sqrshl v1.8h, v18.8h, v31.8h // sqrshl/v8h
+	sqrshl v1.2s, v18.2s, v31.2s // sqrshl/v2s
+	sqrshl v1.4s, v18.4s, v31.4s // sqrshl/v4s
+	sqrshl v1.2d, v18.2d, v31.2d // sqrshl/v2d
+	sqrshl b1, b18, b31 // sqrshl/b
+	sqrshl h1, h18, h31 // sqrshl/h
+	sqrshl s1, s18, s31 // sqrshl/s
+	sqrshl d1, d18, d31 // sqrshl/d
+	uqrshl v1.8b, v18.8b, v31.8b // uqrshl/v8b
+	uqrshl v1.16b, v18.16b, v31.16b // uqrshl/v16b
+	uqrshl v1.4h, v18.4h, v31.4h // uqrshl/v4h
+	uqrshl v1.8h, v18.8h, v31.8h // uqrshl/v8h
+	uqrshl v1.2s, v18.2s, v31.2s // uqrshl/v2s
+	uqrshl v1.4s, v18.4s, v31.4s // uqrshl/v4s
+	uqrshl v1.2d, v18.2d, v31.2d // uqrshl/v2d
+	uqrshl b1, b18, b31 // uqrshl/b
+	uqrshl h1, h18, h31 // uqrshl/h
+	uqrshl s1, s18, s31 // uqrshl/s
+	uqrshl d1, d18, d31 // uqrshl/d
+	sqabs v1.8b, v18.8b // sqabs/v8b
+	sqabs v1.16b, v18.16b // sqabs/v16b
+	sqabs v1.4h, v18.4h // sqabs/v4h
+	sqabs v1.8h, v18.8h // sqabs/v8h
+	sqabs v1.2s, v18.2s // sqabs/v2s
+	sqabs v1.4s, v18.4s // sqabs/v4s
+	sqabs v1.2d, v18.2d // sqabs/v2d
+	sqabs b1, b18 // sqabs/b
+	sqabs h1, h18 // sqabs/h
+	sqabs s1, s18 // sqabs/s
+	sqabs d1, d18 // sqabs/d
+	sqneg v1.8b, v18.8b // sqneg/v8b
+	sqneg v1.16b, v18.16b // sqneg/v16b
+	sqneg v1.4h, v18.4h // sqneg/v4h
+	sqneg v1.8h, v18.8h // sqneg/v8h
+	sqneg v1.2s, v18.2s // sqneg/v2s
+	sqneg v1.4s, v18.4s // sqneg/v4s
+	sqneg v1.2d, v18.2d // sqneg/v2d
+	sqneg b1, b18 // sqneg/b
+	sqneg h1, h18 // sqneg/h
+	sqneg s1, s18 // sqneg/s
+	sqneg d1, d18 // sqneg/d
+	suqadd v1.8b, v18.8b // suqadd/v8b
+	suqadd v1.16b, v18.16b // suqadd/v16b
+	suqadd v1.4h, v18.4h // suqadd/v4h
+	suqadd v1.8h, v18.8h // suqadd/v8h
+	suqadd v1.2s, v18.2s // suqadd/v2s
+	suqadd v1.4s, v18.4s // suqadd/v4s
+	suqadd v1.2d, v18.2d // suqadd/v2d
+	suqadd b1, b18 // suqadd/b
+	suqadd h1, h18 // suqadd/h
+	suqadd s1, s18 // suqadd/s
+	suqadd d1, d18 // suqadd/d
+	usqadd v1.8b, v18.8b // usqadd/v8b
+	usqadd v1.16b, v18.16b // usqadd/v16b
+	usqadd v1.4h, v18.4h // usqadd/v4h
+	usqadd v1.8h, v18.8h // usqadd/v8h
+	usqadd v1.2s, v18.2s // usqadd/v2s
+	usqadd v1.4s, v18.4s // usqadd/v4s
+	usqadd v1.2d, v18.2d // usqadd/v2d
+	usqadd b1, b18 // usqadd/b
+	usqadd h1, h18 // usqadd/h
+	usqadd s1, s18 // usqadd/s
+	usqadd d1, d18 // usqadd/d
+	sqdmulh v1.4h, v18.4h, v31.4h // sqdmulh/v4h
+	sqdmulh v1.8h, v18.8h, v31.8h // sqdmulh/v8h
+	sqdmulh v1.2s, v18.2s, v31.2s // sqdmulh/v2s
+	sqdmulh v1.4s, v18.4s, v31.4s // sqdmulh/v4s
+	sqdmulh h1, h18, h31 // sqdmulh/h
+	sqdmulh s1, s18, s31 // sqdmulh/s
+	sqrdmulh v1.4h, v18.4h, v31.4h // sqrdmulh/v4h
+	sqrdmulh v1.8h, v18.8h, v31.8h // sqrdmulh/v8h
+	sqrdmulh v1.2s, v18.2s, v31.2s // sqrdmulh/v2s
+	sqrdmulh v1.4s, v18.4s, v31.4s // sqrdmulh/v4s
+	sqrdmulh h1, h18, h31 // sqrdmulh/h
+	sqrdmulh s1, s18, s31 // sqrdmulh/s
+	sqrdmlah v1.4h, v18.4h, v31.4h // sqrdmlah/v4h
+	sqrdmlah v1.8h, v18.8h, v31.8h // sqrdmlah/v8h
+	sqrdmlah v1.2s, v18.2s, v31.2s // sqrdmlah/v2s
+	sqrdmlah v1.4s, v18.4s, v31.4s // sqrdmlah/v4s
+	sqrdmlah h1, h18, h31 // sqrdmlah/h
+	sqrdmlah s1, s18, s31 // sqrdmlah/s
+	sqrdmlsh v1.4h, v18.4h, v31.4h // sqrdmlsh/v4h
+	sqrdmlsh v1.8h, v18.8h, v31.8h // sqrdmlsh/v8h
+	sqrdmlsh v1.2s, v18.2s, v31.2s // sqrdmlsh/v2s
+	sqrdmlsh v1.4s, v18.4s, v31.4s // sqrdmlsh/v4s
+	sqrdmlsh h1, h18, h31 // sqrdmlsh/h
+	sqrdmlsh s1, s18, s31 // sqrdmlsh/s
+	sqdmlal v1.4s, v18.4h, v31.4h // sqdmlal/v4s
+	sqdmlal2 v1.4s, v18.8h, v31.8h // sqdmlal2/v4s
+	sqdmlal s1, h18, h31 // sqdmlal/s
+	sqdmlal v1.2d, v18.2s, v31.2s // sqdmlal/v2d
+	sqdmlal2 v1.2d, v18.4s, v31.4s // sqdmlal2/v2d
+	sqdmlal d1, s18, s31 // sqdmlal/d
+	sqdmlsl v1.4s, v18.4h, v31.4h // sqdmlsl/v4s
+	sqdmlsl2 v1.4s, v18.8h, v31.8h // sqdmlsl2/v4s
+	sqdmlsl s1, h18, h31 // sqdmlsl/s
+	sqdmlsl v1.2d, v18.2s, v31.2s // sqdmlsl/v2d
+	sqdmlsl2 v1.2d, v18.4s, v31.4s // sqdmlsl2/v2d
+	sqdmlsl d1, s18, s31 // sqdmlsl/d
+	sqdmull v1.4s, v18.4h, v31.4h // sqdmull/v4s
+	sqdmull2 v1.4s, v18.8h, v31.8h // sqdmull2/v4s
+	sqdmull s1, h18, h31 // sqdmull/s
+	sqdmull v1.2d, v18.2s, v31.2s // sqdmull/v2d
+	sqdmull2 v1.2d, v18.4s, v31.4s // sqdmull2/v2d
+	sqdmull d1, s18, s31 // sqdmull/d
+	sqshl v1.8b, v31.8b, #0 // sqshl/v8b-immediate
+	sqshl v1.16b, v31.16b, #0 // sqshl/v16b-immediate
+	sqshl v1.4h, v31.4h, #0 // sqshl/v4h-immediate
+	sqshl v1.8h, v31.8h, #0 // sqshl/v8h-immediate
+	sqshl v1.2s, v31.2s, #0 // sqshl/v2s-immediate
+	sqshl v1.4s, v31.4s, #0 // sqshl/v4s-immediate
+	sqshl v1.2d, v31.2d, #0 // sqshl/v2d-immediate
+	sqshl b1, b31, #0 // sqshl/b-immediate
+	sqshl h1, h31, #0 // sqshl/h-immediate
+	sqshl s1, s31, #0 // sqshl/s-immediate
+	sqshl d1, d31, #0 // sqshl/d-immediate
+	uqshl v1.8b, v31.8b, #0 // uqshl/v8b-immediate
+	uqshl v1.16b, v31.16b, #0 // uqshl/v16b-immediate
+	uqshl v1.4h, v31.4h, #0 // uqshl/v4h-immediate
+	uqshl v1.8h, v31.8h, #0 // uqshl/v8h-immediate
+	uqshl v1.2s, v31.2s, #0 // uqshl/v2s-immediate
+	uqshl v1.4s, v31.4s, #0 // uqshl/v4s-immediate
+	uqshl v1.2d, v31.2d, #0 // uqshl/v2d-immediate
+	uqshl b1, b31, #0 // uqshl/b-immediate
+	uqshl h1, h31, #0 // uqshl/h-immediate
+	uqshl s1, s31, #0 // uqshl/s-immediate
+	uqshl d1, d31, #0 // uqshl/d-immediate
+	sqshlu v1.8b, v31.8b, #0 // sqshlu/v8b-immediate
+	sqshlu v1.16b, v31.16b, #0 // sqshlu/v16b-immediate
+	sqshlu v1.4h, v31.4h, #0 // sqshlu/v4h-immediate
+	sqshlu v1.8h, v31.8h, #0 // sqshlu/v8h-immediate
+	sqshlu v1.2s, v31.2s, #0 // sqshlu/v2s-immediate
+	sqshlu v1.4s, v31.4s, #0 // sqshlu/v4s-immediate
+	sqshlu v1.2d, v31.2d, #0 // sqshlu/v2d-immediate
+	sqshlu b1, b31, #0 // sqshlu/b-immediate
+	sqshlu h1, h31, #0 // sqshlu/h-immediate
+	sqshlu s1, s31, #0 // sqshlu/s-immediate
+	sqshlu d1, d31, #0 // sqshlu/d-immediate
+	sqxtn v1.8b, v31.8h // sqxtn/v8b
+	sqxtn2 v1.16b, v31.8h // sqxtn2/v16b
+	sqxtn b1, h31 // sqxtn/b
+	sqxtn v1.4h, v31.4s // sqxtn/v4h
+	sqxtn2 v1.8h, v31.4s // sqxtn2/v8h
+	sqxtn h1, s31 // sqxtn/h
+	sqxtn v1.2s, v31.2d // sqxtn/v2s
+	sqxtn2 v1.4s, v31.2d // sqxtn2/v4s
+	sqxtn s1, d31 // sqxtn/s
+	uqxtn v1.8b, v31.8h // uqxtn/v8b
+	uqxtn2 v1.16b, v31.8h // uqxtn2/v16b
+	uqxtn b1, h31 // uqxtn/b
+	uqxtn v1.4h, v31.4s // uqxtn/v4h
+	uqxtn2 v1.8h, v31.4s // uqxtn2/v8h
+	uqxtn h1, s31 // uqxtn/h
+	uqxtn v1.2s, v31.2d // uqxtn/v2s
+	uqxtn2 v1.4s, v31.2d // uqxtn2/v4s
+	uqxtn s1, d31 // uqxtn/s
+	sqxtun v1.8b, v31.8h // sqxtun/v8b
+	sqxtun2 v1.16b, v31.8h // sqxtun2/v16b
+	sqxtun b1, h31 // sqxtun/b
+	sqxtun v1.4h, v31.4s // sqxtun/v4h
+	sqxtun2 v1.8h, v31.4s // sqxtun2/v8h
+	sqxtun h1, s31 // sqxtun/h
+	sqxtun v1.2s, v31.2d // sqxtun/v2s
+	sqxtun2 v1.4s, v31.2d // sqxtun2/v4s
+	sqxtun s1, d31 // sqxtun/s
+	sqshrn v1.8b, v31.8h, #1 // sqshrn/v8b
+	sqshrn2 v1.16b, v31.8h, #1 // sqshrn2/v16b
+	sqshrn b1, h31, #1 // sqshrn/b
+	sqshrn v1.4h, v31.4s, #1 // sqshrn/v4h
+	sqshrn2 v1.8h, v31.4s, #1 // sqshrn2/v8h
+	sqshrn h1, s31, #1 // sqshrn/h
+	sqshrn v1.2s, v31.2d, #1 // sqshrn/v2s
+	sqshrn2 v1.4s, v31.2d, #1 // sqshrn2/v4s
+	sqshrn s1, d31, #1 // sqshrn/s
+	sqrshrn v1.8b, v31.8h, #1 // sqrshrn/v8b
+	sqrshrn2 v1.16b, v31.8h, #1 // sqrshrn2/v16b
+	sqrshrn b1, h31, #1 // sqrshrn/b
+	sqrshrn v1.4h, v31.4s, #1 // sqrshrn/v4h
+	sqrshrn2 v1.8h, v31.4s, #1 // sqrshrn2/v8h
+	sqrshrn h1, s31, #1 // sqrshrn/h
+	sqrshrn v1.2s, v31.2d, #1 // sqrshrn/v2s
+	sqrshrn2 v1.4s, v31.2d, #1 // sqrshrn2/v4s
+	sqrshrn s1, d31, #1 // sqrshrn/s
+	uqshrn v1.8b, v31.8h, #1 // uqshrn/v8b
+	uqshrn2 v1.16b, v31.8h, #1 // uqshrn2/v16b
+	uqshrn b1, h31, #1 // uqshrn/b
+	uqshrn v1.4h, v31.4s, #1 // uqshrn/v4h
+	uqshrn2 v1.8h, v31.4s, #1 // uqshrn2/v8h
+	uqshrn h1, s31, #1 // uqshrn/h
+	uqshrn v1.2s, v31.2d, #1 // uqshrn/v2s
+	uqshrn2 v1.4s, v31.2d, #1 // uqshrn2/v4s
+	uqshrn s1, d31, #1 // uqshrn/s
+	uqrshrn v1.8b, v31.8h, #1 // uqrshrn/v8b
+	uqrshrn2 v1.16b, v31.8h, #1 // uqrshrn2/v16b
+	uqrshrn b1, h31, #1 // uqrshrn/b
+	uqrshrn v1.4h, v31.4s, #1 // uqrshrn/v4h
+	uqrshrn2 v1.8h, v31.4s, #1 // uqrshrn2/v8h
+	uqrshrn h1, s31, #1 // uqrshrn/h
+	uqrshrn v1.2s, v31.2d, #1 // uqrshrn/v2s
+	uqrshrn2 v1.4s, v31.2d, #1 // uqrshrn2/v4s
+	uqrshrn s1, d31, #1 // uqrshrn/s
+	sqshrun v1.8b, v31.8h, #1 // sqshrun/v8b
+	sqshrun2 v1.16b, v31.8h, #1 // sqshrun2/v16b
+	sqshrun b1, h31, #1 // sqshrun/b
+	sqshrun v1.4h, v31.4s, #1 // sqshrun/v4h
+	sqshrun2 v1.8h, v31.4s, #1 // sqshrun2/v8h
+	sqshrun h1, s31, #1 // sqshrun/h
+	sqshrun v1.2s, v31.2d, #1 // sqshrun/v2s
+	sqshrun2 v1.4s, v31.2d, #1 // sqshrun2/v4s
+	sqshrun s1, d31, #1 // sqshrun/s
+	sqrshrun v1.8b, v31.8h, #1 // sqrshrun/v8b
+	sqrshrun2 v1.16b, v31.8h, #1 // sqrshrun2/v16b
+	sqrshrun b1, h31, #1 // sqrshrun/b
+	sqrshrun v1.4h, v31.4s, #1 // sqrshrun/v4h
+	sqrshrun2 v1.8h, v31.4s, #1 // sqrshrun2/v8h
+	sqrshrun h1, s31, #1 // sqrshrun/h
+	sqrshrun v1.2s, v31.2d, #1 // sqrshrun/v2s
+	sqrshrun2 v1.4s, v31.2d, #1 // sqrshrun2/v4s
+	sqrshrun s1, d31, #1 // sqrshrun/s
