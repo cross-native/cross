@@ -396,3 +396,15 @@ X(Bc1eqz, "bc1eqz",
   "ft:fpr64, target:branch | reads=ft control=branch delay_slot")
 X(Bc1nez, "bc1nez",
   "ft:fpr64, target:branch | reads=ft control=branch delay_slot")
+X(Lwr, "lwr",
+  "rt:gpr32, address:mem32 | reads=memory writes=rt hazards=load")
+X(Ldr, "ldr",
+  "rt:gpr64, address:mem64 | reads=memory writes=rt hazards=load")
+X(Swl, "swl",
+  "rt:gpr32, address:mem32 | reads=rt writes=memory")
+X(Swr, "swr",
+  "rt:gpr32, address:mem32 | reads=rt writes=memory")
+X(Sdl, "sdl",
+  "rt:gpr64, address:mem64 | reads=rt writes=memory")
+X(Sdr, "sdr",
+  "rt:gpr64, address:mem64 | reads=rt writes=memory")

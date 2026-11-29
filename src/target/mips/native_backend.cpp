@@ -2749,16 +2749,34 @@ private:
                    hir::natural_size(hir_, type, subtarget_.target()).value_or(0);
     }
 
-    // An unaligned access that goes through the frame carrier: floating and
-    // vector values, and integers on Release 6, which has no LWL/LWR.
+    // The width of a merge pair that can move a floating memory image
+    // between the integer and floating registers.
+    unsigned floating_merge_width(unsigned bits, bool load) const {
+        using I = Instruction;
+        if (release6(subtarget_)) return 0;
+        if (bits == 64 && subtarget_.has_feature(Feature::Mips3)) {
+            if (subtarget_.has_instruction(load ? I::Dmtc1 : I::Dmfc1) &&
+                subtarget_.has_instruction(load ? I::Ldl : I::Sdl) &&
+                subtarget_.has_instruction(load ? I::Ldr : I::Sdr)) return 8;
+            return 0;
+        }
+        if ((bits != 32 && (bits != 64 || fpr_words_through_memory(subtarget_))) ||
+            (bits == 64 && subtarget_.has_feature(Feature::Mips32r2) &&
+             !subtarget_.has_instruction(load ? I::Mthc1 : I::Mfhc1)) ||
+            !subtarget_.has_instruction(load ? I::Mtc1 : I::Mfc1) ||
+            !subtarget_.has_instruction(load ? I::Lwl : I::Swl) ||
+            !subtarget_.has_instruction(load ? I::Lwr : I::Swr)) return 0;
+        return 4;
+    }
+
+    // Vectors and scalars without a usable merge pair use the frame carrier.
     bool unaligned_carrier_access(const mir::ManagedValue& value) const {
         if (!unaligned_pointer_access(value)) return false;
-        const auto type =
-            value.kind == mir::ValueKind::PointerLoad
-                ? value.type
-                : source_->values[value.operands.back().value].type;
-        return is_floating(hir_, type) ||
-               hir_.type(type).kind == hir::Type::Kind::Vector ||
+        const bool load = value.kind == mir::ValueKind::PointerLoad;
+        const auto type = load ? value.type : source_->values[value.operands.back().value].type;
+        if (is_floating(hir_, type))
+            return floating_merge_width(type_bits(hir_, type), load) == 0;
+        return hir_.type(type).kind == hir::Type::Kind::Vector ||
                type_bits(hir_, type) > 64 || release6(subtarget_);
     }
 
@@ -13902,6 +13920,10 @@ private:
             else if (bits <= 16) known.sign = 16;
             else if (bits <= 32) known.sign = 32;
             break;
+        case Opcode::UnalignedLoadSigned:
+            // The high byte is read with LB before shifting and merging.
+            if (bits <= 16) known.sign = bits;
+            break;
         case Opcode::Zext:
         case Opcode::Sext: {
             if (definition.uses.empty()) break;
@@ -21665,11 +21687,11 @@ private:
         };
         const auto reg = [&](R r) { return R::physical_register({color(r)}, r.mode); };
         std::vector<unsigned> taken{color(base), color(data)};
-        const auto scratch = [&] {
+        const auto scratch = [&](machine::IntegerMode mode) {
             for (const auto unit : {1U,9U,10U,11U,8U}) {
                 if (std::ranges::find(taken, unit) != taken.end()) continue;
                 taken.push_back(unit);
-                return R::physical_register({unit}, data.mode);
+                return R::physical_register({unit}, mode);
             }
             return R{};
         };
@@ -21691,7 +21713,36 @@ private:
             insn.has_side_effects = insn.may_store || (insn.may_load && op.has_side_effects);
             words.push_back(std::move(insn));
         };
-        if (floating || release6(subtarget_)) {
+        const auto merge_width = floating ? floating_merge_width(data.mode.bits, load) : 0;
+        const auto merge = [&](R image, R result, unsigned width, std::int64_t at) {
+            const auto left = at + (little ? width - 1 : 0);
+            const auto right = at + (little ? 0 : width - 1);
+            if (load) {
+                append(width == 4 ? Opcode::MemoryLwl : Opcode::MemoryLdl, {image}, {base}, left);
+                append(width == 4 ? Opcode::MemoryLwr : Opcode::MemoryLdr, {result}, {base, image}, right);
+            } else {
+                append(width == 4 ? Opcode::MemorySwl : Opcode::MemorySdl, {}, {base, image}, left);
+                append(width == 4 ? Opcode::MemorySwr : Opcode::MemorySdr, {}, {base, image}, right);
+            }
+        };
+        if (merge_width != 0) {
+            const auto image = scratch(merge_width == 4 ? machine::i32 : machine::i64);
+            if (merge_width == bytes) {
+                if (!load) append(bytes == 4 ? Opcode::Mfc1 : Opcode::Dmfc1, {image}, {data});
+                merge(image, image, bytes, offset);
+                if (load) append(bytes == 4 ? Opcode::Mtc1 : Opcode::Dmtc1, {data}, {image});
+            } else {
+                const auto low = R::physical_register(*storage, machine::i32);
+                const auto low_at = offset + (little ? 0 : 4);
+                const auto high_at = offset + (little ? 4 : 0);
+                if (!load) append(Opcode::Mfc1, {image}, {low});
+                merge(image, image, 4, low_at);
+                if (load) append(Opcode::Mtc1, {low}, {image});
+                else append(Opcode::Mfc1High, {image}, {data});
+                merge(image, image, 4, high_at);
+                if (load) append(Opcode::Mtc1High, {data}, {image, low});
+            }
+        } else if (floating || release6(subtarget_)) {
             // Copy each potentially misaligned byte through the aligned cell.
             // The original access fixes the external side-effect order.
             const auto cell = std::ranges::find(function.stack_slots, "$aggregate.carrier", &machine::StackSlot::name);
@@ -21743,9 +21794,9 @@ private:
             else append(Opcode::MemorySb, {}, {base, data}, offset);
         } else if (bytes == 2) {
             const auto upper = little ? 1 : 0;
-            const auto first = scratch();
+            const auto first = scratch(data.mode);
             if (load) {
-                const auto second = scratch();
+                const auto second = scratch(data.mode);
                 append(opcode == Opcode::UnalignedLoadSigned ? Opcode::MemoryLb : Opcode::MemoryLbu,
                        {first}, {base}, offset + upper);
                 append(Opcode::MemoryLbu, {second}, {base}, offset + 1 - upper);
@@ -21757,18 +21808,13 @@ private:
                 append(Opcode::MemorySb, {}, {base, first}, offset + upper);
             }
         } else {
-            const auto left = offset + (little ? bytes - 1 : 0);
-            const auto right = offset + (little ? 0 : bytes - 1);
             if (load) {
                 const bool alias = color(data) == color(base);
-                const auto merged = alias ? scratch() : reg(data);
-                append(bytes == 4 ? Opcode::MemoryLwl : Opcode::MemoryLdl, {merged}, {base}, left);
-                append(bytes == 4 ? Opcode::MemoryLwr : Opcode::MemoryLdr, {alias ? merged : data},
-                       {base, merged}, right);
+                const auto merged = alias ? scratch(data.mode) : reg(data);
+                merge(merged, alias ? merged : data, bytes, offset);
                 if (alias) append(Opcode::MoveGpr, {data}, {merged});
             } else {
-                append(bytes == 4 ? Opcode::MemorySwl : Opcode::MemorySdl, {}, {base, data}, left);
-                append(bytes == 4 ? Opcode::MemorySwr : Opcode::MemorySdr, {}, {base, data}, right);
+                merge(data, data, bytes, offset);
             }
         }
         return true;

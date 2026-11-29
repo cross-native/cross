@@ -4744,6 +4744,32 @@ if(BUILD_TESTING)
     set_tests_properties(cross_mips_access_order_runtime_console PROPERTIES
         LABELS "check.runtime;arch.mips;middle;backend.native;feature.optimization;feature.floating;profile.n64;profile.o32;isa.vr4300;endian.big;opt.O2"
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    add_test(NAME cross_mips_unaligned_floating_codegen
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/unaligned_floating.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-unaligned-floating
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/unaligned_floating.cmake")
+    set_tests_properties(cross_mips_unaligned_floating_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.floating;isa.vr4300;isa.r3000;isa.mips32r2;opt.O2")
+    foreach(cpu r3000 vr4300 mips32r2)
+        set(qemu R4000)
+        if(cpu STREQUAL mips32r2)
+            set(qemu MIPS64R2-generic)
+        endif()
+        foreach(endian b l)
+            add_test(NAME cross_mips_unaligned_floating_${cpu}_${endian}
+                COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/unaligned_floating.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-unaligned-floating-${cpu}-${endian}
+                    -DMIPS_CPUS=${cpu} -DMIPS_ENDIANS=${endian} -DQEMU_CPU=${qemu}
+                    -DEXPECTED=P "-DCC_FLAGS=-O2;-fno-eval-calls"
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(cross_mips_unaligned_floating_${cpu}_${endian} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.floating;isa.${cpu};opt.O2"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
     add_test(NAME cross_mips_access_order_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

@@ -112,13 +112,13 @@ foreach(cpu mips32r2 vr4300 mips4)
 endforeach()
 expect(mips64r2 "${n64} -march=mips64r2 -O2" "" "${release6_only}")
 
-# Misaligned members: ordinary loads and stores on Release 6, bytes with
-# -mno-unaligned-access and before Release 6.
+# Misaligned members: ordinary accesses on Release 6, bytes there with
+# -mno-unaligned-access, and merge pairs on Release 2.
 file(WRITE "${OUTPUT}.packed.x" "struct r [[packed]] { u8 tag; u32 word; f64 value; };\nglobal u32 get(in struct r *p) { return p->word; }\nglobal f64 value(in struct r *p) { return p->value; }\nglobal void put(in struct r *p, in u32 x) { p->word = x; }\n")
 set(SOURCE "${OUTPUT}.packed.x")
 expect(packed "${o32} -march=mips32r6 -O2" "lw;sw;ldc1" "lbu;sb")
 expect(packed-bytes "${o32} -march=mips32r6 -mno-unaligned-access -O2" "lbu;sb" "")
-expect(packed-r2 "${o32} -march=mips32r2 -O2" "lbu;sb" "")
+expect(packed-r2 "${o32} -march=mips32r2 -O2" "lwl;lwr;swl;swr;mtc1;mthc1" "lbu;sb")
 expect(packed-option "${o32} -march=mips32r2 -munaligned-access -O2" "lw;sw" "lbu;sb")
 
 # The re-encoded CACHE takes a 9-bit displacement: a constant offset folds

@@ -146,6 +146,11 @@ public:
             // MTHC1 keeps the low half in the same FPR. On a paired
             // register file MTC1 writes a different, independent register.
             if (high) w.uses.push_back(use(1));
+        } else if (op == O::Mfc1High) {
+            const auto src = use();
+            const bool high = feature(Feature::Mips32r2);
+            word(high ? O::DataMfhc1 : O::DataMfc1,
+                 {def(), high ? src : reg(src.id + 1)});
         } else if (bank_transfer(op)) {
             if (op == O::Mtc1 || op == O::Dmtc1)
                 word(op == O::Dmtc1 ? O::DataDmtc1 : O::DataMtc1, {use(), def()});
