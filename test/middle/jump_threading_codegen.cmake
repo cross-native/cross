@@ -47,6 +47,7 @@ endfunction()
 
 set(x86 -target x86_64-unknown-linux-gnu)
 set(x86_branch "\tj(e|ne|b|be|a|ae|l|le|g|ge|s|ns)\t")
+set(aarch64 -target aarch64-unknown-linux-gnu)
 set(mips -target mips-unknown-elf -march=vr4300 -mabi=o32)
 set(mips_branch "\tb(eq|ne|eql|nel|gez|gtz|lez|ltz|gezl|gtzl|lezl|ltzl)\t")
 
@@ -58,6 +59,15 @@ foreach(target x86 mips)
     # Isolate MIR threading from later duplication of shared machine tests.
     compile(${target}-no-thread -O2 -fno-thread-jumps -fno-reorder-blocks ${${target}})
     expect_count(${target}-no-thread dominated "${${target}_branch}" 2)
+endforeach()
+
+compile(aarch64-O2 -O2 ${aarch64})
+compile(aarch64-no-thread -O2 -fno-thread-jumps -fno-reorder-blocks ${aarch64})
+foreach(target x86 aarch64 mips)
+    foreach(name related related_signed)
+        expect_count(${target}-O2 ${name} "unexpected_relation" 0)
+        expect_count(${target}-no-thread ${name} "unexpected_relation" 1)
+    endforeach()
 endforeach()
 
 # x86-64 selects t instead.

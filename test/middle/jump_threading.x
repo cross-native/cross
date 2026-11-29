@@ -97,9 +97,11 @@ static u32 mix(in u32 sum, in u32 value) { return sum * 31u32 + value; }
     return t * 11u32 + a;
 }
 
-[[noinline]] global u32 related(in u32 a, in u32 b) {
+[[noinline]] global u32 related(in u32 a, in u32 b, in u32 c) {
     u32 result = 0u32;
     if (a < b) {
+        if (c < b) data[0] = c;
+        else if (a >= c) return opaque(1000u32);
         if (b > a) result = 1u32; else result = 2u32;
         if (a == b) result = result + 100u32;
         if (a <= b) result = result + 10u32;
@@ -109,6 +111,14 @@ static u32 mix(in u32 sum, in u32 value) { return sum * 31u32 + value; }
         if (b < a) result = 4u32; else result = 5u32;
     }
     return result;
+}
+
+[[noinline]] global u32 mixed_order(in u32 a, in u32 b, in u32 c) {
+    if (a < b && (i32)b <= (i32)c) {
+        if (a >= c) return opaque(1u32);
+        return 2u32;
+    }
+    return 3u32;
 }
 
 [[noinline]] global i32 narrow(in i8 x, in u8 y) {
@@ -261,10 +271,13 @@ global u32 test_entry() {
     sum = 0u32;
     for (u32 a = 0u32; a < opaque(9u32); ++a) {
         for (u32 b = 0u32; b < opaque(9u32); ++b) {
-            sum = mix(sum, $::runtime(related(words[a], words[b])));
+            sum = mix(sum, $::runtime(related(words[a], words[b], words[(a + b) % 9u32])));
         }
     }
     if (sum != 4264074463u32) return 8u32;
+    if ($::runtime(mixed_order(7u32, 4294967294u32, 0u32)) != 1u32 ||
+        $::runtime(mixed_order(1u32, 2u32, 3u32)) != 2u32 ||
+        $::runtime(mixed_order(1u32, 2u32, 0u32)) != 3u32) return 15u32;
     const i8 bytes[6] = {-127i8 - 1i8, -127i8, -1i8, 0i8, 1i8, 127i8};
     const u8 ubytes[4] = {0u8, 1u8, 254u8, 255u8};
     sum = 0u32;
@@ -321,3 +334,5 @@ global u32 test_entry() {
     if (sum != 123637118u32) return 14u32;
     return 0u32;
 }
+
+global u32 test_main() { return test_entry(); }

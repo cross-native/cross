@@ -13,6 +13,26 @@ global u32 dominated(in u32 x) {
     return 1000u32;
 }
 
+[[noinline]] global u32 unexpected_relation(in u32 x) {
+    data[0] = x;
+    return x;
+}
+
+// Both orders are strict after composing a strict and a weak edge.
+global u32 related(in u32 a, in u32 b, in u32 c) {
+    if (a >= b) { data[1] = a; return b; }
+    if (c < b) { data[1] = b; return c; }
+    if (a >= c) return unexpected_relation(a);
+    return a + c;
+}
+
+global u32 related_signed(in i32 a, in i32 b, in i32 c) {
+    if (a <= b) { data[1] = (u32)a; return (u32)b; }
+    if (c > b) { data[1] = (u32)b; return (u32)c; }
+    if (c >= a) return unexpected_relation((u32)c);
+    return (u32)a + (u32)c;
+}
+
 // Each arm's value of t decides the test after the join: each arm continues
 // at its own return.
 global u32 joined(in u32 c, in u32 a) {

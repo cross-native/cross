@@ -4,6 +4,7 @@
 #include "middle/mir_transform.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -268,6 +269,19 @@ bool implies(BinaryOperation known, BinaryOperation query) {
         return query == B::UnsignedGreaterEqual || query == B::NotEqual;
     default: return false;
     }
+}
+
+std::optional<BinaryOperation> compose(BinaryOperation first,
+                                       BinaryOperation second) {
+    using B = BinaryOperation;
+    if (first == B::Equal) return second;
+    if (second == B::Equal) return first;
+    // Order is transitive in one direction and one signedness. A strict
+    // step makes the whole chain strict.
+    if (first == B::NotEqual || second == B::NotEqual) return std::nullopt;
+    if (implies(first, second)) return first;
+    if (implies(second, first)) return second;
+    return std::nullopt;
 }
 
 // Whether `left OPERATION right` holds for all, or for no, values in the
@@ -686,15 +700,59 @@ private:
 
     std::optional<bool> related(BinaryOperation operation, ValueId left,
                                 ValueId right) const {
+        const auto opposite = negated(operation);
+        bool has_left = false;
+        bool has_right = false;
         for (const auto& relation : relations_) {
-            auto query = operation;
+            has_left |= relation.left == left || relation.right == left;
+            has_right |= relation.left == right || relation.right == right;
+            auto known = relation.operation;
             if (relation.left == right && relation.right == left) {
-                query = swapped(operation);
+                known = swapped(known);
             } else if (relation.left != left || relation.right != right) {
                 continue;
             }
-            if (implies(relation.operation, query)) return true;
-            if (implies(relation.operation, negated(query))) return false;
+            if (implies(known, operation)) return true;
+            if (implies(known, opposite)) return false;
+        }
+        if (!has_left || !has_right || relations_.size() < 2) return std::nullopt;
+
+        // Walk only facts connected to the queried value, at most as many
+        // steps as the path search. Keep the operation in the state so a
+        // weak path can be reconsidered if another path proves strict order.
+        struct Step {
+            ValueId value;
+            BinaryOperation operation;
+        };
+        std::array<Step, 8> reached{{{left, BinaryOperation::Equal}}};
+        std::size_t count = 1;
+        for (std::size_t index = 0; index < count; ++index) {
+            const auto step = reached[index];
+            for (const auto& relation : relations_) {
+                auto next = relation.right;
+                auto known = relation.operation;
+                if (relation.right == step.value) {
+                    next = relation.left;
+                    known = swapped(known);
+                } else if (relation.left != step.value) {
+                    continue;
+                }
+                if (next == left) continue;
+                const auto combined = compose(step.operation, known);
+                if (!combined) continue;
+                if (next == right) {
+                    if (implies(*combined, operation)) return true;
+                    if (implies(*combined, opposite)) return false;
+                    continue;
+                }
+                const auto end = reached.begin() + count;
+                if (count < reached.size() &&
+                    std::none_of(reached.begin(), end, [&](const Step& seen) {
+                        return seen.value == next && seen.operation == *combined;
+                    })) {
+                    reached[count++] = {next, *combined};
+                }
+            }
         }
         return std::nullopt;
     }
