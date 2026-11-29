@@ -105,6 +105,24 @@ set(loop "${helper_attributes} global u32 resource_loop(in u32 value) { u32 tota
 check_resource(opportunistic_steps "${loop}" "resource_loop(7u32)" resource_loop
     pass -feval-opportunistic-step-limit=100)
 
+# Direct operands, short-circuiting and updates all retain their source steps.
+file(WRITE "${OUTPUT}/loop_steps.x" [=[
+static u32 sum(in u32 n) {
+    u32 total = 3u32;
+    for (u32 i = 0; i < n; ++i) {
+        if (i && (total & 1u32)) total ^= i;
+        else total += i++;
+    }
+    return total;
+}
+global const u32 result = $::eval(sum(5u32));
+]=])
+compile_case("${OUTPUT}/loop_steps.x" "${OUTPUT}/loop_steps.s"
+    "loop_steps.x:5:24: error: translation-time instruction budget exceeded 20" -feval-step-limit=20)
+compile_case("${OUTPUT}/loop_steps.x" "${OUTPUT}/loop_steps.s"
+    "loop_steps.x:7:12: error: translation-time instruction budget exceeded 86" -feval-step-limit=86)
+compile_case("${OUTPUT}/loop_steps.x" "${OUTPUT}/loop_steps.s" pass -feval-step-limit=87)
+
 # Automatic bounds are required proofs even when optional call folding is off.
 file(WRITE "${OUTPUT}/automatic.x" "static u32 bound() { return 4u32; } static void local() { u8 value[bound()]; } global u32 entry() { return 0u32; }\n")
 foreach(level O0 O2)

@@ -12361,7 +12361,8 @@ private:
         case Expr::Kind::Quote: return tokens_type();
         case Expr::Kind::Integer: {
             const auto value = integer_literal(expression);
-            if (!value || expression.type) return value ? value->type : nullptr;
+            if (!value) return {};
+            if (expression.evaluated_integer && expression.type) return value->type;
             return builtin_type(value->type->builtin);
         }
         case Expr::Kind::Character: return builtin_type(BuiltinType::U32);
@@ -15884,19 +15885,46 @@ private:
         co_return std::nullopt;
     }
 
-    bool vector_operand(const Expr& operand) {
+    enum class OperandShape { Builtin, Vector, Other, Unknown };
+
+    static OperandShape operand_shape(const TypePtr& type) {
+        if (is_vector(type)) return OperandShape::Vector;
+        return type && type->kind == Type::Kind::Builtin ? OperandShape::Builtin : OperandShape::Other;
+    }
+
+    // Builtin operands cannot produce a vector through ordinary arithmetic.
+    // Stop the shortcut at other type queries (which can consume evaluator
+    // steps), and leave arbitrarily deep source to the heap-based classifier.
+    OperandShape operand_shape(const Expr& operand, unsigned depth) {
         switch (operand.kind) {
         case Expr::Kind::Character:
         case Expr::Kind::Floating:
-            return false;
+            return OperandShape::Builtin;
         case Expr::Kind::Integer:
-            return operand.evaluated_integer && is_vector(operand.type);
+            if (operand.evaluated_integer && operand.type) return operand_shape(operand.type);
+            return OperandShape::Builtin;
         case Expr::Kind::Name:
             if (!operand.deferred_generic_signature && !(operand.name_context && operand.name_context->label_address))
-                if (auto* cell = lookup_mutable(operand)) return is_vector(cell->value.type);
+                if (auto* cell = lookup_mutable(operand)) return operand_shape(cell->value.type);
+            break;
+        case Expr::Kind::Parenthesized:
+            if (depth && operand.left) return operand_shape(*operand.left, depth - 1);
+            break;
+        case Expr::Kind::Binary:
+            if (depth && operand.left && operand.right && operand.text != "member" &&
+                operand.text != "pointer_member" && operand.text != "index" &&
+                operand_shape(*operand.left, depth - 1) == OperandShape::Builtin &&
+                operand_shape(*operand.right, depth - 1) == OperandShape::Builtin)
+                return OperandShape::Builtin;
             break;
         default: break;
         }
+        return OperandShape::Unknown;
+    }
+
+    bool vector_operand(const Expr& operand) {
+        const auto shape = operand_shape(operand, 8);
+        if (shape != OperandShape::Unknown) return shape == OperandShape::Vector;
         return is_vector(expression_type(operand));
     }
 
@@ -18066,7 +18094,7 @@ private:
                 auto object = co_await new_object_async(value.type, statement.location, false, provides_storage);
                 if (!object) co_return {Flow::Failed};
                 if (aggregate_type) value = std::move(*object);
-                else scalar_storage = std::move(object->extra().object);
+                else scalar_storage = std::move(object->edit().object);
             }
             auto& declared = scopes_.back()[name_key(*statement.declaration)];
             declared = {value, value.extra().object != nullptr, statement.declaration->type->is_const};
