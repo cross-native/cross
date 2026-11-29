@@ -1063,12 +1063,14 @@ private:
     bool can_fill_delay_slot(const machine::Function& function,
                              const machine::Instruction& candidate,
                              const machine::Instruction& terminator,
-                             machine::BlockId predecessor) const;
+                             machine::BlockId predecessor,
+                             bool materializations = false) const;
     bool single_fused_compare_instruction(const machine::Function& function,
                                           const machine::Instruction& candidate) const;
     std::optional<DelayPlan> scan_local_slot(
         const machine::Function& function,
-        const machine::Block& block, bool allow_saves = false, bool price_edges = true) const;
+        const machine::Block& block, bool allow_saves = false,
+        bool price_edges = true, bool materializations = false) const;
     std::optional<std::pair<std::size_t, std::int64_t>> scan_delay_candidates(
         const machine::Function& function,
         const std::vector<const machine::Instruction*>& sequence,
@@ -1077,7 +1079,7 @@ private:
         std::optional<std::size_t> reserved = std::nullopt,
         std::size_t kept_from = std::numeric_limits<std::size_t>::max(),
         std::size_t frame_kept_from = std::numeric_limits<std::size_t>::max(),
-        bool allow_saves = false) const;
+        bool allow_saves = false, bool materializations = false) const;
     void plan_cross_block_delays(const machine::Function& function, SlotPlanning& slots);
     PhysicalSet physical_registers(const machine::Function& function,
                                    machine::Register value) const;

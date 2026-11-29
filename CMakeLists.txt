@@ -12578,6 +12578,18 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_BINARY_DIR}/mips-materialization-codegen")
     set_tests_properties(cross_mips_materialization_codegen PROPERTIES
         LABELS "check.codegen;arch.mips;backend.native;feature.object;feature.pic;feature.small_data;endian.big;endian.little;opt.O2")
+    add_test(NAME cross_mips_materialization_runtime
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/materialization_runtime.x
+            -DCALLEE_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/materialization.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-materialization-runtime
+            -DEXPECTED=P -DCC_FLAGS=-fno-eval-calls
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_mips_materialization_runtime PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.optimization;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
     add_test(NAME cross_mips_frame_cfi_schedule
         COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_SOURCE_DIR}/test/target/mips/frame_cfi_schedule.py"

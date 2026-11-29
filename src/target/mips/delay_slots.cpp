@@ -872,11 +872,18 @@ bool FunctionPlanner::single_doubleword_fpr_access(bool load) const {
 bool FunctionPlanner::can_fill_delay_slot(const machine::Function& function,
                          const machine::Instruction& candidate,
                          const machine::Instruction& terminator,
-                         machine::BlockId predecessor) const {
+                         machine::BlockId predecessor,
+                         bool materializations) const {
     const bool frame_save = movable_frame_save(candidate) &&
         (terminator.kind == machine::InstructionKind::Branch ||
          terminator.kind == machine::InstructionKind::ConditionalBranch);
-    if (!single_delay_slot_instruction(function, candidate) &&
+    const bool materialization = materializations &&
+        (candidate.opcode == Opcode::Lui || candidate.opcode == Opcode::LuiHi ||
+         candidate.opcode == Opcode::Ori || candidate.opcode == Opcode::AddLo ||
+         candidate.opcode == Opcode::AddGotOfst) &&
+        candidate.defs.front().kind == machine::RegisterKind::Virtual &&
+        assigned_gpr(function, candidate.defs.front()).value_or("ra") != "ra";
+    if (!materialization && !single_delay_slot_instruction(function, candidate) &&
         (!slot_store(function, candidate) ||
          trapping_branch(terminator)) &&
         (!frame_save || trapping_branch(terminator))) {
@@ -970,7 +977,8 @@ bool FunctionPlanner::single_fused_compare_instruction(const machine::Function& 
 
 std::optional<DelayPlan> FunctionPlanner::scan_local_slot(
     const machine::Function& function,
-    const machine::Block& block, bool allow_saves, bool price_edges) const {
+    const machine::Block& block, bool allow_saves, bool price_edges,
+    bool materializations) const {
     if (!options_.delayed_branch || block.instructions.empty() ||
         plan_.unfilled_slots.contains(block.id.value)) {
         return std::nullopt;
@@ -1054,7 +1062,7 @@ std::optional<DelayPlan> FunctionPlanner::scan_local_slot(
     }
     auto found = scan_delay_candidates(
         function, sequence, sequence.size(), terminator, block.id,
-        reserved, kept_from, frame_kept_from, allow_saves);
+        reserved, kept_from, frame_kept_from, allow_saves, materializations);
     if (!found && terminator.kind == machine::InstructionKind::Return &&
         body_end == terminator_index && !sequence.empty()) {
         // Complete the materialization in the otherwise empty slot.
@@ -1122,7 +1130,7 @@ std::optional<DelayPlan> FunctionPlanner::scan_local_slot(
         for (auto limit = found->first; best > 0 && limit != 0;) {
             const auto other = scan_delay_candidates(
                 function, sequence, limit, terminator, block.id,
-                reserved, kept_from, frame_kept_from, allow_saves);
+                reserved, kept_from, frame_kept_from, allow_saves, materializations);
             if (!other) break;
             const auto candidate = cost(other->first);
             if (candidate < best) {
@@ -1149,7 +1157,7 @@ std::optional<std::pair<std::size_t, std::int64_t>> FunctionPlanner::scan_delay_
     std::optional<std::size_t> reserved,
     std::size_t kept_from,
     std::size_t frame_kept_from,
-    bool allow_saves) const {
+    bool allow_saves, bool materializations) const {
     // Instructions the scan cannot move a candidate across. Loads pass
     // loads.
     const auto barrier = [](const machine::Instruction& value) {
@@ -1228,7 +1236,7 @@ std::optional<std::pair<std::size_t, std::int64_t>> FunctionPlanner::scan_delay_
         if (candidate_index == reserved || candidate_index >= kept_from ||
             (frame_save && candidate_index >= frame_kept_from) ||
             !can_fill_delay_slot(function, candidate, terminator,
-                                 block) ||
+                                 block, materializations) ||
             (candidate.may_load && trapping_branch(terminator))) {
             if (trapping || store) break;
             continue;
@@ -2615,6 +2623,15 @@ void FunctionPlanner::plan_block_slots(machine::Function& function,
                     }
                 }
             }
+        }
+        // The final local scan may use split materializations in a slot
+        // that the CFG plan leaves empty. In particular, a taken-edge
+        // donor cannot displace the ordinary slot, and a resume entry
+        // cannot reach the moved instruction twice.
+        if (!local && !planned.filled_from_neighbor && planned.edges.empty() &&
+            !planned.resume && !planned.phi_slot &&
+            !given_delay_instruction(slots, id) && !slots.lent.contains(id.value)) {
+            local = scan_local_slot(function, block, false, true, true);
         }
         const auto bind_exit = [&](InstructionPosition source, std::int64_t displacement = 0) {
             const auto& candidate = find_block(function, source.block)->instructions[source.index];

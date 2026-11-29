@@ -33,6 +33,7 @@ global u32* materialization_got() {
     return &materialization_external[1u32];
 }
 
+[[noinline, runtime_only]]
 global u32 materialization_label(in u32 which) {
     label target = which ? materialization_label::first : materialization_label::second;
     goto target;

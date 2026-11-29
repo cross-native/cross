@@ -79,6 +79,12 @@ assert "mips.ori 43981:u32" in machine, machine
 disassembly = run("llvm-objdump", "-d", "-r", scheduled).stdout
 word = body(disassembly, "materialization_word")
 assert re.search(r"\blui\b[^\n]*\n[^\n]*\bjr\b[^\n]*\n[^\n]*\bori\b", word), word
+
+# A non-fallthrough arm of the label selection moves the low address
+# word to the otherwise empty ordinary jump slot, with its relocation.
+label_code = body(disassembly, "materialization_label")
+assert re.search(r"\bb\b[^\n]*\n[^\n]*\baddiu\b[^\n]*\n[^\n]*R_MIPS_LO16",
+                 label_code), label_code
 early_source = Path(source).with_name("materialization_return_slot.x")
 run(cc, "-c", "-O2", "-mprofile=vr4300-o32", early_source, "-o", scheduled)
 disassembly = run("llvm-objdump", "-d", "-r", scheduled).stdout
