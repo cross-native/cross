@@ -83,7 +83,7 @@ inline IntegerResult checked_integer_operation(IntegerOperation operation,
             if (divide(limit, magnitude(right)).first < magnitude(left))
                 return {{}, IntegerError::Overflow};
         }
-        result = multiply(left, right);
+        result = type.bits <= 64 ? UInt128{left.low * right.low} : multiply(left, right);
         break;
     case IntegerOperation::Divide:
     case IntegerOperation::Remainder: {

@@ -59,5 +59,13 @@ int main() {
     if (wrapped(IntegerOperation::Divide, minimum, minus_one).error != cross::IntegerError::Overflow ||
         wrapped(IntegerOperation::ShiftLeft, UInt128{1}, UInt128{32}).error != cross::IntegerError::ShiftCount)
         return 8;
+    const UInt128 top_bit{std::uint64_t{1} << 63};
+    const auto product = [&](unsigned bits) {
+        return cross::checked_integer_operation(IntegerOperation::Multiply,
+            top_bit, UInt128{3}, IntegerType{bits, false, false});
+    };
+    if (product(64).value != top_bit ||
+        product(128).value != UInt128{top_bit.low, 1})
+        return 9;
     return 0;
 }
