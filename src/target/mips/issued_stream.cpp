@@ -995,11 +995,20 @@ void FunctionPlanner::defer_locations(const machine::Function& function, native:
                 [&](const machine::DebugValue& value) { return value.variable == variable; });
             return found == values->end() ? nullptr : &*found;
         };
+        const auto same_binding = [&](std::uint32_t variable) {
+            const auto* was = bound(earlier, variable);
+            const auto* is = bound(now, variable);
+            return was && is && was->value == is->value && was->constant == is->constant;
+        };
+        // The delayed operation still has its original source position.
+        // At the transfer and its slot only show values common to both.
+        const auto* owner = find_block(function, block);
+        if (deferred.block == block.value && deferred.consumer == index &&
+            owner->instructions[index].kind != machine::InstructionKind::Call) {
+            std::erase_if(state, [&](const auto& entry) { return !same_binding(entry.first); });
+        }
         for (const auto& entry : plan_.locations->before({deferred.source_block}, deferred.source)) {
-            const auto* was = bound(earlier, entry.first);
-            const auto* is = bound(now, entry.first);
-            if (!was || !is || was->value != is->value || was->constant != is->constant ||
-                stale(entry.second) ||
+            if (!same_binding(entry.first) || stale(entry.second) ||
                 std::find(between.begin(), between.end(), entry.second) != between.end() ||
                 std::any_of(state.begin(), state.end(),
                             [&](const auto& held) { return held.first == entry.first; }))

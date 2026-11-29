@@ -443,7 +443,15 @@ void widen_memory_loop(ManagedFunction& function, hir::Module& module,
     const auto peeling = b.binary(peel_header, bool_type, BinaryOperation::UnsignedLess, peeled_index, peel_limit);
     std::unordered_map<std::uint32_t, ValueId> copies{{pattern.index.value, peeled_index}};
     auto peel_effect = function.blocks[peel_body.value].effect;
+    const auto scalar_copy = [&](ValueId id) -> std::optional<ValueId> {
+        if (const auto at = copies.find(id.value); at != copies.end()) return at->second;
+        if (const auto at = hoisted.find(id.value); at != hoisted.end()) return at->second;
+        if (pattern.values.contains(id.value)) return {};
+        return id;
+    };
+    copy_debug_bindings(function, header, function.blocks[peel_header.value], 0, scalar_copy);
     for (const auto original : {pattern.body, pattern.latch}) {
+        const auto first = function.blocks[peel_body.value].values.size();
         for (const auto id : function.blocks[original.value].values) {
             auto value = function.values[id.value];
             for (auto& operand : value.operands) {
@@ -456,8 +464,10 @@ void widen_memory_loop(ManagedFunction& function, hir::Module& module,
             copies.emplace(id.value, effectful ? b.operation(peel_body, std::move(value), peel_effect)
                                               : b.append(peel_body, std::move(value)));
         }
+        copy_debug_bindings(function, original, function.blocks[peel_body.value], first, scalar_copy);
         if (pattern.latch == pattern.body) break;
     }
+    kill_packed_debug_bindings(function, pattern.loop, unit_header);
     const auto peel_next = b.binary(peel_body, index_type, BinaryOperation::Add, peeled_index, one);
     function.values[peeled_index.value].incoming[1].value = peel_next;
 

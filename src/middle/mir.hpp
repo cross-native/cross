@@ -488,9 +488,6 @@ using DebugCopyCounts =
              std::size_t>;
 [[nodiscard]] DebugCopyCounts count_debug_copies(const ManagedFunction& function);
 void lose_copied_variables(ManagedFunction& function, const DebugCopyCounts& before);
-// After a pass copies code without the bindings in it, no variable of the
-// function has a known value.
-void lose_debug_values(ManagedFunction& function);
 // The instructions that a call of a function spends passing its arguments
 // and result through the interface the target gives it, if the target
 // classifies that interface.

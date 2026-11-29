@@ -16048,6 +16048,17 @@ bool fold_constant_branches(ManagedFunction& function) {
 // with it: constants, which move to the entry block, and integer operations
 // that only the block reads; its phis may still feed the successors' phis,
 // which then take each predecessor's value.
+std::optional<ValueId> phi_value_from(const ManagedValue& phi,
+                                      BlockId predecessor) {
+    const auto found = std::find_if(
+        phi.incoming.begin(), phi.incoming.end(),
+        [&](const PhiIncoming& incoming) {
+            return incoming.predecessor == predecessor;
+        });
+    if (found == phi.incoming.end()) return std::nullopt;
+    return found->value;
+}
+
 bool thread_boolean_phi_branch_once(ManagedFunction& function,
                                     const hir::Module& hir_module) {
     std::optional<UseLists> uses;
@@ -16221,6 +16232,14 @@ bool thread_boolean_phi_branch_once(ManagedFunction& function,
         std::unordered_map<std::uint32_t, std::vector<BlockId>> routed;
         for (const auto& plan : plans) {
             auto& predecessor = function.blocks[plan.predecessor.value];
+            // The bypassed assignments take effect on this edge. With a
+            // second successor their values need not hold on both paths.
+            copy_debug_bindings(function, merge.id, predecessor, predecessor.values.size(),
+                [&](ValueId id) -> std::optional<ValueId> {
+                    if (predecessor.terminator.successors.size() != 1) return {};
+                    if (!in_merge(id)) return id;
+                    return phi_value_from(function.values[id.value], plan.predecessor);
+                });
             if (plan.constant) {
                 const auto target = *plan.constant ? truth : falsity;
                 std::replace(predecessor.terminator.successors.begin(),
@@ -20373,17 +20392,6 @@ struct ReductionLoopPattern {
     bool update_on_false{};
 };
 
-std::optional<ValueId> phi_value_from(const ManagedValue& phi,
-                                      BlockId predecessor) {
-    const auto found = std::find_if(
-        phi.incoming.begin(), phi.incoming.end(),
-        [&](const PhiIncoming& incoming) {
-            return incoming.predecessor == predecessor;
-        });
-    if (found == phi.incoming.end()) return std::nullopt;
-    return found->value;
-}
-
 std::vector<std::optional<BlockId>> value_definition_blocks(
     const ManagedFunction& function) {
     std::vector<std::optional<BlockId>> result(function.values.size());
@@ -23241,14 +23249,6 @@ bool unroll_loop(ManagedFunction& function,
     for (const auto [original, replacement] : invariant_values) {
         replace_value_uses(function, ValueId{original}, replacement);
     }
-    for (const auto block : pattern.body_blocks) {
-        std::erase_if(
-            function.blocks[block.value].values,
-            [&](ValueId id) {
-                return invariant_values.contains(id.value);
-            });
-    }
-
     std::unordered_map<std::uint32_t, ValueId> state;
     std::unordered_map<std::uint32_t, ValueId> new_phis;
     for (const auto original : pattern.phis) {
@@ -23372,6 +23372,11 @@ bool unroll_loop(ManagedFunction& function,
             return true;
         };
     if (!append_header_values(header.values)) return false;
+    const auto copy_header_bindings = [&](const ManagedBlock& destination, std::size_t first) {
+        copy_debug_bindings(function, pattern.loop.header, destination, first,
+                            [&](ValueId id) { return resolve(id, {}); });
+    };
+    copy_header_bindings(header, 0);
     auto current_effect = body_effect;
     const auto append_body_value = [&](ManagedValue value) {
         const bool effectful = is_effectful_value(value);
@@ -23397,6 +23402,7 @@ bool unroll_loop(ManagedFunction& function,
          iteration_number < factor; ++iteration_number) {
         std::unordered_map<std::uint32_t, ValueId> iteration;
         std::optional<ValueId> next_index;
+        auto first = body.values.size();
         for (const auto original : pattern.body_values) {
             if (invariant_values.contains(original.value)) continue;
             if (const auto found =
@@ -23469,6 +23475,10 @@ bool unroll_loop(ManagedFunction& function,
             iteration.emplace(original.value, id);
         }
         if (!next_index) return false;
+        for (const auto source : pattern.body_blocks) {
+            first = copy_debug_bindings(function, source, body, first,
+                                       [&](ValueId id) { return resolve(id, iteration); });
+        }
         auto next_state = state;
         for (const auto original : pattern.phis) {
             const auto incoming = *phi_value_from(
@@ -23482,7 +23492,9 @@ bool unroll_loop(ManagedFunction& function,
             for (const auto original : pattern.header_values) {
                 state.erase(original.value);
             }
+            const auto start = body.values.size();
             if (!append_header_values(body.values)) return false;
+            copy_header_bindings(body, start);
         }
     }
     for (const auto original : pattern.phis) {
@@ -23538,6 +23550,14 @@ bool unroll_loop(ManagedFunction& function,
             incoming.effect = exit_effect;
         }
     }
+    for (const auto block : pattern.body_blocks) {
+        std::erase_if(
+            function.blocks[block.value].values,
+            [&](ValueId id) {
+                return invariant_values.contains(id.value);
+            });
+    }
+
     function.blocks.push_back(std::move(header));
     function.blocks.push_back(std::move(body));
     function.blocks.push_back(std::move(exit));
@@ -24683,6 +24703,8 @@ std::pair<unsigned, unsigned> peel_completely(ManagedFunction& function,
                     block.values.push_back(map_value(id, copy));
                 }
             }
+            copy_debug_bindings(function, source_id, block, 0,
+                                [&](ValueId id) { return map_value(id, copy); });
             if (source_id == peel.header) {
                 block.predecessors = {copy == 0
                                           ? peel.preheader
@@ -24747,6 +24769,12 @@ std::pair<unsigned, unsigned> peel_completely(ManagedFunction& function,
                       [&](const PhiIncoming& incoming) {
                           return incoming.predecessor == peel.preheader;
                       });
+    }
+    if (!peel.bounded && !peel.early) {
+        for (auto& binding : function.debug_bindings) {
+            if (binding.block.value < block_base && block_index[binding.block.value] == none && binding.value)
+                binding.value = map_value(*binding.value, last);
+        }
     }
     const auto last_exiting = map_block(peel.exiting, last);
     auto& exit = function.blocks[peel.exit.value];
@@ -27782,6 +27810,17 @@ bool vectorize_reduction_loop(
             incoming_effect->effect = vector_exit_effect;
         }
     }
+    copy_debug_bindings(function, pattern.loop.header, vector_header, 0,
+        [&](ValueId id) -> std::optional<ValueId> {
+            if (id == pattern.index) return vector_index;
+            if (id == pattern.reduction && !reassociate) return carriers.front();
+            if (const auto found = scalar_clones.find(id.value); found != scalar_clones.end())
+                return found->second;
+            if (definitions[id.value] && !pattern.loop.blocks.contains(definitions[id.value]->value))
+                return id;
+            return {};
+        });
+    kill_packed_debug_bindings(function, pattern.loop, vector_body_id);
     if (needs_alias_guard) {
         function.blocks.push_back(std::move(alias_guard));
     }
@@ -28709,6 +28748,7 @@ std::optional<EarlyExitLoopPattern> find_early_exit_loop(
 bool vectorize_early_exit_loop(ManagedFunction& function,
                                hir::Module& hir_module,
                                const EarlyExitLoopPattern& pattern,
+                               const std::vector<std::optional<BlockId>>& definitions,
                                unsigned vector_bits) {
     if (pattern.loop.header.value >= function.blocks.size() ||
         pattern.loop.preheader.value >= function.blocks.size()) {
@@ -29000,6 +29040,14 @@ bool vectorize_early_exit_loop(ManagedFunction& function,
     incoming_effect->predecessor = vector_exit_id;
     incoming_effect->effect = vector_exit_effect;
 
+    copy_debug_bindings(function, pattern.loop.header, vector_header, 0,
+        [&](ValueId id) -> std::optional<ValueId> {
+            if (id == pattern.index) return vector_index;
+            if (definitions[id.value] && !pattern.loop.blocks.contains(definitions[id.value]->value))
+                return id;
+            return {};
+        });
+    kill_packed_debug_bindings(function, pattern.loop, vector_body_id);
     function.blocks.push_back(std::move(vector_header));
     function.blocks.push_back(std::move(vector_body));
     function.blocks.push_back(std::move(vector_exit));
@@ -29023,7 +29071,7 @@ bool vectorize_early_exit_loops(ManagedFunction& function,
         const auto width = preferred_vector_bits(
             subtarget, options, false, element_bits);
         if (width != 0 && vectorize_early_exit_loop(
-                              function, hir_module, *pattern, width)) {
+                              function, hir_module, *pattern, definitions, width)) {
             changed = true;
         }
     }

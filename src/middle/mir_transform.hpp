@@ -242,6 +242,18 @@ private:
     std::unordered_map<std::uint32_t, ValueId> targets_;
 };
 
+// Project source assignments onto a copied block or block fragment. The
+// value map returns no value for an omitted computation. Return the end
+// of this fragment, for consecutive copies sharing one destination.
+std::size_t copy_debug_bindings(ManagedFunction& function, BlockId source,
+                                const ManagedBlock& destination, std::size_t first,
+                                const std::function<std::optional<ValueId>(ValueId)>& map);
+
+// Several scalar iterations execute together here. A variable assigned in
+// the loop has no single scalar value unless the transform rebinds it.
+void kill_packed_debug_bindings(ManagedFunction& function, const CanonicalLoop& loop,
+                                BlockId packed);
+
 // Keep debug bindings on the values, blocks, and slots that a transformation
 // renumbers, replaces, or removes.
 void remap_debug_values(ManagedFunction& function,

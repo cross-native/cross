@@ -415,7 +415,10 @@ of one that a call saves around itself, or a known constant; such a variable
 has a location list in `.debug_loclists`. Where no place holds its value,
 because the value is dead, not computed yet, or computed elsewhere, the
 variable has no location there, and debuggers report it as optimized out.
-A variable's last value stays visible after its scope ends.
+In a copied loop iteration or a threaded branch, assignments describe the
+values computed on that path. A packed iteration can leave a scalar local
+unavailable when its lanes hold different values. A variable's last value
+stays visible after its scope ends.
 
 From `-O1`, a function that never returns does not save the preserved
 registers it changes (`-fno-elide-noreturn-saves` keeps the saves); its

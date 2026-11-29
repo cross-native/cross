@@ -1534,6 +1534,7 @@ private:
             const auto found = copies.find(id.value);
             return found == copies.end() ? id : found->second;
         };
+        std::unordered_set<std::uint32_t> omitted;
         std::vector<BlockId> clones;
         auto previous = path.source;
         auto previous_effect = function_.blocks[path.source.value].terminator.effect;
@@ -1570,7 +1571,10 @@ private:
                     }
                     continue;
                 }
-                if (mode == Copy::Path && !kept.contains(id.value)) continue;
+                if (mode == Copy::Path && !kept.contains(id.value)) {
+                    if (!function_.debug_bindings.empty()) omitted.insert(id.value);
+                    continue;
+                }
                 for (auto& operand : value.operands) operand = copied(operand);
                 if (value.effect_input) {
                     value.effect_input = effects.at(value.effect_input->value);
@@ -1590,6 +1594,10 @@ private:
                 clone.values.push_back(copy);
                 copies[id.value] = copy;
             }
+            copy_debug_bindings(function_, original, clone, 0, [&](ValueId id) -> std::optional<ValueId> {
+                if (omitted.contains(id.value)) return {};
+                return copied(id);
+            });
             const auto& terminator = function_.blocks[original.value].terminator;
             clone.terminator.kind = TerminatorKind::Branch;
             clone.terminator.location = terminator.location;
@@ -1657,6 +1665,21 @@ private:
         for (const auto block : path.blocks) path_blocks.insert(block.value);
         for (const auto block : clones) path_blocks.insert(block.value);
         const auto reachable = reachable_blocks();
+        // A binding beyond the path can no longer name a definition that
+        // reaches it on only one arm. Debug uses must never create phis.
+        if (!function_.debug_bindings.empty()) {
+            const DominatorTree dom(function_);
+            std::unordered_map<std::uint32_t, BlockId> definitions;
+            for (const auto block : path.blocks)
+                for (const auto id : function_.blocks[block.value].values)
+                    definitions.emplace(id.value, block);
+            for (auto& binding : function_.debug_bindings) {
+                if (!binding.value) continue;
+                const auto definition = definitions.find(binding.value->value);
+                if (definition != definitions.end() && !dom.dominates(definition->second, binding.block))
+                    binding.value.reset();
+            }
+        }
         for (std::size_t index = 0; index < path.blocks.size(); ++index) {
             const auto original = path.blocks[index];
             for (const auto id : function_.blocks[original.value].values) {

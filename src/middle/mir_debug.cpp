@@ -204,8 +204,75 @@ void lose_copied_variables(ManagedFunction& function, const DebugCopyCounts& bef
     }
 }
 
-void lose_debug_values(ManagedFunction& function) {
-    for (auto& binding : function.debug_bindings) binding.value.reset();
+std::size_t copy_debug_bindings(ManagedFunction& function, BlockId source,
+                                const ManagedBlock& destination, std::size_t first,
+                                const std::function<std::optional<ValueId>(ValueId)>& map) {
+    if (function.debug_bindings.empty()) return first;
+    const auto& values = destination.values;
+    std::unordered_map<std::uint32_t, std::size_t> positions;
+    for (auto i = first; i < values.size(); ++i) positions.emplace(values[i].value, i + 1);
+
+    // A folded or hoisted operation advances no instruction in the copy.
+    const auto& originals = function.blocks[source.value].values;
+    std::unordered_map<std::uint32_t, std::size_t> indices;
+    std::vector<std::size_t> boundaries{first};
+    for (const auto id : originals) {
+        auto next = boundaries.back();
+        if (const auto mapped = map(id)) {
+            const auto at = positions.find(mapped->value);
+            if (at != positions.end()) next = std::max(next, at->second);
+        }
+        boundaries.push_back(next);
+        indices.emplace(id.value, boundaries.size() - 1);
+    }
+
+    // Positions that coalesce still take effect in source order.
+    std::vector<std::pair<std::size_t, DebugBinding>> copies;
+    for (const auto& binding : function.debug_bindings) {
+        if (binding.block != source) continue;
+        std::size_t at = 0;
+        for (const auto id : binding.after) {
+            const auto found = indices.find(id.value);
+            if (found != indices.end()) { at = found->second; break; }
+        }
+        bool located = at || binding.after.empty();
+        if (!located) {
+            for (const auto id : binding.before) {
+                const auto found = indices.find(id.value);
+                if (found != indices.end()) {
+                    at = found->second - 1;
+                    located = true;
+                    break;
+                }
+            }
+        }
+        DebugBinding copy{binding.variable, located && binding.value ? map(*binding.value) : std::nullopt,
+                          destination.id, {}, {}};
+        const auto next = boundaries[at];
+        for (auto i = next; i > 0 && copy.after.size() < anchor_count; --i)
+            copy.after.push_back(values[i - 1]);
+        for (auto i = next; i < values.size() && copy.before.size() < anchor_count; ++i)
+            copy.before.push_back(values[i]);
+        copies.emplace_back(at, std::move(copy));
+    }
+    std::stable_sort(copies.begin(), copies.end(), [](const auto& a, const auto& b) {
+        return a.first < b.first;
+    });
+    for (auto& copy : copies) function.debug_bindings.push_back(std::move(copy.second));
+    return boundaries.back();
+}
+
+void kill_packed_debug_bindings(ManagedFunction& function, const CanonicalLoop& loop,
+                                BlockId packed) {
+    if (function.debug_bindings.empty()) return;
+    std::vector<bool> assigned(function.debug_variables.size());
+    for (const auto& binding : function.debug_bindings) {
+        if (loop.blocks.contains(binding.block.value)) assigned[binding.variable.value] = true;
+    }
+    for (std::uint32_t variable = 0; variable < assigned.size(); ++variable) {
+        if (assigned[variable])
+            function.debug_bindings.push_back({DebugVariableId{variable}, {}, packed, {}, {}});
+    }
 }
 
 void remap_debug_values(ManagedFunction& function,

@@ -64,20 +64,11 @@ std::string_view pass_name(PassId pass) {
     return "unknown-mir-pass";
 }
 
-bool copies_code(PassId pass, std::size_t blocks_before, std::size_t blocks_after) {
-    switch (pass) {
-    case PassId::CompleteLoopPeeling:
-    case PassId::BranchThreading:
-    case PassId::MemoryVectorization:
-    case PassId::EarlyExitVectorization:
-        return true;
-    // These report every run as a change.
-    case PassId::LoopUnrolling:
-    case PassId::ReductionVectorization:
-        return blocks_after > blocks_before;
-    default:
-        return false;
-    }
+// Other passes can duplicate individual expressions without a binding map.
+static bool copies_bindings(PassId pass) {
+    return pass == PassId::BranchThreading || pass == PassId::CompleteLoopPeeling ||
+           pass == PassId::LoopUnrolling || pass == PassId::MemoryVectorization ||
+           pass == PassId::ReductionVectorization || pass == PassId::EarlyExitVectorization;
 }
 
 void FunctionPassManager::add(PassId id, FunctionPass pass) {
@@ -90,17 +81,13 @@ bool FunctionPassManager::run(ManagedModule& module,
     for (auto& function : module.functions) {
         FunctionAnalysisManager analyses(function);
         for (const auto& pass : passes_) {
-            const auto copies = count_debug_copies(function);
-            const auto blocks = function.blocks.size();
+            const auto copies = copies_bindings(pass.id) ? DebugCopyCounts{} : count_debug_copies(function);
             const auto result = pass.run(function, analyses);
             if (result.changed) {
                 changed = true;
                 analyses.invalidate(result.preserved);
                 refresh_debug_bindings(function);
                 lose_copied_variables(function, copies);
-                if (!function.debug_bindings.empty() &&
-                    copies_code(pass.id, blocks, function.blocks.size()))
-                    lose_debug_values(function);
             }
             if (observer) observer(pass.id, function, result);
         }
