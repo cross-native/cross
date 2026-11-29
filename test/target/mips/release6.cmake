@@ -105,6 +105,11 @@ endforeach()
 expect(mips32r6-x32 "-target mips-unknown-elf -march=mips32r6 -O2"
        "${added_words}" "${removed}")
 expect(compact-back-edge "${o32} -march=mips32r6 -O2" "bnezc" "")
+set(fused maddf.s msubf.d)
+set(finite min.d max.s mina.s maxa.d)
+expect(strict-floating "${o32} -march=mips32r6 -O2 -ffp-contract=off" "" "${fused};${finite}")
+expect(contract-floating "${o32} -march=mips32r6 -O2 -ffp-contract=fast" "${fused}" "${finite}")
+expect(fast-floating "${n64} -march=mips64r6 -O2 -ffast-math" "${fused};${finite}" "")
 # Before Release 6 none of the mnemonics that only Release 6 has is
 # selected (MUL, DIV, DIVU, DDIV, and DDIVU name forms of every release).
 set(release6_only ${added_words} ${added_doublewords} .set\ mips32r6 .set\ mips64r6)

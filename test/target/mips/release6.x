@@ -135,6 +135,18 @@ second:
 [[noinline, runtime_only]] global f32 maximum_single(in f32 a, in f32 b) {
     return $::fmax(a, b);
 }
+[[noinline, runtime_only]] global f32 multiply_add(in f32 a, in f32 b, in f32 c) {
+    return a * b + c;
+}
+[[noinline, runtime_only]] global f64 multiply_subtract(in f64 a, in f64 b, in f64 c) {
+    return c - a * b;
+}
+[[noinline, runtime_only]] global f32 minimum_abs(in f32 a, in f32 b) {
+    return $::fmin($::fabs(a), $::fabs(b));
+}
+[[noinline, runtime_only]] global f64 maximum_abs(in f64 a, in f64 b) {
+    return $::fmax($::fabs(a), $::fabs(b));
+}
 
 struct record [[packed]] {
     u8 tag;
@@ -214,6 +226,10 @@ global u32 [[atomic]] counter;
 
 global u32 test_entry() {
     u32 wrong = 0u32;
+    if (multiply_add(3.0f32, 4.0f32, 5.0f32) != 17.0f32 ||
+        multiply_subtract(3.0, 4.0, 5.0) != -7.0 ||
+        minimum_abs(-3.0f32, 5.0f32) != 3.0f32 || maximum_abs(-5.0, 3.0) != 5.0)
+        wrong += 1u32;
     if (scaled_word(3u32, 0xffffffffu32) != 0xffffffffu32 ||
         align_word(0x01234567u32, 0xfedcba98u32) != 0x234567feu32 ||
         upper_word(0x01230001u32) != 0xffff0001u32 ||

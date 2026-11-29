@@ -223,6 +223,8 @@ public:
                              : (wide(use()) ? O::DataTruncWD : O::DataTruncWS), {def(), use()});
         } else if (op == O::CvtWord) {
             word(wide(def()) ? O::DataCvtDW : O::DataCvtSW, {def(), use()});
+        } else if (op == O::FabsFinite) {
+            word(wide(def()) ? O::DataAbsD : O::DataAbsS, {def(), use()});
         } else if (op == O::Fabs || op == O::Fcopysign || op == O::FnegSign) {
             sign_bits(op);
         } else {

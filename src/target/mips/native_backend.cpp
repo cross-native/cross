@@ -6257,7 +6257,108 @@ private:
         }
     }
 
+    struct FloatingForm {
+        mir::ManagedValue instruction;
+        bool absolute{};
+    };
+
+    std::unordered_map<std::uint32_t, FloatingForm> select_floating_forms(
+        const mir::ManagedFunction& source) {
+        using enum mir::BinaryOperation;
+        using mir::IntrinsicOperation;
+        using mir::ValueKind;
+        std::unordered_map<std::uint32_t, FloatingForm> replacements;
+        const bool contract = options_.register_allocation && floating_contraction(options_);
+        const bool minmax = options_.finite_math_only && !options_.signed_zeros;
+        if (naked_ || !release6(subtarget_) || !options_.machine_combine ||
+            (!contract && !minmax) || options_.floating_environment.traps != 0 ||
+            options_.floating_environment.behavior != floating::ExceptionBehavior::Ignore)
+            return replacements;
+
+        std::vector<unsigned> uses(source.values.size());
+        for (const auto& value : source.values) {
+            for (const auto operand : value.operands) ++uses[operand.value];
+            for (const auto& incoming : value.incoming) ++uses[incoming.value.value];
+            for (const auto& argument : value.call_arguments)
+                if (argument.value) ++uses[argument.value->value];
+        }
+        for (const auto& block : source.blocks)
+            if (block.terminator.value) ++uses[block.terminator.value->value];
+
+        const auto& target = subtarget_.target();
+        for (const auto& block : source.blocks) {
+            std::unordered_set<std::uint32_t> available;
+            for (const auto id : block.values) {
+                const auto& value = source.values[id.value];
+                if (value.kind == ValueKind::Call || value.kind == ValueKind::MachineInstruction ||
+                    value.effect_output) available.clear();
+                if (!is_floating(hir_, value.type)) continue;
+                const auto bits = type_bits(hir_, value.type);
+                if (bits != 32 && bits != 64) continue;
+                const auto form = [&](std::string_view operation) -> const InstructionEntry* {
+                    const auto name = "$::_" + std::string(operation) +
+                        (operation == "abs" ? "" : bits == 32 ? "_s" : "_d");
+                    for (const auto* entry : find_instruction_forms(target, name))
+                        if (entry->operands.front().value_bits == bits &&
+                            !subtarget_.form_conflict(*entry)) return entry;
+                    return nullptr;
+                };
+                const auto replace = [&](const InstructionEntry& entry,
+                                         std::vector<mir::ValueId> operands, bool absolute = false) {
+                    auto selected = value;
+                    selected.kind = ValueKind::MachineInstruction;
+                    selected.instruction_form = instruction_form_id(target, entry);
+                    selected.operands = std::move(operands);
+                    replacements.emplace(id.value, FloatingForm{std::move(selected), absolute});
+                };
+                const auto consumable = [&](mir::ValueId operand) {
+                    return uses[operand.value] == 1 && available.contains(operand.value);
+                };
+                if (contract && value.kind == ValueKind::Binary &&
+                    (value.binary == Add || value.binary == Subtract)) {
+                    const auto* entry = form(value.binary == Add ? "maddf" : "msubf");
+                    if (!entry) continue;
+                    for (const auto side : {1U, 0U}) {
+                        if (side == 0 && value.binary == Subtract) break;
+                        const auto input = value.operands[side];
+                        const auto& multiply = source.values[input.value];
+                        if (!consumable(input) || multiply.kind != ValueKind::Binary ||
+                            multiply.binary != Multiply || multiply.type != value.type)
+                            continue;
+                        replace(*entry, {value.operands[1 - side], multiply.operands[0], multiply.operands[1]});
+                        vanishing_values_.insert(input.value);
+                        break;
+                    }
+                } else if (minmax && value.kind == ValueKind::Intrinsic &&
+                           (value.intrinsic == IntrinsicOperation::Fmin ||
+                            value.intrinsic == IntrinsicOperation::Fmax)) {
+                    const bool min = value.intrinsic == IntrinsicOperation::Fmin;
+                    const auto fabs = [&](mir::ValueId operand) {
+                        const auto& input = source.values[operand.value];
+                        return consumable(operand) && input.kind == ValueKind::Intrinsic &&
+                            input.intrinsic == IntrinsicOperation::Fabs;
+                    };
+                    if (std::ranges::all_of(value.operands, fabs)) {
+                        if (const auto* entry = form(min ? "mina" : "maxa"); entry && form("abs")) {
+                            const auto left = value.operands[0], right = value.operands[1];
+                            replace(*entry, {source.values[left.value].operands.front(),
+                                             source.values[right.value].operands.front()}, true);
+                            vanishing_values_.insert(left.value);
+                            vanishing_values_.insert(right.value);
+                            continue;
+                        }
+                    }
+                    if (const auto* entry = form(min ? "min" : "max")) replace(*entry, value.operands);
+                } else {
+                    available.insert(id.value);
+                }
+            }
+        }
+        return replacements;
+    }
+
     void lower_blocks(const mir::ManagedFunction& source) {
+        const auto floating_forms = select_floating_forms(source);
         const mir::AccessAnalysis accesses(
             source, hir_, subtarget_.target(),
             group_->effects ? &*group_->effects : nullptr,
@@ -6322,7 +6423,22 @@ private:
                     managed_value.kind == mir::ValueKind::LifetimeEnd) {
                     continue;
                 }
-                auto instruction = lower_value(managed_value);
+                const auto selected_float = floating_forms.find(value.value);
+                auto instruction = selected_float == floating_forms.end()
+                    ? lower_value(managed_value)
+                    : lower_machine_instruction(selected_float->second.instruction);
+                if (selected_float != floating_forms.end() && selected_float->second.absolute) {
+                    const auto result = instruction.defs.front();
+                    const auto temp = create_integer_temporary(current_, result.mode, instruction.location, "minmax.abs");
+                    current_.virtual_register_classes[temp.id] = machine::VirtualRegisterClass::Floating;
+                    instruction.defs.front() = temp;
+                    instruction.operands[1] = register_operand(temp);
+                    prelude_.push_back(std::move(instruction));
+                    instruction = target_instruction(Opcode::FabsFinite, managed_value.location);
+                    instruction.defs = {result};
+                    instruction.uses = {temp};
+                    instruction.operands = {register_operand(temp)};
+                }
                 for (auto& before : prelude_) {
                     before.inline_site = managed_value.inline_site;
                     target.instructions.push_back(std::move(before));
