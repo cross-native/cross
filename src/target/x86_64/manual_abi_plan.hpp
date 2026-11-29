@@ -82,6 +82,11 @@ struct ManualBoundary {
     }
 };
 
+// A fixed shadow follows its automatic primary register when the manual
+// location leaves that transport in place.
+bool retains_variadic_shadows(const ManualBoundary& boundary,
+                             const ArgumentAssignment& automatic);
+
 struct ManualParameterPlan {
     std::size_t parameter_index{};
     hir::TypeId type;

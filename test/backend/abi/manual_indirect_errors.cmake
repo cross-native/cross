@@ -33,7 +33,7 @@ else()
     expect_error(x86_64-unknown-linux-gnu CONDITIONAL_VALUE
         "a function-pointer value cannot change its callable parameter endpoints and result location in return")
     expect_error(x86_64-unknown-linux-gnu VARIADIC_CALL
-        "calls to a variadic interface with manual x86-64 locations are not implemented yet")
+        "manual endpoint overlaps the variadic count register")
     expect_error(x86_64-unknown-linux-gnu RESERVED_RESULT
         "indirect result cannot use compiler-owned register 'rsp'")
     expect_error(x86_64-unknown-linux-gnu CLEANUP_OUTPUT

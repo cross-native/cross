@@ -7721,8 +7721,8 @@ private:
                                 std::vector<machine::Instruction>& code) {
         if (call.operands.size() != value.call_arguments.size() + 1U) return;
         std::vector<ValuePiece> pieces(value.call_arguments.size());
-        if (const auto* manual =
-                manual_plans_.find(call.direct_callee, call.call_signature)) {
+        const auto* manual = manual_plans_.find(call.direct_callee, call.call_signature);
+        if (manual && !layout) {
             for (const auto& parameter : manual->parameters) {
                 if (parameter.mode != ParameterMode::In ||
                     parameter.parameter_index >= pieces.size()) {
@@ -7802,7 +7802,8 @@ private:
         }
         const ValuePiece* piece = nullptr;
         if (value.kind == mir::ValueKind::Parameter) {
-            if (!own_layout_ || value.parameter_byte_offset ||
+            if (!own_layout_ || manual_plans_.find(current_.source) ||
+                value.parameter_byte_offset ||
                 value.parameter_address || value.parameter_memory ||
                 value.parameter_index >= own_layout_->call.arguments.size()) {
                 return std::nullopt;
@@ -8272,8 +8273,7 @@ private:
         const mir::ManagedValue& value, machine::Instruction& call,
         const std::optional<SignatureLayout>& layout) {
         if (call.defs.size() != 1 || call.must_tail || call.result_slot ||
-            !scalar_boundary_type(value.type) ||
-            manual_plans_.find(call.direct_callee, call.call_signature))
+            !scalar_boundary_type(value.type))
             return std::nullopt;
         if (!layout || layout->results.size() != 1) return std::nullopt;
         const auto& result = layout->results.front();
@@ -8317,6 +8317,16 @@ private:
                     {view->storage_id}, machine::i64));
             }
             call.result_slot.reset();
+            return;
+        }
+        const auto* manual = manual_plans_.find(call.direct_callee, call.call_signature);
+        if (manual && manual->x87.result) {
+            const auto home = delivery_address(call, code);
+            auto pop = manual_x87_access(call, home, manual->result.type, 1, false);
+            if (!call.result_slot) pop.defs = call.defs;
+            call.defs = {x87_endpoint(0)};
+            call.result_slot.reset();
+            code.push_back(std::move(pop));
             return;
         }
         const bool x87 = result.mode.kind == ScalarKind::Floating && result.mode.bits == 80;
@@ -8412,10 +8422,7 @@ private:
     void select_call_arguments(machine::Instruction& call,
                                const std::optional<SignatureLayout>& layout,
                                std::vector<machine::Instruction>& code) {
-        if (manual_plans_.find(call.direct_callee, call.call_signature) ||
-            (call.must_tail && hard_register_boundaries_))
-            return;
-        if (!layout) return;
+        if (!layout || (call.must_tail && hard_register_boundaries_)) return;
         for (const auto& hidden : layout->call.implicit_register_values) {
             const auto* view = find_register_view(hidden.reg);
             if (!view || view->register_class != RegisterClass::integer ||
@@ -8423,11 +8430,17 @@ private:
                 !std::has_single_bit(hidden.bits)) return;
         }
         const auto* result = layout->results.empty() ? nullptr : &layout->results.front();
+        const auto* manual = manual_plans_.find(call.direct_callee, call.call_signature);
+        const auto manual_x87_input = [&](std::size_t index) {
+            return manual && index < manual->parameters.size() &&
+                   manual->parameters[index].input.is_x87();
+        };
         const bool storage_result = call.result_slot ||
             (!call.must_tail && !call.defs.empty() &&
              call.defs.front().kind == machine::RegisterKind::Virtual);
         if ((storage_result || (result && result->indirect)) &&
-            (!result || !selectable_storage_result(call, *result))) return;
+            (!result || (!selectable_storage_result(call, *result) &&
+                        !(manual && manual->x87.result)))) return;
         const auto& arguments = layout->call.arguments;
         std::vector<std::optional<machine::Register>> endpoints;
         std::vector<machine::Instruction> shadows;
@@ -8436,11 +8449,16 @@ private:
         endpoints.reserve(arguments.size());
         for (std::size_t index = 0; index < arguments.size(); ++index) {
             const auto& argument = arguments[index];
+            if (manual_x87_input(index)) {
+                records = true;
+                endpoints.push_back(std::nullopt);
+                continue;
+            }
             const auto* source = std::get_if<machine::RegisterOperand>(
                 &call.operands[index + 1]);
             const bool reference = argument.value.transport == ValueTransport::ByReference;
             const auto* cell = std::get_if<machine::StackSlotOperand>(&call.operands[index + 1]);
-            if (!source && (!reference || !cell)) return;
+            if (!source && !cell) return;
             const auto scalar_channel = [&](const ValuePiece& piece) {
                 return piece.value_bit_offset == 0 &&
                     source->value.mode.bits <= piece.carrier_bits &&
@@ -8588,7 +8606,16 @@ private:
                 const auto& operand = call.operands[index + 1];
                 if (std::holds_alternative<machine::StackSlotOperand>(operand)) {
                     const auto& pieces = argument.pieces;
-                    if (!argument.indirect && pieces.size() == 1 &&
+                    if (argument.value.transport != ValueTransport::ByReference) {
+                        const bool x87 = argument.value.mode.kind == ScalarKind::Floating &&
+                                         argument.value.mode.bits == 80;
+                        for (const auto& piece : pieces)
+                            prepare_piece(piece, {operand}, argument.indirect,
+                                          pieces_at_call[index], x87);
+                        for (const auto& shadow : argument.shadows)
+                            prepare_piece(shadow, {operand}, argument.indirect,
+                                          pieces_at_call[index], x87);
+                    } else if (!argument.indirect && pieces.size() == 1 &&
                         pieces.front().value_bits == 64) {
                         prepare_piece(pieces.front(), {operand}, true,
                                       pieces_at_call[index]);
@@ -8664,6 +8691,7 @@ private:
         for (const bool registers : {false, true}) {
             for (const auto& piece : hidden_pointers) (void)publish_piece(piece, registers);
             for (std::size_t index = 0; index < arguments.size(); ++index) {
+                if (manual_x87_input(index)) continue;
                 if (storage_arguments[index]) {
                     for (const auto& piece : pieces_at_call[index])
                         (void)publish_piece(piece, registers);
@@ -8698,8 +8726,14 @@ private:
             for (std::size_t index = 0; index < arguments.size(); ++index) {
                 const auto pieces = std::span(pieces_at_call[index]).first(
                     storage_arguments[index] ? arguments[index].pieces.size() : 0);
-                if (pieces.empty() || std::holds_alternative<machine::StackSlotOperand>(
-                                          call.operands[index + 1])) {
+                if (manual_x87_input(index)) {
+                    const auto& endpoint = *manual->parameters[index].input.register_view;
+                    call.call_argument_pieces.push_back(1);
+                    operands.push_back(register_operand(manual_register(endpoint, 80)));
+                    continue;
+                }
+                if (pieces.empty() || (arguments[index].value.transport == ValueTransport::ByReference &&
+                    std::holds_alternative<machine::StackSlotOperand>(call.operands[index + 1]))) {
                     call.call_argument_pieces.push_back(1);
                     operands.push_back(call.operands[index + 1]);
                     continue;
@@ -8713,6 +8747,14 @@ private:
                     else
                         operands.push_back(abi_stack(machine::AbiStackArea::Outgoing,
                                                       piece.location.stack_offset).base);
+                }
+            }
+            if (manual) {
+                for (unsigned position = manual->x87.input_depth; position != 0; --position) {
+                    const auto index = *manual->x87.inputs[position - 1];
+                    code.push_back(manual_x87_access(call, manual_operand_home(call.operands[index + 1]),
+                        manual->parameters[index].type, manual->x87.input_depth - position + 1, true));
+                    call.uses.push_back(x87_endpoint(position - 1));
                 }
             }
             call.operands = std::move(operands);
@@ -9296,7 +9338,10 @@ private:
         std::vector<machine::Instruction> captures;
         if (own) {
             const auto count = native::hoist_entry_captures(current_, parameter_instruction);
-            captures = capture_manual_entry(*own, *entry, count);
+            select_variadic_entry(captures);
+            auto parameters = capture_manual_entry(*own, *entry, count);
+            captures.insert(captures.end(), std::make_move_iterator(parameters.begin()),
+                            std::make_move_iterator(parameters.end()));
         }
         if (own && options_.optimize_sibling_calls) {
             (void)native::duplicate_tail_returns(current_,
@@ -9315,7 +9360,8 @@ private:
                 const auto debug_state = value.debug_state;
                 if (own && parameter_instruction(value)) {
                     select_manual_parameter(*own, value, code);
-                } else if (value.kind == machine::InstructionKind::Call && callee_plan(value)) {
+                } else if (value.kind == machine::InstructionKind::Call &&
+                           !value.fixed_arguments && callee_plan(value)) {
                     const auto failure = tail_failure(block.instructions, index);
                     tail = failure.empty();
                     if (value.must_tail && !tail)
@@ -11323,6 +11369,11 @@ private:
                 } else if (instruction.kind == machine::InstructionKind::Call) {
                     capture = select_call_result(managed_value, instruction, call_layout);
                     select_call_arguments(instruction, call_layout, target.instructions);
+                    if (!instruction.fixed_arguments && call_layout &&
+                        manual_plans_.find(instruction.direct_callee, instruction.call_signature)) {
+                        diagnostics_.error(instruction.location,
+                            "cannot lower this x86-64 manual variadic call interface");
+                    }
                     if (hard_register_boundaries_ && !instruction.fixed_arguments && capture) {
                         instruction.defs = capture->defs;
                         capture.reset();
@@ -20476,6 +20527,48 @@ private:
         std::size_t alignment{};
     };
 
+    void overlay_variadic_layout(const ManualAbiPlan& manual,
+                                 const hir::FunctionSignature& signature,
+                                 SignatureLayout& layout) {
+        const auto pieces = [&](const ManualBoundary& boundary, hir::TypeId type) {
+            const auto bits = type_bits(hir_, type);
+            const auto carrier = static_cast<std::uint16_t>(boundary.is_indirect() ? 64 : bits);
+            const auto indirect = static_cast<std::uint16_t>(boundary.is_indirect() ? bits : 0);
+            if (boundary.is_stack()) {
+                return std::vector<ValuePiece>{{
+                    {LocationKind::Stack, {}, manual_caller_offset(manual, boundary)},
+                    0, carrier, carrier, indirect}};
+            }
+            auto result = manual_pieces(boundary, carrier);
+            if (indirect) result.front().indirect_value_bits = indirect;
+            return result;
+        };
+        for (const auto& parameter : manual.parameters) {
+            const auto index = parameter.parameter_index;
+            const auto& location = signature.parameters[index].physical_location;
+            if (!location || *location == "auto") continue;
+            auto& argument = layout.call.arguments[index];
+            if (!retains_variadic_shadows(parameter.input, argument))
+                argument.shadows.clear();
+            argument.pieces = pieces(parameter.input, parameter.type);
+            argument.indirect = parameter.input.is_indirect();
+        }
+        if (signature.result_location && *signature.result_location != "auto" &&
+            !layout.results.empty()) {
+            auto& result = layout.results.front();
+            result.pieces = pieces(manual.result.output, manual.result.type);
+            result.indirect = manual.result.output.is_indirect();
+            result.indirect_result_reg = manual.result.indirect_result_register;
+            result.stack_size = manual.result.output.is_stack()
+                ? value_size(hir_, manual.result.type) : 0;
+        }
+        layout.call.outgoing_area_alignment =
+            std::max(layout.call.outgoing_area_alignment,
+                     static_cast<std::size_t>(manual.stack.outgoing_area_alignment));
+        layout.call.outgoing_area_size = std::max(layout.call.outgoing_area_size,
+            static_cast<std::size_t>(manual.stack.outgoing_area_size));
+    }
+
     // The outgoing argument area of CALL by its manual or dynamic ABI plan
     // or by its ABI model, whose layout LAYOUT then receives; no value when
     // the call has no such classification, which DIAGNOSE reports.
@@ -20485,8 +20578,8 @@ private:
         const auto callee = hir::call_signature(hir_, call.direct_callee,
                                                 call.call_signature);
         if (!callee) return std::nullopt;
-        if (const auto* manual =
-                manual_plans_.find(call.direct_callee, call.call_signature)) {
+        const auto* manual = manual_plans_.find(call.direct_callee, call.call_signature);
+        if (manual && !callee->variadic) {
             if (!manual->valid) {
                 if (diagnose) {
                     diagnostics_.error(
@@ -20550,9 +20643,14 @@ private:
             }
             return std::nullopt;
         }
-        const CallArea area{classified.layout.call.outgoing_area_size,
-                            classified.layout.call.outgoing_area_alignment};
-        if (layout) *layout = std::move(classified.layout);
+        auto& placement = classified.layout;
+        if (manual) {
+            if (!manual->valid) return std::nullopt;
+            overlay_variadic_layout(*manual, *callee, placement);
+        }
+        const CallArea area{placement.call.outgoing_area_size,
+                            placement.call.outgoing_area_alignment};
+        if (layout) *layout = std::move(placement);
         return area;
     }
 
@@ -20872,13 +20970,13 @@ private:
         }
         for (const auto& value : source.values) {
             if (value.kind != mir::ValueKind::Call ||
-                manual_plans_.find(value.callee, value.call_signature) ||
                 (value.callee && dynamic_plans_.find(*value.callee))) {
                 continue;
             }
             const auto signature =
                 hir::call_signature(hir_, value.callee, value.call_signature);
-            if (!signature) continue;
+            if (!signature || (!signature->variadic &&
+                manual_plans_.find(value.callee, value.call_signature))) continue;
             std::vector<hir::TypeId> types;
             for (const auto& argument : value.call_arguments) {
                 types.push_back(argument.type);
@@ -21014,8 +21112,9 @@ private:
         current_.entry = {source.entry.value};
         current_.frame.elide_incoming_saves = elide_noreturn_saves(entity);
         promoted_.clear();
-        own_layout_ = manual_plans_.find(entity.id) || dynamic_plans_.find(entity.id)
-            ? std::nullopt : stable_function_layout(hir_, entity, subtarget_);
+        own_layout_ = entity.variadic ||
+            (!manual_plans_.find(entity.id) && !dynamic_plans_.find(entity.id))
+            ? stable_function_layout(hir_, entity, subtarget_) : std::nullopt;
         explicit_entry_ = explicit_entry();
         dynamic_call_frames_ = std::any_of(source.values.begin(), source.values.end(),
             [](const mir::ManagedValue& value) {

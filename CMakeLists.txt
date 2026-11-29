@@ -15370,6 +15370,32 @@ if(BUILD_TESTING)
         set_tests_properties(cross_variadics_llvm_debug PROPERTIES
             LABELS "check.compile;arch.x86_64;backend.llvm;feature.variadic")
     endif()
+    foreach(level O0 O2)
+        add_test(NAME cross_runtime_variadic_manual_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/variadic/manual.x
+                    -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/variadic-manual-${level}
+                    -DENTRY=manual_variadic_entry -DEXPECTED=0
+                    "-DCC_FLAGS=-${level};--model=${CMAKE_SOURCE_DIR}/test/backend/native/variadic/record_state.xm"
+                    -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_variadic_manual_${level} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;feature.abi;feature.variadic;feature.model;opt.${level}")
+    endforeach()
+    add_test(NAME cross_runtime_variadic_register_only
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/variadic/manual.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/variadic-register-only
+                -DENTRY=register_only_entry -DEXPECTED=0
+                "-DCC_FLAGS=-O2;-DREGISTER_ONLY;--model=${CMAKE_SOURCE_DIR}/test/backend/native/variadic/record_state.xm;--model=${CMAKE_SOURCE_DIR}/test/backend/native/variadic/register_only.xm"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+    set_tests_properties(cross_runtime_variadic_register_only PROPERTIES
+        LABELS "check.runtime;arch.x86_64;backend.native;feature.abi;feature.variadic;feature.model;opt.O2")
     # A user ABI's record_address state: its record's layout and alignment.
     foreach(level O0 O2)
         add_test(NAME cross_runtime_variadic_record_state_${level}

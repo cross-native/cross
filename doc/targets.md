@@ -259,8 +259,10 @@ VP2INTERSECT subsets, are not modeled, so no CPU enables them.
 Disabling a feature also disables the features that depend on it, so
 `-mno-avx` disables AVX2 and AVX-512 too. 128-bit integers, `f80`, vectors,
 atomics, thread-local storage, and variadic functions are supported. Integer
-vector lanes are at most 64 bits wide. A
-variadic function or function pointer cannot use register or stack locations.
+vector lanes are at most 64 bits wide. Manual locations on variadic functions
+and function pointers overlay the automatic placement of named values. The
+model still places unnamed arguments and the count register and computes the
+variadic state. Manual inputs must leave those incoming locations available.
 The `va_list` state of `sysv_abi` is the address of a `__va_list_tag` that
 the definition fills in from `gp_offset`, `fp_offset`, `overflow_arg_area`,
 and `reg_save_area`, and that of `ms_abi` the address of the next argument

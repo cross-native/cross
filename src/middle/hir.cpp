@@ -2006,7 +2006,7 @@ private:
                             parameter.location,
                             "every fixed parameter of a variadic function must use 'in'");
                     }
-                    if (parameter.physical_location &&
+                    if (target_.architecture != "x86-64" && parameter.physical_location &&
                         *parameter.physical_location != "auto") {
                         diagnostics_.error(
                             parameter.location,

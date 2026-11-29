@@ -15,11 +15,24 @@
 #include <limits>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
 namespace cross::x86_64 {
+
+bool retains_variadic_shadows(const ManualBoundary& boundary,
+                             const ArgumentAssignment& automatic) {
+    if (boundary.kind != ManualBoundaryKind::DirectRegister ||
+        automatic.indirect || automatic.pieces.size() != 1)
+        return false;
+    const auto& location = automatic.pieces.front().location;
+    if (location.kind != LocationKind::Register) return false;
+    const auto* original = find_register_view(location.reg);
+    return original && shares_register_storage(*boundary.register_view, *original);
+}
+
 namespace {
 
 unsigned type_bits(const hir::Module& module, hir::TypeId id) {
@@ -153,6 +166,7 @@ struct PlanSource {
     hir::TypeId result_type;
     const std::optional<std::string>& result_location;
     bool naked{};
+    bool variadic{};
 };
 
 const RegisterView* integer_view(std::string_view storage, unsigned bits) {
@@ -344,6 +358,7 @@ struct AutomaticLayout {
     std::vector<AutomaticPlacement> parameters;
     ManualBoundary result;
     std::string indirect_result_register;
+    std::optional<CallLayout> variadic_call;
 };
 
 AutomaticLayout automatic_layout(
@@ -368,8 +383,9 @@ AutomaticLayout automatic_layout(
         if (!value) return result;
         results.push_back(std::move(*value));
     }
-    const auto classified =
-        classify_signature(abi, values, results, features);
+    auto classified = function.variadic
+        ? classify_variadic_signature(abi, values, results, values.size(), features)
+        : classify_signature(abi, values, results, features);
     if (!classified ||
         classified.layout.call.arguments.size() !=
             function.parameters.size() ||
@@ -400,6 +416,7 @@ AutomaticLayout automatic_layout(
         result.indirect_result_register =
             assignment.indirect_result_reg;
     }
+    if (function.variadic) result.variadic_call = std::move(classified.layout.call);
     return result;
 }
 
@@ -501,14 +518,6 @@ public:
                                              signature->result_location)) {
                     continue;
                 }
-                // A manual call sequence has no variadic hidden state.
-                if (signature->variadic) {
-                    diagnostics_.error(
-                        value.location,
-                        "calls to a variadic interface with manual x86-64 "
-                        "locations are not implemented yet");
-                    continue;
-                }
                 if (value.callee) {
                     // Only a naked definition may take RSP or RBP endpoints;
                     // a managed caller owns both.
@@ -548,7 +557,7 @@ private:
         plan.callee_cleanup = cleanup(function, plan);
         plan_interface({function.location, function.parameters,
                         function.result_type, function.result_location,
-                        function.naked},
+                        function.naked, function.variadic},
                        function.abi, plan);
         return plan;
     }
@@ -562,7 +571,8 @@ private:
         plan.callee_cleanup =
             signature.stack_cleanup.value_or("caller") == "callee";
         plan_interface({location, signature.parameters,
-                        signature.result_type, signature.result_location},
+                        signature.result_type, signature.result_location,
+                        false, signature.variadic},
                        signature.abi, plan);
         return plan;
     }
@@ -596,6 +606,115 @@ private:
         build_stack(function, plan);
         build_x87(function, plan);
         validate(function, plan);
+        if (function.variadic && plan.valid) {
+            if (automatic.variadic_call) {
+                validate_variadic(function, plan, *automatic.variadic_call);
+            } else {
+                diagnostics_.error(function.location,
+                    "cannot classify the automatic prefix of this variadic interface");
+                plan.valid = false;
+            }
+        }
+    }
+
+    void validate_variadic(const PlanSource& function, ManualAbiPlan& plan,
+                           const CallLayout& named) {
+        if (plan.callee_cleanup) {
+            diagnostics_.error(function.location,
+                "a variadic interface requires caller stack cleanup");
+            plan.valid = false;
+        }
+        const auto& abi = *plan.abi_info;
+        const auto* count = find_register_view(abi.variadic_count_register);
+        const auto features = subtarget_.enabled_features();
+        const auto unnamed_rule = [&](const AbiRule& rule) {
+            return rule.variadic_arguments && rule.variadic_functions &&
+                (!rule.argument_limit || function.parameters.size() < rule.argument_limit) &&
+                std::ranges::all_of(rule.required_features, [&](const auto& feature) {
+                    return std::ranges::find(features, feature) != features.end();
+                }) && std::ranges::none_of(rule.forbidden_features, [&](const auto& feature) {
+                    return std::ranges::find(features, feature) != features.end();
+                });
+        };
+        const bool unnamed_stack = std::ranges::any_of(abi.rules, [&](const AbiRule& rule) {
+            if (!unnamed_rule(rule) || rule.action == AbiRuleAction::Ignore) return false;
+            const auto failure = rule.failure_override ? rule.failure : abi.argument_register_failure;
+            return rule.action == AbiRuleAction::Stack || failure != AbiRegisterFailure::Error;
+        }) || std::ranges::find(abi.stack_order, AbiStackRegion::ArgumentSpills) != abi.stack_order.end();
+
+        std::unordered_set<unsigned> unnamed;
+        for (const auto& bank : abi.banks) {
+            const auto first = abi_cursor_count(named.named_cursors, bank.cursor);
+            const auto record = [&](const std::string& name) {
+                if (const auto* view = find_register_view(name))
+                    unnamed.insert(view->storage_id);
+            };
+            const bool reachable = std::ranges::any_of(abi.rules, [&](const AbiRule& rule) {
+                if (!unnamed_rule(rule)) return false;
+                return rule.bank == bank.canonical_name || rule.padding_bank == bank.canonical_name ||
+                    std::ranges::find(rule.merge_banks, bank.canonical_name) != rule.merge_banks.end();
+            });
+            if (!reachable) continue;
+            for (std::size_t position = first; position < bank.arguments.size(); ++position) {
+                record(bank.arguments[position]);
+                for (const auto& shadow : abi.variadic_shadows) {
+                    if (!shadow.unnamed_arguments || shadow.source_bank != bank.canonical_name) continue;
+                    const auto target = std::ranges::find(abi.banks, shadow.target_bank,
+                                                         &AbiRegisterBank::canonical_name);
+                    record(target->arguments[position]);
+                }
+            }
+        }
+        std::unordered_map<unsigned, std::size_t> shadow_owners;
+        for (const auto& parameter : plan.parameters) {
+            const auto index = parameter.parameter_index;
+            const auto& spelling = function.parameters[index].physical_location;
+            const auto& placement = named.arguments[index];
+            if (spelling && *spelling != "auto" &&
+                !retains_variadic_shadows(parameter.input, placement))
+                continue;
+            for (const auto& shadow : placement.shadows) {
+                const auto* view = find_register_view(shadow.location.reg);
+                shadow_owners.emplace(view->storage_id, index);
+            }
+        }
+        const auto validate_location = [&](const ManualBoundary& boundary, hir::TypeId type,
+                                           SourceLocation location, bool input, std::size_t index) {
+            if (input) {
+                for_each_register_view(boundary, [&](const RegisterView* view) {
+                    if (!view) return;
+                    if (count && shares_register_storage(*view, *count)) {
+                        diagnostics_.error(location, "manual endpoint overlaps the variadic count register");
+                        plan.valid = false;
+                    } else if (unnamed.contains(view->storage_id)) {
+                        diagnostics_.error(location, "manual endpoint overlaps an unnamed argument register");
+                        plan.valid = false;
+                    } else if (const auto shadow = shadow_owners.find(view->storage_id);
+                               shadow != shadow_owners.end() && shadow->second != index) {
+                        diagnostics_.error(location, "manual endpoint overlaps a fixed variadic shadow register");
+                        plan.valid = false;
+                    }
+                });
+            }
+            if (unnamed_stack && boundary.is_stack()) {
+                const auto offset = plan.stack.home_space_size + boundary.stack_offset;
+                const auto size = boundary.is_indirect() ? 8 : value_size(module_, type);
+                if (offset > named.variadic_stack_offset ||
+                    size > named.variadic_stack_offset - offset) {
+                    diagnostics_.error(location, "manual endpoint overlaps the unnamed stack argument area");
+                    plan.valid = false;
+                }
+            }
+        };
+        for (const auto& parameter : plan.parameters) {
+            const auto& source = function.parameters[parameter.parameter_index];
+            if (source.physical_location && *source.physical_location != "auto")
+                validate_location(parameter.input, parameter.type, source.location, true,
+                                  parameter.parameter_index);
+        }
+        if (function.result_location && *function.result_location != "auto")
+            validate_location(plan.result.output, plan.result.type, function.location,
+                              plan.result.output.is_indirect(), plan.parameters.size());
     }
 
     bool cleanup(const hir::Function& function, ManualAbiPlan& plan) {

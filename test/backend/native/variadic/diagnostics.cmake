@@ -41,3 +41,13 @@ expect_variadic_error(declaration_binding
     "state bindings are allowed only on a definition")
 expect_variadic_error(too_few_arguments
     "requires 1 or more arguments")
+
+foreach(case RANGE 0 4)
+    execute_process(COMMAND "${CC}" -target x86_64-unknown-linux-gnu -O2
+        -S "-DCASE=${case}" "${SOURCE_DIR}/manual_errors.x" -o "${OUTPUT}/manual-${case}.s"
+        RESULT_VARIABLE status ERROR_VARIABLE stderr)
+    if(status EQUAL 0 OR NOT stderr MATCHES
+       "manual endpoint overlaps (the variadic count register|an unnamed argument register|a fixed variadic shadow register|the unnamed stack argument area)")
+        message(FATAL_ERROR "manual variadic overlap ${case} was not diagnosed\n${stderr}")
+    endif()
+endforeach()

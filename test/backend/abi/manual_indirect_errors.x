@@ -35,7 +35,7 @@ global plain_fn choose(in bool first) {
 #endif
 }
 #elif defined(VARIADIC_CALL)
-typedef u64 (*variadic_fn)(in u64 a "rdi", ...);
+typedef u64 (*variadic_fn)(in u64 a "rax", ...) [[abi("sysv_abi")]];
 
 global u64 call(in variadic_fn callback) {
     return callback(1u64, 2u64);
