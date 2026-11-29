@@ -873,9 +873,9 @@ and runs no other program.
 | `--eh-frame-hdr`, `--no-eh-frame-hdr` | Write, or do not write (the default), an `.eh_frame_hdr` search table and its `PT_GNU_EH_FRAME` header. |
 | `-Map FILE`, `-M` | Write a link map to FILE, or to standard output. It lists input patterns and script assignment expressions with the final symbol values. |
 | `--print-export-list=FILE` | Write the whole-program export list to FILE. |
-| `-m EMULATION`, `--oformat=FORMAT`, `-EB`, `-EL` | The output class and byte order instead of the first object's: the emulations `elf32btsmip`, `elf32ltsmip`, `elf32ebmip`, `elf32elmip`, `elf64btsmip`, `elf64ltsmip`, `aarch64linux`, and `aarch64elf`, or the formats `elf32-bigmips`, `elf32-littlemips`, `elf32-tradbigmips`, `elf32-tradlittlemips`, their `elf64-` counterparts, and `elf64-littleaarch64`. |
+| `-m EMULATION`, `--oformat=FORMAT`, `-EB`, `-EL` | The output class and byte order instead of the first object's: the emulations `elf32btsmip`, `elf32ltsmip`, `elf32ebmip`, `elf32elmip`, `elf64btsmip`, `elf64ltsmip`, `aarch64linux`, `aarch64elf`, and `elf_x86_64`, or the formats `elf32-bigmips`, `elf32-littlemips`, `elf32-tradbigmips`, `elf32-tradlittlemips`, their `elf64-` counterparts, `elf64-littleaarch64`, and `elf64-x86-64`. |
 | `-z relro`, `-z norelro` | Emit a GNU RELRO segment for protected data, or disable it (the default). The last option wins. |
-| `-z max-page-size=SIZE` | The alignment of loadable segments in the file: by default 64 KiB for ELF64 and for the `ts` emulations and `trad` formats, otherwise 4 KiB. |
+| `-z max-page-size=SIZE` | The alignment of loadable segments in the file: by default 4 KiB on x86-64, 64 KiB on AArch64, and on MIPS 64 KiB for ELF64, the `ts` emulations and `trad` formats, otherwise 4 KiB. |
 | `-s`, `--strip-all` | Omit the symbol table. |
 | `--fatal-warnings` | Treat warnings as errors. |
 | `--start-group`, `--end-group` | Accepted; archives are searched in any order. |
@@ -1196,7 +1196,12 @@ relocation tables, `.init`, `.text`, `.fini`, `.rodata`, `.eh_frame_hdr`,
 sections, the initializer tables, `.data.rel.ro`, `.dynamic`, `.got`,
 `.data`, and `.bss`, with `__executable_start`, `_etext`, `__tdata_start`,
 `_edata`, `__bss_start`, `__end__`, and `_end`, and the debugging sections at
-address 0.
+address 0. On x86-64 the `elf_x86_64` layout starts at 0x400000 (0 for
+`-pie`). The headers, executable code, and read-only data start on separate
+pages. Writable sections include the TLS template, priority-sorted
+initializer and finalizer arrays, the GOT, data, and zero-filled storage.
+A `-r` link preserves RELA records and individual function sections for
+the final link.
 
 **Segments.** Without `PHDRS`, allocated sections share a loadable segment
 unless a section's load and virtual addresses differ by another amount, it

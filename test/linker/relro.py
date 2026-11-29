@@ -1,6 +1,6 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Compare GNU_RELRO headers with GNU ld on MIPS and AArch64 ELF."""
+"""Compare GNU_RELRO headers with GNU ld on the static ELF targets."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -48,6 +48,7 @@ cases = [
     ("mips64be", "mips64-elf", ["-EB", "-64"], ["--oformat=elf64-bigmips", "-z", "max-page-size=0x1000"]),
     ("mips64le", "mips64-elf", ["-EL", "-64"], ["--oformat=elf64-littlemips", "-z", "max-page-size=0x1000"]),
     ("aarch64", "aarch64-linux-gnu", [], []),
+    ("x86_64", "x86_64-linux-gnu", ["--64"], []),
 ]
 checked = 0
 for arch, prefix, aflags, lflags in cases:
@@ -58,7 +59,7 @@ for arch, prefix, aflags, lflags in cases:
         print(f"{arch} skipped")
         continue
     for case in ("default", "empty", "tbss", "ctors", "jcr", "offset0", "offset8", "partial", "phdrs", "pie", "relocatable"):
-        if case == "pie" and arch != "aarch64":
+        if case == "pie" and arch.startswith("mips"):
             continue
         simple = source.split(".section .data.rel.ro")[0] + ".data\n.word 5\n"
         if case in ("tbss", "ctors", "jcr"):

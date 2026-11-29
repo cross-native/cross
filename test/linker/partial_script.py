@@ -11,8 +11,8 @@ arch, assembler, ld, directory = sys.argv[1:]
 root = Path(directory)
 root.mkdir(parents=True, exist_ok=True)
 mips = arch == "mips"
-triple = "mips-unknown-elf" if mips else "aarch64-none-elf"
-fmt = "elf32-bigmips" if mips else "elf64-littleaarch64"
+triple = {"mips": "mips-unknown-elf", "aarch64": "aarch64-none-elf", "x86_64": "x86_64-unknown-linux-gnu"}[arch]
+fmt = {"mips": "elf32-bigmips", "aarch64": "elf64-littleaarch64", "x86_64": "elf64-x86-64"}[arch]
 endian = "big" if mips else "little"
 readelf = shutil.which("llvm-readelf")
 objcopy = shutil.which("llvm-objcopy")
@@ -54,7 +54,7 @@ SECTIONS {{
 (root / "use.s").write_text('.section .refs,"a"\n.long mark\n')
 run(assembler, "-target", triple, "use.s", "-o", "use.o")
 (root / "finish.ld").write_text("SECTIONS { .bundle 0x2000 : { *(.bundle) } .refs : { *(.refs) } }")
-reference = shutil.which("mips64-elf-ld" if mips else "aarch64-linux-gnu-ld")
+reference = shutil.which({"mips": "mips64-elf-ld", "aarch64": "aarch64-linux-gnu-ld", "x86_64": "ld.bfd"}[arch])
 for linker in (ld, reference):
     if not linker:
         continue
@@ -66,7 +66,7 @@ for linker in (ld, reference):
     assert re.search(r"\.bundle\s+PROGBITS\s+0*1000\s+\w+\s+0*18 ", headers)
     assert re.search(r":\s+0*10\s+0 NOTYPE\s+LOCAL\s+DEFAULT\s+\d+ private_mark", headers)
     relocations = run(readelf, "-rW", "from-script")
-    assert re.search(r"R_(?:MIPS_32|AARCH64_ABS32)\s+\w+\s+mark", relocations), relocations
+    assert re.search(r"R_(?:MIPS_32|AARCH64_ABS32|X86_64_32)\s+\w+\s+mark", relocations), relocations
     for name, offset in [("head", 0), ("tail", 4), ("mark", 16)]:
         assert re.search(rf":\s+0*{offset:x}\s+0 NOTYPE\s+GLOBAL\s+DEFAULT\s+\d+ {name}\b", headers), name
     run(objcopy, "-O", "binary", "--only-section=.bundle", "from-script", "contents")

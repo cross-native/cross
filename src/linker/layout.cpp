@@ -1799,6 +1799,18 @@ bool Link::build_segments() {
         std::stable_sort(sorted.begin(), sorted.end(), [](const OutputSection* a, const OutputSection* b) {
             return a->load_address < b->load_address;
         });
+        const auto separate_base = !options_.script || script_.has_insert
+            ? target_->separate_code_base(options_.pie ? OutputKind::PositionIndependent : OutputKind::Executable)
+            : std::nullopt;
+        if (separate_base && !sorted.empty() && sorted.front()->address >= *separate_base &&
+            sorted.front()->address - *separate_base >= page_size_) {
+            Segment header;
+            header.type = pt_load;
+            header.flags = pf_r;
+            header.file_header = header.program_headers = true;
+            header.address = header.physical_address = *separate_base;
+            segments_.push_back(std::move(header));
+        }
         const OutputSection* last = nullptr;
         bool segment_writable = false;
         const auto page = page_size_;
@@ -1812,6 +1824,8 @@ bool Link::build_segments() {
                     start = true;
                 } else if (((last_end - 1) & ~(page - 1)) == (section->load_address & ~(page - 1))) {
                     start = false;
+                } else if (separate_base && ((last->flags ^ section->flags) & elf::shf_execinstr)) {
+                    start = true;
                 } else if (align_up(last_end, page) + page <= section->load_address) {
                     start = true;
                 } else if (!loaded(last) && loaded(section)) {
@@ -1925,6 +1939,11 @@ void Link::assign_offsets() {
         if (segment.type != pt_load) continue;
         segment.alignment = page;
         if (segment.sections.empty()) {
+            if (script_.phdrs.empty() && segment.file_header) {
+                segment.file_size = segment.memory_size = headers;
+                first_load = false;
+                continue;
+            }
             segment.offset = offset;
             if (segment.physical) segment.physical_address = *segment.physical;
             continue;

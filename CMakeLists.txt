@@ -2891,7 +2891,7 @@ if(BUILD_TESTING)
         endforeach()
     endif()
     if(Python3_Interpreter_FOUND)
-        foreach(arch mips aarch64)
+        foreach(arch mips aarch64 x86_64)
             add_test(NAME cross_${arch}_linker_relro
                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/relro.py"
                         ${arch} $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/${arch}-linker/relro")
@@ -2906,7 +2906,7 @@ if(BUILD_TESTING)
         endforeach()
     endif()
     if(Python3_Interpreter_FOUND)
-        foreach(arch mips aarch64)
+        foreach(arch mips aarch64 x86_64)
             foreach(assembler_mode cross gnu)
                 add_test(NAME cross_${arch}_linker_export_list_${assembler_mode}
                     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/export_list.py"
@@ -12697,10 +12697,10 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/native/merge_strings_sections.cmake")
     set_tests_properties(cross_merge_strings_sections PROPERTIES
         LABELS "check.compile;arch.mips;arch.x86_64;backend.native;feature.object")
-    foreach(family IN ITEMS static tls pie)
+    foreach(family IN ITEMS static tls pie options)
         add_test(NAME cross_x86_64_linker_${family}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/x86_64/linker/check.py"
-                    $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> ${family}
+                    $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> ${family}
                     "${CMAKE_CURRENT_BINARY_DIR}/x86-64-linker-${family}")
         set_tests_properties(cross_x86_64_linker_${family} PROPERTIES SKIP_RETURN_CODE 77
             LABELS "check.runtime;arch.x86_64;feature.linker;feature.object")

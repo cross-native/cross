@@ -1,8 +1,8 @@
 # Building Cross
 
 Building produces four executables: `cc`, the compiler, `cpp`, the
-standalone preprocessor, `as`, the assembler, and `ld`, the MIPS and AArch64
-linker.
+standalone preprocessor, `as`, the assembler, and `ld`, the x86-64, MIPS, and
+AArch64 ELF linker.
 All are self-contained; the shipped compiler models are built into them.
 
 ## Requirements

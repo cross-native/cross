@@ -23,8 +23,9 @@ using namespace cross;
 
 using linker::Format;
 
-// GNU ld's MIPS and AArch64 emulations.
+// GNU ld's target emulations.
 constexpr std::array emulations{
+    Format{"elf_x86_64", true, false, 0x1000, false, 62},
     Format{"elf32btsmip", false, true, 0x10000, true}, Format{"elf32ltsmip", false, false, 0x10000, true},
     Format{"elf32ebmip", false, true, 0x1000, false},  Format{"elf32elmip", false, false, 0x1000, false},
     Format{"elf64btsmip", true, true, 0x10000, true},  Format{"elf64ltsmip", true, false, 0x10000, true},
@@ -67,9 +68,9 @@ void print_help() {
                           write Cross link names used by outside inputs
   -m EMULATION            select the output: elf32btsmip, elf32ltsmip,
                           elf32ebmip, elf32elmip, elf64btsmip, elf64ltsmip,
-                          aarch64linux, aarch64elf
+                          aarch64linux, aarch64elf, elf_x86_64
   --oformat=FORMAT        select the output by BFD name, such as elf32-bigmips
-                          or elf64-littleaarch64
+                          or elf64-x86-64
   -G N                    set the MIPS small common size limit (default 8)
   -EB, -EL                select big- or little-endian output
   -z relro, -z norelro    enable or disable the GNU RELRO segment

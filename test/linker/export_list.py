@@ -10,9 +10,9 @@ arch, mode, cc, assembler, ld, clang, directory = sys.argv[1:]
 root = Path(directory)
 root.mkdir(parents=True, exist_ok=True)
 mips = arch == "mips"
-target = "mips-unknown-elf" if mips else "aarch64-none-elf"
+target = {"mips": "mips-unknown-elf", "aarch64": "aarch64-none-elf", "x86_64": "x86_64-unknown-linux-gnu"}[arch]
 cross_flags = ["-target", target, "-march=vr4300"] if mips else ["-target", target]
-gnu_as = shutil.which("mips64-elf-as" if mips else "aarch64-linux-gnu-as")
+gnu_as = shutil.which({"mips": "mips64-elf-as", "aarch64": "aarch64-linux-gnu-as", "x86_64": "x86_64-linux-gnu-as"}[arch])
 ar = shutil.which("llvm-ar") or shutil.which("ar")
 clang = clang if Path(clang).is_file() else shutil.which("clang")
 if not ar or not clang or (mode == "gnu" and not gnu_as):

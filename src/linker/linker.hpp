@@ -323,6 +323,9 @@ public:
     // relocatable link, the output sections that collect input sections
     // of given names, in order (the rest follow by name).
     [[nodiscard]] virtual std::string default_script(OutputKind kind) const = 0;
+    // A separate-code default layout maps the headers at this base and
+    // starts code and read-only data on pages with distinct permissions.
+    [[nodiscard]] virtual std::optional<std::uint64_t> separate_code_base(OutputKind) const { return {}; }
     // Whether an object without a .note.GNU-stack section needs an
     // executable stack (GNU ld's default_execstack).
     [[nodiscard]] virtual bool default_executable_stack() const { return true; }

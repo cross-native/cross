@@ -8,7 +8,7 @@ import struct
 import subprocess
 import sys
 
-assembler, linker, case, output = sys.argv[1:]
+cc_cross, assembler, linker, case, output = sys.argv[1:]
 src = Path(__file__).resolve().parent
 work = Path(output).resolve()
 work.mkdir(parents=True, exist_ok=True)
@@ -104,6 +104,12 @@ if case == "tls":
                     assert data[tls[2]:][:4] == struct.pack("<I", 37)
                     syms = symbols("image")
                     assert syms["initialized"] == 0 and syms["empty"] == 64
+    run(cc_cross, "-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi", "-O2", "-fPIC", "-c",
+        src.parents[2] / "backend/native/tls_models.x", "-o", "cross.o")
+    run(*assemblers[0], src / "tls_cross.s", "-o", "cross-start.o")
+    for ld in [linker, *references]:
+        run(ld, "cross-start.o", "cross.o", "-o", "image")
+        run(work / "image")
     # A reference outside the psABI sequence must still be diagnosed.
     (work / "bad.s").write_text(".text\n.globl wrong\nwrong: call __tls_get_addr@PLT\n")
     run(*assemblers[0], "bad.s", "-o", "bad.o")
@@ -129,3 +135,38 @@ if case == "pie":
         (work / "bad.s").write_text(".globl _start\n.text\n_start: ret\n" + statement + "\n")
         run(*assemblers[0], "bad.s", "-o", "bad.o")
         run(linker, "-pie", "--defsym=address=1", "bad.o", "-o", "bad", fails=True)
+
+if case == "options":
+    run(*assemblers[0], src / "order.s", "-o", "order.o")
+    run(linker, "-m", "elf_x86_64", "--oformat=elf64-x86-64", "order.o", "-Map", "order.map", "-o", "image")
+    run(work / "image")
+    before = symbols("image")
+    assert before["_start"] < before["idle"] < before["active"]
+    info = sections("image")
+    default = [info[s][0] for s in (".text", ".rodata", ".data", ".bss")]
+    maps = run("llvm-readelf", "-lW", "image").decode()
+    loads = [line.split() for line in maps.splitlines() if line.lstrip().startswith("LOAD ")]
+    assert len(loads) == 4 and int(loads[0][1], 16) == 0 and "E" in loads[1]
+    assert "active" in (work / "order.map").read_text()
+    if "ld.bfd" in references:
+        run("ld.bfd", "-z", "norelro", "order.o", "-o", "gnu")
+        info = sections("gnu")
+        assert default == [info[s][0] for s in (".text", ".rodata", ".data", ".bss")]
+        assert symbols("gnu")["pending"] == before["pending"]
+    (work / "counts.prof").write_text("_start:5:1\n 1: 5 active:5\nactive:900:5\n 0: 900\n")
+    run(linker, "--sample-profile=counts.prof", "-march=znver2", "--print-section-order=order.ld",
+        "order.o", "-o", "ordered")
+    run(work / "ordered")
+    after = symbols("ordered")
+    assert max(after["active"], after["_start"]) < after["idle"]
+    assert "cache interference score" in (work / "order.ld").read_text()
+    run(linker, "-r", "-d", "order.o", "-o", "common.o")
+    run(linker, "--gc-sections", "-s", "-Ttext=501000", "common.o", "-o", "stripped")
+    run(work / "stripped")
+    assert sections("stripped")[".text"][0] == 0x501000 and ".symtab" not in sections("stripped")
+    # Feed a named group to the image-script front end and emit the same code as raw bytes.
+    (work / "image.ld").write_text("image app (.v = 0x401000) { text { main:*(.text*) }; "
+                                   "data { main:*(.rodata* .data*) }; [[noload]] rest { *:*(*) }; }")
+    run(linker, "-T", "image.ld", "main=common.o", "-o", "app=raw", "-o", "grouped")
+    run(work / "grouped")
+    assert (work / "raw").read_bytes().startswith(sections("grouped")["app.text"][1])

@@ -31,7 +31,9 @@ bool got_entry(std::uint32_t type) {
            type == r_x86_64_gotpcrel || type == r_x86_64_gotpcrelx || type == r_x86_64_rex_gotpcrelx;
 }
 
-bool got_base(std::uint32_t type) {
+bool uses_got_base(const InputSection& section, const Relocation& rel) {
+    if (rel.symbol.value && section.file->symbols[rel.symbol.value].name == "_GLOBAL_OFFSET_TABLE_") return true;
+    const auto type = rel.type;
     return type == r_x86_64_gotpc32 || type == r_x86_64_gotpc64 ||
            type == r_x86_64_gotoff64 || type == r_x86_64_pltoff64;
 }
@@ -49,8 +51,8 @@ Direct direct_form(const RelocationContext& view, const Relocation& rel) {
     if (symbol.undefined || symbol.removed || symbol.merge) return Direct::None;
     const auto op = bytes[at - 2], modrm = bytes[at - 1];
     if (!view.position_independent() || !symbol.absolute) {
-        auto delta = static_cast<std::int64_t>(symbol.value - (view.place(at) + 4));
-        if (op == 0xff && modrm == 0x25) ++delta;
+        const unsigned tail = op == 0xff && modrm == 0x25 ? 3 : 4;
+        const auto delta = static_cast<std::int64_t>(symbol.value - view.place(at) - tail);
         if (std::in_range<std::int32_t>(delta)) {
             if (op == 0x8b) return Direct::Load;
             if (op == 0xff && modrm == 0x15) return Direct::Call;
@@ -79,9 +81,17 @@ const void* symbol_key(const InputSection& section, std::uint32_t index) {
 class X86Linker final : public linker::Target {
 public:
     bool add_object(const linker::InputFile& file, Diagnostics& diagnostics) override {
-        if (file.raw || (file.object.elf64 && !file.object.big_endian)) return true;
-        diagnostics.command_error(file.name() + ": x86-64 requires little-endian ELF64");
-        return false;
+        if (!file.object.elf64 || file.object.big_endian) {
+            diagnostics.command_error(file.name() + ": x86-64 requires little-endian ELF64");
+            return false;
+        }
+        for (const auto& section : file.sections) {
+            if (section && !section->rela && !section->relocations.empty()) {
+                diagnostics.command_error(file.name() + ": x86-64 requires RELA relocations");
+                return false;
+            }
+        }
+        return true;
     }
     std::uint32_t output_flags() const override { return 0; }
     std::uint32_t absolute_relocation() const override { return r_x86_64_64; }
@@ -104,12 +114,14 @@ public:
     }
     bool store_addend(std::uint32_t, std::int64_t, std::span<std::uint8_t>) const override { return false; }
     std::string default_script(linker::OutputKind kind) const override;
+    std::optional<std::uint64_t> separate_code_base(linker::OutputKind kind) const override {
+        return kind == linker::OutputKind::PositionIndependent ? 0 : 0x400000;
+    }
 
     std::vector<std::unique_ptr<InputSection>> create_sections(std::span<InputSection* const> sections) override {
         for (auto* section : sections) {
             for (const auto& rel : section->relocations) {
-                if (!got_entry(rel.type) && !got_base(rel.type) &&
-                    (rel.symbol.value == 0 || section->file->symbols[rel.symbol.value].name != "_GLOBAL_OFFSET_TABLE_")) continue;
+                if (!got_entry(rel.type) && !uses_got_base(*section, rel)) continue;
                 auto got = std::make_unique<InputSection>();
                 got->file = section->file;
                 got->name = ".got";
@@ -136,8 +148,7 @@ public:
                 if (section->relocations.empty()) continue;
                 const auto view = context(*section);
                 for (const auto& rel : section->relocations) {
-                    if (got_base(rel.type) || (rel.symbol.value && section->file->symbols[rel.symbol.value].name == "_GLOBAL_OFFSET_TABLE_"))
-                        needs_base_ = true;
+                    if (uses_got_base(*section, rel)) needs_base_ = true;
                     if (!got_entry(rel.type) || direct_form(*view, rel) != Direct::None) continue;
                     if (slots_.emplace(symbol_key(*section, rel.symbol.value), entries_.size()).second)
                         entries_.push_back({section, rel.symbol.value});
@@ -292,6 +303,14 @@ void X86Linker::relocate(const RelocationContext& view, std::span<std::uint8_t> 
         if (rel.type == r_x86_64_none) continue;
         const auto at = rel.offset;
         const auto symbol = view.symbol(rel.symbol.value);
+        if (rel.symbol.value) {
+            const auto& entry = section.file->symbols[rel.symbol.value];
+            constexpr unsigned stt_gnu_ifunc = 10;
+            if ((entry.global ? entry.global->type : entry.type) == stt_gnu_ifunc) {
+                view.error(at, "GNU indirect functions require resolver relocations");
+                continue;
+            }
+        }
         const auto addend = static_cast<std::uint64_t>(rel.addend);
         const auto place = view.place(at);
         const auto got = got_ && got_->output ? got_->output->address + got_->offset : 0;
@@ -413,7 +432,7 @@ void X86Linker::relocate(const RelocationContext& view, std::span<std::uint8_t> 
                 }
             } else {
                 const auto slot = slots_.find(symbol_key(section, rel.symbol.value));
-                if (slot == slots_.end()) {
+                if (slot == slots_.end() || !got_->included() || !got_->output) {
                     view.error(at, "missing GOT entry");
                     continue;
                 }
@@ -433,7 +452,10 @@ void X86Linker::relocate(const RelocationContext& view, std::span<std::uint8_t> 
         }
         if (size < 8) {
             const auto limit = std::uint64_t{1} << (8 * size);
-            if ((signed_field ? value + limit / 2 : value) >= limit) {
+            // The byte and word absolute fields accept either extension.
+            const bool narrow_absolute = rel.type == r_x86_64_8 || rel.type == r_x86_64_16;
+            if ((signed_field ? value + limit / 2 : value) >= limit &&
+                !(narrow_absolute && value + limit / 2 < limit)) {
                 view.error(at, "x86-64 relocation " + std::to_string(rel.type) + " against '" +
                                    std::string(symbol.name) + "' out of range");
                 continue;
@@ -447,7 +469,7 @@ std::string X86Linker::default_script(linker::OutputKind kind) const {
     if (kind == linker::OutputKind::Relocatable)
         return "SECTIONS { .text : { *(.text) } .rodata : { *(.rodata) } .eh_frame : { KEEP(*(.eh_frame)) }"
                " .tdata : { *(.tdata) } .tbss : { *(.tbss) } .data : { *(.data) } .bss : { *(.bss) } }";
-    const std::string base = kind == linker::OutputKind::PositionIndependent ? "0" : "0x400000";
+    const auto base = std::to_string(*separate_code_base(kind));
     return "SECTIONS {\n PROVIDE (__executable_start = SEGMENT_START(\"text-segment\", " + base + "));\n"
            " . = SEGMENT_START(\"text-segment\", " + base + ") + SIZEOF_HEADERS;\n" + R"ld(
   .note.gnu.property : { *(.note.gnu.property) }
@@ -465,23 +487,33 @@ std::string X86Linker::default_script(linker::OutputKind kind) const {
   . = ALIGN(CONSTANT(MAXPAGESIZE));
   .rodata : { *(.rodata .rodata.* .gnu.linkonce.r.*) }
   .eh_frame_hdr : { *(.eh_frame_hdr) }
-  .eh_frame : { KEEP(*(.eh_frame .eh_frame.*)) }
-  .gcc_except_table : { *(.gcc_except_table .gcc_except_table.*) }
+  .eh_frame : ONLY_IF_RO { KEEP(*(.eh_frame .eh_frame.*)) }
+  .gcc_except_table : ONLY_IF_RO { *(.gcc_except_table .gcc_except_table.*) }
   . = DATA_SEGMENT_ALIGN(CONSTANT(MAXPAGESIZE), CONSTANT(COMMONPAGESIZE));
-  .tdata : { *(.tdata .tdata.* .gnu.linkonce.td.*) }
+  .eh_frame : ONLY_IF_RW { KEEP(*(.eh_frame .eh_frame.*)) }
+  .gcc_except_table : ONLY_IF_RW { *(.gcc_except_table .gcc_except_table.*) }
+  .tdata : { PROVIDE_HIDDEN (__tdata_start = .); *(.tdata .tdata.* .gnu.linkonce.td.*) }
   .tbss : { *(.tbss .tbss.* .gnu.linkonce.tb.* .tcommon) }
   .preinit_array : { PROVIDE_HIDDEN (__preinit_array_start = .); KEEP(*(.preinit_array))
                      PROVIDE_HIDDEN (__preinit_array_end = .); }
   .init_array : { PROVIDE_HIDDEN (__init_array_start = .);
                   KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*) SORT_BY_INIT_PRIORITY(.ctors.*)))
-                  KEEP(*(.init_array)) PROVIDE_HIDDEN (__init_array_end = .); }
+                  KEEP(*(.init_array EXCLUDE_FILE (*crtbegin.o *crtbegin?.o *crtend.o *crtend?.o) .ctors))
+                  PROVIDE_HIDDEN (__init_array_end = .); }
   .fini_array : { PROVIDE_HIDDEN (__fini_array_start = .);
                   KEEP(*(SORT_BY_INIT_PRIORITY(.fini_array.*) SORT_BY_INIT_PRIORITY(.dtors.*)))
-                  KEEP(*(.fini_array)) PROVIDE_HIDDEN (__fini_array_end = .); }
-  .data.rel.ro : { *(.data.rel.ro.local* .data.rel.ro .data.rel.ro.*) }
+                  KEEP(*(.fini_array EXCLUDE_FILE (*crtbegin.o *crtbegin?.o *crtend.o *crtend?.o) .dtors))
+                  PROVIDE_HIDDEN (__fini_array_end = .); }
+  .ctors : { KEEP(*crtbegin.o(.ctors)) KEEP(*crtbegin?.o(.ctors))
+             KEEP(*(EXCLUDE_FILE (*crtend.o *crtend?.o) .ctors)) KEEP(*(SORT(.ctors.*))) KEEP(*(.ctors)) }
+  .dtors : { KEEP(*crtbegin.o(.dtors)) KEEP(*crtbegin?.o(.dtors))
+             KEEP(*(EXCLUDE_FILE (*crtend.o *crtend?.o) .dtors)) KEEP(*(SORT(.dtors.*))) KEEP(*(.dtors)) }
+  .jcr : { KEEP(*(.jcr)) }
+  .data.rel.ro : { *(.data.rel.ro.local* .gnu.linkonce.d.rel.ro.local.*)
+                   *(.data.rel.ro .data.rel.ro.* .gnu.linkonce.d.rel.ro.*) }
   .dynamic : { *(.dynamic) }
   .got : { *(.got .igot) }
-  . = DATA_SEGMENT_RELRO_END(0, .);
+  . = DATA_SEGMENT_RELRO_END(SIZEOF(.got.plt) >= 24 ? 24 : 0, .);
   .got.plt : { *(.got.plt .igot.plt) }
   .data : { *(.data .data.* .gnu.linkonce.d.*) }
   _edata = .; PROVIDE (edata = .);

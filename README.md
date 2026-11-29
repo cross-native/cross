@@ -22,7 +22,8 @@ global void divide(u32 a, u32 b, out u32 quotient, out u32 remainder) {
 ```
 
 This repository contains the compiler `cc`, the preprocessor `cpp`, the
-assembler `as` (x86-64, MIPS, and AArch64) and the ELF linker `ld` for the same targets, the compiler models, tests, and benchmarks. One `cc` build targets
+assembler `as` and ELF linker `ld` (x86-64, MIPS, and AArch64), the
+compiler models, tests, and benchmarks. One `cc` build targets
 x86-64 (ELF, COFF, and Mach-O), MIPS (MIPS I to MIPS64, including the
 VR4300 and Allegrex), and a subset of AArch64 (ELF): integers and scalar
 floating point. Cross is a
