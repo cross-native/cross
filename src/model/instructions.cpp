@@ -92,7 +92,7 @@ constexpr std::string_view instruction_properties[] = {
     "architecture", "mnemonic", "operands", "encoding", "features", "excludes",
     "reads", "writes", "keeps", "distinct", "hazards", "control", "condition", "delay_slot",
     "likely", "privileged", "volatile", "hazard_uses", "hazard_writes", "latency",
-    "issue", "builtin", "alias", "macro", "expands", "otherwise", "constraints"};
+    "issue", "builtin", "alias", "macro", "expands", "otherwise", "constraints", "operation"};
 
 // The comparisons of `condition`, by InstructionBranchCondition.
 constexpr std::pair<std::string_view, InstructionBranchCondition> branch_conditions[] = {
@@ -112,6 +112,17 @@ constexpr std::pair<std::string_view, InstructionBranchCondition> branch_conditi
     {"fpr-bit-nonzero", InstructionBranchCondition::FprBitNonzero},
     {"overflow", InstructionBranchCondition::Overflow},
     {"no-overflow", InstructionBranchCondition::NoOverflow},
+};
+
+constexpr std::pair<std::string_view, InstructionOperation> instruction_operations[] = {
+    {"add", InstructionOperation::Add},
+    {"subtract", InstructionOperation::Subtract},
+    {"and", InstructionOperation::And},
+    {"or", InstructionOperation::Or},
+    {"xor", InstructionOperation::Xor},
+    {"shift-left", InstructionOperation::ShiftLeft},
+    {"shift-right", InstructionOperation::ShiftRight},
+    {"shift-right-signed", InstructionOperation::ShiftRightSigned},
 };
 
 constexpr std::size_t property_index(std::string_view name) {
@@ -1269,6 +1280,7 @@ void add_builtin_forms(const TargetInfo& target, std::string_view name,
                 }
                 form.control = entry.control;
                 form.branch_condition = entry.branch_condition;
+                form.operation = entry.operation;
                 form.privileged = entry.privileged;
                 form.volatile_effect = entry.volatile_effect;
                 // Hazard facts name the built-in's operands; a form that
@@ -1754,7 +1766,7 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
         for (const auto property :
              {"encoding", "reads", "writes", "keeps", "distinct", "hazards", "control", "condition",
               "delay_slot", "likely", "privileged", "volatile", "hazard_uses", "hazard_writes",
-              "builtin", "constraints"}) {
+              "builtin", "constraints", "operation"}) {
             if (reader.find(property)) {
                 reader.fail(reader.line(property),
                             std::string("a macro has no '") + property +
@@ -1863,6 +1875,49 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
         reader.fail(reader.line("likely"), "only a 'branch' can be likely");
     }
     if (reader.failed() || !maker.hazard_facts() || !maker.constraints()) return std::nullopt;
+    if (const auto operation = reader.text("operation")) {
+        const auto found = std::ranges::find(instruction_operations, *operation,
+                                            &std::pair<std::string_view, InstructionOperation>::first);
+        if (found == std::end(instruction_operations)) {
+            reader.fail(reader.line("operation"), "unknown instruction operation '" + *operation + "'");
+            return std::nullopt;
+        }
+        const auto reg = [](const ModelOperand& operand) {
+            return operand.type.kind == OperandKind::Register &&
+                operand.type.register_class == "integer" && !operand.name.empty() &&
+                !operand.default_operand && !operand.default_value;
+        };
+        const auto ro = [&](unsigned index) {
+            return operand_role(entry, index, entry.operands.size());
+        };
+        if (target->architecture != "mips" || entry.control != InstructionControlEffect::None ||
+            entry.volatile_effect || entry.privileged || !entry.hazard_uses.empty() ||
+            !entry.hazard_writes.empty() || !entry.hazards.empty() ||
+            entry.operands.size() != 3 || !reg(entry.operands[0]) || !reg(entry.operands[1]) ||
+            (!reg(entry.operands[2]) && entry.operands[2].type.kind != OperandKind::Immediate) ||
+            entry.operands[2].default_value || entry.operands[2].default_operand ||
+            entry.operands[2].name.empty() ||
+            ro(0) != InstructionOperandRole::Output ||
+            ro(1) != InstructionOperandRole::Input || ro(2) != InstructionOperandRole::Input ||
+            entry.writes.size() != 1 || !names_operand(entry.reads, 1) ||
+            (reg(entry.operands[2]) && !names_operand(entry.reads, 2)) ||
+            std::ranges::any_of(entry.reads, [](const ModelEffect& effect) {
+                return effect.kind != ModelEffect::Kind::Operand;
+            })) {
+            reader.fail(reader.line("operation"),
+                        "an operation requires one integer register output and two inputs, "
+                        "with an optional immediate in the last operand and no other effects");
+            return std::nullopt;
+        }
+        for (const auto& operand : std::span(entry.operands).subspan(1)) {
+            if (reg(operand) && !std::ranges::equal(operand.type.widths, entry.operands[0].type.widths,
+                    {}, &OperandWidth::bits, &OperandWidth::bits)) {
+                reader.fail(reader.line("operation"), "operation register operands must have the same widths");
+                return std::nullopt;
+            }
+        }
+        entry.operation = found->second;
+    }
     entry.latency = reader.integer("latency", 0, 65535);
     entry.issue = reader.integer("issue", 1, 65535);
     if (const auto* property = reader.find("builtin");

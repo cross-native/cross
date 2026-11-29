@@ -8,3 +8,12 @@ instruction "copy.product.low" {
     reads = ["lo"];
     writes = ["rd"];
 }
+
+instruction "model.sum" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 rd:5 00000 100001";
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+    operation = "add";
+}

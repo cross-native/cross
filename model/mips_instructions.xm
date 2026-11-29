@@ -14,6 +14,7 @@ instruction "addu" {
     encoding = "000000 rs:5 rt:5 rd:5 00000 100001";
     reads = ["rs", "rt"];
     writes = ["rd"];
+    operation = "add";
 }
 
 instruction "addu/immediate" {
@@ -39,6 +40,7 @@ instruction "daddu" {
     features = ["mips3"];
     reads = ["rs", "rt"];
     writes = ["rd"];
+    operation = "add";
 }
 
 instruction "daddu/immediate" {
@@ -65,6 +67,7 @@ instruction "subu" {
     encoding = "000000 rs:5 rt:5 rd:5 00000 100011";
     reads = ["rs", "rt"];
     writes = ["rd"];
+    operation = "subtract";
 }
 
 instruction "subu/immediate" {
@@ -82,6 +85,7 @@ instruction "dsubu" {
     features = ["mips3"];
     reads = ["rs", "rt"];
     writes = ["rd"];
+    operation = "subtract";
 }
 
 instruction "dsubu/immediate" {
@@ -256,6 +260,7 @@ instruction "sll" {
     encoding = "000000 00000 rt:5 rd:5 sa:5 000000";
     reads = ["rt"];
     writes = ["rd"];
+    operation = "shift-left";
 }
 
 instruction "sll/variable" {
@@ -298,6 +303,7 @@ instruction "sllv" {
     encoding = "000000 rs:5 rt:5 rd:5 00000 000100";
     reads = ["rt", "rs"];
     writes = ["rd"];
+    operation = "shift-left";
 }
 
 instruction "srlv" {
@@ -323,6 +329,7 @@ instruction "dsll" {
     features = ["mips3"];
     reads = ["rt"];
     writes = ["rd"];
+    operation = "shift-left";
 }
 
 instruction "dsll/variable" {
@@ -395,6 +402,7 @@ instruction "dsllv" {
     features = ["mips3"];
     reads = ["rt", "rs"];
     writes = ["rd"];
+    operation = "shift-left";
 }
 
 instruction "dsrlv" {

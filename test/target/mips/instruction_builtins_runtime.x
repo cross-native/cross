@@ -253,6 +253,44 @@ static u32 naked_forms() {
            classify(7i32) == 2u32 && status() == managed;
 }
 
+[[noinline]]
+global u32 folded_instructions() {
+    i32 initial = 0x40000002i32;
+    i32 doubled;
+    i32 shifted;
+#ifdef TEST_CUSTOM_HILO
+    $::_model_sum(doubled, initial, initial);
+#else
+    $::_addu(doubled, initial, initial);
+#endif
+    $::_sll(shifted, doubled, 2);
+    return (u32)shifted;
+}
+
+[[noinline]]
+global u32 combined_instructions(in u32 value) {
+    u32 shifted;
+    $::_sll(shifted, value, 5);
+    return shifted | (value >> 27u32);
+}
+
+#ifdef TEST_CUSTOM_HILO
+[[noinline]]
+global u32 matched_instruction(in u32 value) {
+    u32 three = 3u32;
+    u32 sum;
+    $::_model_sum(sum, value, three);
+    return sum == value + 3u32;
+}
+#endif
+
+[[noinline]]
+static u32 masked_shift(in u32 value, in u32 count) {
+    u32 result;
+    $::_sllv(result, value, count);
+    return result;
+}
+
 global u32 test_entry() {
     u32 failed = 0u32;
     if (!arithmetic()) failed |= 1u32;
@@ -283,5 +321,12 @@ global u32 test_entry() {
 #endif
     if (!floating()) failed |= 512u32;
     if (!naked_forms()) failed |= 1024u32;
+    if (folded_instructions() != 16u32 ||
+        combined_instructions(input_a) != 0x3579bdf1u32 ||
+        masked_shift(3u32, input_b) != (3u32 << (input_b & 31u32)))
+        failed |= 2048u32;
+#ifdef TEST_CUSTOM_HILO
+    if (!matched_instruction(input_a)) failed |= 4096u32;
+#endif
     return failed;
 }

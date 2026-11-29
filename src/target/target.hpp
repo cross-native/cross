@@ -499,6 +499,11 @@ struct AssemblyLiteral {
     std::string_view text;
 };
 
+// A pure integer operation on the result register's value width.
+enum class InstructionOperation : std::uint8_t {
+    None, Add, Subtract, And, Or, Xor, ShiftLeft, ShiftRight, ShiftRightSigned,
+};
+
 struct InstructionEntry {
     std::string_view name;
     // `feature` is the primary feature retained for concise diagnostics and
@@ -550,6 +555,7 @@ struct InstructionEntry {
     // Encoding operand, followed by the built-in operand it repeats.
     std::vector<std::pair<unsigned, unsigned>> repeated_registers{};
     std::vector<InstructionConstraint> register_constraints{};
+    InstructionOperation operation{InstructionOperation::None};
     std::vector<std::vector<unsigned>> distinct{};
 
     InstructionEntry() = default;

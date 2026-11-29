@@ -151,6 +151,23 @@ expect(preserve_product "${code}" "\tmthi\t")
 expect(preserve_product "${code}" "\tmtlo\t")
 expect(preserve_product "${code}" "\tcopy[.]product[.]low\t")
 
+execute_process(COMMAND "${CC}" -S -O2 -target mips-unknown-elf -march=mips32r2
+    -DTEST_CUSTOM_HILO "--model=${HILO_MODEL}" "${RUNTIME_SOURCE}"
+    -o "${OUTPUT}-operations.s" RESULT_VARIABLE status ERROR_VARIABLE errors)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "operation assembly check failed\n${errors}")
+endif()
+file(READ "${OUTPUT}-operations.s" operations)
+body("${operations}" folded_instructions code)
+reject(folded_instructions "${code}" "\t(addu|sll|model[.]sum)\t")
+expect(folded_instructions "${code}" "\tli\t[$]v0,16\n")
+body("${operations}" combined_instructions code)
+reject(combined_instructions "${code}" "\t(sll|srl|or)\t")
+expect(combined_instructions "${code}" "rotr[ \t]*[$]v0,[$]a0,27\n")
+body("${operations}" matched_instruction code)
+reject(matched_instruction "${code}" "\t(addu|addiu|model[.]sum)\t")
+expect(matched_instruction "${code}" "\tli\t[$]v0,1\n")
+
 # Availability: each CPU's forms, the gates of Release 6 and Allegrex.
 file(WRITE "${OUTPUT}-query.x"
     "global u32 a() { return $::has_instruction($::_addu); }\n"

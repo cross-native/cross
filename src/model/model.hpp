@@ -258,6 +258,7 @@ struct ModelInstruction {
     std::vector<std::string> hazards;
     InstructionControlEffect control{InstructionControlEffect::None};
     InstructionBranchCondition branch_condition{InstructionBranchCondition::None};
+    InstructionOperation operation{InstructionOperation::None};
     bool delay_slot{};
     bool likely{};
     bool privileged{};

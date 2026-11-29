@@ -6564,6 +6564,40 @@ private:
         return nullptr;
     }
 
+    std::optional<ValueId> lower_instruction_operation(
+        InstructionOperation operation, hir::TypeId result_type,
+        const std::vector<ValueId>& operands, SourceLocation location) {
+        using enum InstructionOperation;
+        if (operation == None || naked_ || operands.size() != 2 ||
+            !integer_type(hir_, result_type) ||
+            !std::ranges::all_of(operands, [&](ValueId operand) {
+                return integer_type(hir_, current_.values[operand.value].type);
+            })) return std::nullopt;
+        const auto bits = type_bits(hir_, result_type);
+        const bool signed_right = operation == ShiftRightSigned;
+        const auto type = *hir_.builtin(bits == 64 ? (signed_right ? BuiltinType::I64 : BuiltinType::U64)
+                                                  : (signed_right ? BuiltinType::I32 : BuiltinType::U32));
+        BinaryOperation opcode;
+        switch (operation) {
+        case Add: opcode = BinaryOperation::Add; break;
+        case Subtract: opcode = BinaryOperation::Subtract; break;
+        case And: opcode = BinaryOperation::BitAnd; break;
+        case Or: opcode = BinaryOperation::BitOr; break;
+        case Xor: opcode = BinaryOperation::BitXor; break;
+        case ShiftLeft: opcode = BinaryOperation::ShiftLeft; break;
+        case ShiftRight: opcode = BinaryOperation::ShiftRightLogical; break;
+        case ShiftRightSigned: opcode = BinaryOperation::ShiftRightArithmetic; break;
+        case None: return std::nullopt;
+        }
+        const auto left = cast(operands[0], type, location);
+        auto right = cast(operands[1], type, location);
+        if (operation >= ShiftLeft) {
+            const auto mask = constant(bits - 1, type, location);
+            right = integer_binary(BinaryOperation::BitAnd, type, right, mask, location);
+        }
+        return cast(integer_binary(opcode, type, left, right, location), result_type, location);
+    }
+
     ContinuationTask<std::optional<ValueId>> lower_machine_instruction_async(
         const Expr& expression) {
         const auto& name = expression.left->text;
@@ -6652,19 +6686,19 @@ private:
             }
             result_type = hir_.unqualified(local ? local->type : object->type);
         }
-        const auto result =
-            pure_instruction_form(*form)
-                ? add_value(ValueKind::MachineInstruction, result_type,
-                            expression.location)
-                : add_effectful(ValueKind::MachineInstruction, result_type,
-                                expression.location);
-        current_.values[result.value].instruction_form =
-            instruction_form_id(target_, *form);
-        current_.values[result.value].operands = std::move(operands);
+        auto result = lower_instruction_operation(form->operation, result_type,
+                                                  operands, expression.location);
+        if (!result) {
+            result = pure_instruction_form(*form)
+                ? add_value(ValueKind::MachineInstruction, result_type, expression.location)
+                : add_effectful(ValueKind::MachineInstruction, result_type, expression.location);
+            current_.values[result->value].instruction_form = instruction_form_id(target_, *form);
+            current_.values[result->value].operands = std::move(operands);
+        }
         if (local) {
-            (void)store_slot(*local, result, expression.location);
+            (void)store_slot(*local, *result, expression.location);
         } else if (object) {
-            (void)store_global(*object, result, expression.location);
+            (void)store_global(*object, *result, expression.location);
         }
         if (exit) {
             terminate(TerminatorKind::Unreachable, expression.location,

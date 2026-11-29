@@ -1496,6 +1496,15 @@ error that says why, and so is `builtin = "NAME"` on such a form.
 
 ### MIPS instructions
 
+A pure integer form can declare `operation = "add"`, `subtract`, `and`,
+`or`, `xor`, `shift-left`, `shift-right`, or `shift-right-signed`.
+The form takes an output register, an input register, and a second input
+register or immediate. Its register operands have the same value width.
+The operation uses that width, addition and subtraction wrap, and shifts
+reduce their count modulo the width. `shift-right-signed` extends the sign
+bit. Managed integer calls to the built-in can fold or combine this
+operation with the same arithmetic elsewhere in the function.
+
 MIPS instructions have 32 bits. The operand types:
 
 | Type | Assembler operand | Field value | As a built-in operand |
