@@ -843,8 +843,8 @@ not available.
 symbol addresses of other images into one static ELF executable, laid out by
 a GNU ld script or an image script. It links MIPS objects of either class and byte order
 (o32, n64, and EABI32, from `cc -c`, `as`, GNU as, GCC, and Clang) and
-little-endian ELF64 x86-64 and AArch64 objects. AArch64 also supports
-position-independent executables. x86-64 supports static address, PC-relative,
+little-endian ELF64 x86-64 and AArch64 objects. AArch64 and x86-64 also support
+static position-independent executables. x86-64 supports static address, PC-relative,
 PLT, and GOT relocations. Eligible GOTPCRELX references to definitions in
 the executable relax to direct instructions. Static TLS uses the aligned end of
 the TLS block as the thread pointer. Initial-exec loads and the psABI general-
@@ -1231,7 +1231,7 @@ in a GOT entry or in an allocated section, in address order; each field also
 holds its value at the link addresses. Absolute and undefined weak symbols
 take none. Such an address in a read-only section, other absolute
 relocations of what moves, and PC-relative relocations of absolute symbols
-are errors in allocated sections. There are no hash tables or `PT_PHDR` header. Only AArch64 objects link this way.
+are errors in allocated sections. There are no hash tables or `PT_PHDR` header. AArch64 and x86-64 objects link this way.
 
 **Unwind tables.** The input sections of the `.eh_frame` output section are
 edited as GNU ld edits them: an FDE whose function is in a removed section

@@ -22,6 +22,10 @@ void store(std::span<std::uint8_t> bytes, std::uint64_t at, std::uint64_t value,
     for (unsigned i = 0; i < size; ++i) bytes[at + i] = static_cast<std::uint8_t>(value >> (8 * i));
 }
 
+bool moves(const linker::SymbolValue& symbol) {
+    return !symbol.absolute && !symbol.undefined && !symbol.removed;
+}
+
 bool got_entry(std::uint32_t type) {
     return type == r_x86_64_got32 || type == r_x86_64_got64 || type == r_x86_64_gotpcrel64 ||
            type == r_x86_64_gotpcrel || type == r_x86_64_gotpcrelx || type == r_x86_64_rex_gotpcrelx;
@@ -144,6 +148,23 @@ public:
         got_->data.resize(got_->size);
         return old_size != got_->size;
     }
+    std::uint32_t relative_relocation() const override { return r_x86_64_relative; }
+    std::size_t relative_relocations(std::span<InputSection* const> sections,
+                                     const linker::ContextFactory& context) const override {
+        std::size_t count = 0;
+        for (const auto* section : sections) {
+            if (!section->alloc() || section->relocations.empty() || section->nobits() ||
+                (section->output && section->output->nobits())) continue;
+            const auto view = context(*section);
+            for (const auto& rel : section->relocations) {
+                if (rel.type == r_x86_64_64 && moves(view->symbol(rel.symbol.value))) ++count;
+            }
+        }
+        for (const auto& entry : entries_) {
+            if (moves(context(*entry.section)->symbol(entry.symbol))) ++count;
+        }
+        return count;
+    }
     void fill_sections(std::span<InputSection* const>, const linker::ContextFactory& context) override {
         for (std::size_t i = 0; i < entries_.size(); ++i) {
             const auto& entry = entries_[i];
@@ -151,6 +172,8 @@ public:
             const auto symbol = view->symbol(entry.symbol);
             const auto value = symbol.merge ? view->merged(*symbol.merge, 0) : symbol.value;
             store(got_->data, 8 * i, value, 8);
+            if (view->position_independent() && moves(symbol))
+                context(*got_)->relative(8 * i, value, "GOT entry");
         }
     }
     void relax_tls(InputSection& section, Diagnostics& diagnostics) const override;
@@ -170,7 +193,7 @@ void X86Linker::relax_tls(InputSection& section, Diagnostics& diagnostics) const
     auto& relocs = section.relocations;
     const auto match = [&](std::uint64_t at, std::initializer_list<std::uint8_t> pattern) {
         return at <= bytes.size() && pattern.size() <= bytes.size() - at &&
-               std::equal(pattern.begin(), pattern.end(), bytes.begin() + at);
+               std::equal(pattern.begin(), pattern.end(), bytes.data() + at);
     };
     for (std::size_t i = 0; i < relocs.size(); ++i) {
         auto& rel = relocs[i];
@@ -241,10 +264,10 @@ void X86Linker::relax_tls(InputSection& section, Diagnostics& diagnostics) const
             }
         }
         const auto end = large ? at + 19 : call.offset + 4;
-        std::fill(bytes.begin() + start, bytes.begin() + end, 0x90);
+        std::fill(bytes.data() + start, bytes.data() + end, 0x90);
         // movq %fs:0,%rax
         constexpr std::uint8_t load_tp[] = {0x64, 0x48, 0x8b, 4, 0x25, 0, 0, 0, 0};
-        std::copy(std::begin(load_tp), std::end(load_tp), bytes.begin() + start);
+        std::copy(std::begin(load_tp), std::end(load_tp), bytes.data() + start);
         if (gd) {
             // leaq symbol@tpoff(%rax),%rax
             bytes[start + 9] = 0x48;
@@ -284,17 +307,33 @@ void X86Linker::relocate(const RelocationContext& view, std::span<std::uint8_t> 
             view.error(at, "relocation refers to a discarded section");
             continue;
         }
+        const bool pie = section.alloc() && view.position_independent();
         switch (rel.type) {
-        case r_x86_64_64: size = 8; break;
-        case r_x86_64_32: break;
-        case r_x86_64_32s: signed_field = true; break;
-        case r_x86_64_16: size = 2; break;
-        case r_x86_64_8: size = 1; break;
+        case r_x86_64_64:
+            size = 8;
+            if (pie && moves(symbol)) view.relative(at, value, "R_X86_64_64");
+            break;
+        case r_x86_64_32:
+        case r_x86_64_32s:
+        case r_x86_64_16:
+        case r_x86_64_8:
+            if (pie && moves(symbol)) {
+                view.error(at, "narrow absolute address in a position-independent executable");
+                continue;
+            }
+            signed_field = rel.type == r_x86_64_32s;
+            if (rel.type == r_x86_64_16) size = 2;
+            if (rel.type == r_x86_64_8) size = 1;
+            break;
         case r_x86_64_pc64:
         case r_x86_64_pc32:
         case r_x86_64_plt32:
         case r_x86_64_pc16:
         case r_x86_64_pc8:
+            if (pie && !moves(symbol) && !symbol.removed) {
+                view.error(at, "PC-relative reference to a fixed address in a position-independent executable");
+                continue;
+            }
             if (rel.type == r_x86_64_pc64) size = 8;
             if (rel.type == r_x86_64_pc16) size = 2;
             if (rel.type == r_x86_64_pc8) size = 1;
@@ -336,7 +375,14 @@ void X86Linker::relocate(const RelocationContext& view, std::span<std::uint8_t> 
             size = rel.type == r_x86_64_gotpc64 ? 8 : 4;
             break;
         case r_x86_64_pltoff64:
-        case r_x86_64_gotoff64: value -= got; size = 8; break;
+        case r_x86_64_gotoff64:
+            if (pie && !moves(symbol)) {
+                view.error(at, "GOT-relative reference to a fixed address in a position-independent executable");
+                continue;
+            }
+            value -= got;
+            size = 8;
+            break;
         case r_x86_64_got32:
         case r_x86_64_got64:
         case r_x86_64_gotpcrel64:
@@ -401,11 +447,14 @@ std::string X86Linker::default_script(linker::OutputKind kind) const {
     if (kind == linker::OutputKind::Relocatable)
         return "SECTIONS { .text : { *(.text) } .rodata : { *(.rodata) } .eh_frame : { KEEP(*(.eh_frame)) }"
                " .tdata : { *(.tdata) } .tbss : { *(.tbss) } .data : { *(.data) } .bss : { *(.bss) } }";
-    return R"ld(SECTIONS {
-  PROVIDE (__executable_start = SEGMENT_START("text-segment", 0x400000));
-  . = SEGMENT_START("text-segment", 0x400000) + SIZEOF_HEADERS;
+    const std::string base = kind == linker::OutputKind::PositionIndependent ? "0" : "0x400000";
+    return "SECTIONS {\n PROVIDE (__executable_start = SEGMENT_START(\"text-segment\", " + base + "));\n"
+           " . = SEGMENT_START(\"text-segment\", " + base + ") + SIZEOF_HEADERS;\n" + R"ld(
   .note.gnu.property : { *(.note.gnu.property) }
   .note.gnu.build-id : { *(.note.gnu.build-id) }
+  .dynsym : { *(.dynsym) }
+  .dynstr : { *(.dynstr) }
+  .rela.dyn : { *(.rela.dyn) }
   . = ALIGN(CONSTANT(MAXPAGESIZE));
   .init : { KEEP(*(.init)) } =0x90
   .text : { *(.text.unlikely .text.unlikely.*) *(.text.exit .text.exit.*)
@@ -430,6 +479,7 @@ std::string X86Linker::default_script(linker::OutputKind kind) const {
                   KEEP(*(SORT_BY_INIT_PRIORITY(.fini_array.*) SORT_BY_INIT_PRIORITY(.dtors.*)))
                   KEEP(*(.fini_array)) PROVIDE_HIDDEN (__fini_array_end = .); }
   .data.rel.ro : { *(.data.rel.ro.local* .data.rel.ro .data.rel.ro.*) }
+  .dynamic : { *(.dynamic) }
   .got : { *(.got .igot) }
   . = DATA_SEGMENT_RELRO_END(0, .);
   .got.plt : { *(.got.plt .igot.plt) }

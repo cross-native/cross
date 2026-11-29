@@ -108,3 +108,24 @@ if case == "tls":
     (work / "bad.s").write_text(".text\n.globl wrong\nwrong: call __tls_get_addr@PLT\n")
     run(*assemblers[0], "bad.s", "-o", "bad.o")
     run(linker, "combined.o", "bad.o", "-o", "bad", fails=True)
+
+if case == "pie":
+    run(*assemblers[0], src / "pie.s", "-o", "pie.o")
+    for layout in ([], ["-T", src / "pie.ld"]):
+        expected = None
+        for ld in [linker, *references]:
+            run(ld, "-pie", "--no-dynamic-linker", "-z", "norelro", *layout, "pie.o", "-o", "image")
+            run(work / "image")
+            info, syms = sections("image"), symbols("image")
+            records = sorted(struct.iter_unpack("<3Q", info[".rela.dyn"][1]))
+            assert records == sorted([(syms["pointer"], 8, syms["item"] + 3),
+                                      (info[".got"][0], 8, syms["item"])])
+            if layout:
+                if expected is None:
+                    expected = records
+                assert records == expected
+    for statement in (".data\n.long _start", ".text\n.quad _start",
+                      ".text\n.long address-."):
+        (work / "bad.s").write_text(".globl _start\n.text\n_start: ret\n" + statement + "\n")
+        run(*assemblers[0], "bad.s", "-o", "bad.o")
+        run(linker, "-pie", "--defsym=address=1", "bad.o", "-o", "bad", fails=True)
