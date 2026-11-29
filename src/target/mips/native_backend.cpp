@@ -42,6 +42,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <span>
 #include <sstream>
@@ -16220,6 +16221,102 @@ private:
             indexed_operation_writes_hilo(instruction);
     }
 
+    // A built-in observes the most recent source write along its CFG
+    // path. Compiler-selected clobbers do not kill that logical value.
+    void preserve_builtin_hilo(machine::Function& function) {
+        if (release6(subtarget_)) return;
+        const auto resource_mask = [](const auto& names) {
+            unsigned result = 0;
+            for (auto name : names) {
+                if (name == "hi") result |= 1;
+                if (name == "lo") result |= 2;
+            }
+            return result;
+        };
+        const auto form = [&](const machine::Instruction& op) -> const InstructionEntry* {
+            if (op.opcode != Opcode::Machine) return nullptr;
+            return &subtarget_.target().instructions.at(
+                std::get<machine::ImmediateOperand>(op.operands.front()).value);
+        };
+        const auto compiler_clobber = [&](const machine::Instruction& op) {
+            return op.kind == machine::InstructionKind::Call ||
+                (op.opcode != Opcode::Machine && atomic_hilo_operation(op));
+        };
+        bool reads = false, clobbers = false;
+        machine::for_each_instruction(function, [&](const machine::Instruction& op) {
+            if (const auto* entry = form(op)) reads |= resource_mask(entry->implicit_reads) != 0;
+            clobbers |= compiler_clobber(op);
+        });
+        if (!reads || !clobbers) return;
+        const auto before = [&](const machine::Instruction& op, unsigned live) {
+            const auto* entry = form(op);
+            if (!entry) return live;
+            return (live & ~resource_mask(entry->implicit_writes)) |
+                resource_mask(entry->implicit_reads);
+        };
+        std::vector<unsigned> live_in(function.blocks.size());
+        std::vector<unsigned> live_out(function.blocks.size());
+        bool changed;
+        do {
+            changed = false;
+            for (auto& block : std::views::reverse(function.blocks)) {
+                unsigned live = 0;
+                for (const auto successor : block.successors)
+                    live |= live_in[successor.value];
+                live_out[block.id.value] = live;
+                for (const auto& op : std::views::reverse(block.instructions))
+                    live = before(op, live);
+                changed |= live != std::exchange(live_in[block.id.value], live);
+            }
+        } while (changed);
+
+        const auto mode = subtarget_.has_feature(Feature::Mips3) ? machine::i64 : machine::i32;
+        const auto transfer = [&](std::string_view name, machine::Register reg, bool save,
+                                  const machine::Instruction& around) {
+            const auto& target = subtarget_.target();
+            const auto forms = find_instruction_forms(target, name);
+            const auto selected = std::ranges::find_if(forms, [&](const InstructionEntry* candidate) {
+                return candidate->operands.front().value_bits == mode.bits &&
+                    !subtarget_.form_conflict(*candidate);
+            });
+            auto op = target_instruction(Opcode::Machine, around.location);
+            op.inline_site = around.inline_site;
+            op.debug_state = around.debug_state;
+            op.has_side_effects = true;
+            op.operands.push_back(immediate_operand(
+                instruction_form_id(target, **selected).value, 0, machine::i32));
+            op.operands.push_back(register_operand(reg));
+            (save ? op.defs : op.uses).push_back(reg);
+            return op;
+        };
+        for (auto& block : function.blocks) {
+            auto live = live_out[block.id.value];
+            std::vector<unsigned> needs(block.instructions.size());
+            for (auto i = block.instructions.size(); i-- != 0;) {
+                if (compiler_clobber(block.instructions[i]))
+                    needs[i] = live;
+                live = before(block.instructions[i], live);
+            }
+            if (std::ranges::none_of(needs, [](unsigned mask) { return mask != 0; }))
+                continue;
+            std::vector<machine::Instruction> code;
+            for (std::size_t i = 0; i < block.instructions.size(); ++i) {
+                auto& op = block.instructions[i];
+                std::array<std::optional<machine::Instruction>, 2> restores;
+                for (unsigned index = 0; index < restores.size(); ++index) {
+                    if ((needs[i] & (1U << index)) == 0) continue;
+                    const auto reg = create_integer_temporary(function, mode, op.location, "hilo.save");
+                    code.push_back(transfer(index == 0 ? "$::_mfhi" : "$::_mflo", reg, true, op));
+                    restores[index] = transfer(index == 0 ? "$::_mthi" : "$::_mtlo", reg, false, op);
+                }
+                code.push_back(std::move(op));
+                for (auto& restore : restores)
+                    if (restore) code.push_back(std::move(*restore));
+            }
+            block.instructions = std::move(code);
+        }
+    }
+
     // The start that an operation computing in HI and LO splits into, and
     // whether its results are read from LO (the first result) and from HI
     // (the last). The R4000 can misexecute an extended or variable shift
@@ -23155,6 +23252,7 @@ private:
         for (const auto& label : source.labels) {
             current_.labels.push_back({label.label, {label.block.value}});
         }
+        preserve_builtin_hilo(current_);
         select_frame_anchor(entity);
         odd_fpr_colors_ = permits_odd_fpr_colors(current_);
         current_.frame.elide_incoming_saves = elide_noreturn_saves(entity) && !machine::may_return(current_);

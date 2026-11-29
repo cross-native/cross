@@ -625,7 +625,6 @@ struct DeferredLocations {
     std::size_t source{};
 };
 
-enum class HiloState : std::uint8_t { Entry, Kept, Changed };
 
 
 // Working state for one function or one measurement of that function.
@@ -697,7 +696,6 @@ struct FunctionPlan {
     // physical registers outside its operands.
     std::vector<const InstructionEntry*> hazard_forms;
     bool opaque_forms{};
-    std::array<HiloState, 2> hilo_state{};
     // Registers a naked function being emitted may write.
     std::optional<std::unordered_set<std::string>> naked_writable;
     std::vector<FloatLiteral> float_literals;

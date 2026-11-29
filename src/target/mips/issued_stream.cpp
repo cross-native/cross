@@ -292,33 +292,7 @@ void FunctionPlanner::emit_machine_form(const machine::Function& function,
         }
         word = encode_entry(entry, values, entry_bases);
     }
-    // HI and LO hold a built-in's value only until compiled code, a
-    // call, or the end of the block.
-    const auto names = [](const std::vector<std::string_view>& resources,
-                          std::string_view name) {
-        return std::find(resources.begin(), resources.end(), name) !=
-               resources.end();
-    };
-    for (const auto [index, name] :
-         {std::pair<std::size_t, std::string_view>{0, "hi"}, {1, "lo"}}) {
-        if (names(form.implicit_reads, name) &&
-            plan_.hilo_state[index] == HiloState::Changed) {
-            diagnostics_.error(
-                value.location,
-                "target instruction '" + std::string(form.name) +
-                    "' reads '" + std::string(name) +
-                    "', which a multiplication, division, call, or "
-                    "branch of the function may change after the "
-                    "built-in that writes it");
-        }
-    }
     instruction(value, form.assembly_mnemonic, operands, false, word, &form, immediates);
-    for (const auto [index, name] :
-         {std::pair<std::size_t, std::string_view>{0, "hi"}, {1, "lo"}}) {
-        if (names(form.implicit_writes, name)) {
-            plan_.hilo_state[index] = HiloState::Kept;
-        }
-    }
     // A load without load interlocks: the next instruction must not read
     // the register (ordinary and merge loads follow this already).
     if (output && !subtarget_.has_feature(Feature::LoadInterlocks) &&
@@ -668,10 +642,14 @@ void FunctionPlanner::instruction(const machine::Instruction& selected, std::str
         };
         implicit(form->implicit_reads, word.effects.reads);
         implicit(form->implicit_writes, word.effects.writes);
+        if (!subtarget_.has_feature(Feature::HiloInterlocks)) {
+            word.effects.reads_hilo |= word.effects.reads.test(hi_storage.value) ||
+                word.effects.reads.test(lo_storage.value);
+            word.effects.writes_hilo |= word.effects.writes.test(hi_storage.value) ||
+                word.effects.writes.test(lo_storage.value);
+        }
     } else {
         audit_naked_write(opcode, operands);
-        if (writes_hilo(opcode) || word.flow == WordFlow::Call)
-            plan_.hilo_state.fill(HiloState::Changed);
     }
     if (opcode == "li" && word.form) {
         const auto text = word.field(word.field_ends.size() - 1);
@@ -1887,10 +1865,6 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
         plan_.emitting_block = found->id.value;
         code_label(block_label(function, found->id));
         block_profile.block(block_label(function, found->id), *found);
-        // A built-in's HI and LO values do not cross blocks.
-        plan_.hilo_state.fill(found->id == function.entry && found->predecessors.empty()
-                             ? HiloState::Entry
-                             : HiloState::Changed);
         for (const auto& label : function.labels) {
             if (label.block == found->id) {
                 const auto& label_entity =

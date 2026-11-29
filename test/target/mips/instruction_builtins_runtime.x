@@ -110,6 +110,30 @@ static u32 multiply_divide() {
 }
 #endif
 
+#if $::has_instruction($::_mflo)
+[[noinline]]
+static u32 intervening_call(in u32 a, in u32 b) {
+    return a * b;
+}
+
+[[noinline]]
+global u32 preserve_product(in u32 a, in u32 b, in u32 c, in u32 d) {
+    u32 high;
+    u32 low;
+    $::_multu(a, b);
+    u32 sum = c * d;
+    if (c & 1u32) sum += c / d;
+    else sum += intervening_call(c + 1u32, d);
+#ifdef TEST_CUSTOM_HILO
+    $::_copy_product_low(low);
+#else
+    $::_mflo(low);
+#endif
+    $::_mfhi(high);
+    return sum + low + high;
+}
+#endif
+
 #if $::has_instruction($::_dsll32)
 [[noinline]]
 static u32 doubleword() {
@@ -237,7 +261,10 @@ global u32 test_entry() {
     if (!unaligned()) failed |= 4u32;
 #endif
 #if $::has_instruction($::_mflo)
-    if (!multiply_divide()) failed |= 8u32;
+    if (!multiply_divide() ||
+        preserve_product(0xffffffffu32, 2u32, 9u32, 4u32) != 37u32 ||
+        preserve_product(0xffffffffu32, 2u32, 8u32, 4u32) != 67u32)
+        failed |= 8u32;
 #endif
 #if $::has_instruction($::_dsll32)
     if (!doubleword()) failed |= 16u32;

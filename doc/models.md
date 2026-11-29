@@ -1446,6 +1446,11 @@ a later form cannot state costs.
 
 ### Machine instruction built-ins
 
+MIPS built-ins that read or write `hi` or `lo` use the operand named
+by their effects. On every path to a built-in read, any intervening use of
+that register by compiler-generated code preserves the value visible to the
+built-in, including across calls.
+
 Each form gives a machine instruction built-in, named `$::_` and its
 mnemonic with `_` for each `.`, as `$::_add_s` for `add.s`, or `$::_NAME`
 with `builtin = "NAME"`; an alias gives the forms of the entry that it

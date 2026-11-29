@@ -134,6 +134,23 @@ body("${text}" release6_forms code)
 expect(release6_forms "${code}" "\tlsa\t[$]v0,[$]a0,[$]a1,2\n\tjr\t[$]ra\n\tbitswap\t[$]v0,[$]v0\n")
 reject(mips32r6 "${text}" "\n(kept_destination|quotient|unaligned_word|vector):")
 
+# Keep both halves over compiled arithmetic and calls on either CFG edge.
+execute_process(COMMAND "${CC}" -S -O2 -fno-eval-calls -target mips-unknown-elf
+    -march=mips32r2 -DTEST_CUSTOM_HILO "--model=${HILO_MODEL}" "${RUNTIME_SOURCE}"
+    -o "${OUTPUT}-hilo.s" RESULT_VARIABLE status ERROR_VARIABLE errors)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "HI/LO assembly check failed
+${errors}")
+endif()
+file(READ "${OUTPUT}-hilo.s" hilo)
+body("${hilo}" preserve_product code)
+expect(preserve_product "${code}" "\tmfhi\t")
+expect(preserve_product "${code}" "\tmflo\t")
+expect(preserve_product "${code}" "\tjal\t")
+expect(preserve_product "${code}" "\tmthi\t")
+expect(preserve_product "${code}" "\tmtlo\t")
+expect(preserve_product "${code}" "\tcopy[.]product[.]low\t")
+
 # Availability: each CPU's forms, the gates of Release 6 and Allegrex.
 file(WRITE "${OUTPUT}-query.x"
     "global u32 a() { return $::has_instruction($::_addu); }\n"
@@ -185,7 +202,6 @@ set(error_cases
     "1|mips32r2|target instruction '[$]::_jal' has no built-in form: it writes 'ra' as it transfers control"
     "3|mips32r2|no typed form of target instruction '[$]::_movt' matches these operands"
     "4|mips32r2|no typed form of target instruction '[$]::_ext' matches these operands"
-    "5|mips32r2|target instruction '[$]::_mflo' reads 'lo', which a multiplication, division, call, or branch of the function may change after the built-in that writes it"
     "6|mips32r2|no typed form of target instruction '[$]::_sw' matches these operands"
     "7|mips32r6|target instruction '[$]::_multu' is unavailable with feature 'mips32r6'"
     "9|vr4300|naked function writes '[$]hi' in 'mthi [$]a0', outside its clobber contract"

@@ -3123,6 +3123,8 @@ if(BUILD_TESTING)
         -DCC=$<TARGET_FILE:cross_cc>
         -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/instruction_builtins.x
         -DERROR_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/instruction_builtins_errors.x
+        -DRUNTIME_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/instruction_builtins_runtime.x
+        -DHILO_MODEL=${CMAKE_SOURCE_DIR}/test/target/mips/builtin_hilo.xm
         -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-instruction-builtins/case
         -P "${CMAKE_SOURCE_DIR}/test/target/mips/instruction_builtins.cmake")
     set_tests_properties(cross_mips_instruction_builtins PROPERTIES
@@ -3139,6 +3141,10 @@ if(BUILD_TESTING)
             list(GET builtin_fields 4 builtin_options)
             string(REPLACE "," ";" builtin_cpus "${builtin_cpus}")
             string(REPLACE "," ";" builtin_options "${builtin_options}")
+            if(builtin_name STREQUAL "mips32r2")
+                list(APPEND builtin_options -DTEST_CUSTOM_HILO
+                    "--model=${CMAKE_SOURCE_DIR}/test/target/mips/builtin_hilo.xm")
+            endif()
             set(name cross_mips_instruction_builtins_runtime_${builtin_name}_${level})
             add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

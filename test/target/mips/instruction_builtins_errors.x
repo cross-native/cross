@@ -25,15 +25,6 @@ global u32 wide_field(in u32 value) {
     $::_ext(result, value, 30, 4);
     return result;
 }
-#elif BUILTIN_ERROR == 5
-// The compiled multiplication changes LO between the built-ins.
-global u32 changed_lo(in u32 a, in u32 b, in u32 c) {
-    u32 low;
-    $::_multu(a, b);
-    u32 square = c * c;
-    $::_mflo(low);
-    return low + square;
-}
 #elif BUILTIN_ERROR == 6
 global void constant_store(in u32 value, in const u32 *cell) {
     $::_sw(value, *cell);
