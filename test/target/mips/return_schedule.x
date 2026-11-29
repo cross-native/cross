@@ -42,6 +42,14 @@
     return ((v + 1u32) * 9u32 ^ x) + 5u32;
 }
 
+global u32 saved_even = 0u32;
+global u32 saved_odd = 0u32;
+
+[[noinline]] global void choose_store(in u32 x) {
+    if ((x & 1u32) == 0u32) saved_even = stir(x);
+    else saved_odd = stir(x + 9u32);
+}
+
 global u32 test_entry() {
     u32 v = 0u32;
     for (u32 i = 0u32; i < 25u32; ++i) {
@@ -56,6 +64,10 @@ global u32 test_entry() {
         if (local_sum(i) != y + (i ^ 37u32)) return 6u32;
         if (several_exits(i) != (i < 4u32 ? y + 11u32 :
                                  i < 9u32 ? y ^ 37u32 : y - 2u32)) return 4u32;
+        choose_store(i);
+        if ((i & 1u32) == 0u32) {
+            if (saved_even != y) return 8u32;
+        } else if (saved_odd != y + 27u32) return 9u32;
         if (kept_values(i, 19u32, 101u32) != i * 4u32 + 121u32) return 5u32;
     }
     return 0u32;

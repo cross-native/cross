@@ -172,6 +172,83 @@ void FunctionPlanner::materialize_frame(machine::Function& function) {
                                                  : FrameRegion::Epilogue;
         }
     }
+
+    // A link-only epilogue reached by jumps can reload in each incoming
+    // block. Every edge must have a frame and a real instruction to cover
+    // the load even when its jump falls through.
+    if (!can_schedule_reload || !duplicate_short ||
+        options_.optimize_for != OptimizationGoal::Speed ||
+        program.epilogue.size() != 2 ||
+        program.epilogue.back().opcode != Opcode::FrameAdjust ||
+        load_latency(subtarget_, program.epilogue.front(), &function) != 2) {
+        return;
+    }
+    for (auto& block : function.blocks) {
+        auto& code = block.instructions;
+        if (!block.reachable || !framed[block.id.value] || block.id == head ||
+            block.predecessors.empty() || labeled_block(function, block.id) ||
+            code.size() < 3 || code.back().kind != InstructionKind::Return ||
+            !in_frame_region(code[code.size() - 3], FrameRegion::Epilogue) ||
+            !std::all_of(code.begin(), code.end() - 3, [&](const auto& op) {
+                return !phi_instruction(op) && frame_schedule_silent(function, op);
+            })) {
+            continue;
+        }
+
+        std::vector<std::pair<BlockId, std::size_t>> donors;
+        for (const auto id : block.predecessors) {
+            auto& pred = function.blocks[id.value];
+            if (!pred.reachable) continue;
+            const auto& incoming = pred.instructions;
+            if (!framed[id.value] || pred.cold != block.cold ||
+                incoming.size() < 2 || pred.successors.size() != 1 ||
+                incoming.back().kind != InstructionKind::Branch ||
+                incoming.back().delay_slot) {
+                break;
+            }
+            const auto last = std::find_if_not(incoming.rbegin() + 1,
+                incoming.rend(), [&](const auto& op) {
+                    return frame_schedule_silent(function, op);
+                });
+            if (last == incoming.rend() ||
+                !independent_of_ra_reload(function, *last)) {
+                break;
+            }
+            // A conditional predecessor can absorb a one-word arm into
+            // its branch-likely slot. Adding the restore would keep the arm
+            // and its jump in the emitted layout.
+            if (selects_branch_likely() &&
+                std::all_of(incoming.begin(), last.base() - 1, [&](const auto& op) {
+                    return frame_schedule_silent(function, op);
+                }) &&
+                std::ranges::any_of(pred.predecessors, [&](auto parent) {
+                    const auto& code = function.blocks[parent.value].instructions;
+                    return !code.empty() && code.back().kind == InstructionKind::ConditionalBranch;
+                })) {
+                break;
+            }
+            donors.emplace_back(id, static_cast<std::size_t>(
+                last.base() - 1 - incoming.begin()));
+        }
+        const auto reachable = std::ranges::count_if(block.predecessors,
+            [&](auto id) { return function.blocks[id.value].reachable; });
+        if (donors.empty() || std::ssize(donors) != reachable) {
+            continue;
+        }
+
+        auto reload = std::move(code[code.size() - 3]);
+        reload.frame_effect->region = FrameRegion::BodyRestore;
+        code.back().delay_slot =
+            std::make_shared<const machine::Instruction>(std::move(code[code.size() - 2]));
+        code.erase(code.end() - 3, code.end() - 1);
+        for (const auto& [id, index] : donors) {
+            auto& incoming = function.blocks[id.value].instructions;
+            reload.location = incoming[index].location;
+            reload.inline_site = incoming[index].inline_site;
+            incoming.insert(incoming.begin() + static_cast<std::ptrdiff_t>(index),
+                            reload);
+        }
+    }
 }
 
 // Symbol addresses default to the sym32 model: `lui`/`%lo` yields a
