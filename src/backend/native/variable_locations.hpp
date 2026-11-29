@@ -39,7 +39,7 @@ public:
 private:
     // The value a variable holds; Unknown before a block is reached.
     struct Held {
-        enum class Kind : std::uint8_t { Unknown, None, Value };
+        enum class Kind : std::uint8_t { Unknown, None, Value, Local };
         Kind kind{Kind::Unknown};
         mir::ValueId value{};
         friend bool operator==(const Held&, const Held&) = default;
@@ -47,6 +47,8 @@ private:
     using State = std::vector<Held>;
 
     void apply(const std::vector<std::size_t>& bindings, State& state) const;
+    void advance(mir::ValueId id, State& state) const;
+    std::unordered_map<std::uint32_t, std::uint32_t> shared_locals_;
 
     const mir::ManagedFunction& source_;
     machine::Function& target_;

@@ -11,6 +11,12 @@ namespace cross::native {
 DebugBindingSelection::DebugBindingSelection(const mir::ManagedFunction& source,
                                              machine::Function& target)
     : source_(source), target_(target), active_(!source.debug_bindings.empty()) {
+    for (std::uint32_t id = 0; id < source.debug_variables.size(); ++id) {
+        const auto slot = source.debug_variables[id].slot;
+        if (slot && slot->value < target.stack_slots.size() && target.stack_slots[slot->value].frame_color)
+            shared_locals_.emplace(slot->value, id);
+    }
+    active_ |= !shared_locals_.empty();
     if (!active_) return;
     constexpr auto none = std::numeric_limits<std::uint32_t>::max();
     std::vector<std::uint32_t> blocks(source.values.size(), none);
@@ -40,10 +46,7 @@ DebugBindingSelection::DebugBindingSelection(const mir::ManagedFunction& source,
     const auto run = [&](const mir::ManagedBlock& block, State state) {
         if (const auto found = starts_.find(block.id.value); found != starts_.end())
             apply(found->second, state);
-        for (const auto value : block.values) {
-            if (const auto found = after_.find(value.value); found != after_.end())
-                apply(found->second, state);
-        }
+        for (const auto value : block.values) advance(value, state);
         return state;
     };
     for (bool changed = true; changed;) {
@@ -122,10 +125,18 @@ void DebugBindingSelection::begin_block(const mir::ManagedBlock& block, machine:
         apply(found->second, current_);
 }
 
+void DebugBindingSelection::advance(mir::ValueId id, State& state) const {
+    if (const auto found = after_.find(id.value); found != after_.end())
+        apply(found->second, state);
+    const auto& value = source_.values[id.value];
+    if (value.slot && (value.kind == mir::ValueKind::LifetimeStart || value.kind == mir::ValueKind::LifetimeEnd)) {
+        if (const auto at = shared_locals_.find(value.slot->value); at != shared_locals_.end())
+            state[at->second] = Held{value.kind == mir::ValueKind::LifetimeStart ? Held::Kind::Local : Held::Kind::None};
+    }
+}
+
 void DebugBindingSelection::after_value(mir::ValueId value) {
-    if (!active_) return;
-    if (const auto found = after_.find(value.value); found != after_.end())
-        apply(found->second, current_);
+    if (active_) advance(value, current_);
 }
 
 void DebugBindingSelection::mark(std::vector<machine::Instruction>& instructions,
@@ -190,6 +201,13 @@ void DebugBindingSelection::finish(
     for (const auto& state : states_) {
         std::vector<machine::DebugValue> values;
         for (std::uint32_t variable = 0; variable < state.size(); ++variable) {
+            if (state[variable].kind == Held::Kind::Local) {
+                machine::DebugValue local;
+                local.variable = variable;
+                local.spill = machine::StackSlotId{source_.debug_variables[variable].slot->value};
+                values.push_back(local);
+                continue;
+            }
             if (state[variable].kind != Held::Kind::Value) continue;
             const auto key = state[variable].value.value;
             auto found = holders.find(key);
@@ -370,7 +388,9 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
                 if (held != 0 && held <= function.debug_states.size()) {
                     for (const auto& value : function.debug_states[held - 1]) {
                         std::optional<DebugLocation> location;
-                        if (value.spill) location = target.spill_location(*value.spill);
+                        if (value.spill && function.stack_slots[value.spill->value].kind == machine::StackSlotKind::Local)
+                            location = DebugLocation{DebugLocation::Kind::LocalSlot, value.spill->value};
+                        else if (value.spill) location = target.spill_location(*value.spill);
                         else if (value.constant) location = constant_location(*value.constant);
                         else if (value.value) {
                             if (const auto reg = target.reg(*value.value))
@@ -487,7 +507,9 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
         State state;
         for (const auto& value : values) {
             std::optional<DebugLocation> location;
-            if (value.constant) {
+            if (value.spill) {
+                location = DebugLocation{DebugLocation::Kind::LocalSlot, value.spill->value};
+            } else if (value.constant) {
                 location = constant_location(*value.constant);
             } else if (const auto index = value.value ? dense(*value.value) : std::nullopt) {
                 location = place(value.value->id, homed[*index], live[*index], kept[*index], writes);
@@ -670,6 +692,7 @@ void VariableLocations::resolve(machine::Function& function) const {
                 machine::DebugValue value;
                 value.variable = binding.variable;
                 value.entry_register = binding.entry_register;
+                value.spill = binding.spill;
                 if (binding.value && binding.value->kind == machine::RegisterKind::Virtual)
                     value.spill = spills[binding.value->id];
                 const auto at = std::ranges::lower_bound(locations, binding.variable, {}, &State::value_type::first);
@@ -736,7 +759,8 @@ void settle_resolved_locations(machine::Function& function) {
             std::vector<machine::DebugValue> kept;
             std::vector<Run> next;
             for (auto value : values) {
-                if (value.spill && !spills.holds(contents, *value.spill)) value.spill.reset();
+                if (value.spill && function.stack_slots[value.spill->value].kind == machine::StackSlotKind::Spill &&
+                    !spills.holds(contents, *value.spill)) value.spill.reset();
                 const auto reg = value.value ? physical(*value.value) : std::nullopt;
                 if (!reg) {
                     if (!value.value) kept.push_back(value);

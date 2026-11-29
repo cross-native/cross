@@ -622,7 +622,7 @@ struct DebugValue {
     std::optional<ImmediateOperand> constant;
     // The incoming register when the source parameter still holds that value.
     std::optional<Register> entry_register{};
-    // A candidate spill slot, validated against reaching stores after scheduling.
+    // A local within its lifetime, or a candidate spill home checked after scheduling.
     std::optional<StackSlotId> spill{};
 };
 

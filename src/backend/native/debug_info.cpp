@@ -916,8 +916,8 @@ void DebugInfo::apply_locations(std::ostream& output, const LocationState& bindi
 }
 
 void DebugInfo::slot_home(std::uint32_t slot, std::string name, unsigned reg,
-                          std::int64_t offset, bool in_register, bool indirect) {
-    homes_[slot] = {std::move(name), reg, offset, in_register, indirect};
+                          std::int64_t offset, bool in_register, bool indirect, bool shared) {
+    homes_[slot] = {std::move(name), reg, offset, in_register, indirect, shared};
 }
 
 void DebugInfo::parameter_home(std::uint64_t index, unsigned reg,
@@ -1072,9 +1072,8 @@ std::string DebugInfo::finish(std::string assembly) {
     // A home based on the register the CFA is a fixed distance from is
     // described from the frame base, the CFA. An object aligned beyond the
     // stack lives at its home's address rounded up to `rounded`.
-    const auto add_location = [&](Die& die, const Function& function,
-                                  const Home& home, unsigned rounded = 0) {
-        if (home.reg >= 32) return;
+    const auto home_bytes = [&](const Function& function, const Home& home, unsigned rounded) {
+        if (home.reg >= 32) return std::vector<std::uint8_t>{};
         const std::int64_t bias = rounded && !home.in_register && !home.indirect
             ? static_cast<std::int64_t>(rounded) - 1 : 0;
         std::vector<std::uint8_t> bytes;
@@ -1093,13 +1092,11 @@ std::string DebugInfo::finish(std::string assembly) {
             append_sleb(bytes, -static_cast<std::int64_t>(rounded));
             bytes.push_back(static_cast<std::uint8_t>(dw::op_and));
         }
-        die.attributes.push_back({dw::at_location, dw::form_exprloc, expression(bytes)});
+        return bytes;
     };
-    const auto add_home = [&](Die& die, const Function& function,
-                              const mir::ManagedSlot& slot) {
-        const auto found = function.homes.find(slot.id.value);
-        if (found != function.homes.end() && found->second.name == slot.name)
-            add_location(die, function, found->second, slot.rounded_alignment);
+    const auto add_location = [&](Die& die, const Function& function, const Home& home, unsigned rounded = 0) {
+        const auto bytes = home_bytes(function, home, rounded);
+        if (!bytes.empty()) die.attributes.push_back({dw::at_location, dw::form_exprloc, expression(bytes)});
     };
     const auto location_bytes = [&](auto&& self, const Function& function, const DebugLocation& location,
                                     std::uint64_t value_size)
@@ -1132,6 +1129,13 @@ std::string DebugInfo::finish(std::string assembly) {
                 append_uleb(bytes, location.reg);
             }
             break;
+        case DebugLocation::Kind::LocalSlot: {
+            const auto found = function.homes.find(location.reg);
+            const auto* body = managed_.find(function.source);
+            if (found != function.homes.end() && body && location.reg < body->slots.size())
+                return home_bytes(function, found->second, body->slots[location.reg].rounded_alignment);
+            break;
+        }
         case DebugLocation::Kind::Memory: {
             auto offset = location.offset;
             if (subtarget_.target().data_layout.byte_order == ByteOrder::Big && value_size &&
@@ -1196,6 +1200,13 @@ std::string DebugInfo::finish(std::string assembly) {
                                   writer.offset(label, writer.label("loclists"))});
         location_lists.emplace_back(std::move(label), std::move(entries));
         return true;
+    };
+    const auto add_home = [&](Die& die, const Function& function, const mir::ManagedSlot& slot,
+                              std::optional<std::uint32_t> variable = {}, const std::vector<Range>* scope = nullptr) {
+        const auto found = function.homes.find(slot.id.value);
+        if (found == function.homes.end() || found->second.name != slot.name) return;
+        if (!found->second.shared) add_location(die, function, found->second, slot.rounded_alignment);
+        else if (variable) (void)add_placements(die, function, *variable, scope);
     };
     const auto add_identity = [&](Die& die, const hir::Function& entity,
                                   const std::string& name) {
@@ -1316,7 +1327,7 @@ std::string DebugInfo::finish(std::string assembly) {
                 child.attributes.push_back({dw::at_abstract_origin, dw::form_ref4,
                     writer.reference(abstract_variable(sites[site].callee, variable.origin))});
                 if (variable.slot && used[variable.slot->value])
-                    add_home(child, function, body.slots[variable.slot->value]);
+                    add_home(child, function, body.slots[variable.slot->value], index, &function.sites[site]);
                 else
                     (void)add_placements(child, function, index, &function.sites[site]);
                 entries[site]->children.push_back(std::move(child));
@@ -1385,7 +1396,7 @@ std::string DebugInfo::finish(std::string assembly) {
                 if (captured) {
                     if (variable) (void)add_placements(item, function, *variable);
                 } else if (cell) {
-                    add_home(item, function, *cell);
+                    add_home(item, function, *cell, variable);
                 } else if (const auto found = function.parameter_homes.find(index);
                            parameter.mode == ParameterMode::In &&
                            found != function.parameter_homes.end()) {
@@ -1404,7 +1415,7 @@ std::string DebugInfo::finish(std::string assembly) {
                                                writer.string(local.name)});
                     add_declaration(item, local.location);
                     add_type(item, local.type);
-                    if (const auto* slot = held_slot(local)) add_home(item, function, *slot);
+                    if (const auto* slot = held_slot(local)) add_home(item, function, *slot, index);
                     else (void)add_placements(item, function, index);
                     die.children.push_back(std::move(item));
                 }

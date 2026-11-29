@@ -1999,9 +1999,9 @@ void FunctionPlanner::describe_homes(const machine::Function& function) {
             if (!home.elided && home.frame_offset)
                 debug_->slot_home(index, slot.name, base, *home.frame_offset, false, true);
         } else if (slot.kind == machine::StackSlotKind::Local && !slot.elided &&
-                   slot.frame_offset && !slot.frame_color) {
+                   slot.frame_offset) {
             // A shared local holds others outside its lifetime.
-            debug_->slot_home(index, slot.name, base, *slot.frame_offset);
+            debug_->slot_home(index, slot.name, base, *slot.frame_offset, false, false, slot.frame_color.has_value());
         }
     }
     const auto* entry = find_block(function, function.entry);

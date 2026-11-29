@@ -12739,6 +12739,11 @@ if(BUILD_TESTING)
         set_tests_properties(cross_debug_info_recover_${arch} PROPERTIES SKIP_RETURN_CODE 77
             LABELS "check.compile;arch.${arch};backend.native;feature.debug;opt.O2")
     endforeach()
+    add_test(NAME cross_debug_info_shared
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_shared.py"
+                $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/stack_reuse.x" "${CMAKE_CURRENT_BINARY_DIR}/debug-info-shared")
+    set_tests_properties(cross_debug_info_shared PROPERTIES SKIP_RETURN_CODE 77
+        LABELS "check.compile;arch.mips;backend.native;feature.debug;profile.n64;opt.O2")
     add_test(NAME cross_debug_info
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

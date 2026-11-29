@@ -21,7 +21,7 @@ namespace cross::native {
 
 // Where a variable's value is at a point of the code.
 struct DebugLocation {
-    enum class Kind : std::uint8_t { None, Register, Memory, Constant, Composite, EntryRegister };
+    enum class Kind : std::uint8_t { None, Register, Memory, Constant, Composite, EntryRegister, LocalSlot };
     Kind kind{Kind::None};
     // The DWARF register that holds the value or addresses its memory.
     unsigned reg{};
@@ -92,7 +92,7 @@ public:
     // that register, or, when `indirect`, at the address that the memory at
     // `reg` plus `offset` holds.
     void slot_home(std::uint32_t slot, std::string name, unsigned reg,
-                   std::int64_t offset, bool in_register = false, bool indirect = false);
+                   std::int64_t offset, bool in_register = false, bool indirect = false, bool shared = false);
     // Where the value of `in` parameter `index` lives in all of the body.
     void parameter_home(std::uint64_t index, unsigned reg, std::int64_t offset,
                         bool indirect = false);
@@ -149,6 +149,7 @@ private:
         std::int64_t offset{};
         bool in_register{};
         bool indirect{};
+        bool shared{};
     };
     // Output order distinguishes boundaries without assembling their addresses.
     struct CodePosition {

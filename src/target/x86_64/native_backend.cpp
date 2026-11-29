@@ -26484,10 +26484,10 @@ private:
                         debug_->slot_home(index, slot.name,
                                           *dwarf_register(view->storage_name), 0, true);
                     }
-                } else if (!slot.elided && slot.frame_offset && !slot.frame_color) {
+                } else if (!slot.elided && slot.frame_offset) {
                     // A shared local holds others outside its lifetime.
                     const auto [reg, offset] = frame_home(*slot.frame_offset);
-                    debug_->slot_home(index, slot.name, reg, offset);
+                    debug_->slot_home(index, slot.name, reg, offset, false, false, slot.frame_color.has_value());
                 }
             }
             // A scalar parameter value without a register keeps its own home.

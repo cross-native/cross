@@ -1270,9 +1270,8 @@ private:
         for (std::uint32_t index = 0; index < function.stack_slots.size(); ++index) {
             const auto& slot = function.stack_slots[index];
             // A shared local holds others outside its lifetime.
-            if (slot.kind == machine::StackSlotKind::Local && !slot.elided && slot.frame_offset &&
-                !slot.frame_color) {
-                debug_->slot_home(index, slot.name, base, *slot.frame_offset - static_cast<std::int64_t>(offset));
+            if (slot.kind == machine::StackSlotKind::Local && !slot.elided && slot.frame_offset) {
+                debug_->slot_home(index, slot.name, base, *slot.frame_offset - static_cast<std::int64_t>(offset), false, false, slot.frame_color.has_value());
             }
         }
     }
