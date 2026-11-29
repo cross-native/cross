@@ -422,6 +422,9 @@ of one that a call saves around itself, or a known constant; such a variable
 has a location list in `.debug_loclists`. Where no place holds its value,
 because the value is dead, not computed yet, or computed elsewhere, the
 variable has no location there, and debuggers report it as optimized out.
+Each inlined call has its own parameter and local entries, scoped to the
+instructions attributed to that call. These entries use the caller's frame
+and the locations of the values computed at that call site.
 In a copied loop iteration or a threaded branch, assignments describe the
 values computed on that path. A packed iteration can leave a scalar local
 unavailable when its lanes hold different values. A variable's last value

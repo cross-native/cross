@@ -129,10 +129,14 @@ private:
         bool in_register{};
         bool indirect{};
     };
-    // The code between two labels.
+    // Output order distinguishes boundaries without assembling their addresses.
+    struct CodePosition {
+        std::string label;
+        std::size_t instruction{};
+    };
     struct Range {
-        std::string begin;
-        std::string end;
+        CodePosition begin;
+        CodePosition end;
     };
     // Where a variable is in a range of code.
     struct Placement {
@@ -159,7 +163,7 @@ private:
 
     [[nodiscard]] std::optional<Position> position(SourceLocation location);
     // Prints and returns a new label in the function being emitted.
-    std::string place_label(std::ostream& output);
+    CodePosition place_label(std::ostream& output);
 
     const CompilerOptions& options_;
     const hir::Module& module_;
@@ -179,13 +183,14 @@ private:
     std::optional<std::pair<unsigned, std::int64_t>> base_;
     std::string stem_;
     std::size_t next_label_{};
+    std::size_t instruction_{};
     const mir::ManagedFunction* body_{};
     std::vector<std::uint32_t> open_sites_;
     std::vector<std::vector<Range>> site_ranges_;
     std::optional<Position> last_row_;
     // Where the hot part of the function being emitted ends and its cold
     // part starts, if it is split.
-    std::string hot_end_;
+    CodePosition hot_end_;
     std::string cold_symbol_;
     // The written positions of the parameters of the function being emitted.
     std::vector<Position> parameters_;
@@ -195,9 +200,9 @@ private:
     // current one starts, those that ended, the last location label, and
     // whether an instruction follows it.
     std::vector<std::pair<std::uint32_t, DebugLocation>> located_;
-    std::unordered_map<std::uint32_t, std::pair<std::string, DebugLocation>> open_;
+    std::unordered_map<std::uint32_t, std::pair<CodePosition, DebugLocation>> open_;
     std::unordered_map<std::uint32_t, std::vector<Placement>> placements_;
-    std::string location_label_;
+    CodePosition location_label_;
     bool instruction_since_label_{true};
     // The state after the first instruction of the code being emitted.
     std::optional<LocationState> writing_;

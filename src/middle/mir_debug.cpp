@@ -29,7 +29,7 @@ void describe_debug_variables(ManagedFunction& function, const hir::Module& modu
     for (std::uint32_t index = 0; index < entity.parameters.size(); ++index) {
         const auto& parameter = entity.parameters[index];
         const DebugVariableId id{static_cast<std::uint32_t>(function.debug_variables.size())};
-        DebugVariable variable{parameter.name, parameter.type, parameter.location, index, {}};
+        DebugVariable variable{parameter.name, parameter.type, parameter.location, index, {}, {}};
         for (const auto& slot : function.slots) {
             if (slot.source_parameter == index) {
                 variable.slot = slot.id;
@@ -53,7 +53,7 @@ void describe_debug_variables(ManagedFunction& function, const hir::Module& modu
     }
     for (const auto& slot : function.slots) {
         if (slot.source_parameter || slot.name.empty() || slot.name.front() == '$') continue;
-        function.debug_variables.push_back({slot.name, slot.type, slot.location, {}, slot.id});
+        function.debug_variables.push_back({slot.name, slot.type, slot.location, {}, slot.id, {}});
     }
 }
 

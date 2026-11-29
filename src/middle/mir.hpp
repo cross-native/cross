@@ -74,6 +74,9 @@ struct DebugVariable {
     std::optional<std::uint32_t> parameter;
     // The cell that holds the variable while MIR still accesses one.
     std::optional<SlotId> slot;
+    std::optional<InlineSiteId> inline_site;
+    // Index in the original function's debug variables.
+    std::uint32_t origin{};
 };
 
 // From its position on, `variable` holds `value`, or no value that remains.

@@ -310,7 +310,8 @@ endforeach()
 run("inlined calls" "${LLVM_DWARFDUMP}" --debug-info "${OUTPUT}/inline-${linux}.o")
 expect("inlined calls" "${stdout}"
     "DW_AT_name\t[(]\"square\"[)]\n[^\n]*DW_AT_decl_file[^\n]*\n[^\n]*DW_AT_decl_line\t[(]10[)]\n[^\n]*DW_AT_type[^\n]*\n[^\n]*DW_AT_inline\t[(]DW_INL_inlined[)]"
-    ":     DW_TAG_inlined_subroutine\n[^\n]*DW_AT_abstract_origin\t[(]0x[0-9a-f]+ \"[^\"]*_twice_square\"[)]\n[^\n]*DW_AT_low_pc[^\n]*\n[^\n]*DW_AT_high_pc[^\n]*\n[^\n]*DW_AT_call_file[^\n]*\n[^\n]*DW_AT_call_line\t[(]20[)]\n[^\n]*DW_AT_call_column\t[(]13[)]\n\n[^\n]*:       DW_TAG_inlined_subroutine\n[^\n]*DW_AT_abstract_origin\t[(]0x[0-9a-f]+ \"[^\"]*_square\"[)]"
+    ":     DW_TAG_inlined_subroutine\n[^\n]*DW_AT_abstract_origin\t[(]0x[0-9a-f]+ \"[^\"]*_twice_square\"[)]\n[^\n]*DW_AT_low_pc[^\n]*\n[^\n]*DW_AT_high_pc[^\n]*\n[^\n]*DW_AT_call_file[^\n]*\n[^\n]*DW_AT_call_line\t[(]20[)]\n[^\n]*DW_AT_call_column\t[(]13[)]"
+    "[^\n]*:       DW_TAG_inlined_subroutine\n[^\n]*DW_AT_abstract_origin\t[(]0x[0-9a-f]+ \"[^\"]*_square\"[)]"
     "DW_AT_call_line\t[(]16[)]\n[^\n]*DW_AT_call_column\t[(]12[)]"
     "DW_AT_call_line\t[(]16[)]\n[^\n]*DW_AT_call_column\t[(]24[)]")
 string(REGEX MATCHALL "DW_TAG_inlined_subroutine" copies "${stdout}")

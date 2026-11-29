@@ -676,11 +676,12 @@ void DebugInfo::begin_function(hir::FunctionId function) {
     located_.clear();
     open_.clear();
     placements_.clear();
-    location_label_.clear();
+    location_label_ = {};
     instruction_since_label_ = true;
     writing_.reset();
     stem_ = hir::label_stem(module_.function(function));
     next_label_ = 0;
+    instruction_ = 0;
     body_ = managed_.find(function);
     open_sites_.clear();
     site_ranges_.assign(body_ ? body_->inline_sites.size() : 0, {});
@@ -741,11 +742,11 @@ std::string DebugFiles::directives() const {
     return header;
 }
 
-std::string DebugInfo::place_label(std::ostream& output) {
+DebugInfo::CodePosition DebugInfo::place_label(std::ostream& output) {
     auto label = assembly_local_prefix(format_) + "cross.debug." + stem_ + '.' +
                  std::to_string(next_label_++);
     output << label << ":\n";
-    return label;
+    return {std::move(label), instruction_};
 }
 
 void DebugInfo::row(std::ostream& output, SourceLocation location,
@@ -760,7 +761,10 @@ void DebugInfo::row(std::ostream& output, SourceLocation location,
         }
     }
     instruction_since_label_ = true;
-    if (!lines()) return;
+    if (!lines()) {
+        ++instruction_;
+        return;
+    }
     // A label ends the code of the inlined calls the instruction is outside
     // of and starts that of those it is inside of.
     std::vector<std::uint32_t> sites;
@@ -779,6 +783,7 @@ void DebugInfo::row(std::ostream& output, SourceLocation location,
             site_ranges_[sites[index]].push_back({label, {}});
         open_sites_ = std::move(sites);
     }
+    ++instruction_;
     const auto current = position(location);
     if (!current || current == last_row_) return;
     // Copies of parameters into their homes stay in the prologue.
@@ -810,14 +815,14 @@ void DebugInfo::variable_locations(std::ostream& output, const LocationState& st
 void DebugInfo::apply_locations(std::ostream& output, const LocationState& state) {
     if (state == located_) return;
     // Changes with no instruction between them share a label.
-    if (instruction_since_label_ || location_label_.empty()) {
+    if (instruction_since_label_ || location_label_.label.empty()) {
         location_label_ = place_label(output);
         instruction_since_label_ = false;
     }
     const auto close = [&](std::uint32_t variable) {
         const auto found = open_.find(variable);
         if (found == open_.end()) return;
-        if (found->second.first != location_label_) {
+        if (found->second.first.label != location_label_.label) {
             placements_[variable].push_back(
                 {{found->second.first, location_label_}, found->second.second});
         }
@@ -868,7 +873,7 @@ void DebugInfo::split_function(std::ostream& output, std::string cold_symbol) {
         placements_[variable].push_back({{open.first, hot_end_}, open.second});
     open_.clear();
     located_.clear();
-    location_label_.clear();
+    location_label_ = {};
     instruction_since_label_ = true;
     writing_.reset();
     last_row_.reset();
@@ -878,19 +883,20 @@ void DebugInfo::split_function(std::ostream& output, std::string cold_symbol) {
 std::string DebugInfo::end_function(hir::FunctionId function, std::string symbol,
                                     bool frame) {
     auto end = assembly_local_prefix(format_) + "cross.debug.end." + hir::label_stem(module_.function(function));
-    for (const auto site : open_sites_) site_ranges_[site].back().end = end;
+    const CodePosition end_position{end, instruction_};
+    for (const auto site : open_sites_) site_ranges_[site].back().end = end_position;
     open_sites_.clear();
     for (auto& [variable, open] : open_)
-        placements_[variable].push_back({{open.first, end}, open.second});
+        placements_[variable].push_back({{open.first, end_position}, open.second});
     open_.clear();
     located_.clear();
     writing_.reset();
-    functions_.push_back({function, std::move(symbol), end, std::move(hot_end_),
+    functions_.push_back({function, std::move(symbol), end, std::move(hot_end_.label),
                           std::move(cold_symbol_), frame,
                           std::move(homes_), std::move(parameter_homes_),
                           frame ? base_ : std::nullopt, std::move(site_ranges_),
                           std::move(placements_)});
-    hot_end_.clear();
+    hot_end_ = {};
     cold_symbol_.clear();
     homes_.clear();
     parameter_homes_.clear();
@@ -910,9 +916,9 @@ std::string DebugInfo::finish(std::string assembly) {
     // A split function's code is its hot part and its cold part.
     const auto code_ranges = [](const Function& function) {
         if (function.cold_symbol.empty())
-            return std::vector<Range>{{function.symbol, function.end_label}};
-        return std::vector<Range>{{function.symbol, function.hot_end},
-                                  {function.cold_symbol, function.end_label}};
+            return std::vector<Range>{{{function.symbol}, {function.end_label}}};
+        return std::vector<Range>{{{function.symbol}, {function.hot_end}},
+                                  {{function.cold_symbol}, {function.end_label}}};
     };
 
     Die unit{dw::tag_compile_unit, {}, {}};
@@ -1018,13 +1024,27 @@ std::string DebugInfo::finish(std::string assembly) {
     // A variable whose place changes has a list in .debug_loclists.
     std::vector<std::pair<std::string, std::vector<std::pair<Range, std::vector<std::uint8_t>>>>>
         location_lists;
-    const auto add_placements = [&](Die& die, const Function& function, std::uint32_t variable) {
+    const auto add_placements = [&](Die& die, const Function& function, std::uint32_t variable,
+                                    const std::vector<Range>* scope = nullptr) {
         const auto found = function.placements.find(variable);
         if (found == function.placements.end()) return false;
         std::vector<std::pair<Range, std::vector<std::uint8_t>>> entries;
         for (const auto& placement : found->second) {
             auto bytes = location_bytes(function, placement.location);
-            if (!bytes.empty()) entries.emplace_back(placement.range, std::move(bytes));
+            if (bytes.empty()) continue;
+            if (!scope) {
+                entries.emplace_back(placement.range, std::move(bytes));
+                continue;
+            }
+            const auto& range = placement.range;
+            auto at = std::lower_bound(scope->begin(), scope->end(), range.begin.instruction,
+                [](const Range& part, std::size_t instruction) { return part.end.instruction <= instruction; });
+            for (; at != scope->end() && at->begin.instruction < range.end.instruction; ++at) {
+                const auto& begin = at->begin.instruction > range.begin.instruction ? at->begin : range.begin;
+                const auto& end = at->end.instruction < range.end.instruction ? at->end : range.end;
+                if (begin.instruction < end.instruction)
+                    entries.emplace_back(Range{begin, end}, bytes);
+            }
         }
         if (entries.empty()) return false;
         auto label = writer.label("loc." + std::to_string(location_lists.size()));
@@ -1052,9 +1072,9 @@ std::string DebugInfo::finish(std::string assembly) {
     const auto add_ranges = [&](Die& die, const std::vector<Range>& ranges) {
         if (ranges.size() == 1) {
             const auto& range = ranges.front();
-            die.attributes.push_back({dw::at_low_pc, dw::form_addr, writer.address(range.begin)});
+            die.attributes.push_back({dw::at_low_pc, dw::form_addr, writer.address(range.begin.label)});
             die.attributes.push_back({dw::at_high_pc, dw::form_data4,
-                                      "\t.4byte " + range.end + '-' + range.begin + '\n'});
+                                      "\t.4byte " + range.end.label + '-' + range.begin.label + '\n'});
             return;
         }
         auto label = writer.label("ranges." + std::to_string(range_lists.size()));
@@ -1065,6 +1085,25 @@ std::string DebugInfo::finish(std::string assembly) {
     // The abstract instance of each inlined function, which its inlined
     // copies name as their origin.
     std::unordered_map<std::uint32_t, std::string> abstracts;
+    std::unordered_map<std::uint32_t, std::map<std::uint32_t, const mir::DebugVariable*>> inline_locals;
+    if (entry.variables) {
+        for (const auto& body : managed_.functions) {
+            for (const auto& variable : body.debug_variables) {
+                if (!variable.inline_site || variable.parameter) continue;
+                const auto callee = body.inline_sites[variable.inline_site->value].callee;
+                inline_locals[callee.value].try_emplace(variable.origin, &variable);
+            }
+        }
+    }
+    const auto abstract_variable = [&](hir::FunctionId callee, std::uint32_t index) {
+        return writer.label("abstract." + std::to_string(callee.value) + ".var." + std::to_string(index));
+    };
+    const auto describe_variable = [&](Die& die, const std::string& name,
+                                       SourceLocation location, hir::TypeId type) {
+        die.attributes.push_back({dw::at_name, dw::form_strp, writer.string(name)});
+        add_declaration(die, location);
+        add_type(die, type);
+    };
     const auto abstract = [&](hir::FunctionId callee) {
         if (const auto found = abstracts.find(callee.value); found != abstracts.end())
             return found->second;
@@ -1077,14 +1116,20 @@ std::string DebugInfo::finish(std::string assembly) {
         add_identity(die, entity, name);
         die.attributes.push_back({dw::at_inline, dw::form_data1,
                                   "\t.byte " + std::to_string(dw::inl_inlined) + '\n'});
-        for (const auto& parameter : entity.parameters) {
-            if (!entry.variables) break;
-            Die item{dw::tag_formal_parameter, {}, {}};
-            item.attributes.push_back({dw::at_name, dw::form_strp,
-                                       writer.string(parameter.name)});
-            add_declaration(item, parameter.location);
-            add_type(item, parameter.type);
-            die.children.push_back(std::move(item));
+        if (entry.variables) {
+            for (std::uint32_t index = 0; index < entity.parameters.size(); ++index) {
+                const auto& parameter = entity.parameters[index];
+                Die item{dw::tag_formal_parameter, {}, {}, abstract_variable(callee, index)};
+                describe_variable(item, parameter.name, parameter.location, parameter.type);
+                die.children.push_back(std::move(item));
+            }
+            if (const auto found = inline_locals.find(callee.value); found != inline_locals.end()) {
+                for (const auto& [index, variable] : found->second) {
+                    Die item{dw::tag_variable, {}, {}, abstract_variable(callee, index)};
+                    describe_variable(item, variable->name, variable->location, variable->type);
+                    die.children.push_back(std::move(item));
+                }
+            }
         }
         abstracts.emplace(callee.value, die.label);
         auto label = die.label;
@@ -1114,6 +1159,24 @@ std::string DebugInfo::finish(std::string assembly) {
             }
             entries[index] = std::move(item);
             (site.parent ? nested[site.parent->value] : outermost).push_back(index);
+        }
+        if (entry.variables) {
+            const auto used = used_slots(body);
+            for (std::uint32_t index = 0; index < body.debug_variables.size(); ++index) {
+                const auto& variable = body.debug_variables[index];
+                if (!variable.inline_site) continue;
+                const auto site = variable.inline_site->value;
+                if (!entries[site]) continue;
+                const auto tag = variable.parameter ? dw::tag_formal_parameter : dw::tag_variable;
+                Die child{tag, {}, {}};
+                child.attributes.push_back({dw::at_abstract_origin, dw::form_ref4,
+                    writer.reference(abstract_variable(sites[site].callee, variable.origin))});
+                if (variable.slot && used[variable.slot->value])
+                    add_home(child, function, body.slots[variable.slot->value]);
+                else
+                    (void)add_placements(child, function, index, &function.sites[site]);
+                entries[site]->children.push_back(std::move(child));
+            }
         }
         // A site's parent precedes it, so its children are complete first.
         for (auto index = entries.size(); index-- > 0;) {
@@ -1145,7 +1208,7 @@ std::string DebugInfo::finish(std::string assembly) {
             std::vector<std::optional<std::uint32_t>> parameter_variables(entity.parameters.size());
             for (std::uint32_t index = 0; variables && index < variables->size(); ++index) {
                 const auto parameter = (*variables)[index].parameter;
-                if (parameter && *parameter < parameter_variables.size())
+                if (!(*variables)[index].inline_site && parameter && *parameter < parameter_variables.size())
                     parameter_variables[*parameter] = index;
             }
             const auto held_slot = [&](const mir::DebugVariable& variable) -> const mir::ManagedSlot* {
@@ -1191,7 +1254,7 @@ std::string DebugInfo::finish(std::string assembly) {
             if (variables && !variables->empty()) {
                 for (std::uint32_t index = 0; index < variables->size(); ++index) {
                     const auto& local = (*variables)[index];
-                    if (local.parameter) continue;
+                    if (local.parameter || local.inline_site) continue;
                     Die item{dw::tag_variable, {}, {}};
                     item.attributes.push_back({dw::at_name, dw::form_strp,
                                                writer.string(local.name)});
@@ -1279,8 +1342,8 @@ std::string DebugInfo::finish(std::string assembly) {
         const auto list = [&](const std::vector<Range>& ranges) {
             for (const auto& range : ranges) {
                 sections << "\t.byte " << dw::rle_start_length << '\n'
-                         << writer.address(range.begin) << "\t.uleb128 "
-                         << range.end << '-' << range.begin << '\n';
+                         << writer.address(range.begin.label) << "\t.uleb128 "
+                         << range.end.label << '-' << range.begin.label << '\n';
             }
             sections << "\t.byte " << dw::rle_end_of_list << '\n';
         };
@@ -1308,8 +1371,8 @@ std::string DebugInfo::finish(std::string assembly) {
             sections << label << ":\n";
             for (const auto& [range, bytes] : entries) {
                 sections << "\t.byte " << dw::lle_start_length << '\n'
-                         << writer.address(range.begin) << "\t.uleb128 "
-                         << range.end << '-' << range.begin << '\n';
+                         << writer.address(range.begin.label) << "\t.uleb128 "
+                         << range.end.label << '-' << range.begin.label << '\n';
                 sections << expression(bytes);
             }
             sections << "\t.byte " << dw::lle_end_of_list << '\n';

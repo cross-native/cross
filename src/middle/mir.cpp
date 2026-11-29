@@ -10949,6 +10949,33 @@ std::vector<BlockId> inline_call(ManagedFunction& caller, BlockId site,
         terminator.effect = *effect_map[terminator.effect.value];
         return terminator;
     };
+    // The call's continuation takes the assignments after the call along
+    // with their anchors. A binding immediately after the call follows
+    // the inlined return, even if the call itself was its nearest anchor.
+    std::vector<std::size_t> continuation_bindings;
+    if (!caller.debug_bindings.empty()) {
+        const auto& values = caller.blocks[site.value].values;
+        const auto after_call = values.begin() + static_cast<std::ptrdiff_t>(position);
+        for (std::size_t index = 0; index < caller.debug_bindings.size(); ++index) {
+            auto& binding = caller.debug_bindings[index];
+            if (binding.block != site || binding.after.empty()) continue;
+            for (const auto anchor : binding.after) {
+                const auto found = std::find(values.begin(), values.end(), anchor);
+                if (found == values.end()) continue;
+                if (found >= after_call) continuation_bindings.push_back(index);
+                break;
+            }
+        }
+    }
+    const auto variable_base = static_cast<std::uint32_t>(caller.debug_variables.size());
+    for (std::uint32_t index = 0; index < callee.debug_variables.size(); ++index) {
+        auto variable = callee.debug_variables[index];
+        if (!variable.inline_site) variable.origin = index;
+        variable.inline_site = inlined_site(variable.inline_site);
+        if (variable.slot) variable.slot = SlotId{slot_base + variable.slot->value};
+        caller.debug_variables.push_back(std::move(variable));
+    }
+
     std::vector<ValueId> rest;
     ManagedTerminator continuation;
     {
@@ -10958,6 +10985,22 @@ std::vector<BlockId> inline_call(ManagedFunction& caller, BlockId site,
         continuation = std::move(block.terminator);
         block.values.resize(position);
         block.values.insert(block.values.end(), prefix.begin(), prefix.end());
+        for (const auto& binding : callee.debug_bindings) {
+            DebugBinding copy{DebugVariableId{variable_base + binding.variable.value},
+                              binding.value ? value_map[binding.value->value] : std::nullopt,
+                              block_map[binding.block.value], {}, {}};
+            const auto copy_anchors = [&](const std::vector<ValueId>& from, std::vector<ValueId>& to) {
+                for (const auto anchor : from) {
+                    if (callee.values[anchor.value].kind != ValueKind::Parameter && value_map[anchor.value])
+                        to.push_back(*value_map[anchor.value]);
+                }
+            };
+            copy_anchors(binding.after, copy.after);
+            copy_anchors(binding.before, copy.before);
+            if (binding.block == callee.entry && copy.after.empty() && !block.values.empty())
+                copy.after.push_back(block.values.back());
+            caller.debug_bindings.push_back(std::move(copy));
+        }
         for (const auto id : entry.values) {
             if (callee.values[id.value].kind != ValueKind::Parameter)
                 block.values.push_back(*value_map[id.value]);
@@ -11026,6 +11069,14 @@ std::vector<BlockId> inline_call(ManagedFunction& caller, BlockId site,
     }
     {
         auto& block = caller.blocks[join.value];
+        for (const auto index : continuation_bindings) {
+            auto& binding = caller.debug_bindings[index];
+            binding.block = join;
+            std::erase_if(binding.after, [&](ValueId id) {
+                return std::find(rest.begin(), rest.end(), id) == rest.end();
+            });
+            if (!block.values.empty()) binding.after.push_back(block.values.back());
+        }
         block.values.insert(block.values.end(), rest.begin(), rest.end());
         block.terminator = continuation;
     }
