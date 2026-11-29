@@ -58,7 +58,25 @@ std::uint64_t floating_mask(double value) {
 
 extern "C" CROSS_ABI std::uint64_t raw_jump_entry();
 
+extern "C" CROSS_ABI double entry_u32_to_f64(std::uint32_t);
+extern "C" CROSS_ABI float entry_u64_to_f32(std::uint64_t);
+extern "C" CROSS_ABI std::uint64_t entry_f64_to_u64(double);
+extern "C" CROSS_ABI std::int32_t entry_f32_to_i32(float);
+extern "C" CROSS_ABI double entry_f32_to_f64(float);
+extern "C" CROSS_ABI float entry_f64_to_f32(double);
+extern "C" CROSS_ABI float entry_i8_to_f32(std::int8_t);
+
+extern "C" CROSS_ABI double raw_mixed_entry(std::uint32_t, float);
+
 int main() {
+    if (raw_mixed_entry(0xffffffffu, 0.5f) != 4294967295.5 || raw_mixed_entry(0, 1.0f) != 0) return 75;
+    if (entry_u32_to_f64(0xffffffffu) != static_cast<double>(0xffffffffu)) return 72;
+    if (entry_u64_to_f32(UINT64_C(0xc000000000123455)) != static_cast<float>(UINT64_C(0xc000000000123455))) return 72;
+    if (entry_f64_to_u64(0x1.fffffffffffp63) != static_cast<std::uint64_t>(0x1.fffffffffffp63)) return 72;
+    if (entry_f32_to_i32(-123.75f) != static_cast<std::int32_t>(-123.75f)) return 72;
+    if (entry_f32_to_f64(-0.125f) != static_cast<double>(-0.125f)) return 72;
+    if (entry_f64_to_f32(1.000000199) != static_cast<float>(1.000000199)) return 72;
+    if (entry_i8_to_f32(-119) != static_cast<float>(-119)) return 72;
     if (raw_jump_entry() != 142) return 71;
     constexpr std::uint64_t input = UINT64_C(0xfedcba9876543210);
     if (raw_inline_mix_entry(input) != mix(input) ||

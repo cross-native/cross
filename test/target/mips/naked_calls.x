@@ -100,10 +100,20 @@ global u32 jump_register(in label dest "a0") -> "v0" {
     goto dest;
 }
 
+[[raw_inline]] static f64 convert_unsigned(in u32 word) { return (f64)word; }
+[[naked, clobber("t0", "t1", "f2", "f3", "f4", "f5", "f6", "f7")]]
+static f64 as_double(in u32 word "a0") -> "f0" {
+    register f64 result "f0";
+    register u32 link "ra";
+    result = convert_unsigned(word);
+    $::_jr(link);
+}
+
 global volatile u32 seed = 37u32;
 
 global u32 test_entry() {
     if (jump_to_resume(alternate::resume) != 71u32 || jump_register(alternate::resume) != 71u32) return 14u32;
+    if (as_double(0xffffffffu32) != 4294967295.0f64) return 21u32;
     const u32 kept = seed * 3u32;
     const f32 scale = (f32)seed;
     if (sign_class(-5i32) != 1u32) return 1u32;

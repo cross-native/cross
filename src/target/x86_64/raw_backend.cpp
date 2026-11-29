@@ -1807,9 +1807,17 @@ private:
                type_bits(type) <= 64;
     }
 
+    static TypePtr floating_common_type(const TypePtr& left, const TypePtr& right) {
+        if (!raw_scalar_float_type(left)) return raw_scalar_float_type(right) ? right : TypePtr{};
+        if (!raw_scalar_float_type(right)) return left;
+        return type_bits(left) >= type_bits(right) ? left : right;
+    }
+
     TypePtr expression_type(const Expr& expression,
                             const TypePtr& fallback = {}) const {
         const auto& source = unparenthesized(expression);
+        if (source.kind == Expr::Kind::Integer && source.evaluated_integer)
+            return builtin_type(source.evaluated_integer->type);
         if (source.kind == Expr::Kind::Floating) {
             if (source.evaluated_floating) {
                 return builtin_type(source.evaluated_floating->type);
@@ -1851,7 +1859,10 @@ private:
         if (source.kind == Expr::Kind::Binary && source.left &&
             !comparison_operator(source.text) && source.text != "&&" &&
             source.text != "||") {
-            return expression_type(*source.left, fallback);
+            const auto left = expression_type(*source.left, fallback);
+            const auto right = source.right ? expression_type(*source.right) : TypePtr{};
+            if (const auto floating = floating_common_type(left, right)) return floating;
+            return left;
         }
         return fallback;
     }
@@ -2167,14 +2178,6 @@ private:
                                         *prepared_source, location);
         }
         const auto& source = unparenthesized(right);
-        const auto source_type = expression_type(source, type);
-        if (is_floating(source_type) &&
-            (!raw_scalar_float_type(source_type) ||
-             source_type->builtin != type->builtin)) {
-            diagnostics_.error(source.location,
-                               "raw-compatible mixed floating arithmetic requires a legalized conversion");
-            return false;
-        }
         if (source.kind == Expr::Kind::Name) {
             const auto found = bindings_.find(name_key(source));
             const auto found_type = binding_types_.find(name_key(source));
@@ -2301,14 +2304,6 @@ private:
             return emitted;
         }
         if (source.kind == Expr::Kind::Binary && source.left && source.right) {
-            const auto left_type = expression_type(*source.left, type);
-            if (is_floating(left_type) &&
-                (!raw_scalar_float_type(left_type) ||
-                 left_type->builtin != type->builtin)) {
-                diagnostics_.error(source.left->location,
-                                   "raw-compatible mixed floating arithmetic requires a legalized conversion");
-                return false;
-            }
             const RegisterEntry* preserved = nullptr;
             if (expression_reads_storage(*source.right, destination.storage) &&
                 !direct_name_uses_storage(*source.left,
@@ -2377,10 +2372,124 @@ private:
         return false;
     }
 
+    bool integer_to_float(const RegisterEntry& input, const TypePtr& from,
+                          const RegisterEntry& result, const TypePtr& to,
+                          SourceLocation location) {
+        const auto convert = scalar_float_name(to, "$::_cvtsi2ss", "$::_cvtsi2sd");
+        const bool sign = signed_integer_type(from);
+        if (input.bits == 64 && !sign) {
+            const auto low = new_block(location), high = new_block(location);
+            const auto odd = new_block(location), scaled = new_block(location), done = new_block(location);
+            const auto* half = acquire_scratch(from, location, "unsigned conversion");
+            if (!half) return false;
+            bool ok = emit_binary_immediate("$::_cmp", input, 0, location) &&
+                terminate_condition("$::_jl", high, low, location);
+            enter_block(low);
+            ok &= emit_binary_register(convert, result, input, location) && terminate_jump(done, location);
+            enter_block(high);
+            // Round the discarded bit into the low bit before converting half.
+            ok &= emit_register_move(*half, input, location) &&
+                emit_binary_immediate("$::_shr", *half, 1, location) &&
+                terminate_condition("$::_jb", odd, scaled, location);
+            enter_block(odd);
+            ok &= emit_binary_immediate("$::_or", *half, 1, location) && terminate_jump(scaled, location);
+            enter_block(scaled);
+            ok &= emit_binary_register(convert, result, *half, location) &&
+                emit_binary_register(scalar_float_name(to, "$::_addss", "$::_addsd"), result, result, location) &&
+                terminate_jump(done, location);
+            enter_block(done);
+            release_scratch(half);
+            return ok;
+        }
+        if (input.bits == 64 || (input.bits == 32 && sign))
+            return emit_binary_register(convert, result, input, location);
+        const auto* wide = acquire_scratch(builtin_type(input.bits == 32 ? BuiltinType::I64 : BuiltinType::I32),
+                                           location, "integer conversion");
+        const bool ok = wide && emit_integer_extension(*wide, input, sign, location) &&
+            emit_binary_register(convert, result, *wide, location);
+        release_scratch(wide);
+        return ok;
+    }
+
+    bool float_to_integer(const RegisterEntry& input, const TypePtr& from,
+                          const RegisterEntry& result, const TypePtr& to,
+                          SourceLocation location) {
+        const auto convert = scalar_float_name(from, "$::_cvttss2si", "$::_cvttsd2si");
+        if (result.bits != 64 || signed_integer_type(to)) {
+            const auto width = result.bits == 32 && !signed_integer_type(to) ? 64U :
+                               std::max(32U, result.bits);
+            return emit_binary_register(convert, *integer_storage_view(result.storage, width), input, location);
+        }
+        const auto* temp = acquire_scratch(from, location, "unsigned conversion");
+        if (!temp) return false;
+        const bool single = from->builtin == BuiltinType::F32;
+        const auto* bits = integer_storage_view(result.storage, single ? 32 : 64);
+        const auto load = [&](std::uint64_t value) {
+            return emit_integer_constant(*bits, value, location) &&
+                emit_binary_register(single ? "$::_movd" : "$::_movq", *temp, *bits, location);
+        };
+        const auto low = new_block(location), high = new_block(location), done = new_block(location);
+        bool ok = load(single ? 0x5f000000ULL : 0x43e0000000000000ULL) &&
+            emit_binary_register(single ? "$::_ucomiss" : "$::_ucomisd", input, *temp, location) &&
+            terminate_condition("$::_jae", high, low, location);
+        enter_block(low);
+        ok &= emit_binary_register(convert, result, input, location) && terminate_jump(done, location);
+        enter_block(high);
+        ok &= load(single ? 0xdf000000ULL : 0xc3e0000000000000ULL) &&
+            emit_binary_register(single ? "$::_addss" : "$::_addsd", *temp, input, location) &&
+            emit_binary_register(convert, result, *temp, location) &&
+            emit_binary_immediate("$::_bts", result, 63, location) && terminate_jump(done, location);
+        enter_block(done);
+        release_scratch(temp);
+        return ok;
+    }
+
+    bool lower_float_conversion(const Expr& value, const TypePtr& from,
+                                const RegisterEntry& result, const TypePtr& to) {
+        if (to->kind == Type::Kind::Builtin && to->builtin == BuiltinType::Bool)
+            return lower_inline_boolean(value, result, to);
+        const RegisterEntry* input = nullptr;
+        const RegisterEntry* scratch = nullptr;
+        if (value.kind == Expr::Kind::Name) {
+            const auto found = bindings_.find(name_key(value));
+            if (found != bindings_.end()) input = storage_view(found->second->storage, from);
+        }
+        if (!input) {
+            scratch = acquire_scratch(from, value.location, "conversion operand");
+            if (!scratch || !lower_inline_value(value, *scratch, from)) {
+                release_scratch(scratch);
+                return false;
+            }
+            input = scratch;
+        }
+        bool ok;
+        if (!raw_scalar_float_type(from)) {
+            ok = integer_to_float(*input, from, result, to, value.location);
+        } else if (!raw_scalar_float_type(to)) {
+            ok = float_to_integer(*input, from, result, to, value.location);
+        } else {
+            ok = emit_binary_register(scalar_float_name(from, "$::_cvtss2sd", "$::_cvtsd2ss"),
+                                      result, *input, value.location);
+        }
+        release_scratch(scratch);
+        return ok;
+    }
+
     bool lower_inline_value(const Expr& expression,
                             const RegisterEntry& destination,
                             const TypePtr& type) {
         const auto& source = unparenthesized(expression);
+        const bool cast = source.kind == Expr::Kind::Cast && source.left && source.type &&
+            source.type->kind == type->kind && source.type->builtin == type->builtin;
+        const auto& value = cast ? unparenthesized(*source.left) : source;
+        const auto from = expression_type(value);
+        if (from && (raw_scalar_float_type(from) || raw_scalar_float_type(type)) &&
+            (raw_scalar_float_type(from) || raw_integer_type(from)) &&
+            (raw_scalar_float_type(type) || raw_integer_type(type)) &&
+            (from->kind != type->kind || from->builtin != type->builtin))
+            return lower_float_conversion(value, from, destination, type);
+        if (cast && raw_scalar_float_type(type))
+            return lower_inline_value(value, destination, type);
         if (raw_scalar_float_type(type)) {
             return lower_inline_float_value(source, destination, type);
         }
@@ -3079,18 +3188,14 @@ private:
         const Expr* left = &unparenthesized(*expression.left);
         const Expr* right = &unparenthesized(*expression.right);
         auto operation = std::string_view(expression.text);
-        auto comparison_type = expression_type(*left, expression_type(*right));
-        if (raw_scalar_float_type(comparison_type)) {
-            const auto right_type = expression_type(*right);
-            if (is_floating(right_type) &&
-                right_type->builtin != comparison_type->builtin) {
-                diagnostics_.error(expression.location,
-                                   "raw-compatible mixed f32/f64 comparison requires an explicit legalized conversion");
-                return false;
-            }
+        const auto lhs_type = expression_type(*left);
+        const auto rhs_type = expression_type(*right);
+        auto comparison_type = floating_common_type(lhs_type, rhs_type);
+        if (comparison_type) {
             const RegisterEntry* left_register = nullptr;
             const RegisterEntry* left_scratch = nullptr;
-            if (left->kind == Expr::Kind::Name) {
+            if (left->kind == Expr::Kind::Name && raw_scalar_float_type(lhs_type) &&
+                lhs_type->builtin == comparison_type->builtin) {
                 const auto found = bindings_.find(name_key(*left));
                 if (found != bindings_.end()) left_register = found->second;
             }
@@ -3107,7 +3212,8 @@ private:
             }
             const RegisterEntry* right_register = nullptr;
             const RegisterEntry* right_scratch = nullptr;
-            if (right->kind == Expr::Kind::Name) {
+            if (right->kind == Expr::Kind::Name && raw_scalar_float_type(rhs_type) &&
+                rhs_type->builtin == comparison_type->builtin) {
                 const auto found = bindings_.find(name_key(*right));
                 if (found != bindings_.end()) right_register = found->second;
             }

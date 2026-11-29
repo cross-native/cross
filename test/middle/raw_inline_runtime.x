@@ -347,3 +347,93 @@ global u64 jump_register(in label dest "r9") -> "rax" {
 }
 
 global u64 raw_jump_entry() { return raw_jump(raw_alternate::resume) + jump_register(raw_alternate::resume); }
+
+[[raw_inline]] static f64 convert_u32_to_f64(in u32 value) { return (f64)value; }
+
+[[naked, clobber("r10", "r11", "xmm2", "flags")]]
+static f64 raw_u32_to_f64(in u32 value "edi") -> "xmm0" {
+    register f64 result "xmm0";
+    result = convert_u32_to_f64(value);
+    $::_ret();
+}
+
+global f64 entry_u32_to_f64(in u32 value) { return raw_u32_to_f64(value); }
+
+[[raw_inline]] static f32 convert_u64_to_f32(in u64 value) { return (f32)value; }
+
+[[naked, clobber("r10", "r11", "xmm2", "flags")]]
+static f32 raw_u64_to_f32(in u64 value "rdi") -> "xmm0" {
+    register f32 result "xmm0";
+    result = convert_u64_to_f32(value);
+    $::_ret();
+}
+
+global f32 entry_u64_to_f32(in u64 value) { return raw_u64_to_f32(value); }
+
+[[raw_inline]] static u64 convert_f64_to_u64(in f64 value) { return (u64)value; }
+
+[[naked, clobber("r10", "r11", "xmm2", "flags")]]
+static u64 raw_f64_to_u64(in f64 value "xmm0") -> "rax" {
+    register u64 result "rax";
+    result = convert_f64_to_u64(value);
+    $::_ret();
+}
+
+global u64 entry_f64_to_u64(in f64 value) { return raw_f64_to_u64(value); }
+
+[[raw_inline]] static i32 convert_f32_to_i32(in f32 value) { return (i32)value; }
+
+[[naked, clobber("r10", "r11", "xmm2", "flags")]]
+static i32 raw_f32_to_i32(in f32 value "xmm0") -> "eax" {
+    register i32 result "eax";
+    result = convert_f32_to_i32(value);
+    $::_ret();
+}
+
+global i32 entry_f32_to_i32(in f32 value) { return raw_f32_to_i32(value); }
+
+[[raw_inline]] static f64 convert_f32_to_f64(in f32 value) { return (f64)value; }
+
+[[naked, clobber("r10", "r11", "xmm2", "flags")]]
+static f64 raw_f32_to_f64(in f32 value "xmm0") -> "xmm1" {
+    register f64 result "xmm1";
+    result = convert_f32_to_f64(value);
+    $::_ret();
+}
+
+global f64 entry_f32_to_f64(in f32 value) { return raw_f32_to_f64(value); }
+
+[[raw_inline]] static f32 convert_f64_to_f32(in f64 value) { return (f32)value; }
+
+[[naked, clobber("r10", "r11", "xmm2", "flags")]]
+static f32 raw_f64_to_f32(in f64 value "xmm0") -> "xmm1" {
+    register f32 result "xmm1";
+    result = convert_f64_to_f32(value);
+    $::_ret();
+}
+
+global f32 entry_f64_to_f32(in f64 value) { return raw_f64_to_f32(value); }
+
+[[raw_inline]] static f32 convert_i8_to_f32(in i8 value) { return (f32)value; }
+
+[[naked, clobber("r10", "r11", "xmm2", "flags")]]
+static f32 raw_i8_to_f32(in i8 value "dil") -> "xmm0" {
+    register f32 result "xmm0";
+    result = convert_i8_to_f32(value);
+    $::_ret();
+}
+
+global f32 entry_i8_to_f32(in i8 value) { return raw_i8_to_f32(value); }
+
+[[raw_inline]] static f64 mixed_sum(in u32 n, in f32 fraction) {
+    if (n < fraction) return 0.0f64;
+    return (f64)n + fraction;
+}
+
+[[naked, clobber("r10", "xmm2", "xmm3", "flags")]]
+global f64 raw_mixed(in u32 n "edi", in f32 fraction "xmm0") -> "xmm1" {
+    register f64 result "xmm1";
+    result = mixed_sum(n, fraction);
+    $::_ret();
+}
+global f64 raw_mixed_entry(in u32 n, in f32 fraction) { return raw_mixed(n, fraction); }

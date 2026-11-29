@@ -321,7 +321,8 @@ or `inout` parameters.
 
 `[[naked]]` functions can inline `[[raw_inline]]` functions whose locals,
 control flow, pointer accesses, and integer, `f32`, and `f64` operations fit
-in the naked function's bound registers and declared clobbers. Both can read,
+in the naked function's bound registers and declared clobbers. Scalar casts
+between these integer and floating types use the same register budget. Both can read,
 write, and take the address of a static-duration object: one at a fixed
 address through its sign-extended 32-bit absolute address, any other relative
 to `%rip`. A thread-local object, a fixed address outside that range, an
