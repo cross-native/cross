@@ -8,6 +8,8 @@ typedef u32 wide_u32 [[aligned(16)]];
 typedef wide_u32 wider_u32 [[aligned(32)]];
 typedef wider_u32 kept_u32 [[aligned(8)]];
 typedef u64 natural_u64 [[aligned(4)]];
+typedef natural_u64 inherited_u64;
+typedef inherited_u64 byte_request [[aligned(1)]];
 typedef u8 line_u8 [[aligned(64)]];
 typedef u8 *padded_pointer [[aligned(16)]];
 typedef u32 row4[4] [[aligned(32)]];
@@ -28,6 +30,8 @@ $::static_assert(sizeof(wide_u32) == 16uptr && $::alignof(wide_u32) == 16uptr, "
 $::static_assert(sizeof(wider_u32) == 32uptr && $::alignof(wider_u32) == 32uptr, "chain");
 $::static_assert(sizeof(kept_u32) == 32uptr && $::alignof(kept_u32) == 32uptr, "largest request");
 $::static_assert(sizeof(natural_u64) == 8uptr && $::alignof(natural_u64) == 4uptr, "lowered");
+$::static_assert($::alignof(byte_request) == 4uptr && sizeof(byte_request[2]) == 16uptr,
+                 "a later byte request keeps the inherited subnatural alignment");
 $::static_assert(sizeof(line_u8) == 64uptr && $::alignof(line_u8) == 64uptr, "byte");
 $::static_assert(sizeof(padded_pointer) == 16uptr && $::alignof(padded_pointer) == 16uptr, "pointer");
 $::static_assert(sizeof(row4) == 32uptr && $::alignof(row4) == 32uptr, "array type");
