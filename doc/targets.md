@@ -568,7 +568,8 @@ costs it does not, so conditional assignments keep their branches unless
 `-fif-conversion-limit` asks for selects or a CPU model's branches cost
 more.
 
-Release 6 CPUs (`mips32r6`, `mips64r6`, `i6400`, `i6500`, and `p6600`) have
+Release 6 CPUs (`mips32r6`, `mips32r6-generic`, `mips64r6`, `i6400`, `i6500`,
+and `p6600`) have
 the Release 2 instructions but no branch-likely, conditional-move, HI/LO,
 `c.cond.fmt`, or unaligned word instructions. They multiply and divide with
 `mul`, `muh`, `mulu`, `muhu`, `div`, `mod`, `divu`, `modu`, and their `d`
@@ -592,10 +593,11 @@ The `r2000`, `r3000`, `r6000`, `r4000`, `r4400`, `r4600`, and `vr4300`
 entries give those CPUs' multiply and divide cycle counts, all but `r4000`
 and `r4400` also their floating-point ones, and `r2000`, `r3000`, `r4600`,
 and `vr4300` their load latency; the `isa-` entries schedule loads of MIPS
-I, MIPS II, and MIPS32 CPUs as four-cycle operations, and the other CPUs
-take their costs from the entries they inherit. `cc --print-costs` shows the
-costs in effect. A CPU enables the features it implies, and `-m`/`-mno-`
-options adjust them:
+I, MIPS II, and MIPS32 CPUs as four-cycle operations. The generic Release 6
+CPUs and `i6500` use the I6400's scalar scheduling costs, and `p6600` has
+its own load, divide, and floating transfer costs. `cc --print-costs` shows
+the costs in effect. A CPU enables the features it implies, and
+`-m`/`-mno-` options adjust them:
 
 | Option | Effect |
 | --- | --- |

@@ -36,7 +36,7 @@ set(mips_present
     octeon+ octeon2 octeon3 xlp generic mips5 r4010 4010 vr4181 4181 r4181
     rm5200 5200 r5200 rm5230 5230 r5230 rm5231 5231 r5231 rm5261 5261 r5261
     rm5721 5721 r5721 m4kp interaptiv-mr2 25kf r25kf r4k 4000 4k r5900 5900
-    mips32r6 mips64r6 i6400 i6500 p6600)
+    mips32r6 mips32r6-generic mips64r6 i6400 i6500 p6600)
 set(mips_absent)
 set(x86_present
     nocona core2 nehalem corei7 westmere sandybridge corei7-avx ivybridge
@@ -78,7 +78,7 @@ set(mips_spellings
     r20kc=20kc sr71k=sr71000 4010=r4010 4181=vr4181 r4181=vr4181 5200=rm5200
     r5200=rm5200 5230=rm5230 r5230=rm5230 5231=rm5231 r5231=rm5231 5261=rm5261
     r5261=rm5261 5721=rm5721 r5721=rm5721 r25kf=25kf r4k=r4000 4000=r4000
-    4k=r4000 5900=r5900)
+    4k=r4000 5900=r5900 mips32r6-generic=mips32r6)
 set(x86_aliases
     intel=generic corei7=nehalem corei7-avx=sandybridge core-avx-i=ivybridge
     core-avx2=haswell skx=skylake-avx512 emeraldrapids=sapphirerapids
@@ -104,7 +104,8 @@ function(load arch triple)
         if(line MATCHES "^  (cache|memory) ")
             continue()
         endif()
-        if(NOT line MATCHES "^([^ ]+)  (inherits: ([^ ]+(, [^ ]+)*)  )?features: ([^ ]+)  issue_width: ([0-9]+)  (function_alignment: [0-9]+  )?source: shipped:")
+        # A pipeline entry can provide costs without adding ISA features.
+        if(NOT line MATCHES "^([^ ]+)  (inherits: ([^ ]+(, [^ ]+)*)  )?features: ([^ ]*)  issue_width: ([0-9]+)  (function_alignment: [0-9]+  )?source: shipped:")
             message(FATAL_ERROR "malformed --print-cpus line '${line}'")
         endif()
         set(name "${CMAKE_MATCH_1}")

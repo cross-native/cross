@@ -1406,14 +1406,94 @@ cpu "mips64r5" {
     inherits = "mips64r2";
 }
 
+# Scalar reservations from GCC 16, gcc/config/mips/i6400.md.
+# GCC tunes both generic Release 6 ISA names for I6400.
+cpu "pipeline-i6400" {
+    architecture = "mips";
+    issue_width = 2;
+    instruction "lb" { latency = 3; }
+    instruction "lbu" { latency = 3; }
+    instruction "lh" { latency = 3; }
+    instruction "lhu" { latency = 3; }
+    instruction "lw" { latency = 3; }
+    instruction "lwu" { latency = 3; }
+    instruction "ld" { latency = 3; }
+    instruction "ll" { latency = 3; }
+    instruction "lld" { latency = 3; }
+    instruction "lwpc" { latency = 3; }
+    instruction "lwupc" { latency = 3; }
+    instruction "ldpc" { latency = 3; }
+    instruction "lwc1" { latency = 3; }
+    instruction "ldc1" { latency = 3; }
+    instruction "mul" { latency = 4; }
+    instruction "mulu" { latency = 4; }
+    instruction "muh" { latency = 4; }
+    instruction "muhu" { latency = 4; }
+    instruction "dmul" { latency = 4; }
+    instruction "dmulu" { latency = 4; }
+    instruction "dmuh" { latency = 4; }
+    instruction "dmuhu" { latency = 4; }
+    instruction "div" { latency = 32; issue = 32; }
+    instruction "divu" { latency = 32; issue = 32; }
+    instruction "mod" { latency = 32; issue = 32; }
+    instruction "modu" { latency = 32; issue = 32; }
+    instruction "ddiv" { latency = 32; issue = 32; }
+    instruction "ddivu" { latency = 32; issue = 32; }
+    instruction "dmod" { latency = 32; issue = 32; }
+    instruction "dmodu" { latency = 32; issue = 32; }
+    instruction "add.s" { latency = 4; }
+    instruction "add.d" { latency = 4; }
+    instruction "sub.s" { latency = 4; }
+    instruction "sub.d" { latency = 4; }
+    instruction "rint.s" { latency = 4; }
+    instruction "rint.d" { latency = 4; }
+    instruction "mul.s" { latency = 5; }
+    instruction "mul.d" { latency = 5; }
+    instruction "maddf.s" { latency = 8; }
+    instruction "maddf.d" { latency = 8; }
+    instruction "msubf.s" { latency = 8; }
+    instruction "msubf.d" { latency = 8; }
+    instruction "div.s" { latency = 22; issue = 22; }
+    instruction "sqrt.s" { latency = 22; issue = 22; }
+    instruction "div.d" { latency = 30; issue = 30; }
+    instruction "sqrt.d" { latency = 30; issue = 30; }
+    instruction "cmp.un.s" { latency = 2; }
+    instruction "cmp.un.d" { latency = 2; }
+    instruction "cmp.eq.s" { latency = 2; }
+    instruction "cmp.eq.d" { latency = 2; }
+    instruction "cmp.lt.s" { latency = 2; }
+    instruction "cmp.lt.d" { latency = 2; }
+    instruction "cmp.slt.s" { latency = 2; }
+    instruction "cmp.slt.d" { latency = 2; }
+    instruction "cmp.le.s" { latency = 2; }
+    instruction "cmp.le.d" { latency = 2; }
+    instruction "cmp.sle.s" { latency = 2; }
+    instruction "cmp.sle.d" { latency = 2; }
+    instruction "min.s" { latency = 2; }
+    instruction "min.d" { latency = 2; }
+    instruction "max.s" { latency = 2; }
+    instruction "max.d" { latency = 2; }
+    instruction "mina.s" { latency = 2; }
+    instruction "mina.d" { latency = 2; }
+    instruction "maxa.s" { latency = 2; }
+    instruction "maxa.d" { latency = 2; }
+    instruction "class.s" { latency = 2; }
+    instruction "class.d" { latency = 2; }
+}
+
 cpu "mips32r6" {
     architecture = "mips";
-    inherits = ["isa-mips32r6", "fpu-fp64", "fpu-odd-spreg"];
+    inherits = ["isa-mips32r6", "fpu-fp64", "fpu-odd-spreg", "pipeline-i6400"];
+}
+
+cpu "mips32r6-generic" {
+    architecture = "mips";
+    inherits = "mips32r6";
 }
 
 cpu "mips64r6" {
     architecture = "mips";
-    inherits = ["isa-mips64r6", "fpu-fp64", "fpu-odd-spreg"];
+    inherits = ["isa-mips64r6", "fpu-fp64", "fpu-odd-spreg", "pipeline-i6400"];
 }
 
 # MIPS I. The R3000 with the R3010 FPU.
@@ -2180,7 +2260,7 @@ cpu "xlp" {
 }
 
 # MIPS64 Release 6 CPUs; MSA, CRC, and GINV are not modeled. The I6500 is
-# the multi-cluster I6400. Costs: those of mips64r6.
+# the multi-cluster I6400. Both inherit its scalar pipeline costs.
 cpu "i6400" {
     architecture = "mips";
     inherits = "mips64r6";
@@ -2191,9 +2271,51 @@ cpu "i6500" {
     inherits = "i6400";
 }
 
+# Reservations differing from I6400, from GCC 16, gcc/config/mips/p6600.md.
 cpu "p6600" {
     architecture = "mips";
     inherits = "mips64r6";
+    issue_width = 4;
+    instruction "lb" { latency = 4; }
+    instruction "lbu" { latency = 4; }
+    instruction "lh" { latency = 4; }
+    instruction "lhu" { latency = 4; }
+    instruction "lw" { latency = 4; }
+    instruction "lwu" { latency = 4; }
+    instruction "ld" { latency = 4; }
+    instruction "ll" { latency = 4; }
+    instruction "lld" { latency = 4; }
+    instruction "lwpc" { latency = 4; }
+    instruction "lwupc" { latency = 4; }
+    instruction "ldpc" { latency = 4; }
+    instruction "lwc1" { latency = 8; }
+    instruction "ldc1" { latency = 8; }
+    instruction "div" { latency = 8; issue = 5; }
+    instruction "divu" { latency = 8; issue = 5; }
+    instruction "mod" { latency = 8; issue = 5; }
+    instruction "modu" { latency = 8; issue = 5; }
+    instruction "ddiv" { latency = 8; issue = 5; }
+    instruction "ddivu" { latency = 8; issue = 5; }
+    instruction "dmod" { latency = 8; issue = 5; }
+    instruction "dmodu" { latency = 8; issue = 5; }
+    instruction "div.s" { latency = 17; issue = 17; }
+    instruction "sqrt.s" { latency = 17; issue = 17; }
+    instruction "div.d" { latency = 17; issue = 17; }
+    instruction "sqrt.d" { latency = 17; issue = 17; }
+    instruction "abs.s" { latency = 2; }
+    instruction "abs.d" { latency = 2; }
+    instruction "neg.s" { latency = 2; }
+    instruction "neg.d" { latency = 2; }
+    instruction "mov.s" { latency = 2; }
+    instruction "mov.d" { latency = 2; }
+    instruction "sel.s" { latency = 2; }
+    instruction "sel.d" { latency = 2; }
+    instruction "mfc1" { latency = 7; }
+    instruction "mtc1" { latency = 7; }
+    instruction "mfhc1" { latency = 7; }
+    instruction "mthc1" { latency = 7; }
+    instruction "dmfc1" { latency = 7; }
+    instruction "dmtc1" { latency = 7; }
 }
 
 # Other spellings that GCC and GNU as accept.
