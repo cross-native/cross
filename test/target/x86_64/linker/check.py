@@ -73,3 +73,38 @@ if case == "static":
     run(*assemblers[0], "signed.s", "-o", "signed.o")
     run(linker, "--defsym=address=-1", "signed.o", "-o", "signed")
     run(linker, "--defsym=address=0x80000000", "signed.o", "-o", "bad", fails=True)
+
+if case == "tls":
+    # GAS and the integrated assembler both produce LE and IE records.
+    for asm in assemblers:
+        run(*asm, src / "tls.s", "-o", "start.o")
+        for cc in ("gcc", "clang"):
+            if not shutil.which(cc):
+                continue
+            models = [[], ["-fno-plt"], ["-mcmodel=large"]]
+            if cc == "gcc":
+                models.append(["-mtls-dialect=gnu2"])
+            for flags in models:
+                run(cc, "-O2", "-fPIC", *flags, "-c", src / "tls.c", "-o", "tls.o")
+                run(linker, "-r", "start.o", "tls.o", "-o", "combined.o")
+                for ld in [linker, *references]:
+                    # Older LLD versions reject GCC's large-model TLSLD/PLTOFF64 pair.
+                    if ld == "ld.lld" and cc == "gcc" and "-mcmodel=large" in flags:
+                        probe = subprocess.run([ld, "combined.o", "-o", "image"], cwd=work, capture_output=True)
+                        if probe.returncode and b"after R_X86_64_TLSLD" in probe.stderr:
+                            continue
+                    run(ld, "combined.o", "-o", "image")
+                    run(work / "image")
+                    data = (work / "image").read_bytes()
+                    off, = struct.unpack_from("<Q", data, 32)
+                    stride, count = struct.unpack_from("<HH", data, 54)
+                    phdrs = [struct.unpack_from("<II6Q", data, off + i * stride) for i in range(count)]
+                    tls, = [h for h in phdrs if h[0] == 7]
+                    assert tls[5:] == (4, 68, 64), tls
+                    assert data[tls[2]:][:4] == struct.pack("<I", 37)
+                    syms = symbols("image")
+                    assert syms["initialized"] == 0 and syms["empty"] == 64
+    # A reference outside the psABI sequence must still be diagnosed.
+    (work / "bad.s").write_text(".text\n.globl wrong\nwrong: call __tls_get_addr@PLT\n")
+    run(*assemblers[0], "bad.s", "-o", "bad.o")
+    run(linker, "combined.o", "bad.o", "-o", "bad", fails=True)

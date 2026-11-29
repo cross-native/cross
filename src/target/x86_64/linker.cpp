@@ -153,6 +153,7 @@ public:
             store(got_->data, 8 * i, value, 8);
         }
     }
+    void relax_tls(InputSection& section, Diagnostics& diagnostics) const override;
     void relocate(const RelocationContext& view, std::span<std::uint8_t> bytes) const override;
 
 private:
@@ -161,6 +162,106 @@ private:
     std::map<const void*, std::size_t> slots_;
     std::vector<GotEntry> entries_;
 };
+
+// The ABI's same-length TLS transitions leave later symbols and unwind
+// addresses in place. Only consume a call whose relocation names the resolver.
+void X86Linker::relax_tls(InputSection& section, Diagnostics& diagnostics) const {
+    auto& bytes = section.data;
+    auto& relocs = section.relocations;
+    const auto match = [&](std::uint64_t at, std::initializer_list<std::uint8_t> pattern) {
+        return at <= bytes.size() && pattern.size() <= bytes.size() - at &&
+               std::equal(pattern.begin(), pattern.end(), bytes.begin() + at);
+    };
+    for (std::size_t i = 0; i < relocs.size(); ++i) {
+        auto& rel = relocs[i];
+        const auto at = rel.offset;
+        const auto error = [&](std::string_view message) {
+            diagnostics.command_error(section.location(at) + ": " + std::string(message));
+        };
+        if (rel.type == r_x86_64_gottpoff || rel.type == r_x86_64_gotpc32_tlsdesc) {
+            const bool desc = rel.type == r_x86_64_gotpc32_tlsdesc;
+            if (at < 3 || at > bytes.size() || bytes.size() - at < 4 || rel.addend != -4 ||
+                (bytes[at - 3] & 0xfb) != 0x48 || (bytes[at - 1] & 0xc7) != 5 ||
+                (desc ? bytes[at - 2] != 0x8d : (bytes[at - 2] != 0x8b && bytes[at - 2] != 0x03))) {
+                error("invalid RIP-relative TLS instruction");
+                continue;
+            }
+            // movq/lea -> movq $offset,reg; addq -> addq $offset,reg.
+            const bool add = bytes[at - 2] == 0x03;
+            bytes[at - 3] = 0x48 | ((bytes[at - 3] >> 2) & 1);
+            bytes[at - 2] = add ? 0x81 : 0xc7;
+            bytes[at - 1] = 0xc0 | ((bytes[at - 1] >> 3) & 7);
+            rel.type = r_x86_64_tpoff32;
+            rel.addend = 0;
+            continue;
+        }
+        if (rel.type == r_x86_64_tlsdesc_call) {
+            if (!match(at, {0xff, 0x10})) {
+                error("expected TLS descriptor call through %rax");
+                continue;
+            }
+            bytes[at] = 0x66;
+            bytes[at + 1] = 0x90;
+            rel.type = r_x86_64_none;
+            rel.symbol = {};
+            continue;
+        }
+        const bool gd = rel.type == r_x86_64_tlsgd;
+        if (!gd && rel.type != r_x86_64_tlsld) continue;
+        if (at < 3 || !match(at - 3, {0x48, 0x8d, 0x3d}) || rel.addend != -4 || i + 1 == relocs.size()) {
+            error("expected TLS address sequence and resolver call");
+            continue;
+        }
+        auto& call = relocs[i + 1];
+        if (!call.symbol.value || section.file->symbols[call.symbol.value].name != "__tls_get_addr" ||
+            call.offset < at || call.offset > bytes.size() || bytes.size() - call.offset < 4) {
+            error("expected a call to __tls_get_addr");
+            continue;
+        }
+        const bool direct = call.type == r_x86_64_plt32 || call.type == r_x86_64_pc32;
+        const bool indirect = call.type == r_x86_64_gotpcrel || call.type == r_x86_64_gotpcrelx;
+        const bool large = call.type == r_x86_64_pltoff64 && call.addend == 0 && call.offset == at + 6 &&
+                           match(at + 4, {0x48, 0xb8}) && at + 19 <= bytes.size() &&
+                           (bytes[at + 14] & 0xfb) == 0x48 && bytes[at + 15] == 0x01 &&
+                           (bytes[at + 16] & 0xc7) == 0xc0 && match(at + 17, {0xff, 0xd0});
+        const auto start = at - (gd && !large ? 4 : 3);
+        if (!large) {
+            bool valid;
+            if (gd) {
+                valid = at >= 4 && bytes[start] == 0x66 && call.offset == at + 8 &&
+                        ((direct && match(at + 4, {0x66, 0x66, 0x48, 0xe8})) ||
+                         (indirect && match(at + 4, {0x66, 0x48, 0xff, 0x15})));
+            } else {
+                valid = (direct && call.offset == at + 5 && match(at + 4, {0xe8})) ||
+                        (indirect && call.offset == at + 6 && match(at + 4, {0xff, 0x15}));
+            }
+            if (!valid || call.addend != -4) {
+                error("invalid call sequence for __tls_get_addr");
+                continue;
+            }
+        }
+        const auto end = large ? at + 19 : call.offset + 4;
+        std::fill(bytes.begin() + start, bytes.begin() + end, 0x90);
+        // movq %fs:0,%rax
+        constexpr std::uint8_t load_tp[] = {0x64, 0x48, 0x8b, 4, 0x25, 0, 0, 0, 0};
+        std::copy(std::begin(load_tp), std::end(load_tp), bytes.begin() + start);
+        if (gd) {
+            // leaq symbol@tpoff(%rax),%rax
+            bytes[start + 9] = 0x48;
+            bytes[start + 10] = 0x8d;
+            bytes[start + 11] = 0x80;
+            rel.type = r_x86_64_tpoff32;
+            rel.offset = start + 12;
+            rel.addend = 0;
+        } else {
+            rel.type = r_x86_64_none;
+            rel.symbol = {};
+        }
+        call.type = r_x86_64_none;
+        call.symbol = {};
+        ++i;
+    }
+}
 
 void X86Linker::relocate(const RelocationContext& view, std::span<std::uint8_t> bytes) const {
     const auto& section = view.section();
@@ -200,6 +301,24 @@ void X86Linker::relocate(const RelocationContext& view, std::span<std::uint8_t> 
             value -= place;
             signed_field = true;
             break;
+        case r_x86_64_tpoff32:
+        case r_x86_64_tpoff64:
+        case r_x86_64_dtpoff32:
+        case r_x86_64_dtpoff64: {
+            const auto base = view.tls_base();
+            if (!base) {
+                view.error(at, "TLS relocation without a TLS block");
+                continue;
+            }
+            // Relaxed LD code uses the thread pointer. A DTP offset stored
+            // in data or debug information remains relative to the module.
+            const bool dtp = rel.type == r_x86_64_dtpoff32 || rel.type == r_x86_64_dtpoff64;
+            const auto alignment = view.tls_alignment();
+            value -= dtp && !(section.flags & elf::shf_execinstr) ? *base : (view.tls_end() + alignment - 1) & -alignment;
+            signed_field = true;
+            size = rel.type == r_x86_64_tpoff64 || rel.type == r_x86_64_dtpoff64 ? 8 : 4;
+            break;
+        }
         case r_x86_64_size32:
         case r_x86_64_size64: {
             value = addend;

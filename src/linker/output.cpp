@@ -31,6 +31,7 @@ public:
     [[nodiscard]] std::optional<std::uint64_t> gp() const override { return link_.gp(); }
     [[nodiscard]] std::optional<std::uint64_t> tls_base() const override { return link_.tls_base(); }
     [[nodiscard]] std::uint64_t tls_alignment() const override { return link_.tls_alignment(); }
+    [[nodiscard]] std::uint64_t tls_end() const override { return link_.tls_end(); }
     [[nodiscard]] bool position_independent() const override { return link_.position_independent(); }
     void relative(std::uint64_t offset, std::uint64_t value, std::string_view what) const override {
         link_.add_relative(section_, offset, value, what);

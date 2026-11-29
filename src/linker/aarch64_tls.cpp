@@ -124,8 +124,10 @@ void relax_section(InputSection& section, Diagnostics& diagnostics) {
 } // namespace
 
 void Link::relax_tls() {
-    if (object_.machine != aarch64::em_aarch64) return;
-    for (auto* section : included_sections()) relax_section(*section, diagnostics_);
+    for (auto* section : included_sections()) {
+        if (object_.machine == aarch64::em_aarch64) relax_section(*section, diagnostics_);
+        else target_->relax_tls(*section, diagnostics_);
+    }
 }
 
 void Link::finish_tls() {

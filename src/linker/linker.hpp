@@ -211,6 +211,8 @@ public:
     // alignment.
     [[nodiscard]] virtual std::optional<std::uint64_t> tls_base() const = 0;
     [[nodiscard]] virtual std::uint64_t tls_alignment() const = 0;
+    // One past the TLS block, including zero-initialized storage.
+    [[nodiscard]] virtual std::uint64_t tls_end() const = 0;
     // Whether the output is a position-independent executable, where an
     // address that moves with the image needs a relative dynamic relocation.
     [[nodiscard]] virtual bool position_independent() const = 0;
@@ -283,6 +285,9 @@ public:
     [[nodiscard]] virtual std::vector<std::pair<std::string, InputSection*>> created_symbols() const {
         return {};
     }
+    // Rewrites static TLS sequences and consumes their resolver references
+    // before the link checks for undefined symbols.
+    virtual void relax_tls(InputSection&, Diagnostics&) const {}
     // Sizes the created sections for the sections that remain included.
     virtual void size_sections(std::span<InputSection* const> /*sections*/) {}
     // After each layout: adds range-extension thunks for the branches that

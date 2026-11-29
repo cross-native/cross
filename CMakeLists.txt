@@ -12697,7 +12697,7 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/native/merge_strings_sections.cmake")
     set_tests_properties(cross_merge_strings_sections PROPERTIES
         LABELS "check.compile;arch.mips;arch.x86_64;backend.native;feature.object")
-    foreach(family IN ITEMS static)
+    foreach(family IN ITEMS static tls)
         add_test(NAME cross_x86_64_linker_${family}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/x86_64/linker/check.py"
                     $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> ${family}

@@ -846,7 +846,9 @@ a GNU ld script or an image script. It links MIPS objects of either class and by
 little-endian ELF64 x86-64 and AArch64 objects. AArch64 also supports
 position-independent executables. x86-64 supports static address, PC-relative,
 PLT, and GOT relocations. Eligible GOTPCRELX references to definitions in
-the executable relax to direct instructions. It accepts GNU ld's spelling of the options below,
+the executable relax to direct instructions. Static TLS uses the aligned end of
+the TLS block as the thread pointer. Initial-exec loads and the psABI general-
+and local-dynamic resolver sequences relax to local-exec addressing. It accepts GNU ld's spelling of the options below,
 and runs no other program.
 
 | Option | Selects |

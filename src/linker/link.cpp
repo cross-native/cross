@@ -1067,6 +1067,16 @@ std::optional<std::uint64_t> Link::tls_base() const {
     return base;
 }
 
+std::uint64_t Link::tls_end() const {
+    std::uint64_t end = 0;
+    for (const auto& step : steps_) {
+        const auto* output = step.placement && step.placement->emitted ? step.placement->output : nullptr;
+        if (output && output->alloc() && (output->flags & elf::shf_tls))
+            end = std::max(end, output->address + output->size);
+    }
+    return end;
+}
+
 std::uint64_t Link::tls_alignment() const {
     std::uint64_t alignment = 1;
     for (const auto& step : steps_) {

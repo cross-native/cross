@@ -148,6 +148,7 @@ public:
     [[nodiscard]] std::optional<std::uint64_t> gp() const;
     [[nodiscard]] std::optional<std::uint64_t> tls_base() const;
     [[nodiscard]] std::uint64_t tls_alignment() const;
+    [[nodiscard]] std::uint64_t tls_end() const;
     [[nodiscard]] bool position_independent() const { return options_.pie; }
     // Records a relative dynamic relocation of a field in a section.
     void add_relative(const InputSection& section, std::uint64_t offset, std::uint64_t value,
