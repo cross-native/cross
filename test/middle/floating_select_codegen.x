@@ -21,3 +21,11 @@
 [[noinline]] global f32 offset(in u64 n, in f32 x) {
     return x + ((n & 2u64) != 0u64 ? 0.75f32 : -0.5f32);
 }
+
+[[noinline]] global f64 offset64(in u64 n, in f64 x) {
+    return x + ((n & 2u64) != 0u64 ? 0.75 : -0.5);
+}
+
+[[noinline]] global f64 pick_sign64(in bool b) {
+    return b ? -1.25 : 1.25;
+}

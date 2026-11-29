@@ -1481,6 +1481,82 @@ machine::LiteralPoolOperand swap16_literal(std::uint16_t bits) {
             {}, 0, machine::LiteralPoolKind::BytePattern};
 }
 
+enum class DoubleConstantSelect { Blend, ConditionalMove, MaskedXor };
+
+struct DoubleSelectMask {
+    std::uint64_t bits;
+    unsigned shift;
+};
+
+DoubleSelectMask double_select_mask(std::uint64_t difference) {
+    if (std::in_range<std::int32_t>(static_cast<std::int64_t>(difference)))
+        return {difference, 0};
+    const unsigned shift = std::countr_zero(difference);
+    return {difference >> shift, shift};
+}
+
+bool double_literal_pool(const CompilerOptions& options) {
+    return options.code_model != CodeModel::Medium &&
+           options.code_model != CodeModel::Large;
+}
+
+DoubleConstantSelect double_constant_select(
+    const Subtarget& subtarget, const CompilerOptions& options,
+    std::uint64_t truth, std::uint64_t falsity) {
+    using I = Instruction;
+    const auto difference = truth ^ falsity;
+    const auto mask = double_select_mask(difference);
+    const bool size = options.optimize_for == OptimizationGoal::Size ||
+                      options.optimize_for == OptimizationGoal::MinimumSize;
+    const bool pool = double_literal_pool(options);
+    const auto cost = [&](I instruction, unsigned bytes) {
+        return size ? bytes : subtarget.latency(instruction);
+    };
+    const auto load = [&](std::uint64_t bits) {
+        if (bits <= std::numeric_limits<std::uint32_t>::max())
+            return cost(I::Movl, 5);
+        if (std::in_range<std::int32_t>(static_cast<std::int64_t>(bits)))
+            return cost(I::Movq, 7);
+        return cost(I::Movabsq, 10);
+    };
+    const auto fp_load = [&](std::uint64_t bits) {
+        if (bits == 0) return cost(I::Xorpd, 4);
+        return pool ? cost(I::Movsd, 8) : cost(I::Movabsq, 10) + cost(I::Movd, 5);
+    };
+    const auto blend = select_instructions(subtarget, {64, true, false});
+    auto best_cost = fp_load(falsity) + fp_load(truth) +
+        (size ? 4U : 1U); // Boolean zero extension.
+    for (const auto id : blend) {
+        best_cost += size ? (id == I::Negq ? 3U : id == I::Vblendvpd ? 6U : 5U)
+                          : subtarget.latency(id);
+    }
+    auto form = DoubleConstantSelect::Blend;
+    const auto consider = [&](DoubleConstantSelect candidate, unsigned price) {
+        if (price < best_cost ||
+            (price == best_cost && form == DoubleConstantSelect::ConditionalMove &&
+             candidate == DoubleConstantSelect::MaskedXor)) {
+            form = candidate;
+            best_cost = price;
+        }
+    };
+    const auto transfer = cost(I::Movd, 5);
+    if (subtarget.has_instruction(I::Cmovneq)) {
+        consider(DoubleConstantSelect::ConditionalMove, load(truth) + load(falsity) +
+                 cost(I::Testb, 3) + cost(I::Cmovneq, 4) + transfer);
+    }
+    const bool immediate =
+        std::in_range<std::int32_t>(static_cast<std::int64_t>(mask.bits)) ||
+        mask.bits <= std::numeric_limits<std::uint32_t>::max();
+    if (immediate) {
+        auto price = cost(I::Movzbl, 4) + transfer;
+        if (mask.bits != 1) price += cost(I::Negq, 3) + cost(I::Andq, 6);
+        if (mask.shift != 0) price += cost(I::Shlq, 4);
+        if (falsity != 0) price += load(falsity) + cost(I::Xorq, 3);
+        consider(DoubleConstantSelect::MaskedXor, price);
+    }
+    return form;
+}
+
 class SimdSelection {
     using Reg = machine::Register;
     using Mode = machine::IntegerMode;
@@ -1520,6 +1596,9 @@ public:
                    !subtarget_.has_feature(Feature::Sse41) &&
                    integer_operation_width(subtarget_, options_, value_, shape) == 128) {
             dword_multiply_sse2();
+        } else if (value_.opcode == Op::Fselect && value_.uses.size() == 1 &&
+                   value_.defs.front().mode.bits == 64) {
+            select_double_constant();
         } else if (vector_memory() || wide_control()) {
         } else if (has_property(value_.opcode, OpcodeProperty::Atomic)) {
             atomic(diagnostics);
@@ -4470,6 +4549,57 @@ private:
         inst.has_side_effects = true;
     }
     void jump(unsigned label) { branch(Op::None, label); }
+
+    void select_double_constant() {
+        const auto condition = value_.uses.front();
+        const auto target = value_.defs.front();
+        const auto truth = std::get<machine::ImmediateOperand>(value_.operands[1]).value;
+        const auto falsity = std::get<machine::ImmediateOperand>(value_.operands[2]).value;
+        const auto choice = static_cast<DoubleConstantSelect>(
+            std::get<machine::ImmediateOperand>(value_.operands[3]).value);
+        const auto acc = gpr("rax", 64);
+        const auto other = gpr("rdx", 64);
+        const auto output = color(target).value_or(xmm(0, 64));
+        const auto load = [&](std::uint64_t bits, Reg destination) {
+            if (bits <= std::numeric_limits<std::uint32_t>::max()) {
+                form(Op::SimdMovl, {imm(bits)}, r(view(destination, 32)));
+            } else if (std::in_range<std::int32_t>(static_cast<std::int64_t>(bits))) {
+                form(Op::SimdMovq, {imm(bits, true)}, r(destination));
+            } else {
+                form(Op::SimdMovabsq, {imm(bits)}, r(destination));
+            }
+        };
+        if (choice == DoubleConstantSelect::ConditionalMove) {
+            const auto input = view(color(condition).value_or(acc), 8);
+            if (!color(condition)) load_integer(condition, acc);
+            wide_form(Op::SimdTestb, {r(input), r(input)});
+            load(falsity, acc);
+            load(truth, other);
+            form(Op::ScalarCmovneq, {r(other)}, r(acc), true).uses.push_back(flags());
+        } else {
+            const auto mask = double_select_mask(truth ^ falsity);
+            const auto input = color(condition);
+            const Operand source = input ? Operand{r(view(*input, 8))}
+                                         : Operand{slot(condition, 8)};
+            auto& extend = form(Op::FrameMovzbl, {source}, r(view(acc, 32)));
+            if (!input) extend.uses.push_back(condition);
+            if (mask.bits != 1) {
+                const bool dword = mask.bits <= std::numeric_limits<std::uint32_t>::max();
+                const auto work = view(acc, dword ? 32 : 64);
+                wide_form(dword ? Op::ScalarNegl : Op::SimdNegq, {}, r(work), true);
+                wide_form(dword ? Op::SimdAndl : Op::SimdAndq,
+                          {imm(mask.bits, !dword)}, r(work), true);
+            }
+            if (mask.shift != 0)
+                wide_form(Op::SimdShlq, {imm(mask.shift)}, r(acc), true);
+            if (falsity != 0) {
+                load(falsity, other);
+                wide_form(Op::SimdXorq, {r(other)}, r(acc), true);
+            }
+        }
+        form(avx() ? Op::ScalarVmovq : Op::SimdMovq, {r(acc)}, r(output));
+        store_float(target, output);
+    }
 
     void scalar_constant() {
         const auto literal = std::get<machine::ImmediateOperand>(value_.operands.front());
@@ -13667,19 +13797,23 @@ private:
                     instruction.defs.size() != 1) {
                     continue;
                 }
-                // The f32 bit patterns are 32-bit immediates; f64 ones
-                // rarely fit a sign-extended one.
                 const auto* truth = constant(instruction.uses[1]);
                 const auto* falsity = constant(instruction.uses[2]);
-                if (instruction.defs.front().mode.bits != 32 || !truth ||
-                    !falsity) {
-                    continue;
-                }
-                const auto plan =
-                    select_instructions(subtarget_, {32, true, false, true});
-                if (std::find(plan.begin(), plan.end(),
-                              InstructionCostId{Instruction::Xorl}) ==
-                    plan.end()) {
+                if (!truth || !falsity) continue;
+                const auto bits = instruction.defs.front().mode.bits;
+                auto double_form = DoubleConstantSelect::Blend;
+                if (bits == 32) {
+                    const auto plan =
+                        select_instructions(subtarget_, {32, true, false, true});
+                    if (std::find(plan.begin(), plan.end(),
+                                  InstructionCostId{Instruction::Xorl}) == plan.end())
+                        continue;
+                } else if (bits == 64 && uses[instruction.uses[1].id] == 1 &&
+                           uses[instruction.uses[2].id] == 1) {
+                    double_form = double_constant_select(
+                        subtarget_, options_, truth->value, falsity->value);
+                    if (double_form == DoubleConstantSelect::Blend) continue;
+                } else {
                     continue;
                 }
                 --uses[instruction.uses[1].id];
@@ -13687,13 +13821,19 @@ private:
                 instruction.operands = {instruction.operands.front(), *truth,
                                         *falsity};
                 instruction.uses.resize(1);
+                if (bits == 64) {
+                    instruction.operands.push_back(immediate_operand(
+                        static_cast<unsigned>(double_form), 0, machine::i8));
+                    append_fixed_clobber(instruction, "rdx", machine::i64);
+                }
                 // RAX forms the result, which a home receives through XMM0.
                 std::erase_if(instruction.clobbers,
-                              [](const machine::Register& clobber) {
+                              [&](const machine::Register& clobber) {
                                   const auto* view = canonical_storage_view(
                                       machine::PhysicalRegisterId{clobber.id});
                                   return view && view->name != "rax" &&
-                                         view->name != "xmm0";
+                                         view->name != "xmm0" &&
+                                         !(bits == 64 && view->name == "rdx");
                               });
                 folded = true;
             }
@@ -19769,6 +19909,11 @@ private:
                 if (operation.opcode == Opcode::Fselect) {
                     const auto target = operation.defs.front();
                     const auto mode = target.mode;
+                    if (mode.bits == 64 && operation.uses.size() == 1) {
+                        SimdSelection(current_, subtarget_, options_, homes,
+                                      operation, code).run(diagnostics_);
+                        continue;
+                    }
                     const auto x0 = xmm("xmm0", mode);
                     const auto x1 = xmm("xmm1", mode);
                     const auto x2 = xmm("xmm2", mode);

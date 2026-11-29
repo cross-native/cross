@@ -116,7 +116,26 @@ static u32 check_pick(in u32 code, in f32 result, in f32 expected) {
     return bits32(result) == bits32(expected) ? 0u32 : code;
 }
 
+[[noinline]] global f64 offset64(in u64 n, in f64 x) {
+    return x + ((n & 2u64) != 0u64 ? 0.75 : -0.5);
+}
+
+[[noinline]] global f64 pick_sign64(in bool b) {
+    return b ? -1.25 : 1.25;
+}
+
+[[noinline]] global f64 pick_zero64(in bool b) {
+    return b ? -0.0 : 0.0;
+}
+
 global u32 test_entry() {
+    if (offset64(0u64, 2.0) != 1.5 || offset64(2u64, 2.0) != 2.75 ||
+        pick_sign64((bool)0) != 1.25 || pick_sign64((bool)1) != -1.25 ||
+        $::copysign(1.0, pick_zero64((bool)0)) != 1.0 ||
+        $::copysign(1.0, pick_zero64((bool)1)) != -1.0) {
+        return 12u32;
+    }
+
     const f32 nan = from32(2143289344u32);
     const f64 nan64 = from64(9221120237041090560u64);
     const f32 x = opaque32(7.0f32);
