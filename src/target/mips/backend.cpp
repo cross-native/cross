@@ -9,7 +9,9 @@
 #include "middle/mir_transform.hpp"
 #include "model/model.hpp"
 #include "target/backend.hpp"
+#include "target/mips/bit_operations.hpp"
 #include "target/mips/features.hpp"
+#include "target/mips/instructions.hpp"
 #include "target/mips/machine_description.hpp"
 #include "target/mips/native_backend.hpp"
 #include "target/subtarget.hpp"
@@ -58,6 +60,50 @@ unsigned type_bits(const hir::Module& module, hir::TypeId id) {
     case BuiltinType::Void: return 0;
     }
     return 0;
+}
+
+// Keep native GPRs and ABI pieces doubleword-sized. Only the MIR expansion
+// uses words when the CPU lacks a doubleword arithmetic instruction.
+bool expand_missing_doubleword_arithmetic(mir::ManagedModule& module,
+                                           hir::Module& hir,
+                                           const Subtarget& subtarget,
+                                           const CompilerOptions& options,
+                                           Diagnostics& diagnostics) {
+    if (!subtarget.has_feature(Feature::Mips3) || release6(subtarget) ||
+        (subtarget.has_instruction(Instruction::Dmult) &&
+         subtarget.has_instruction(Instruction::Dmultu) &&
+         subtarget.has_instruction(Instruction::Ddiv) &&
+         subtarget.has_instruction(Instruction::Ddivu))) return true;
+    using B = mir::BinaryOperation;
+    const auto missing = [&](const mir::ManagedValue& value) {
+        if (value.kind != mir::ValueKind::Binary ||
+            type_bits(hir, value.type) != 64) return false;
+        switch (value.binary) {
+        case B::Multiply:
+        case B::SignedMultiplyHigh: return !subtarget.has_instruction(Instruction::Dmult);
+        case B::UnsignedMultiplyHigh: return !subtarget.has_instruction(Instruction::Dmultu);
+        case B::SignedDivide:
+        case B::SignedRemainder: return !subtarget.has_instruction(Instruction::Ddiv);
+        case B::UnsignedDivide:
+        case B::UnsignedRemainder: return !subtarget.has_instruction(Instruction::Ddivu);
+        default: return false;
+        }
+    };
+    auto word_target = subtarget.target();
+    word_target.selected_integer_bits = [](const Subtarget&) { return 32U; };
+    const auto words = resolve_subtarget(word_target, options, diagnostics);
+    if (!words) return false;
+    auto expansion_options = options;
+    // The digit algorithm is introduced after MIR's software CLZ lowering.
+    expansion_options.wide_digit_division &=
+        subtarget.bit_operation_cost(CostedBitOperation::CountLeadingZeros, 32).has_value();
+    bool changed = false;
+    for (auto& function : module.functions) {
+        if (std::ranges::any_of(function.values, missing))
+            changed |= mir::expand_wide_integers(function, hir, *words, diagnostics,
+                                                expansion_options);
+    }
+    return (!changed || mir::verify(module, hir, diagnostics)) && diagnostics.errors() == 0;
 }
 
 // Whether a manual location (`reg`, `*reg`, or `A=>B`) names the register
@@ -500,6 +546,10 @@ public:
             if (!mir::verify(managed_module, hir_module, diagnostics)) {
                 return false;
             }
+        }
+        if (!expand_missing_doubleword_arithmetic(managed_module, hir_module,
+                                                  subtarget, options, diagnostics)) {
+            return false;
         }
         // Calls and returns place records from and into memory themselves;
         // the debug serializers' compilers pass records their own way.

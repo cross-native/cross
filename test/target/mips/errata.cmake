@@ -370,17 +370,19 @@ foreach(level O2 Os)
 endforeach()
 unset(input)
 count_check()
-# The R5900 has neither LL/SC, doubleword multiplies, nor (in the model) an
-# FPU, so code that needs them is rejected.
+# The R5900 expands scalar doubleword arithmetic without libgcc.
+set(input "${CMAKE_CURRENT_LIST_DIR}/r5900_arithmetic.x")
+foreach(level O0 O2 Oz)
+    compile(r5900-arithmetic-${level} "-march=r5900 -${level}" arithmetic)
+    foreach(func product quotient residue signed_quotient signed_residue)
+        body("${arithmetic}" ${func} words)
+        if(NOT words OR words MATCHES "(^|;)(dmultu?|ddivu?|jalr?|bal) ")
+            message(FATAL_ERROR "r5900 -${level}: ${func} needs unavailable arithmetic or a helper")
+        endif()
+    endforeach()
+endforeach()
+unset(input)
 expect_error(r5900-atomic "-march=r5900 -O2" "no runtime-free atomic operation for u32")
-file(WRITE "${OUTPUT}.multiply.x"
-     "global u64 product(in u64 a, in u64 b) { return a * b; }\n")
-execute_process(COMMAND "${CC}" -target mips-unknown-elf -mabi=o32 -march=r5900 -O2
-                        -S "${OUTPUT}.multiply.x" -o "${OUTPUT}.multiply.s"
-                RESULT_VARIABLE status ERROR_VARIABLE error)
-if(status EQUAL 0 OR NOT error MATCHES "needs instruction 'dmult', which CPU 'r5900' does not have")
-    message(FATAL_ERROR "r5900: a doubleword multiply was not rejected\n${error}")
-endif()
 expect_feature(r5900-float "-march=r5900" soft-float on)
 count_check()
 message(STATUS "${checks} MIPS errata checks passed")

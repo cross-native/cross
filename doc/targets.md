@@ -497,7 +497,8 @@ the VR4100 series, the R3900, the 4K, M4K, M14K, 24Kc, 34Kc, 74Kc, and 5Kc
 cores, the XLR, and the Octeon before Octeon III, use `-msoft-float`; the
 R4650 has a single-precision FPU, and the VR4100 series has no LL/SC. The
 `r5900` entry (the PlayStation 2's Emotion Engine) has no LL/SC and no
-doubleword multiply or divide, so code that needs them is rejected, and no
+doubleword multiply or divide. The compiler expands doubleword arithmetic
+that needs those instructions into inline word operations. The entry has no
 FPU: the R5900's single-precision FPU, which has no infinities, NaNs, or
 denormals and rounds toward zero, is not modeled. Extensions that
 `--print-options=target` does not list, such as DSP, MT, MIPS-3D, MSA,

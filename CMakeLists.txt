@@ -5745,6 +5745,22 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/errata.cmake")
     set_tests_properties(cross_mips_errata PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.errata;feature.atomics;feature.delay_slots;isa.r4000;isa.r4400;isa.r10000;isa.gs464;isa.r5900;isa.vr4300;endian.big;opt.O2;opt.O3;opt.Os;opt.Oz")
+    # VR5432 executes the scalar instruction subset used by the R5900 fallback.
+    foreach(level O0 O2 Oz)
+        add_test(NAME cross_mips_r5900_arithmetic_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSTARTUP_AS=$<TARGET_FILE:cross_as> -DSTARTUP_AS_FLAGS=-msoft-float
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/r5900_arithmetic.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-r5900-arithmetic-${level}
+                -DMIPS_CPUS=r5900 -DMIPS_ENDIANS=l -DQEMU_CPU=VR5432 -DEXPECTED=P
+                "-DCC_FLAGS=-${level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_r5900_arithmetic_${level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.division;isa.r5900;endian.little;opt.${level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     add_test(NAME cross_mips_hazard_padding
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
