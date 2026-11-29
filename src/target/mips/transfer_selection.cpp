@@ -532,8 +532,12 @@ void FunctionPlanner::select_transfer_templates(const machine::Function& functio
                     diagnostics_.error(exit.location, "computed MIPS branch has an unselected PHI edge");
                 }
             }
-            const auto target = control_register(gpr_operand(function, exit.uses.front()));
-            plan.exit_word = control_word(Opcode::LateJr, {}, {target});
+            if (const auto* symbol = std::get_if<machine::SymbolOperand>(&exit.operands.front())) {
+                plan.exit_word = control_word(Opcode::LateJ, {}, {}, *symbol);
+            } else {
+                const auto target = control_register(gpr_operand(function, exit.uses.front()));
+                plan.exit_word = control_word(Opcode::LateJr, {}, {target});
+            }
         } else if (exit.kind == Kind::Return) {
             const bool tail = std::ranges::any_of(block.instructions, &machine::Instruction::tail_transfer);
             if (!tail) {

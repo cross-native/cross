@@ -325,3 +325,25 @@ global f64 raw_inline_double_float_entry(in f64 value) {
 global u64 raw_inline_f32_is_less_entry(in f32 value) {
     return raw_f32_is_less(value);
 }
+
+[[naked, clobber()]]
+global u64 raw_alternate(in label dest "r9") -> "rax" {
+    register u64 result "rax";
+    result = 29u64;
+    $::_ret();
+    global label resume:
+    result = 71u64;
+    $::_ret();
+}
+
+[[naked, clobber()]]
+global u64 raw_jump(in label dest "r9") -> "rax" {
+    goto raw_alternate::resume;
+}
+
+[[naked, clobber()]]
+global u64 jump_register(in label dest "r9") -> "rax" {
+    goto dest;
+}
+
+global u64 raw_jump_entry() { return raw_jump(raw_alternate::resume) + jump_register(raw_alternate::resume); }

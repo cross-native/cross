@@ -29,7 +29,7 @@ struct ImmediateOperand {
 
 struct LabelOperand {
     BlockId target;
-    std::string source_name;
+    std::optional<hir::LabelId> external;
 };
 
 struct MemoryOperand {

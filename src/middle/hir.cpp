@@ -4024,6 +4024,16 @@ bool same_interface(const Module& module, const FunctionSignature& left,
     return left == normalized;
 }
 
+bool compatible_label_transfer(const Module& module, FunctionId source, const Label& target) {
+    if (!target.is_global || !module.function(source).naked || !module.function(target.owner).naked)
+        return false;
+    auto caller = *call_signature(module, source, {});
+    const auto callee = *call_signature(module, target.owner, {});
+    if (!std::ranges::includes(caller.clobbers, callee.clobbers)) return false;
+    caller.clobbers = callee.clobbers;
+    return same_interface(module, caller, callee);
+}
+
 std::string type_name(const Module& module, TypeId id) {
     const auto& type = module.type(id);
     std::string prefix;

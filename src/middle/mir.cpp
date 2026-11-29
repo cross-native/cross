@@ -155,6 +155,19 @@ bool label_type(const hir::Module& module, hir::TypeId id) {
            type.builtin == BuiltinType::Label;
 }
 
+// A known foreign label has no local successors. A register-held target
+// in a naked body may leave the function even when it has no local labels.
+bool external_label_transfer(const ManagedFunction& function, const ManagedTerminator& terminator,
+                             const hir::Module& module) {
+    if (!module.function(function.source).naked || !terminator.successors.empty() || !terminator.value ||
+        terminator.value->value >= function.values.size()) return false;
+    const auto& value = function.values[terminator.value->value];
+    if (!label_type(module, value.type)) return false;
+    if (value.kind != ValueKind::LabelAddress || !value.label) return true;
+    const auto& label = module.labels.at(value.label->value);
+    return label.owner != function.source && hir::compatible_label_transfer(module, function.source, label);
+}
+
 // A computed goto can reach a label whose address the group takes, and a
 // global label, whose address other groups can take.
 bool computed_goto_target(const hir::Label& label) {
@@ -8167,7 +8180,13 @@ private:
             const auto& destination_value = current_.values[destination->value];
             if (destination_value.kind == ValueKind::LabelAddress && destination_value.label &&
                 hir_.labels.at(destination_value.label->value).owner != current_.source) {
-                diagnostics_.error(statement.expression->location,
+                if (hir::compatible_label_transfer(hir_, current_.source,
+                        hir_.labels.at(destination_value.label->value))) {
+                    terminate(TerminatorKind::IndirectBranch, statement.location, *destination, {});
+                    return;
+                }
+                diagnostics_.error(statement.expression->location, naked_ ?
+                    "cross-function goto requires a global label in a naked function with a compatible interface" :
                     "managed goto target must belong to the current function");
                 failed_ = true;
                 return;
@@ -9838,6 +9857,7 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                     computed_goto_target(hir_module.labels[label.label.value]))
                     label_targets.push_back(label.block);
             }
+            if (external_label_transfer(function, terminator, hir_module)) continue;
             if (!terminator.value ||
                 terminator.value->value >= function.values.size() ||
                 !label_type(
@@ -9878,7 +9898,7 @@ void narrow_indirect_branches(ManagedFunction& function,
                           });
             return true;
         });
-        if (terminator.successors.empty()) {
+        if (terminator.successors.empty() && !external_label_transfer(function, terminator, hir_module)) {
             terminator.kind = TerminatorKind::Unreachable;
             terminator.value.reset();
         }

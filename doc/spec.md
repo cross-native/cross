@@ -3506,8 +3506,10 @@ are diagnosed and runtime violations are undefined. Direct goto retains
 managed VLA cleanup.
 
 Cross-function goto requires `naked` at both ends, a `global label`, and
-compatible complete manual ABI/stack/machine-state contracts. It is a raw
-transfer. All computed goto lowering is inline; unavailable code-address or
+compatible complete manual ABI/stack/machine-state contracts. For a known
+target the parameters, result, endpoints, ABI and cleanup must match, and
+the target's declared clobbers must be permitted by the source. The transfer
+enters a global label with its required stack state. All computed goto lowering is inline; unavailable code-address or
 indirect-branch support is diagnosed.
 
 ## The ABI model

@@ -305,16 +305,17 @@ bool verify_instruction(const Instruction& instruction, const Function& function
         expect_block_count(2, "machine conditional branch requires exactly two block targets");
         break;
     case InstructionKind::IndirectBranch:
+        if (instruction.operands.size() == 1 && instruction.uses.empty() && instruction.defs.empty()) {
+            const auto* symbol = std::get_if<SymbolOperand>(&instruction.operands.front());
+            if (symbol && symbol->label) break;
+        }
         if (!instruction.defs.empty() || instruction.uses.size() != 1 ||
             instruction.operands.empty() ||
             !register_operand(instruction.operands.front())) {
             ok = fail(diagnostics, instruction.location,
                       "machine indirect branch requires one address register");
         }
-        if (block_operands(instruction).empty()) {
-            ok = fail(diagnostics, instruction.location,
-                      "machine indirect branch requires possible block targets");
-        }
+        // A register-held alternate entry may have no targets in this CFG.
         break;
     case InstructionKind::Return:
     case InstructionKind::Unreachable:

@@ -121,6 +121,11 @@ stack adjustment back to the caller's CFA at the return.
 Only address space 0 exists on the current targets, so
 `[[address_space(N)]]` with any other `N` is an error.
 
+On x86-64 and MIPS, a naked function can jump to a global label of another
+naked function with matching parameter and result endpoints and stack cleanup. The target's
+clobbers must fit the source contract. A register-held label can also name
+an alternate entry. The jump preserves the return address.
+
 A `label` is a code address with the size and alignment of a pointer.
 `(uptr)` converts it to that address; in a static initializer the conversion is
 a relocation against the label, like `(uptr)&function`.

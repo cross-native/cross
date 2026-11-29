@@ -6134,6 +6134,13 @@ private:
         }
         case mir::TerminatorKind::IndirectBranch: {
             result.kind = machine::InstructionKind::IndirectBranch;
+            const auto& address = source_->values[terminator.value->value];
+            if (naked_ && terminator.successors.empty() && address.label) {
+                const auto& label = hir_.labels.at(address.label->value);
+                result.operands.emplace_back(machine::SymbolOperand{
+                    label.link_symbol, 0, true, std::nullopt, label.owner, label.id});
+                break;
+            }
             const auto destination = reg(*terminator.value);
             result.operands.push_back(register_operand(destination));
             result.uses.push_back(destination);

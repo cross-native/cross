@@ -79,9 +79,31 @@ global f32 twice(in f32 x "f8") -> "f10" {
     $::_jr(link);
 }
 
+[[naked, clobber()]]
+global u32 alternate(in label dest "a0") -> "v0" {
+    register u32 result "v0";
+    register u32 link "ra";
+    result = 29u32;
+    $::_jr(link);
+    global label resume:
+    result = 71u32;
+    $::_jr(link);
+}
+
+[[naked, clobber()]]
+global u32 jump_to_resume(in label dest "a0") -> "v0" {
+    goto alternate::resume;
+}
+
+[[naked, clobber()]]
+global u32 jump_register(in label dest "a0") -> "v0" {
+    goto dest;
+}
+
 global volatile u32 seed = 37u32;
 
 global u32 test_entry() {
+    if (jump_to_resume(alternate::resume) != 71u32 || jump_register(alternate::resume) != 71u32) return 14u32;
     const u32 kept = seed * 3u32;
     const f32 scale = (f32)seed;
     if (sign_class(-5i32) != 1u32) return 1u32;

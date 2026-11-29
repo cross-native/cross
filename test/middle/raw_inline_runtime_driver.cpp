@@ -56,7 +56,10 @@ std::uint64_t floating_mask(double value) {
     return mask;
 }
 
+extern "C" CROSS_ABI std::uint64_t raw_jump_entry();
+
 int main() {
+    if (raw_jump_entry() != 142) return 71;
     constexpr std::uint64_t input = UINT64_C(0xfedcba9876543210);
     if (raw_inline_mix_entry(input) != mix(input) ||
         raw_inline_structured_entry(2) != structured(2) ||

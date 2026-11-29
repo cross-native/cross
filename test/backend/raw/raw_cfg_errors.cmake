@@ -31,3 +31,25 @@ execute_process(
 if(hir_status EQUAL 0 OR NOT hir_stderr MATCHES "duplicate label 'again'")
     message(FATAL_ERROR "missing HIR label diagnostic\n${hir_stderr}")
 endif()
+
+foreach(target x86_64-unknown-linux-gnu mips-unknown-elf)
+    if(target MATCHES "^mips")
+        set(register t4)
+        set(finish "register u32 link \"ra\"; $::_jr(link);")
+    else()
+        set(register r10d)
+        set(finish "$::_ret();")
+    endif()
+    file(WRITE "${OUTPUT}-incompatible.x" "
+[[naked]] global void sink(in u32 value \"${register}\") {
+    global label inside:
+    ${finish}
+}
+[[naked]] global void source() { goto sink::inside; }
+")
+    execute_process(COMMAND "${CC}" -S -target "${target}" "${OUTPUT}-incompatible.x" -o "${OUTPUT}.s"
+        RESULT_VARIABLE status ERROR_VARIABLE errors)
+    if(status EQUAL 0 OR NOT errors MATCHES "cross-function goto requires a global label in a naked function with a compatible interface")
+        message(FATAL_ERROR "${target} accepted incompatible endpoints or gave the wrong diagnostic: ${errors}")
+    endif()
+endforeach()
