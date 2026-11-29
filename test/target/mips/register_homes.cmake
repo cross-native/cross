@@ -3,7 +3,7 @@
 
 # Where register_homes.x keeps the values that get no register of their
 # own bank at -O2:
-# - on the VR4300 under o32, scaled_rows reads its invariant factors from
+# on the VR4300 under o32, scaled_rows reads its entry parameters from
 #   GPRs with MTC1 and loads none from the frame, which it does with
 #   -fno-spill-to-registers; across_calls keeps invariants in preserved
 #   GPRs and in volatile ones that it reloads after its call; word_mix
@@ -51,10 +51,12 @@ endfunction()
 set(frame_reload "\n\t(lwc1|ldc1)\t[$]f[024],[0-9]+[(][$]sp[)]")
 set(scalar_frame_reload "\n\tlwc1\t[$]f[0-9]+,[0-9]+[(][$]sp[)]")
 set(gpr_transfer "\n\tmtc1\t[$][a-y][a-z0-9]*,[$]f[0-9]+\n")
+set(factor_capture "\n\tmfc1\t[$][a-z0-9]+,[$]f[0-9]+\n")
 
 compile(o32 -mprofile=vr4300-o32)
 function_body(o32 scaled_rows body)
-if(body MATCHES "${scalar_frame_reload}" OR NOT body MATCHES "${gpr_transfer}")
+if(body MATCHES "${scalar_frame_reload}" OR NOT body MATCHES "${factor_capture}" OR
+   NOT body MATCHES "${gpr_transfer}")
     message(FATAL_ERROR "o32 scaled_rows reloads its factors from the frame\n${body}")
 endif()
 # Across the call in its loop, across_calls keeps invariants in preserved
@@ -93,7 +95,7 @@ endif()
 
 compile(o32-frame -mprofile=vr4300-o32 -fno-spill-to-registers)
 function_body(o32-frame scaled_rows body)
-if(NOT body MATCHES "${scalar_frame_reload}" OR body MATCHES "${gpr_transfer}")
+if(NOT body MATCHES "${scalar_frame_reload}" OR body MATCHES "${factor_capture}")
     message(FATAL_ERROR "-fno-spill-to-registers scaled_rows has no frame homes\n${body}")
 endif()
 
@@ -130,7 +132,7 @@ compile(r4000 -target mips-unknown-elf -mabi=o32 -march=r4000)
 compile(r3000 -mprofile=r3000-o32)
 foreach(cpu r4000 r3000)
     function_body(${cpu} scaled_rows body)
-    if(NOT body MATCHES "${scalar_frame_reload}" OR body MATCHES "${gpr_transfer}")
+    if(NOT body MATCHES "${scalar_frame_reload}" OR body MATCHES "${factor_capture}")
         message(FATAL_ERROR "${cpu} scaled_rows keeps its factors out of the frame\n${body}")
     endif()
 endforeach()

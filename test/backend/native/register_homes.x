@@ -16,12 +16,9 @@ global f64 home_wide[128];
 global f64 home_wide_factors[4];
 global u32 home_words[64];
 
-// Three factors stay invariant while each row's eight differences and
-// their products fill the floating registers.
-[[noinline, runtime_only]] global f32 scaled_rows(in i32 rows) {
-    f32 k0 = home_factors[0];
-    f32 k1 = home_factors[1];
-    f32 k2 = home_factors[2];
+// Three entry parameters stay invariant while each row's eight
+// differences and their products fill the floating registers.
+[[noinline, runtime_only]] global f32 scaled_rows(in f32 k0, in f32 k1, in f32 k2, in i32 rows) {
     f32 total = 0.0f32;
     for (i32 r = 0; r < rows; ++r) {
         i32 at = r * 16;
@@ -321,7 +318,7 @@ global u32 home_words[64];
     home_wide_factors[3] = 0.0;
     for (u32 i = 0u32; i < 64u32; ++i) home_words[i] = i * 2654435761u32 + 12345u32;
     u32 errors = 0u32;
-    if (scaled_rows(6) != -495.0f32) ++errors;
+    if (scaled_rows(home_factors[0], home_factors[1], home_factors[2], 6) != -495.0f32) ++errors;
     if (last_row(6) != 451.0f32) ++errors;
     if (carried(6) != 735.0f32) ++errors;
     if (across_calls(5) != -180.0f32) ++errors;
