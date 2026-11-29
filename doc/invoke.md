@@ -102,8 +102,8 @@ cc -c app=main.x app=menu.x lib=@lib.lst util.x -o program.o
 An input `GROUP=PATH`, where `GROUP` is an identifier, belongs to the
 compilation group `GROUP`; inputs without a group form the default group. To
 name a file whose name contains `=`, write a path that does not begin with an
-identifier, such as `./a=b.x`. Each group is compiled as a separate command
-would compile it: definitions that are not `global` are private to the group,
+identifier, such as `./a=b.x`. By default, each group is compiled as a separate
+command would compile it: definitions that are not `global` are private to the group,
 so a file compiled into two groups gives each its own copies, and calls
 between groups use the `global` entities' link names, without inlining. A
 `global` entity defined in two groups is an error.
@@ -129,6 +129,30 @@ newline), and a response file may name others. Paths are relative to the
 working directory, not to the response file. `GROUP=@FILE` reads input paths
 into the group `GROUP`. `-M` and `-MD` list the response files with the
 inputs.
+
+### Whole-program compilation
+
+Use `-fwhole-program` when the inputs contain the Cross code for an entire
+program. Eligible `global` definitions become private to their compilation
+group. They may be inlined or removed, and direct calls to private functions
+may use a dynamic ABI. A separately linked object can use only the
+definitions that retain external linkage.
+
+Mark interfaces used by startup code, C or assembly objects, and linker
+scripts with `[[export]]`, or list their exact link names with
+`-fwhole-program-exports=FILE`. Use one link name per line, before
+any object-format prefix. Empty lines are ignored. The compiler accepts LF
+and CRLF and includes the file in dependency output.
+
+```sh
+cc -O2 -c -fwhole-program -fwhole-program-exports=exports.txt app.x library.x -o app.o
+```
+
+The default linker entry `_start` is kept automatically. Export a custom
+entry selected by the linker script or `ld -e`. References between the
+command's groups also keep external linkage and a fixed ABI. See
+[the whole-program rules](spec.md#whole-program-linkage) for all exceptions.
+`-fno-whole-program` is the default.
 
 ### Scripts
 

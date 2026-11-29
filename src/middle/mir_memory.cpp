@@ -2587,6 +2587,13 @@ bool volatile_storage(const hir::Module& module, hir::TypeId id) {
     return false;
 }
 
+bool derives_object_address(const hir::Module& module, const ManagedValue& user,
+                            const ValueUse& use) {
+    return (user.kind == ValueKind::IndexedAddress && use.index == 0) ||
+           (user.kind == ValueKind::Cast && user.cast == CastOperation::Reinterpret &&
+            pointer_type(module, user.type));
+}
+
 // Collects an object's `address`, the addresses derived from it, and the
 // stores through them, when every use is the address of such a store.
 bool only_stored_to(const ManagedFunction& function, const hir::Module& module,
@@ -2603,11 +2610,7 @@ bool only_stored_to(const ManagedFunction& function, const hir::Module& module,
             if (user.kind == ValueKind::PointerStore && use.index == 0 &&
                 !user.is_volatile_access) {
                 values.push_back(*use.user);
-            } else if ((user.kind == ValueKind::IndexedAddress &&
-                        use.index == 0) ||
-                       (user.kind == ValueKind::Cast &&
-                        user.cast == CastOperation::Reinterpret &&
-                        pointer_type(module, user.type))) {
+            } else if (derives_object_address(module, user, use)) {
                 pending.push_back(*use.user);
             } else {
                 return false;
@@ -2618,6 +2621,41 @@ bool only_stored_to(const ManagedFunction& function, const hir::Module& module,
 }
 
 } // namespace
+
+std::vector<bool> observable_object_addresses(const ManagedModule& module,
+                                              const hir::Module& hir_module) {
+    std::vector<bool> observable(hir_module.objects.size());
+    for (const auto& function : module.functions) {
+        const UseLists uses(function);
+        for (const auto& value : function.values) {
+            if (value.kind != ValueKind::GlobalAddress || observable[value.object->value])
+                continue;
+            std::vector<ValueId> pending{value.id};
+            while (!pending.empty() && !observable[value.object->value]) {
+                const auto id = pending.back();
+                pending.pop_back();
+                for (const auto& use : uses.uses(id)) {
+                    if (use.kind == UseKind::Operand && use.user) {
+                        const auto& user = function.values[use.user->value];
+                        if (derives_object_address(hir_module, user, use)) {
+                            pending.push_back(*use.user);
+                            continue;
+                        }
+                        if (use.index == 0 &&
+                            (user.kind == ValueKind::PointerLoad ||
+                             user.kind == ValueKind::PointerStore ||
+                             user.kind == ValueKind::IndexedLoad ||
+                             user.kind == ValueKind::Atomic))
+                            continue;
+                    }
+                    observable[value.object->value] = true;
+                    break;
+                }
+            }
+        }
+    }
+    return observable;
+}
 
 bool discard_write_only_objects(ManagedModule& module,
                                 hir::Module& hir_module,

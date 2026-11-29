@@ -14,6 +14,7 @@
 #include "backend/native/call_interfaces.hpp"
 #include "backend/native/debug_info.hpp"
 #include "backend/native/stack_usage.hpp"
+#include "common/code_address.hpp"
 #include "common/options.hpp"
 #include "common/relocation_addend.hpp"
 #include "common/sample_profile.hpp"
@@ -44,6 +45,7 @@
 #include <charconv>
 #include <cstddef>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <iterator>
@@ -1097,6 +1099,10 @@ std::string dependency_text(
                 if (seen.insert(dependency_identity(path)).second) group.push_back(path);
         for (const auto& path : options.response_files)
             if (seen.insert(dependency_identity(path)).second) group.push_back(path);
+        if (options.whole_program && !options.whole_program_exports.empty() &&
+            (options.emit != EmitKind::Preprocess || options.dependency_mode == DependencyMode::Only) &&
+            seen.insert(dependency_identity(options.whole_program_exports)).second)
+            group.emplace_back(options.whole_program_exports);
     }
     std::ostringstream output;
     for (std::size_t index = 0; index < rules.size(); ++index) {
@@ -1206,6 +1212,12 @@ int run_cpp(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& op
     return 0;
 }
 
+struct LoweredGroup {
+    data::Module data;
+    mir::RawModule raw;
+    mir::ManagedModule managed;
+};
+
 // One compilation group of a cc command and what compiling it builds. The
 // group's closures borrow these members, so a group never moves.
 struct CompilationGroup {
@@ -1220,6 +1232,7 @@ struct CompilationGroup {
     data::ConstantAddressContext constant_addresses;
     EvaluationLayoutInstaller install_layout;
     std::optional<hir::Module> hir;
+    std::optional<LoweredGroup> lowered;
     LayoutQuery size_of;
     LayoutQuery align_of;
 };
@@ -1343,6 +1356,117 @@ bool check_group_symbols(const std::vector<std::unique_ptr<CompilationGroup>>& g
                 define(*group, label.link_symbol, label.location);
     }
     return diagnostics.errors() == 0;
+}
+
+bool read_whole_program_exports(const CompilerOptions& options,
+                                std::unordered_set<std::string>& exports,
+                                Diagnostics& diagnostics) {
+    exports.insert(default_entry_symbol);
+    if (options.whole_program_exports.empty()) return true;
+    std::ifstream input(options.whole_program_exports, std::ios::binary);
+    if (input) {
+        for (std::string name; std::getline(input, name);) {
+            if (!name.empty() && name.back() == '\r') name.pop_back();
+            if (!name.empty()) exports.insert(std::move(name));
+        }
+        if (input.eof() && !input.bad()) return true;
+    }
+    diagnostics.command_error("cannot read whole-program exports file '" +
+                              options.whole_program_exports + "'");
+    return false;
+}
+
+template<class Entity>
+bool whole_program_exported(const Entity& entity) {
+    return entity.weak || entity.alias_target || entity.weakref_target ||
+           entity.visibility != hir::SymbolVisibility::Default ||
+           std::ranges::any_of(entity.declarations, [](const auto* declaration) {
+               return std::ranges::any_of(declaration->attributes, [](const auto& attribute) {
+                   return attribute.name == "export" ||
+                          attribute.name == "used" || attribute.name == "retain";
+               });
+           });
+}
+
+void internalize_whole_program(
+    const std::vector<std::unique_ptr<CompilationGroup>>& groups,
+    std::unordered_set<std::string>& exports) {
+    // Collect link references while all groups still have their original
+    // linkage. Declarations alone need no symbol.
+    for (const auto& group : groups) {
+        const auto& module = *group->hir;
+        const auto& [data, raw, managed] = *group->lowered;
+        const auto reference = [&](const auto& entity) {
+            if ((!entity.definition && entity.linkage != Linkage::Static) ||
+                entity.weakref_target)
+                exports.insert(entity.link_symbol);
+        };
+        const auto reference_object = [&](hir::ObjectId id) {
+            reference(module.object(id));
+        };
+        const auto reference_label = [&](hir::LabelId id) {
+            const auto& label = module.labels[id.value];
+            if (!label.definition && label.is_global) exports.insert(label.link_symbol);
+        };
+        const auto reference_address = [&](const data::AddressConstant& address) {
+            if (address.function) reference(module.function(*address.function));
+            if (address.label) reference_label(*address.label);
+            // An address in static data or a patch can be read indirectly.
+            if (address.object) exports.insert(module.object(*address.object).link_symbol);
+        };
+        const auto keep_alias_target = [&](const auto& entity) {
+            if (entity.alias_target) exports.insert(*entity.alias_target);
+        };
+        for (const auto& function : module.functions) keep_alias_target(function);
+        for (const auto& object : module.objects) keep_alias_target(object);
+        for (const auto& label : module.labels)
+            if (label.is_global && label.definition)
+                exports.insert(module.function(label.owner).link_symbol);
+        for (const auto& object : data.objects) {
+            if (object.address) reference_address(*object.address);
+            for (const auto& relocation : object.relocations)
+                reference_address(relocation.address);
+        }
+        for (const auto& function : managed.functions) {
+            for (const auto& value : function.values) {
+                if (value.callee) reference(module.function(*value.callee));
+                if (value.label) reference_label(*value.label);
+                if (value.object) reference_object(*value.object);
+                if (value.patch_sink) reference_object(value.patch_sink->object);
+                if (value.patch_initial_address) reference_address(*value.patch_initial_address);
+            }
+        }
+        // Raw code can put the address in a physical register.
+        for (const auto id : raw.object_references)
+            exports.insert(module.object({id}).link_symbol);
+        for (const auto id : raw.object_definitions)
+            reference_object({id});
+    }
+    for (const auto& group : groups) {
+        auto& module = *group->hir;
+        const auto& lowered = *group->lowered;
+        const auto observable = mir::observable_object_addresses(lowered.managed, module);
+        for (auto& function : module.functions) {
+            if (function.linkage != Linkage::Global || !function.definition ||
+                function.abi_explicit || function.address_taken || function.naked ||
+                hir::manual_interface(function) || function.definition->attribute("interrupt") ||
+                exports.contains(function.link_symbol) ||
+                whole_program_exported(function))
+                continue;
+            function.linkage = Linkage::Group;
+            function.mergeable = false;
+            if (!function.variadic) function.abi_contract = hir::AbiContract::Dynamic;
+        }
+        for (auto& object : module.objects) {
+            if (object.linkage != Linkage::Global || !object.definition ||
+                observable[object.id.value] || exports.contains(object.link_symbol) ||
+                whole_program_exported(object))
+                continue;
+            const auto* storage = lowered.data.find(object.id);
+            if (storage && !storage->used && !storage->retain)
+                object.linkage = Linkage::Group;
+        }
+    }
 }
 
 int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& options) {
@@ -1699,10 +1823,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (!profile) return 1;
         sample_profile = std::make_shared<const sample::Profile>(std::move(*profile));
     }
-    // Lowers one analyzed group to target assembly: its module directives
-    // and its code and data.
-    const auto generate = [&](CompilationGroup& group, std::string& header,
-                              std::string& body, std::string& stack_usage) {
+    const auto lower = [&](CompilationGroup& group) {
         auto& hir_module = *group.hir;
         const auto& group_options = group.options;
         const auto* backend = target_backend_for(*target);
@@ -1726,6 +1847,18 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (!number_patch_sites(hir_module, managed_mir, raw_mir, unit_names.size(), named_groups,
                                 group_options.group_sections ? group_options.group_sections->unique : 0,
                                 diagnostics)) return false;
+        group.lowered.emplace(LoweredGroup{std::move(data_module), std::move(raw_mir),
+                                           std::move(managed_mir)});
+        return true;
+    };
+    // Optimize and emit one group's code and data.
+    const auto generate = [&](CompilationGroup& group, std::string& header,
+                              std::string& body, std::string& stack_usage) {
+        auto& hir_module = *group.hir;
+        const auto& group_options = group.options;
+        const auto* backend = target_backend_for(*target);
+        auto [data_module, raw_mir, managed_mir] = std::move(*group.lowered);
+        group.lowered.reset();
         for (auto& function : managed_mir.functions)
             function.interface_registers = backend->interface_registers();
         if (group_options.call_interfaces)
@@ -1862,7 +1995,15 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     std::string header;
     std::string assembly;
     std::string stack_usage;
+    if (options.whole_program) {
+        std::unordered_set<std::string> exports;
+        if (!read_whole_program_exports(options, exports, diagnostics)) return 1;
+        for (auto& group : groups)
+            if (!lower(*group)) return 1;
+        internalize_whole_program(groups, exports);
+    }
     for (std::size_t index = 0; index < groups.size(); ++index) {
+        if (!options.whole_program && !lower(*groups[index])) return 1;
         std::string group_header;
         std::string body;
         if (!generate(*groups[index], group_header, body, stack_usage)) return 1;

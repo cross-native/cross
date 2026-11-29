@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "linker/link.hpp"
+
+#include "common/code_address.hpp"
 #include "linker/format.hpp"
 
 #include <algorithm>
@@ -782,7 +784,7 @@ void Link::collect_garbage() {
             }
         }
     }
-    mark_symbol(options_.entry.value_or(script_.entry.value_or("_start")));
+    mark_symbol(options_.entry.value_or(script_.entry.value_or(default_entry_symbol)));
     for (const auto& name : options_.undefined) mark_symbol(name);
     for (const auto& name : script_.externs) mark_symbol(name);
     for (const auto& name : script_references_) mark_symbol(name);
@@ -857,7 +859,7 @@ void Link::collect_garbage() {
 bool Link::gc_root_defined() const {
     std::vector<std::string> roots = options_.undefined;
     roots.insert(roots.end(), script_.externs.begin(), script_.externs.end());
-    roots.push_back(options_.entry.value_or(script_.entry.value_or("_start")));
+    roots.push_back(options_.entry.value_or(script_.entry.value_or(default_entry_symbol)));
     return std::any_of(roots.begin(), roots.end(), [&](const std::string& name) {
         const auto* target = find(name);
         return target && target->defined() && target->section;

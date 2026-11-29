@@ -279,6 +279,7 @@ struct Function {
     AbiId abi;
     AbiContract abi_contract{AbiContract::Registered};
     bool abi_explicit{};
+    bool address_taken{};
     std::optional<std::string> section;
     unsigned minimum_alignment{1};
     SymbolVisibility visibility{SymbolVisibility::Default};

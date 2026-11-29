@@ -264,7 +264,11 @@ such as `.bss`, unless `-fzero-init-in-data` keeps them with the initialized
 data.
 Exported names are the qualified source names (`net::send`) unless
 `-mmangling` selects another encoding or `[[link_name("send")]]` gives an exact
-spelling. Initializers support C99 designators; missing members are zero, and
+spelling. With `-fwhole-program`, eligible `global` definitions become
+private. Mark an interface used by outside objects with
+`[[export]]` or supply its link name in a
+[whole-program export file](invoke.md#whole-program-compilation).
+Initializers support C99 designators; missing members are zero, and
 static initializers must be constants or relocatable addresses. A function
 computed during translation may return a string address for a pointer
 initializer or a member of a constant record. As in C,
@@ -1040,6 +1044,7 @@ creates a value that a loader can rewrite after linking.
 | --- | --- |
 | `section("name")` | Place a definition in a named section. Function and object placements in one physical section must require compatible section flags. |
 | `used`, `retain` | Always emit; `retain` also keeps it through linker garbage collection. |
+| `export` | Keep a `global` function or object external under [`-fwhole-program`](invoke.md#whole-program-compilation). |
 | `weak`, `alias("name")`, `weakref("name")` | Weak definitions, aliases, and weak references. |
 | `visibility("hidden")` | Symbol visibility, where the object format has it. |
 | `thread_local`, `tls_model("model")` | Thread-local storage. |

@@ -5554,13 +5554,14 @@ void Parser::apply_region_attributes(std::vector<Attribute>& attributes, const R
                 return target.definition;
             if (name == "eval_only") return target.definition && !global;
             if (name == "weak") return target.definition && global;
-            if (name == "visibility") return global;
+            if (name == "visibility" || name == "export") return global;
             if (name == "alias") return !target.definition && global;
             return among({"weakref", "address"}) && !target.definition;
         case RegionSubject::Object:
             if (among({"abi", "clobber", "stack_cleanup"})) return target.callable != nullptr;
             if (among({"aligned", "atomic", "section", "link_name", "thread_local",
                        "tls_model", "maybe_unused"})) return true;
+            if (name == "export") return global;
             if (name == "storage") {
                 if (!target.definition || target.initializer) return target.definition;
                 const auto indirection = [global](const std::vector<Attribute>& list) {

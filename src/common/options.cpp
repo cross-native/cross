@@ -860,6 +860,12 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.check-machine-writes", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::CodeGeneration, false, OptionImplementation::Implemented,
          "audit AArch64 emitted register writes against Machine IR"},
+        {"f.whole-program", {}, OptionValueKind::Boolean, false, {}, 0, 0,
+         OptionCategory::CodeGeneration, false, OptionImplementation::Implemented,
+         "internalize global definitions that have no external references"},
+        {"f.whole-program-exports", {}, OptionValueKind::Text, std::string(), {}, 0, 0,
+         OptionCategory::CodeGeneration, false, OptionImplementation::Implemented,
+         "read link names to preserve under -fwhole-program"},
         {"f.function-sections", {}, OptionValueKind::Boolean, false, {}, 0,
          0, OptionCategory::CodeGeneration, false,
          OptionImplementation::Implemented, "one section per function"},
@@ -1363,6 +1369,8 @@ bool resolve_registered_options(
     if (!options.file_prefix_maps.empty()) {
         options.resolved_options["f.file-prefix-map"].value = prefix_maps;
     }
+    options.whole_program = resolved_bool(options, "f.whole-program");
+    options.whole_program_exports = resolved_text(options, "f.whole-program-exports");
     options.function_sections =
         resolved_bool(options, "f.function-sections");
     options.merge_constants = resolved_bool(options, "f.merge-constants");
@@ -1890,6 +1898,9 @@ void print_cc_help() {
   -g, -g=NAME           emit debugging information per the profile's or the
                         named debug model entry
   -g0                   emit no debugging information
+  -fwhole-program      internalize globals outside the program's external interface
+  -fwhole-program-exports=FILE
+                         preserve the listed link names under -fwhole-program
   -fOPTION/-fno-OPTION  set a registered common boolean option
   -fOPTION=VALUE        set a registered common valued option
   -ffixed-REG           reserve every view of REG from automatic allocation

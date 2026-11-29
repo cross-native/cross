@@ -3141,6 +3141,42 @@ At block scope, ordinary Cross rules decide whether a declaration defines an
 automatic or static object. The forward-declaration rule above applies only at
 file and namespace scope.
 
+### Whole-program linkage
+
+When whole-program compilation is selected, the command's inputs are
+taken to contain every reference to a `global` function or object
+definition except the external interfaces described below. An eligible
+definition takes compilation-group linkage for code generation. It keeps
+its resolved link name with local symbol binding if emitted. Functions
+may use a dynamic ABI, and function or object definitions may be removed
+under the same rules as other compilation-group definitions. A
+zero-initialized `global` object remains a definition.
+
+A `global` definition retains external linkage in any of these cases.
+
+- Its exact link name is the default linker entry `_start` or appears in
+  the command's whole-program export list.
+- Any declaration of the entity has `export`, `used`, or
+  `retain`.
+- It is weak, has non-default symbol visibility, is an alias, or is the
+  target of an alias. An exported label also keeps its owning function
+  external.
+- It is a function with an explicit ABI, manual argument or result
+  locations, a naked or interrupt entry, or an address requiring a fixed
+  callable interface. This includes interior label addresses that fix
+  the containing function's interface.
+- The address of an object may be observed by code outside the group.
+  The compiler may conservatively keep objects whose addresses are
+  stored, returned, passed to calls, or used in raw code.
+- A reference from another compilation group of the command resolves
+  to the definition's link name.
+
+The `export` attribute takes no arguments and may appear on a
+function declaration or a file- or namespace-scope object declaration. It preserves the entity's
+external linkage and fixed interface when whole-program compilation would
+otherwise make its `global` definition private. Other declarations
+and compilations may carry the attribute without changing linkage.
+
 ### Resolution at the end of a compilation group
 
 After all source units have been parsed, each referenced forward declaration is
@@ -3153,6 +3189,14 @@ resolved as follows:
 3. Otherwise, the declaration is an external import. Functions use the
    selected registered ABI unless their declaration provides an ABI attribute
    or manual locations.
+
+Whole-program compilation applies after source resolution and does not
+change declaration compatibility. References between groups still use
+external link names and their fixed transport. A separately produced
+object cannot resolve a reference to an internalized definition. The
+user supplies custom entry names and symbols named by startup objects,
+other external objects, or linker scripts through the whole-program
+export rules.
 
 Conflicting definitions, linkage decorators, types, modes, manual locations,
 link names, or ABI clauses that select different registered entries (an
@@ -3547,12 +3591,11 @@ Shipped generic profiles select the target's Cross ABI (`x` on x86-64, `x32`
 or `x64` on MIPS) for their data model. A platform profile may select its
 platform ABI instead, as the PSP
 profile selects `eabi32`. The selected entry applies, unless an `abi` attribute
-or manual locations override it, to `global` functions, unresolved declarations,
-indirect calls, and dynamic functions whose address is taken. `global`
-therefore means linker-visible, not C-compatible. The Cross ABI is a stable
-registered interface rather than a dynamic ABI, but independently produced
-callers and definitions must use the same ABI model, target features that affect
-ABI rules, and data model.
+or manual locations override it, to functions that retain external linkage,
+unresolved declarations, indirect calls, and dynamic functions whose address
+is taken. A C interface requires the platform ABI. Independently produced
+callers and definitions must use the same ABI model, target features that
+affect ABI rules, and data model.
 
 The shipped x86-64 Cross entry preserves RBX, R12-R15, and compiler-owned
 stack/frame state; its other GPR, SIMD, mask, and x87 resources are
@@ -4494,6 +4537,7 @@ The following object, type, and symbol attributes are normative:
 | `section("name")` | Places a definition in the named object-file section. |
 | `used` | Requires emission when a definition is otherwise emit-capable. |
 | `retain` | Requires the object format/linker retention flag as well as emission. |
+| `export` | Preserves a `global` definition's external linkage in whole-program compilation. |
 | `weak` | Gives an external definition weak binding. |
 | `weakref("name")` | Emits a weak undefined reference to the given link name. |
 | `alias("name")` | Defines the entity as an alias of a compatible definition with that link name. The alias declaration determines the linkage of the alias regardless of the order of compatible declarations in the group. |
@@ -5049,7 +5093,8 @@ explicit Cross toolchain path when both are installed.
 `main` has no special semantics. The user gives the linker a `global`
 function's exact link name as the entry symbol or links a startup object; Cross
 supplies no adapter. The entry may be a `global label`, but the user must
-establish its required stack and machine state.
+establish its required stack and machine state. Under whole-program
+compilation, export a custom entry using the whole-program export rules.
 
 ## Diagnostics and conformance
 

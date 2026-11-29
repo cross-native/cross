@@ -207,6 +207,8 @@ struct CompilerOptions {
     unsigned risc_cisc_balance{50};
     unsigned function_alignment{};
     unsigned loop_alignment{};
+    bool whole_program{};
+    std::string whole_program_exports;
     bool function_sections{};
     bool data_sections{};
     bool merge_constants{};

@@ -547,6 +547,10 @@ void discard_unreferenced_functions(ManagedModule& module,
 
 struct RawModule;
 
+// Objects with addresses used for more than in-place memory access.
+[[nodiscard]] std::vector<bool> observable_object_addresses(
+    const ManagedModule& module, const hir::Module& hir_module);
+
 // Once no later pass adds a reference, removes the internal objects that no
 // emitted code reads, with their stores, from Data IR, and marks them
 // discarded in HIR. An object stays when it is `global`, weak, `used`,

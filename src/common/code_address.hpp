@@ -10,4 +10,6 @@ namespace cross {
 // and bit-preserving explicit conversions between label and uptr.
 enum class CodeAddressRepresentation { Opaque, Flat };
 
+inline constexpr char default_entry_symbol[] = "_start";
+
 } // namespace cross

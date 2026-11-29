@@ -43,7 +43,7 @@ std::span<const std::string_view> core_attribute_names() {
     static constexpr std::string_view names[] = {
         "abi", "address", "address_space", "alias", "aligned", "always_inline",
         "atomic", "check", "checker", "clobber", "cold", "constructor", "destructor", "eval_only",
-        "exhaustive", "ext_vector_type", "fallthrough", "fp_exceptions",
+        "exhaustive", "export", "ext_vector_type", "fallthrough", "fp_exceptions",
         "hot", "interrupt", "link_name", "macro", "may_alias", "maybe_unused",
         "musttail", "naked", "no_sanitize", "no_stack_protector", "noinit",
         "noinline", "noreturn", "operator", "packed", "raw_inline",
@@ -230,7 +230,8 @@ std::optional<std::string> attribute_argument_error(const Attribute& attribute) 
     // context, target or ABI. Validate before translation-only erasure as
     // well as at ordinary source entry; HIR cannot check an erased helper.
     static constexpr std::string_view argument_free[] = {
-        "always_inline", "atomic", "cold", "eval_only", "exhaustive", "fallthrough", "hot", "macro",
+        "always_inline", "atomic", "cold", "eval_only", "exhaustive", "export",
+        "fallthrough", "hot", "macro",
         "may_alias", "maybe_unused", "musttail",
         "naked", "no_stack_protector", "noinit", "noinline", "noreturn", "packed",
         "raw_inline", "retain", "returns_twice", "runtime_only", "storage", "syntax_expander",
@@ -281,6 +282,7 @@ std::optional<std::string> function_attribute_error(const Attribute& attribute) 
 const char* misplaced_attribute_subject(std::string_view name) {
     if (name == "check" || name == "checker" || name == "fp_exceptions") return "a function";
     if (name == "fallthrough") return "an empty statement";
+    if (name == "export") return "a function or static-duration object";
     if (name == "maybe_unused") return "a function, object, or parameter";
     return nullptr;
 }
@@ -289,7 +291,7 @@ const char* misplaced_attribute_subject(std::string_view name) {
 // entry/exit. Expansion functions and meta helpers have none, on any model.
 bool runtime_contract_attribute(std::string_view name) {
     static constexpr std::string_view names[] = {
-        "abi", "alias", "aligned", "clobber", "constructor", "destructor",
+        "abi", "alias", "aligned", "clobber", "constructor", "destructor", "export",
         "interrupt", "link_name", "naked", "raw_inline", "retain",
         "returns_twice", "section", "stack_cleanup", "used", "variadic",
         "visibility", "weak", "weakref",
@@ -397,7 +399,8 @@ bool validate_attribute_names(const Program& program,
                 diagnostics.error(attribute.location,
                                   "unknown attribute '" + attribute.name + "'");
             } else if (only && !(subject == Subject::Function && attribute.name != "fallthrough") &&
-                       !(subject == Subject::Object && attribute.name == "maybe_unused") &&
+                       !(subject == Subject::Object && (attribute.name == "maybe_unused" ||
+                                                        attribute.name == "export")) &&
                        !(subject == Subject::Statement && attribute.name == "fallthrough")) {
                 diagnostics.error(attribute.location, "attribute '" + attribute.name +
                     "' is valid only on " + std::string(only));

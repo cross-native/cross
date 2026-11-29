@@ -16260,6 +16260,15 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/language/groups/groups.cmake")
     set_tests_properties(cross_compilation_groups PROPERTIES
         LABELS "check.runtime;diagnostics;arch.x86_64;arch.mips;arch.aarch64;backend.native;feature.linkage;feature.driver;feature.object;endian.big;endian.little")
+    foreach(arch IN ITEMS x86_64 aarch64 mips)
+        add_test(NAME cross_whole_program_${arch}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/language/groups/whole_program.py"
+                    $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+                    "${arch}" "${CMAKE_CURRENT_BINARY_DIR}/whole-program/${arch}")
+        set_tests_properties(cross_whole_program_${arch} PROPERTIES
+            LABELS "check.runtime;arch.${arch};backend.native;feature.linkage;feature.driver;opt.O2"
+            SKIP_RETURN_CODE 77)
+    endforeach()
     foreach(triple IN ITEMS x86_64-unknown-linux-gnu x86_64-w64-windows-gnu x86_64-apple-darwin
                             aarch64-none-elf mips-unknown-elf mipsel-unknown-elf
                             mips64-unknown-elf mips64el-unknown-elf)

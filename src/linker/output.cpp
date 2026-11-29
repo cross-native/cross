@@ -3,6 +3,8 @@
 #include "assembler/elf_writer.hpp"
 #include "linker/link.hpp"
 
+#include "common/code_address.hpp"
+
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
@@ -141,7 +143,7 @@ bool Link::write_contents() {
 
 std::uint64_t Link::entry_address() {
     const bool named = options_.entry || script_.entry;
-    const auto name = options_.entry.value_or(script_.entry.value_or("_start"));
+    const auto name = options_.entry.value_or(script_.entry.value_or(default_entry_symbol));
     if (const auto* target = find(name); target && target->defined()) {
         if (target->section) return section_address(*target->section, target->value);
         return target->value;

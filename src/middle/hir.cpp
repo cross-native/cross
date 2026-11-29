@@ -3870,7 +3870,9 @@ bool validate_source_address_spaces(Program& program,
 }
 
 void stabilize_function_address(Module& module, FunctionId id) {
-    module.function(id).abi_contract = AbiContract::Registered;
+    auto& function = module.function(id);
+    function.address_taken = true;
+    function.abi_contract = AbiContract::Registered;
 }
 
 bool stabilize_label_address(Module& module, LabelId id,
@@ -3886,7 +3888,7 @@ bool stabilize_label_address(Module& module, LabelId id,
     // Freezing private transport does not erase explicit endpoints or clobbers.
     // Unlike a callable function pointer, no registered-interface adapter is
     // needed to represent an interior code address.
-    function.abi_contract = AbiContract::Registered;
+    stabilize_function_address(module, label.owner);
     return true;
 }
 
