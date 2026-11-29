@@ -29,6 +29,12 @@ start:
 	adrp	x7, external_data
 	adrp	x8, local_data
 	adrp	x9, :pg_hi21_nc:external_data
+	adr	x0, x1
+	adrp	x1, q1
+	adrp	x2, d8
+	add	x2, x2, :lo12:d8
+	ldr	q0, [x1, :lo12:q1]
+	adrp	x3, x1
 	ldr	x10, external_literal
 	ldr	w11, local_literal
 	ldrsw	x12, local_literal

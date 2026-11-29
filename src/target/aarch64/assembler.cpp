@@ -1384,8 +1384,10 @@ Outcome Aarch64Target::parse_operand(Assembler& as, const Cursor& cursor,
         break;
     }
     // Immediates and labels.
-    if (reg || text.empty() || text.front() == '[' || text.front() == '{' || parse_lane(text) ||
-        !modifier_keyword(text).empty() || find_named(conditions, text)) {
+    // ADR and ADRP have only a target expression in this position.
+    const bool address = id == Id::Adr21 || id == Id::Page21;
+    if (text.empty() || text.front() == '[' || text.front() == '{' || parse_lane(text) ||
+        (!address && (reg || !modifier_keyword(text).empty() || find_named(conditions, text)))) {
         return mismatch(operand.type.kind == OperandKind::Label ? "expected a label"
                                                                 : "expected an immediate");
     }

@@ -771,7 +771,9 @@ operators, written before a symbol as in `adrp x0, :got:name` and `ldr x0,
 `:gottprel_lo12:`, `:gottprel_g1:`, `:gottprel_g0_nc:`, `:dtprel_*:`,
 `:tlsdesc:`, `:tlsdesc_lo12:`, `:tlsgd:`, and `:tlsgd_lo12:`), and the move
 operators `:abs_g0:` to `:abs_g3:` with their `_nc` and `_s` forms
-([models.md](models.md#aarch64-instructions)). The instructions are those of
+([models.md](models.md#aarch64-instructions)). Symbol operands of `adr`,
+`adrp`, and relocation operators may use register names without quotes.
+The instructions are those of
 the loaded AArch64 instruction table, each accepted where the current
 features have it, and `cc --print-instructions` lists them. The shipped table
 has the integer instructions (arithmetic, logical, move wide, bit-field,

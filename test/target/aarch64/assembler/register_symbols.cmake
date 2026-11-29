@@ -6,7 +6,7 @@ file(MAKE_DIRECTORY "${OUTPUT}")
 execute_process(COMMAND "${CC}" -S -target aarch64-none-elf -O2 "${SOURCE}"
     -o "${OUTPUT}/symbols.s" COMMAND_ERROR_IS_FATAL ANY)
 file(READ "${OUTPUT}/symbols.s" assembly)
-foreach(symbol S0 x31 V0 eq)
+foreach(symbol S0 x31 V0 d8 eq)
     if(NOT assembly MATCHES "adrp[\t ]+x[0-9]+,[\t ]+\"${symbol}\"" OR
        NOT assembly MATCHES ":lo12:\"${symbol}\"")
         message(FATAL_ERROR "the address of ${symbol} needs a quoted symbol operand")

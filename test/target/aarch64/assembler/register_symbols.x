@@ -4,12 +4,13 @@
 global u32 S0 = 11u32;
 global u32 x31 = 13u32;
 global u32 V0 = 17u32;
+global u32 d8 = 23u32;
 global u32 eq = 19u32;
 
 [[link_name("LR"), noinline]] global u32 read_symbols() {
-    return S0 + x31 + V0 + eq;
+    return S0 + x31 + V0 + d8 + eq;
 }
 
 global i32 test_main() {
-    return read_symbols() == 60u32 ? 0 : 1;
+    return read_symbols() == 83u32 ? 0 : 1;
 }
