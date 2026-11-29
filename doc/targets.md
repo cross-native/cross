@@ -310,6 +310,15 @@ the sign bit, and `$::sqrt`, `$::fmin`, and `$::fmax` are errors. The `f80`
 forms round as the x87 precision control selects, which must be the 64-bit
 significand.
 
+Within an x86-64 naked body, the scalar bit intrinsics on integers through
+64 bits and the floating intrinsics on `f32` and `f64` use registers.
+`$::expect` preserves its input value. The memory intrinsics return the
+destination and use inline byte transfers within the declared clobbers. A
+materialized integer `$::patch` uses an immediate move of its own width.
+Copies in the same function read that move's immediate field. This also
+applies to a copied `$::_movabs` operand. Required inlining into distinct
+emitted functions diagnoses the shared patch identity.
+
 A `[[musttail]]` call requires a nonvariadic callee and a caller with no
 variadic bindings. With automatic locations, each argument must be an
 integer or a pointer and the result must fit in one register. Scalar stack

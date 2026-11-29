@@ -22,9 +22,7 @@ foreach(pattern
         "requires another matching register in the naked caller's clobber contract"
         "raw_inline local requires automatic scalar storage"
         "ordinary or indirect calls are not permitted in a naked function"
-        "recursive raw_inline call cannot be completely eliminated"
-        "raw_inline_errors[.]x:70:12: error: x86-64 naked functions implement a [$]::patch value only as the complete operand of a patchable instruction, such as [$]::_movabs[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*raw_inline_errors[.]x:75:14: note: inlined here"
-        "raw_inline_errors[.]x:81:14: error: built-in '[$]::popcount' is not implemented in an x86-64 naked function")
+        "recursive raw_inline call cannot be completely eliminated")
     if(NOT stderr MATCHES "${pattern}")
         message(FATAL_ERROR
             "raw_inline diagnostic is missing '${pattern}'\n${stdout}\n${stderr}")

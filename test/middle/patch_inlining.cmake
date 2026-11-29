@@ -42,3 +42,17 @@ foreach(case "TWO_CALLERS|9:49|10:41: note: inlined here|11:42: note: inlined he
         endforeach()
     endforeach()
 endforeach()
+
+foreach(flags "" "-DOPERAND" "-DEXPORTED" "-DOPERAND;-DEXPORTED" "-DMIPS;-mprofile=mips64-n64")
+    if("-DMIPS" IN_LIST flags)
+        set(target)
+    else()
+        set(target -target x86_64-unknown-linux-gnu)
+    endif()
+    execute_process(COMMAND "${CC}" -S -O2 ${target} ${flags}
+            "${CMAKE_CURRENT_LIST_DIR}/../backend/raw/patch_owners.x" -o "${OUTPUT}-raw.s"
+            RESULT_VARIABLE status ERROR_VARIABLE stderr)
+    if(status EQUAL 0 OR NOT stderr MATCHES "a sinkless patch must have exactly one emitted identity")
+        message(FATAL_ERROR "raw patch with multiple owners (${flags}): ${stderr}")
+    endif()
+endforeach()

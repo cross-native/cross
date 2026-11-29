@@ -64,10 +64,16 @@ file(WRITE "${OUTPUT}/raw-copy.x" [=[
     $::_ret();
 }
 ]=])
-execute_process(COMMAND "${CC}" -S "${OUTPUT}/raw-copy.x" -o "${OUTPUT}/raw-copy.s"
-    RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
-if(NOT status EQUAL 1 OR NOT err MATCHES "raw instruction cannot share one .*patch cell")
-    message(FATAL_ERROR "raw copies silently duplicated an exact operand field\n${out}\n${err}")
+checked("copied raw operand" "${CC}" -S "${OUTPUT}/raw-copy.x" -o "${OUTPUT}/raw-copy.s")
+file(READ "${OUTPUT}/raw-copy.s" assembly)
+string(REGEX MATCHALL "movabsq[ \t]+" materializers "${assembly}")
+list(LENGTH materializers cell_count)
+if(NOT cell_count EQUAL 1 OR NOT assembly MATCHES "(Lcross[.]patch[.][0-9]+[.]end):")
+    message(FATAL_ERROR "expected one immediate field for the copied raw operand")
+endif()
+string(FIND "${assembly}" "${CMAKE_MATCH_1}-8(%rip)" cell_read)
+if(cell_read EQUAL -1)
+    message(FATAL_ERROR "copied raw operand did not read from its original field")
 endif()
 
 file(WRITE "${OUTPUT}/relocatable-copy.x" [=[

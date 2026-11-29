@@ -17,6 +17,42 @@ static u64 initial() { return 0x1234567800000000u64; }
     $::_ret();
 }
 
+global uptr copied_field;
+
+[[syntax_expander]] static $::meta::tokens arms(in $::meta::syntax_match input) {
+    $::meta::syntax condition = $::syntax::node(input, "condition");
+    $::meta::syntax instruction = $::syntax::node(input, "instruction");
+    return $::quote { if ($::unquote(condition)) { $::unquote(instruction) } else { $::unquote(instruction) } };
+}
+syntax Arms : statement {
+    prefix "choose_arm";
+    match "(" condition:expr ")" instruction:stmt;
+    expand arms;
+}
+syntax Arms;
+
+[[naked, clobber("flags")]]
+static u64 copied(in u32 choose "r9d") -> "r8" {
+    register u64 value "r8";
+    choose_arm(choose) $::_movabs(value, $::patch(7u64, copied_field));
+    $::_ret();
+}
+
+[[raw_inline]] static u16 materializer() { return $::patch(0x9234u16); }
+[[naked, clobber("flags")]]
+static u32 counted(in u64 input "r9") -> "r8d" {
+    register u32 result "r8d";
+    result = $::popcount(input);
+    $::_ret();
+}
+
+[[naked, clobber("r10")]]
+static u32 widened() -> "r8d" {
+    register u32 result "r8d";
+    result = (u32)materializer();
+    $::_ret();
+}
+
 [[noinline]] static i32 check_values() {
     u64 wide;
     i64 negative;
@@ -28,6 +64,10 @@ static u64 initial() { return 0x1234567800000000u64; }
     uptr absolute;
     raw_absolute(absolute);
     if (absolute != 0x1008uptr) return 4;
+    if (copied(0u32) != 0xabcdef0087654321u64 ||
+        copied(1u32) != 0xabcdef0087654321u64) return 5;
+    if (counted(0x800000ff00000001u64) != 10u32) return 6;
+    if (widened() != 0x9234u32) return 7;
     return 0;
 }
 

@@ -425,6 +425,29 @@ static f32 raw_i8_to_f32(in i8 value "dil") -> "xmm0" {
 
 global f32 entry_i8_to_f32(in i8 value) { return raw_i8_to_f32(value); }
 
+[[naked, clobber("xmm2", "flags")]]
+static f64 raw_math(in f64 x "xmm0", in f64 y "xmm1") -> "xmm3" {
+    register f64 r "xmm3";
+    r = $::sqrt($::fabs(x));
+    r = $::copysign(r, y);
+    r = $::fmax(r, x);
+    r = $::fmin(r, y);
+    $::_ret();
+}
+
+[[naked, clobber("flags")]]
+static u32 raw_count(in u32 x "edi", in u32 n "esi") -> "eax" {
+    register u32 r "eax";
+    r = $::rotl(x, n);
+    r = $::bswap(r);
+    r = $::clz(r);
+    r = $::ctz(r);
+    $::_ret();
+}
+
+global f64 raw_math_entry(in f64 x, in f64 y) { return raw_math(x, y); }
+global u32 raw_count_entry(in u32 x, in u32 n) { return raw_count(x, n); }
+
 [[raw_inline]] static f64 mixed_sum(in u32 n, in f32 fraction) {
     if (n < fraction) return 0.0f64;
     return (f64)n + fraction;
@@ -437,3 +460,20 @@ global f64 raw_mixed(in u32 n "edi", in f32 fraction "xmm0") -> "xmm1" {
     $::_ret();
 }
 global f64 raw_mixed_entry(in u32 n, in f32 fraction) { return raw_mixed(n, fraction); }
+
+[[naked, clobber("r8", "r9", "r10", "r11", "rcx", "flags", "memory")]]
+static u8 *raw_move(in u8 *dst "rdi", in u8 *src "rsi", in uptr n "rdx") -> "rax" {
+    register u8 *result "rax";
+    result = $::memmove(dst, src, $::expect(n, 8uptr));
+    $::_ret();
+}
+global u8 *raw_move_entry(in u8 *dst, in u8 *src, in uptr n) { return raw_move(dst, src, n); }
+
+[[naked, clobber("r8", "r9", "r10", "r11", "rcx", "flags", "memory")]]
+static u8 *raw_fill_copy(in u8 *dst "rdi", in u8 *src "rsi", in uptr n "rdx") -> "rax" {
+    register u8 *result "rax";
+    $::memset(src, 0x1a7u32, n);
+    result = $::memcpy(dst, src, n);
+    $::_ret();
+}
+global u8 *raw_fill_copy_entry(in u8 *dst, in u8 *src, in uptr n) { return raw_fill_copy(dst, src, n); }

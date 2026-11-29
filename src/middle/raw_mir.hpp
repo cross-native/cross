@@ -25,6 +25,7 @@ struct ImmediateOperand {
     bool patch{};
     std::optional<PatchSink> patch_sink;
     std::uint32_t patch_id{};
+    std::optional<data::AddressConstant> address;
 };
 
 struct LabelOperand {
@@ -84,6 +85,11 @@ struct RawFunction {
     BlockId entry;
     std::vector<RawBlock> blocks;
     std::vector<BlockId> layout;
+    struct PatchOrigin {
+        hir::FunctionId lexical_function;
+        SourceLocation expression;
+    };
+    std::vector<PatchOrigin> patch_origins;
     // The most bytes the body's own stack instructions hold.
     std::uint64_t stack_depth{};
 };

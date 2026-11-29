@@ -222,7 +222,8 @@ InstructionEntry integer_move_form(std::string_view name,
                                    unsigned bits) {
     return {name, "x86-64", mnemonic,
             {integer_register_operand(InstructionOperandRole::Output, bits),
-             integer_register_operand(InstructionOperandRole::Input, bits)},
+             bits < 64 ? integer_source_operand(bits, bits, false) :
+                         integer_register_operand(InstructionOperandRole::Input, bits)},
             {}, {}, 0, InstructionControlEffect::None};
 }
 
@@ -1615,6 +1616,8 @@ const TargetInfo target = with_instruction_costs({
         scalar_float_compare_form("$::_ucomisd", "ucomisd"),
         scalar_float_compare_form("$::_comiss", "comiss"),
         scalar_float_compare_form("$::_comisd", "comisd"),
+        scalar_float_move_form("$::_sqrtss", "sqrtss"),
+        scalar_float_move_form("$::_sqrtsd", "sqrtsd"),
         scalar_float_move_form("$::_cvtss2sd", "cvtss2sd"),
         scalar_bit_move_form("$::_cvtsi2ss", "cvtsi2ssl", 32, true),
         scalar_bit_move_form("$::_cvttss2si", "cvttss2sil", 32, false),
@@ -2095,6 +2098,10 @@ const TargetInfo target = with_instruction_costs({
         packed_to_integer_form("$::_vpmovmskb", "avx2", "vpmovmskb", 32, 128),
         packed_to_integer_form("$::_vpmovmskb", "avx2", "vpmovmskb", 32, 256),
 
+        {"$::_popcnt", "popcnt", "popcntl",
+         {integer_register_operand(InstructionOperandRole::Output, 32),
+          integer_register_operand(InstructionOperandRole::Input, 32)},
+         {}, {"flags"}, 0, InstructionControlEffect::None},
         {"$::_popcnt", "popcnt", "popcntq",
          {{InstructionOperandRole::Output, true, false, 64, 0, false},
           {InstructionOperandRole::Input, true, false, 64, 0, false}},

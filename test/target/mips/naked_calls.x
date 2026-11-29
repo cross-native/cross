@@ -110,6 +110,14 @@ global u32 exchange(in u32 x "t4", inout u32 count "t5", out f32 twice "f6", in 
     $::_jr(link);
 }
 
+[[raw_inline]] static u32 raw_literal() { return $::patch(0x31415926u32); }
+[[naked, clobber("t0", "t1")]] global u32 read_literal() -> "v0" {
+    register u32 value "v0";
+    register u32 link "ra";
+    value = raw_literal();
+    $::_jr(link);
+}
+
 [[raw_inline]] static f64 convert_unsigned(in u32 word) { return (f64)word; }
 [[naked, clobber("t0", "t1", "f2", "f3", "f4", "f5", "f6", "f7")]]
 static f64 as_double(in u32 word "a0") -> "f0" {
@@ -122,6 +130,7 @@ static f64 as_double(in u32 word "a0") -> "f0" {
 global volatile u32 seed = 37u32;
 
 global u32 test_entry() {
+    if (read_literal() != 0x31415926u32) return 18u32;
     if (jump_to_resume(alternate::resume) != 71u32 || jump_register(alternate::resume) != 71u32) return 14u32;
     if (as_double(0xffffffffu32) != 4294967295.0f64) return 21u32;
     const u32 kept = seed * 3u32;

@@ -10,6 +10,7 @@
 #include "target/assembly_format.hpp"
 #include "target/instruction_constraints.hpp"
 #include "frontend/semantic.hpp"
+#include "frontend/intrinsic_constraints.hpp"
 
 #include "target/x86_64/features.hpp"
 #include "target/x86_64/manual_endpoint.hpp"
@@ -269,12 +270,10 @@ private:
                 expression.arguments.size() > 2) return false;
             if (expression.arguments.size() == 2 &&
                 specification.patch_address == PatchAddressRepresentation::Unavailable) return false;
-            source = expression.arguments.front().get();
-            const auto& initial = source->evaluated_integer;
-            return initial && patch_operand_accepts_type(specification, type_name(builtin_type(initial->type)),
-                    initial->type == BuiltinType::Iptr || initial->type == BuiltinType::Uptr
-                        ? hir_.address_bits : type_bits(builtin_type(initial->type))) &&
-                initial->value.high == 0 && fits_instruction_immediate(initial->value.low, specification);
+            const auto& initial = unparenthesized(*expression.arguments.front());
+            const auto type = initial.evaluated_integer ? builtin_type(initial.evaluated_integer->type) :
+                expression_type(initial);
+            return type && patch_operand_accepts_type(specification, type_name(type), type_bits(type));
         }
         if (specification.allow_memory) {
             const auto address = memory_address(*source, false);
@@ -1224,68 +1223,103 @@ private:
         auto sink = mir::resolve_patch_sink_designator(
             expression, hir_, target_, representation, resolve, diagnostics_);
         if (!sink) return std::nullopt;
-        const auto key = std::pair{sink->object.value, sink->offset};
-        if (!patch_sinks_.insert(key).second) {
-            diagnostics_.error(expression.location,
-                               "$::patch address sink is used by more than one site");
-            return std::nullopt;
-        }
         module_.object_definitions.insert(sink->object.value);
         return sink;
+    }
+
+    bool reads_bound_object(const Expr& expression) const {
+        if (expression.kind == Expr::Kind::Name && bindings_.contains(name_key(expression))) return true;
+        for (const auto* child : {expression.left.get(), expression.right.get(), expression.third.get()})
+            if (child && reads_bound_object(*child)) return true;
+        return std::ranges::any_of(expression.arguments, [&](const auto& arg) { return reads_bound_object(*arg); });
+    }
+
+    std::optional<mir::Operand> patch_operand(const Expr& call,
+                                               const InstructionOperandEntry* field = nullptr) {
+        if (call.arguments.empty() || call.arguments.size() > 2) {
+            diagnostics_.error(call.location, "$::patch requires an initial value and optional address sink");
+            return std::nullopt;
+        }
+        const auto& initial = unparenthesized(*call.arguments.front());
+        const auto& lexical = inline_frames_.empty() ? *current_function_ : *inline_frames_.back().function;
+        const auto type = initial.evaluated_integer ? builtin_type(initial.evaluated_integer->type) :
+            expression_type(initial);
+        const auto* materializer = type ? find_patch_value_materializer(target_, type_name(type)) : nullptr;
+        if (!materializer || (field && !patch_operand_accepts_type(*field, type_name(type), materializer->bits))) {
+            diagnostics_.error(initial.location, field ?
+                "raw patch initial requires a constant of exactly a registered patch-field type" :
+                "selected target has no contiguous materializer for this $::patch type");
+            return std::nullopt;
+        }
+        auto operand = immediate_operand(initial.evaluated_integer ? initial.evaluated_integer->value.low : 0,
+                                         materializer->bits, call.location);
+        auto& immediate = operand.immediate;
+        immediate.patch = true;
+        if (!initial.evaluated_integer) {
+            if (materializer->supports_symbol_relocation && !reads_bound_object(initial))
+                immediate.address = data::relocatable_address(hir_, {lexical.source_name, lexical.source_unit},
+                                                               initial, subtarget_, true);
+            if (!immediate.address || (immediate.address->object && hir_.object(*immediate.address->object).is_thread_local)) {
+                diagnostics_.error(initial.location, "$::patch initial value must be a translation-time integer or relocatable address");
+                return std::nullopt;
+            }
+            if (immediate.address->object) module_.object_references.insert(immediate.address->object->value);
+        }
+        if (call.arguments.size() == 2) {
+            immediate.patch_sink = resolve_patch_sink(*call.arguments[1], materializer->patch_address);
+            if (!immediate.patch_sink) return std::nullopt;
+        }
+        const auto origin = token_origin(call.left->location).identity;
+        auto& origins = current_patch_origins_[lexical.id.value];
+        if (const auto it = origins.find(origin); it != origins.end()) {
+            const auto& previous = it->second;
+            if (previous.type != type->builtin || previous.cell.value != immediate.value ||
+                previous.cell.patch_sink != immediate.patch_sink || previous.cell.address != immediate.address) {
+                diagnostics_.error(call.location, "copies of one $::patch expression disagree on type, initial value, or address sink");
+                return std::nullopt;
+            }
+            immediate.patch_id = previous.cell.patch_id;
+        } else {
+            if (immediate.patch_sink &&
+                !patch_sinks_.emplace(immediate.patch_sink->object.value, immediate.patch_sink->offset).second) {
+                diagnostics_.error(call.location, "$::patch address sink is used by more than one site");
+                return std::nullopt;
+            }
+            immediate.patch_id = next_patch_id_++;
+            origins.emplace(origin, PatchCell{type->builtin, immediate});
+            current_.patch_origins.push_back({lexical.id, call.location});
+        }
+        return operand;
+    }
+
+    bool materialize_patch(const Expr& source, const RegisterEntry& destination) {
+        auto cell = patch_operand(source);
+        if (!cell) return false;
+        const auto bits = cell->immediate.bits;
+        const auto* view = integer_storage_view(destination.storage, bits);
+        if (!view) return false;
+        const auto* form = binary_immediate_form(bits == 64 ? "$::_movabs" : "$::_mov", *view,
+                                                  cell->immediate.value);
+        if (!form) {
+            diagnostics_.error(source.location, "no register move for this patch materializer");
+            return false;
+        }
+        append_instruction({source.location, form, {register_operand(*view, source.location), *cell}});
+        const auto& init = unparenthesized(*source.arguments.front());
+        const bool sign = init.evaluated_integer && signed_integer_type(builtin_type(init.evaluated_integer->type));
+        return bits >= destination.bits || emit_integer_extension(destination, *view, sign, source.location);
     }
 
     std::optional<mir::Operand> lower_operand(const Expr& original_expression,
                                              const InstructionOperandEntry& specification) {
         const auto& expression = unparenthesized(original_expression);
         const Expr* source = &expression;
-        std::optional<mir::PatchSink> patch_sink;
-        bool patch = false;
-        if (expression.kind == Expr::Kind::Call && expression.left &&
-            expression.left->kind == Expr::Kind::Name &&
-            expression.left->text == "$::patch") {
-            patch = true;
+        if (expression.kind == Expr::Kind::Call && expression.left && expression.left->text == "$::patch") {
             if (!specification.patchable) {
-                diagnostics_.error(
-                    expression.location,
-                    "selected instruction operand has no stable patchable field");
+                diagnostics_.error(expression.location, "selected instruction operand has no stable patchable field");
                 return std::nullopt;
             }
-            if (expression.arguments.empty() || expression.arguments.size() > 2) {
-                diagnostics_.error(expression.location,
-                                   "$::patch requires an initial value and optional address sink");
-                return std::nullopt;
-            }
-            source = expression.arguments.front().get();
-            if (!source->evaluated_integer || !patch_operand_accepts_type(specification,
-                    type_name(builtin_type(source->evaluated_integer->type)),
-                    source->evaluated_integer->type == BuiltinType::Iptr || source->evaluated_integer->type == BuiltinType::Uptr
-                        ? hir_.address_bits : type_bits(builtin_type(source->evaluated_integer->type)))) {
-                diagnostics_.error(source->location,
-                    "raw patch initial requires a constant of exactly a registered patch-field type");
-                return std::nullopt;
-            }
-            const auto origin = token_origin(expression.left->location).identity;
-            if (origin.source_unit) {
-                const auto [first, inserted] = current_patch_origins_.emplace(origin, expression.location);
-                if (!inserted) {
-                    // A direct raw operand promises the selected instruction's
-                    // exact immediate field. Replacing it with a load would
-                    // silently change the explicitly requested instruction.
-                    diagnostics_.error(expression.location,
-                        "selected raw instruction cannot share one $::patch cell across copied operands");
-                    diagnostics_.note(first->second, "first use of this patch expression is here");
-                    return std::nullopt;
-                }
-            }
-            if (expression.arguments.size() == 2) {
-                if (specification.patch_address == PatchAddressRepresentation::Unavailable) {
-                    diagnostics_.error(expression.arguments[1]->location,
-                        "selected target instruction patch field does not support an address sink");
-                    return std::nullopt;
-                }
-                patch_sink = resolve_patch_sink(*expression.arguments[1], specification.patch_address);
-                if (!patch_sink) return std::nullopt;
-            }
+            return patch_operand(expression, &specification);
         }
         if (specification.allow_label) {
             if (const auto* label = resolve_label(*source)) {
@@ -1363,25 +1397,12 @@ private:
             return register_operand(*entry, source->location);
         }
         if (specification.allow_immediate) {
-            const auto value = patch
-                ? source->evaluated_integer && source->evaluated_integer->value.high == 0
-                    ? std::optional<std::uint64_t>{source->evaluated_integer->value.low} : std::nullopt
-                : integer_literal(*source);
-            if (value) {
+            if (const auto value = integer_literal(*source)) {
                 if (!fits_instruction_immediate(*value, specification)) {
-                    diagnostics_.error(source->location,
-                                       "immediate does not fit the selected x86-64 instruction form");
+                    diagnostics_.error(source->location, "immediate does not fit the selected x86-64 instruction form");
                     return std::nullopt;
                 }
-                auto operand = immediate_operand(*value, specification.immediate_bits,
-                                                 source->location);
-                if (patch) {
-                    operand.immediate.patch = true;
-                    operand.immediate.patch_id = next_patch_id_++;
-                    if (patch_sink) {
-                        operand.immediate.patch_sink = *patch_sink;
-                    }
-                }
+                auto operand = immediate_operand(*value, specification.immediate_bits, source->location);
                 return operand;
             }
         }
@@ -1828,6 +1849,8 @@ private:
         if (source.kind == Expr::Kind::Name) {
             const auto found = binding_types_.find(name_key(source));
             if (found != binding_types_.end()) return found->second;
+            if (const auto* object = resolve_object(NameUse(source)); object && !object->declarations.empty())
+                return object->declarations.front()->type;
         }
         if (source.kind == Expr::Kind::Cast && source.type) return source.type;
         if (source.kind == Expr::Kind::Unary && source.left &&
@@ -1837,6 +1860,17 @@ private:
         }
         if (source.kind == Expr::Kind::Call && source.left &&
             source.left->kind == Expr::Kind::Name) {
+            if (control_intrinsic(source) == ControlIntrinsic::Expect ||
+                memory_intrinsic(source) != MemoryIntrinsic::None)
+                return expression_type(*source.arguments.front(), fallback);
+            if (floating_intrinsic(source) != FloatingIntrinsic::None)
+                return expression_type(*source.arguments.front(), fallback);
+            if (const auto bit = bit_intrinsic(source); bit != BitIntrinsic::None)
+                return bit_count_intrinsic(bit) ? builtin_type(BuiltinType::U32) : expression_type(*source.arguments.front());
+            if (source.left->text == "$::patch" && !source.arguments.empty()) {
+                const auto& initial = unparenthesized(*source.arguments.front());
+                return initial.evaluated_integer ? builtin_type(initial.evaluated_integer->type) : expression_type(initial);
+            }
             if (const auto* callee = raw_inline_function(source.left->text);
                 callee && callee->definition) {
                 return callee->definition->return_type;
@@ -2228,6 +2262,58 @@ private:
                found->second->storage == storage;
     }
 
+    bool lower_float_intrinsic(const Expr& call, FloatingIntrinsic op, const RegisterEntry& dest,
+                               const TypePtr& type) {
+        const auto& left = *call.arguments.front();
+        const auto loc = call.location;
+        const bool single = type->builtin == BuiltinType::F32;
+        const auto shl = single ? "$::_pslld" : "$::_psllq";
+        const auto shr = single ? "$::_psrld" : "$::_psrlq";
+        const auto magnitude = [&] {
+            return emit_binary_immediate(shl, dest, 1, loc) && emit_binary_immediate(shr, dest, 1, loc);
+        };
+        if (op == FloatingIntrinsic::Sqrt || op == FloatingIntrinsic::Fabs) {
+            if (!lower_inline_value(left, dest, type)) return false;
+            return op == FloatingIntrinsic::Fabs ? magnitude() :
+                emit_binary_register(single ? "$::_sqrtss" : "$::_sqrtsd", dest, dest, loc);
+        }
+        const auto& right = unparenthesized(*call.arguments[1]);
+        const auto* input = right.kind == Expr::Kind::Name && bindings_.contains(name_key(right)) ?
+            bindings_.at(name_key(right)) : nullptr;
+        const RegisterEntry* scratch = nullptr;
+        if (!input || input->storage == dest.storage || op == FloatingIntrinsic::Copysign) {
+            scratch = acquire_scratch(type, loc, "floating intrinsic operand");
+            if (!scratch || !lower_inline_value(right, *scratch, type)) {
+                release_scratch(scratch);
+                return false;
+            }
+            input = scratch;
+        }
+        bool ok = lower_inline_value(left, dest, type);
+        if (op == FloatingIntrinsic::Copysign) {
+            const auto shift = type_bits(type) - 1;
+            ok = ok && magnitude() && emit_binary_immediate(shr, *input, shift, loc) &&
+                emit_binary_immediate(shl, *input, shift, loc) &&
+                emit_binary_register(single ? "$::_orps" : "$::_orpd", dest, *input, loc);
+        } else {
+            const auto compare = single ? "$::_ucomiss" : "$::_ucomisd";
+            const auto ordered = new_block(loc), unordered = new_block(loc);
+            const auto take_right = new_block(loc), done = new_block(loc);
+            ok = ok && emit_binary_register(compare, dest, *input, loc) &&
+                terminate_condition("$::_jp", unordered, ordered, loc);
+            enter_block(ordered);
+            ok &= terminate_condition(op == FloatingIntrinsic::Fmin ? "$::_ja" : "$::_jb", take_right, done, loc);
+            enter_block(unordered);
+            ok &= emit_binary_register(compare, *input, *input, loc) &&
+                terminate_condition("$::_jp", done, take_right, loc);
+            enter_block(take_right);
+            ok &= emit_float_move(dest, *input, type, loc) && terminate_jump(done, loc);
+            enter_block(done);
+        }
+        release_scratch(scratch);
+        return ok;
+    }
+
     bool lower_inline_float_value(const Expr& expression,
                                   const RegisterEntry& destination,
                                   const TypePtr& type) {
@@ -2237,6 +2323,8 @@ private:
                                "raw-compatible f32/f64 value requires a SIMD register");
             return false;
         }
+        if (const auto op = floating_intrinsic(source); op != FloatingIntrinsic::None)
+            return lower_float_intrinsic(source, op, destination, type);
         if (source.kind == Expr::Kind::Floating) {
             return emit_float_constant(source, destination, type);
         }
@@ -2372,6 +2460,201 @@ private:
         return false;
     }
 
+    bool lower_memory_intrinsic(const Expr& call, MemoryIntrinsic op, const RegisterEntry* result) {
+        const auto loc = call.location;
+        const auto pointer = builtin_type(BuiltinType::Uptr);
+        const auto byte = builtin_type(BuiltinType::U8);
+        std::vector<const RegisterEntry*> temporaries;
+        const auto temporary = [&](const TypePtr& type) {
+            const auto* reg = acquire_scratch(type, loc, "memory intrinsic");
+            temporaries.push_back(reg);
+            return reg;
+        };
+        // An argument can use its bound register directly when subsequent
+        // arguments cannot alter it. Otherwise snapshot it in source order.
+        const auto argument = [&](std::size_t index, const TypePtr& type) -> const RegisterEntry* {
+            const auto& expr = unparenthesized(*call.arguments[index]);
+            const auto from = expression_type(expr, type);
+            bool stable = true;
+            for (auto i = index + 1; i < call.arguments.size(); ++i) {
+                const auto& later = unparenthesized(*call.arguments[i]);
+                stable &= later.kind == Expr::Kind::Name || integer_literal(later).has_value();
+            }
+            if (stable && expr.kind == Expr::Kind::Name && type_bits(from) >= type_bits(type)) {
+                if (const auto it = bindings_.find(name_key(expr)); it != bindings_.end())
+                    return integer_storage_view(it->second->storage, type_bits(type));
+            }
+            const auto* reg = temporary(type);
+            return reg && lower_integer_cast(expr, *reg, type, from) ? reg : nullptr;
+        };
+        const bool empty = integer_literal(*call.arguments[2]) == 0;
+        const auto& second = unparenthesized(*call.arguments[1]);
+        if (empty && (integer_literal(second) ||
+                      (second.kind == Expr::Kind::Name && bindings_.contains(name_key(second))))) {
+            const auto& first = *call.arguments[0];
+            if (result) return lower_integer_cast(first, *result, pointer, expression_type(first, pointer));
+            const auto& value = unparenthesized(first);
+            if (integer_literal(value) || (value.kind == Expr::Kind::Name && bindings_.contains(name_key(value))))
+                return true;
+        }
+        const auto* dst = argument(0, pointer);
+        const bool fill = op == MemoryIntrinsic::Set;
+        const auto* src = argument(1, fill ? byte : pointer);
+        const auto* count = empty ? nullptr : argument(2, pointer);
+        bool ok = dst && src && (empty || count);
+        if (ok && count) {
+            const auto* index = temporary(pointer);
+            const auto* data = fill ? src : temporary(byte);
+            if (index && data) {
+                const RawMemoryAddress output{dst, index, 1, byte, 0, {}};
+                const RawMemoryAddress input{src, index, 1, byte, 0, {}};
+                const auto copy = [&] {
+                    return (fill || emit_load(*data, input, loc)) && emit_store(output, *data, loc);
+                };
+                const auto forward = new_block(loc), next = new_block(loc), done = new_block(loc);
+                ok = emit_binary_register("$::_test", *count, *count, loc);
+                if (op == MemoryIntrinsic::Move) {
+                    const auto direction = new_block(loc), backward = new_block(loc), previous = new_block(loc);
+                    ok &= terminate_condition("$::_je", done, direction, loc);
+                    enter_block(direction);
+                    ok &= emit_binary_register("$::_cmp", *dst, *src, loc) &&
+                        terminate_condition("$::_ja", backward, forward, loc);
+                    enter_block(backward);
+                    ok &= emit_register_move(*index, *count, loc) && terminate_jump(previous, loc);
+                    enter_block(previous);
+                    ok &= emit_binary_immediate("$::_sub", *index, 1, loc) && copy() &&
+                        terminate_condition("$::_jne", previous, done, loc);
+                } else {
+                    ok &= terminate_condition("$::_je", done, forward, loc);
+                }
+                enter_block(forward);
+                ok &= emit_integer_constant(*index, 0, loc) && terminate_jump(next, loc);
+                enter_block(next);
+                ok &= copy() && emit_binary_immediate("$::_add", *index, 1, loc) &&
+                    emit_binary_register("$::_cmp", *index, *count, loc) &&
+                    terminate_condition("$::_jne", next, done, loc);
+                enter_block(done);
+            } else {
+                ok = false;
+            }
+        }
+        if (ok && result) ok = emit_register_move(*result, *dst, loc);
+        for (const auto* reg : temporaries) release_scratch(reg);
+        return ok;
+    }
+
+    bool lower_bit_value(const Expr& call, BitIntrinsic op, const RegisterEntry& destination) {
+        const auto& arg = unparenthesized(*call.arguments.front());
+        const auto type = expression_type(arg);
+        if (!raw_integer_type(type)) {
+            diagnostics_.error(arg.location, "raw bit intrinsic requires an integer operand of at most 64 bits");
+            return false;
+        }
+        const auto bits = type_bits(type);
+        const auto loc = call.location;
+        auto* dest = integer_storage_view(destination.storage, bits);
+        if (!dest) return false;
+        const auto finish = [&] {
+            return destination.bits <= bits || emit_integer_extension(destination, *dest, signed_integer_type(type), loc);
+        };
+        if (op == BitIntrinsic::Bswap) {
+            return lower_inline_value(arg, *dest, type) &&
+                (bits == 8 || (bits == 16 ? emit_binary_immediate("$::_rol", *dest, 8, loc) :
+                                            emit_unary("$::_bswap", *dest, loc))) && finish();
+        }
+        if (op == BitIntrinsic::Rotl || op == BitIntrinsic::Rotr) {
+            const auto& amount = unparenthesized(*call.arguments[1]);
+            const auto name = op == BitIntrinsic::Rotl ? "$::_rol" : "$::_ror";
+            if (const auto n = integer_literal(amount))
+                return lower_inline_value(arg, *dest, type) &&
+                    emit_binary_immediate(name, *dest, *n % bits, loc) && finish();
+            const auto count_type = expression_type(amount);
+            if (!raw_integer_type(count_type)) {
+                diagnostics_.error(amount.location, "raw rotation requires an integer count of at most 64 bits");
+                return false;
+            }
+            const auto* count = amount.kind == Expr::Kind::Name && bindings_.contains(name_key(amount)) ?
+                bindings_.at(name_key(amount)) : nullptr;
+            const RegisterEntry* saved = nullptr;
+            if (!count || count->storage == dest->storage) {
+                saved = acquire_scratch(count_type, loc, "rotation count");
+                if (!saved || !lower_inline_value(amount, *saved, count_type)) {
+                    release_scratch(saved);
+                    return false;
+                }
+                count = saved;
+            }
+            bool ok = lower_inline_value(arg, *dest, type);
+            // A count outside CL can stay in its bound register.
+            for (unsigned step = 1; ok && step < bits; step *= 2) {
+                const auto rotate = new_block(loc), next = new_block(loc);
+                ok = emit_binary_immediate("$::_test", *count, step, loc) &&
+                    terminate_condition("$::_jne", rotate, next, loc);
+                enter_block(rotate);
+                ok &= emit_binary_immediate(name, *dest, step, loc) && terminate_jump(next, loc);
+                enter_block(next);
+            }
+            release_scratch(saved);
+            return ok && finish();
+        }
+        const auto* input = arg.kind == Expr::Kind::Name && bindings_.contains(name_key(arg)) ?
+            bindings_.at(name_key(arg)) : nullptr;
+        const RegisterEntry* scratch = nullptr;
+        const auto* count = integer_storage_view(destination.storage, 32);
+        if (op == BitIntrinsic::Popcount && !feature_enabled("popcnt")) {
+            if (!input || input->storage == dest->storage) {
+                scratch = acquire_scratch(type, loc, "population count operand");
+                if (!scratch || !lower_inline_value(arg, *scratch, type)) {
+                    release_scratch(scratch);
+                    return false;
+                }
+                input = scratch;
+            }
+            // BT masks its register index to the word width. Keep the count
+            // above those index bits so a baseline CPU needs no third GPR.
+            const auto word = std::max(16U, bits);
+            input = integer_storage_view(input->storage, word);
+            const auto* index = integer_storage_view(destination.storage, word);
+            const auto test = new_block(loc), set = new_block(loc), advance = new_block(loc), done = new_block(loc);
+            bool ok = emit_integer_constant(*count, 0, loc) && terminate_jump(test, loc);
+            enter_block(test);
+            ok &= emit_binary_register("$::_bt", *input, *index, loc) &&
+                terminate_condition("$::_jb", set, advance, loc);
+            enter_block(set);
+            ok &= emit_binary_immediate("$::_add", *count, word, loc) && terminate_jump(advance, loc);
+            enter_block(advance);
+            ok &= emit_binary_immediate("$::_add", *count, 1, loc) &&
+                emit_binary_immediate("$::_test", *count, bits - 1, loc) &&
+                terminate_condition("$::_jne", test, done, loc);
+            enter_block(done);
+            ok &= emit_binary_immediate("$::_sub", *count, bits, loc) &&
+                emit_binary_immediate("$::_shr", *count, static_cast<unsigned>(std::countr_zero(word)), loc);
+            release_scratch(scratch);
+            return ok;
+        }
+        if (!input) {
+            if (!lower_inline_value(arg, *dest, type)) return false;
+            input = dest;
+        }
+        if (bits < 32) {
+            if (!emit_integer_extension(*count, *input, false, loc)) return false;
+            input = count;
+        }
+        dest = integer_storage_view(destination.storage, input->bits);
+        if (op == BitIntrinsic::Popcount)
+            return emit_binary_register("$::_popcnt", *dest, *input, loc);
+        const auto nonzero = new_block(loc), zero = new_block(loc), done = new_block(loc);
+        bool ok = emit_binary_register(op == BitIntrinsic::Clz ? "$::_bsr" : "$::_bsf", *dest, *input, loc) &&
+            terminate_condition("$::_je", zero, nonzero, loc);
+        enter_block(nonzero);
+        if (op == BitIntrinsic::Clz) ok &= emit_binary_immediate("$::_xor", *count, bits - 1, loc);
+        ok &= terminate_jump(done, loc);
+        enter_block(zero);
+        ok &= emit_integer_constant(*count, bits, loc) && terminate_jump(done, loc);
+        enter_block(done);
+        return ok;
+    }
+
     bool integer_to_float(const RegisterEntry& input, const TypePtr& from,
                           const RegisterEntry& result, const TypePtr& to,
                           SourceLocation location) {
@@ -2500,6 +2783,16 @@ private:
                 "raw-compatible scalar lowering currently requires an integer or pointer value of at most 64 bits in a matching GPR");
             return false;
         }
+        if (control_intrinsic(source) == ControlIntrinsic::Expect) {
+            const auto& input = *source.arguments.front();
+            return lower_integer_cast(input, destination, type, expression_type(input, type));
+        }
+        if (const auto op = memory_intrinsic(source); op != MemoryIntrinsic::None)
+            return lower_memory_intrinsic(source, op, &destination);
+        if (const auto bit = bit_intrinsic(source); bit != BitIntrinsic::None)
+            return lower_bit_value(source, bit, destination);
+        if (source.kind == Expr::Kind::Call && source.left && source.left->text == "$::patch")
+            return materialize_patch(source, destination);
         if (source.kind == Expr::Kind::Call && source.left && source.left->kind == Expr::Kind::Name &&
             (source.left->text == "$::stack_address" || source.left->text == "$::return_address")) {
             if (!source.arguments.empty() || source.left->text == "$::return_address") {
@@ -2810,10 +3103,7 @@ private:
     void naked_call_error(const Expr& expression, const std::string& name,
                           std::string_view ordinary) {
         diagnostics_.error(expression.location,
-            name == "$::patch"
-                ? std::string("x86-64 naked functions implement a $::patch value only as the "
-                              "complete operand of a patchable instruction, such as $::_movabs")
-            : name.starts_with("$::") && !name.starts_with("$::_")
+            name.starts_with("$::") && !name.starts_with("$::_")
                 ? "built-in '" + name + "' is not implemented in an x86-64 naked function"
                 : std::string(ordinary));
         for (auto frame = inline_frames_.rbegin(); frame != inline_frames_.rend(); ++frame)
@@ -3036,6 +3326,10 @@ private:
             return;
         }
         const auto& name = expression.left->text;
+        if (const auto op = memory_intrinsic(expression); op != MemoryIntrinsic::None) {
+            (void)lower_memory_intrinsic(expression, op, nullptr);
+            return;
+        }
         if (name == "$::unreachable" && expression.arguments.empty()) {
             if (require_current(expression.location)) {
                 block(*current_block_).exit = mir::BlockExitKind::Unreachable;
@@ -4146,7 +4440,11 @@ private:
     std::vector<LoopContext> loops_;
     std::vector<mir::BlockId> break_targets_;
     std::set<std::pair<std::uint32_t, std::uint64_t>> patch_sinks_;
-    std::unordered_map<TokenIdentity, SourceLocation, TokenIdentityHash> current_patch_origins_;
+    struct PatchCell {
+        BuiltinType type;
+        mir::ImmediateOperand cell;
+    };
+    std::unordered_map<std::uint32_t, std::unordered_map<TokenIdentity, PatchCell, TokenIdentityHash>> current_patch_origins_;
     std::uint32_t next_patch_id_{};
     unsigned entry_ordered_depth_{};
     unsigned return_ordered_depth_{};
@@ -4183,6 +4481,7 @@ public:
                                "raw x86-64 emission is not implemented for this object format");
             return bundle_;
         }
+        check_patch_owners();
         bundle_.object_definitions = module_.object_definitions;
         for (const auto& function : module_.functions) {
             emit_function(function);
@@ -4219,6 +4518,30 @@ private:
             }
         }
         return false;
+    }
+
+    void check_patch_owners() {
+        std::unordered_map<std::uint32_t, std::unordered_map<TokenIdentity, hir::FunctionId, TokenIdentityHash>> owners;
+        const auto record = [&](hir::FunctionId lexical, SourceLocation expression, hir::FunctionId owner) {
+            const auto [first, inserted] = owners[lexical.value].emplace(token_origin(expression).identity, owner);
+            if (!inserted && first->second != owner) {
+                diagnostics_.error(expression, "required inlining emits this $::patch in more than one function; "
+                                               "a sinkless patch must have exactly one emitted identity");
+                for (const auto id : {first->second, owner})
+                    diagnostics_.note(hir_.function(id).location, "patch emitted in '" + hir_.function(id).source_name + "'");
+            }
+        };
+        for (const auto& function : module_.functions)
+            for (const auto& origin : function.patch_origins)
+                record(origin.lexical_function, origin.expression, function.source);
+        if (owners.empty()) return;
+        for (const auto& function : managed_.functions) {
+            for (const auto& value : function.values) {
+                if (value.kind != mir::ValueKind::PatchValue) continue;
+                const auto lexical = value.inline_site ? function.inline_sites[value.inline_site->value].callee : function.source;
+                if (owners.contains(lexical.value)) record(lexical, value.location, function.source);
+            }
+        }
     }
 
     const mir::ManagedValue* first_managed_patch() const {
@@ -4487,6 +4810,15 @@ private:
     void emit_instruction(const mir::RawFunction& function,
                            const mir::Instruction& instruction) {
         if (debug_) debug_->row(output_, instruction.location);
+        for (const auto& operand : instruction.operands) {
+            const auto& cell = operand.immediate;
+            if (!cell.patch || emitted_patch_cells_.insert(cell.patch_id).second) continue;
+            // A copied materializer reads the original move's immediate field.
+            output_ << "\tmov" << (cell.bits == 64 ? "q" : cell.bits == 32 ? "l" : cell.bits == 16 ? "w" : "b")
+                    << "\t" << patch_label(cell.patch_id) << '-' << cell.bits / 8 << "(%rip), %"
+                    << instruction.operands.front().reg.name << '\n';
+            return;
+        }
         output_ << '\t' << instruction.form->assembly_mnemonic;
         if (!instruction.operands.empty() ||
             !instruction.form->assembly_operand_prefix.empty()) {
@@ -4532,6 +4864,16 @@ private:
                     return assembly_symbol(format_, hir_.labels.at(value.label.external->value).link_symbol);
                 return block_symbol(function, value.label.target);
             }
+            if (value.immediate.address) {
+                const auto& address = *value.immediate.address;
+                auto symbol = address.object ? assembly_symbol(format_, hir_.object(*address.object).link_symbol) :
+                    address.function ? assembly_symbol(format_, hir_.function(*address.function).link_symbol) :
+                    hir_.labels.at(address.label->value).is_global ?
+                        assembly_symbol(format_, hir_.labels.at(address.label->value).link_symbol) :
+                        hir::local_label_symbol(hir_, hir_.labels.at(address.label->value), assembly_local_prefix(format_));
+                if (address.addend) symbol += (address.addend > 0 ? "+" : "") + std::to_string(address.addend);
+                return "$" + symbol;
+            }
             if (index < instruction.form->operands.size()) {
                 const auto& specification = instruction.form->operands[index];
                 if (specification.immediate_signed &&
@@ -4566,20 +4908,23 @@ private:
         output_ << '\n';
         for (const auto& operand_value : instruction.operands) {
             if (operand_value.kind != mir::Operand::Kind::Immediate ||
-                !operand_value.immediate.patch ||
-                !operand_value.immediate.patch_sink) {
+                !operand_value.immediate.patch) {
                 continue;
             }
-            const auto label = assembly_local_prefix(format_) + "cross.patch." +
-                               std::to_string(operand_value.immediate.patch_id) +
-                               ".end";
+            const auto label = patch_label(operand_value.immediate.patch_id);
             output_ << label << ":\n";
+            if (!operand_value.immediate.patch_sink) continue;
             patches_.push_back(
                 {label, operand_value.immediate.bits / 8,
                  *operand_value.immediate.patch_sink});
         }
     }
 
+    std::string patch_label(std::uint32_t id) const {
+        return assembly_local_prefix(format_) + "cross.patch." + std::to_string(id) + ".end";
+    }
+
+    std::unordered_set<std::uint32_t> emitted_patch_cells_;
     struct PatchEmission {
         std::string end_label;
         unsigned field_bytes{};

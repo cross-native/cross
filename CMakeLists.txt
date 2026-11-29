@@ -1553,7 +1553,7 @@ if(BUILD_TESTING)
                     -DCC=$<TARGET_FILE:cross_cc>
                     -DHOST_CXX=${CMAKE_CXX_COMPILER}
                     -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/raw/patch_values.x
-                    -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                    -DRUNNER=${CMAKE_SOURCE_DIR}/test/backend/raw/patch_values_driver.cpp
                     -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/raw-patch-values-${profile}-${level}
                     -DENTRY=raw_patch_entry -DEXPECTED=0
                     "-DCC_FLAGS=${cross_raw_patch_flags}"

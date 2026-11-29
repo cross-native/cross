@@ -1,7 +1,9 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <cstdint>
+#include <cstring>
 #include <limits>
+#include <initializer_list>
 
 #if defined(_WIN32)
 #define CROSS_ABI __attribute__((ms_abi))
@@ -66,10 +68,32 @@ extern "C" CROSS_ABI double entry_f32_to_f64(float);
 extern "C" CROSS_ABI float entry_f64_to_f32(double);
 extern "C" CROSS_ABI float entry_i8_to_f32(std::int8_t);
 
+extern "C" CROSS_ABI double raw_math_entry(double, double);
+extern "C" CROSS_ABI std::uint32_t raw_count_entry(std::uint32_t, std::uint32_t);
+
 extern "C" CROSS_ABI double raw_mixed_entry(std::uint32_t, float);
 
+extern "C" CROSS_ABI std::uint8_t* raw_move_entry(std::uint8_t*, std::uint8_t*, std::uintptr_t);
+extern "C" CROSS_ABI std::uint8_t* raw_fill_copy_entry(std::uint8_t*, std::uint8_t*, std::uintptr_t);
+
 int main() {
+    std::uint8_t bytes[]{0, 1, 2, 3, 4, 5, 6, 7};
+    std::uint8_t expected[sizeof(bytes)];
+    std::memcpy(expected, bytes, sizeof(bytes));
+    for (auto offset : {2, -1, 0}) {
+        auto dst = offset > 0 ? offset : 0;
+        auto src = offset < 0 ? -offset : 0;
+        std::memmove(expected + dst, expected + src, 6);
+        if (raw_move_entry(bytes + dst, bytes + src, 6) != bytes + dst ||
+            std::memcmp(bytes, expected, sizeof(bytes))) return 76;
+    }
+    if (raw_move_entry(nullptr, nullptr, 0) != nullptr) return 77;
+    if (raw_fill_copy_entry(bytes, bytes + 4, 3) != bytes) return 78;
+    for (unsigned i = 0; i < 3; ++i)
+        if (bytes[i] != 0xa7 || bytes[i + 4] != 0xa7) return 79;
     if (raw_mixed_entry(0xffffffffu, 0.5f) != 4294967295.5 || raw_mixed_entry(0, 1.0f) != 0) return 75;
+    if (raw_math_entry(-9.0, 7.0) != 3.0 || raw_math_entry(-9.0, -2.0) != -3.0) return 73;
+    if (raw_count_entry(0, 7) != 5 || raw_count_entry(1, 4) != 0) return 74;
     if (entry_u32_to_f64(0xffffffffu) != static_cast<double>(0xffffffffu)) return 72;
     if (entry_u64_to_f32(UINT64_C(0xc000000000123455)) != static_cast<float>(UINT64_C(0xc000000000123455))) return 72;
     if (entry_f64_to_u64(0x1.fffffffffffp63) != static_cast<std::uint64_t>(0x1.fffffffffffp63)) return 72;
