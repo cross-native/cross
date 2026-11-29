@@ -4832,13 +4832,19 @@ struct EvalValue {
     EvalValue(floating::Value floating_value, TypePtr value_type)
         : type(std::move(value_type)), floating(floating_value) {}
 
+    [[nodiscard]] bool integer_scalar() const {
+        return !extra_ && !floating && is_integer(type);
+    }
     [[nodiscard]] bool pointer() const {
-        return extra().string != nullptr || extra().address.has_value() || extra().meta_pointer.has_value() ||
+        return (extra_ && (extra_->string || extra_->address || extra_->meta_pointer)) ||
             (type && type->kind == Type::Kind::Pointer);
     }
     [[nodiscard]] bool truthy() const {
-        if (extra().meta_pointer || extra().string) return true;
-        if (extra().address) return extra().address->kind != AddressConstant::Kind::Absolute || extra().address->absolute != extra().null_address;
+        if (extra_) {
+            if (extra_->meta_pointer || extra_->string) return true;
+            if (extra_->address) return extra_->address->kind != AddressConstant::Kind::Absolute ||
+                extra_->address->absolute != extra_->null_address;
+        }
         return floating ? floating::nonzero(*floating) : integer != UInt128{};
     }
 
@@ -10297,7 +10303,10 @@ public:
     }
 
     std::optional<EvalValue> integer_literal(const Expr& expression) {
-        if (expression.evaluated_integer) return parse_integer_value(expression, program_.address_bits);
+        if (expression.evaluated_integer) {
+            const auto& value = *expression.evaluated_integer;
+            return EvalValue{value.value, expression.type ? clone_type(expression.type) : integer_value_type(value.type)};
+        }
         auto [entry, inserted] = integer_literals_.try_emplace(expression.text);
         if (inserted) {
             auto value = parse_integer_value(expression, program_.address_bits);
@@ -10305,7 +10314,7 @@ public:
             return value;
         }
         if (!entry->second) return std::nullopt;
-        return EvalValue{entry->second->value, builtin_type(entry->second->type)};
+        return EvalValue{entry->second->value, integer_value_type(entry->second->type)};
     }
 
     EvaluationTask<std::optional<EvalValue>> expression_async(const Expr& expression) {
@@ -12286,7 +12295,8 @@ private:
         case Expr::Kind::Quote: return tokens_type();
         case Expr::Kind::Integer: {
             const auto value = integer_literal(expression);
-            return value ? value->type : nullptr;
+            if (!value || expression.type) return value ? value->type : nullptr;
+            return builtin_type(value->type->builtin);
         }
         case Expr::Kind::Character: return builtin_type(BuiltinType::U32);
         case Expr::Kind::Name:
@@ -12508,27 +12518,41 @@ private:
         return evaluation_integer_type(type, program_.address_bits);
     }
 
-    TypePtr builtin_integer(IntegerType type) const {
-        if (type.is_bool) return builtin_type(BuiltinType::Bool);
-        const auto kind = type.bits == 8 ? (type.is_signed ? BuiltinType::I8 : BuiltinType::U8)
+    // Arithmetic value types carry no source qualifiers or nominal identity.
+    const TypePtr& integer_value_type(BuiltinType kind) {
+        auto& type = integer_value_types_[static_cast<std::size_t>(kind)];
+        if (!type) type = builtin_type(kind);
+        return type;
+    }
+
+    static BuiltinType integer_kind(IntegerType type) {
+        if (type.is_bool) return BuiltinType::Bool;
+        return type.bits == 8 ? (type.is_signed ? BuiltinType::I8 : BuiltinType::U8)
                         : type.bits == 16 ? (type.is_signed ? BuiltinType::I16 : BuiltinType::U16)
                         : type.bits == 32 ? (type.is_signed ? BuiltinType::I32 : BuiltinType::U32)
                         : type.bits == 64 ? (type.is_signed ? BuiltinType::I64 : BuiltinType::U64)
                                          : (type.is_signed ? BuiltinType::I128 : BuiltinType::U128);
-        return builtin_type(kind);
+    }
+
+    static TypePtr builtin_integer(IntegerType type) {
+        return builtin_type(integer_kind(type));
+    }
+
+    static BuiltinType arithmetic_integer_kind(IntegerType shape,
+            const TypePtr& left, IntegerType lhs, const TypePtr& right, IntegerType rhs) {
+        const auto matches = [&](IntegerType candidate) {
+            return candidate.bits >= 32 && candidate.bits == shape.bits &&
+                   candidate.is_signed == shape.is_signed;
+        };
+        if (is_integer(left) && matches(lhs)) return left->builtin;
+        if (is_integer(right) && matches(rhs)) return right->builtin;
+        return integer_kind(shape);
     }
 
     TypePtr arithmetic_integer_result(IntegerType shape,
                                       const TypePtr& left,
                                       const TypePtr& right) const {
-        for (const auto& candidate : {left, right}) {
-            if (!is_integer(candidate)) continue;
-            const auto current = integer_type(candidate);
-            if (current.bits >= 32 && current.bits == shape.bits &&
-                current.is_signed == shape.is_signed)
-                return builtin_type(candidate->builtin);
-        }
-        return builtin_integer(shape);
+        return builtin_type(arithmetic_integer_kind(shape, left, integer_type(left), right, integer_type(right)));
     }
 
     TypePtr common_floating_type(const TypePtr& left,
@@ -13336,8 +13360,9 @@ private:
             return std::nullopt;
         }
         const bool comparison = operation >= IntegerOperation::Equal;
-        return EvalValue{result.value, comparison ? builtin_type(BuiltinType::Bool)
-            : arithmetic_integer_result(type, left.type, shift ? TypePtr{} : right.type)};
+        const auto kind = comparison ? BuiltinType::Bool
+            : arithmetic_integer_kind(type, left.type, lhs, shift ? TypePtr{} : right.type, rhs);
+        return EvalValue{result.value, integer_value_type(kind)};
     }
 
     EvaluationTask<std::optional<EvalValue>> calculate_floating_async(std::string_view operation,
@@ -16371,22 +16396,26 @@ private:
             co_return std::nullopt;
         }
         const auto destination_type = destination->value.type;
+        std::optional<EvalValue> result;
         if (operation == "=") {
-            auto source = (co_await this->expression_async(right));
-            if (!source) co_return std::nullopt;
-            source = (co_await convert_async(std::move(*source), destination_type, expression.location));
-            if (!source) co_return std::nullopt;
-            *destination = {*source, true, false};
-            co_return source;
+            result = co_await this->expression_async(right);
+        } else {
+            if (previous_value) {
+                *previous_value = co_await read_cell_async(*destination, designator->location);
+                if (!*previous_value) co_return std::nullopt;
+            }
+            result = co_await binary_async(expression, operation.substr(0, operation.size() - 1), left, right);
         }
-        if (previous_value) {
-            *previous_value = (co_await read_cell_async(*destination, designator->location));
-            if (!*previous_value) co_return std::nullopt;
+        if (!result) co_return std::nullopt;
+        if (result->integer_scalar() && is_integer(destination_type) &&
+            !destination_type->is_volatile && !destination_type->is_atomic) {
+            // A scalar cell already owns its prepared destination type.
+            result->integer = convert_integer(result->integer, integer_type(result->type), integer_type(destination_type));
+            result->type = destination_type;
+        } else {
+            result = co_await convert_async(std::move(*result), destination_type, expression.location);
+            if (!result) co_return std::nullopt;
         }
-        auto result = co_await binary_async(expression, operation.substr(0, operation.size() - 1), left, right);
-        if (!result) co_return std::nullopt;
-        result = (co_await convert_async(std::move(*result), destination_type, expression.location));
-        if (!result) co_return std::nullopt;
         *destination = {*result, true, false};
         co_return result;
     }
@@ -18148,6 +18177,7 @@ private:
     std::uint64_t constant_phase_{};
     EvaluationConstantValues::Work* work_{};
     std::unordered_map<std::string, std::optional<Expr::IntegerConstant>> integer_literals_;
+    std::array<TypePtr, static_cast<std::size_t>(BuiltinType::Label) + 1> integer_value_types_{};
     // The storage of the record value read last, which an assignment from
     // an lvalue compares with its destination.
     struct RecordRead {
