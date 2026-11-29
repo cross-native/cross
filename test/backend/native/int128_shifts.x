@@ -40,6 +40,34 @@ static i128 shift_arithmetic(i128 value, u64 count) {
     return value >> count;
 }
 
+[[noinline]] global u128 constant_left(in u128 value) {
+    return value << 31u32;
+}
+
+[[noinline]] global u128 constant_right(in u128 value) {
+    return value >> 63u32;
+}
+
+[[noinline]] global u128 constant_left_word(in u128 value) {
+    return value << 64u32;
+}
+
+[[noinline]] global i128 constant_signed_word(in i128 value) {
+    return value >> 64u32;
+}
+
+[[noinline]] global i128 constant_signed_large(in i128 value) {
+    return value >> 127u32;
+}
+
+[[noinline]] global u128 constant_right_large(in u128 value) {
+    return value >> 65u32;
+}
+
+[[noinline]] global u128 constant_rotate(in u128 value) {
+    return $::rotl(value, 79u32);
+}
+
 global i32 int128_shifts_entry() {
     for (u32 index = 0; index < 7u32; ++index) {
         u32 count = shift_counts[index];
@@ -59,6 +87,16 @@ global i32 int128_shifts_entry() {
     }
     if ((u64)(((u128)shift_small << 64) >> 64) != 7u64) {
         return 50;
+    }
+    if (constant_left(shift_value) != expected_shl[2] ||
+        constant_right(shift_value) != expected_shr[3] ||
+        constant_left_word(shift_value) != expected_shl[4] ||
+        constant_signed_word(shift_negative) != expected_sar[4] ||
+        constant_signed_large(shift_negative) != expected_sar[6] ||
+        constant_signed_large((i128)shift_value) != 0 ||
+        constant_right_large(shift_value) != expected_shr[5] ||
+        constant_rotate(shift_value) != ((PATTERN << 79u32) | (PATTERN >> 49u32))) {
+        return 51;
     }
     return 1;
 }

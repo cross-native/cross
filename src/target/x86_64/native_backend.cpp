@@ -5116,6 +5116,9 @@ private:
             case Op::Shl: case Op::ShrS: case Op::ShrU:
                 wide_shift(left, value_.uses[1], target);
                 return true;
+            case Op::ShlImm: case Op::ShrSImm: case Op::ShrUImm:
+                wide_immediate_shift(left, target);
+                return true;
             case Op::Sdiv: case Op::Udiv: case Op::Srem: case Op::Urem:
                 wide_divide(left, value_.uses[1], target);
                 return true;
@@ -5252,6 +5255,41 @@ private:
                                               : (equal ? Op::SimdSetae : Op::SimdSetb);
         wide_form(condition, {}, r(view(low, 8)));
         store_integer(value_.defs.front(), low);
+    }
+
+    void wide_immediate_shift(Reg source, Reg target) {
+        const auto low = gpr("rax", 64);
+        const auto high = gpr("rdx", 64);
+        const auto count =
+            std::get<machine::ImmediateOperand>(value_.operands[1]).value & 127U;
+        const auto shift = count & 63U;
+        const bool left = value_.opcode == Op::ShlImm;
+        const bool arithmetic = value_.opcode == Op::ShrSImm;
+        const auto single = left ? Op::SimdShlq
+                                 : arithmetic ? Op::SimdSarq : Op::SimdShrq;
+        if (count < 64) {
+            load_halves(source, low, high);
+            if (shift != 0) {
+                wide_form(left ? Op::SimdShldq : Op::SimdShrdq,
+                          {imm(shift), r(left ? low : high)}, r(left ? high : low), true);
+                wide_form(single, {imm(shift)}, r(left ? low : high), true);
+            }
+        } else {
+            const auto kept = left ? high : low;
+            const auto fill = left ? low : high;
+            form(Op::SimdMovq, {slot(source, 64, left ? 0 : 8)}, r(kept))
+                .uses.push_back(source);
+            if (arithmetic)
+                form(Op::SimdMovq, {r(kept)}, r(fill));
+            if (shift != 0) wide_form(single, {imm(shift)}, r(kept), true);
+            if (arithmetic)
+                wide_form(Op::SimdSarq, {imm(63)}, r(fill), true);
+            else {
+                zero(Op::SimdXorl, view(fill, 32), false);
+                code_.back().defs.push_back(flags());
+            }
+        }
+        store_halves(target, low, high);
     }
 
     void wide_shift(machine::Register left,
@@ -12438,6 +12476,10 @@ private:
         machine::TargetOpcodeId opcode,
         const machine::ImmediateOperand& immediate,
         unsigned bits) {
+        if (bits == 128) {
+            return opcode == Opcode::Shl || opcode == Opcode::ShrS ||
+                   opcode == Opcode::ShrU;
+        }
         if (immediate.high != 0 || bits > 64) return false;
         if (opcode == Opcode::Shl || opcode == Opcode::ShrS ||
             opcode == Opcode::ShrU || opcode == Opcode::Rotl ||

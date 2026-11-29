@@ -554,6 +554,14 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_int128_shifts_${level} PROPERTIES
             LABELS "backend.native;arch.x86_64;check.runtime;feature.integer128;opt.${level}")
     endforeach()
+    add_test(NAME cross_x86_64_int128_shifts_codegen
+             COMMAND "${CMAKE_COMMAND}"
+                     -DCC=$<TARGET_FILE:cross_cc>
+                     -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/int128_shifts.x
+                     -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/int128-shifts-codegen.s
+                     -P "${CMAKE_SOURCE_DIR}/test/backend/native/int128_shifts.cmake")
+    set_tests_properties(cross_x86_64_int128_shifts_codegen PROPERTIES
+        LABELS "backend.native;arch.x86_64;check.codegen;feature.integer128;opt.O2")
     foreach(variant O0 O2 O3 Oz O2_noalloc)
         string(REPLACE "_noalloc" ";-fno-register-allocation" phi_frame_flags "-${variant}")
         add_test(NAME cross_runtime_phi_frame_copies_${variant}
