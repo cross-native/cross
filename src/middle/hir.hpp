@@ -533,7 +533,7 @@ ContinuationTask<Module> build_required_layout_context_async(Program& program, c
 // layout_view_covers for such a view: a complete record whose owner matches
 // covers its members, which were completed with it in that view.
 bool extended_layout_view_covers(const Module& module, const Program& program, const TypePtr& type);
-bool validate_source_address_spaces(Program& program,
+bool validate_source_target_types(Program& program,
                                     const CompilerOptions& options,
                                     const TargetInfo& target,
                                     Diagnostics& diagnostics);

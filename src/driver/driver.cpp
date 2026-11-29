@@ -1829,7 +1829,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             program.source_units.push_back(program.checker_library_unit);
             if (diagnostics.errors() != 0) return false;
         }
-        if (!hir::validate_source_address_spaces(
+        if (!hir::validate_source_target_types(
                 program, group_options, *target, diagnostics)) return false;
         if (options.verbose) std::cerr << "cc: expanding generics and compile-time evaluation\n";
         group.constant_addresses.diagnostics = &diagnostics;

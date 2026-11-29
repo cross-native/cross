@@ -281,7 +281,7 @@ public:
     }
 
     ContinuationTask<Module> run_async() {
-        validate_address_spaces();
+        validate_target_types();
         collect_record_shells();
         co_await finish_records_async();
         if (resource_failed()) co_return std::move(module_);
@@ -341,7 +341,7 @@ public:
         co_return std::move(module_);
     }
 
-    void validate_address_spaces() {
+    void validate_target_types() {
         std::unordered_set<const cross::Type*> visited;
         std::unordered_set<std::string> reported;
         std::vector<const Expr*> retained_bounds;
@@ -350,6 +350,16 @@ public:
             if (!source || !visited.insert(source.get()).second) return;
             if (source->array_bound) retained_bounds.push_back(source->array_bound.get());
             if (source->vector_bound) retained_bounds.push_back(source->vector_bound.get());
+            if (target_.architecture == "x86-64" &&
+                source->kind == cross::Type::Kind::Vector && source->element &&
+                source->element->kind == cross::Type::Kind::Builtin &&
+                (source->element->builtin == BuiltinType::I128 ||
+                 source->element->builtin == BuiltinType::U128)) {
+                const auto location = source->vector_bound
+                    ? source->vector_bound->location : fallback;
+                diagnostics_.error(location,
+                    "x86-64 does not support 128-bit integer vector lanes");
+            }
             for (const auto& request : source->alignment_requests) retained_bounds.push_back(request.get());
             if (source->pending_address_space) {
                 diagnostics_.error(source->pending_address_space->second,
@@ -3877,11 +3887,11 @@ ContinuationTask<Module> build_required_layout_context_async(Program& program, c
     co_return co_await builder.required_layout_context_async(std::move(type), kind);
 }
 
-bool validate_source_address_spaces(Program& program,
+bool validate_source_target_types(Program& program,
                                     const CompilerOptions& options,
                                     const TargetInfo& target,
                                     Diagnostics& diagnostics) {
-    Builder(program, options, target, diagnostics).validate_address_spaces();
+    Builder(program, options, target, diagnostics).validate_target_types();
     return diagnostics.errors() == 0;
 }
 
