@@ -240,7 +240,8 @@ bool expression_elimination_test() {
 }
 
 bool load_elimination_test() {
-    auto function = function_with_registers(4);
+    constexpr std::uint32_t intervening_loads = 16;
+    auto function = function_with_registers(4 + intervening_loads);
     const machine::StackSlotOperand address{{0}, 0, machine::i64};
     auto first = target(3, {reg(0)}, {});
     first.operands.push_back(address);
@@ -256,8 +257,16 @@ bool load_elimination_test() {
     after_store.may_load = true;
     auto consumer = target(11, {reg(3)}, {reg(1), reg(2)});
     consumer.has_side_effects = true;
-    function.blocks[0].instructions = {first, duplicate, store, after_store,
-                                       consumer};
+    auto& code = function.blocks[0].instructions;
+    code.push_back(first);
+    for (std::uint32_t i = 0; i < intervening_loads; ++i) {
+        auto distinct = first;
+        distinct.defs = {reg(4 + i)};
+        std::get<machine::StackSlotOperand>(distinct.operands.front()).offset =
+            static_cast<std::int32_t>((i + 1) * 8);
+        code.push_back(std::move(distinct));
+    }
+    code.insert(code.end(), {duplicate, store, after_store, consumer});
 
     const auto eligible = [](const machine::Instruction& instruction) {
         return instruction.opcode == machine::TargetOpcodeId{3};
@@ -266,7 +275,7 @@ bool load_elimination_test() {
     ok &= expect(native::eliminate_redundant_loads(function, eligible),
                  "repeated load should be eliminated before a store");
     const auto& instructions = function.blocks[0].instructions;
-    ok &= expect(instructions.size() == 4,
+    ok &= expect(instructions.size() == 4 + intervening_loads,
                  "store must retain the following load");
     ok &= expect(instructions.back().uses == std::vector{reg(0), reg(2)},
                  "load consumer should use the first available value");

@@ -7,11 +7,14 @@
 #include "common/control_flow.hpp"
 
 #include <algorithm>
+#include <array>
+#include <functional>
 #include <iterator>
 #include <list>
 #include <map>
 #include <optional>
 #include <set>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -254,33 +257,134 @@ bool same_selected_expression(const machine::Instruction& left,
            left.parameter_memory == right.parameter_memory;
 }
 
+struct SelectedExpressionHash {
+    std::size_t operator()(const machine::Instruction* instruction) const {
+        std::size_t hash = instruction->opcode.value;
+        const auto mix = [&](const auto& value) {
+            using T = std::remove_cvref_t<decltype(value)>;
+            hash ^= std::hash<T>{}(value) + 0x9e3779b9U +
+                (hash << 6U) + (hash >> 2U);
+        };
+        const auto reg = [&](machine::Register value) {
+            mix(value.kind);
+            mix(value.id);
+            mix(value.mode.bits);
+        };
+        const auto immediate = [&](const machine::ImmediateOperand& value) {
+            mix(value.value);
+            mix(value.high);
+            mix(value.mode.bits);
+            mix(value.is_signed);
+        };
+        const auto optional_id = [&](const auto& id) {
+            mix(id ? id->value : std::uint64_t{1} << 32);
+        };
+
+        mix(instruction->defs.front().mode.bits);
+        mix(instruction->uses.size());
+        for (const auto use : instruction->uses) reg(use);
+        mix(instruction->operands.size());
+        for (const auto& operand : instruction->operands) {
+            mix(operand.index());
+            std::visit([&](const auto& value) {
+                using T = std::decay_t<decltype(value)>;
+                if constexpr (std::is_same_v<T, machine::RegisterOperand>) {
+                    reg(value.value);
+                } else if constexpr (std::is_same_v<T, machine::ImmediateOperand>) {
+                    immediate(value);
+                } else if constexpr (std::is_same_v<T, machine::SymbolOperand>) {
+                    mix(value.name);
+                    mix(value.addend);
+                    mix(value.is_function);
+                    optional_id(value.object);
+                    optional_id(value.function);
+                    optional_id(value.label);
+                    mix(value.jump_table ? *value.jump_table : std::uint64_t{1} << 32);
+                    mix(value.relocation.value);
+                } else if constexpr (std::is_same_v<T, machine::BlockOperand>) {
+                    mix(value.target.value);
+                } else if constexpr (std::is_same_v<T, machine::StackSlotOperand>) {
+                    mix(value.slot.value);
+                    mix(value.offset);
+                    mix(value.mode.bits);
+                } else if constexpr (std::is_same_v<T, machine::AbiStackOperand>) {
+                    mix(value.area);
+                    mix(value.offset);
+                } else if constexpr (std::is_same_v<T, machine::FrameAddressOperand>) {
+                    reg(value.base);
+                    mix(value.offset);
+                } else {
+                    static_assert(std::is_same_v<T, machine::LiteralPoolOperand>);
+                    immediate(value.value);
+                    mix(value.relocation.value);
+                    mix(value.addend);
+                    mix(value.kind);
+                    mix(value.trailing_words.size());
+                    for (const auto word : value.trailing_words) mix(word);
+                }
+            }, operand);
+        }
+        mix(instruction->input_projection.has_value());
+        if (instruction->input_projection) {
+            mix(instruction->input_projection->bit_offset);
+            mix(instruction->input_projection->bit_width);
+        }
+        mix(instruction->parameter_byte_offset
+            ? *instruction->parameter_byte_offset : std::uint64_t{1} << 32);
+        mix(instruction->parameter_address);
+        mix(instruction->parameter_memory);
+        return hash;
+    }
+};
+
+struct SelectedExpressionEqual {
+    bool operator()(const machine::Instruction* left,
+                    const machine::Instruction* right) const {
+        return same_selected_expression(*left, *right);
+    }
+};
+
 bool eliminate_redundancy(machine::Function& function,
                           const MachineInstructionPredicate& is_eligible,
                           bool loads) {
     ReplacementMap replacements;
     std::unordered_set<std::uint32_t> removed;
+    using Expressions = std::unordered_set<const machine::Instruction*,
+                                           SelectedExpressionHash, SelectedExpressionEqual>;
     for (const auto& block : function.blocks) {
-        std::vector<const machine::Instruction*> available;
+        // Keep short runs allocation-free. After eight distinct expressions,
+        // index them and subsequent entries by their selected operation.
+        std::array<const machine::Instruction*, 8> small;
+        std::size_t size = 0;
+        Expressions available;
         for (const auto& instruction : block.instructions) {
             if (loads &&
                 (instruction.kind != machine::InstructionKind::Target ||
                  instruction.may_store || instruction.has_side_effects ||
                  instruction.patch)) {
-                available.clear();
+                size = 0;
+                if (!available.empty()) available = Expressions{};
             }
             if (!is_eligible(instruction))
                 continue;
-            const auto duplicate = std::find_if(
-                available.begin(), available.end(),
-                [&](const machine::Instruction* candidate) {
+            const machine::Instruction* duplicate;
+            if (size < small.size()) {
+                const auto end = small.begin() + size;
+                const auto match = std::find_if(small.begin(), end, [&](const auto* candidate) {
                     return same_selected_expression(*candidate, instruction);
                 });
-            if (duplicate == available.end()) {
-                available.push_back(&instruction);
-                continue;
+                if (match == end) {
+                    small[size++] = &instruction;
+                    continue;
+                }
+                duplicate = *match;
+            } else {
+                if (available.empty()) available.insert(small.begin(), small.end());
+                const auto [match, inserted] = available.insert(&instruction);
+                if (inserted) continue;
+                duplicate = *match;
             }
-            replacements[instruction.defs.front().id] =
-                (*duplicate)->defs.front();
+            replacements[instruction.defs.front().id] = duplicate->defs.front();
             removed.insert(instruction.defs.front().id);
         }
     }
