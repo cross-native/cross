@@ -58,23 +58,84 @@ reject(directive "#define TWICE(x) ((x) + (x))\nglobal i32 value = TWICE(1 +\n#d
 
 # Diagnostics name written columns: tokens after a macro, a comment, or a line
 # splice keep their own, and an expansion's tokens take the invocation's.
+function(check_columns input name)
+    foreach(form source cpp cc)
+        if(form STREQUAL source)
+            set(file "${input}")
+        else()
+            set(file "${OUTPUT}.${name}.${form}.i")
+            if(form STREQUAL cpp)
+                set(preprocess "${CPP}")
+            else()
+                set(preprocess "${CC}" -E)
+            endif()
+            execute_process(COMMAND ${preprocess} -target x86_64-unknown-linux-gnu
+                "${input}" -o "${file}" RESULT_VARIABLE status ERROR_VARIABLE err)
+            if(NOT status EQUAL 0)
+                message(FATAL_ERROR "${form} could not preprocess ${input}\n${err}")
+            endif()
+        endif()
+        execute_process(COMMAND "${CC}" -S -target x86_64-unknown-linux-gnu
+            "${file}" -o "${OUTPUT}.columns.s"
+            RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
+        foreach(location IN LISTS ARGN)
+            if(NOT status EQUAL 1 OR NOT err MATCHES "${location}")
+                message(FATAL_ERROR "${form} diagnostic lacks ${location}\n${out}\n${err}")
+            endif()
+        endforeach()
+    endforeach()
+endfunction()
+
 get_filename_component(directory "${SOURCE}" DIRECTORY)
-execute_process(COMMAND "${CC}" -S -target x86_64-unknown-linux-gnu
-    "${directory}/macro_columns.x" -o "${OUTPUT}.columns.s"
-    RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
-foreach(location "10:36: error: record has no member named 'first'"
-                 "13:46: error: unresolved name 'second'"
-                 "17:24: error: record has no member named 'third'"
-                 "21:6: error: record has no member named 'fourth'")
-    if(status EQUAL 0 OR NOT err MATCHES "macro_columns[.]x:${location}")
-        message(FATAL_ERROR "diagnostic not at macro_columns.x:${location}\n${out}\n${err}")
-    endif()
-endforeach()
+check_columns("${directory}/macro_columns.x" columns
+    "macro_columns[.]x:10:36: error: record has no member named 'first'"
+    "macro_columns[.]x:13:46: error: unresolved name 'second'"
+    "macro_columns[.]x:17:24: error: record has no member named 'third'"
+    "macro_columns[.]x:21:6: error: record has no member named 'fourth'")
 file(WRITE "${OUTPUT}.expansion.x"
     "#define BAD (1 +)\nglobal i32 value() { return 2 * BAD; }\n")
+check_columns("${OUTPUT}.expansion.x" expansion
+    "expansion[.]x:2:33: error: expected expression")
+
+file(WRITE "${OUTPUT}.presumed.x" [=[#define ONE (1)
+#line 2147483647 "logical\"name.x"
+global i32 value() {
+    return ONE + missing;
+}
+]=])
+check_columns("${OUTPUT}.presumed.x" presumed
+    "logical\"name[.]x:2147483648:18: error: unresolved name 'missing'")
+configure_file("${OUTPUT}.presumed.cc.i" "${OUTPUT}.replay.x" COPYONLY)
 execute_process(COMMAND "${CC}" -S -target x86_64-unknown-linux-gnu
-    "${OUTPUT}.expansion.x" -o "${OUTPUT}.expansion.s"
+    "${OUTPUT}.replay.x" -o "${OUTPUT}.columns.s"
     RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
-if(status EQUAL 0 OR NOT err MATCHES "expansion[.]x:2:33: error: expected expression")
-    message(FATAL_ERROR "an expansion's token is not at its invocation\n${out}\n${err}")
+if(NOT status EQUAL 1 OR NOT err MATCHES
+   "logical\"name[.]x:2147483648:[0-9]+: error: unresolved name 'missing'")
+    message(FATAL_ERROR "cc -E output could not be read again as source\n${out}\n${err}")
+endif()
+
+set(header "${OUTPUT}.join.h")
+get_filename_component(header_name "${header}" NAME)
+file(WRITE "${header}" "#line 40 \"included.x\"\nglobal i32 value() { return TWICE(1\n")
+file(WRITE "${OUTPUT}.join.x"
+    "#define TWICE(x) ((x) + (x))\n#line 70 \"other*/name.x\"\n"
+    "#include \"${header_name}\"\n+ 2) + missing; }\n")
+check_columns("${OUTPUT}.join.x" join
+    "other[*]/name[.]x:71:8: error: unresolved name 'missing'")
+
+file(READ "${OUTPUT}.expansion.cpp.i" expanded_columns)
+string(REGEX MATCHALL "/[*]@c [^*\n]*[*]/" markers "${expanded_columns}")
+list(LENGTH markers count)
+if(NOT count EQUAL 1 OR NOT expanded_columns MATCHES "/[*]@c 33![ 0-9:]*[*]/")
+    message(FATAL_ERROR "expected one compact marker with default line and file\n${expanded_columns}")
+endif()
+
+file(WRITE "${OUTPUT}.invalid-columns.i"
+    "#line 9 \"original.x\"\n"
+    "/*@c 2 1!:2*/global i32 value = 1;\n")
+execute_process(COMMAND "${CC}" -S -target x86_64-unknown-linux-gnu
+    "${OUTPUT}.invalid-columns.i" -o "${OUTPUT}.columns.s"
+    RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
+if(NOT status EQUAL 1 OR NOT err MATCHES "invalid-columns[.]i:2:1: error: malformed preprocessed column marker")
+    message(FATAL_ERROR "out-of-order column markers were accepted\n${out}\n${err}")
 endif()

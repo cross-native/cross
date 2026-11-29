@@ -229,24 +229,25 @@ bool valid_macro_name(std::string_view text) {
 
 } // namespace
 
-std::optional<LineControl> parse_line_control(std::string_view operand) {
+std::optional<LineControl> parse_line_control(std::string_view operand, unsigned maximum) {
     const auto text = trim(operand);
     unsigned number{};
     const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), number);
-    if (error != std::errc{} || number == 0 || number > 2147483647U) return {};
+    if (error != std::errc{} || number == 0 || number > maximum) return {};
     const auto filename = trim(std::string_view(end, text.data() + text.size()));
     if (filename.empty()) return LineControl{number, {}};
     if (auto name = single_string_literal(filename)) return LineControl{number, std::move(name)};
     return {};
 }
 
-std::string quote_source_filename(std::string_view name) {
+std::string quote_source_filename(std::string_view name, bool in_comment) {
     std::string result = "\"";
     for (const char ch : name) {
         switch (ch) {
         case '\n': result += "\\n"; break;
         case '\r': result += "\\r"; break;
         case '\0': result += "\\000"; break;
+        case '*': result += in_comment ? "\\052" : "*"; break;
         case '"': case '\\': result += '\\'; [[fallthrough]];
         default: result += ch; break;
         }

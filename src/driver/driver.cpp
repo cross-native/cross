@@ -41,6 +41,7 @@
 #include <algorithm>
 #include <bit>
 #include <cctype>
+#include <charconv>
 #include <cstddef>
 #include <filesystem>
 #include <iomanip>
@@ -800,8 +801,11 @@ std::string source_unit_marker(std::string_view unit) {
     return output.str();
 }
 
+constexpr std::string_view column_marker = "/*@c ";
+
 std::string with_line_markers(std::string_view source,
                               const std::vector<SourceLocation>& origins,
+                              const std::vector<ColumnOrigin>& columns,
                               const std::filesystem::path& primary) {
     std::istringstream input{std::string(source)};
     std::ostringstream output;
@@ -810,6 +814,7 @@ std::string with_line_markers(std::string_view source,
     unsigned previous_line = 0;
     bool inside_comment = false;
     std::size_t index = 0;
+    auto column = columns.begin();
     while (std::getline(input, line)) {
         const auto origin = index < origins.size() ? presumed_location(origins[index]) : SourceLocation{};
         const auto path = origin.file ? origin.file->filename() : primary.generic_string();
@@ -817,6 +822,21 @@ std::string with_line_markers(std::string_view source,
         if (!inside_comment &&
             (index == 0 || path != previous || number != previous_line + 1))
             output << "#line " << number << ' ' << quote_source_filename(path) << '\n';
+        bool marked = false;
+        for (; column != columns.end() && column->line == index + 1; ++column) {
+            if (inside_comment) continue;
+            const auto written = presumed_location(column->origin);
+            const auto name = written.file->filename();
+            if (!marked && !column->expansion && written.column == column->column &&
+                written.line == number && name == path) continue;
+            output << (marked ? std::string_view(" ") : column_marker) << column->column;
+            if (column->expansion) output << '!';
+            if (written.column != column->column) output << ':' << written.column;
+            if (written.line != number) output << '@' << written.line;
+            if (name != path) output << ' ' << quote_source_filename(name, true);
+            marked = true;
+        }
+        if (marked) output << "*/";
         output << line << '\n';
         if (!inside_comment) {
             previous = path;
@@ -828,9 +848,62 @@ std::string with_line_markers(std::string_view source,
     return output.str();
 }
 
+bool consume_marker_number(std::string_view& text, unsigned& number) {
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), number);
+    if (error != std::errc{} || number == 0) return false;
+    text.remove_prefix(static_cast<std::size_t>(end - text.data()));
+    return true;
+}
+
+std::optional<std::string> consume_marker_filename(std::string_view& text) {
+    text.remove_prefix(1); // Space before the opening quote.
+    for (std::size_t end = 1; end < text.size(); ++end) {
+        if (text[end] == '\\') ++end;
+        else if (text[end] == '"') {
+            const auto filename = decode_string_literal(text.substr(0, end + 1));
+            text.remove_prefix(end + 1);
+            return filename;
+        }
+    }
+    return {};
+}
+
+bool read_column_marker(SourceManager& sources, std::string_view text, unsigned line,
+                        SourceLocation logical, std::vector<ColumnOrigin>& columns) {
+    unsigned previous = 0;
+    for (;;) {
+        ColumnOrigin column{line, 0, logical, false};
+        if (!consume_marker_number(text, column.column) || column.column <= previous) return false;
+        column.origin.column = column.column;
+        if (text.starts_with('!')) {
+            column.expansion = true;
+            text.remove_prefix(1);
+        }
+        if (text.starts_with(':')) {
+            text.remove_prefix(1);
+            if (!consume_marker_number(text, column.origin.column)) return false;
+        }
+        if (text.starts_with('@')) {
+            text.remove_prefix(1);
+            if (!consume_marker_number(text, column.origin.line)) return false;
+        }
+        if (text.starts_with(" \"")) {
+            const auto filename = consume_marker_filename(text);
+            if (!filename) return false;
+            column.origin.file = sources.line_filename(*filename);
+        }
+        columns.push_back(column);
+        previous = column.column;
+        if (text.empty()) return true;
+        if (!text.starts_with(' ')) return false;
+        text.remove_prefix(1);
+    }
+}
+
 std::string without_line_markers(SourceManager& sources, const SourceFile& source,
                                  std::vector<SourceLocation>& origins,
                                  std::vector<std::string>& units,
+                                 std::vector<ColumnOrigin>& columns,
                                  std::string unit,
                                  Diagnostics& diagnostics) {
     std::istringstream input(source.text);
@@ -858,7 +931,8 @@ std::string without_line_markers(SourceManager& sources, const SourceFile& sourc
         if (!inside_comment && line.starts_with("#line") &&
             (line.size() == 5 ||
              std::isspace(static_cast<unsigned char>(line[5])) != 0)) {
-            const auto control = parse_line_control(std::string_view(line).substr(5));
+            const auto control = parse_line_control(std::string_view(line).substr(5),
+                                                    std::numeric_limits<unsigned>::max());
             if (!control) {
                 diagnostics.error({&source, 0, physical_line, 1},
                                   "malformed preprocessed #line marker");
@@ -868,10 +942,25 @@ std::string without_line_markers(SourceManager& sources, const SourceFile& sourc
             logical_line = control->number;
             continue;
         }
-        output << line << '\n';
+        std::string_view text = line;
+        const auto first_column = columns.size();
+        if (!inside_comment && text.starts_with(column_marker)) {
+            const auto end = text.find("*/", column_marker.size());
+            if (end == std::string_view::npos ||
+                !read_column_marker(sources, text.substr(column_marker.size(), end - column_marker.size()),
+                    static_cast<unsigned>(origins.size() + 1), {logical, 0, logical_line, 1}, columns)) {
+                diagnostics.error({&source, 0, physical_line, 1},
+                                  "malformed preprocessed column marker");
+                columns.resize(first_column);
+            } else text.remove_prefix(end + 2);
+        }
+        if (columns.size() != first_column && columns.back().column > text.size())
+            diagnostics.error({&source, 0, physical_line, 1},
+                              "preprocessed column marker beyond the end of its source line");
+        output << text << '\n';
         origins.push_back({logical, 0, logical_line, 1});
         units.push_back(unit);
-        track_block_comment(line, inside_comment);
+        track_block_comment(text, inside_comment);
         if (logical_line != std::numeric_limits<unsigned>::max()) ++logical_line;
     }
     return output.str();
@@ -882,6 +971,7 @@ bool preprocess_inputs(const CompilerOptions& options, SourceManager& sources,
                        std::vector<std::vector<std::filesystem::path>>& dependencies,
                        std::vector<const SourceFile*>& preprocessed_sources,
                        bool compiler) {
+    const bool emit_preprocessed = !compiler || options.emit == EmitKind::Preprocess;
     std::unordered_map<std::string, unsigned> unit_counts;
     EmbedSnapshots snapshots;
     for (const auto& input : options.inputs) {
@@ -898,13 +988,14 @@ bool preprocess_inputs(const CompilerOptions& options, SourceManager& sources,
             const auto* written = sources.load(input, error);
             if (!written) diagnostics.command_error(error);
             else {
-                serialized = written->text;
+                if (emit_preprocessed) serialized = written->text;
+                std::vector<ColumnOrigin> columns;
                 auto source = without_line_markers(sources, *written,
-                                                   line_origins, line_units,
+                                                   line_origins, line_units, columns,
                                                    unit_occurrence(unit, unit_counts),
                                                    diagnostics);
                 preprocessed = sources.add(input, std::move(source), {}, {},
-                                           line_origins, line_units);
+                                           line_origins, line_units, std::move(columns));
                 found.push_back(input);
             }
         } else {
@@ -912,17 +1003,20 @@ bool preprocess_inputs(const CompilerOptions& options, SourceManager& sources,
             auto source = preprocessor.process(input);
             found = preprocessor.dependencies();
             line_origins = preprocessor.output_line_locations();
-            serialized = with_line_markers(source, line_origins, input);
+            auto& columns = preprocessor.output_column_origins();
+            if (emit_preprocessed) serialized = with_line_markers(source, line_origins, columns, input);
             line_units.assign(line_origins.size(),
                               unit_occurrence(unit, unit_counts));
             preprocessed = sources.add(input, std::move(source), {}, {},
                                        line_origins, line_units,
-                                       std::move(preprocessor.output_column_origins()));
+                                       std::move(columns));
         }
         if (!preprocessed) continue;
-        if (options.inputs.size() > 1)
-            serialized.insert(0, source_unit_marker(unit));
-        outputs.push_back(std::move(serialized));
+        if (emit_preprocessed) {
+            if (options.inputs.size() > 1)
+                serialized.insert(0, source_unit_marker(unit));
+            outputs.push_back(std::move(serialized));
+        }
         if (diagnostics.errors() == 0) {
             auto embedded = discover_embeds(sources, *preprocessed, line_origins,
                 options, diagnostics,

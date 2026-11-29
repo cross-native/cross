@@ -29,8 +29,9 @@ struct LineControl {
     std::optional<std::string> filename;
 };
 
-std::optional<LineControl> parse_line_control(std::string_view operand);
-std::string quote_source_filename(std::string_view name);
+std::optional<LineControl> parse_line_control(std::string_view operand,
+                                            unsigned maximum = 2147483647U);
+std::string quote_source_filename(std::string_view name, bool in_comment = false);
 
 class Preprocessor {
 public:

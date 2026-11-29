@@ -29,9 +29,23 @@ accept it joined or separate (`-oout.s`, `-o out.s`).
 | `-emit-gimple`, `-emit-gimple=rtl` | GCC GIMPLE text, for comparison with GCC's back end | `input.gimple.c` |
 | `-fstack-usage` | With `-S` or `-c`, also the stack each function uses, in GCC's format | the output's name with `.su` |
 
-With a single input, `cc -E` writes `#line` directives that can be read
-again as Cross source (`.x`). A saved `.i` skips macro expansion and also
-accepts the source-unit boundaries emitted for multiple inputs.
+With a single input, `cpp` and `cc -E` write `#line` directives that can be
+read again as Cross source (`.x`). A saved `.i` skips macro expansion and
+also accepts the source-unit boundaries emitted for multiple inputs.
+
+Where preprocessing changes positions within a line, the output prefixes
+the line with one `/*@c ...*/` comment. Its space-separated runs have the
+form `OUTPUT[!][:COLUMN][@LINE][ "FILE"]`. Columns are one-based byte
+positions and `OUTPUT` counts from the text after the comment. `COLUMN`
+defaults to `OUTPUT`. The presumed line and file default to those of the
+output line, as set by `#line`. A file uses the string-literal syntax of
+`#line`.
+
+Each run ends at the next run or the end of the line. The source column
+advances with the output column unless `!` holds the position fixed,
+as for macro expansions. Text before the first run uses its output
+columns. For example, `/*@c 12! 20:15*/` fixes columns 12 through 19 at
+column 12 and maps column 20 onward starting at column 15.
 
 `-o FILE` names the output, and `-o -` writes it to standard output, which an
 object file (`-c`) cannot use; files written beside the output, such as those
