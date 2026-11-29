@@ -1103,6 +1103,11 @@ bool pair_accesses(machine::Function& function) {
         const bool ascending = second.place.offset > first.place.offset;
         auto merged = ascending ? paired(first, second, code[index], code[index])
                                 : paired(second, first, code[at], code[index]);
+        if (!first.load && !function.debug_states.empty()) {
+            const auto address = address_operands(code[ascending ? at : index]);
+            if (const auto* stack = std::get_if<machine::StackSlotOperand>(&address.front()))
+                merged.debug_paired_store = stack->slot;
+        }
         const bool hoist = up && (first.load || !down);
         code[hoist ? index : at] = std::move(merged);
         code.erase(code.begin() + static_cast<std::ptrdiff_t>(hoist ? at : index));

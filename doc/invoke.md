@@ -434,7 +434,9 @@ level, has one frame location. A variable whose value the optimizer keeps in
 registers is, at each instruction, in the register that still holds its
 value, in the frame home of a value without a register or
 of one that a call saves around itself, or a known constant; such a variable
-has a location list in `.debug_loclists`. Where no place holds its value,
+has a location list in `.debug_loclists`. On AArch64 a spill home describes
+the value after its store, until another value takes the same frame storage.
+Where no place holds its value,
 the compiler may describe a scalar parameter by the initial contents of its
 incoming register when the parameter still holds its entry value. Debuggers
 can recover this value when the caller supplies call-site information. Elsewhere,

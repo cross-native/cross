@@ -91,6 +91,7 @@ public:
         // The debug states already say where the variables are: in the
         // registers of the values and the constants they hold (resolve).
         bool resolved{};
+        std::function<DebugLocation(machine::StackSlotId)> spill_location;
     };
 
     using State = std::vector<std::pair<std::uint32_t, DebugLocation>>;

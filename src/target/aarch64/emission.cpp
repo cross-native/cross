@@ -1097,6 +1097,13 @@ private:
                     return std::nullopt;
                 return dwarf_register(function.virtual_register_assignments[value.id]->value);
             };
+            target.spill_location = [&function](machine::StackSlotId id) {
+                const bool fp = function.frame.dynamic_stack;
+                const auto displacement = static_cast<std::int64_t>(*function.stack_slots[id.value].frame_offset)
+                    - (fp ? function.frame.local_size : 0U);
+                return native::DebugLocation{native::DebugLocation::Kind::Memory,
+                    dwarf_register(fp ? frame_pointer : stack_pointer), displacement, false};
+            };
             locations_.emplace(function, std::move(target));
         }
         std::vector<native::CfiState> block_cfi;

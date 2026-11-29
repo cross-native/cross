@@ -480,6 +480,8 @@ struct Instruction {
     std::uint32_t debug_state{};
     // This word continues the previous source instruction's debug row.
     bool debug_continuation{};
+    // The upper member when two frame stores become one instruction.
+    std::optional<StackSlotId> debug_paired_store;
     bool may_load{};
     bool may_store{};
     bool has_side_effects{};
@@ -607,6 +609,9 @@ struct Block {
     bool cold{};
     bool reachable{};
     std::vector<EdgeProgram> edge_programs;
+    // A spilled phi holds its result on entry even when an incoming copy
+    // coalesces with the destination and emits no store.
+    std::vector<StackSlotId> debug_phi_homes;
 };
 
 // A variable of the function's MIR debug table and the register or constant
@@ -617,6 +622,8 @@ struct DebugValue {
     std::optional<ImmediateOperand> constant;
     // The incoming register when the source parameter still holds that value.
     std::optional<Register> entry_register{};
+    // A candidate spill slot, validated against reaching stores after scheduling.
+    std::optional<StackSlotId> spill{};
 };
 
 // A table of blocks that an indirect branch dispatches through, which the
