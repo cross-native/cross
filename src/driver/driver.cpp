@@ -50,8 +50,10 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <memory>
 #include <numeric>
+#include <set>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -1082,12 +1084,55 @@ std::string make_escape(std::string_view spelling) {
     return result;
 }
 
+using ModuleOutputs = std::map<std::string, std::filesystem::path, std::less<>>;
+
+bool serializer(EmitKind kind) {
+    return kind == EmitKind::LlvmTextDebug || kind == EmitKind::GimpleTextDebug ||
+           kind == EmitKind::GimpleRtlTextDebug;
+}
+
+// Separate text modules have no object container. A named output can select
+// a module path; plain -o selects the default group or the sole module.
+ModuleOutputs module_outputs(const CompilerOptions& options, Diagnostics& diagnostics) {
+    ModuleOutputs outputs;
+    if (options.dependency_mode == DependencyMode::Only || !serializer(options.emit) ||
+        std::ranges::all_of(options.input_groups, [](const auto& name) { return name.empty(); }))
+        return outputs;
+    const auto suffix = options.emit == EmitKind::LlvmTextDebug ? ".ll" : ".gimple.c";
+    for (std::size_t i = 0; i < options.inputs.size(); ++i) {
+        const auto& name = options.input_groups[i];
+        outputs.try_emplace(name, (name.empty() ? options.inputs[i].stem().string() : name) + suffix);
+    }
+    auto primary = outputs.size() == 1 ? outputs.begin() : outputs.find("");
+    if (options.output) {
+        if (primary == outputs.end()) {
+            diagnostics.command_error("use -o GROUP=FILE to select an output for one of several named modules");
+            return {};
+        }
+        primary->second = *options.output;
+    }
+    std::set<std::filesystem::path> paths;
+    const auto claim = [&](const std::filesystem::path& path) {
+        if (!paths.insert(dependency_identity(std::filesystem::absolute(path))).second)
+            diagnostics.command_error("multiple outputs use '" + path.string() + "'");
+    };
+    for (const auto& [name, path] : options.named_outputs) {
+        auto module = outputs.find(name);
+        if (module == outputs.end()) claim(path);
+        else if (module == primary && options.output)
+            diagnostics.command_error("two output paths for module '" + name + "'");
+        else module->second = path;
+    }
+    for (const auto& [name, path] : outputs) claim(path);
+    return outputs;
+}
+
 // cpp writes one rule per input; cc writes one rule for the single output of
 // its group, whose prerequisites are those of every input.
 std::string dependency_text(
     const CompilerOptions& options,
     const std::vector<std::vector<std::filesystem::path>>& dependencies,
-    bool compiler) {
+    bool compiler, const ModuleOutputs& modules) {
     std::vector<std::vector<std::filesystem::path>> rules;
     if (!compiler) {
         rules = dependencies;
@@ -1117,7 +1162,9 @@ std::string dependency_text(
             // The files that cc writes: its output, unless a script writes
             // only declared outputs, and the declared outputs.
             std::vector<std::filesystem::path> targets;
-            if (!compiler || options.emit != EmitKind::Link || options.named_outputs.empty()) {
+            if (!modules.empty()) {
+                for (const auto& [name, path] : modules) targets.push_back(path);
+            } else if (!compiler || options.emit != EmitKind::Link || options.named_outputs.empty()) {
                 auto target = options.inputs[index].stem();
                 target += ".o";
                 if (compiler && options.dependency_mode == DependencyMode::Alongside &&
@@ -1127,7 +1174,8 @@ std::string dependency_text(
                 targets.push_back(std::move(target));
             }
             if (compiler)
-                for (const auto& named : options.named_outputs) targets.push_back(named.second);
+                for (const auto& named : options.named_outputs)
+                    if (!modules.contains(named.first)) targets.push_back(named.second);
             for (std::size_t target = 0; target < targets.size(); ++target)
                 output << (target != 0 ? " " : "") << make_escape(targets[target].generic_string());
         }
@@ -1150,9 +1198,9 @@ std::string dependency_text(
 bool emit_dependencies(
     const CompilerOptions& options,
     const std::vector<std::vector<std::filesystem::path>>& dependencies,
-    bool compiler, Diagnostics& diagnostics) {
+    bool compiler, Diagnostics& diagnostics, const ModuleOutputs& modules = {}) {
     if (options.dependency_mode == DependencyMode::None) return true;
-    const auto content = dependency_text(options, dependencies, compiler);
+    const auto content = dependency_text(options, dependencies, compiler, modules);
     std::optional<std::filesystem::path> path = options.dependency_file;
     if (!path && options.dependency_mode == DependencyMode::Only)
         path = options.output;
@@ -1160,6 +1208,15 @@ bool emit_dependencies(
         if (options.output && !standard_output(options.output)) path = *options.output;
         else path = options.inputs.front().stem();
         path->replace_extension(".d");
+    }
+    if (path && options.dependency_mode == DependencyMode::Alongside) {
+        for (const auto& [name, module] : modules) {
+            if (dependency_identity(std::filesystem::absolute(*path)) ==
+                dependency_identity(std::filesystem::absolute(module))) {
+                diagnostics.command_error("module output and dependency file must be different paths");
+                return false;
+            }
+        }
     }
     if (path && options.output &&
         options.dependency_mode == DependencyMode::Alongside) {
@@ -1531,9 +1588,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             "', cc supports only -E, -M, scripts, and the --print-* queries");
         return 1;
     }
-    if (options.debug_info && (options.emit == EmitKind::LlvmTextDebug ||
-                               options.emit == EmitKind::GimpleTextDebug ||
-                               options.emit == EmitKind::GimpleRtlTextDebug)) {
+    if (options.debug_info && serializer(options.emit)) {
         diagnostics.command_error(
             "-g is not implemented for -emit-llvm and -emit-gimple output");
         return 1;
@@ -1545,7 +1600,9 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     std::vector<const SourceFile*> preprocessed_sources;
     if (!preprocess_inputs(options, sources, diagnostics, preprocessed, dependencies,
                            preprocessed_sources, true)) return 1;
-    if (!emit_dependencies(options, dependencies, true, diagnostics)) return 1;
+    const auto modules = module_outputs(options, diagnostics);
+    if (diagnostics.errors() != 0) return 1;
+    if (!emit_dependencies(options, dependencies, true, diagnostics, modules)) return 1;
     if (options.dependency_mode == DependencyMode::Only) return 0;
     if (options.emit == EmitKind::Preprocess) {
         std::ostringstream joined;
@@ -1605,22 +1662,19 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         group->options.group_sections = std::make_shared<GroupSections>();
         group->options.group_sections->unique = ++named_groups;
     }
-    if (named_groups != 0 && !script && subtarget->object_format() != ObjectFormat::Elf) {
+    if (named_groups != 0 && !script && modules.empty() && subtarget->object_format() != ObjectFormat::Elf) {
         diagnostics.command_error("compilation groups in one output require an ELF target");
         return 1;
     }
-    if ((named_groups != 0 || groups.size() > 1) && (options.emit == EmitKind::LlvmTextDebug ||
-                                                     options.emit == EmitKind::GimpleTextDebug ||
-                                                     options.emit == EmitKind::GimpleRtlTextDebug)) {
-        diagnostics.command_error("-emit-llvm and -emit-gimple do not implement compilation groups");
-        return 1;
-    }
-
     // $::io::write: standard output at once, a declared output when the
     // command succeeds.
     std::unordered_map<std::string, std::string> written;
     const auto write_named = [&](std::string_view name, std::string_view bytes, std::string& error) {
         if (name == "-") return write_output("-", bytes, error);
+        if (modules.contains(name)) {
+            error = "output '" + std::string(name) + "' is a compiler module";
+            return false;
+        }
         if (std::none_of(options.named_outputs.begin(), options.named_outputs.end(),
                          [&](const auto& output) { return output.first == name; })) {
             error = "output '" + std::string(name) + "' is not declared; declare it with -o " +
@@ -1633,6 +1687,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     const auto write_named_outputs = [&] {
         if (diagnostics.errors() != 0) return;
         for (const auto& [name, file] : options.named_outputs) {
+            if (modules.contains(name)) continue;
             std::string error;
             if (!write_file(file, written[name], error)) diagnostics.command_error(error);
         }
@@ -1831,8 +1886,6 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         return finalize_target_constants(program, diagnostics, group.size_of, group.align_of);
     };
 
-    // The groups of one object share its line table.
-    native::DebugFiles debug_files(options, unit_names.size() > 1);
     std::shared_ptr<const sample::Profile> sample_profile;
     if (!options.profile_sample_use.empty()) {
         auto profile = sample::read(options.profile_sample_use, diagnostics);
@@ -1911,6 +1964,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         }
         if (!mir::check_patch_owners(managed_mir, hir_module, diagnostics)) return false;
         if (options.verbose) std::cerr << "cc: emitting raw machine assembly\n";
+        native::DebugFiles debug_files(group_options, unit_names.size() > 1, groups.size() > 1);
         native::DebugInfo debug(group_options, hir_module, managed_mir,
                                 group.program.enumerations, *subtarget, debug_files);
         auto raw_assembly = backend->emit_raw_assembly_with_debug(
@@ -1973,9 +2027,9 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                          raw_assembly.functions.end());
         if (options.stack_usage && diagnostics.errors() == 0)
             stack_usage += native::stack_usage_report(hir_module, group_options, functions);
-        header = std::move(managed.header);
         body = debug.finish(native::emit_module_assembly(codegen_module, std::move(functions),
                                                          *subtarget, group_options, diagnostics));
+        header = std::move(managed.header) + debug_files.directives();
         return diagnostics.errors() == 0;
     };
 
@@ -2018,28 +2072,34 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             if (!lower(*group)) return 1;
         internalize_whole_program(groups, exports);
     }
+    std::vector<std::string> module_text;
     for (std::size_t index = 0; index < groups.size(); ++index) {
         if (!options.whole_program && !lower(*groups[index])) return 1;
         std::string group_header;
         std::string body;
         if (!generate(*groups[index], group_header, body, stack_usage)) return 1;
+        if (serializer(options.emit)) {
+            module_text.push_back(std::move(body));
+            continue;
+        }
         // Every group's module directives are the same; they precede all code.
         if (index == 0) header = std::move(group_header);
         if (const auto& sections = groups[index]->options.group_sections)
             assembly += group_preamble(*sections);
         assembly += body;
     }
-    if (named_groups != 0) assembly += group_table(groups, subtarget->abi_info().address_bits / 8);
-    assembly = std::move(header) + debug_files.directives() + std::move(assembly);
-
     const auto output = options.output.value_or(default_output(options));
-    if (options.emit == EmitKind::LlvmTextDebug || options.emit == EmitKind::GimpleTextDebug ||
-        options.emit == EmitKind::GimpleRtlTextDebug) {
-        std::string error;
-        if (!write_output(output, assembly, error)) diagnostics.command_error(error);
+    if (serializer(options.emit)) {
+        for (std::size_t i = 0; i < groups.size(); ++i) {
+            const auto& path = modules.empty() ? output : modules.at(groups[i]->name);
+            std::string error;
+            if (!write_output(path, module_text[i], error)) diagnostics.command_error(error);
+        }
         write_named_outputs();
         return diagnostics.errors() == 0 ? 0 : 1;
     }
+    if (named_groups != 0) assembly += group_table(groups, subtarget->abi_info().address_bits / 8);
+    assembly = std::move(header) + std::move(assembly);
     if (options.stack_usage) {
         std::string error;
         if (!write_file(output_file(options).replace_extension(".su"), stack_usage, error))

@@ -16385,6 +16385,27 @@ if(BUILD_TESTING)
         set_tests_properties(cross_group_types_${level} PROPERTIES
             LABELS "check.runtime;diagnostics;arch.x86_64;arch.mips;backend.native;feature.linkage;feature.types;feature.debug;opt.${level}")
     endforeach()
+    if(NOT WIN32 AND NOT APPLE AND CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+        foreach(mode llvm gimple rtl)
+            if(mode STREQUAL llvm)
+                if(NOT CROSS_ENABLE_LLVM_TEXT OR NOT CROSS_TEST_CLANG)
+                    continue()
+                endif()
+                set(consumer "${CROSS_TEST_CLANG}")
+            else()
+                if(NOT CROSS_ENABLE_GCC_GIMPLE_TEXT OR NOT CROSS_TEST_GCC)
+                    continue()
+                endif()
+                set(consumer "${CROSS_TEST_GCC}")
+            endif()
+            add_test(NAME cross_group_modules_${mode}
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/language/groups/modules.py"
+                    $<TARGET_FILE:cross_cc> ${mode} "${consumer}" "${CMAKE_CXX_COMPILER}"
+                    "${CMAKE_SOURCE_DIR}/test/language/groups" "${CMAKE_CURRENT_BINARY_DIR}/group-modules-${mode}")
+            set_tests_properties(cross_group_modules_${mode} PROPERTIES SKIP_RETURN_CODE 77
+                LABELS "check.runtime;arch.x86_64;feature.driver;feature.linkage")
+        endforeach()
+    endif()
     # Named compilation groups in one object and their .cross.groups table.
     add_test(NAME cross_compilation_groups
         COMMAND "${CMAKE_COMMAND}"

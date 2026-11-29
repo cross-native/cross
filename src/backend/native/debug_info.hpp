@@ -35,10 +35,12 @@ struct DebugLocation {
     friend bool operator==(const DebugLocation&, const DebugLocation&) = default;
 };
 
-// All groups share a dense assembler file table. Primary paths have
+// A compilation unit has a dense file table. Primary paths have
 // reserved indices; other paths in a multi-unit object have stable keys.
 struct DebugFiles {
-    DebugFiles(const CompilerOptions& options, bool multiple_units);
+    DebugFiles(const CompilerOptions& options, bool multiple_units, bool separate_program);
+    bool separate_program() const { return separate_program_; }
+    const std::vector<std::string>& paths() const { return paths_; }
     unsigned number(const std::string& path);
     std::string directive(std::string_view op, unsigned file) const;
     std::string directives() const;
@@ -49,6 +51,7 @@ private:
     std::vector<std::string> keys_;
     std::unordered_map<std::string, unsigned> numbers_;
     bool multiple_{};
+    bool separate_program_{};
 };
 
 // The DWARF description of one compilation group, written as assembler
@@ -125,6 +128,19 @@ private:
         unsigned discriminator{};
         friend bool operator==(const Position&, const Position&) = default;
     };
+    struct LineRow {
+        std::string label;
+        Position position;
+        bool prologue_end;
+    };
+    struct LineSequence {
+        std::vector<LineRow> rows;
+        std::string end;
+    };
+    std::vector<LineRow> line_rows_;
+    std::vector<LineSequence> line_sequences_;
+    void end_line_sequence(const std::string& end);
+    void write_line_program(std::ostream& out, const std::string& label, unsigned address_bytes) const;
     struct Home {
         std::string name;
         unsigned reg{};

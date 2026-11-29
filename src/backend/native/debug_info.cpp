@@ -703,9 +703,12 @@ std::optional<DebugInfo::Position> DebugInfo::position(SourceLocation location) 
                     place.line, place.column, location.discriminator};
 }
 
-DebugFiles::DebugFiles(const CompilerOptions& options, bool multiple_units) {
-    for (const auto& input : options.inputs) number(mapped_source_path(options, input));
-    multiple_ = multiple_units;
+DebugFiles::DebugFiles(const CompilerOptions& options, bool multiple_units, bool separate_program)
+    : separate_program_(separate_program) {
+    for (std::size_t i = 0; i < options.inputs.size(); ++i)
+        if (!separate_program || options.group == options.input_groups[i])
+            number(mapped_source_path(options, options.inputs[i]));
+    multiple_ = multiple_units && !separate_program;
 }
 
 unsigned DebugFiles::number(const std::string& path) {
@@ -796,10 +799,15 @@ void DebugInfo::row(std::ostream& output, SourceLocation location,
             return place.file == current->file && place.line == current->line &&
                    place.column == current->column;
         });
-    output << files_.directive(".loc", current->file) << ' ' << current->line << ' '
-           << current->column << (prologue_end_ && !parameter ? " prologue_end" : "");
-    if (current->discriminator != 0) output << " discriminator " << current->discriminator;
-    output << '\n';
+    const bool end_prologue = prologue_end_ && !parameter;
+    if (files_.separate_program()) {
+        line_rows_.push_back({place_label(output).label, *current, end_prologue});
+    } else {
+        output << files_.directive(".loc", current->file) << ' ' << current->line << ' '
+               << current->column << (end_prologue ? " prologue_end" : "");
+        if (current->discriminator != 0) output << " discriminator " << current->discriminator;
+        output << '\n';
+    }
     last_row_ = current;
     prologue_end_ = prologue_end_ && parameter;
     rows_ = true;
@@ -921,6 +929,7 @@ void DebugInfo::split_function(std::ostream& output, std::string cold_symbol) {
     // Inlined code, variable placements, and rows start again in the cold
     // part.
     hot_end_ = place_label(output);
+    end_line_sequence(hot_end_.label);
     for (const auto site : open_sites_) site_ranges_[site].back().end = hot_end_;
     open_sites_.clear();
     for (auto& [variable, open] : open_)
@@ -938,6 +947,7 @@ std::string DebugInfo::end_function(hir::FunctionId function, std::string symbol
                                     bool frame) {
     auto end = assembly_local_prefix(format_) + "cross.debug.end." + hir::label_stem(module_.function(function));
     const CodePosition end_position{end, instruction_};
+    end_line_sequence(end);
     for (const auto site : open_sites_) site_ranges_[site].back().end = end_position;
     open_sites_.clear();
     for (auto& [variable, open] : open_)
@@ -959,6 +969,61 @@ std::string DebugInfo::end_function(hir::FunctionId function, std::string symbol
     return end;
 }
 
+void DebugInfo::end_line_sequence(const std::string& end) {
+    if (line_rows_.empty()) return;
+    line_sequences_.push_back({std::move(line_rows_), end});
+    line_rows_.clear();
+}
+
+// Assemblers collect .loc into a single contribution per object. In a
+// multi-CU object write DWARF 5 contributions with section-local sequences.
+void DebugInfo::write_line_program(std::ostream& out, const std::string& label,
+                                   unsigned address_bytes) const {
+    out << "\t.4byte " << label << ".end-" << label << ".begin\n" << label << ".begin:\n"
+        << "\t.2byte 5\n\t.byte " << address_bytes << ",0\n"
+        << "\t.4byte " << label << ".program-" << label << ".header\n" << label << ".header:\n"
+        // Minimum instruction length, max ops, is_stmt, line base/range, opcode base.
+        << "\t.byte 1,1,1,-5,14,13\n\t.byte 0,1,1,1,1,0,0,0,1,0,0,1\n"
+        // One directory and a file table, both with inline DW_LNCT_path strings.
+        << "\t.byte 1,1,8,1\n\t.asciz \".\"\n\t.byte 1,1,8\n"
+        << "\t.uleb128 " << files_.paths().size() << '\n';
+    for (const auto& path : files_.paths()) out << "\t.asciz " << assembly_string(path) << '\n';
+    out << label << ".program:\n";
+    for (const auto& sequence : line_sequences_) {
+        Position state{1, 1, 0, 0};
+        std::string previous;
+        const auto advance = [&](const std::string& next) {
+            if (previous.empty()) {
+                // DW_LNE_set_address; later rows only need same-section deltas.
+                out << "\t.byte 0," << address_bytes + 1 << ",2\n"
+                    << (address_bytes == 8 ? "\t.8byte " : "\t.4byte ") << next << '\n';
+            } else {
+                out << "\t.byte 2\n\t.uleb128 " << next << '-' << previous << '\n';
+            }
+            previous = next;
+        };
+        for (const auto& row : sequence.rows) {
+            const auto& p = row.position;
+            advance(row.label);
+            if (state.file != p.file) out << "\t.byte 4\n\t.uleb128 " << p.file << '\n';
+            if (state.line != p.line)
+                out << "\t.byte 3\n\t.sleb128 " << static_cast<std::int64_t>(p.line) - state.line << '\n';
+            if (state.column != p.column) out << "\t.byte 5\n\t.uleb128 " << p.column << '\n';
+            if (row.prologue_end) out << "\t.byte 10\n";
+            if (p.discriminator) {
+                unsigned size = 2; // DW_LNE_set_discriminator and its ULEB operand
+                for (auto n = p.discriminator; n >= 128; n >>= 7) ++size;
+                out << "\t.byte 0," << size << ",4\n\t.uleb128 " << p.discriminator << '\n';
+            }
+            out << "\t.byte 1\n"; // DW_LNS_copy
+            state = p;
+        }
+        advance(sequence.end);
+        out << "\t.byte 0,1,1\n"; // DW_LNE_end_sequence
+    }
+    out << label << ".end:\n";
+}
+
 std::string DebugInfo::finish(std::string assembly) {
     if (!active()) return assembly;
     const auto& entry = *options_.debug_info;
@@ -966,7 +1031,7 @@ std::string DebugInfo::finish(std::string assembly) {
                   options_.group_sections ? std::to_string(options_.group_sections->unique) + "." : "");
     Scopes scopes;
     Types types(writer, scopes, module_, subtarget_.target(), enumerations_);
-    const bool line_table = rows_;
+    const bool line_table = rows_ || (lines() && files_.separate_program());
     // A split function's code is its hot part and its cold part.
     const auto code_ranges = [](const Function& function) {
         if (function.cold_symbol.empty())
@@ -1453,10 +1518,11 @@ std::string DebugInfo::finish(std::string assembly) {
     sections << writer.strings();
     if (line_table) {
         sections << writer.section("debug_line") << writer.label("line") << ":\n";
+        if (files_.separate_program()) write_line_program(sections, writer.label("line"), writer.address_bytes());
     }
 
     std::string header;
-    if (line_table) files_.used = true;
+    if (line_table && !files_.separate_program()) files_.used = true;
     if (frames() && !entry.eh_frame) {
         const bool unwind_tables =
             (options_.unwind_tables || options_.asynchronous_unwind_tables) &&

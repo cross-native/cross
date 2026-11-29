@@ -114,13 +114,19 @@ assembly, GNU `as`'s `.section NAME,FLAGS,TYPE,unique,N`), and a
 `.cross.groups` section lists the sections of each named group
 ([targets.md](targets.md#object-formats)). The linker reads this table and
 attributes assembler-generated unwind and MIPS procedure records to the
-groups of their functions. With `-g`, each group's debugging information
-is a compilation unit named after its first input. These units share the
-object's line table. Patch
-labels are numbered per primary input. Primary paths have reserved line-table
-indices. Assembly for included paths uses stable file keys in multi-unit
-output. Named groups need an ELF target, and `-emit-llvm` and `-emit-gimple`
-take only the default group.
+groups of their functions. Combining named groups in one native object
+requires an ELF target. With `-g`, each group has a compilation unit named
+after its first input and its own line program. Patch labels are numbered per
+primary input. Primary paths have reserved line-table indices.
+
+The text serializers write one module per group. A named group defaults to
+`GROUP.ll` for `-emit-llvm` and `GROUP.gimple.c` for `-emit-gimple` or
+`-emit-gimple=rtl`. The unnamed group uses its first input's stem. Use
+`-o GROUP=FILE` to choose a named module's path. A plain `-o FILE` selects
+the unnamed group, or the sole group when there is only one. Each module
+needs a distinct destination. With these modes an output named after an
+input group is reserved for its module. Other declared outputs are available
+to `$::io::write`. `-MD` lists the module files as targets.
 
 `@FILE` reads arguments from a response file, as GCC does: they are separated
 by whitespace, single or double quotes group characters, a backslash escapes

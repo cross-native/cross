@@ -4822,7 +4822,7 @@ unit's position within a shared section may move.
 The inputs of one `cc` command form one compilation group, unless the command
 names groups (see “`cc`: Cross compiler driver”): then the inputs of each
 named group, and the inputs without a group, form one compilation group each,
-and one output holds them all. Objects produced by separate commands belong
+and one native object holds them all. Objects produced by separate commands belong
 to separate groups. A `global` entity may be defined in only one group of a
 command, and no call is inlined from one group into another.
 At the end of a group:
@@ -5067,11 +5067,14 @@ the compilation group `name`; inputs without a name form the default group.
 single and double quotes group characters, a backslash escapes the next
 character, a response file may name further response files, and paths are
 relative to the working directory. `name=@file` reads input paths from `file`
-into the group `name`. One output holds every group: the sections of each
+into the group `name`. One native object holds every group. The sections of each
 group are its own, distinct from same-named sections of the other groups, and
 the object lists the sections of each named group for the linker.
+LLVM and GIMPLE text output writes a separate module for each group.
+In these modes `-o name=file` selects the module for a group named `name`,
+and plain `-o file` selects the default group or the only group.
 
-`-o name=file` declares the output `name` for `$::io::write`; `file` receives
+For other output names, `-o name=file` declares the output `name` for `$::io::write`; `file` receives
 the bytes written to `name`, in order, when the command succeeds, and is
 written even when nothing writes to it. A plain `-o file` without `-S` or `-E`
 selects object output, as `-c` does.

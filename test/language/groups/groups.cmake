@@ -50,8 +50,7 @@ foreach(case
     endforeach()
 endforeach()
 
-# -g gives each group a compilation unit; the units share the object's line
-# table, which llvm-dwarfdump --verify reports and debuggers accept.
+# Each compilation unit owns its line program.
 find_program(LLVM_DWARFDUMP NAMES llvm-dwarfdump REQUIRED)
 foreach(triple x86_64-unknown-linux-gnu mips-unknown-elf mips64el-unknown-elf aarch64-unknown-linux-gnu)
     set(object "${OUTPUT}/${triple}-g.o")
@@ -66,10 +65,9 @@ foreach(triple x86_64-unknown-linux-gnu mips-unknown-elf mips64el-unknown-elf aa
         message(FATAL_ERROR "${triple} -g: expected three units and two bump functions\n${info}${err}")
     endif()
     execute_process(COMMAND "${LLVM_DWARFDUMP}" --verify "${object}"
-        OUTPUT_VARIABLE verified ERROR_VARIABLE verified)
-    string(REGEX REPLACE "[^\n]*(stmt_list|Aggregated error|Errors detected|Verifying|Checking)[^\n]*\n" "" verified "${verified}")
-    if(verified MATCHES "error|warning")
-        message(FATAL_ERROR "${triple} -g: invalid DWARF\n${verified}")
+        RESULT_VARIABLE status OUTPUT_VARIABLE verified ERROR_VARIABLE err)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "${triple} -g: invalid DWARF\n${verified}${err}")
     endif()
 endforeach()
 
