@@ -29,4 +29,10 @@ enum class Opcode : std::uint16_t;
                                   const AbiEntry& abi, const native::CallPreservation& own, const CompilerOptions& options,
                                   Diagnostics& diagnostics);
 
+// Place the fixed frame and its independently movable save groups after
+// allocation and PHI copy insertion.
+void shrink_wrap_frame(machine::Function& function, const hir::Function& entity,
+                       const hir::Module& hir, const native::CallPreservation& own,
+                       const CompilerOptions& options);
+
 } // namespace cross::aarch64

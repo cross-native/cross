@@ -252,6 +252,7 @@ add_library(cross_native_backend
     src/backend/native/call_interfaces.cpp
     src/backend/native/data_emitter.cpp
     src/backend/native/frame_cfi.cpp
+    src/backend/native/shrink_wrap.cpp
     src/backend/native/jump_tables.cpp
     src/backend/native/literal_pool.cpp
     src/backend/native/machine_pass.cpp
@@ -2008,7 +2009,7 @@ if(BUILD_TESTING)
         LABELS "check.unit;arch.independent;feature.frame;feature.ir")
 
     add_executable(cross_shrink_wrap_test test/middle/shrink_wrap_test.cpp)
-    target_link_libraries(cross_shrink_wrap_test PRIVATE cross_middle)
+    target_link_libraries(cross_shrink_wrap_test PRIVATE cross_native_backend)
     cross_component(cross_shrink_wrap_test)
     add_test(NAME cross_shrink_wrap_placement
              COMMAND $<TARGET_FILE:cross_shrink_wrap_test>)
@@ -7260,6 +7261,19 @@ if(BUILD_TESTING)
                 -P "${aarch64_codegen}/forms.cmake")
     set_tests_properties(cross_aarch64_codegen_forms PROPERTIES
         LABELS "check.compile;arch.aarch64;backend.native;feature.codegen;feature.abi;feature.frame;feature.assembler;feature.pic;feature.debug;opt.O0;opt.O2")
+    foreach(mode separate whole disabled unwind)
+        add_test(NAME cross_aarch64_shrink_wrap_${mode}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${aarch64_codegen}/shrink_wrap.x
+                    -DMODE=${mode}
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/shrink-wrap-${mode}
+                    -P "${aarch64_codegen}/shrink_wrap.cmake")
+        set_tests_properties(cross_aarch64_shrink_wrap_${mode} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.frame;feature.debug;opt.O2")
+    endforeach()
     # Instructions that compute an operation with its single-use operand
     # (-fmachine-combine), at every width: their forms, and their results
     # with the option, without it, and without the passes and fusions that

@@ -597,6 +597,8 @@ public:
             optimize_allocated(function, options);
             native::settle_resolved_locations(function);
             native::physicalize_registers(function);
+            shrink_wrap_frame(function, hir_module.function(function.source),
+                              hir_module, own, options);
             // -freorder-blocks-and-partition: B reaches the other part, so a
             // conditional branch goes there through one.
             if (options.reorder_blocks_and_partition &&

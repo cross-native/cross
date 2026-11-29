@@ -9,6 +9,7 @@
 #include <array>
 #include <iterator>
 #include <ranges>
+#include <unordered_map>
 
 namespace cross::aarch64 {
 namespace {
@@ -23,6 +24,12 @@ using Layout = native::BranchLayout<std::uint64_t>;
 constexpr std::uint64_t block_label_bit = std::uint64_t{1} << 62;
 
 std::uint64_t key(BlockId block) { return block_label_bit | block.value; }
+
+// Relaxed branches carry the CFG destination as an extra operand on
+// their island label. Its unwind state can differ from the insertion site.
+bool island_cfi(const Instruction& word) {
+    return word.opcode == Opcode::LocalLabel && word.operands.size() == 2;
+}
 
 std::optional<std::uint64_t> key(const Operand& target) {
     if (const auto* block = std::get_if<machine::BlockOperand>(&target)) return key(block->target);
@@ -92,7 +99,8 @@ private:
     Block& at(BlockId id) { return function_.blocks[indices_[id.value]]; }
 
     std::int64_t prologue_bytes() const {
-        return function_.frame.program ? 4 * static_cast<std::int64_t>(function_.frame.program->prologue.size()) : 0;
+        return function_.frame.program && !function_.frame.prologue_block
+            ? 4 * static_cast<std::int64_t>(function_.frame.program->prologue.size()) : 0;
     }
 
     std::vector<std::size_t> measure() {
@@ -202,6 +210,15 @@ private:
         const auto cut = site.pc.offset + (*position > site.pc.offset ? jump_reach_ / 2 : -jump_reach_ / 2);
         const auto island = local_label(island_label_bit | next_island_++);
         const auto resume = local_label(island_label_bit | next_island_++);
+        std::optional<BlockId> state;
+        if (function_.frame.prologue_block || !function_.frame.components.empty()) {
+            if (const auto* block = std::get_if<machine::BlockOperand>(&destination)) {
+                state = block->target;
+            } else if (const auto found = island_states_.find(target); found != island_states_.end()) {
+                state = found->second;
+            }
+            if (state) island_states_.emplace(island.value, *state);
+        }
         if (std::holds_alternative<machine::BlockOperand>(destination) &&
             source.kind != InstructionKind::Target)
             source.operands.insert(source.operands.begin(), island);
@@ -226,6 +243,14 @@ private:
                             break;
                         --index;
                     }
+                    // Keep an existing CFI island and its guard together.
+                    if (island_cfi(code[index])) {
+                        index -= std::holds_alternative<machine::BlockOperand>(code[index].operands[1])
+                            ? 1U : 3U;
+                    } else if (index != 0 && island_cfi(code[index - 1]) &&
+                               std::holds_alternative<machine::BlockOperand>(code[index - 1].operands[1])) {
+                        index -= 2;
+                    }
                     std::array<Instruction, 4> words;
                     for (auto& word : words) word.debug_continuation = true;
                     words[0].opcode = words[2].opcode = Opcode::B;
@@ -234,6 +259,10 @@ private:
                     words[1].operands = {island};
                     words[2].operands = {destination};
                     words[3].operands = {resume};
+                    if (state) {
+                        words[1].operands.push_back(machine::BlockOperand{*state});
+                        words[3].operands.push_back(island);
+                    }
                     code.insert(code.begin() + static_cast<std::ptrdiff_t>(index), std::make_move_iterator(words.begin()),
                                 std::make_move_iterator(words.end()));
                     return;
@@ -260,6 +289,7 @@ private:
     std::int64_t jump_reach_;
     std::vector<std::size_t> indices_;
     std::vector<Site> sites_;
+    std::unordered_map<std::uint64_t, BlockId> island_states_;
     std::uint64_t next_island_{};
 };
 

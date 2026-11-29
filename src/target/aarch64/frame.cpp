@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/aarch64/frame.hpp"
 
+#include "backend/native/shrink_wrap.hpp"
+
 #include "target/aarch64/final_words.hpp"
 
 #include <algorithm>
@@ -400,6 +402,72 @@ bool mark_frame_accesses(machine::Function& function, const AbiEntry& abi,
         }
     }
     return far;
+}
+
+void shrink_wrap_frame(machine::Function& function, const hir::Function& entity,
+                       const hir::Module& hir, const native::CallPreservation& own,
+                       const CompilerOptions& options) {
+    const auto special = [](const FunctionDecl* decl) {
+        return decl && decl->attribute("returns_twice");
+    };
+    const auto& program = *function.frame.program;
+    if (!options.shrink_wrap || options.unwind_tables || options.asynchronous_unwind_tables ||
+        options.unwind_model != UnwindModel::None ||
+        function.frame.dynamic_stack || function.frame.elide_incoming_saves ||
+        program.prologue.empty() || special(entity.definition) ||
+        std::ranges::any_of(entity.declarations, special) ||
+        !machine::may_return(function) ||
+        std::ranges::any_of(function.labels, [&](const auto& label) {
+            return hir.labels.at(label.label.value).is_global;
+        }) ||
+        std::ranges::any_of(function.blocks, [](const machine::Block& block) {
+            return !block.instructions.empty() &&
+                block.instructions.back().kind == machine::InstructionKind::IndirectBranch &&
+                !block.instructions.back().exhaustive_targets;
+        })) return;
+
+    const auto is_phi = [](const machine::Instruction&) { return false; };
+    // All ABI copies are explicit at this point, including PHI edge copies.
+    // With a debug stack home the fixed allocation still starts at entry.
+    if (!options.debug_info || function.frame.local_size == 0) {
+        function.frame.prologue_block =
+            machine::place_prologue(function, machine::frame_blocks(function, is_phi));
+    }
+
+    if (!options.shrink_wrap_separate) return;
+    native::ComponentRules rules;
+    rules.separable = [&](machine::PhysicalRegisterId reg) {
+        return reg.value != link_register &&
+            !(reg.value == frame_pointer && function.frame.has_frame_pointer) &&
+            std::ranges::find(function.callee_saved_registers, reg) !=
+                function.callee_saved_registers.end();
+    };
+    rules.covers = [](machine::PhysicalRegisterId reg) {
+        return std::vector{Register::physical_register(reg, {1})};
+    };
+    rules.kept_bits = [&](machine::PhysicalRegisterId reg) {
+        return own.preserved_bits[reg.value];
+    };
+    rules.is_phi = is_phi;
+    rules.is_tail = [](const machine::Instruction& instruction) {
+        return instruction.tail_transfer;
+    };
+    rules.prepare_transfer = [&](machine::Instruction& word) {
+        auto& effect = *word.frame_effect;
+        word.debug_continuation = true;
+        // The frame program addresses the save area before allocating locals
+        // and after releasing them. Body transfers address the assigned slot.
+        for (auto& piece : effect.transfers) {
+            piece.offset = *function.stack_slots[piece.slot->value].frame_offset;
+        }
+        const auto& first = effect.transfers.front();
+        const auto scale = first.reg.mode.bits / 8;
+        const auto reach = effect.transfers.size() == 2 ? 63 : 4095;
+        return first.offset % scale == 0 && first.offset / scale <= reach;
+    };
+    const bool size = options.optimize_for == OptimizationGoal::Size ||
+                      options.optimize_for == OptimizationGoal::MinimumSize;
+    (void)native::wrap_components_separately(function, size, std::move(rules));
 }
 
 bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, const AbiEntry& abi, const native::CallPreservation& own,

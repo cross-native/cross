@@ -4,6 +4,8 @@
 
 #include "target/aarch64/frame.hpp"
 
+#include "middle/shrink_wrap.hpp"
+
 #include <algorithm>
 #include <iterator>
 
@@ -38,13 +40,24 @@ public:
             if (block.id.value >= blocks.size()) blocks.resize(block.id.value + 1U);
             blocks[block.id.value] = &block;
         }
+        const auto framed = machine::framed_blocks(function_);
         bool has_words = function_.frame.program && !function_.frame.program->prologue.empty();
         for (std::size_t index = 0; index < function_.layout.size(); ++index) {
             auto& block = *blocks[function_.layout[index].value];
             const auto next = index + 1 < function_.layout.size() &&
                 blocks[function_.layout[index + 1].value]->cold == block.cold
                 ? std::optional(function_.layout[index + 1]) : std::nullopt;
+            framed_ = framed[block.id.value];
             select_block(block, next);
+            if (function_.frame.prologue_block == block.id) {
+                const auto& prologue = function_.frame.program->prologue;
+                block.instructions.insert(block.instructions.begin(), prologue.begin(), prologue.end());
+                for (std::size_t at = 0; at < prologue.size(); ++at) {
+                    auto& word = block.instructions[at];
+                    word.frame_effect->region = machine::FrameRegion::Prologue;
+                    word.debug_continuation = true;
+                }
+            }
             has_words = has_words || std::ranges::any_of(block.instructions, emits_word);
         }
         if (!has_words && !function_.layout.empty()) {
@@ -339,6 +352,7 @@ private:
         if (!function_.frame.program) return;
         debug_anchor(Opcode::DebugExit);
         if (debug_) instruction.debug_continuation = true;
+        if (!framed_) return;
         // Keep the frame template for the shared stack-state verifier.
         for (const auto& effect : function_.frame.program->epilogue) {
             auto& word = extra_.emplace_back(effect);
@@ -501,6 +515,7 @@ private:
 
     machine::Function& function_;
     bool debug_;
+    bool framed_{};
     Diagnostics& diagnostics_;
     const Instruction* near_{};
     std::vector<Instruction> words_;

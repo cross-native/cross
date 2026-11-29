@@ -50,51 +50,23 @@ using InstructionPredicate = std::function<bool(const Instruction&)>;
 // block and those unreachable from the entry.
 [[nodiscard]] std::vector<bool> framed_blocks(const Function& function);
 
-// Separate shrink-wrapping (GCC's -fshrink-wrap-separate): a preserved
-// register that the frame program saves and restores (a component) is saved
-// instead on entry to the head of each region of blocks that needs it and
-// restored before the terminator of each block that leaves the region, when
-// the estimated frequencies of those blocks, with a weight for each save
-// and restore instruction, add up to less than the prologue's and its
-// exits'. Each region is headed by the nearest common dominator of the
-// connected blocks that it covers, or by a dominator of that block,
-// whichever head makes its saves and restores cheapest. A block
-// needs a component when an instruction in it reads or writes what the
-// component keeps, directly or through an assignment, a call in it changes
-// that (a clobber, or a preserved view narrower than what the function
-// keeps of the register) or keeps a value there across it, or a value
-// lives there into or out of the block. A region has one head, which every
-// edge into it enters, lies in the framed blocks, and is left only through
-// blocks whose successors all lie outside it and whose return, branch, or
-// conditional branch reads no covered register; a block that traps or
-// never returns may end it, a tail call may not.
-struct ComponentRules {
-    // Whether the frame program's save of a register may move into blocks.
-    std::function<bool(PhysicalRegisterId)> separable;
-    // The references that reach what the save of a register keeps
-    // (FrameComponent::covers), the register itself included.
-    std::function<std::vector<Register>(PhysicalRegisterId)> covers;
-    // The low bits of a register that the function keeps for its callers
-    // (FrameComponent::kept_bits); unset or zero, all that its save
-    // transfers.
-    std::function<std::uint16_t(PhysicalRegisterId)> kept_bits;
-    // PHIs, which stay first in their blocks.
-    InstructionPredicate is_phi;
-    // The frequencies count instructions instead (a size goal), and the
-    // program's epilogue, which the returns share, restores once.
-    bool size{};
-    // What each save or restore instruction costs besides its runs, in the
-    // frequencies' units, so that a placement that adds code must save at
-    // least that many runs per instruction it adds.
-    std::uint64_t instruction_weight{};
+// Register effects and liveness for the physical value protected by a save slot.
+struct ComponentTouch {
+    bool reads{};
+    bool writes{};
+    bool changes{};
 };
 
-// Moves components out of the frame program into the blocks that need them
-// where the frequencies (by block ID) favor it, and records them in
-// FrameInfo::components. Returns whether the function changed.
-bool wrap_components_separately(Function& function,
-                                const std::vector<std::uint64_t>& frequency,
-                                const ComponentRules& rules);
+[[nodiscard]] ComponentTouch component_touch(const Function& function,
+    const Instruction& instruction, const FrameComponent& component);
+[[nodiscard]] bool component_transfer(const Instruction& instruction,
+    const FrameComponent& component, FrameOperation operation);
+[[nodiscard]] bool own_component_transfer(const Instruction& instruction,
+    const FrameComponent& component);
+[[nodiscard]] bool component_live_before(const Function& function, const Block& block,
+    const FrameComponent& component, bool live, std::size_t stop);
+[[nodiscard]] std::vector<bool> component_live_out(const Function& function,
+    const FrameComponent& component);
 
 // For each block, by ID, the indices in FrameInfo::components of the
 // components saved on entry to it; empty for unreachable blocks.

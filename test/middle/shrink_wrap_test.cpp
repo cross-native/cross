@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "middle/shrink_wrap.hpp"
+#include "backend/native/shrink_wrap.hpp"
 
 #include <cstdint>
 #include <initializer_list>
@@ -164,8 +164,8 @@ void clobbering_call(Function& function, std::uint32_t block) {
     function.blocks[block].instructions.back().clobbers = {preserved};
 }
 
-ComponentRules rules() {
-    ComponentRules result;
+cross::native::ComponentRules rules() {
+    cross::native::ComponentRules result;
     result.separable = [](PhysicalRegisterId reg) { return reg.value == preserved.id; };
     result.covers = [](PhysicalRegisterId reg) {
         return std::vector{Register::physical_register(reg, {1})};

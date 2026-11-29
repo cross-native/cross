@@ -4,6 +4,7 @@
 #include "target/mips/function_plan.hpp"
 
 #include "backend/native/machine_transform.hpp"
+#include "backend/native/shrink_wrap.hpp"
 #include "middle/shrink_wrap.hpp"
 
 namespace cross::mips::detail {
@@ -768,23 +769,15 @@ void FunctionPlanner::select_frame_program(machine::Function& function, bool pin
 }
 
 // Saves of preserved registers that blocks need on some paths only move
-// into those blocks (separate shrink-wrapping), priced by the blocks'
-// estimated frequencies, a run of the function counting 1024, with each
-// save or restore instruction weighing a quarter of a run, or, under a
-// size goal, by their instructions. The frame pointer's and return address's
-// saves and $gp's stay in the program; one doubleword save of an even
-// FPR covers its odd half.
+// Keep the frame pointer, return address, and $gp in the frame program.
+// One doubleword save of an even FPR covers its odd half.
 void FunctionPlanner::wrap_components(machine::Function& function) {
     const bool size = options_.optimize_for == OptimizationGoal::Size ||
         options_.optimize_for == OptimizationGoal::MinimumSize;
-    constexpr std::uint64_t run = 1024;
-    const auto frequency = size
-        ? std::vector<std::uint64_t>(function.blocks.size(), 1U)
-        : native::estimated_block_frequencies(function, run, 8U);
     const bool pairs = subtarget_.has_feature(Feature::Mips2) &&
         !subtarget_.has_feature(Feature::Fp64) &&
         !subtarget_.has_feature(Feature::SingleFloat);
-    machine::ComponentRules rules;
+    native::ComponentRules rules;
     rules.separable = [&](machine::PhysicalRegisterId reg) {
         return reg.value != 28 && reg.value != 29 && reg.value != 31 &&
             !(reg.value == 30 && function.frame.has_frame_pointer) &&
@@ -817,9 +810,7 @@ void FunctionPlanner::wrap_components(machine::Function& function) {
             ? 0 : kept_register_bits(hir_, subtarget_, options_, function, reg);
     };
     rules.is_phi = phi_instruction;
-    rules.size = size;
-    rules.instruction_weight = size ? 0 : run / 4U;
-    (void)machine::wrap_components_separately(function, frequency, rules);
+    (void)native::wrap_components_separately(function, size, std::move(rules));
 }
 
 // Shrink-wrapping moves only the fixed frame program. Entry work that

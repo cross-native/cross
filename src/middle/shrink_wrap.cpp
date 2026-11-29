@@ -258,28 +258,24 @@ bool covers(const FrameComponent& component,
                     });
 }
 
-// The save or restore of `component` alone.
-bool transfers(const Instruction& instruction, const FrameComponent& component,
+// Whether this instruction saves or restores the component's register.
+} // namespace
+
+bool component_transfer(const Instruction& instruction, const FrameComponent& component,
                FrameOperation operation) {
     return instruction.frame_effect &&
         instruction.frame_effect->operation == operation &&
-        instruction.frame_effect->transfers.size() == 1 &&
-        instruction.frame_effect->transfers.front().reg == component.saved;
+        std::ranges::any_of(instruction.frame_effect->transfers,
+            [&](const FrameTransfer& transfer) { return transfer.reg == component.saved; });
 }
 
 // How an instruction other than the component's own saves and restores
 // touches its registers: reads one, writes one (a definition or a
 // clobber), or changes one, a write or a call's preserved view narrower
 // than what the function keeps.
-struct Touch {
-    bool reads{};
-    bool writes{};
-    bool changes{};
-};
-
-Touch touch(const Function& function, const Instruction& instruction,
+ComponentTouch component_touch(const Function& function, const Instruction& instruction,
             const FrameComponent& component) {
-    Touch result;
+    ComponentTouch result;
     const auto names = [&](const Register& reg) {
         return covers(component, storage(function, reg), reg.mode.bits);
     };
@@ -309,20 +305,20 @@ Touch touch(const Function& function, const Instruction& instruction,
     return result;
 }
 
-bool own_transfer(const Instruction& instruction,
+bool own_component_transfer(const Instruction& instruction,
                   const FrameComponent& component) {
-    return transfers(instruction, component, FrameOperation::Save) ||
-        transfers(instruction, component, FrameOperation::Restore);
+    return component_transfer(instruction, component, FrameOperation::Save) ||
+        component_transfer(instruction, component, FrameOperation::Restore);
 }
 
 // Whether a value lives in the component's registers before instruction
 // `stop` of `block`, given whether one lives there after the block.
-bool live_before(const Function& function, const Block& block,
+bool component_live_before(const Function& function, const Block& block,
                  const FrameComponent& component, bool live, std::size_t stop) {
     for (auto index = block.instructions.size(); index-- > stop;) {
         const auto& instruction = block.instructions[index];
-        if (own_transfer(instruction, component)) continue;
-        const auto effect = touch(function, instruction, component);
+        if (own_component_transfer(instruction, component)) continue;
+        const auto effect = component_touch(function, instruction, component);
         if (effect.writes) live = false;
         if (effect.reads) live = true;
     }
@@ -331,7 +327,7 @@ bool live_before(const Function& function, const Block& block,
 
 // Whether a value lives in the component's registers at the end of each
 // block, by position. A PHI reads and writes at the head of its block.
-std::vector<bool> live_out(const Function& function,
+std::vector<bool> component_live_out(const Function& function,
                            const FrameComponent& component) {
     const auto count = function.blocks.size();
     std::vector<bool> in(count), out(count);
@@ -343,7 +339,7 @@ std::vector<bool> live_out(const Function& function,
                 after = after || (successor.value < count && in[successor.value]);
             }
             const bool before =
-                live_before(function, function.blocks[block], component, after, 0);
+                component_live_before(function, function.blocks[block], component, after, 0);
             if (after != out[block] || before != in[block]) {
                 out[block] = after;
                 in[block] = before;
@@ -353,6 +349,8 @@ std::vector<bool> live_out(const Function& function,
     }
     return out;
 }
+
+namespace {
 
 // Reachable blocks in reverse postorder.
 std::vector<std::uint32_t> reverse_postorder(const Function& function) {
@@ -379,421 +377,7 @@ std::vector<std::uint32_t> reverse_postorder(const Function& function) {
     return order;
 }
 
-// The blocks of a component's region, the head that saves it, the blocks
-// that restore it before their terminators, and the estimated runs of
-// those saves and restores with the weight of their code.
-struct Region {
-    std::uint32_t head{};
-    std::vector<std::uint32_t> members;
-    std::vector<std::uint32_t> exits;
-    std::uint64_t cost{};
-};
-
-class ComponentPlacer {
-public:
-    ComponentPlacer(const Function& function, const Dominance& tree,
-                    const std::vector<bool>& framed, std::uint32_t frame_head,
-                    const FrameComponent& component,
-                    const InstructionPredicate& is_phi,
-                    const std::vector<std::uint64_t>& frequency,
-                    std::uint64_t instruction_weight)
-        : function_(function), tree_(tree), framed_(framed),
-          frame_head_(frame_head), component_(component), is_phi_(is_phi),
-          frequency_(frequency), instruction_weight_(instruction_weight) {}
-
-    // The regions that cover every block needing the component, or nullopt
-    // when they cannot.
-    std::optional<std::vector<Region>> place() {
-        const auto count = function_.blocks.size();
-        const auto out = live_out(function_, component_);
-        std::vector<bool> needs(count);
-        bool any = false;
-        for (std::uint32_t block = 0; block < count; ++block) {
-            if (!tree_.reachable(block)) continue;
-            const auto& value = function_.blocks[block];
-            needs[block] = out[block] ||
-                live_before(function_, value, component_, out[block], 0);
-            for (const auto& instruction : value.instructions) {
-                if (own_transfer(instruction, component_)) continue;
-                const auto effect = touch(function_, instruction, component_);
-                needs[block] = needs[block] || effect.reads || effect.changes;
-            }
-            any = any || needs[block];
-        }
-        if (!any) return std::nullopt;
-        // A PHI's copies run at the end of its block's predecessors.
-        std::vector<bool> touching_phi(count);
-        for (std::uint32_t block = 0; block < count; ++block) {
-            touching_phi[block] = phi_touches(block);
-            if (!touching_phi[block]) continue;
-            for (const auto predecessor : function_.blocks[block].predecessors) {
-                if (predecessor.value < count && tree_.reachable(predecessor.value)) {
-                    needs[predecessor.value] = true;
-                }
-            }
-        }
-        // Blocks joined by an edge share a region.
-        std::vector<std::uint32_t> parent(count);
-        for (std::uint32_t block = 0; block < count; ++block) parent[block] = block;
-        const auto find = [&](std::uint32_t block) {
-            while (parent[block] != block) block = parent[block] = parent[parent[block]];
-            return block;
-        };
-        for (std::uint32_t block = 0; block < count; ++block) {
-            if (!needs[block]) continue;
-            for (const auto successor : function_.blocks[block].successors) {
-                if (successor.value < count && needs[successor.value]) {
-                    parent[find(block)] = find(successor.value);
-                }
-            }
-        }
-        std::vector<std::vector<std::uint32_t>> groups;
-        std::vector<std::optional<std::size_t>> group_of(count);
-        for (std::uint32_t block = 0; block < count; ++block) {
-            if (!needs[block]) continue;
-            const auto root = find(block);
-            if (!group_of[root]) {
-                group_of[root] = groups.size();
-                groups.emplace_back();
-            }
-            groups[*group_of[root]].push_back(block);
-        }
-        facts_.resize(count);
-        for (std::uint32_t block = 0; block < count; ++block) {
-            if (!tree_.reachable(block)) continue;
-            const auto& value = function_.blocks[block];
-            auto& facts = facts_[block];
-            for (const auto pred : value.predecessors) {
-                if (!tree_.reachable(pred.value)) continue;
-                ++facts.predecessors;
-                facts.back_edge |= tree_.dominates(block, pred.value);
-                // Count each entry from the predecessor lists in both
-                // directions. A branch can list the same target twice.
-                facts_[pred.value].entered.push_back(block);
-            }
-            facts.restorable = restorable(block, touching_phi);
-            facts.forbidden =
-                (value.successors.empty() && !value.instructions.empty() &&
-                 value.instructions.back().kind == InstructionKind::Return &&
-                 !facts.restorable) ||
-                std::any_of(value.instructions.begin(), value.instructions.end(),
-                            [](const Instruction& instruction) {
-                                return instruction.kind == InstructionKind::Call &&
-                                    instruction.must_tail;
-                            });
-        }
-
-        std::vector<Region> regions;
-        for (const auto& group : groups) {
-            auto region = region_for(group);
-            if (!region) return std::nullopt;
-            regions.push_back(std::move(*region));
-        }
-        if (regions.size() == 1) return regions;
-
-        // The first two owners of any block give its earliest overlapping pair.
-        // Keep the original group indices so merges preserve the pair order.
-        using Pair = std::pair<std::size_t, std::size_t>;
-        std::vector<std::set<std::size_t>> owners(count);
-        std::multiset<Pair> overlaps;
-        const auto first_pair = [](const auto& indices) -> Pair {
-            return {*indices.begin(), *std::next(indices.begin())};
-        };
-        const auto update = [&](std::size_t index, bool insert) {
-            for (const auto block : regions[index].members) {
-                auto& indices = owners[block];
-                if (indices.size() >= 2) overlaps.erase(overlaps.find(first_pair(indices)));
-                if (insert) indices.insert(index);
-                else indices.erase(index);
-                if (indices.size() >= 2) overlaps.insert(first_pair(indices));
-            }
-        };
-        for (std::size_t index = 0; index < regions.size(); ++index) update(index, true);
-        while (!overlaps.empty()) {
-            const auto [left, right] = *overlaps.begin();
-            groups[left].insert(groups[left].end(), groups[right].begin(), groups[right].end());
-            auto region = region_for(groups[left]);
-            if (!region) return std::nullopt;
-            update(left, false);
-            update(right, false);
-            regions[right].members.clear();
-            regions[left] = std::move(*region);
-            update(left, true);
-        }
-        std::erase_if(regions, [](const Region& region) { return region.members.empty(); });
-        return regions;
-    }
-
-private:
-    // Whether the component may be restored before `block`'s terminator,
-    // which, like the PHI copies after it, leaves the component alone.
-    bool restorable(std::uint32_t block, const std::vector<bool>& touching_phi) const {
-        const auto& value = function_.blocks[block];
-        if (value.instructions.empty()) return false;
-        const auto& terminator = value.instructions.back();
-        if (terminator.kind != InstructionKind::Return &&
-            terminator.kind != InstructionKind::Branch &&
-            terminator.kind != InstructionKind::ConditionalBranch) {
-            return false;
-        }
-        const auto effect = touch(function_, terminator, component_);
-        return !effect.reads && !effect.changes &&
-            std::none_of(value.successors.begin(), value.successors.end(),
-                         [&](BlockId successor) { return touching_phi[successor.value]; });
-    }
-
-    // Whether a PHI of `block` reads or writes what the component keeps.
-    bool phi_touches(std::uint32_t block) const {
-        const auto& instructions = function_.blocks[block].instructions;
-        return std::any_of(instructions.begin(), instructions.end(),
-                           [&](const Instruction& instruction) {
-                               if (!is_phi_(instruction)) return false;
-                               const auto effect = touch(function_, instruction, component_);
-                               return effect.reads || effect.changes;
-                           });
-    }
-
-    // The cheapest region for the group, preferring the lowest head at a tie.
-    std::optional<Region> region_for(const std::vector<std::uint32_t>& group) const {
-        auto head = group.front();
-        for (const auto block : group) {
-            while (!tree_.dominates(head, block)) head = *tree_.immediate_dominator(head);
-        }
-
-        const auto count = function_.blocks.size();
-        std::vector<bool> in_slice(count), stays(count);
-        std::vector<std::size_t> member_at(count, count);
-        std::vector<std::uint32_t> members, reverse, expand;
-        auto common = head;
-        std::uint64_t exit_cost = 0;
-        std::size_t entries = 0;
-        bool forbidden = false;
-        const auto contains = [&](std::uint32_t block) { return member_at[block] != count; };
-        const auto add_member = [&](std::uint32_t block) {
-            if (contains(block)) return;
-            member_at[block] = members.size();
-            members.push_back(block);
-            while (!tree_.dominates(common, block)) common = *tree_.immediate_dominator(common);
-            forbidden |= facts_[block].forbidden;
-
-            // Count edges entering from outside and the restores at members
-            // that have no successor inside. A new inside successor may also
-            // force the rest of its predecessor's successors into the region.
-            const auto& value = function_.blocks[block];
-            for (const auto pred : value.predecessors) {
-                const auto previous = pred.value;
-                if (!tree_.reachable(previous)) continue;
-                if (!contains(previous)) ++entries;
-                if (stays[previous]) continue;
-                stays[previous] = true;
-                if (previous != block && contains(previous) && facts_[previous].restorable) {
-                    exit_cost -= cost(previous);
-                    expand.push_back(previous);
-                }
-            }
-            for (const auto successor : facts_[block].entered) {
-                if (successor != block && contains(successor)) --entries;
-            }
-            if (stays[block] || !facts_[block].restorable) expand.push_back(block);
-            else exit_cost += cost(block);
-        };
-        const auto add_to_slice = [&](std::uint32_t block) {
-            if (in_slice[block]) return;
-            in_slice[block] = true;
-            reverse.push_back(block);
-            add_member(block);
-        };
-        for (const auto block : group) add_to_slice(block);
-
-        std::optional<Region> best;
-        std::size_t best_size = 0;
-        for (;;) {
-            // Every dominated block is reachable from the head along a
-            // dominated path. Only the old head can have predecessors that
-            // enter its subtree, so resume the reverse slice there as we climb.
-            while (!reverse.empty()) {
-                const auto block = reverse.back();
-                reverse.pop_back();
-                for (const auto pred : function_.blocks[block].predecessors) {
-                    if (tree_.dominates(head, pred.value)) add_to_slice(pred.value);
-                }
-            }
-            // Successor closure is monotone as the slice grows. Keep forced
-            // members even outside the current subtree, and reject this head
-            // until it dominates all of them.
-            while (!expand.empty()) {
-                const auto block = expand.back();
-                expand.pop_back();
-                for (const auto succ : function_.blocks[block].successors) add_member(succ.value);
-            }
-            if (forbidden) break;
-            const auto& facts = facts_[head];
-            const auto total = cost(head) + exit_cost;
-            if (framed_[head] && !facts.back_edge && tree_.dominates(head, common) &&
-                entries == facts.predecessors && (!best || total < best->cost)) {
-                best = Region{head, {}, {}, total};
-                best_size = members.size();
-            }
-            const auto parent = tree_.immediate_dominator(head);
-            if (head == frame_head_ || !parent) break;
-            reverse.push_back(head);
-            head = *parent;
-        }
-        if (!best) return std::nullopt;
-        members.resize(best_size);
-        std::sort(members.begin(), members.end());
-        for (const auto block : members) {
-            if (facts_[block].restorable &&
-                std::none_of(function_.blocks[block].successors.begin(),
-                             function_.blocks[block].successors.end(),
-                             [&](BlockId succ) { return member_at[succ.value] < best_size; })) {
-                best->exits.push_back(block);
-            }
-        }
-        best->members = std::move(members);
-        return best;
-    }
-
-    std::uint64_t cost(std::uint32_t block) const {
-        return (block < frequency_.size() ? frequency_[block] : 1U) + instruction_weight_;
-    }
-
-    struct BlockFacts {
-        std::vector<std::uint32_t> entered;
-        std::size_t predecessors{};
-        bool back_edge{};
-        bool restorable{};
-        bool forbidden{};
-    };
-    std::vector<BlockFacts> facts_;
-    const Function& function_;
-    const Dominance& tree_;
-    const std::vector<bool>& framed_;
-    std::uint32_t frame_head_;
-    const FrameComponent& component_;
-    const InstructionPredicate& is_phi_;
-    const std::vector<std::uint64_t>& frequency_;
-    std::uint64_t instruction_weight_;
-};
-
-bool has_transfer(const std::vector<Instruction>& program, const Register& reg,
-                  FrameOperation operation) {
-    return std::any_of(program.begin(), program.end(), [&](const Instruction& item) {
-        return item.frame_effect && item.frame_effect->operation == operation &&
-            std::any_of(item.frame_effect->transfers.begin(),
-                        item.frame_effect->transfers.end(),
-                        [&](const FrameTransfer& transfer) { return transfer.reg == reg; });
-    });
-}
-
-// The program's transfer of `reg` in `operation`, removed from the program
-// and returned alone; the instruction goes when nothing else remains.
-std::optional<Instruction> take_transfer(std::vector<Instruction>& program,
-                                         const Register& reg,
-                                         FrameOperation operation) {
-    for (auto item = program.begin(); item != program.end(); ++item) {
-        if (!item->frame_effect || item->frame_effect->operation != operation) continue;
-        auto& transfers = item->frame_effect->transfers;
-        const auto found = std::find_if(transfers.begin(), transfers.end(),
-            [&](const FrameTransfer& transfer) { return transfer.reg == reg; });
-        if (found == transfers.end()) continue;
-        auto effect = *item->frame_effect;
-        effect.transfers = {*found};
-        auto single = frame_instruction(item->opcode, std::move(effect), item->location);
-        transfers.erase(found);
-        if (transfers.empty()) {
-            program.erase(item);
-        } else {
-            *item = frame_instruction(item->opcode, *item->frame_effect, item->location);
-        }
-        return single;
-    }
-    return std::nullopt;
-}
-
 } // namespace
-
-bool wrap_components_separately(Function& function,
-                                const std::vector<std::uint64_t>& frequency,
-                                const ComponentRules& rules) {
-    if (!placeable(function) || !function.frame.program ||
-        function.frame.elide_incoming_saves) {
-        return false;
-    }
-    const auto count = function.blocks.size();
-    const auto tree = dominance(function);
-    const auto framed = framed_blocks(function);
-    const auto weight = [&](std::uint32_t block) -> std::uint64_t {
-        return block < frequency.size() ? frequency[block] : 1U;
-    };
-    const auto frame_head = function.frame.prologue_block
-        ? function.frame.prologue_block->value : function.entry.value;
-    // The program saves each component once per frame and restores it at
-    // every return the frame reaches, with one instruction each.
-    std::uint64_t whole = weight(frame_head) + 2U * rules.instruction_weight;
-    for (std::uint32_t block = 0; block < count && !rules.size; ++block) {
-        const auto& instructions = function.blocks[block].instructions;
-        if (tree.reachable(block) && framed[block] && !instructions.empty() &&
-            instructions.back().kind == InstructionKind::Return) {
-            whole += weight(block);
-        }
-    }
-    if (rules.size) whole += 1;
-    std::vector<Register> candidates;
-    for (const auto& instruction : function.frame.program->prologue) {
-        if (!instruction.frame_effect ||
-            instruction.frame_effect->operation != FrameOperation::Save) {
-            continue;
-        }
-        for (const auto& transfer : instruction.frame_effect->transfers) {
-            if (rules.separable({transfer.reg.id}) &&
-                has_transfer(function.frame.program->epilogue, transfer.reg,
-                             FrameOperation::Restore)) {
-                candidates.push_back(transfer.reg);
-            }
-        }
-    }
-    bool changed = false;
-    for (const auto& reg : candidates) {
-        const std::uint16_t kept = rules.kept_bits ? rules.kept_bits({reg.id}) : 0;
-        FrameComponent component{
-            reg, kept != 0 && kept < reg.mode.bits ? kept : reg.mode.bits,
-            rules.covers({reg.id})};
-        ComponentPlacer placer(function, tree, framed, frame_head, component,
-                               rules.is_phi, frequency, rules.instruction_weight);
-        const auto regions = placer.place();
-        if (!regions) continue;
-        std::uint64_t cost = 0;
-        for (const auto& region : *regions) cost += region.cost;
-        if (cost >= whole) continue;
-        auto& program = *function.frame.program;
-        const auto save = take_transfer(program.prologue, reg, FrameOperation::Save);
-        const auto restore = take_transfer(program.epilogue, reg, FrameOperation::Restore);
-        for (const auto& region : *regions) {
-            auto& instructions = function.blocks[region.head].instructions;
-            auto position = instructions.begin();
-            while (position != instructions.end() && rules.is_phi(*position)) ++position;
-            auto placed = *save;
-            if (position != instructions.end()) {
-                placed.location = position->location;
-                placed.inline_site = position->inline_site;
-            }
-            instructions.insert(position, std::move(placed));
-        }
-        for (const auto& region : *regions) {
-            for (const auto block : region.exits) {
-                auto& instructions = function.blocks[block].instructions;
-                auto placed = *restore;
-                placed.location = instructions.back().location;
-                placed.inline_site = instructions.back().inline_site;
-                instructions.insert(instructions.end() - 1, std::move(placed));
-            }
-        }
-        function.frame.components.push_back(std::move(component));
-        changed = true;
-    }
-    return changed;
-}
 
 std::vector<std::vector<std::size_t>> component_entry_states(
     const Function& function) {
@@ -810,9 +394,9 @@ std::vector<std::vector<std::size_t>> component_entry_states(
         }
         for (const auto& instruction : function.blocks[block].instructions) {
             for (std::size_t index = 0; index < components.size(); ++index) {
-                if (transfers(instruction, components[index], FrameOperation::Save)) {
+                if (component_transfer(instruction, components[index], FrameOperation::Save)) {
                     saved[index] = true;
-                } else if (transfers(instruction, components[index],
+                } else if (component_transfer(instruction, components[index],
                                      FrameOperation::Restore)) {
                     saved[index] = false;
                 }
@@ -829,37 +413,37 @@ std::vector<std::vector<std::size_t>> component_entry_states(
 
 std::string invalid_components(const Function& function) {
     const auto& components = function.frame.components;
-    const auto component_of = [&](const Instruction& instruction)
-        -> std::optional<std::size_t> {
-        for (std::size_t index = 0; index < components.size(); ++index) {
-            if (own_transfer(instruction, components[index])) return index;
-        }
-        return std::nullopt;
-    };
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block.instructions) {
             if (!instruction.frame_effect ||
                 instruction.frame_effect->region != FrameRegion::Component) continue;
-            if (!component_of(instruction)) {
-                return "frame instructions inside blocks must save or restore one "
-                       "separately wrapped register";
+            const auto& effect = *instruction.frame_effect;
+            if ((effect.operation != FrameOperation::Save &&
+                 effect.operation != FrameOperation::Restore) || effect.transfers.empty()) {
+                return "frame instructions inside blocks must save or restore "
+                       "separately wrapped registers";
             }
             const auto expected = frame_instruction(
                 instruction.opcode, *instruction.frame_effect, instruction.location);
-            const auto& transfer = instruction.frame_effect->transfers.front();
-            const auto* slot = transfer.slot &&
-                    transfer.slot->value < function.stack_slots.size()
-                ? &function.stack_slots[transfer.slot->value] : nullptr;
             if (instruction.defs != expected.defs || instruction.uses != expected.uses ||
                 instruction.may_load != expected.may_load ||
                 instruction.may_store != expected.may_store ||
-                !instruction.has_side_effects ||
-                instruction.frame_effect->stack_delta != 0 || !slot ||
-                slot->kind != StackSlotKind::CalleeSave ||
-                slot->saved_register != transfer.reg || !slot->frame_offset ||
-                *slot->frame_offset != transfer.offset) {
-                return "a separately wrapped save or restore disagrees with its "
-                       "register's save slot";
+                !instruction.has_side_effects || effect.stack_delta != 0 ||
+                effect.update != FrameUpdate::None) {
+                return "invalid separately wrapped save or restore effects";
+            }
+            for (const auto& transfer : effect.transfers) {
+                const auto* slot = transfer.slot &&
+                        transfer.slot->value < function.stack_slots.size()
+                    ? &function.stack_slots[transfer.slot->value] : nullptr;
+                if (!std::ranges::any_of(components, [&](const FrameComponent& component) {
+                        return component.saved == transfer.reg;
+                    }) || !slot || slot->kind != StackSlotKind::CalleeSave ||
+                    slot->saved_register != transfer.reg || !slot->frame_offset ||
+                    *slot->frame_offset != transfer.offset) {
+                    return "a separately wrapped save or restore disagrees with its "
+                           "register's save slot";
+                }
             }
         }
     }
@@ -885,7 +469,7 @@ std::string invalid_components(const Function& function) {
     const auto framed = framed_blocks(function);
     const auto order = reverse_postorder(function);
     for (const auto& component : components) {
-        const auto out = live_out(function, component);
+        const auto out = component_live_out(function, component);
         std::vector<std::int8_t> state(count, -1);
         state[function.entry.value] = 0;
         for (const auto block : order) {
@@ -893,7 +477,7 @@ std::string invalid_components(const Function& function) {
             bool saved = state[block] > 0;
             for (std::size_t index = 0; index < value.instructions.size(); ++index) {
                 const auto& instruction = value.instructions[index];
-                if (transfers(instruction, component, FrameOperation::Save)) {
+                if (component_transfer(instruction, component, FrameOperation::Save)) {
                     if (saved || !framed[block]) {
                         return "a separately wrapped register is saved twice or "
                                "outside the frame";
@@ -901,8 +485,8 @@ std::string invalid_components(const Function& function) {
                     saved = true;
                     continue;
                 }
-                if (transfers(instruction, component, FrameOperation::Restore)) {
-                    if (!saved || live_before(function, value, component, out[block],
+                if (component_transfer(instruction, component, FrameOperation::Restore)) {
+                    if (!saved || component_live_before(function, value, component, out[block],
                                               index + 1)) {
                         return "a separately wrapped register is restored while "
                                "not saved or while a value lives in it";
@@ -910,7 +494,7 @@ std::string invalid_components(const Function& function) {
                     saved = false;
                     continue;
                 }
-                const auto effect = touch(function, instruction, component);
+                const auto effect = component_touch(function, instruction, component);
                 if ((effect.reads || effect.changes) && !saved) {
                     return "code in block " + std::to_string(block) +
                         " reads or changes separately wrapped register " +

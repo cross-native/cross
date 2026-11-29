@@ -6,6 +6,7 @@
 
 #include "backend/native/debug_info.hpp"
 #include "backend/native/frame_cfi.hpp"
+#include "middle/shrink_wrap.hpp"
 #include "backend/native/literal_pool.hpp"
 #include "backend/native/variable_locations.hpp"
 #include "target/aarch64/final_words.hpp"
@@ -1022,7 +1023,7 @@ private:
         }
         if (debug_) debug_->begin_function(function.source);
         if (cfi_) out_ << ".cfi_startproc\n";
-        if (function.frame.program) {
+        if (function.frame.program && !function.frame.prologue_block) {
             for (const auto& instruction : function.frame.program->prologue) {
                 if (debug_) debug_->row(out_, function.location);
                 emit_frame(instruction);
@@ -1041,6 +1042,28 @@ private:
                 return dwarf_register(function.virtual_register_assignments[value.id]->value);
             };
             locations_.emplace(function, std::move(target));
+        }
+        std::vector<native::CfiState> block_cfi;
+        if (cfi_ && (function.frame.prologue_block || !function.frame.components.empty())) {
+            const auto framed = machine::framed_blocks(function);
+            const auto states = machine::component_entry_states(function);
+            std::vector<std::int32_t> slots;
+            for (const auto& component : function.frame.components) {
+                const auto slot = std::ranges::find_if(function.stack_slots,
+                    [&](const machine::StackSlot& item) { return item.saved_register == component.saved; });
+                slots.push_back(*slot->frame_offset);
+            }
+            block_cfi.resize(framed.size());
+            for (const auto& block : function.blocks) {
+                const auto id = block.id.value;
+                auto& state = block_cfi[id];
+                state = framed[id] && function.frame.prologue_block != block.id
+                    ? cfi_body_ : cfi_frame_.entry();
+                for (const auto at : states[id]) {
+                    state.saves.emplace_back(dwarf_register(function.frame.components[at].saved.id),
+                                             slots[at] - state.stack_offset);
+                }
+            }
         }
         // The cold part (-freorder-blocks-and-partition) is a local function
         // of its own in .text.unlikely, with its own FDE.
@@ -1088,7 +1111,11 @@ private:
                      << ".type " << label_symbol << ",@function\n"
                      << label_symbol << ":\n";
             }
-            if (cfi_) cfi_frame_.transition(out_, cfi_state_, cfi_body_);
+            if (cfi_) {
+                cfi_frame_.transition(out_, cfi_state_,
+                    block_cfi.empty() ? cfi_body_ : block_cfi[id.value]);
+            }
+            native::CfiState island_return;
             for (std::size_t at = 0; at < found->instructions.size(); ++at) {
                 const auto& instruction = found->instructions[at];
                 emitting_block_ = id;
@@ -1101,6 +1128,15 @@ private:
                     row(instruction);
                 }
                 emitted_ = &instruction;
+                if (!block_cfi.empty() && instruction.opcode == Opcode::LocalLabel &&
+                    instruction.operands.size() == 2) {
+                    if (const auto* target = std::get_if<machine::BlockOperand>(&instruction.operands[1])) {
+                        island_return = cfi_state_;
+                        cfi_frame_.transition(out_, cfi_state_, block_cfi[target->target.value]);
+                    } else {
+                        cfi_frame_.transition(out_, cfi_state_, island_return);
+                    }
+                }
                 if (instruction.frame_effect) emit_frame(instruction);
                 else emit_target(instruction);
             }
