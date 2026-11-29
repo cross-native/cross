@@ -157,7 +157,10 @@ the linker can distinguish Cross output from C and assembly inputs.
 
 The default linker entry `_start` is kept automatically. Export a custom
 entry selected by the linker script or `ld -e`. References between the
-command's groups also keep external linkage and a fixed ABI. See
+command's groups also keep external linkage and a fixed ABI. A function
+whose address is taken can bind locally and still use its fixed ABI.
+An object whose address escapes can bind locally while the compiler
+preserves its storage. See
 [the whole-program rules](spec.md#whole-program-linkage) for all exceptions.
 `-fno-whole-program` is the default.
 

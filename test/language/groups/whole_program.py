@@ -106,8 +106,8 @@ assert re.search(r'(?m)^"?wp_local"?:', asm), asm[:1200]
 run(assembler, *flags, "whole.s", "-o", "whole.o")
 named = run(cc, *compile_flags, *whole, "-c", "--print-call-interfaces",
             f"left={provider}", f"right={caller}", "-o", "named.o")
-public = {entry, "wp_listed_object", "wp_api", "wp_indirect", "wp_callback",
-          "wp_object_address", "wp_escaped", "wp_used", "wp_retained", "wp_explicit"}
+public = {entry, "wp_listed_object", "wp_api", "wp_callback",
+          "wp_object_address", "wp_used", "wp_retained", "wp_explicit"}
 if arch == "x86_64":
     public |= {"wp_manual", "wp_raw"}
 boundary = {"wp_provider", "wp_peer", "wp_shared"}
@@ -116,13 +116,15 @@ for obj, log, expected_public in (("whole.o", single.stderr, public),
     table = bindings(obj)
     for name in expected_public:
         assert table.get(name) == "GLOBAL", (obj, name, table.get(name))
-    for name in {"wp_local", "wp_local_storage"} | (boundary - expected_public):
+    for name in {"wp_local", "wp_local_storage", "wp_indirect", "wp_escaped",
+                 "wp_initialized_address"} | (boundary - expected_public):
         assert table.get(name) == "LOCAL", (obj, name, table.get(name))
     for name in ("wp_unused", "wp_written", "wp_inline", "wp_constant"):
         assert name not in table, (obj, name)
     interfaces = {name: mode for name, mode in re.findall(
         r"(?m)^call-interface\t([^\t]+)\t([^\t]+)", log)}
     assert interfaces.get("wp_local") == "private", interfaces
+    assert "\twp_indirect\tfixed\treason=address-taken" in log, log[-2000:]
     for name in expected_public & interfaces.keys():
         assert interfaces[name] == "fixed", (name, interfaces[name])
 

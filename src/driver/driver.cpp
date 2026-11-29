@@ -1412,11 +1412,11 @@ void internalize_whole_program(
         const auto reference_address = [&](const data::AddressConstant& address) {
             if (address.function) reference(module.function(*address.function));
             if (address.label) reference_label(*address.label);
-            // An address in static data or a patch can be read indirectly.
-            if (address.object) exports.insert(module.object(*address.object).link_symbol);
+            if (address.object) reference_object(*address.object);
         };
         const auto keep_alias_target = [&](const auto& entity) {
             if (entity.alias_target) exports.insert(*entity.alias_target);
+            if (entity.weakref_target) exports.insert(*entity.weakref_target);
         };
         for (const auto& function : module.functions) keep_alias_target(function);
         for (const auto& object : module.objects) keep_alias_target(object);
@@ -1437,35 +1437,50 @@ void internalize_whole_program(
                 if (value.patch_initial_address) reference_address(*value.patch_initial_address);
             }
         }
-        // Raw code can put the address in a physical register.
         for (const auto id : raw.object_references)
-            exports.insert(module.object({id}).link_symbol);
+            reference_object({id});
         for (const auto id : raw.object_definitions)
             reference_object({id});
     }
     for (const auto& group : groups) {
         auto& module = *group->hir;
-        const auto& lowered = *group->lowered;
-        const auto observable = mir::observable_object_addresses(lowered.managed, module);
+        auto& lowered = *group->lowered;
+        auto observable = mir::observable_object_addresses(lowered.managed, module);
+        const auto observe_address = [&](const data::AddressConstant& address) {
+            if (address.object) observable[address.object->value] = true;
+        };
+        for (const auto& storage : lowered.data.objects) {
+            if (storage.address) observe_address(*storage.address);
+            for (const auto& relocation : storage.relocations)
+                observe_address(relocation.address);
+        }
+        for (const auto& function : lowered.managed.functions)
+            for (const auto& value : function.values)
+                if (value.patch_initial_address) observe_address(*value.patch_initial_address);
+        for (const auto id : lowered.raw.object_references) observable[id] = true;
+
         for (auto& function : module.functions) {
             if (function.linkage != Linkage::Global || !function.definition ||
-                function.abi_explicit || function.address_taken || function.naked ||
+                function.abi_explicit || function.naked ||
                 hir::manual_interface(function) || function.definition->attribute("interrupt") ||
                 exports.contains(function.link_symbol) ||
                 whole_program_exported(function))
                 continue;
             function.linkage = Linkage::Group;
             function.mergeable = false;
-            if (!function.variadic) function.abi_contract = hir::AbiContract::Dynamic;
+            if (!function.variadic && !function.address_taken)
+                function.abi_contract = hir::AbiContract::Dynamic;
         }
-        for (auto& object : module.objects) {
+        for (auto& storage : lowered.data.objects) {
+            auto& object = module.objects[storage.source.value];
             if (object.linkage != Linkage::Global || !object.definition ||
-                observable[object.id.value] || exports.contains(object.link_symbol) ||
+                exports.contains(object.link_symbol) ||
                 whole_program_exported(object))
                 continue;
-            const auto* storage = lowered.data.find(object.id);
-            if (storage && !storage->used && !storage->retain)
+            if (!storage.used && !storage.retain) {
                 object.linkage = Linkage::Group;
+                storage.address_escapes = observable[object.id.value];
+            }
         }
     }
 }

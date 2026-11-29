@@ -3162,14 +3162,16 @@ A `global` definition retains external linkage in any of these cases.
   target of an alias. An exported label also keeps its owning function
   external.
 - It is a function with an explicit ABI, manual argument or result
-  locations, a naked or interrupt entry, or an address requiring a fixed
-  callable interface. This includes interior label addresses that fix
-  the containing function's interface.
-- The address of an object may be observed by code outside the group.
-  The compiler may conservatively keep objects whose addresses are
-  stored, returned, passed to calls, or used in raw code.
+  locations, or a naked or interrupt entry.
 - A reference from another compilation group of the command resolves
   to the definition's link name.
+
+Taking a function address or an interior label address fixes the
+function's interface even when the definition takes local binding.
+An object whose address can escape the group also takes local binding
+when eligible. The compiler preserves its storage and may conservatively
+treat addresses stored, returned, passed to calls, or used in raw code
+as escaping.
 
 The `export` attribute takes no arguments and may appear on a
 function declaration or a file- or namespace-scope object declaration. It preserves the entity's

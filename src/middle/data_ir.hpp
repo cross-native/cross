@@ -101,6 +101,8 @@ struct Object {
     bool read_only{};
     bool retain{};
     bool used{};
+    // Whole-program linkage is local even when other code can access the storage through a pointer.
+    bool address_escapes{};
     bool is_thread_local{};
     std::string tls_model;
 };

@@ -10,6 +10,8 @@ global volatile u32 wp_local_storage;
 global u32 wp_written[2];
 global const u32 wp_constant[2] = {11u32, 29u32};
 global u32 wp_escaped;
+global u32 wp_initialized_address;
+[[export]] global u32 *wp_address_table[1] = { &wp_initialized_address };
 
 global u32 *wp_object_address() [[export]] { return &wp_escaped; }
 

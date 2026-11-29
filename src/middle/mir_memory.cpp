@@ -2679,7 +2679,7 @@ bool discard_write_only_objects(ManagedModule& module,
             object.initializer == data::InitializerKind::Uninitialized ||
             entity.linkage == Linkage::Global || entity.weak ||
             entity.section || entity.alias_target || entity.weakref_target ||
-            entity.fixed_address || object.used || object.retain ||
+            entity.fixed_address || object.used || object.retain || object.address_escapes ||
             targets.contains(entity.link_symbol) ||
             module.object_definitions.contains(object.source.value) ||
             raw_module.object_definitions.contains(object.source.value) ||
