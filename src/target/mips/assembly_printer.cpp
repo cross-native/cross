@@ -140,7 +140,8 @@ static bool identifier_character(unsigned char ch) {
 // These opcodes take a symbol or label, never a register.  Cross symbols
 // may legally contain '$', so they are exempt from register respelling.
 static bool symbolic_operand_only(std::string_view opcode) {
-    return opcode == "j" || opcode == "jal" || opcode == "b";
+    return opcode == "j" || opcode == "jal" || opcode == "b" ||
+           opcode == "bc" || opcode == "balc";
 }
 
 // Rewrite `$name` GPR operands to `$number`.  Applied once, at the single

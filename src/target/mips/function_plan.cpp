@@ -284,6 +284,9 @@ bool FunctionPlanner::lower_function_plan(machine::Function& function, const Bou
     select_local_labels(function, layout);
     select_data_words(function, layout);
     build_issued_stream(function, layout);
+    if (release6(subtarget_) && options_.delayed_branch &&
+        !hir_.function(function.source).naked)
+        select_compact_transfers();
     plan_.hazards.pad_edges();
     if (needs_branch_base) {
         if (!branch_overflows(plan_.hazards.code(), plan_.entry_alignment).empty())

@@ -616,7 +616,9 @@ The final instruction layout checks local branch displacements from the
 word after the branch. An out-of-range conditional branches around a long
 jump on the opposite condition. An ordinary delay slot runs on both paths,
 and a branch-likely slot runs only on the taken path. Linking branches keep
-their original return address. Small-model non-PIC code uses `j` within
+their original return address. Release 6 can replace an empty delay slot
+with a compact transfer. A conditional compact branch must be followed
+by a non-transfer instruction. Small-model non-PIC code uses `j` within
 the linker's 256 MiB region. Long-call and large-model code materializes the
 address for `jr`, and PIC code loads the local address through the GOT. Code
 that reserves the assembler temporary can use a chain of local branches.

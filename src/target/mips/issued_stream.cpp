@@ -1354,6 +1354,139 @@ void FunctionPlanner::emit_frame_exit(const machine::Function& function, const F
     else issue_target(function, slot);
 }
 
+void FunctionPlanner::select_compact_transfers() {
+    auto code = plan_.hazards.take_code();
+    const auto& function = *plan_.issued_function;
+    const auto& entity = hir_.function(function.source);
+    const auto self = assembly_symbol(function.symbol);
+    std::optional<bool> nearby_self;
+    const auto local_self_transfer = [&](const IssuedInstruction& word) {
+        if (pic_ != PicModel::None || entity.weak || word.targets.empty() ||
+            word.targets.front() != self ||
+            (entity.linkage == Linkage::Global && entity.visibility == hir::SymbolVisibility::Default))
+            return false;
+        if (!nearby_self) {
+            // Keep the JUMP26 contract for calls whose relative reach the
+            // compiler cannot prove. Allow room for later branch expansion.
+            std::uint64_t bytes = 0;
+            for (const auto& item : code) {
+                if (const auto* directive = std::get_if<LayoutDirective>(&item)) {
+                    if (directive->new_part) {
+                        nearby_self = false;
+                        return false;
+                    }
+                    bytes += static_cast<std::uint64_t>(directive->alignment) - 1 + directive->bytes;
+                } else if (const auto* instruction = std::get_if<IssuedInstruction>(&item)) {
+                    bytes += 4ULL * instruction->width;
+                }
+            }
+            nearby_self = bytes < (1U << 20);
+        }
+        return *nearby_self;
+    };
+    std::vector<PlannedCode> selected;
+    selected.reserve(code.size());
+    const auto gpr = [](std::string_view field) {
+        return field.starts_with('$') ? gpr_id(field.substr(1)) : std::nullopt;
+    };
+    const auto pair = [](std::string_view a, std::string_view b) {
+        return std::string(a) + ',' + std::string(b);
+    };
+    for (std::size_t i = 0; i < code.size(); ++i) {
+        auto* word = std::get_if<IssuedInstruction>(&code[i]);
+        const auto* slot = i + 1 < code.size() ? std::get_if<IssuedInstruction>(&code[i + 1]) : nullptr;
+        if (!word || !word->form || !word->form->delay_slot || word->form->likely ||
+            word->encoding || !slot || !slot->nop() || !slot->effects.resources.empty()) {
+            selected.push_back(std::move(code[i]));
+            continue;
+        }
+
+        const auto op = word->mnemonic;
+        std::string_view mnemonic;
+        std::string operands;
+        bool remove_compare = false;
+        bool forbidden_slot = false;
+        if (op == "b" || op == "bal" || ((op == "j" || op == "jal") && local_self_transfer(*word))) {
+            mnemonic = op == "b" || op == "j" ? "bc" : "balc";
+            operands = word->operands;
+        } else if (op == "jr" || (op == "jalr" && word->field_ends.size() == 1)) {
+            mnemonic = op == "jalr" ? "jialc" : word->field(0) == "$ra" ? "jrc" : "jic";
+            operands = mnemonic == "jrc" ? word->operands : pair(word->field(0), "0");
+        } else if (word->flow == WordFlow::Conditional && !word->targets.empty()) {
+            forbidden_slot = true;
+            const auto& target = word->targets.front();
+            if (op == "beq" || op == "bne" || op == "beqz" || op == "bnez") {
+                auto a = word->field(0);
+                auto b = word->field_ends.size() == 3 ? word->field(1) : std::string_view("$zero");
+                const bool equal = op == "beq" || op == "beqz";
+                const auto lhs = gpr(a), rhs = gpr(b);
+                if (lhs && rhs && lhs != rhs) {
+                    if (lhs->value > rhs->value) std::swap(a, b);
+                    if (a == "$zero") {
+                        mnemonic = equal ? "beqzc" : "bnezc";
+                        operands = pair(b, target);
+                        // The allocator uses $at as an ephemeral result for
+                        // a fused ordering test with two register inputs.
+                        const auto* compare = selected.empty() ? nullptr :
+                            std::get_if<IssuedInstruction>(&selected.back());
+                        if (b == "$at" && compare && compare->block == word->block &&
+                            (compare->mnemonic == "slt" || compare->mnemonic == "sltu") &&
+                            !compare->encoding && compare->field(0) == "$at" &&
+                            compare->effects.resources.empty()) {
+                            const auto left = gpr(compare->field(1)), right = gpr(compare->field(2));
+                            const auto* previous = selected.size() < 2 ? nullptr :
+                                std::get_if<IssuedInstruction>(&selected[selected.size() - 2]);
+                            if (left && right && left->value > 1 && right->value > 1 &&
+                                left != right && (!previous || previous->flow == WordFlow::Next)) {
+                                remove_compare = true;
+                                mnemonic = compare->mnemonic == "slt"
+                                    ? (equal ? "bgec" : "bltc") : (equal ? "bgeuc" : "bltuc");
+                                operands = pair(pair(compare->field(1), compare->field(2)), target);
+                            }
+                        }
+                    } else {
+                        mnemonic = equal ? "beqc" : "bnec";
+                        operands = pair(pair(a, b), target);
+                    }
+                }
+            } else {
+                if (op == "bltz") mnemonic = "bltzc";
+                if (op == "bgez") mnemonic = "bgezc";
+                if (op == "blez") mnemonic = "blezc";
+                if (op == "bgtz") mnemonic = "bgtzc";
+                if (!mnemonic.empty() && word->field(0) != "$zero")
+                    operands = pair(word->field(0), target);
+            }
+        }
+        bool drop_slot = true;
+        if (forbidden_slot) {
+            // Labels do not occupy space. Across a section boundary, data, or
+            // another transfer, the existing NOP is still needed.
+            auto next = i + 2;
+            while (next < code.size() && std::holds_alternative<PlannedLabel>(code[next])) ++next;
+            const auto* following = next < code.size() ? std::get_if<IssuedInstruction>(&code[next]) : nullptr;
+            drop_slot = following && following->flow == WordFlow::Next;
+        }
+        if (mnemonic.empty() || operands.empty() || unavailable_.contains(mnemonic) ||
+            (!drop_slot && !remove_compare && options_.optimize_for != OptimizationGoal::Speed)) {
+            selected.push_back(std::move(code[i]));
+            continue;
+        }
+        auto compact = issued_word(mnemonic, operands);
+        compact.targets = word->targets;
+        compact.effects = std::move(word->effects);
+        compact.block = word->block;
+        compact.directive_offset = word->directive_offset;
+        if (remove_compare) {
+            compact.effects.reads = std::get<IssuedInstruction>(selected.back()).effects.reads;
+            selected.pop_back();
+        }
+        selected.emplace_back(std::move(compact));
+        if (drop_slot) ++i;
+    }
+    plan_.hazards.rebuild(std::move(selected));
+}
+
 void FunctionPlanner::relax_function_branches(const machine::Function& function) {
     const auto make = [&](std::string_view op, std::string_view operands) {
         auto word = issued_word(op, operands);

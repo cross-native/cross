@@ -72,7 +72,7 @@ struct WordEffects {
 };
 
 enum class HazardGap {
-    None, Load, Transfer, Fcc, Fcsr, Hilo, Multiply, ClassWrite, Execution,
+    None, Load, Transfer, Fcc, Fcsr, Hilo, Multiply, ClassWrite, Execution, ForbiddenSlot,
 };
 
 inline std::string_view gap_name(HazardGap gap) {
@@ -85,6 +85,7 @@ inline std::string_view gap_name(HazardGap gap) {
     case HazardGap::Multiply: return "VR4300 multiply pair";
     case HazardGap::ClassWrite: return "model class write";
     case HazardGap::Execution: return "model execution hazard";
+    case HazardGap::ForbiddenSlot: return "forbidden slot";
     case HazardGap::None: return {};
     }
     return {};
@@ -207,6 +208,11 @@ public:
             }
         }
         const auto first = code_.size();
+        if (previous_flow_ == WordFlow::CompactConditional && word.flow != WordFlow::Next) {
+            auto padding = make_padding(HazardGap::ForbiddenSlot, word);
+            advance(padding);
+            code_.emplace_back(std::move(padding));
+        }
         if (!slot_) {
             for (auto gap = required(word); gap != HazardGap::None; gap = required(word)) {
                 if (++gaps > gap_limit_) {
@@ -542,7 +548,7 @@ private:
                     }
                     if (word.flow == WordFlow::CompactConditional || word.flow == WordFlow::CompactCall)
                         enqueue(i + 1, audit.state_);
-                    if (word.flow == WordFlow::CompactConditional || word.flow == WordFlow::CompactJump)
+                    if (word.flow != WordFlow::CompactCall)
                         destinations(word);
                     break;
                 }
@@ -605,6 +611,8 @@ public:
             offset = word->directive_offset;
             if (has_slot(previous) && (word->padding != HazardGap::None || word->flow != WordFlow::Next))
                 return "invalid issued delay slot before '" + std::string(word->mnemonic) + "'";
+            if (previous == WordFlow::CompactConditional && word->flow != WordFlow::Next)
+                return "invalid issued forbidden slot before '" + std::string(word->mnemonic) + "'";
             const auto gap = audit.required(*word);
             if (gap != HazardGap::None)
                 return std::string(gap_name(gap)) + " before '" + std::string(word->mnemonic) + "'";

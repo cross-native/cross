@@ -67,7 +67,8 @@ set(removed mult multu dmult dmultu mfhi mflo mthi mtlo madd maddu msub msubu
     bc1t bc1f bc1tl bc1fl beql bnel beqzl bnezl bltzl bgezl blezl bgtzl
     lwl lwr swl swr ldl ldr sdl sdr)
 set(added_words mul muhu mod modu seleqz selnez sel.s sel.d cmp.slt.s
-    cmp.slt.d cmp.sle.d cmp.eq.s cmp.eq.d cmp.lt.d cmp.un.d bc1eqz bc1nez)
+    cmp.slt.d cmp.sle.d cmp.eq.s cmp.eq.d cmp.lt.d cmp.un.d bc1eqz bc1nez
+    bc beqc beqzc jrc jr)
 set(added_doublewords dmul dmuhu ddiv dmod ddivu dmodu)
 set(o32 "-target mips-unknown-elf -mabi=o32")
 set(o32el "-target mipsel-unknown-elf -mabi=o32")
@@ -103,10 +104,11 @@ foreach(cpu i6400 i6500 p6600)
 endforeach()
 expect(mips32r6-x32 "-target mips-unknown-elf -march=mips32r6 -O2"
        "${added_words}" "${removed}")
+expect(compact-back-edge "${o32} -march=mips32r6 -O2" "bnezc" "")
 # Before Release 6 none of the mnemonics that only Release 6 has is
 # selected (MUL, DIV, DIVU, DDIV, and DDIVU name forms of every release).
 set(release6_only ${added_words} ${added_doublewords} .set\ mips32r6 .set\ mips64r6)
-list(REMOVE_ITEM release6_only mul ddiv ddivu)
+list(REMOVE_ITEM release6_only mul ddiv ddivu jr)
 foreach(cpu mips32r2 vr4300 mips4)
     expect(${cpu} "${o32} -march=${cpu} -O2" "" "${release6_only}")
 endforeach()

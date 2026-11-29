@@ -1024,6 +1024,7 @@ private:
     void emit_frame_exit(const machine::Function& function, const FrameExit& epilogue);
     void relax_function_branches(const machine::Function&);
     void build_issued_stream(const machine::Function& function, const BlockTransfers& layout);
+    void select_compact_transfers();
     void describe_homes(const machine::Function& function);
 
     bool loads_literal(const machine::Function& function,
