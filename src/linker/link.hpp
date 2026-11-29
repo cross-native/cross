@@ -349,9 +349,15 @@ private:
     std::vector<bool> after_end_;
     // DATA_SEGMENT_ALIGN: whether the page-saving form was chosen, and what
     // the current pass saw.
-    enum class SegmentPhase : std::uint8_t { None, AlignSeen, EndSeen };
+    enum class SegmentPhase : std::uint8_t { None, AlignSeen, RelroSeen, EndSeen };
     bool segment_adjust_{};
+    bool relro_enabled_{};
+    bool relro_input_{};
     SegmentPhase segment_phase_{};
+    std::optional<std::uint64_t> relro_base_;
+    std::uint64_t relro_end_{};
+    std::uint64_t relro_offset_{};
+    std::uint64_t relro_page_{};
     std::uint64_t segment_base_{};
     std::uint64_t segment_end_{};
     std::uint64_t segment_common_page_{};

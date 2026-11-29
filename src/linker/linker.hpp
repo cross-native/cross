@@ -374,6 +374,7 @@ struct Options {
     std::size_t definitions_before_script{};
     // `-Ttext=ADDRESS` and `--section-start=NAME=ADDRESS`.
     std::vector<std::pair<std::string, std::uint64_t>> section_starts;
+    bool relro{};
     std::optional<std::uint64_t> page_size;
     // Output format from `-m`, `--oformat`, `-EB`, and `-EL`; the first
     // object decides what these leave open.

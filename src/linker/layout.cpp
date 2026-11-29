@@ -13,6 +13,7 @@ constexpr std::uint32_t pt_dynamic = 2;
 constexpr std::uint32_t pt_tls = 7;
 constexpr std::uint32_t pt_gnu_eh_frame = 0x6474e550;
 constexpr std::uint32_t pt_gnu_stack = 0x6474e551;
+constexpr std::uint32_t pt_gnu_relro = 0x6474e552;
 constexpr std::uint32_t pf_x = 1;
 constexpr std::uint32_t pf_w = 2;
 constexpr std::uint32_t pf_r = 4;
@@ -821,7 +822,7 @@ std::optional<Link::Value> Link::evaluate(const script::Expression& expression) 
         if (name == "DATA_SEGMENT_END") {
             const auto value = argument(0);
             if (!value) return std::nullopt;
-            if (segment_phase_ == SegmentPhase::AlignSeen) {
+            if (segment_phase_ == SegmentPhase::AlignSeen || segment_phase_ == SegmentPhase::RelroSeen) {
                 segment_phase_ = SegmentPhase::EndSeen;
                 segment_end_ = value->value;
             }
@@ -831,10 +832,18 @@ std::optional<Link::Value> Link::evaluate(const script::Expression& expression) 
         const auto second = argument(1);
         if (!first || !second) return std::nullopt;
         if (name == "DATA_SEGMENT_RELRO_END") {
-            // Without -z relro, the expression (the second operand) itself.
-            if (segment_phase_ == SegmentPhase::None && !segment_adjust_) {
+            if (segment_phase_ != SegmentPhase::AlignSeen) {
                 expression_error(expression, "DATA_SEGMENT_RELRO_END without DATA_SEGMENT_ALIGN");
                 return std::nullopt;
+            }
+            segment_phase_ = SegmentPhase::RelroSeen;
+            if (relro_enabled_) {
+                relro_offset_ = first->value;
+                relro_end_ = second->value + relro_offset_;
+                if (relro_base_) {
+                    relro_end_ = align_up(relro_end_, relro_page_);
+                    return Value{mask(relro_end_ - relro_offset_), Value::Kind::Absolute, nullptr};
+                }
             }
             return second;
         }
@@ -851,14 +860,17 @@ std::optional<Link::Value> Link::evaluate(const script::Expression& expression) 
             return std::nullopt;
         }
         std::uint64_t result = align_up(dot_, maximum);
-        if (segment_adjust_) {
+        if (relro_base_) {
+            result = *relro_base_;
+        } else if (segment_adjust_) {
             if (common < maximum) result += (dot_ + common - 1) & (maximum - common);
-        } else {
+        } else if (!relro_enabled_) {
             result += dot_ & (maximum - 1);
         }
         segment_phase_ = SegmentPhase::AlignSeen;
         segment_base_ = result;
         segment_common_page_ = common;
+        relro_page_ = maximum;
         return Value{mask(result), Value::Kind::Absolute, nullptr};
     }
     expression_error(expression, "unsupported function '" + name + "'");
@@ -1334,6 +1346,8 @@ bool Link::layout_pass(bool final) {
     prefer_next_ = false;
     found_end_ = false;
     segment_phase_ = SegmentPhase::None;
+    relro_end_ = 0;
+    relro_input_ = false;
     for (std::size_t index = 0; index < regions_.size(); ++index) {
         regions_[index] = {};
         if (index < script_.regions.size()) {
@@ -1349,6 +1363,14 @@ bool Link::layout_pass(bool final) {
         }
         if (step.placement) {
             lay_out_section(*step.placement, final);
+            if (relro_enabled_ && segment_phase_ == SegmentPhase::AlignSeen && step.placement->emitted &&
+                !tbss(*step.placement->output)) {
+                for (const auto& item : step.placement->items) {
+                    if (item.item && std::holds_alternative<script::InputPattern>(*item.item) &&
+                        std::ranges::any_of(item.sections, [](const auto* section) { return section->size != 0; }))
+                        relro_input_ = true;
+                }
+            }
             continue;
         }
         if (!step.command) continue;
@@ -1586,8 +1608,39 @@ bool Link::layout(bool final) {
         return false;
     };
     segment_adjust_ = false;
+    relro_base_.reset();
+    relro_enabled_ = options_.relro;
     if (!settle()) return false;
-    if (segment_phase_ == SegmentPhase::EndSeen) {
+    // GNU disables RELRO when no wildcard between the markers takes any
+    // nonempty input. The offset alone must never protect ordinary data.
+    if (relro_enabled_ && !relro_input_) {
+        relro_enabled_ = false;
+        if (!settle()) return false;
+    }
+    if (segment_phase_ == SegmentPhase::EndSeen && relro_end_) {
+        // Pack sections backwards from the protected page boundary, keeping
+        // each section aligned. The offset may protect part of the next one.
+        const auto base = segment_base_;
+        const auto page_end = align_up(relro_end_, relro_page_);
+        auto cursor = page_end - relro_offset_;
+        for (auto step = steps_.rbegin(); step != steps_.rend(); ++step) {
+            const auto* placement = step->placement;
+            if (!placement || !placement->emitted) continue;
+            const auto* section = placement->output;
+            if (!section->alloc() || section->address < base ||
+                section->address >= relro_end_ - relro_offset_) continue;
+            const auto size = tbss(*section) ? 0 : section->size;
+            if (cursor < size) break;
+            cursor = (cursor - size) & ~(section->alignment - 1);
+        }
+        relro_base_ = std::max(base, cursor);
+        if (!settle()) return false;
+        if (relro_end_ > page_end) {
+            // An explicit script address added padding after moving the base.
+            relro_base_ = base;
+            if (!settle()) return false;
+        }
+    } else if (segment_phase_ == SegmentPhase::EndSeen) {
         // GNU ld's DATA_SEGMENT_ALIGN choice: save a common page when the
         // data segment's partial first and last pages fit in one.
         const auto common = segment_common_page_;
@@ -1722,6 +1775,7 @@ bool Link::build_segments() {
             auto& segment = segments_[index];
             if (script_.phdrs[index - first].flags) continue;
             segment.flags = pf_r;
+            if (segment.type == pt_gnu_relro) continue;
             for (const auto* section : segment.sections) {
                 if (writable(section)) segment.flags |= pf_w;
                 if ((section->flags & elf::shf_execinstr) != 0) segment.flags |= pf_x;
@@ -1840,6 +1894,21 @@ bool Link::build_segments() {
             segment.alignment = 16;
             segments_.push_back(std::move(segment));
         }
+        if (relro_base_) {
+            for (const auto& load : segments_) {
+                if (load.type != pt_load || load.sections.empty()) continue;
+                const auto* first = load.sections.front();
+                if (first->address < segment_base_ || first->address >= relro_end_ ||
+                    std::ranges::none_of(load.sections, [](const auto* section) {
+                        return section->size && !section->nobits();
+                    })) continue;
+                Segment segment;
+                segment.type = pt_gnu_relro;
+                segment.flags = pf_r;
+                segments_.push_back(std::move(segment));
+                break;
+            }
+        }
     }
     return true;
 }
@@ -1953,6 +2022,33 @@ void Link::assign_offsets() {
         offset += section->size;
     }
     for (auto& segment : segments_) {
+        if (segment.type == pt_gnu_relro) {
+            // The protected memory can extend into padding or a prefix of
+            // .got.plt. File bytes are limited by the containing PT_LOAD.
+            bool mapped = false;
+            for (const auto& load : segments_) {
+                if (load.type != pt_load || !relro_base_) continue;
+                const auto first = std::ranges::find_if(load.sections, [&](const auto* section) {
+                    return section->size && section->address >= segment_base_ && section->address < relro_end_;
+                });
+                if (first == load.sections.end()) continue;
+                segment.address = (*first)->address;
+                segment.physical_address = (*first)->load_address;
+                segment.offset = (*first)->offset;
+                segment.memory_size = relro_end_ - segment.address;
+                const auto end = load.address + load.file_size;
+                segment.file_size = end > segment.address ? std::min(segment.memory_size, end - segment.address) : 0;
+                segment.alignment = 1;
+                mapped = true;
+                break;
+            }
+            if (!mapped) {
+                diagnostics_.warning({}, "unable to allocate any sections to PT_GNU_RELRO segment");
+                segment = {};
+                segment.alignment = 0;
+            }
+            continue;
+        }
         if (segment.type == pt_load || segment.sections.empty()) continue;
         const auto* section = segment.sections.front();
         segment.offset = section->offset;
