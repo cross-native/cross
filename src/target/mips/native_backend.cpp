@@ -761,7 +761,8 @@ bool in_frame_region(const machine::Instruction& value, machine::FrameRegion reg
 }
 
 bool movable_frame_save(const machine::Instruction& value) {
-    return in_frame_region(value, machine::FrameRegion::Prologue);
+    return value.opcode == Opcode::FrameSave &&
+        in_frame_region(value, machine::FrameRegion::Prologue);
 }
 
 bool prologue_save(const machine::Instruction& value) {

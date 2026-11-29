@@ -126,6 +126,7 @@ bool emits_nothing(const machine::Function& function,
                    const machine::Instruction& instruction);
 bool in_frame_region(const machine::Instruction& value, machine::FrameRegion region);
 bool movable_frame_save(const machine::Instruction& value);
+bool displacement_access(const machine::Instruction& value, const Subtarget& subtarget);
 bool prologue_save(const machine::Instruction& value);
 std::span<const machine::Instruction> block_epilogue(const machine::Block& block);
 std::size_t after_call(const machine::Block& block, std::size_t call);
@@ -1113,6 +1114,7 @@ private:
     ExitSlot plan_exit_slot(const machine::Function& function, const BlockPlan& block,
                                 const machine::Instruction& transfer);
     bool fill_branch_load_gaps(machine::Function& function, const SlotPlanning& slots);
+    bool fill_prologue_slot(machine::Function& function, const BlockTransfers& layout) const;
     BlockTransfers plan_function(machine::Function& function, bool speculate = true);
     void plan_block_slots(machine::Function& function, const SlotPlanning& slots,
                               BlockTransfers& layout);

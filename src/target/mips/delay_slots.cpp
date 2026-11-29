@@ -3,8 +3,6 @@
 
 #include "target/mips/function_plan.hpp"
 
-#include "backend/native/machine_transform.hpp"
-
 #include "backend/native/machine_liveness.hpp"
 #include "backend/native/machine_transform.hpp"
 
@@ -2508,7 +2506,48 @@ BlockTransfers FunctionPlanner::plan_function(
     }
     plan_block_slots(function, slots, layout);
     plan_.frame_active = active;
+    if (fill_prologue_slot(function, layout)) {
+        for (const auto& position : layout.bindings) {
+            function.blocks[position.block.value].instructions[position.index].delay_slot.reset();
+        }
+        return plan_function(function, false);
+    }
     return layout;
+}
+
+// A fixed one-save prologue can use its stack adjustment to cover the
+// load feeding its branch. Try it only once the branch is known to have
+// an empty slot, and only for a single-word load independent of the frame.
+bool FunctionPlanner::fill_prologue_slot(machine::Function& function,
+                                         const BlockTransfers& layout) const {
+    if (!options_.schedule_insns2 || !options_.delayed_branch || release6(subtarget_) ||
+        options_.optimize_for != OptimizationGoal::Speed || !function.frame.program ||
+        function.frame.program->prologue.size() != 2) return false;
+    const auto head = function.frame.prologue_block.value_or(function.entry);
+    auto& code = function.blocks[head.value].instructions;
+    if (code.size() < 4 || layout.block(head).branch_slot != BranchSlot::Ordinary ||
+        !code.back().delay_slot || code.back().delay_slot->opcode != Opcode::Nop ||
+        plan_.unfilled_slots.contains(head.value) || trapping_branch(code.back())) return false;
+    const auto adjust = std::find_if_not(code.begin(), code.end(), phi_instruction);
+    if (adjust == code.end() || adjust->opcode != Opcode::FrameAdjust ||
+        !is_frame_entry(*adjust)) return false;
+    const auto gap = branch_load_gap(subtarget_, function, code);
+    if (!gap || gap->spare != 0) return false;
+    const auto load = code.begin() + static_cast<std::ptrdiff_t>(gap->load);
+    if (load <= adjust || !load->may_load || load->has_side_effects || load->patch ||
+        !displacement_access(*load, subtarget_)) return false;
+    const auto silent = [&](const auto& op) { return frame_schedule_silent(function, op); };
+    if (!std::all_of(adjust + 1, load, silent)) return false;
+    const auto save = std::find_if_not(load + 1, code.end() - 1, silent);
+    if (save == code.end() - 1 || !movable_frame_save(*save) ||
+        !std::all_of(save + 1, code.end() - 1, silent)) return false;
+    const auto base = assigned_gpr(function, load->uses.front());
+    const auto result = assigned_gpr(function, load->defs.front());
+    const auto saved = gpr_name({save->frame_effect->transfers.front().reg.id});
+    if (!base || *base == "sp" || !result || *result == "sp" || *result == saved) return false;
+    adjust->frame_effect->region = machine::FrameRegion::Prologue;
+    std::rotate(adjust, adjust + 1, load + 1);
+    return true;
 }
 
 void FunctionPlanner::plan_block_slots(machine::Function& function,
