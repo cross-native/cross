@@ -4758,10 +4758,7 @@ struct CallSiteValue {
     std::string abi;
 };
 
-struct EvalValue {
-    UInt128 integer{};
-    TypePtr type;
-    std::optional<floating::Value> floating;
+struct EvalValueExtra {
     std::shared_ptr<const std::string> string{};
     std::shared_ptr<const StringLiteralStorage> literal;
     std::shared_ptr<const FunctionScopeIdentity> literal_scope;
@@ -4797,25 +4794,56 @@ struct EvalValue {
     // from which they were read. Local lvalues keep their own storage cell.
     std::shared_ptr<EvalBuffer> object;
     std::optional<EvalMetaPointer> meta_pointer;
+};
+
+struct EvalValue {
+    UInt128 integer{};
+    TypePtr type;
+    std::optional<floating::Value> floating;
+
+    // Integer and floating values travel through the evaluator inline.
+    // Only the other value kinds carry storage, provenance or meta handles.
+    const EvalValueExtra& extra() const {
+        static const EvalValueExtra empty;
+        return extra_ ? *extra_ : empty;
+    }
+    EvalValueExtra& edit() {
+        if (!extra_) extra_ = std::make_unique<EvalValueExtra>();
+        return *extra_;
+    }
+
+    EvalValue(const EvalValue& other)
+        : integer(other.integer), type(other.type), floating(other.floating),
+          extra_(other.extra_ ? std::make_unique<EvalValueExtra>(*other.extra_) : nullptr) {}
+    EvalValue(EvalValue&&) noexcept = default;
+    EvalValue& operator=(const EvalValue& other) { return *this = EvalValue(other); }
+    EvalValue& operator=(EvalValue&&) noexcept = default;
 
     EvalValue() = default;
+    EvalValue(UInt128 integer_value, TypePtr value_type)
+        : integer(integer_value), type(std::move(value_type)) {}
     EvalValue(UInt128 integer_value, TypePtr value_type,
-              std::shared_ptr<const std::string> string_value = {},
-              std::size_t string_offset = 0)
-        : integer(integer_value), type(std::move(value_type)),
-          string(std::move(string_value)), offset(string_offset) {}
+              std::shared_ptr<const std::string> string_value, std::size_t string_offset = 0)
+        : EvalValue(integer_value, std::move(value_type)) {
+        auto& data = edit();
+        data.string = std::move(string_value);
+        data.offset = string_offset;
+    }
     EvalValue(floating::Value floating_value, TypePtr value_type)
         : type(std::move(value_type)), floating(floating_value) {}
 
     [[nodiscard]] bool pointer() const {
-        return string != nullptr || address.has_value() || meta_pointer.has_value() ||
+        return extra().string != nullptr || extra().address.has_value() || extra().meta_pointer.has_value() ||
             (type && type->kind == Type::Kind::Pointer);
     }
     [[nodiscard]] bool truthy() const {
-        if (meta_pointer || string) return true;
-        if (address) return address->kind != AddressConstant::Kind::Absolute || address->absolute != null_address;
+        if (extra().meta_pointer || extra().string) return true;
+        if (extra().address) return extra().address->kind != AddressConstant::Kind::Absolute || extra().address->absolute != extra().null_address;
         return floating ? floating::nonzero(*floating) : integer != UInt128{};
     }
+
+private:
+    std::unique_ptr<EvalValueExtra> extra_;
 };
 
 } // namespace
@@ -4885,8 +4913,8 @@ const ObjectDecl* emitted_string(Program& program, const StringLiteralStorage* l
 }
 
 AddressConstant string_address(Program& program, const EvalValue& value) {
-    const auto& storage = value.literal;
-    const auto* object = emitted_string(program, storage.get(), value.literal_scope.get());
+    const auto& storage = value.extra().literal;
+    const auto* object = emitted_string(program, storage.get(), value.extra().literal_scope.get());
     if (!object) {
         auto literal = std::make_unique<Expr>();
         literal->kind = Expr::Kind::String;
@@ -4894,12 +4922,12 @@ AddressConstant string_address(Program& program, const EvalValue& value) {
         literal->text = storage->spelling;
         literal->string_value.assign(storage->bytes, 0, storage->bytes.size() - 1);
         literal->literal_storage = storage;
-        object = &lift_string_object(program, std::move(literal), {}, value.literal_scope);
+        object = &lift_string_object(program, std::move(literal), {}, value.extra().literal_scope);
         if (!program.evaluation_constant_values)
             program.evaluation_constant_values = std::make_shared<EvaluationConstantValues>();
-        program.evaluation_constant_values->strings.emplace(std::pair{storage.get(), value.literal_scope.get()}, object);
+        program.evaluation_constant_values->strings.emplace(std::pair{storage.get(), value.extra().literal_scope.get()}, object);
     }
-    return {AddressConstant::Kind::Object, {}, object, nullptr, static_cast<std::int64_t>(value.offset)};
+    return {AddressConstant::Kind::Object, {}, object, nullptr, static_cast<std::int64_t>(value.extra().offset)};
 }
 
 
@@ -8583,7 +8611,7 @@ public:
         auto value = co_await expression_async(source);
         if (!value) co_return std::nullopt;
         value = (co_await convert_async(*value, destination, source.location));
-        if (value && destination->kind == Type::Kind::Pointer && !value->address) {
+        if (value && destination->kind == Type::Kind::Pointer && !value->extra().address) {
             fail(source.location, "translation-time object pointer cannot escape into a generic argument");
             co_return std::nullopt;
         }
@@ -8752,8 +8780,8 @@ public:
                                std::uint64_t scale, bool addition, SourceLocation location) {
         if (base.address_type)
             co_return static_addend_offset(base.addend, offset, scale, addition, location);
-        if (!pointer_resolver_ || !base.value || !base.value->address ||
-            base.value->address->kind != AddressConstant::Kind::Absolute) co_return false;
+        if (!pointer_resolver_ || !base.value || !base.value->extra().address ||
+            base.value->extra().address->kind != AddressConstant::Kind::Absolute) co_return false;
         // Absolute addresses have known target bits, not relocation addends.
         // In particular, the relocation-record range is not their address range.
         const auto delta = offset_relocation_addend({}, offset, scale, addition);
@@ -8763,14 +8791,14 @@ public:
             fail(location, "static absolute address requires a representable target pointer offset");
             co_return false;
         }
-        const auto before = base.value->address->absolute;
+        const auto before = base.value->extra().address->absolute;
         const auto after = delta->negative ? subtract(before, delta->magnitude) : add(before, delta->magnitude);
         if ((delta->negative && before < delta->magnitude) ||
             (!delta->negative && after < before) || !fits_unsigned(after, static_cast<unsigned>(*bytes * 8))) {
             fail(location, "static absolute address arithmetic overflows the selected target width");
             co_return false;
         }
-        base.value->address->absolute = after;
+        base.value->edit().address->absolute = after;
         co_return true;
     }
 
@@ -8801,7 +8829,7 @@ public:
         } else if (source.kind == Expr::Kind::Unary && source.text == "*" && source.left) {
             auto pointer = co_await static_value_async(*source.left, known_symbolic);
             if (pointer && pointer->type && pointer->type->kind == Type::Kind::Pointer &&
-                (!pointer->value || !pointer->value->meta_pointer)) co_return pointer;
+                (!pointer->value || !pointer->value->extra().meta_pointer)) co_return pointer;
             co_return std::nullopt;
         } else if (source.kind == Expr::Kind::Binary && source.left && source.right) {
             if (source.text == "member" || source.text == "index" || source.text == "pointer_member") {
@@ -8812,7 +8840,7 @@ public:
                     base = co_await static_designator_async(*source.left, known_symbolic);
                 else base = co_await static_value_async(*source.left, known_symbolic);
                 if (!base || !base->type || base->type->kind != Type::Kind::Pointer ||
-                    (base->value && base->value->meta_pointer)) co_return std::nullopt;
+                    (base->value && base->value->extra().meta_pointer)) co_return std::nullopt;
                 if (source.text == "member" || source.text == "pointer_member") {
                     const auto owner = source.text == "pointer_member" && type
                         ? (type->kind == Type::Kind::Array ? qualified_element_type(type) : type->pointee) : type;
@@ -8868,10 +8896,10 @@ public:
     EvaluationTask<std::optional<StaticValue>> static_conversion_async(StaticValue value, TypePtr destination,
                                                 SourceLocation location, bool explicit_cast = false) {
         if (!destination) co_return std::nullopt;
-        if (explicit_cast && value.value && value.value->string &&
+        if (explicit_cast && value.value && value.value->extra().string &&
             is_integer(destination) && destination->builtin != BuiltinType::Bool) {
             value.address_type = value.type;
-            value.addend = {UInt128{value.value->offset}, false};
+            value.addend = {UInt128{value.value->extra().offset}, false};
             value.value.reset();
         }
         if (!value.address_type) {
@@ -8958,7 +8986,7 @@ public:
                 *known_symbolic = true;
             if (!right) co_return std::nullopt;
             const auto address = [](const StaticValue& value) {
-                return value.address_type || (value.value && value.value->address);
+                return value.address_type || (value.value && value.value->extra().address);
             };
             if (address(*left) || address(*right)) {
                 auto base = address(*left) ? *left : *right;
@@ -8990,11 +9018,11 @@ public:
             std::optional<EvalValue> value;
             if (is_vector(left->type) || is_vector(right->type))
                 value = (co_await vector_binary_values_async(source.text, *left->value, *right->value, source.location));
-            else if (left->value->meta_pointer && right->value->meta_pointer && source.text == "-")
+            else if (left->value->extra().meta_pointer && right->value->extra().meta_pointer && source.text == "-")
                 value = (co_await compare_meta_pointers_async(*left->value, *right->value, source.text, source.location));
-            else if (left->value->meta_pointer)
+            else if (left->value->extra().meta_pointer)
                 value = (co_await meta_pointer_offset_async(*left->value, *right->value, source.text == "-", source.location));
-            else if (right->value->meta_pointer && source.text == "+")
+            else if (right->value->extra().meta_pointer && source.text == "+")
                 value = (co_await meta_pointer_offset_async(*right->value, *left->value, false, source.location));
             else value = (co_await scalar_binary_values_async(source.text, *left->value, *right->value, source.location));
             if (!value) co_return std::nullopt;
@@ -9002,10 +9030,10 @@ public:
         }
         auto value = co_await expression_async(source);
         if (!value) co_return std::nullopt;
-        if ((value->address && value->address->kind != AddressConstant::Kind::Absolute) || value->label_address) {
+        if ((value->extra().address && value->extra().address->kind != AddressConstant::Kind::Absolute) || value->extra().label_address) {
             if (known_symbolic) *known_symbolic = true;
             co_return StaticValue{{}, value->type, value->type,
-                value->address ? relocation_addend(value->address->addend) : RelocationAddend{}};
+                value->extra().address ? relocation_addend(value->extra().address->addend) : RelocationAddend{}};
         }
         co_return StaticValue{value, value->type, {}};
     }
@@ -9018,14 +9046,14 @@ public:
         if (!(co_await validate_unevaluated_constraints_async(source))) co_return false;
         auto value = co_await static_value_async(source, symbolic);
         if (!value) co_return false;
-        if (value->value && (value->value->meta_pointer || (value->value->object &&
-                std::any_of(value->value->object->pointers.begin(), value->value->object->pointers.end(),
-                    [](const auto& slot) { return slot.value && slot.value->meta_pointer; })))) {
+        if (value->value && (value->value->extra().meta_pointer || (value->value->extra().object &&
+                std::any_of(value->value->extra().object->pointers.begin(), value->value->extra().object->pointers.end(),
+                    [](const auto& slot) { return slot.value && slot.value->extra().meta_pointer; })))) {
             fail(source.location, "translation-time object pointer cannot escape into static initialization");
             co_return false;
         }
-        if (value->value && value->value->bytes && destination && destination->kind == Type::Kind::Array) {
-            const auto size = value->value->byte_length;
+        if (value->value && value->value->extra().bytes && destination && destination->kind == Type::Kind::Array) {
+            const auto size = value->value->extra().byte_length;
             if (!size || size > std::numeric_limits<std::uint32_t>::max() ||
                 !fits_unsigned(UInt128{size}, program_.address_bits) ||
                 (destination->lanes && destination->lanes != size)) {
@@ -9130,7 +9158,7 @@ public:
         if (!(co_await validate_required_tree_async(source))) co_return nullptr;
         auto value = co_await expression_async(source);
         if (value) value = (co_await convert_async(*value, destination, source.location));
-        if (!value || !value->address) {
+        if (!value || !value->extra().address) {
             fail(source.location, "translation-time object pointer cannot escape into a generic argument");
             co_return nullptr;
         }
@@ -9202,19 +9230,19 @@ public:
         if (resource_exhausted_ || context_unavailable_) co_return std::nullopt;
         if (!(co_await validate_required_tree_async(source))) co_return std::nullopt;
         auto value = co_await expression_async(source);
-        if (value && value->literal) value->address = string_address(program_, *value);
+        if (value && value->extra().literal) value->edit().address = string_address(program_, *value);
         else if (value) relocate_constant_view(*value);
-        if (!value || !value->address || !value->type || value->type->kind != Type::Kind::Pointer)
+        if (!value || !value->extra().address || !value->type || value->type->kind != Type::Kind::Pointer)
             co_return std::nullopt;
         co_return value;
     }
 
     // A pointer into the value of a constant object is that object's address.
     static void relocate_constant_view(EvalValue& value) {
-        if (!value.meta_pointer || !value.meta_pointer->constant_object) return;
-        value.address = AddressConstant{AddressConstant::Kind::Object, {}, value.meta_pointer->constant_object,
-            nullptr, static_cast<std::int64_t>(value.meta_pointer->view_offset + value.meta_pointer->position)};
-        value.meta_pointer.reset();
+        if (!value.extra().meta_pointer || !value.extra().meta_pointer->constant_object) return;
+        value.edit().address = AddressConstant{AddressConstant::Kind::Object, {}, value.extra().meta_pointer->constant_object,
+            nullptr, static_cast<std::int64_t>(value.extra().meta_pointer->view_offset + value.extra().meta_pointer->position)};
+        value.edit().meta_pointer.reset();
     }
 
     // The value of an aggregate expression as an object of `type`. An array
@@ -9245,7 +9273,7 @@ public:
                                                const TypePtr& destination) {
         if (!(co_await validate_required_tree_async(source))) co_return std::nullopt;
         auto value = co_await expression_async(source);
-        if (value && (value->bytes || value->buffer)) {
+        if (value && (value->extra().bytes || value->extra().buffer)) {
             fail(source.location, "meta byte values cannot be used as a runtime scalar");
             co_return std::nullopt;
         }
@@ -9273,7 +9301,7 @@ public:
         if (resource_exhausted_ || context_unavailable_) co_return std::nullopt;
         if (!(co_await validate_required_tree_async(source))) co_return std::nullopt;
         auto value = (co_await expression_async(source));
-        if (value && (value->bytes || value->buffer)) {
+        if (value && (value->extra().bytes || value->extra().buffer)) {
             fail(source.location, "meta byte values cannot be used as a runtime scalar");
             co_return std::nullopt;
         }
@@ -9297,15 +9325,15 @@ public:
         if (!(co_await validate_required_tree_async(source))) co_return std::nullopt;
         auto value = co_await expression_async(source);
         if (!value) co_return std::nullopt;
-        if (!value->bytes || !value->type ||
+        if (!value->extra().bytes || !value->type ||
             value->type->kind != Type::Kind::Bytes) {
             fail(source.location, "static byte array requires a $::meta::bytes initializer; got '" +
                  type_name(value->type) + "'");
             co_return std::nullopt;
         }
-        if (!charge_meta_bytes(value->byte_length, source.location))
+        if (!charge_meta_bytes(value->extra().byte_length, source.location))
             co_return std::nullopt;
-        co_return value->bytes->substr(value->byte_offset, value->byte_length);
+        co_return value->extra().bytes->substr(value->extra().byte_offset, value->extra().byte_length);
     }
 
 
@@ -10125,7 +10153,7 @@ public:
             }
             if (!value) { valid = false; break; }
             scopes_.back()[name_key(parameter)] = {
-                *value, parameter.mode != ParameterMode::Out || value->object != nullptr,
+                *value, parameter.mode != ParameterMode::Out || value->extra().object != nullptr,
                 parameter.type->is_const};
         }
         Flow flow{Flow::Failed};
@@ -10173,7 +10201,7 @@ public:
                 const auto& parameter = function.parameters[index];
                 if (parameter.mode == ParameterMode::In) continue;
                 const auto& cell = scopes_[frame_base_].at(name_key(parameter));
-                if (parameter.mode == ParameterMode::Out && cell.value.object &&
+                if (parameter.mode == ParameterMode::Out && cell.value.extra().object &&
                     !(co_await initialized_meta_output_async(cell.value, location))) {
                     fail(location, "output parameter '" + parameter.name +
                         "' was not assigned on normal return during translation-time evaluation");
@@ -10207,11 +10235,11 @@ public:
                 const auto& destination = *argument.destination;
                 const auto index = (co_await meta_access_index_async(destination, argument.location, true));
                 const auto extent = (co_await meta_object_size_async(destination.type->pointee));
-                if (!index || !extent || !destination.meta_pointer->mutable_buffer) {
+                if (!index || !extent || !destination.extra().meta_pointer->mutable_buffer) {
                     result.reset();
                     break;
                 }
-                const auto storage = destination.meta_pointer->mutable_buffer;
+                const auto storage = destination.extra().meta_pointer->mutable_buffer;
                 auto begin = *index, end = *index + *extent;
                 for (const auto& slot : storage->pointers) {
                     if (*index >= slot.offset + slot.length || slot.offset >= *index + *extent) continue;
@@ -10320,23 +10348,23 @@ public:
                 if (index == expression.arguments.size()) break;
                 auto value = (co_await this->expression_async(*expression.arguments[index]));
                 if (!value) co_return std::nullopt;
-                if (value->syntax_node) {
+                if (value->extra().syntax_node) {
                     MetaToken splice;
                     splice.kind = TokenKind::StructuredSplice;
                     splice.text = "__cross_syntax_splice";
-                    splice.origin = token_origin(value->syntax_node->span.first);
-                    splice.origin.context = value->syntax_node->context;
-                    splice.splice = value->syntax_node;
+                    splice.origin = token_origin(value->extra().syntax_node->span.first);
+                    splice.origin.context = value->extra().syntax_node->context;
+                    splice.splice = value->extra().syntax_node;
                     if (!append_tokens(result, {splice}, expression.arguments[index]->location))
                         co_return std::nullopt;
                     continue;
                 }
-                if (!value->tokens) {
+                if (!value->extra().tokens) {
                     fail(expression.arguments[index]->location,
                          "$::unquote requires a token value or syntax node");
                     co_return std::nullopt;
                 }
-                if (!append_tokens(result, *value->tokens, expression.arguments[index]->location))
+                if (!append_tokens(result, *value->extra().tokens, expression.arguments[index]->location))
                     co_return std::nullopt;
             }
             co_return token_value(std::move(result), expression.location);
@@ -10344,22 +10372,22 @@ public:
         case Expr::Kind::ByteSequence:
             if (expression.type) {
                 auto value = co_await new_object_async(expression.type, expression.location, true);
-                if (!value || expression.string_value.size() != value->object->data.size()) co_return std::nullopt;
-                value->object->data = expression.string_value;
+                if (!value || expression.string_value.size() != value->extra().object->data.size()) co_return std::nullopt;
+                value->extra().object->data = expression.string_value;
                 for (const auto& relocation : expression.object_relocations) {
                     auto pointer = std::make_shared<EvalValue>(UInt128{}, relocation.type);
                     if (const auto* address = std::get_if<AddressConstant>(&relocation.address)) {
-                        pointer->address = *address;
+                        pointer->edit().address = *address;
                     } else {
                         const auto& label = std::get<LabelAddressConstant>(relocation.address);
                         if (!charge_meta_bytes(64 + label.global_name.size(), expression.location)) co_return std::nullopt;
-                        pointer->label_address = std::make_shared<const LabelAddressConstant>(label);
+                        pointer->edit().label_address = std::make_shared<const LabelAddressConstant>(label);
                     }
                     const auto length = co_await meta_object_size_async(relocation.type);
-                    if (!length || *length != relocation.length || relocation.offset > value->object->data.size() ||
-                        *length > value->object->data.size() - relocation.offset ||
+                    if (!length || *length != relocation.length || relocation.offset > value->extra().object->data.size() ||
+                        *length > value->extra().object->data.size() - relocation.offset ||
                         !charge_meta_bytes(64 + type_name(relocation.type).size(), expression.location)) co_return std::nullopt;
-                    value->object->pointers.push_back({static_cast<std::size_t>(relocation.offset),
+                    value->extra().object->pointers.push_back({static_cast<std::size_t>(relocation.offset),
                         *length, std::move(pointer), {}, false});
                 }
                 co_return value;
@@ -10390,8 +10418,8 @@ public:
             const auto literal = string_literal_storage(expression);
             if (!literal) co_return std::nullopt;
             EvalValue value{{}, pointer_type(builtin_type(BuiltinType::U8, true)), {literal, &literal->bytes}};
-            value.literal = literal;
-            if (current_function_) value.literal_scope = current_function_->function_scope;
+            value.edit().literal = literal;
+            if (current_function_) value.edit().literal_scope = current_function_->function_scope;
             co_return value;
         }
         case Expr::Kind::Name:
@@ -10401,7 +10429,7 @@ public:
             if (expression.evaluated_address && expression.type && expression.type->kind == Type::Kind::Pointer &&
                 expression.evaluated_address->kind != AddressConstant::Kind::Absolute) {
                 EvalValue value{UInt128{}, clone_type(expression.type)};
-                value.address = expression.evaluated_address;
+                value.edit().address = expression.evaluated_address;
                 co_return value;
             }
             if (!pointer_resolver_ || !expression.evaluated_address) {
@@ -10625,7 +10653,7 @@ private:
                               require_balanced))
             return std::nullopt;
         EvalValue result{UInt128{}, tokens_type()};
-        result.tokens = std::make_shared<const TokenSequence>(std::move(tokens));
+        result.edit().tokens = std::make_shared<const TokenSequence>(std::move(tokens));
         return result;
     }
 
@@ -10646,7 +10674,7 @@ private:
         }
         if (!charge_meta_bytes(syntax_span_storage_bytes, location)) return std::nullopt;
         EvalValue value{UInt128{}, span_type()};
-        value.syntax_span = std::move(span);
+        value.edit().syntax_span = std::move(span);
         return value;
     }
 
@@ -10659,7 +10687,7 @@ private:
         if (!charge_meta_bytes(syntax_context_handle_storage_bytes, location))
             return std::nullopt;
         EvalValue value{UInt128{}, context_type()};
-        value.syntax_context = std::move(context);
+        value.edit().syntax_context = std::move(context);
         return value;
     }
 
@@ -10700,13 +10728,13 @@ private:
             co_return std::nullopt;
         }
         auto value = (co_await this->expression_async(*expression.arguments[0]));
-        if (!value || !value->tokens) {
+        if (!value || !value->extra().tokens) {
             fail(expression.location, name + " requires $::meta::tokens");
             co_return std::nullopt;
         }
         std::optional<TokenTreeRange> one;
         bool multiple{};
-        if (!visit_token_trees(*value->tokens, expression.location, [&](TokenTreeRange range) {
+        if (!visit_token_trees(*value->extra().tokens, expression.location, [&](TokenTreeRange range) {
             if (one) multiple = true;
             else one = range;
             return true;
@@ -10715,16 +10743,16 @@ private:
             fail(expression.location, name + " requires exactly one token-tree element");
             co_return std::nullopt;
         }
-        const auto& first = (*value->tokens)[one->begin];
+        const auto& first = (*value->extra().tokens)[one->begin];
         const bool group = one->delimiter != TokenDelimiter::None;
         if (name == "$::meta::is_kind") {
             auto kind = (co_await this->expression_async(*expression.arguments[1]));
-            if (!kind || !kind->string || kind->offset >= kind->string->size()) {
+            if (!kind || !kind->extra().string || kind->extra().offset >= kind->extra().string->size()) {
                 fail(expression.location, name + " requires a translation-time kind string");
                 co_return std::nullopt;
             }
-            const auto written = std::string_view(*kind->string).substr(kind->offset,
-                kind->string->size() - kind->offset - 1);
+            const auto written = std::string_view(*kind->extra().string).substr(kind->extra().offset,
+                kind->extra().string->size() - kind->extra().offset - 1);
             bool matches{};
             if (written == "group") matches = group;
             else {
@@ -10740,7 +10768,7 @@ private:
         if (name == "$::meta::span") {
             if (first.kind == TokenKind::StructuredSplice && first.splice)
                 co_return span_value(first.splice->span, expression.location);
-            co_return span_value({first.origin.span, (*value->tokens)[one->end - 1].origin.last_span()},
+            co_return span_value({first.origin.span, (*value->extra().tokens)[one->end - 1].origin.last_span()},
                               expression.location);
         }
         if (name == "$::meta::spelling") {
@@ -10756,8 +10784,8 @@ private:
             if (!step(expression.location, first.text.size()) ||
                 !charge_meta_bytes(first.text.size(), expression.location)) co_return std::nullopt;
             EvalValue result{UInt128{}, bytes_type()};
-            result.bytes = std::make_shared<const std::string>(first.text);
-            result.byte_length = first.text.size();
+            result.edit().bytes = std::make_shared<const std::string>(first.text);
+            result.edit().byte_length = first.text.size();
             co_return result;
         }
         if (!group) {
@@ -10766,8 +10794,8 @@ private:
         }
         if (name == "$::meta::children") {
             TokenSequence result;
-            const TokenSequence children(value->tokens->begin() + static_cast<std::ptrdiff_t>(one->begin + 1),
-                                         value->tokens->begin() + static_cast<std::ptrdiff_t>(one->end - 1));
+            const TokenSequence children(value->extra().tokens->begin() + static_cast<std::ptrdiff_t>(one->begin + 1),
+                                         value->extra().tokens->begin() + static_cast<std::ptrdiff_t>(one->end - 1));
             if (!append_tokens(result, children, expression.location)) co_return std::nullopt;
             co_return token_value(std::move(result), expression.location, true);
         }
@@ -10794,21 +10822,21 @@ private:
         }
         auto selector = (co_await this->expression_async(*expression.arguments[0]));
         auto contents = (co_await this->expression_async(*expression.arguments[1]));
-        if (!selector || !selector->string || selector->offset >= selector->string->size() || !contents) {
+        if (!selector || !selector->extra().string || selector->extra().offset >= selector->extra().string->size() || !contents) {
             fail(expression.location, name + " requires a translation-time selector string and contents");
             co_return std::nullopt;
         }
-        const auto written = std::string_view(*selector->string).substr(selector->offset,
-            selector->string->size() - selector->offset - 1);
+        const auto written = std::string_view(*selector->extra().string).substr(selector->extra().offset,
+            selector->extra().string->size() - selector->extra().offset - 1);
         const auto invocation = token_origin(macro_context_->invocation);
         SyntaxSpan span{invocation.span, invocation.last_span()};
         if (expression.arguments.size() == 3) {
             auto supplied = (co_await this->expression_async(*expression.arguments[2]));
-            if (!supplied || !supplied->syntax_span) {
+            if (!supplied || !supplied->extra().syntax_span) {
                 fail(expression.arguments[2]->location, name + " requires a source span as its third argument");
                 co_return std::nullopt;
             }
-            span = *supplied->syntax_span;
+            span = *supplied->extra().syntax_span;
         }
         if (!group) {
             const auto kind = meta_lexical_kind(written);
@@ -10816,15 +10844,15 @@ private:
                 fail(expression.arguments[0]->location, "$::meta::token requires a lexical leaf kind");
                 co_return std::nullopt;
             }
-            if ((!contents->string && !contents->bytes) ||
-                (contents->string && contents->offset >= contents->string->size())) {
+            if ((!contents->extra().string && !contents->extra().bytes) ||
+                (contents->extra().string && contents->extra().offset >= contents->extra().string->size())) {
                 fail(expression.arguments[1]->location, "$::meta::token text must be a translation-time string or bytes");
                 co_return std::nullopt;
             }
-            const auto text = contents->bytes
-                ? std::string_view(*contents->bytes).substr(contents->byte_offset, contents->byte_length)
-                : std::string_view(*contents->string).substr(contents->offset,
-                    contents->string->size() - contents->offset - 1);
+            const auto text = contents->extra().bytes
+                ? std::string_view(*contents->extra().bytes).substr(contents->extra().byte_offset, contents->extra().byte_length)
+                : std::string_view(*contents->extra().string).substr(contents->extra().offset,
+                    contents->extra().string->size() - contents->extra().offset - 1);
             auto result = parse_tokens(text, expression.arguments[1]->location, expression, name);
             if (!result) co_return std::nullopt;
             if (result->size() != 1 || result->front().kind != *kind || result->front().text != text) {
@@ -10846,11 +10874,11 @@ private:
             fail(expression.arguments[0]->location, "$::meta::group requires one of (), [], {}, or [[]]");
             co_return std::nullopt;
         }
-        if (!contents->tokens) {
+        if (!contents->extra().tokens) {
             fail(expression.arguments[1]->location, "$::meta::group contents must be tokens");
             co_return std::nullopt;
         }
-        if (!visit_token_trees(*contents->tokens, expression.location, [](TokenTreeRange) { return true; }))
+        if (!visit_token_trees(*contents->extra().tokens, expression.location, [](TokenTreeRange) { return true; }))
             co_return std::nullopt;
         const auto context = literal_context(expression);
         if (!context) co_return std::nullopt;
@@ -10862,7 +10890,7 @@ private:
         open.origin.span_end = close.origin.span_end = span.last;
         TokenSequence result;
         if (!append_tokens(result, {open}, expression.location) ||
-            !append_tokens(result, *contents->tokens, expression.location) ||
+            !append_tokens(result, *contents->extra().tokens, expression.location) ||
             !append_tokens(result, {close}, expression.location)) co_return std::nullopt;
         co_return token_value(std::move(result), expression.location, true);
     }
@@ -10996,13 +11024,13 @@ private:
     }
 
     std::unique_ptr<Expr> value_expression(const EvalValue& value, SourceLocation location) {
-        if (value.label_address) return label_constant_expression(value.label_address, location);
+        if (value.extra().label_address) return label_constant_expression(value.extra().label_address, location);
         auto result = std::make_unique<Expr>();
         result->location = location;
         result->type = clone_type(value.type);
-        if (value.address) {
+        if (value.extra().address) {
             result->kind = Expr::Kind::Address;
-            result->evaluated_address = value.address;
+            result->evaluated_address = value.extra().address;
         } else if (!value.pointer() && (is_integer(value.type) || is_label_type(value.type))) {
             result->kind = Expr::Kind::Integer;
             result->evaluated_integer = {value.integer, value.type->builtin};
@@ -11034,8 +11062,8 @@ private:
             co_return std::nullopt;
         }
         EvalValue result{UInt128{}, destination};
-        result.address = source->evaluated_address;
-        if (result.address && result.address->kind == AddressConstant::Kind::Absolute) {
+        result.edit().address = source->evaluated_address;
+        if (result.extra().address && result.extra().address->kind == AddressConstant::Kind::Absolute) {
             auto null = std::make_unique<Expr>();
             null->kind = Expr::Kind::Integer;
             null->location = source->location;
@@ -11045,7 +11073,7 @@ private:
                 fail(source->location, "target null pointer representation is unavailable during translation-time evaluation");
                 co_return std::nullopt;
             }
-            result.null_address = null->evaluated_address->absolute;
+            result.edit().null_address = null->evaluated_address->absolute;
         }
         co_return result;
     }
@@ -11120,9 +11148,9 @@ private:
     void pop_scope() {
         for (auto& [name, cell] : scopes_.back()) {
             if (cell.storage) cell.storage->alive = false;
-            if (cell.value.object) cell.value.object->alive = false;
+            if (cell.value.extra().object) cell.value.extra().object->alive = false;
         }
-        for (auto& [location, object] : scopes_.back().literals) object.object->alive = false;
+        for (auto& [location, object] : scopes_.back().literals) object.extra().object->alive = false;
         scopes_.pop_back();
     }
 
@@ -12222,8 +12250,8 @@ private:
             if (selected->kind == Expr::Kind::CompoundLiteral) return true;
             if (selected->kind == Expr::Kind::Name) {
                 const auto* cell = lookup_mutable(*selected);
-                if (cell && (cell->value.meta_pointer.has_value() ||
-                             cell->value.object != nullptr || cell->storage != nullptr)) return true;
+                if (cell && (cell->value.extra().meta_pointer.has_value() ||
+                             cell->value.extra().object != nullptr || cell->storage != nullptr)) return true;
                 continue;
             }
             if (selected->kind == Expr::Kind::Unary && selected->text == "&" && selected->left) {
@@ -12517,10 +12545,10 @@ private:
     static EvalValue object_pointer(const EvalValue& value, bool read_only = false) {
         EvalValue result{UInt128{}, pointer_type(clone_type(value.type))};
         EvalMetaPointer pointer;
-        pointer.mutable_buffer = value.object;
-        pointer.view_length = value.object->data.size();
+        pointer.mutable_buffer = value.extra().object;
+        pointer.view_length = value.extra().object->data.size();
         if (read_only) pointer.protect_view();
-        result.meta_pointer = std::move(pointer);
+        result.edit().meta_pointer = std::move(pointer);
         return result;
     }
 
@@ -12532,24 +12560,24 @@ private:
     }
 
     bool known_truth(const EvalValue& value, SourceLocation location) {
-        if (value.label_address) {
+        if (value.extra().label_address) {
             fail(location, "emitted code addresses cannot be inspected during translation-time evaluation");
             return false;
         }
-        if (value.tokens || value.bytes || value.buffer || value.object ||
+        if (value.extra().tokens || value.extra().bytes || value.extra().buffer || value.extra().object ||
             (!is_integer(value.type) && !is_floating(value.type) && !value.pointer())) {
             fail(location, "translation-time condition requires a scalar value");
             return false;
         }
         if (!address_truth_known(value, location) || !floating_truth_permitted(value, location)) return false;
-        return !value.meta_pointer || live_meta_pointer(value, location);
+        return !value.extra().meta_pointer || live_meta_pointer(value, location);
     }
 
     // Whether evaluation knows if a pointer is null: the address of an
     // object or function is not, unless a weak declaration lets linking
     // leave it null.
     bool address_truth_known(const EvalValue& value, SourceLocation location) {
-        if (!value.address || value.address->kind == AddressConstant::Kind::Absolute) return true;
+        if (!value.extra().address || value.extra().address->kind == AddressConstant::Kind::Absolute) return true;
         const auto place = address_place(value, location);
         if (!place) return false;
         if (place_may_be_null(*place)) {
@@ -12571,14 +12599,14 @@ private:
             co_return std::nullopt;
         }
         EvalValue value{UInt128{}, clone_type(type)};
-        value.object = std::make_shared<EvalBuffer>();
-        value.object->data.resize(*size, '\0');
-        value.object->assigned.resize(*size, initialized ? 0xffU : 0);
-        value.object->effective_type.resize(*size, 0);
+        value.edit().object = std::make_shared<EvalBuffer>();
+        value.extra().object->data.resize(*size, '\0');
+        value.extra().object->assigned.resize(*size, initialized ? 0xffU : 0);
+        value.extra().object->effective_type.resize(*size, 0);
         if (!provides_storage || initialized) {
-            if (!(co_await stamp_meta_object_types_async(*value.object, type, 0, location,
+            if (!(co_await stamp_meta_object_types_async(*value.extra().object, type, 0, location,
                                                         provides_storage))) co_return std::nullopt;
-            if (!(co_await register_meta_record_async(*value.object, 0, type, location))) co_return std::nullopt;
+            if (!(co_await register_meta_record_async(*value.extra().object, 0, type, location))) co_return std::nullopt;
         }
         co_return value;
     }
@@ -12587,8 +12615,8 @@ private:
         auto pointer = object_pointer(value);
         const auto stride = *(co_await meta_object_size_async(value.type->element));
         pointer.type = pointer_type(clone_type(value.type->element));
-        pointer.meta_pointer->view_offset = lane * stride;
-        pointer.meta_pointer->view_length = stride;
+        pointer.edit().meta_pointer->view_offset = lane * stride;
+        pointer.edit().meta_pointer->view_length = stride;
         co_return pointer;
     }
 
@@ -12715,11 +12743,11 @@ private:
             type->element->kind == Type::Kind::Builtin && type->element->builtin == BuiltinType::U8) {
             auto text = source.string_value.empty() ? decode_string_literal(source.text)
                                                    : std::optional<std::string>(source.string_value);
-            if (!text || text->size() >= value->object->data.size()) {
+            if (!text || text->size() >= value->extra().object->data.size()) {
                 fail(source.location, "string initializer does not fit in the u8 array");
                 co_return std::nullopt;
             }
-            std::copy(text->begin(), text->end(), value->object->data.begin());
+            std::copy(text->begin(), text->end(), value->extra().object->data.begin());
             co_return value;
         }
         if (!program_.evaluation_initializer_plan) {
@@ -12769,18 +12797,18 @@ private:
             auto destination = clone_type(item.type);
             destination->is_const = false; // Initialization, not a modifying const access.
             pointer.type = pointer_type(destination);
-            pointer.meta_pointer->view_offset = static_cast<std::size_t>(item.layout.offset);
-            pointer.meta_pointer->view_length = (co_await meta_object_size_async(destination)).value_or(0);
-            pointer.meta_pointer->access_alignment = item.layout.alignment;
-            pointer.meta_pointer->union_member_view = true; // Destination types already stamped.
-            if (item.layout.bit_width) pointer.meta_pointer->bit_field = EvalMetaPointer::BitField{
+            pointer.edit().meta_pointer->view_offset = static_cast<std::size_t>(item.layout.offset);
+            pointer.edit().meta_pointer->view_length = (co_await meta_object_size_async(destination)).value_or(0);
+            pointer.edit().meta_pointer->access_alignment = item.layout.alignment;
+            pointer.edit().meta_pointer->union_member_view = true; // Destination types already stamped.
+            if (item.layout.bit_width) pointer.edit().meta_pointer->bit_field = EvalMetaPointer::BitField{
                 *item.layout.bit_width, item.layout.bit_offset, {}, 0};
             if (item.type->kind == Type::Kind::Array && item.expression->kind == Expr::Kind::String) {
                 if (item.replaced) continue;
                 auto nested = (co_await initialize_object_async(*item.expression, item.type));
                 if (!nested) co_return std::nullopt;
-                const auto& bytes = nested->object->data;
-                const auto at = value->object->data.begin() + static_cast<std::ptrdiff_t>(item.layout.offset);
+                const auto& bytes = nested->extra().object->data;
+                const auto at = value->extra().object->data.begin() + static_cast<std::ptrdiff_t>(item.layout.offset);
                 if (item.regions.empty()) std::copy(bytes.begin(), bytes.end(), at);
                 // Only the bytes that no later entry replaces.
                 for (const auto& region : item.regions)
@@ -12810,18 +12838,18 @@ private:
                                                       std::optional<EvalValue> prepared = {}) {
         const auto location = item.expression->location;
         auto source = prepared ? prepared : co_await meta_designator_pointer_async(*item.expression);
-        if (source && !source->meta_pointer) source = co_await constant_pointer_async(*source, location);
-        if (!source || !source->meta_pointer || !source->type || source->type->kind != Type::Kind::Pointer) {
+        if (source && !source->extra().meta_pointer) source = co_await constant_pointer_async(*source, location);
+        if (!source || !source->extra().meta_pointer || !source->type || source->type->kind != Type::Kind::Pointer) {
             fail(location, "aggregate initializer value is not a translation-time object");
             co_return false;
         }
         source->type = pointer_type(item.type);
         const auto from = co_await meta_access_index_async(*source, location);
         if (!from) co_return false;
-        const auto& pointer = *source->meta_pointer;
+        const auto& pointer = *source->extra().meta_pointer;
         const auto* backing = pointer.mutable_buffer.get();
         const auto& data = backing ? backing->data : *pointer.immutable;
-        auto& destination = *object.object;
+        auto& destination = *object.extra().object;
         const auto order = program_.evaluation_layout.byte_order;
         const auto unit = [&](const std::string& bytes, std::size_t at, std::size_t size) {
             UInt128 bits;
@@ -12887,7 +12915,7 @@ private:
             co_return value;
         }
         const auto outer = conversion.downward ? type->pointee : value.type->pointee;
-        if (value.meta_pointer && !conversion.downward) {
+        if (value.extra().meta_pointer && !conversion.downward) {
             // The same subobject view as taking the embedded member's address.
             for (const auto* member : conversion.path.members) {
                 auto next = co_await meta_member_step_async(std::move(value), member, location);
@@ -12902,8 +12930,8 @@ private:
             fail(location, "target layout is unavailable for this translation-time query");
             co_return std::nullopt;
         }
-        if (value.meta_pointer) {
-            auto& pointer = *value.meta_pointer;
+        if (value.extra().meta_pointer) {
+            auto& pointer = *value.edit().meta_pointer;
             const auto size = co_await meta_object_size_async(outer);
             const auto start = pointer.view_offset + pointer.position;
             const auto backing = pointer.mutable_buffer ? pointer.mutable_buffer->data.size()
@@ -12919,23 +12947,23 @@ private:
             pointer.access_alignment.reset();
             pointer.union_member_view = false;
             pointer.bit_field.reset();
-        } else if (value.address && value.address->kind == AddressConstant::Kind::Absolute) {
-            const auto before = value.address->absolute;
+        } else if (value.extra().address && value.extra().address->kind == AddressConstant::Kind::Absolute) {
+            const auto before = value.extra().address->absolute;
             const auto after = conversion.downward ? subtract(before, UInt128{*offset}) : add(before, UInt128{*offset});
             if ((conversion.downward && before < UInt128{*offset}) || !fits_unsigned(after, program_.address_bits)) {
                 fail(location, "pointer conversion to or from an embedded member's type leaves the address range");
                 co_return std::nullopt;
             }
-            value.address->absolute = after;
-        } else if (value.address) {
-            const auto moved = offset_relocation_addend(relocation_addend(value.address->addend),
+            value.edit().address->absolute = after;
+        } else if (value.extra().address) {
+            const auto moved = offset_relocation_addend(relocation_addend(value.extra().address->addend),
                 {UInt128{*offset}, false}, 1, !conversion.downward);
             const auto addend = moved ? relocation_addend_i64(*moved) : std::nullopt;
             if (!addend) {
                 fail(location, "static address addend exceeds the supported relocation range");
                 co_return std::nullopt;
             }
-            value.address->addend = *addend;
+            value.edit().address->addend = *addend;
         } else {
             fail(location, "pointer conversion to or from an embedded member's type requires an address");
             co_return std::nullopt;
@@ -12961,7 +12989,7 @@ private:
                 fail(location, "code labels permit only same-type or explicit uptr conversions");
                 co_return std::nullopt;
             }
-            if (value.label_address) {
+            if (value.extra().label_address) {
                 fail(location, "emitted code addresses cannot be inspected during translation-time evaluation");
                 co_return std::nullopt;
             }
@@ -12976,72 +13004,72 @@ private:
             if (!address_truth_known(value, location)) co_return std::nullopt;
             co_return EvalValue{UInt128{value.truthy()}, clone_type(type)};
         }
-        if (value.syntax_match || type->kind == Type::Kind::SyntaxMatch) {
-            if (!procedural_ || !value.syntax_match || type->kind != Type::Kind::SyntaxMatch) {
+        if (value.extra().syntax_match || type->kind == Type::Kind::SyntaxMatch) {
+            if (!procedural_ || !value.extra().syntax_match || type->kind != Type::Kind::SyntaxMatch) {
                 fail(location, "syntax matches cannot convert to runtime or other meta values");
                 co_return std::nullopt;
             }
             value.type = clone_type(type);
             co_return value;
         }
-        if (value.syntax_node || type->kind == Type::Kind::Syntax) {
-            if (!procedural_ || !value.syntax_node || type->kind != Type::Kind::Syntax) {
+        if (value.extra().syntax_node || type->kind == Type::Kind::Syntax) {
+            if (!procedural_ || !value.extra().syntax_node || type->kind != Type::Kind::Syntax) {
                 fail(location, "syntax nodes cannot convert to runtime or other meta values");
                 co_return std::nullopt;
             }
             value.type = clone_type(type);
             co_return value;
         }
-        if (value.syntax_span || type->kind == Type::Kind::Span) {
-            if (!procedural_ || !value.syntax_span || type->kind != Type::Kind::Span) {
+        if (value.extra().syntax_span || type->kind == Type::Kind::Span) {
+            if (!procedural_ || !value.extra().syntax_span || type->kind != Type::Kind::Span) {
                 fail(location, "syntax spans cannot convert to runtime or other meta values");
                 co_return std::nullopt;
             }
             value.type = clone_type(type);
             co_return value;
         }
-        if (value.syntax_context || type->kind == Type::Kind::Context ||
+        if (value.extra().syntax_context || type->kind == Type::Kind::Context ||
             (value.type && value.type->kind == Type::Kind::Context)) {
-            if (!procedural_ || !value.syntax_context || type->kind != Type::Kind::Context) {
+            if (!procedural_ || !value.extra().syntax_context || type->kind != Type::Kind::Context) {
                 fail(location, "syntax contexts cannot convert to runtime or other meta values");
                 co_return std::nullopt;
             }
             value.type = clone_type(type);
             co_return value;
         }
-        if (value.tokens || type->kind == Type::Kind::Tokens) {
-            if (!procedural_ || !value.tokens || type->kind != Type::Kind::Tokens) {
+        if (value.extra().tokens || type->kind == Type::Kind::Tokens) {
+            if (!procedural_ || !value.extra().tokens || type->kind != Type::Kind::Tokens) {
                 fail(location, "token values cannot be converted to or from runtime types");
                 co_return std::nullopt;
             }
             value.type = clone_type(type);
             co_return value;
         }
-        if (value.reflected || type->kind == Type::Kind::TypeValue) {
-            if (!value.reflected || type->kind != Type::Kind::TypeValue) {
+        if (value.extra().reflected || type->kind == Type::Kind::TypeValue) {
+            if (!value.extra().reflected || type->kind != Type::Kind::TypeValue) {
                 fail(location, "$::meta::type values cannot be converted to or from other values");
                 co_return std::nullopt;
             }
             value.type = clone_type(type);
             co_return value;
         }
-        if (value.call_site || type->kind == Type::Kind::CallSite) {
-            if (!value.call_site || type->kind != Type::Kind::CallSite) {
+        if (value.extra().call_site || type->kind == Type::Kind::CallSite) {
+            if (!value.extra().call_site || type->kind != Type::Kind::CallSite) {
                 fail(location, "$::meta::call values cannot be converted to or from other values");
                 co_return std::nullopt;
             }
             value.type = clone_type(type);
             co_return value;
         }
-        if (value.bytes || value.buffer || type->kind == Type::Kind::Bytes ||
+        if (value.extra().bytes || value.extra().buffer || type->kind == Type::Kind::Bytes ||
             type->kind == Type::Kind::Buffer) {
-            if ((value.bytes && type->kind != Type::Kind::Bytes) ||
-                (value.buffer && type->kind != Type::Kind::Buffer) ||
-                (!value.bytes && !value.buffer)) {
+            if ((value.extra().bytes && type->kind != Type::Kind::Bytes) ||
+                (value.extra().buffer && type->kind != Type::Kind::Buffer) ||
+                (!value.extra().bytes && !value.extra().buffer)) {
                 fail(location, "meta values cannot be converted to runtime types or other meta types");
                 co_return std::nullopt;
             }
-            if (value.buffer && value.buffer->frozen) {
+            if (value.extra().buffer && value.extra().buffer->frozen) {
                 fail(location, "buffer handle was used after freeze");
                 co_return std::nullopt;
             }
@@ -13049,7 +13077,7 @@ private:
             co_return value;
         }
         if (type->kind == Type::Kind::Vector && !type->scalable &&
-            (!value.object || is_vector(value.type))) {
+            (!value.extra().object || is_vector(value.type))) {
             if (is_vector(value.type) &&
                 (value.type->scalable || value.type->lanes != type->lanes)) {
                 fail(location, "translation-time vector conversion requires matching lane shapes");
@@ -13060,7 +13088,7 @@ private:
             for (std::size_t lane = 0; lane < type->lanes; ++lane) {
                 if (!step(location)) co_return std::nullopt;
                 std::optional<EvalValue> scalar = value;
-                if (value.object)
+                if (value.extra().object)
                     scalar = co_await read_meta_pointer_async(co_await vector_lane_pointer_async(value, lane), location);
                 if (!scalar) co_return std::nullopt;
                 scalar = (co_await convert_async(*scalar, type->element, location, explicit_cast));
@@ -13069,9 +13097,9 @@ private:
             }
             co_return result;
         }
-        if (value.object || type->kind == Type::Kind::Vector ||
+        if (value.extra().object || type->kind == Type::Kind::Vector ||
             type->kind == Type::Kind::Record) {
-            if (!value.object || !value.type ||
+            if (!value.extra().object || !value.type ||
                 (value.type->kind != Type::Kind::Vector &&
                  value.type->kind != Type::Kind::Record) ||
                 value.type->kind != type->kind) {
@@ -13085,29 +13113,29 @@ private:
                 fail(location, "translation-time aggregate conversion requires the same complete type");
                 co_return std::nullopt;
             }
-            const auto size = value.object->data.size();
+            const auto size = value.extra().object->data.size();
             EvalValue object_pointer{UInt128{}, pointer_type(clone_type(value.type))};
             EvalMetaPointer pointer;
-            pointer.mutable_buffer = value.object;
+            pointer.mutable_buffer = value.extra().object;
             pointer.view_length = size;
-            object_pointer.meta_pointer = std::move(pointer);
+            object_pointer.edit().meta_pointer = std::move(pointer);
             if (!(co_await validate_meta_object_value_async(object_pointer, location)))
                 co_return std::nullopt;
             if (size > std::numeric_limits<std::size_t>::max() / 3)
                 co_return std::nullopt;
             auto cost = size * 3;
-            for (const auto& slot : value.object->pointers)
+            for (const auto& slot : value.extra().object->pointers)
                 cost += 64 + type_name(slot.value->type).size();
-            for (const auto& object : value.object->typed_objects) {
+            for (const auto& object : value.extra().object->typed_objects) {
                 const auto metadata = 24 + type_name(object.type).size();
                 if (metadata > std::numeric_limits<std::size_t>::max() - cost)
                     co_return std::nullopt;
                 cost += metadata;
             }
             if (!charge_meta_bytes(cost, location)) co_return std::nullopt;
-            value.object = std::make_shared<EvalBuffer>(*value.object);
+            value.edit().object = std::make_shared<EvalBuffer>(*value.extra().object);
             value.type = clone_type(type);
-            if (!(co_await stamp_meta_object_types_async(*value.object, value.type, 0, location)))
+            if (!(co_await stamp_meta_object_types_async(*value.extra().object, value.type, 0, location)))
                 co_return std::nullopt;
             co_return value;
         }
@@ -13121,7 +13149,7 @@ private:
                 }
                 co_return co_await embedded_conversion_async(std::move(value), *embedded, type, location);
             }
-        if (value.meta_pointer) {
+        if (value.extra().meta_pointer) {
             if (type->kind != Type::Kind::Pointer) {
                 fail(location, "meta data pointers cannot convert to integer or other runtime values");
                 co_return std::nullopt;
@@ -13144,22 +13172,22 @@ private:
                 fail(location, "meta data pointers require a compatible scalar, fixed-array, record, fixed-vector, or void pointer conversion without qualifier loss");
                 co_return std::nullopt;
             }
-            if (value.meta_pointer->mutable_buffer &&
-                value.meta_pointer->mutable_buffer->frozen) {
+            if (value.extra().meta_pointer->mutable_buffer &&
+                value.extra().meta_pointer->mutable_buffer->frozen) {
                 fail(location, "buffer data pointer was used after freeze");
                 co_return std::nullopt;
             }
             if (!same_type(value.type->pointee, type->pointee)) {
-                value.meta_pointer->access_alignment.reset();
-                value.meta_pointer->union_member_view = false;
-                value.meta_pointer->bit_field.reset();
+                value.edit().meta_pointer->access_alignment.reset();
+                value.edit().meta_pointer->union_member_view = false;
+                value.edit().meta_pointer->bit_field.reset();
             }
             value.type = clone_type(type);
             co_return value;
         }
         if (!pointer_resolver_ && type->kind == Type::Kind::Pointer && is_integer(value.type) && value.integer == UInt128{}) {
             EvalValue result{UInt128{}, clone_type(type)};
-            result.address = AddressConstant{};
+            result.edit().address = AddressConstant{};
             co_return result;
         }
         if (type->kind == Type::Kind::Pointer && !value.pointer() && is_integer(value.type)) {
@@ -13172,8 +13200,8 @@ private:
             }
         }
         // A typed relocatable address keeps its identity in its own type.
-        if (type->kind == Type::Kind::Pointer && value.address && !value.function_designator && !explicit_cast &&
-            value.address->kind != AddressConstant::Kind::Absolute && value.type &&
+        if (type->kind == Type::Kind::Pointer && value.extra().address && !value.extra().function_designator && !explicit_cast &&
+            value.extra().address->kind != AddressConstant::Kind::Absolute && value.type &&
             value.type->kind == Type::Kind::Pointer) {
             auto from = clone_type(value.type), to = clone_type(type);
             from->is_const = from->is_volatile = from->is_restrict = false;
@@ -13183,13 +13211,13 @@ private:
                 co_return value;
             }
         }
-        if (pointer_resolver_ && type->kind == Type::Kind::Pointer && !value.string) {
+        if (pointer_resolver_ && type->kind == Type::Kind::Pointer && !value.extra().string) {
             auto source = value_expression(value, location);
             if (!source) co_return std::nullopt;
             // Check a direct declaration against the destination signature,
             // leaving the registered-ABI adapter to the normal lifting pass.
             // A previously typed pointer must instead retain its ABI identity.
-            if (value.function_designator) source->type.reset();
+            if (value.extra().function_designator) source->type.reset();
             if (explicit_cast) {
                 auto cast = std::make_unique<Expr>();
                 cast->kind = Expr::Kind::Cast;
@@ -13199,25 +13227,25 @@ private:
                 source = std::move(cast);
             }
             auto result = co_await resolve_pointer_async(std::move(source), type);
-            if (result && result->address && result->address->function) {
-                result->entry_interface = value.entry_interface;
-                if (value.function_designator && type->pointee && type->pointee->function &&
-                    !result->address->function->variadic &&
-                    matches_adapter_signature(*result->address->function, *type->pointee->function))
-                    result->entry_interface = type->pointee;
+            if (result && result->extra().address && result->extra().address->function) {
+                result->edit().entry_interface = value.extra().entry_interface;
+                if (value.extra().function_designator && type->pointee && type->pointee->function &&
+                    !result->extra().address->function->variadic &&
+                    matches_adapter_signature(*result->extra().address->function, *type->pointee->function))
+                    result->edit().entry_interface = type->pointee;
             }
             co_return result;
         }
-        if (value.address) {
+        if (value.extra().address) {
             // Normalization has already established these target address bits.
             // This does not reveal the bits of emitted symbols or meta storage.
             std::optional<std::uint64_t> bytes;
             if (size_of_ && value.type) bytes = co_await size_of_->async(value.type);
-            if (explicit_cast && pointer_resolver_ && value.address->kind == AddressConstant::Kind::Absolute &&
+            if (explicit_cast && pointer_resolver_ && value.extra().address->kind == AddressConstant::Kind::Absolute &&
                 value.type && value.type->kind == Type::Kind::Pointer && value.type->pointee &&
                 value.type->pointee->kind != Type::Kind::Function && is_integer(type) && bytes &&
                 *bytes * 8 == integer_type(type).bits) {
-                co_return EvalValue{mask_to(value.address->absolute, integer_type(type).bits), clone_type(type)};
+                co_return EvalValue{mask_to(value.extra().address->absolute, integer_type(type).bits), clone_type(type)};
             }
             fail(location, "emitted object addresses cannot be inspected during translation-time evaluation");
             co_return std::nullopt;
@@ -13468,7 +13496,7 @@ private:
         if (!translation_cell(cell, location)) co_return std::nullopt;
         if (cell.storage) {
             EvalValue storage{UInt128{}, cell.value.type};
-            storage.object = cell.storage;
+            storage.edit().object = cell.storage;
             co_return (co_await read_meta_pointer_async(object_pointer(storage), location));
         }
         if (!cell.initialized) {
@@ -13479,11 +13507,11 @@ private:
             fail(location, "volatile or atomic access is not permitted during translation-time evaluation");
             co_return std::nullopt;
         }
-        if (cell.value.buffer && cell.value.buffer->frozen) {
+        if (cell.value.extra().buffer && cell.value.extra().buffer->frozen) {
             fail(location, "buffer handle was used after freeze");
             co_return std::nullopt;
         }
-        if (cell.value.object)
+        if (cell.value.extra().object)
             co_return co_await read_meta_pointer_async(object_pointer(cell.value, meta_leaf_const(cell.value.type)), location);
         co_return cell.value;
     }
@@ -13506,22 +13534,22 @@ private:
             co_return co_await initialize_object_async(initializer, type, nullptr, provides_storage);
         if (source->kind == Expr::Kind::ByteSequence && !source->type) {
             auto value = co_await new_object_async(type, location, true, provides_storage);
-            if (!value || source->string_value.size() != value->object->data.size()) {
+            if (!value || source->string_value.size() != value->extra().object->data.size()) {
                 fail(location, "materialized byte count does not match the u8 array bound");
                 co_return std::nullopt;
             }
-            value->object->data = source->string_value;
+            value->extra().object->data = source->string_value;
             co_return value;
         }
         auto value = co_await expression_async(*source);
         if (!value) co_return std::nullopt;
-        if (bytes && value->bytes) {
+        if (bytes && value->extra().bytes) {
             auto object_value = co_await new_object_async(type, location, true, provides_storage);
-            if (!object_value || value->byte_length != object_value->object->data.size()) {
+            if (!object_value || value->extra().byte_length != object_value->extra().object->data.size()) {
                 fail(location, "materialized byte count does not match the u8 array bound");
                 co_return std::nullopt;
             }
-            object_value->object->data = value->bytes->substr(value->byte_offset, value->byte_length);
+            object_value->extra().object->data = value->extra().bytes->substr(value->extra().byte_offset, value->extra().byte_length);
             co_return object_value;
         }
         co_return co_await convert_async(*value, type, location);
@@ -13804,10 +13832,10 @@ private:
         }
         // A value with only relocatable addresses serves the other evaluators
         // of its phase.
-        const bool relocatable = std::all_of(value->object->pointers.begin(), value->object->pointers.end(),
+        const bool relocatable = std::all_of(value->extra().object->pointers.begin(), value->extra().object->pointers.end(),
             [](const EvalBuffer::PointerObject& slot) {
-                return slot.value->address || slot.value->label_address || slot.value->string ||
-                    (slot.value->meta_pointer && slot.value->meta_pointer->constant_object);
+                return slot.value->extra().address || slot.value->extra().label_address || slot.value->extra().string ||
+                    (slot.value->extra().meta_pointer && slot.value->extra().meta_pointer->constant_object);
             });
         work_ = recording.outer;
         if (relocatable && phase == program_.evaluation_phase) {
@@ -13835,7 +13863,7 @@ private:
                                                                  TypePtr type, SourceLocation location) {
         const auto* value = co_await constant_value_async(object, location);
         if (!value) co_return std::nullopt;
-        if (offset < 0 || static_cast<std::uint64_t>(offset) > value->object->data.size()) {
+        if (offset < 0 || static_cast<std::uint64_t>(offset) > value->extra().object->data.size()) {
             fail(location, "translation-time pointer is outside its constant object");
             co_return std::nullopt;
         }
@@ -13844,21 +13872,21 @@ private:
         type->pointee->is_const = true;
         EvalValue view{UInt128{}, std::move(type)};
         EvalMetaPointer pointer;
-        pointer.mutable_buffer = value->object;
-        pointer.view_length = value->object->data.size();
+        pointer.mutable_buffer = value->extra().object;
+        pointer.view_length = value->extra().object->data.size();
         pointer.position = static_cast<std::size_t>(offset);
         pointer.constant_object = &object;
-        view.meta_pointer = std::move(pointer);
+        view.edit().meta_pointer = std::move(pointer);
         co_return view;
     }
 
     // The view through which a pointer reads, if it is the address of a
     // constant object.
     EvaluationTask<std::optional<EvalValue>> constant_pointer_async(const EvalValue& pointer, SourceLocation location) {
-        if (!pointer.address || pointer.address->kind != AddressConstant::Kind::Object ||
-            !pointer.address->object || !pointer.type || pointer.type->kind != Type::Kind::Pointer)
+        if (!pointer.extra().address || pointer.extra().address->kind != AddressConstant::Kind::Object ||
+            !pointer.extra().address->object || !pointer.type || pointer.type->kind != Type::Kind::Pointer)
             co_return std::nullopt;
-        co_return co_await constant_view_async(*pointer.address->object, pointer.address->addend,
+        co_return co_await constant_view_async(*pointer.extra().address->object, pointer.extra().address->addend,
                                                pointer.type, location);
     }
 
@@ -13881,7 +13909,7 @@ private:
                 co_return std::nullopt;
             }
             EvalValue value{UInt128{}, builtin_type(BuiltinType::Label)};
-            value.label_address = expression.name_context->label_address;
+            value.edit().label_address = expression.name_context->label_address;
             co_return value;
         }
         auto found = resolve_enumerator(program_, current_function_, current_namespace_, expression);
@@ -13908,7 +13936,7 @@ private:
             }
             // An array designates its first element by a relocatable address.
             EvalValue value{UInt128{}, expression_type(expression)};
-            value.address = AddressConstant{AddressConstant::Kind::Object, {}, object, nullptr, 0};
+            value.edit().address = AddressConstant{AddressConstant::Kind::Object, {}, object, nullptr, 0};
             co_return value;
         }
         if (pointer_resolver_) {
@@ -13922,7 +13950,7 @@ private:
             if (type && type->kind == Type::Kind::Pointer) {
                 const bool function = direct_function(*source) != nullptr;
                 auto value = co_await resolve_pointer_async(std::move(source), type);
-                if (value) value->function_designator = function;
+                if (value) value->edit().function_designator = function;
                 co_return value;
             }
         }
@@ -13934,7 +13962,7 @@ private:
             }
             if (!charge_meta_bytes(64 + label->global_name.size(), location)) co_return std::nullopt;
             EvalValue value{UInt128{}, builtin_type(BuiltinType::Label)};
-            value.label_address = std::move(label);
+            value.edit().label_address = std::move(label);
             co_return value;
         }
         fail(location, "expression is not a translation-time value: '" +
@@ -14008,7 +14036,7 @@ private:
 
     UInt128 extract_meta_bit_field(UInt128 storage,
                                    const EvalValue& base) const {
-        const auto& field = *base.meta_pointer->bit_field;
+        const auto& field = *base.extra().meta_pointer->bit_field;
         auto value = mask_to(shift_right(storage, field.offset), field.width);
         const auto type = integer_type(base.type->pointee);
         if (type.is_signed && bit(value, field.width - 1))
@@ -14225,12 +14253,12 @@ private:
 
     EvaluationTask<bool> meta_record_effective_access_async(const EvalValue& base,
                                       SourceLocation location, bool write = false) {
-        if (!base.meta_pointer || !base.meta_pointer->mutable_buffer ||
-            base.meta_pointer->union_member_view || may_alias(base.type->pointee)) co_return true;
+        if (!base.extra().meta_pointer || !base.extra().meta_pointer->mutable_buffer ||
+            base.extra().meta_pointer->union_member_view || may_alias(base.type->pointee)) co_return true;
         const auto index = (co_await meta_access_index_async(base, location, write));
         const auto size = (co_await meta_object_size_async(base.type->pointee));
         if (!index || !size) co_return false;
-        for (const auto& object : base.meta_pointer->mutable_buffer->typed_objects) {
+        for (const auto& object : base.extra().meta_pointer->mutable_buffer->typed_objects) {
             if (*index >= object.offset + object.length ||
                 object.offset >= *index + *size) continue;
             const bool contained = *index >= object.offset &&
@@ -14404,8 +14432,8 @@ private:
             }
             if (!frame.size) {
                 frame.size = co_await meta_object_size_async(frame.type);
-                if (!frame.size || frame.offset > value.object->assigned.size() ||
-                    *frame.size > value.object->assigned.size() - frame.offset) {
+                if (!frame.size || frame.offset > value.extra().object->assigned.size() ||
+                    *frame.size > value.extra().object->assigned.size() - frame.offset) {
                     fail(location, "meta output cell has invalid target layout");
                     co_return false;
                 }
@@ -14421,7 +14449,7 @@ private:
                         const auto required = frame.field
                             ? static_cast<std::uint8_t>(shift_right(mask, static_cast<unsigned>(lane * 8)).low)
                             : static_cast<std::uint8_t>(0xffU);
-                        if ((value.object->assigned[frame.offset + byte] & required) != required) {
+                        if ((value.extra().object->assigned[frame.offset + byte] & required) != required) {
                             complete = false;
                             break;
                         }
@@ -14513,9 +14541,9 @@ private:
                     frame.stride = (co_await meta_object_size_async(type->element));
                     frame.alignment = (co_await meta_object_alignment_async(type->element));
                     if (!frame.stride || !frame.alignment) co_return false;
-                    if (type->kind == Type::Kind::Vector && frame.base.meta_pointer->mutable_buffer &&
-                        !frame.base.meta_pointer->union_member_view && !may_alias(type)) {
-                        const auto& tags = frame.base.meta_pointer->mutable_buffer->effective_type;
+                    if (type->kind == Type::Kind::Vector && frame.base.extra().meta_pointer->mutable_buffer &&
+                        !frame.base.extra().meta_pointer->union_member_view && !may_alias(type)) {
+                        const auto& tags = frame.base.extra().meta_pointer->mutable_buffer->effective_type;
                         for (std::size_t byte = 0; byte < *frame.size; ++byte) {
                             const auto tag = tags[*frame.index + byte];
                             if (tag != 0 && !compatible_meta_type(
@@ -14577,14 +14605,14 @@ private:
                 alignment = *frame.alignment;
             }
             if (!frame.parent_alignment) {
-                frame.parent_alignment = frame.base.meta_pointer->access_alignment;
+                frame.parent_alignment = frame.base.extra().meta_pointer->access_alignment;
                 if (!frame.parent_alignment) frame.parent_alignment = (co_await meta_object_alignment_async(type));
                 if (!frame.parent_alignment) co_return false;
             }
             EvalValue value = frame.base;
             value.type = pointer_type(clone_type(child));
             value.type->pointee->may_alias = value.type->pointee->may_alias || may_alias(type);
-            auto& pointer = *value.meta_pointer;
+            auto& pointer = *value.edit().meta_pointer;
             pointer.view_offset = *frame.index + offset;
             pointer.view_length = size;
             pointer.position = 0;
@@ -14596,18 +14624,18 @@ private:
     }
 
     bool live_meta_pointer(const EvalValue& value, SourceLocation location) {
-        if (!value.meta_pointer || !value.type ||
+        if (!value.extra().meta_pointer || !value.type ||
             value.type->kind != Type::Kind::Pointer || !value.type->pointee) {
             fail(location, "invalid meta pointer value");
             return false;
         }
-        if (value.meta_pointer->mutable_buffer &&
-            !value.meta_pointer->mutable_buffer->alive) {
+        if (value.extra().meta_pointer->mutable_buffer &&
+            !value.extra().meta_pointer->mutable_buffer->alive) {
             fail(location, "translation-time pointer refers to an object outside its lifetime");
             return false;
         }
-        if (value.meta_pointer->mutable_buffer &&
-            value.meta_pointer->mutable_buffer->frozen) {
+        if (value.extra().meta_pointer->mutable_buffer &&
+            value.extra().meta_pointer->mutable_buffer->frozen) {
             fail(location, "buffer data pointer was used after freeze");
             return false;
         }
@@ -14637,7 +14665,7 @@ private:
                                                   SourceLocation location,
                                                   bool write = false) {
         if (!(co_await sized_meta_pointer_async(base, location))) co_return std::nullopt;
-        const auto& pointer = *base.meta_pointer;
+        const auto& pointer = *base.extra().meta_pointer;
         const auto size = *(co_await meta_object_size_async(base.type->pointee));
         if (pointer.position > pointer.view_length ||
             size > pointer.view_length - pointer.position) {
@@ -14664,7 +14692,7 @@ private:
                                               SourceLocation location) {
         if (!(co_await sized_meta_pointer_async(base, location)) ||
             base.type->pointee->kind != Type::Kind::Array) co_return std::nullopt;
-        auto& pointer = *base.meta_pointer;
+        auto& pointer = *base.edit().meta_pointer;
         const auto size = *(co_await meta_object_size_async(base.type->pointee));
         if (pointer.position > pointer.view_length ||
             size > pointer.view_length - pointer.position) {
@@ -14698,7 +14726,7 @@ private:
         std::optional<EvalValue> base;
         if (expression.text == "member") base = co_await meta_designator_pointer_async(*expression.left);
         else base = co_await this->expression_async(*expression.left);
-        if (base && base->address)
+        if (base && base->extra().address)
             if (auto view = co_await constant_pointer_async(*base, expression.location)) base = std::move(view);
         const auto record = base && base->type && base->type->kind == Type::Kind::Pointer &&
             base->type->pointee && base->type->pointee->kind == Type::Kind::Record
@@ -14714,7 +14742,7 @@ private:
 
     EvaluationTask<std::optional<EvalValue>> meta_member_step_async(
         EvalValue base, const RecordMemberDecl* member, SourceLocation location) {
-        bool sized = base.meta_pointer.has_value();
+        bool sized = base.extra().meta_pointer.has_value();
         if (sized) sized = co_await sized_meta_pointer_async(base, location);
         if (!sized || base.type->pointee->kind != Type::Kind::Record) {
             fail(location,
@@ -14750,7 +14778,7 @@ private:
             fail(location, "meta record alignment is unavailable");
             co_return std::nullopt;
         }
-        auto& pointer = *base.meta_pointer;
+        auto& pointer = *base.edit().meta_pointer;
         if (pointer.position > pointer.view_length ||
             *record_size > pointer.view_length - pointer.position) {
             fail(location, "meta pointer read is outside its view");
@@ -14849,7 +14877,7 @@ private:
             literals.emplace_back(expression.location, *value);
             co_return value;
         }
-        *site->second.object = *value->object;
+        *site->second.extra().object = *value->extra().object;
         co_return site->second;
     }
 
@@ -14866,11 +14894,11 @@ private:
         if (designator->kind == Expr::Kind::Name) {
             auto* cell = lookup_mutable(*designator);
             if (cell && !translation_cell(*cell, designator->location)) co_return std::nullopt;
-            if (cell && !cell->value.object && meta_object_type(cell->value.type)) {
+            if (cell && !cell->value.extra().object && meta_object_type(cell->value.type)) {
                 if (!cell->storage) {
                     auto storage = (co_await new_object_async(cell->value.type, designator->location));
                     if (!storage) co_return std::nullopt;
-                    cell->storage = storage->object;
+                    cell->storage = storage->extra().object;
                     if (cell->initialized) {
                         auto pointer = object_pointer(*storage);
                         pointer.type->pointee->is_const = false;
@@ -14878,10 +14906,10 @@ private:
                     }
                 }
                 EvalValue value{UInt128{}, cell->value.type};
-                value.object = cell->storage;
+                value.edit().object = cell->storage;
                 co_return object_pointer(value, cell->read_only || meta_leaf_const(value.type));
             }
-            if (cell && cell->value.object && cell->value.type &&
+            if (cell && cell->value.extra().object && cell->value.type &&
                 (cell->value.type->kind == Type::Kind::Vector ||
                  cell->value.type->kind == Type::Kind::Record ||
                  cell->value.type->kind == Type::Kind::Array)) {
@@ -14905,7 +14933,7 @@ private:
         if (designator->kind == Expr::Kind::Unary &&
             designator->text == "*" && designator->left) {
             auto pointer = co_await this->expression_async(*designator->left);
-            if (pointer && pointer->address)
+            if (pointer && pointer->extra().address)
                 if (auto view = co_await constant_pointer_async(*pointer, designator->location)) co_return view;
             co_return pointer;
         }
@@ -14920,25 +14948,25 @@ private:
             if (owner && owner->kind == Type::Kind::Vector)
                 co_return (co_await meta_vector_lane_pointer_async(*designator));
             auto base = (co_await this->expression_async(*designator->left));
-            if (base && base->address)
+            if (base && base->extra().address)
                 if (auto view = co_await constant_pointer_async(*base, designator->location)) base = std::move(view);
             auto index = (co_await this->expression_async(*designator->right));
-            if (!base || !index || !base->meta_pointer) co_return std::nullopt;
+            if (!base || !index || !base->extra().meta_pointer) co_return std::nullopt;
             co_return (co_await meta_pointer_offset_async(*base, *index, false,
                                        designator->location));
         }
         auto value = (co_await this->expression_async(*designator));
-        if (value && value->object && value->type &&
+        if (value && value->extra().object && value->type &&
             (value->type->kind == Type::Kind::Vector ||
              value->type->kind == Type::Kind::Record)) {
             auto owner = clone_type(value->type);
             owner->is_const = true;
             EvalValue pointer_value{UInt128{}, pointer_type(owner)};
             EvalMetaPointer pointer;
-            pointer.mutable_buffer = value->object;
-            pointer.view_length = value->object->data.size();
+            pointer.mutable_buffer = value->extra().object;
+            pointer.view_length = value->extra().object->data.size();
             pointer.protect_view();
-            pointer_value.meta_pointer = std::move(pointer);
+            pointer_value.edit().meta_pointer = std::move(pointer);
             co_return pointer_value;
         }
         co_return std::nullopt;
@@ -14949,18 +14977,18 @@ private:
         auto base = (co_await meta_designator_pointer_async(*source.left));
         if (!base) {
             auto value = (co_await this->expression_async(*source.left));
-            if (!value || !value->object || !value->type ||
+            if (!value || !value->extra().object || !value->type ||
                 value->type->kind != Type::Kind::Vector) co_return std::nullopt;
             auto owner = clone_type(value->type);
             owner->is_const = true;
             base = EvalValue{UInt128{}, pointer_type(owner)};
             EvalMetaPointer pointer;
-            pointer.mutable_buffer = value->object;
-            pointer.view_length = value->object->data.size();
+            pointer.mutable_buffer = value->extra().object;
+            pointer.view_length = value->extra().object->data.size();
             pointer.protect_view();
-            base->meta_pointer = std::move(pointer);
+            base->edit().meta_pointer = std::move(pointer);
         }
-        if (!base->meta_pointer || !base->type ||
+        if (!base->extra().meta_pointer || !base->type ||
             base->type->kind != Type::Kind::Pointer ||
             !base->type->pointee ||
             base->type->pointee->kind != Type::Kind::Vector) co_return std::nullopt;
@@ -14977,7 +15005,7 @@ private:
         const auto lane_size = (co_await meta_object_size_async(vector_type->element));
         const auto lane_alignment = (co_await meta_object_alignment_async(vector_type->element));
         if (!lane_size || !lane_alignment) co_return std::nullopt;
-        auto& pointer = *base->meta_pointer;
+        auto& pointer = *base->edit().meta_pointer;
         pointer.view_offset = *offset +
             static_cast<std::size_t>(lane->integer.low) * *lane_size;
         pointer.view_length = *lane_size;
@@ -15011,7 +15039,7 @@ private:
             co_return std::nullopt;
         }
         const auto amount = static_cast<std::size_t>(magnitude.low);
-        auto& pointer = *base.meta_pointer;
+        auto& pointer = *base.edit().meta_pointer;
         const bool backwards = subtract != negative;
         const auto available = backwards ? pointer.position
             : pointer.view_length - pointer.position;
@@ -15043,43 +15071,43 @@ private:
 
     std::optional<AddressPlace> address_place(const EvalValue& value, SourceLocation location) {
         AddressPlace place;
-        if (value.meta_pointer && value.meta_pointer->constant_object) {
+        if (value.extra().meta_pointer && value.extra().meta_pointer->constant_object) {
             place.kind = AddressPlace::Kind::Object;
-            place.object = value.meta_pointer->constant_object;
-            place.offset = value.meta_pointer->view_offset + value.meta_pointer->position;
-        } else if (value.meta_pointer) {
+            place.object = value.extra().meta_pointer->constant_object;
+            place.offset = value.extra().meta_pointer->view_offset + value.extra().meta_pointer->position;
+        } else if (value.extra().meta_pointer) {
             if (!live_meta_pointer(value, location)) return std::nullopt;
-            const auto& pointer = *value.meta_pointer;
+            const auto& pointer = *value.extra().meta_pointer;
             place.kind = AddressPlace::Kind::Storage;
             place.backing = pointer.immutable ? static_cast<const void*>(pointer.immutable.get())
                                               : static_cast<const void*>(pointer.mutable_buffer.get());
             place.offset = pointer.view_offset + pointer.position;
             place.size = pointer.immutable ? pointer.immutable->size() : pointer.mutable_buffer->data.size();
-        } else if (value.string) {
-            place.object = emitted_string(program_, value.literal.get(), value.literal_scope.get());
+        } else if (value.extra().string) {
+            place.object = emitted_string(program_, value.extra().literal.get(), value.extra().literal_scope.get());
             place.kind = place.object ? AddressPlace::Kind::Object : AddressPlace::Kind::String;
-            place.backing = value.string.get();
-            place.offset = value.offset;
-            place.size = value.string->size();
-        } else if (value.address && value.address->kind != AddressConstant::Kind::Absolute) {
-            if (value.address->addend < 0 ||
-                (value.address->kind == AddressConstant::Kind::Function && value.address->addend != 0)) {
+            place.backing = value.extra().string.get();
+            place.offset = value.extra().offset;
+            place.size = value.extra().string->size();
+        } else if (value.extra().address && value.extra().address->kind != AddressConstant::Kind::Absolute) {
+            if (value.extra().address->addend < 0 ||
+                (value.extra().address->kind == AddressConstant::Kind::Function && value.extra().address->addend != 0)) {
                 fail(location, "translation-time pointer is outside its object");
                 return std::nullopt;
             }
-            place.kind = value.address->kind == AddressConstant::Kind::Object
+            place.kind = value.extra().address->kind == AddressConstant::Kind::Object
                 ? AddressPlace::Kind::Object : AddressPlace::Kind::Function;
-            place.object = value.address->object;
-            place.function = value.address->function;
-            place.entry_interface = value.entry_interface;
-            place.offset = static_cast<std::uint64_t>(value.address->addend);
-        } else if (value.address) {
-            place.absolute = value.address->absolute;
-            place.null = value.address->absolute == value.null_address;
+            place.object = value.extra().address->object;
+            place.function = value.extra().address->function;
+            place.entry_interface = value.extra().entry_interface;
+            place.offset = static_cast<std::uint64_t>(value.extra().address->addend);
+        } else if (value.extra().address) {
+            place.absolute = value.extra().address->absolute;
+            place.null = value.extra().address->absolute == value.extra().null_address;
         } else {
             // A null pointer constant, or the bits of an unnormalized pointer.
             place.absolute = value.integer;
-            place.null = value.integer == (value.pointer() ? value.null_address : UInt128{});
+            place.null = value.integer == (value.pointer() ? value.extra().null_address : UInt128{});
         }
         return place;
     }
@@ -15210,7 +15238,7 @@ private:
     EvaluationTask<std::optional<EvalValue>> compare_addresses_async(const EvalValue& left, const EvalValue& right,
         std::string_view operation, SourceLocation location) {
         const auto storage = [](const EvalValue& value) {
-            return value.meta_pointer && !value.meta_pointer->constant_object;
+            return value.extra().meta_pointer && !value.extra().meta_pointer->constant_object;
         };
         if (storage(left) && storage(right))
             co_return co_await compare_meta_pointers_async(left, right, operation, location);
@@ -15219,13 +15247,13 @@ private:
         auto b = address_place(right, location);
         if (!b) co_return std::nullopt;
         // A null pointer constant converts to the other operand's null.
-        if (!left.pointer() && a->null) a->absolute = right.null_address;
-        if (!right.pointer() && b->null) b->absolute = left.null_address;
+        if (!left.pointer() && a->null) a->absolute = right.extra().null_address;
+        if (!right.pointer() && b->null) b->absolute = left.extra().null_address;
         using Kind = AddressPlace::Kind;
         if (a->kind == Kind::Function && b->kind == Kind::Function) {
             // Comparison gives a named function the other operand's interface.
             const auto contextualize = [&](AddressPlace& place, const EvalValue& designator, const TypePtr& other) {
-                if (designator.function_designator && other->pointee && other->pointee->function &&
+                if (designator.extra().function_designator && other->pointee && other->pointee->function &&
                     !place.function->variadic && matches_adapter_signature(*place.function, *other->pointee->function))
                     place.entry_interface = other->pointee;
             };
@@ -15248,7 +15276,7 @@ private:
                             const auto element_size = co_await meta_object_size_async(type->element);
                             if (element_size && *element_size != 0) {
                                 type = clone_type(type);
-                                type->lanes = static_cast<std::uint32_t>(value->object->data.size() / *element_size);
+                                type->lanes = static_cast<std::uint32_t>(value->extra().object->data.size() / *element_size);
                             }
                         }
                     distance = co_await array_distance_async(type, element, a->offset, b->offset);
@@ -15316,7 +15344,7 @@ private:
                 auto size = co_await meta_object_size_async(definition.type);
                 if (!size && !constant_object_error(program_, definition))
                     if (const auto* value = co_await constant_value_async(definition, location))
-                        size = value->object->data.size();
+                        size = value->extra().object->data.size();
                 if (!size) {
                     fail(location, "the extent of " + place_name(*place) + " is unknown in the compilation group, so "
                         "its address does not compare with another object's");
@@ -15343,8 +15371,8 @@ private:
                                                    SourceLocation location) {
         if (!live_meta_pointer(left, location) ||
             !live_meta_pointer(right, location)) co_return std::nullopt;
-        const auto& a = *left.meta_pointer;
-        const auto& b = *right.meta_pointer;
+        const auto& a = *left.extra().meta_pointer;
+        const auto& b = *right.extra().meta_pointer;
         const bool same_backing = a.immutable
             ? a.immutable == b.immutable
             : a.mutable_buffer && a.mutable_buffer == b.mutable_buffer;
@@ -15397,7 +15425,7 @@ private:
             if (!index || (access == MetaObjectAccess::CheckAggregate &&
                 !(co_await meta_record_effective_access_async(base, location)))) co_return std::nullopt;
             const auto size = *(co_await meta_object_size_async(base.type->pointee));
-            const auto& pointer = *base.meta_pointer;
+            const auto& pointer = *base.extra().meta_pointer;
             UInt128 bits;
             for (std::size_t byte = 0; byte < size; ++byte) {
                 if (pointer.mutable_buffer) {
@@ -15428,8 +15456,8 @@ private:
                     }
                     auto value = *slot.value;
                     if (slot.has_backing) {
-                        value.meta_pointer->mutable_buffer = slot.backing.lock();
-                        if (!value.meta_pointer->mutable_buffer) {
+                        value.edit().meta_pointer->mutable_buffer = slot.backing.lock();
+                        if (!value.extra().meta_pointer->mutable_buffer) {
                             fail(location, "translation-time pointer refers to an object outside its lifetime");
                             co_return std::nullopt;
                         }
@@ -15445,7 +15473,7 @@ private:
                 co_return EvalValue{mask_to(bits, program_.address_bits), clone_type(base.type->pointee)};
             }
             EvalValue value{UInt128{}, clone_type(base.type->pointee)};
-            value.address = AddressConstant{AddressConstant::Kind::Absolute, bits};
+            value.edit().address = AddressConstant{AddressConstant::Kind::Absolute, bits};
             if (pointer_resolver_)
                 co_return co_await resolve_pointer_async(value_expression(value, location), value.type);
             co_return value;
@@ -15462,7 +15490,7 @@ private:
             if (!index) co_return std::nullopt;
             if (!(co_await validate_meta_object_value_async(base, location))) co_return std::nullopt;
             const auto size = *(co_await meta_object_size_async(base.type->pointee));
-            const auto& pointer = *base.meta_pointer;
+            const auto& pointer = *base.extra().meta_pointer;
             if (size > std::numeric_limits<std::size_t>::max() / 3 ||
                 !charge_meta_bytes(size * 3, location)) co_return std::nullopt;
             if (base.type->pointee->kind == Type::Kind::Record)
@@ -15470,17 +15498,17 @@ private:
                     ? static_cast<const void*>(pointer.mutable_buffer.get())
                     : static_cast<const void*>(pointer.immutable.get()), *index, size};
             EvalValue value{UInt128{}, clone_type(base.type->pointee)};
-            value.object = std::make_shared<EvalBuffer>();
-            value.object->data = pointer.mutable_buffer
+            value.edit().object = std::make_shared<EvalBuffer>();
+            value.extra().object->data = pointer.mutable_buffer
                 ? pointer.mutable_buffer->data.substr(*index, size)
                 : pointer.immutable->substr(*index, size);
             if (pointer.mutable_buffer) {
-                value.object->assigned.assign(
+                value.extra().object->assigned.assign(
                     pointer.mutable_buffer->assigned.begin() +
                         static_cast<std::ptrdiff_t>(*index),
                     pointer.mutable_buffer->assigned.begin() +
                         static_cast<std::ptrdiff_t>(*index + size));
-                value.object->effective_type.assign(
+                value.extra().object->effective_type.assign(
                     pointer.mutable_buffer->effective_type.begin() +
                         static_cast<std::ptrdiff_t>(*index),
                     pointer.mutable_buffer->effective_type.begin() +
@@ -15494,28 +15522,28 @@ private:
                     if (!charge_meta_bytes(64 + type_name(slot.value->type).size(), location)) co_return std::nullopt;
                     auto copy = slot;
                     copy.offset -= *index;
-                    value.object->pointers.push_back(std::move(copy));
+                    value.extra().object->pointers.push_back(std::move(copy));
                 }
             } else {
-                value.object->assigned.assign(size, 0xffU);
-                value.object->effective_type.assign(size, 0);
+                value.extra().object->assigned.assign(size, 0xffU);
+                value.extra().object->effective_type.assign(size, 0);
             }
-            if (!(co_await stamp_meta_object_types_async(*value.object, value.type, 0, location)))
+            if (!(co_await stamp_meta_object_types_async(*value.extra().object, value.type, 0, location)))
                 co_return std::nullopt;
-            if (!(co_await register_meta_record_async(*value.object, 0, value.type, location)))
+            if (!(co_await register_meta_record_async(*value.extra().object, 0, value.type, location)))
                 co_return std::nullopt;
             co_return value;
         }
         if (!scalar_meta_pointer(base, location)) co_return std::nullopt;
         const auto index = (co_await meta_access_index_async(base, location));
         if (!index) co_return std::nullopt;
-        const auto& pointer = *base.meta_pointer;
+        const auto& pointer = *base.extra().meta_pointer;
         const auto size = meta_scalar_size(base);
         const auto access_type = base.type->pointee->builtin;
         if (pointer.mutable_buffer) {
             for (const auto& slot : pointer.mutable_buffer->pointers) {
                 if (*index < slot.offset + slot.length && slot.offset < *index + size) {
-                    fail(location, slot.value->label_address
+                    fail(location, slot.value->extra().label_address
                         ? "opaque code label representation cannot be inspected as bytes or scalars"
                         : "opaque translation-time pointer representation cannot be inspected as bytes or scalars");
                     co_return std::nullopt;
@@ -15597,7 +15625,7 @@ private:
                                              SourceLocation location) {
         const auto pointee = pointer.type && pointer.type->kind == Type::Kind::Pointer
             ? pointer.type->pointee : TypePtr{};
-        if (!pointer.string || !pointee) return std::nullopt;
+        if (!pointer.extra().string || !pointee) return std::nullopt;
         if (pointee->is_volatile || pointee->is_atomic) {
             fail(location, "volatile or atomic access is not permitted during translation-time evaluation");
             return std::nullopt;
@@ -15609,13 +15637,13 @@ private:
             fail(location, "typed access is incompatible with translation-time string byte backing");
             return std::nullopt;
         }
-        if (pointer.offset >= pointer.string->size() || index.high ||
-            index.low >= pointer.string->size() - pointer.offset) {
+        if (pointer.extra().offset >= pointer.extra().string->size() || index.high ||
+            index.low >= pointer.extra().string->size() - pointer.extra().offset) {
             fail(location, "translation-time pointer index is out of bounds");
             return std::nullopt;
         }
-        const auto offset = pointer.offset + static_cast<std::size_t>(index.low);
-        return EvalValue{UInt128{static_cast<unsigned char>((*pointer.string)[offset])},
+        const auto offset = pointer.extra().offset + static_cast<std::size_t>(index.low);
+        return EvalValue{UInt128{static_cast<unsigned char>((*pointer.extra().string)[offset])},
                          builtin_type(pointee->builtin)};
     }
 
@@ -15623,11 +15651,11 @@ private:
         if (!expression.left) co_return std::nullopt;
         if (expression.text == "*") {
             auto pointer = (co_await this->expression_async(*expression.left));
-            if (pointer && pointer->address)
+            if (pointer && pointer->extra().address)
                 if (auto view = co_await constant_pointer_async(*pointer, expression.location)) pointer = std::move(view);
-            if (pointer && pointer->meta_pointer)
+            if (pointer && pointer->extra().meta_pointer)
                 co_return (co_await read_meta_pointer_async(*pointer, expression.location));
-            if (pointer && pointer->string)
+            if (pointer && pointer->extra().string)
                 co_return read_string_byte(*pointer, UInt128{}, expression.location);
             if (pointer_resolver_)
                 fail(expression.location,
@@ -15646,7 +15674,7 @@ private:
                  designator->left && meta_pointer_source(*designator->left));
             if (local) {
                 auto pointer = (co_await meta_designator_pointer_async(*designator));
-                if (pointer && pointer->meta_pointer && pointer->meta_pointer->bit_field) {
+                if (pointer && pointer->extra().meta_pointer && pointer->extra().meta_pointer->bit_field) {
                     fail(expression.location, "cannot take the address of a bit-field");
                     co_return std::nullopt;
                 }
@@ -15659,7 +15687,7 @@ private:
             source->left = (co_await address_designator_async(*expression.left));
             if (!source->left) co_return std::nullopt;
             auto value = co_await resolve_pointer_async(std::move(source), expression_type(expression));
-            if (value) value->function_designator = direct_function(expression) != nullptr;
+            if (value) value->edit().function_designator = direct_function(expression) != nullptr;
             co_return value;
         }
         if (expression.text == "!") {
@@ -15684,7 +15712,7 @@ private:
             co_return value && postfix ? std::move(previous) : std::move(value);
         }
         auto value = (co_await this->expression_async(*expression.left));
-        if (value && value->object && is_vector(value->type)) {
+        if (value && value->extra().object && is_vector(value->type)) {
             const auto result_type = expression_type(expression);
             std::optional<EvalValue> result;
             if (result_type) result = co_await new_object_async(result_type, expression.location);
@@ -15715,8 +15743,8 @@ private:
             }
             co_return result;
         }
-        if (!value || value->pointer() || value->tokens || value->bytes ||
-            value->buffer || value->object) co_return std::nullopt;
+        if (!value || value->pointer() || value->extra().tokens || value->extra().bytes ||
+            value->extra().buffer || value->extra().object) co_return std::nullopt;
         if (value->floating) {
             if (expression.text == "+") co_return value;
             if (expression.text == "-") {
@@ -15787,16 +15815,16 @@ private:
             co_return co_await vector_binary_values_async(operation, *left, *right, expression.location);
         }
         if ((operation == "==" || operation == "!=") &&
-            (left->bytes || left->string)) {
+            (left->extra().bytes || left->extra().string)) {
             const auto right_type = expression_type(rhs);
-            if (left->bytes || (right_type && right_type->kind == Type::Kind::Bytes)) {
+            if (left->extra().bytes || (right_type && right_type->kind == Type::Kind::Bytes)) {
                 auto right = (co_await this->expression_async(rhs));
                 if (!right) co_return std::nullopt;
                 const auto contents = [](const EvalValue& value) -> std::optional<std::string_view> {
-                    if (value.bytes)
-                        return std::string_view(*value.bytes).substr(value.byte_offset, value.byte_length);
-                    if (!value.string || value.offset > value.string->size()) return std::nullopt;
-                    const auto text = std::string_view(*value.string).substr(value.offset);
+                    if (value.extra().bytes)
+                        return std::string_view(*value.extra().bytes).substr(value.extra().byte_offset, value.extra().byte_length);
+                    if (!value.extra().string || value.extra().offset > value.extra().string->size()) return std::nullopt;
+                    const auto text = std::string_view(*value.extra().string).substr(value.extra().offset);
                     return text.substr(0, text.find('\0'));
                 };
                 const auto a = contents(*left), b = contents(*right);
@@ -15809,7 +15837,7 @@ private:
                                     builtin_type(BuiltinType::Bool)};
             }
         }
-        if (left->tokens || left->bytes || left->buffer || left->object) {
+        if (left->extra().tokens || left->extra().bytes || left->extra().buffer || left->extra().object) {
             fail(expression.location, "meta values do not support scalar operators");
             co_return std::nullopt;
         }
@@ -15831,10 +15859,10 @@ private:
         if (is_label_type(left->type) || is_label_type(right->type)) {
             if ((operation == "==" || operation == "!=") &&
                 is_label_type(left->type) && is_label_type(right->type)) {
-                if (left->label_address && right->label_address &&
-                    *left->label_address == *right->label_address)
+                if (left->extra().label_address && right->extra().label_address &&
+                    *left->extra().label_address == *right->extra().label_address)
                     co_return EvalValue{UInt128{operation == "=="}, builtin_type(BuiltinType::Bool)};
-                if (!left->label_address && !right->label_address) {
+                if (!left->extra().label_address && !right->extra().label_address) {
                     if (!flat_code_addresses(expression.location)) co_return std::nullopt;
                     const bool equal = left->integer == right->integer;
                     co_return EvalValue{UInt128{operation == "==" ? equal : !equal}, builtin_type(BuiltinType::Bool)};
@@ -15843,7 +15871,7 @@ private:
             } else fail(expression.location, "unsupported operation on a code label");
             co_return std::nullopt;
         }
-        if (right->tokens || right->bytes || right->buffer || right->object) {
+        if (right->extra().tokens || right->extra().bytes || right->extra().buffer || right->extra().object) {
             fail(expression.location, "meta values do not support scalar operators");
             co_return std::nullopt;
         }
@@ -15853,42 +15881,42 @@ private:
             (operation == "-" && left->pointer() && right->pointer()))
             co_return co_await compare_addresses_async(*left, *right, operation, expression.location);
         if (operation == "index") {
-            if (left->address)
+            if (left->extra().address)
                 if (auto view = co_await constant_pointer_async(*left, expression.location)) left = std::move(view);
-            if (left->meta_pointer) {
+            if (left->extra().meta_pointer) {
                 auto pointer = (co_await meta_pointer_offset_async(*left, *right, false,
                                                    expression.location));
                 if (!pointer) co_return std::nullopt;
                 co_return co_await read_meta_pointer_async(*pointer, expression.location);
             }
-            if (!left->string || right->pointer()) {
-                if (left->address) fail(expression.location,
+            if (!left->extra().string || right->pointer()) {
+                if (left->extra().address) fail(expression.location,
                     "runtime/static storage cannot be read during translation-time evaluation");
                 co_return std::nullopt;
             }
             co_return read_string_byte(*left, right->integer, expression.location);
         }
-        if (((operation == "+" || operation == "-") && left->string) || (operation == "+" && right->string)) {
-            auto base = left->string ? *left : *right;
-            const auto& index = left->string ? *right : *left;
-            base.meta_pointer.emplace();
-            base.meta_pointer->immutable = base.string;
-            base.meta_pointer->view_length = base.string->size();
-            base.meta_pointer->position = base.offset;
+        if (((operation == "+" || operation == "-") && left->extra().string) || (operation == "+" && right->extra().string)) {
+            auto base = left->extra().string ? *left : *right;
+            const auto& index = left->extra().string ? *right : *left;
+            base.edit().meta_pointer.emplace();
+            base.edit().meta_pointer->immutable = base.extra().string;
+            base.edit().meta_pointer->view_length = base.extra().string->size();
+            base.edit().meta_pointer->position = base.extra().offset;
             auto value = co_await meta_pointer_offset_async(std::move(base), index, operation == "-", expression.location);
             if (value) {
-                value->offset = value->meta_pointer->position;
-                value->meta_pointer.reset();
+                value->edit().offset = value->extra().meta_pointer->position;
+                value->edit().meta_pointer.reset();
             }
             co_return value;
         }
-        if ((operation == "+" || operation == "-") && left->meta_pointer)
+        if ((operation == "+" || operation == "-") && left->extra().meta_pointer)
             co_return (co_await meta_pointer_offset_async(*left, *right, operation == "-",
                                        expression.location));
-        if (operation == "+" && right->meta_pointer)
+        if (operation == "+" && right->extra().meta_pointer)
             co_return (co_await meta_pointer_offset_async(*right, *left, false,
                                        expression.location));
-        if (pointer_resolver_ && (left->address || right->address) &&
+        if (pointer_resolver_ && (left->extra().address || right->extra().address) &&
             (operation == "+" || operation == "-")) {
             auto source = expression.kind == Expr::Kind::Binary ? clone_expr(expression) : std::make_unique<Expr>();
             source->kind = Expr::Kind::Binary;
@@ -15958,11 +15986,11 @@ private:
     }
 
     bool meta_write_target(const EvalValue& pointer, SourceLocation location) {
-        if (pointer.meta_pointer->constant_object) {
+        if (pointer.extra().meta_pointer->constant_object) {
             fail(location, "translation-time evaluation cannot modify a const object");
             return false;
         }
-        if (!pointer.meta_pointer->mutable_buffer || pointer.type->pointee->is_const) {
+        if (!pointer.extra().meta_pointer->mutable_buffer || pointer.type->pointee->is_const) {
             fail(location, "meta pointer write requires mutable supported storage");
             return false;
         }
@@ -15999,24 +16027,24 @@ private:
         if (!step(location, size) || !charge_meta_bytes(size, location)) co_return std::nullopt;
         for (unsigned index = 0; index < (fill ? 1U : 2U); ++index) {
             auto& value = arguments[index];
-            if (!value.meta_pointer) {
-                if (value.string) {
+            if (!value.extra().meta_pointer) {
+                if (value.extra().string) {
                     EvalMetaPointer pointer;
-                    pointer.immutable = value.string;
-                    pointer.view_length = value.string->size();
-                    pointer.position = value.offset;
-                    value.meta_pointer = std::move(pointer);
+                    pointer.immutable = value.extra().string;
+                    pointer.view_length = value.extra().string->size();
+                    pointer.position = value.extra().offset;
+                    value.edit().meta_pointer = std::move(pointer);
                 } else if (auto view = co_await constant_pointer_async(value, location)) {
                     value = std::move(*view);
                 }
             }
-            if (!value.meta_pointer) {
+            if (!value.extra().meta_pointer) {
                 fail(location, "memory intrinsic cannot access these bytes during translation-time evaluation");
                 co_return std::nullopt;
             }
             if (!live_meta_pointer(value, location) ||
                 (index == 0 && !meta_write_target(value, location))) co_return std::nullopt;
-            auto& pointer = *value.meta_pointer;
+            auto& pointer = *value.edit().meta_pointer;
             if (pointer.position > pointer.view_length || size > pointer.view_length - pointer.position) {
                 fail(location, "memory intrinsic range is outside its translation-time object");
                 co_return std::nullopt;
@@ -16033,8 +16061,8 @@ private:
             pointer.access_alignment = 1;
         }
         if (operation == MemoryIntrinsic::Copy) {
-            const auto& to = *arguments[0].meta_pointer;
-            const auto& from = *arguments[1].meta_pointer;
+            const auto& to = *arguments[0].extra().meta_pointer;
+            const auto& from = *arguments[1].extra().meta_pointer;
             const auto start = to.view_offset + to.position;
             const auto source_start = from.view_offset + from.position;
             if (to.mutable_buffer && to.mutable_buffer == from.mutable_buffer &&
@@ -16046,14 +16074,14 @@ private:
         std::string bytes(size, fill ? static_cast<char>(fill->integer.low) : 0);
         if (!fill) {
             auto source = arguments[1];
-            for (std::size_t at = 0; at < size; ++at, ++source.meta_pointer->position) {
+            for (std::size_t at = 0; at < size; ++at, ++source.edit().meta_pointer->position) {
                 auto byte = co_await read_meta_pointer_async(source, location);
                 if (!byte) co_return std::nullopt;
                 bytes[at] = static_cast<char>(byte->integer.low);
             }
         }
         auto destination = arguments[0];
-        for (std::size_t at = 0; at < size; ++at, ++destination.meta_pointer->position)
+        for (std::size_t at = 0; at < size; ++at, ++destination.edit().meta_pointer->position)
             if (!(co_await store_meta_pointer_async(destination,
                     EvalValue{UInt128{static_cast<unsigned char>(bytes[at])}, builtin_type(BuiltinType::U8)},
                     location))) co_return std::nullopt;
@@ -16067,7 +16095,7 @@ private:
         bool sized = pointer && source;
         if (sized) sized = co_await sized_meta_pointer_async(*pointer, location);
         if (!sized || !meta_write_target(*pointer, location)) co_return std::nullopt;
-        const auto& target = *pointer->meta_pointer;
+        const auto& target = *pointer->extra().meta_pointer;
         const auto offset = (co_await meta_access_index_async(*pointer, location, true));
         if (!offset) co_return std::nullopt;
         const auto extent = *(co_await meta_object_size_async(pointer->type->pointee));
@@ -16097,12 +16125,12 @@ private:
                     pointer->type->pointee, location)))
                 co_return std::nullopt;
             erase_pointer_slots();
-            const bool opaque = source->meta_pointer || source->string || source->label_address ||
-                (source->address && source->address->kind != AddressConstant::Kind::Absolute);
+            const bool opaque = source->extra().meta_pointer || source->extra().string || source->extra().label_address ||
+                (source->extra().address && source->extra().address->kind != AddressConstant::Kind::Absolute);
             if (is_label_type(source->type) && !opaque && !flat_code_addresses(location))
                 co_return std::nullopt;
-            const auto bits = opaque ? UInt128{} : source->address
-                ? source->address->absolute : source->integer;
+            const auto bits = opaque ? UInt128{} : source->extra().address
+                ? source->extra().address->absolute : source->integer;
             for (std::size_t byte = 0; byte < extent; ++byte) {
                 const auto lane = program_.evaluation_layout.byte_order == EvaluationByteOrder::Little
                     ? byte : extent - 1 - byte;
@@ -16115,10 +16143,10 @@ private:
                 if (!charge_meta_bytes(64 + type_name(source->type).size(), location)) co_return std::nullopt;
                 auto saved = std::make_shared<EvalValue>(*source);
                 EvalBuffer::PointerObject slot{*offset, extent, saved, {}, false};
-                if (saved->meta_pointer && saved->meta_pointer->mutable_buffer) {
-                    slot.backing = saved->meta_pointer->mutable_buffer;
+                if (saved->extra().meta_pointer && saved->extra().meta_pointer->mutable_buffer) {
+                    slot.backing = saved->extra().meta_pointer->mutable_buffer;
                     slot.has_backing = true;
-                    saved->meta_pointer->mutable_buffer.reset();
+                    saved->edit().meta_pointer->mutable_buffer.reset();
                 }
                 target.mutable_buffer->pointers.push_back(std::move(slot));
             }
@@ -16131,11 +16159,11 @@ private:
                 co_return std::nullopt;
             source = (co_await convert_async(*source, pointer->type->pointee,
                              location));
-            if (!source || !source->object) co_return std::nullopt;
+            if (!source || !source->extra().object) co_return std::nullopt;
             const auto size = *(co_await meta_object_size_async(pointer->type->pointee));
             const bool untyped = may_alias(pointer->type->pointee);
             for (std::size_t byte = 0; byte < size; ++byte) {
-                const auto incoming = source->object->effective_type[byte];
+                const auto incoming = source->extra().object->effective_type[byte];
                 const auto previous = target.mutable_buffer->effective_type[*offset + byte];
                 if (!target.union_member_view && !untyped && incoming != 0 && previous != 0 &&
                     incoming != previous &&
@@ -16149,18 +16177,18 @@ private:
                 }
             }
             erase_pointer_slots();
-            for (const auto& slot : source->object->pointers) {
+            for (const auto& slot : source->extra().object->pointers) {
                 if (!charge_meta_bytes(64 + type_name(slot.value->type).size(), location)) co_return std::nullopt;
                 auto copy = slot;
                 copy.offset += *offset;
                 target.mutable_buffer->pointers.push_back(std::move(copy));
             }
             for (std::size_t byte = 0; byte < size; ++byte) {
-                target.mutable_buffer->data[*offset + byte] = source->object->data[byte];
-                target.mutable_buffer->assigned[*offset + byte] = source->object->assigned[byte];
+                target.mutable_buffer->data[*offset + byte] = source->extra().object->data[byte];
+                target.mutable_buffer->assigned[*offset + byte] = source->extra().object->assigned[byte];
                 if (!untyped)
                     target.mutable_buffer->effective_type[*offset + byte] =
-                        source->object->effective_type[byte];
+                        source->extra().object->effective_type[byte];
             }
             if (!untyped && !(co_await register_meta_record_async(*target.mutable_buffer, *offset,
                     pointer->type->pointee, location)))
@@ -16276,14 +16304,14 @@ private:
             designator = designator->left.get();
         auto* destination = designator && designator->kind == Expr::Kind::Name ? lookup_mutable(*designator) : nullptr;
         if (designator &&
-            ((destination && (destination->storage || destination->value.object)) ||
+            ((destination && (destination->storage || destination->value.extra().object)) ||
              (designator->kind == Expr::Kind::Binary &&
               (designator->text == "index" ||
                designator->text == "member" ||
                designator->text == "pointer_member")) ||
              (designator->kind == Expr::Kind::Unary && designator->text == "*"))) {
             auto pointer = (co_await meta_designator_pointer_async(*designator));
-            if (!pointer || !pointer->meta_pointer) {
+            if (!pointer || !pointer->extra().meta_pointer) {
                 fail(designator->location,
                     "translation-time assignment requires a meta data pointer");
                 co_return std::nullopt;
@@ -16309,7 +16337,7 @@ private:
             auto source = (co_await this->expression_async(right));
             if (!source) co_return std::nullopt;
             if (operation == "=" && pointer->type->pointee->kind == Type::Kind::Record &&
-                record_read_ && record_read_->storage == pointer->meta_pointer->mutable_buffer.get() &&
+                record_read_ && record_read_->storage == pointer->extra().meta_pointer->mutable_buffer.get() &&
                 object_designator(right)) {
                 // The source read last is the object the lvalue designates.
                 const auto size = *(co_await meta_object_size_async(pointer->type->pointee));
@@ -16320,11 +16348,11 @@ private:
                 }
             }
             if (prior_value) {
-                if (prior_value->meta_pointer && operation != "+=" && operation != "-=") {
+                if (prior_value->extra().meta_pointer && operation != "+=" && operation != "-=") {
                     fail(expression.location, "pointer compound assignment requires += or -=");
                     co_return std::nullopt;
                 }
-                if (prior_value->meta_pointer)
+                if (prior_value->extra().meta_pointer)
                     source = co_await meta_pointer_offset_async(*prior_value, *source,
                         operation == "-=", expression.location);
                 else if (is_vector(prior_value->type))
@@ -16447,7 +16475,7 @@ private:
                 // Form the designator once even for a nonmodifiable lvalue.
                 // In particular, out does not read an uninitialized actual.
                 auto pointer = co_await meta_designator_pointer_async(actual);
-                if (!pointer || !pointer->meta_pointer) {
+                if (!pointer || !pointer->extra().meta_pointer) {
                     fail(actual.location, "runtime/static storage cannot be used as a translation-time output destination");
                     co_return std::nullopt;
                 }
@@ -16482,10 +16510,10 @@ private:
         for (std::size_t at = 0; at < 2; ++at) {
             const auto value = co_await this->expression_async(*expression.arguments[at]);
             if (!value) co_return std::nullopt;
-            if (value->bytes) {
-                parts[at] = value->bytes->substr(value->byte_offset, value->byte_length);
-            } else if (value->string && value->offset < value->string->size()) {
-                parts[at] = value->string->substr(value->offset, value->string->size() - value->offset - 1);
+            if (value->extra().bytes) {
+                parts[at] = value->extra().bytes->substr(value->extra().byte_offset, value->extra().byte_length);
+            } else if (value->extra().string && value->extra().offset < value->extra().string->size()) {
+                parts[at] = value->extra().string->substr(value->extra().offset, value->extra().string->size() - value->extra().offset - 1);
             } else {
                 fail(expression.arguments[at]->location,
                      "$::io::write requires a translation-time string or $::meta::bytes");
@@ -16650,18 +16678,18 @@ private:
             co_return std::nullopt;
         }
         auto source = (co_await this->expression_async(*expression.arguments[0]));
-        if (!source || !source->syntax_node) {
+        if (!source || !source->extra().syntax_node) {
             fail(expression.location, name + " requires a syntax node");
             co_return std::nullopt;
         }
-        const auto& node = *source->syntax_node;
+        const auto& node = *source->extra().syntax_node;
         if (name == "$::meta::extension_match") {
             if (node.kind != SyntaxNode::Kind::Extension || !node.definition || !node.match) {
                 fail(expression.location, "$::meta::extension_match requires an extension node");
                 co_return std::nullopt;
             }
             EvalValue value{UInt128{}, syntax_match_type()};
-            value.syntax_match = node.match;
+            value.edit().syntax_match = node.match;
             co_return value;
         }
         if (name == "$::meta::node_span") co_return span_value(node.span, expression.location);
@@ -16688,7 +16716,7 @@ private:
                 co_return std::nullopt;
             }
             auto replacement = (co_await this->expression_async(*expression.arguments[2]));
-            if (!replacement || !replacement->syntax_node) {
+            if (!replacement || !replacement->extra().syntax_node) {
                 fail(expression.arguments[2]->location,
                      "$::meta::replace_child requires a syntax replacement node");
                 co_return std::nullopt;
@@ -16699,7 +16727,7 @@ private:
             std::uint64_t validation_work{};
             auto replaced = syntax_replace_child(node,
                 static_cast<std::size_t>(argument->integer.low),
-                replacement->syntax_node, error, limits, &validation_work);
+                replacement->extra().syntax_node, error, limits, &validation_work);
             steps_ += validation_work;
             if (!replaced) {
                 fail(expression.location, std::move(error));
@@ -16719,7 +16747,7 @@ private:
                 co_return std::nullopt;
             }
             EvalValue value{UInt128{}, syntax_type()};
-            value.syntax_node = std::move(replaced);
+            value.edit().syntax_node = std::move(replaced);
             co_return value;
         }
         if (name == "$::meta::child") {
@@ -16731,15 +16759,15 @@ private:
                 co_return std::nullopt;
             }
             EvalValue value{UInt128{}, syntax_type()};
-            value.syntax_node = node.children[static_cast<std::size_t>(argument->integer.low)];
+            value.edit().syntax_node = node.children[static_cast<std::size_t>(argument->integer.low)];
             co_return value;
         }
-        if (!argument->string || argument->offset >= argument->string->size()) {
+        if (!argument->extra().string || argument->extra().offset >= argument->extra().string->size()) {
             fail(expression.location, name + " requires a translation-time string");
             co_return std::nullopt;
         }
-        const auto written = std::string_view(*argument->string).substr(argument->offset,
-            argument->string->size() - argument->offset - 1);
+        const auto written = std::string_view(*argument->extra().string).substr(argument->extra().offset,
+            argument->extra().string->size() - argument->extra().offset - 1);
         if (name == "$::meta::is_extension") {
             const auto resolved = syntax_resolve_entity(node, written, diagnostics_,
                 expression.arguments[1]->location);
@@ -16837,15 +16865,15 @@ private:
         const auto location = expression.location;
         auto subject = co_await this->expression_async(*expression.arguments[0]);
         if (!subject) co_return std::nullopt;
-        if (!subject->call_site) {
+        if (!subject->extra().call_site) {
             fail(expression.arguments[0]->location, name + " requires a $::meta::call value");
             co_return std::nullopt;
         }
-        const auto call = subject->call_site;
+        const auto call = subject->extra().call_site;
         const auto reflected = [&](TypePtr type) -> std::optional<EvalValue> {
             if (!charge_meta_bytes(64, location)) return std::nullopt;
             EvalValue result{UInt128{}, type_value_type()};
-            result.reflected = std::move(type);
+            result.edit().reflected = std::move(type);
             return result;
         };
         if (name == "$::meta::argument_count")
@@ -16857,12 +16885,12 @@ private:
             co_return EvalValue{UInt128{call->variadic ? 1U : 0U}, builtin_type(BuiltinType::Bool)};
         if (name == "$::meta::abi_type") {
             auto selector = co_await this->expression_async(*expression.arguments[1]);
-            if (!selector || !selector->string || selector->offset >= selector->string->size()) {
+            if (!selector || !selector->extra().string || selector->extra().offset >= selector->extra().string->size()) {
                 fail(expression.arguments[1]->location, name + " requires a translation-time type-name string");
                 co_return std::nullopt;
             }
-            const auto type_name = std::string_view(*selector->string).substr(selector->offset,
-                selector->string->size() - selector->offset - 1);
+            const auto type_name = std::string_view(*selector->extra().string).substr(selector->extra().offset,
+                selector->extra().string->size() - selector->extra().offset - 1);
             const auto kind = program_.abi_named_type
                 ? program_.abi_named_type(call->abi, type_name) : std::nullopt;
             co_return reflected(builtin_type(kind.value_or(BuiltinType::Void)));
@@ -16886,8 +16914,8 @@ private:
         const auto size = text ? text->size() : 0;
         if (!step(location, size) || !charge_meta_bytes(size, location)) co_return std::nullopt;
         EvalValue result{UInt128{}, bytes_type()};
-        result.bytes = std::make_shared<const std::string>(text.value_or(std::string()));
-        result.byte_length = size;
+        result.edit().bytes = std::make_shared<const std::string>(text.value_or(std::string()));
+        result.edit().byte_length = size;
         co_return result;
     }
 
@@ -16902,7 +16930,7 @@ private:
             if (!type || !(co_await resolve_reflected_bounds_async(type, location)) ||
                 !charge_meta_bytes(64, location)) co_return std::nullopt;
             EvalValue result{UInt128{}, type_value_type()};
-            result.reflected = std::move(type);
+            result.edit().reflected = std::move(type);
             co_return result;
         };
         const auto boolean = [](bool value) {
@@ -16925,8 +16953,8 @@ private:
             auto input = co_await this->expression_async(*expression.arguments[0]);
             if (!input) co_return std::nullopt;
             TypePtr type;
-            if (input->tokens && !input->tokens->empty() && program_.evaluation_parse_type)
-                type = co_await program_.evaluation_parse_type.async(*input->tokens, call_context_, location);
+            if (input->extra().tokens && !input->extra().tokens->empty() && program_.evaluation_parse_type)
+                type = co_await program_.evaluation_parse_type.async(*input->extra().tokens, call_context_, location);
             if (!type || contains_meta_type(type)) {
                 fail(location, "$::meta::type requires tokens that name a type");
                 co_return std::nullopt;
@@ -16935,28 +16963,28 @@ private:
         }
         auto subject = co_await this->expression_async(*expression.arguments[0]);
         if (!subject) co_return std::nullopt;
-        if (!subject->reflected) {
+        if (!subject->extra().reflected) {
             fail(expression.arguments[0]->location, name + " requires a $::meta::type value");
             co_return std::nullopt;
         }
-        const auto type = subject->reflected;
+        const auto type = subject->extra().reflected;
         const auto kind = reflected_kind(type);
         if (name == "$::meta::same_type") {
             auto other = co_await this->expression_async(*expression.arguments[1]);
-            if (!other || !other->reflected) {
+            if (!other || !other->extra().reflected) {
                 fail(expression.arguments[1]->location, name + " requires a $::meta::type value");
                 co_return std::nullopt;
             }
-            co_return boolean(same_type(without_alignment(type), without_alignment(other->reflected)));
+            co_return boolean(same_type(without_alignment(type), without_alignment(other->extra().reflected)));
         }
         if (name == "$::meta::is_type_kind") {
             auto selector = co_await this->expression_async(*expression.arguments[1]);
-            if (!selector || !selector->string || selector->offset >= selector->string->size()) {
+            if (!selector || !selector->extra().string || selector->extra().offset >= selector->extra().string->size()) {
                 fail(expression.arguments[1]->location, name + " requires a translation-time kind string");
                 co_return std::nullopt;
             }
-            const auto written = std::string_view(*selector->string).substr(selector->offset,
-                selector->string->size() - selector->offset - 1);
+            const auto written = std::string_view(*selector->extra().string).substr(selector->extra().offset,
+                selector->extra().string->size() - selector->extra().offset - 1);
             static constexpr std::string_view kinds[] = {"void", "bool", "integer", "floating",
                 "pointer", "array", "struct", "union", "enum", "vector", "function", "label"};
             if (std::find(std::begin(kinds), std::end(kinds), written) == std::end(kinds)) {
@@ -16969,8 +16997,8 @@ private:
             const auto spelling = type_name(type);
             if (!charge_meta_bytes(spelling.size(), location)) co_return std::nullopt;
             EvalValue result{UInt128{}, bytes_type()};
-            result.bytes = std::make_shared<const std::string>(spelling);
-            result.byte_length = spelling.size();
+            result.edit().bytes = std::make_shared<const std::string>(spelling);
+            result.edit().byte_length = spelling.size();
             co_return result;
         }
         if (name == "$::meta::type_tokens") {
@@ -17121,33 +17149,33 @@ private:
             auto span = (co_await this->expression_async(*expression.arguments[0]));
             if (!span) co_return std::nullopt;
             auto message = (co_await this->expression_async(*expression.arguments[1]));
-            const bool bytes = message && message->bytes;
-            if (!span->syntax_span || !message || (!bytes && (!message->string ||
-                message->offset >= message->string->size()))) {
+            const bool bytes = message && message->extra().bytes;
+            if (!span->extra().syntax_span || !message || (!bytes && (!message->extra().string ||
+                message->extra().offset >= message->extra().string->size()))) {
                 fail(expression.location, "syntax diagnostic requires a span and string message");
                 co_return std::nullopt;
             }
             const auto text = bytes
-                ? std::string_view(*message->bytes).substr(message->byte_offset, message->byte_length)
-                : std::string_view(*message->string).substr(message->offset,
-                      message->string->size() - message->offset - 1);
+                ? std::string_view(*message->extra().bytes).substr(message->extra().byte_offset, message->extra().byte_length)
+                : std::string_view(*message->extra().string).substr(message->extra().offset,
+                      message->extra().string->size() - message->extra().offset - 1);
             if (!charge_meta_bytes(32 + text.size(), expression.location)) co_return std::nullopt;
             if (name == "$::syntax::error" || name == "$::meta::error") {
-                fail(span->syntax_span->first, std::string(text));
+                fail(span->extra().syntax_span->first, std::string(text));
                 co_return std::nullopt;
             }
             if (checking_) {
                 // A call checker reports at the call, under its own warning.
                 if (name == "$::syntax::note" || name == "$::meta::note")
-                    diagnostics_.note(span->syntax_span->first, text);
+                    diagnostics_.note(span->extra().syntax_span->first, text);
                 else if (checker_warning_)
-                    diagnostics_.warning(*checker_warning_, span->syntax_span->first, text);
+                    diagnostics_.warning(*checker_warning_, span->extra().syntax_span->first, text);
                 else
-                    diagnostics_.warning(span->syntax_span->first, text);
+                    diagnostics_.warning(span->extra().syntax_span->first, text);
                 co_return EvalValue{UInt128{}, builtin_type(BuiltinType::Void)};
             }
             diagnostics_.report(name == "$::syntax::warning" || name == "$::meta::warning" ? DiagnosticLevel::Warning
-                : DiagnosticLevel::Note, span->syntax_span->first, text);
+                : DiagnosticLevel::Note, span->extra().syntax_span->first, text);
             for (auto frame = call_stack_.rbegin(); frame != call_stack_.rend(); ++frame)
                 diagnostics_.note(frame->location, "while evaluating call to '" + frame->function + "'");
             diagnostics_.note(macro_context_->definition, "expansion function is defined here");
@@ -17176,48 +17204,48 @@ private:
             }
             auto match = (co_await this->expression_async(*expression.arguments[0]));
             if (context) {
-                if (match && match->syntax_match)
-                    co_return context_value(match->syntax_match->context, expression.location);
-                if (match && match->syntax_node)
-                    co_return context_value(match->syntax_node->context, expression.location);
+                if (match && match->extra().syntax_match)
+                    co_return context_value(match->extra().syntax_match->context, expression.location);
+                if (match && match->extra().syntax_node)
+                    co_return context_value(match->extra().syntax_node->context, expression.location);
                 fail(expression.location, "$::syntax::context requires a syntax match or node");
                 co_return std::nullopt;
             }
-            if (!match || !match->syntax_match) {
+            if (!match || !match->extra().syntax_match) {
                 fail(expression.location, "syntax operation requires a syntax match");
                 co_return std::nullopt;
             }
             if (count == 1) {
-                if (name == "$::syntax::span") co_return span_value(match->syntax_match->span, expression.location);
+                if (name == "$::syntax::span") co_return span_value(match->extra().syntax_match->span, expression.location);
                 TokenSequence output;
-                if (!append_tokens(output, match->syntax_match->input, expression.location)) co_return std::nullopt;
+                if (!append_tokens(output, match->extra().syntax_match->input, expression.location)) co_return std::nullopt;
                 co_return token_value(std::move(output), expression.location);
             }
             auto field = (co_await this->expression_async(*expression.arguments[1]));
-            if (!field || !field->string) {
+            if (!field || !field->extra().string) {
                 fail(expression.location, "syntax field must be a translation-time string");
                 co_return std::nullopt;
             }
-            if (field->offset >= field->string->size()) {
+            if (field->extra().offset >= field->extra().string->size()) {
                 fail(expression.location, "syntax field string pointer is out of bounds");
                 co_return std::nullopt;
             }
-            const auto written = std::string_view(*field->string).substr(field->offset,
-                field->string->size() - field->offset - 1);
+            const auto written = std::string_view(*field->extra().string).substr(field->extra().offset,
+                field->extra().string->size() - field->extra().offset - 1);
             if (name == "$::syntax::is_variant") {
-                if (!match->syntax_match->variant ||
-                    std::find(match->syntax_match->variant_labels.begin(),
-                              match->syntax_match->variant_labels.end(), written) ==
-                        match->syntax_match->variant_labels.end()) {
+                if (!match->extra().syntax_match->variant ||
+                    std::find(match->extra().syntax_match->variant_labels.begin(),
+                              match->extra().syntax_match->variant_labels.end(), written) ==
+                        match->extra().syntax_match->variant_labels.end()) {
                     fail(expression.location, "syntax choice has no variant named '" + std::string(written) + "'");
                     co_return std::nullopt;
                 }
-                co_return EvalValue{UInt128{*match->syntax_match->variant == written ? 1U : 0U},
+                co_return EvalValue{UInt128{*match->extra().syntax_match->variant == written ? 1U : 0U},
                                  builtin_type(BuiltinType::Bool)};
             }
-            const auto found = std::find_if(match->syntax_match->fields.begin(), match->syntax_match->fields.end(),
+            const auto found = std::find_if(match->extra().syntax_match->fields.begin(), match->extra().syntax_match->fields.end(),
                 [&](const SyntaxMatchValue::Field& candidate) { return candidate.name == written; });
-            if (found == match->syntax_match->fields.end()) {
+            if (found == match->extra().syntax_match->fields.end()) {
                 fail(expression.location, "syntax match has no field named '" + std::string(written) + "'");
                 co_return std::nullopt;
             }
@@ -17238,7 +17266,7 @@ private:
                     co_return std::nullopt;
                 }
                 EvalValue value{UInt128{}, syntax_type()};
-                value.syntax_node = found->node;
+                value.edit().syntax_node = found->node;
                 co_return value;
             }
             if (found->kind != SyntaxMatchValue::Field::Kind::Nested) {
@@ -17256,7 +17284,7 @@ private:
                 co_return std::nullopt;
             }
             EvalValue value{UInt128{}, syntax_match_type()};
-            value.syntax_match = found->records[static_cast<std::size_t>(index->integer.low)];
+            value.edit().syntax_match = found->records[static_cast<std::size_t>(index->integer.low)];
             co_return value;
         }
         if (procedural_ && expression.left->text == "$::meta::call_site") {
@@ -17266,8 +17294,8 @@ private:
             }
             const auto& argument = *expression.arguments.front();
             auto value = (co_await this->expression_async(argument));
-            if (!value || !value->tokens || value->tokens->size() != 1U ||
-                value->tokens->front().kind != TokenKind::Identifier) {
+            if (!value || !value->extra().tokens || value->extra().tokens->size() != 1U ||
+                value->extra().tokens->front().kind != TokenKind::Identifier) {
                 fail(argument.location, "$::meta::call_site requires exactly one identifier token");
                 co_return std::nullopt;
             }
@@ -17276,7 +17304,7 @@ private:
                 co_return std::nullopt;
             }
             if (!charge_input_context(call_context_, expression.location)) co_return std::nullopt;
-            auto token = value->tokens->front();
+            auto token = value->extra().tokens->front();
             token.origin.context = call_context_;
             token.origin.lookup_mode = TokenOrigin::LookupMode::Invocation;
             token.origin.value_binding = {};
@@ -17299,12 +17327,12 @@ private:
             }
             const auto& argument = *expression.arguments.front();
             auto value = (co_await this->expression_async(argument));
-            if (!value || !value->string || value->offset >= value->string->size()) {
+            if (!value || !value->extra().string || value->extra().offset >= value->extra().string->size()) {
                 fail(argument.location, "$::meta::gensym requires a translation-time string prefix");
                 co_return std::nullopt;
             }
-            const auto written = std::string_view(*value->string).substr(value->offset,
-                value->string->size() - value->offset - 1);
+            const auto written = std::string_view(*value->extra().string).substr(value->extra().offset,
+                value->extra().string->size() - value->extra().offset - 1);
             // Any string is accepted: each character that cannot appear in an
             // identifier, including a whole UTF-8 sequence, becomes `_`.
             std::string prefix;
@@ -17345,13 +17373,13 @@ private:
                 auto category = (co_await this->expression_async(*expression.arguments[0]));
                 auto input = (co_await this->expression_async(*expression.arguments[1]));
                 auto context = (co_await this->expression_async(*expression.arguments[2]));
-                if (!category || !category->string || category->offset >= category->string->size() ||
-                    !input || !input->tokens || !context || !context->syntax_context) {
+                if (!category || !category->extra().string || category->extra().offset >= category->extra().string->size() ||
+                    !input || !input->extra().tokens || !context || !context->extra().syntax_context) {
                     fail(expression.location, "$::meta::parse requires a category string, tokens, and context");
                     co_return std::nullopt;
                 }
-                const auto written = std::string_view(*category->string).substr(category->offset,
-                    category->string->size() - category->offset - 1);
+                const auto written = std::string_view(*category->extra().string).substr(category->extra().offset,
+                    category->extra().string->size() - category->extra().offset - 1);
                 const auto selected = syntax_parse_category(written);
                 if (!selected) {
                     fail(expression.arguments[0]->location, "invalid public syntax parse category: '" + std::string(written) + "'");
@@ -17361,8 +17389,8 @@ private:
                     fail(expression.location, "public syntax parsing is unavailable in this translation context");
                     co_return std::nullopt;
                 }
-                auto node = co_await syntax_parse_.async(*selected, *input->tokens,
-                    context->syntax_context, expression.location);
+                auto node = co_await syntax_parse_.async(*selected, *input->extra().tokens,
+                    context->extra().syntax_context, expression.location);
                 if (!node) {
                     fail(expression.location, "$::meta::parse could not recognize complete bounded input for '" + std::string(written) + "'");
                     co_return std::nullopt;
@@ -17374,7 +17402,7 @@ private:
                 }
                 if (!charge_meta_bytes(static_cast<std::size_t>(storage), expression.location)) co_return std::nullopt;
                 EvalValue value{UInt128{}, syntax_type()};
-                value.syntax_node = std::move(node);
+                value.edit().syntax_node = std::move(node);
                 co_return value;
             }
             if (expression.arguments.size() != 1U) {
@@ -17383,17 +17411,17 @@ private:
             }
             const auto& argument = *expression.arguments.front();
             auto value = (co_await this->expression_async(argument));
-            if (!value || (!value->string && !value->bytes)) {
+            if (!value || (!value->extra().string && !value->extra().bytes)) {
                 fail(argument.location, "$::meta::parse requires a translation-time string or bytes");
                 co_return std::nullopt;
             }
-            if (value->string && value->offset >= value->string->size()) {
+            if (value->extra().string && value->extra().offset >= value->extra().string->size()) {
                 fail(argument.location, "$::meta::parse string pointer is out of bounds");
                 co_return std::nullopt;
             }
-            const auto text = value->bytes
-                ? std::string_view(*value->bytes).substr(value->byte_offset, value->byte_length)
-                : std::string_view(*value->string).substr(value->offset, value->string->size() - value->offset - 1);
+            const auto text = value->extra().bytes
+                ? std::string_view(*value->extra().bytes).substr(value->extra().byte_offset, value->extra().byte_length)
+                : std::string_view(*value->extra().string).substr(value->extra().offset, value->extra().string->size() - value->extra().offset - 1);
             auto part = parse_tokens(text, argument.location, expression);
             if (!part) co_return std::nullopt;
             co_return token_value(std::move(*part), expression.location, true);
@@ -17436,8 +17464,8 @@ private:
                 !charge_meta_bytes(snapshot.bytes->size(), expression.location))
                 co_return std::nullopt;
             EvalValue value{UInt128{}, bytes_type()};
-            value.bytes = snapshot.bytes;
-            value.byte_length = value.bytes->size();
+            value.edit().bytes = snapshot.bytes;
+            value.edit().byte_length = value.extra().bytes->size();
             co_return value;
         }
         if (name == "$::meta::len" || name == "$::meta::at" ||
@@ -17449,27 +17477,27 @@ private:
                 co_return std::nullopt;
             }
             auto source = (co_await this->expression_async(*expression.arguments[0]));
-            if (!source || (!source->bytes && !source->tokens)) {
+            if (!source || (!source->extra().bytes && !source->extra().tokens)) {
                 fail(expression.arguments[0]->location,
                      name + " requires $::meta::bytes or $::meta::tokens");
                 co_return std::nullopt;
             }
-            if (source->tokens) {
-                const auto trees = token_trees(*source->tokens,
+            if (source->extra().tokens) {
+                const auto trees = token_trees(*source->extra().tokens,
                     expression.arguments[0]->location);
                 if (!trees) co_return std::nullopt;
                 if (name == "$::meta::len")
                     co_return meta_count_value(trees->size(), expression.location, name);
                 if (name == "$::meta::concat") {
                     auto second = (co_await this->expression_async(*expression.arguments[1]));
-                    if (!second || !second->tokens) {
+                    if (!second || !second->extra().tokens) {
                         fail(expression.arguments[1]->location,
                              "$::meta::concat requires token values");
                         co_return std::nullopt;
                     }
                     TokenSequence result;
-                    if (!append_tokens(result, *source->tokens, expression.location) ||
-                        !append_tokens(result, *second->tokens, expression.location))
+                    if (!append_tokens(result, *source->extra().tokens, expression.location) ||
+                        !append_tokens(result, *second->extra().tokens, expression.location))
                         co_return std::nullopt;
                     co_return token_value(std::move(result), expression.location);
                 }
@@ -17503,66 +17531,66 @@ private:
                 if (offset != end) {
                     const auto begin_token = (*trees)[offset].first;
                     const auto end_token = (*trees)[end - 1].second;
-                    TokenSequence selected(source->tokens->begin() +
+                    TokenSequence selected(source->extra().tokens->begin() +
                         static_cast<std::ptrdiff_t>(begin_token),
-                        source->tokens->begin() + static_cast<std::ptrdiff_t>(end_token));
+                        source->extra().tokens->begin() + static_cast<std::ptrdiff_t>(end_token));
                     if (!append_tokens(result, selected, expression.location))
                         co_return std::nullopt;
                 }
                 co_return token_value(std::move(result), expression.location);
             }
             if (name == "$::meta::len")
-                co_return meta_count_value(source->byte_length, expression.location, name);
+                co_return meta_count_value(source->extra().byte_length, expression.location, name);
             if (name == "$::meta::concat") {
                 auto second = (co_await this->expression_async(*expression.arguments[1]));
-                if (!second || !second->bytes) {
+                if (!second || !second->extra().bytes) {
                     fail(expression.arguments[1]->location, name + " requires $::meta::bytes");
                     co_return std::nullopt;
                 }
-                if (second->byte_length > byte_budget - source->byte_length ||
-                    !fits_unsigned(UInt128{source->byte_length + second->byte_length},
+                if (second->extra().byte_length > byte_budget - source->extra().byte_length ||
+                    !fits_unsigned(UInt128{source->extra().byte_length + second->extra().byte_length},
                                    program_.address_bits)) {
                     fail_resource(expression.location, "concatenated bytes exceed the target uptr or " +
                         std::to_string(byte_budget) + "-byte limit");
                     co_return std::nullopt;
                 }
-                if (!charge_meta_bytes(source->byte_length + second->byte_length,
+                if (!charge_meta_bytes(source->extra().byte_length + second->extra().byte_length,
                                        expression.location)) co_return std::nullopt;
                 auto result = std::make_shared<std::string>();
-                result->reserve(source->byte_length + second->byte_length);
-                result->append(*source->bytes, source->byte_offset, source->byte_length);
-                result->append(*second->bytes, second->byte_offset, second->byte_length);
+                result->reserve(source->extra().byte_length + second->extra().byte_length);
+                result->append(*source->extra().bytes, source->extra().byte_offset, source->extra().byte_length);
+                result->append(*second->extra().bytes, second->extra().byte_offset, second->extra().byte_length);
                 EvalValue value{UInt128{}, bytes_type()};
-                value.bytes = std::move(result);
-                value.byte_length = value.bytes->size();
+                value.edit().bytes = std::move(result);
+                value.edit().byte_length = value.extra().bytes->size();
                 co_return value;
             }
             const auto index = (co_await this->expression_async(*expression.arguments[1]));
             if (!index || !is_integer(index->type) ||
                 integer_negative(index->integer, integer_type(index->type)) ||
-                index->integer.high != 0 || index->integer.low > source->byte_length) {
+                index->integer.high != 0 || index->integer.low > source->extra().byte_length) {
                 fail(expression.arguments[1]->location, name + " index is outside the byte sequence");
                 co_return std::nullopt;
             }
             const auto offset = static_cast<std::size_t>(index->integer.low);
             if (name == "$::meta::at") {
-                if (offset == source->byte_length) {
+                if (offset == source->extra().byte_length) {
                     fail(expression.arguments[1]->location, "$::meta::at index is outside the byte sequence");
                     co_return std::nullopt;
                 }
                 co_return EvalValue{UInt128{static_cast<unsigned char>(
-                    (*source->bytes)[source->byte_offset + offset])}, builtin_type(BuiltinType::U8)};
+                    (*source->extra().bytes)[source->extra().byte_offset + offset])}, builtin_type(BuiltinType::U8)};
             }
             const auto length = (co_await this->expression_async(*expression.arguments[2]));
             if (!length || !is_integer(length->type) ||
                 integer_negative(length->integer, integer_type(length->type)) ||
                 length->integer.high != 0 ||
-                length->integer.low > source->byte_length - offset) {
+                length->integer.low > source->extra().byte_length - offset) {
                 fail(expression.arguments[2]->location, "$::meta::slice length is outside the byte sequence");
                 co_return std::nullopt;
             }
-            source->byte_offset += offset;
-            source->byte_length = static_cast<std::size_t>(length->integer.low);
+            source->edit().byte_offset += offset;
+            source->edit().byte_length = static_cast<std::size_t>(length->integer.low);
             co_return source;
         }
         if (name == "$::meta::alloc" || name == "$::meta::cap" ||
@@ -17598,40 +17626,40 @@ private:
                 storage->assigned.resize(storage->data.size());
                 storage->effective_type.resize(storage->data.size());
                 EvalValue result{UInt128{}, buffer_type()};
-                result.buffer = std::move(storage);
+                result.edit().buffer = std::move(storage);
                 co_return result;
             }
             auto handle = (co_await this->expression_async(*expression.arguments[0]));
-            if (!handle || !handle->buffer || handle->buffer->frozen) {
+            if (!handle || !handle->extra().buffer || handle->extra().buffer->frozen) {
                 fail(expression.arguments[0]->location,
                     "$::meta::buffer handle is invalid or was used after freeze");
                 co_return std::nullopt;
             }
             if (name == "$::meta::cap")
-                co_return meta_count_value(handle->buffer->data.size(), expression.location, name);
+                co_return meta_count_value(handle->extra().buffer->data.size(), expression.location, name);
             auto length = (co_await this->expression_async(*expression.arguments[1]));
             if (!length || !is_integer(length->type) ||
                 integer_negative(length->integer, integer_type(length->type)) ||
                 length->integer.high != 0 ||
-                length->integer.low > handle->buffer->data.size()) {
+                length->integer.low > handle->extra().buffer->data.size()) {
                 fail(expression.arguments[1]->location,
                     "$::meta::freeze length exceeds buffer capacity");
                 co_return std::nullopt;
             }
             const auto count_bytes = static_cast<std::size_t>(length->integer.low);
-            for (const auto& slot : handle->buffer->pointers) {
+            for (const auto& slot : handle->extra().buffer->pointers) {
                 if (slot.offset < count_bytes) {
-                    fail(expression.location, slot.value->label_address
+                    fail(expression.location, slot.value->extra().label_address
                         ? "opaque code label representation cannot be frozen as bytes"
                         : "opaque translation-time pointer representation cannot be frozen as bytes");
                     co_return std::nullopt;
                 }
             }
-            if (std::find_if(handle->buffer->assigned.begin(),
-                             handle->buffer->assigned.begin() +
+            if (std::find_if(handle->extra().buffer->assigned.begin(),
+                             handle->extra().buffer->assigned.begin() +
                                  static_cast<std::ptrdiff_t>(count_bytes),
                              [](std::uint8_t bits) { return bits != 0xffU; }) !=
-                handle->buffer->assigned.begin() +
+                handle->extra().buffer->assigned.begin() +
                     static_cast<std::ptrdiff_t>(count_bytes)) {
                 fail(expression.arguments[1]->location,
                     "$::meta::freeze requires every prefix byte to be assigned");
@@ -17640,11 +17668,11 @@ private:
             if (!charge_meta_bytes(count_bytes, expression.location))
                 co_return std::nullopt;
             auto storage = std::make_shared<const std::string>(
-                handle->buffer->data.substr(0, count_bytes));
-            handle->buffer->frozen = true;
+                handle->extra().buffer->data.substr(0, count_bytes));
+            handle->extra().buffer->frozen = true;
             EvalValue result{UInt128{}, bytes_type()};
-            result.bytes = std::move(storage);
-            result.byte_length = count_bytes;
+            result.edit().bytes = std::move(storage);
+            result.edit().byte_length = count_bytes;
             co_return result;
         }
         if (name == "$::meta::data") {
@@ -17653,24 +17681,24 @@ private:
                 co_return std::nullopt;
             }
             auto source = (co_await this->expression_async(*expression.arguments.front()));
-            if (!source || (!source->bytes && !source->buffer) ||
-                (source->buffer && source->buffer->frozen)) {
+            if (!source || (!source->extra().bytes && !source->extra().buffer) ||
+                (source->extra().buffer && source->extra().buffer->frozen)) {
                 fail(expression.arguments.front()->location,
                     "$::meta::data requires live bytes or buffer storage");
                 co_return std::nullopt;
             }
             EvalValue result{UInt128{}, pointer_type(builtin_type(BuiltinType::U8,
-                source->bytes != nullptr))};
+                source->extra().bytes != nullptr))};
             EvalMetaPointer pointer;
-            if (source->bytes) {
-                pointer.immutable = source->bytes;
-                pointer.view_offset = source->byte_offset;
-                pointer.view_length = source->byte_length;
+            if (source->extra().bytes) {
+                pointer.immutable = source->extra().bytes;
+                pointer.view_offset = source->extra().byte_offset;
+                pointer.view_length = source->extra().byte_length;
             } else {
-                pointer.mutable_buffer = source->buffer;
-                pointer.view_length = source->buffer->data.size();
+                pointer.mutable_buffer = source->extra().buffer;
+                pointer.view_length = source->extra().buffer->data.size();
             }
-            result.meta_pointer = std::move(pointer);
+            result.edit().meta_pointer = std::move(pointer);
             co_return result;
         }
         if (name.starts_with("$::meta::")) {
@@ -17925,10 +17953,10 @@ private:
                 auto object = co_await new_object_async(value.type, statement.location, false, provides_storage);
                 if (!object) co_return {Flow::Failed};
                 if (aggregate_type) value = std::move(*object);
-                else scalar_storage = std::move(object->object);
+                else scalar_storage = std::move(object->extra().object);
             }
             auto& declared = scopes_.back()[name_key(*statement.declaration)];
-            declared = {value, value.object != nullptr, statement.declaration->type->is_const};
+            declared = {value, value.extra().object != nullptr, statement.declaration->type->is_const};
             declared.storage = std::move(scalar_storage);
             if (statement.declaration->initializer) {
                 const auto unbraced = unbrace_initializer(*statement.declaration->initializer, value.type);
@@ -17948,12 +17976,12 @@ private:
                 if (!aggregate) initializer = (co_await convert_async(*initializer, statement.declaration->type, statement.location));
                 if (!initializer) co_return {Flow::Failed};
                 auto& cell = scopes_.back()[name_key(*statement.declaration)];
-                if (cell.value.object) {
+                if (cell.value.extra().object) {
                     // Initialization preserves an address already formed for this cell.
-                    *cell.value.object = *initializer->object;
+                    *cell.value.extra().object = *initializer->extra().object;
                 } else if (cell.storage) {
                     EvalValue storage{UInt128{}, cell.value.type};
-                    storage.object = cell.storage;
+                    storage.edit().object = cell.storage;
                     auto pointer = object_pointer(storage);
                     pointer.type->pointee->is_const = false;
                     if (!(co_await store_meta_pointer_async(pointer, initializer, statement.location))) co_return {Flow::Failed};
@@ -18692,17 +18720,17 @@ bool runtime_only(const FunctionDecl& function) {
 
 void replace_eval_value(std::unique_ptr<Expr>& expression,
                         const EvalValue& value, Program* static_program) {
-    if (value.address) {
+    if (value.extra().address) {
         auto result = std::make_unique<Expr>();
         result->kind = Expr::Kind::Address;
         result->location = expression->location;
         result->type = clone_type(value.type);
-        result->evaluated_address = value.address;
+        result->evaluated_address = value.extra().address;
         expression = std::move(result);
         return;
     }
-    if (value.label_address) {
-        expression = label_constant_expression(value.label_address, expression->location);
+    if (value.extra().label_address) {
+        expression = label_constant_expression(value.extra().label_address, expression->location);
         return;
     }
     auto replacement = std::make_unique<Expr>();
@@ -18713,18 +18741,18 @@ void replace_eval_value(std::unique_ptr<Expr>& expression,
         expression = std::move(replacement);
         return;
     }
-    if (value.object) {
+    if (value.extra().object) {
         replacement->kind = Expr::Kind::ByteSequence;
         replacement->type = clone_type(value.type);
-        replacement->string_value = value.object->data;
-        for (const auto& slot : value.object->pointers) {
-            if (slot.value->address) replacement->object_relocations.push_back(
-                {slot.offset, slot.length, clone_type(slot.value->type), *slot.value->address});
-            else if (static_program && slot.value->literal) replacement->object_relocations.push_back(
+        replacement->string_value = value.extra().object->data;
+        for (const auto& slot : value.extra().object->pointers) {
+            if (slot.value->extra().address) replacement->object_relocations.push_back(
+                {slot.offset, slot.length, clone_type(slot.value->type), *slot.value->extra().address});
+            else if (static_program && slot.value->extra().literal) replacement->object_relocations.push_back(
                 {slot.offset, slot.length, clone_type(slot.value->type), string_address(*static_program, *slot.value)});
-            else if (slot.value->label_address) replacement->object_relocations.push_back(
-                {slot.offset, slot.length, clone_type(slot.value->type), *slot.value->label_address});
-            else if (const auto& pointer = slot.value->meta_pointer; pointer && pointer->constant_object)
+            else if (slot.value->extra().label_address) replacement->object_relocations.push_back(
+                {slot.offset, slot.length, clone_type(slot.value->type), *slot.value->extra().label_address});
+            else if (const auto& pointer = slot.value->extra().meta_pointer; pointer && pointer->constant_object)
                 replacement->object_relocations.push_back({slot.offset, slot.length, clone_type(slot.value->type),
                     AddressConstant{AddressConstant::Kind::Object, {}, pointer->constant_object, nullptr,
                         static_cast<std::int64_t>(pointer->view_offset + pointer->position)}});
@@ -18753,11 +18781,11 @@ void replace_eval_value(std::unique_ptr<Expr>& expression,
 
 void materialize_eval_value(std::unique_ptr<Expr>& expression, const EvalValue& value,
                             Diagnostics& diagnostics, bool required, Program* static_program = nullptr) {
-    if (value.object) {
-        for (const auto& slot : value.object->pointers) {
-            if (static_program && slot.value->literal) continue;
-            if (slot.value->meta_pointer && slot.value->meta_pointer->constant_object) continue;
-            if (slot.value->meta_pointer || slot.value->string || (!slot.value->address && !slot.value->label_address)) {
+    if (value.extra().object) {
+        for (const auto& slot : value.extra().object->pointers) {
+            if (static_program && slot.value->extra().literal) continue;
+            if (slot.value->extra().meta_pointer && slot.value->extra().meta_pointer->constant_object) continue;
+            if (slot.value->extra().meta_pointer || slot.value->extra().string || (!slot.value->extra().address && !slot.value->extra().label_address)) {
                 if (required) diagnostics.error(expression->location,
                     "a translation-time pointer cannot escape inside an evaluated object");
                 return;
@@ -18854,7 +18882,7 @@ EvaluationTask<bool> fold_pointer_integer_initializer_async(std::unique_ptr<Expr
         replacement->kind = Expr::Kind::Address;
         replacement->location = expression->location;
         replacement->type = clone_type(pointer->type);
-        replacement->evaluated_address = pointer->address;
+        replacement->evaluated_address = pointer->extra().address;
         expression = std::move(replacement);
         co_return true;
     }
@@ -19423,8 +19451,8 @@ EvaluationTask<void> rewrite_eval_expr_async(std::unique_ptr<Expr>& expression,
             evaluator.diagnose(expression->location);
             co_return;
         }
-        if (value->literal) {
-            value->address = string_address(program, *value);
+        if (value->extra().literal) {
+            value->edit().address = string_address(program, *value);
             replace_eval_value(expression, *value);
             co_return;
         }
@@ -19434,7 +19462,7 @@ EvaluationTask<void> rewrite_eval_expr_async(std::unique_ptr<Expr>& expression,
                 "a translation-time pointer cannot escape through $::eval");
             co_return;
         }
-        if (value->bytes || value->buffer) {
+        if (value->extra().bytes || value->extra().buffer) {
             diagnostics.error(expression->location,
                 "meta byte values cannot enter runtime expressions");
             co_return;
@@ -19531,8 +19559,8 @@ EvaluationTask<void> rewrite_eval_expr_async(std::unique_ptr<Expr>& expression,
         co_return;
     }
     if (value->pointer()) {
-        if (required && value->literal) {
-            value->address = string_address(program, *value);
+        if (required && value->extra().literal) {
+            value->edit().address = string_address(program, *value);
             replace_eval_value(expression, *value);
         } else if (required) {
             diagnostics.error(
@@ -19542,7 +19570,7 @@ EvaluationTask<void> rewrite_eval_expr_async(std::unique_ptr<Expr>& expression,
         }
         co_return;
     }
-    if (value->bytes || value->buffer) {
+    if (value->extra().bytes || value->extra().buffer) {
         diagnostics.error(expression->location,
             "meta byte values cannot enter runtime expressions");
         co_return;
@@ -21229,7 +21257,7 @@ private:
             evaluator->resume(definition);
         }
         EvalValue argument{UInt128{}, call_site_type()};
-        argument.call_site = site;
+        argument.edit().call_site = site;
         const auto location = site->location;
         const auto errors = diagnostics_.errors();
         if (!(co_await evaluator->call_values_async(checker, {argument}, location))) {
@@ -22996,13 +23024,13 @@ ContinuationTask<std::optional<TokenSequence>> evaluate_procedural_body_async(
         co_return std::nullopt;
     }
     EvalValue argument{UInt128{}, tokens_type()};
-    argument.tokens = std::make_shared<const TokenSequence>(std::move(input));
+    argument.edit().tokens = std::make_shared<const TokenSequence>(std::move(input));
     const auto result = co_await evaluator.call_values_async(macro, {argument}, invocation);
-    if (!result || !result->tokens) {
+    if (!result || !result->extra().tokens) {
         evaluator.diagnose(invocation);
         co_return std::nullopt;
     }
-    co_return *result->tokens;
+    co_return *result->extra().tokens;
 }
 
 std::optional<TokenSequence> evaluate_syntax_body(
@@ -23036,13 +23064,13 @@ ContinuationTask<std::optional<TokenSequence>> evaluate_syntax_body_async(
         co_return std::nullopt;
     }
     EvalValue argument{UInt128{}, syntax_match_type()};
-    argument.syntax_match = std::move(input);
+    argument.edit().syntax_match = std::move(input);
     const auto result = co_await evaluator.call_values_async(function, {argument}, invocation);
-    if (!result || !result->tokens) {
+    if (!result || !result->extra().tokens) {
         evaluator.diagnose(invocation);
         co_return std::nullopt;
     }
-    co_return *result->tokens;
+    co_return *result->extra().tokens;
 }
 
 EvaluationIntegerResult evaluate_target_integer_requirement(
