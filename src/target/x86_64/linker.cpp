@@ -1,0 +1,334 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "target/x86_64/linker.hpp"
+
+#include "linker/linker.hpp"
+#include "target/x86_64/elf.hpp"
+
+#include <algorithm>
+#include <map>
+#include <utility>
+
+namespace cross::x86_64 {
+namespace {
+
+using assembler::Relocation;
+using linker::InputSection;
+using linker::OutputSection;
+using linker::RelocationContext;
+namespace elf = assembler::elf;
+
+void store(std::span<std::uint8_t> bytes, std::uint64_t at, std::uint64_t value, unsigned size) {
+    for (unsigned i = 0; i < size; ++i) bytes[at + i] = static_cast<std::uint8_t>(value >> (8 * i));
+}
+
+bool got_entry(std::uint32_t type) {
+    return type == r_x86_64_got32 || type == r_x86_64_got64 || type == r_x86_64_gotpcrel64 ||
+           type == r_x86_64_gotpcrel || type == r_x86_64_gotpcrelx || type == r_x86_64_rex_gotpcrelx;
+}
+
+bool got_base(std::uint32_t type) {
+    return type == r_x86_64_gotpc32 || type == r_x86_64_gotpc64 ||
+           type == r_x86_64_gotoff64 || type == r_x86_64_pltoff64;
+}
+
+enum class Direct { None, Load, Call, Jump, Immediate };
+
+Direct direct_form(const RelocationContext& view, const Relocation& rel) {
+    if ((rel.type != r_x86_64_gotpcrelx && rel.type != r_x86_64_rex_gotpcrelx) || rel.addend != -4)
+        return Direct::None;
+    const auto& bytes = view.section().data;
+    const auto at = rel.offset;
+    if (at < 2 || at > bytes.size() || bytes.size() - at < 4 || (bytes[at - 1] & 0xc7) != 5)
+        return Direct::None;
+    const auto symbol = view.symbol(rel.symbol.value);
+    if (symbol.undefined || symbol.removed || symbol.merge) return Direct::None;
+    const auto op = bytes[at - 2], modrm = bytes[at - 1];
+    if (!view.position_independent() || !symbol.absolute) {
+        auto delta = static_cast<std::int64_t>(symbol.value - (view.place(at) + 4));
+        if (op == 0xff && modrm == 0x25) ++delta;
+        if (std::in_range<std::int32_t>(delta)) {
+            if (op == 0x8b) return Direct::Load;
+            if (op == 0xff && modrm == 0x15) return Direct::Call;
+            if (op == 0xff && modrm == 0x25) return Direct::Jump;
+        }
+    }
+    if (!view.position_independent() && rel.type == r_x86_64_rex_gotpcrelx && at >= 3 &&
+        (bytes[at - 3] & 0xf0) == 0x40 && (op == 0x85 || (op & 0xc7) == 3) &&
+        std::in_range<std::int32_t>(static_cast<std::int64_t>(symbol.value))) return Direct::Immediate;
+    return Direct::None;
+}
+
+struct GotEntry {
+    const InputSection* section;
+    std::uint32_t symbol;
+};
+
+// Global references share the resolved symbol. Each file owns its local symbols.
+const void* symbol_key(const InputSection& section, std::uint32_t index) {
+    if (index == 0) return nullptr;
+    const auto& entry = section.file->symbols[index];
+    if (entry.global) return entry.global;
+    return &entry;
+}
+
+class X86Linker final : public linker::Target {
+public:
+    bool add_object(const linker::InputFile& file, Diagnostics& diagnostics) override {
+        if (file.raw || (file.object.elf64 && !file.object.big_endian)) return true;
+        diagnostics.command_error(file.name() + ": x86-64 requires little-endian ELF64");
+        return false;
+    }
+    std::uint32_t output_flags() const override { return 0; }
+    std::uint32_t absolute_relocation() const override { return r_x86_64_64; }
+    std::uint64_t page_size() const override { return 4096; }
+    std::string_view common_section(std::uint32_t) const override { return {}; }
+    bool undefined_index(std::uint32_t) const override { return false; }
+    void prune(InputSection&, const std::function<bool(std::uint32_t)>&) const override {}
+    void merge_sections(std::span<InputSection* const>, Diagnostics&) override {}
+    void finish_sections(std::optional<std::uint64_t>) override {}
+    std::vector<std::pair<std::uint32_t, OutputSection*>> extra_segments(
+        std::span<OutputSection* const>) const override { return {}; }
+    bool sections_end_locals(const linker::OutputFormat&) const override { return false; }
+    void finish_output_section(std::string_view, const linker::OutputFormat&, std::uint32_t&,
+                               std::uint64_t&, std::uint64_t&) const override {}
+    bool local_label(std::string_view) const override { return false; }
+    std::vector<std::int64_t> addends(const InputSection& section) const override {
+        std::vector<std::int64_t> result;
+        for (const auto& rel : section.relocations) result.push_back(rel.addend);
+        return result;
+    }
+    bool store_addend(std::uint32_t, std::int64_t, std::span<std::uint8_t>) const override { return false; }
+    std::string default_script(linker::OutputKind kind) const override;
+
+    std::vector<std::unique_ptr<InputSection>> create_sections(std::span<InputSection* const> sections) override {
+        for (auto* section : sections) {
+            for (const auto& rel : section->relocations) {
+                if (!got_entry(rel.type) && !got_base(rel.type) &&
+                    (rel.symbol.value == 0 || section->file->symbols[rel.symbol.value].name != "_GLOBAL_OFFSET_TABLE_")) continue;
+                auto got = std::make_unique<InputSection>();
+                got->file = section->file;
+                got->name = ".got";
+                got->flags = elf::shf_alloc | elf::shf_write;
+                got->alignment = got->entry_size = 8;
+                got_ = got.get();
+                std::vector<std::unique_ptr<InputSection>> result;
+                result.push_back(std::move(got));
+                return result;
+            }
+        }
+        return {};
+    }
+    std::vector<std::pair<std::string, InputSection*>> created_symbols() const override {
+        if (got_) return {{"_GLOBAL_OFFSET_TABLE_", got_}};
+        return {};
+    }
+    bool add_thunks(std::span<OutputSection* const> outputs, const linker::ContextFactory& context,
+                    const linker::Insert&) override {
+        if (!got_) return false;
+        const auto old_size = got_->size;
+        for (const auto* output : outputs) {
+            for (const auto* section : output->sections) {
+                if (section->relocations.empty()) continue;
+                const auto view = context(*section);
+                for (const auto& rel : section->relocations) {
+                    if (got_base(rel.type) || (rel.symbol.value && section->file->symbols[rel.symbol.value].name == "_GLOBAL_OFFSET_TABLE_"))
+                        needs_base_ = true;
+                    if (!got_entry(rel.type) || direct_form(*view, rel) != Direct::None) continue;
+                    if (slots_.emplace(symbol_key(*section, rel.symbol.value), entries_.size()).second)
+                        entries_.push_back({section, rel.symbol.value});
+                }
+            }
+        }
+        got_->size = std::max<std::size_t>(needs_base_, entries_.size()) * 8;
+        got_->data.resize(got_->size);
+        return old_size != got_->size;
+    }
+    void fill_sections(std::span<InputSection* const>, const linker::ContextFactory& context) override {
+        for (std::size_t i = 0; i < entries_.size(); ++i) {
+            const auto& entry = entries_[i];
+            const auto view = context(*entry.section);
+            const auto symbol = view->symbol(entry.symbol);
+            const auto value = symbol.merge ? view->merged(*symbol.merge, 0) : symbol.value;
+            store(got_->data, 8 * i, value, 8);
+        }
+    }
+    void relocate(const RelocationContext& view, std::span<std::uint8_t> bytes) const override;
+
+private:
+    InputSection* got_{};
+    bool needs_base_{};
+    std::map<const void*, std::size_t> slots_;
+    std::vector<GotEntry> entries_;
+};
+
+void X86Linker::relocate(const RelocationContext& view, std::span<std::uint8_t> bytes) const {
+    const auto& section = view.section();
+    for (const auto& rel : section.relocations) {
+        if (rel.type == r_x86_64_none) continue;
+        const auto at = rel.offset;
+        const auto symbol = view.symbol(rel.symbol.value);
+        const auto addend = static_cast<std::uint64_t>(rel.addend);
+        const auto place = view.place(at);
+        const auto got = got_ && got_->output ? got_->output->address + got_->offset : 0;
+        unsigned size = 4;
+        bool signed_field = false;
+        auto value = symbol.value + addend;
+        if (symbol.merge) {
+            // RIP-relative instruction displacements count from the next instruction.
+            const unsigned bias = (section.flags & elf::shf_execinstr) && rel.type == r_x86_64_pc32 ? 4 : 0;
+            value = view.merged(*symbol.merge, addend + bias) - bias;
+        }
+        if (symbol.removed && section.alloc() && section.name != ".eh_frame") {
+            view.error(at, "relocation refers to a discarded section");
+            continue;
+        }
+        switch (rel.type) {
+        case r_x86_64_64: size = 8; break;
+        case r_x86_64_32: break;
+        case r_x86_64_32s: signed_field = true; break;
+        case r_x86_64_16: size = 2; break;
+        case r_x86_64_8: size = 1; break;
+        case r_x86_64_pc64:
+        case r_x86_64_pc32:
+        case r_x86_64_plt32:
+        case r_x86_64_pc16:
+        case r_x86_64_pc8:
+            if (rel.type == r_x86_64_pc64) size = 8;
+            if (rel.type == r_x86_64_pc16) size = 2;
+            if (rel.type == r_x86_64_pc8) size = 1;
+            value -= place;
+            signed_field = true;
+            break;
+        case r_x86_64_size32:
+        case r_x86_64_size64: {
+            value = addend;
+            if (rel.symbol.value) {
+                const auto& entry = section.file->symbols[rel.symbol.value];
+                value += entry.global ? entry.global->size : entry.size;
+            }
+            size = rel.type == r_x86_64_size64 ? 8 : 4;
+            break;
+        }
+        case r_x86_64_gotpc32:
+        case r_x86_64_gotpc64:
+            value = got + addend - place;
+            signed_field = true;
+            size = rel.type == r_x86_64_gotpc64 ? 8 : 4;
+            break;
+        case r_x86_64_pltoff64:
+        case r_x86_64_gotoff64: value -= got; size = 8; break;
+        case r_x86_64_got32:
+        case r_x86_64_got64:
+        case r_x86_64_gotpcrel64:
+        case r_x86_64_gotpcrel:
+        case r_x86_64_gotpcrelx:
+        case r_x86_64_rex_gotpcrelx: {
+            const auto form = direct_form(view, rel);
+            signed_field = true;
+            if (form != Direct::None) {
+                value -= place;
+                if (form == Direct::Load) bytes[at - 2] = 0x8d;
+                if (form == Direct::Call) {
+                    bytes[at - 2] = 0x67;
+                    bytes[at - 1] = 0xe8;
+                }
+                if (form == Direct::Jump) {
+                    bytes[at - 2] = 0xe9;
+                    store(bytes, at - 1, value + 1, 4);
+                    bytes[at + 3] = 0x90;
+                    continue;
+                }
+                if (form == Direct::Immediate) {
+                    const auto op = bytes[at - 2], rex = bytes[at - 3];
+                    bytes[at - 3] = (rex & 0xf8) | ((rex & 4) >> 2);
+                    bytes[at - 2] = op == 0x85 ? 0xf7 : 0x81;
+                    bytes[at - 1] = 0xc0 | ((bytes[at - 1] >> 3) & 7) | (op == 0x85 ? 0 : op & 0x38);
+                    value = symbol.value;
+                }
+            } else {
+                const auto slot = slots_.find(symbol_key(section, rel.symbol.value));
+                if (slot == slots_.end()) {
+                    view.error(at, "missing GOT entry");
+                    continue;
+                }
+                value = slot->second * 8 + addend;
+                if (rel.type != r_x86_64_got32 && rel.type != r_x86_64_got64) value += got - place;
+                if (rel.type == r_x86_64_got64 || rel.type == r_x86_64_gotpcrel64) size = 8;
+            }
+            break;
+        }
+        default:
+            view.error(at, "unsupported x86-64 relocation " + std::to_string(rel.type));
+            continue;
+        }
+        if (at > bytes.size() || size > bytes.size() - at) {
+            view.error(at, "relocation lies outside its section");
+            continue;
+        }
+        if (size < 8) {
+            const auto limit = std::uint64_t{1} << (8 * size);
+            if ((signed_field ? value + limit / 2 : value) >= limit) {
+                view.error(at, "x86-64 relocation " + std::to_string(rel.type) + " against '" +
+                                   std::string(symbol.name) + "' out of range");
+                continue;
+            }
+        }
+        store(bytes, at, value, size);
+    }
+}
+
+std::string X86Linker::default_script(linker::OutputKind kind) const {
+    if (kind == linker::OutputKind::Relocatable)
+        return "SECTIONS { .text : { *(.text) } .rodata : { *(.rodata) } .eh_frame : { KEEP(*(.eh_frame)) }"
+               " .tdata : { *(.tdata) } .tbss : { *(.tbss) } .data : { *(.data) } .bss : { *(.bss) } }";
+    return R"ld(SECTIONS {
+  PROVIDE (__executable_start = SEGMENT_START("text-segment", 0x400000));
+  . = SEGMENT_START("text-segment", 0x400000) + SIZEOF_HEADERS;
+  .note.gnu.property : { *(.note.gnu.property) }
+  .note.gnu.build-id : { *(.note.gnu.build-id) }
+  . = ALIGN(CONSTANT(MAXPAGESIZE));
+  .init : { KEEP(*(.init)) } =0x90
+  .text : { *(.text.unlikely .text.unlikely.*) *(.text.exit .text.exit.*)
+            *(.text.startup .text.startup.*) *(.text.hot .text.hot.*) *(SORT(.text.sorted.*))
+            *(.text .stub .text.* .gnu.linkonce.t.*) } =0x90
+  .fini : { KEEP(*(.fini)) } =0x90
+  PROVIDE (__etext = .); PROVIDE (_etext = .); PROVIDE (etext = .);
+  . = ALIGN(CONSTANT(MAXPAGESIZE));
+  .rodata : { *(.rodata .rodata.* .gnu.linkonce.r.*) }
+  .eh_frame_hdr : { *(.eh_frame_hdr) }
+  .eh_frame : { KEEP(*(.eh_frame .eh_frame.*)) }
+  .gcc_except_table : { *(.gcc_except_table .gcc_except_table.*) }
+  . = DATA_SEGMENT_ALIGN(CONSTANT(MAXPAGESIZE), CONSTANT(COMMONPAGESIZE));
+  .tdata : { *(.tdata .tdata.* .gnu.linkonce.td.*) }
+  .tbss : { *(.tbss .tbss.* .gnu.linkonce.tb.* .tcommon) }
+  .preinit_array : { PROVIDE_HIDDEN (__preinit_array_start = .); KEEP(*(.preinit_array))
+                     PROVIDE_HIDDEN (__preinit_array_end = .); }
+  .init_array : { PROVIDE_HIDDEN (__init_array_start = .);
+                  KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*) SORT_BY_INIT_PRIORITY(.ctors.*)))
+                  KEEP(*(.init_array)) PROVIDE_HIDDEN (__init_array_end = .); }
+  .fini_array : { PROVIDE_HIDDEN (__fini_array_start = .);
+                  KEEP(*(SORT_BY_INIT_PRIORITY(.fini_array.*) SORT_BY_INIT_PRIORITY(.dtors.*)))
+                  KEEP(*(.fini_array)) PROVIDE_HIDDEN (__fini_array_end = .); }
+  .data.rel.ro : { *(.data.rel.ro.local* .data.rel.ro .data.rel.ro.*) }
+  .got : { *(.got .igot) }
+  . = DATA_SEGMENT_RELRO_END(0, .);
+  .got.plt : { *(.got.plt .igot.plt) }
+  .data : { *(.data .data.* .gnu.linkonce.d.*) }
+  _edata = .; PROVIDE (edata = .);
+  . = ALIGN(ALIGNOF(NEXT_SECTION)); __bss_start = .;
+  .bss : { *(.bss .bss.* .gnu.linkonce.b.*) *(COMMON) . = ALIGN(. != 0 ? 8 : 1); }
+  . = ALIGN(8); _end = .; PROVIDE (end = .);
+  . = DATA_SEGMENT_END(.);
+  .comment 0 (INFO) : { *(.comment) }
+  /DISCARD/ : { *(.note.GNU-stack) *(.gnu_debuglink) *(.gnu.lto_*) }
+})ld";
+}
+
+} // namespace
+
+std::unique_ptr<linker::Target> make_linker_target(const assembler::ObjectInfo&) {
+    return std::make_unique<X86Linker>();
+}
+
+} // namespace cross::x86_64

@@ -1,0 +1,75 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Exercise static x86-64 ELF links against the host ELF tools."""
+from pathlib import Path
+import platform
+import shutil
+import struct
+import subprocess
+import sys
+
+assembler, linker, case, output = sys.argv[1:]
+src = Path(__file__).resolve().parent
+work = Path(output).resolve()
+work.mkdir(parents=True, exist_ok=True)
+if platform.system() != "Linux" or platform.machine() not in ("x86_64", "amd64"):
+    sys.exit(77)
+
+
+def run(*args, fails=False):
+    p = subprocess.run(args, cwd=work, capture_output=True, timeout=30)
+    assert (p.returncode != 0) == fails, (args, p.returncode, p.stderr[-1200:])
+    return p.stdout
+
+
+def sections(path):
+    data = (work / path).read_bytes()
+    table, = struct.unpack_from("<Q", data, 40)
+    stride, count, names = struct.unpack_from("<3H", data, 58)
+    headers = [struct.unpack_from("<II4QII2Q", data, table + i * stride) for i in range(count)]
+    strings = data[headers[names][4]:][:headers[names][5]]
+    return {strings[h[0]:].split(b"\0", 1)[0].decode(): (h[3], data[h[4]:][:h[5]])
+            for h in headers}
+
+
+def symbols(path):
+    rows = run("llvm-nm", "-n", path).decode().splitlines()
+    return {r[2]: int(r[0], 16) for row in rows if len(r := row.split()) == 3}
+
+
+references = [ld for ld in ("ld.bfd", "ld.lld") if shutil.which(ld)]
+assemblers = [[assembler, "-target", "x86_64-unknown-linux-gnu"]]
+if shutil.which("as"):
+    assemblers.append(["as", "--64"])
+
+if case == "static":
+    for asm in assemblers:
+        for stem in ("static", "definitions"):
+            run(*asm, src / (stem + ".s"), "-o", stem + ".o")
+        objects = ["static.o", "definitions.o"]
+        run(linker, "-r", *objects, "-o", "combined.o")
+        for inputs in (objects, ["combined.o"]):
+            expected = None
+            for ld in [linker, *references]:
+                run(ld, "-z", "norelro", "--eh-frame-hdr", "-T", src / "static.ld", *inputs, "-o", "image")
+                run(work / "image")
+                info, syms = sections("image"), symbols("image")
+                if ld == linker:
+                    text = info[".text"][1]
+                    assert b"\x4c\x8d\x05" in text and b"\x67\xe8" in text
+                    assert struct.unpack("<Q", info[".got"][1]) == (0,)
+                assert struct.unpack("<QQ", info[".init_array"][1]) == (syms["function"], syms["_start"])
+                assert struct.unpack("<Q", info[".fini_array"][1]) == (syms["function"],)
+                assert struct.unpack_from("<I", info[".eh_frame_hdr"][1], 8)[0] == 2
+                values = ([syms[n] for n in ("_start", "function", "item")],
+                          [info[n][0] for n in (".text", ".data", ".init_array", ".fini_array")])
+                if expected is None:
+                    expected = values
+                assert values == expected, (ld, values, expected)
+            run(linker, *inputs, "-o", "image")
+            run(work / "image")
+    # The signed immediate fits -1, and rejects a positive 2^31.
+    (work / "signed.s").write_text(".text\n.globl _start\n_start: mov $address,%rax\n")
+    run(*assemblers[0], "signed.s", "-o", "signed.o")
+    run(linker, "--defsym=address=-1", "signed.o", "-o", "signed")
+    run(linker, "--defsym=address=0x80000000", "signed.o", "-o", "bad", fails=True)

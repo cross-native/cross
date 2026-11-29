@@ -33,7 +33,7 @@ if arch == "x86_64":
     require("ld.bfd")
     startup = work / "start.s"
     startup.write_text(".text\n.globl _start\n_start:\n call test_main\n movl %eax,%edi\n movl $60,%eax\n syscall\n")
-    linkers = ["ld.bfd"]
+    linkers = ["ld.bfd", linker]
     ldflags = ["-e", "_start"]
 elif arch == "aarch64":
     require("qemu-system-aarch64")

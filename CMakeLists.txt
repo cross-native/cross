@@ -189,6 +189,7 @@ add_library(cross_targets
     src/target/operand_encoders.cpp
     src/target/x86_64/assembler.cpp
     src/target/x86_64/encodings.cpp
+    src/target/x86_64/linker.cpp
     src/target/x86_64/manual_endpoint.cpp
     src/target/x86_64/target.cpp
     src/target/x86_64/vector_encodings.cpp
@@ -12696,6 +12697,14 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/native/merge_strings_sections.cmake")
     set_tests_properties(cross_merge_strings_sections PROPERTIES
         LABELS "check.compile;arch.mips;arch.x86_64;backend.native;feature.object")
+    foreach(family IN ITEMS static)
+        add_test(NAME cross_x86_64_linker_${family}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/x86_64/linker/check.py"
+                    $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> ${family}
+                    "${CMAKE_CURRENT_BINARY_DIR}/x86-64-linker-${family}")
+        set_tests_properties(cross_x86_64_linker_${family} PROPERTIES SKIP_RETURN_CODE 77
+            LABELS "check.runtime;arch.x86_64;feature.linker;feature.object")
+    endforeach()
     foreach(arch x86_64 aarch64 mips)
         add_test(NAME cross_merge_strings_${arch}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/merge_strings.py"
@@ -12992,6 +13001,7 @@ if(BUILD_TESTING)
         add_test(NAME cross_generic_instance_objects_${arch}
             COMMAND "${CMAKE_COMMAND}"
                     -DCC=$<TARGET_FILE:cross_cc>
+                    -DCROSS_LD=$<TARGET_FILE:cross_ld>
                     -DFIRST=${CMAKE_SOURCE_DIR}/test/backend/native/generic_instance_first.x
                     -DSECOND=${CMAKE_SOURCE_DIR}/test/backend/native/generic_instance_second.x
                     "-DTARGETS=${generic_instance_targets}"

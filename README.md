@@ -22,8 +22,7 @@ global void divide(u32 a, u32 b, out u32 quotient, out u32 remainder) {
 ```
 
 This repository contains the compiler `cc`, the preprocessor `cpp`, the
-assembler `as` (x86-64, MIPS, and AArch64) and the linker `ld` (MIPS and
-AArch64), the compiler models, tests, and benchmarks. One `cc` build targets
+assembler `as` (x86-64, MIPS, and AArch64) and the ELF linker `ld` for the same targets, the compiler models, tests, and benchmarks. One `cc` build targets
 x86-64 (ELF, COFF, and Mach-O), MIPS (MIPS I to MIPS64, including the
 VR4300 and Allegrex), and a subset of AArch64 (ELF): integers and scalar
 floating point. Cross is a
@@ -47,7 +46,7 @@ build/bin/cc -c -O2 -target x86_64-unknown-linux-gnu example.x -o example.o
 
 `cc` produces assembly or object files, or runs a file's `$::eval` items as a
 script ([doc/invoke.md](doc/invoke.md#scripts)), and does not link; `ld` links
-MIPS and AArch64 objects with a linker script. Without `-target`, `cc`
+x86-64, MIPS, and AArch64 objects with a linker script. Without `-target`, `cc`
 compiles for the host it was built on.
 
 ## Documentation

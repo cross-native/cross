@@ -3,6 +3,8 @@
 #include "target/x86_64/target.hpp"
 
 #include "target/x86_64/assembler.hpp"
+#include "target/x86_64/elf.hpp"
+#include "target/x86_64/linker.hpp"
 
 #include "target/subtarget.hpp"
 #include "target/x86_64/bit_operations.hpp"
@@ -1021,6 +1023,8 @@ std::vector<InstructionCostEntry> declared_instructions() {
 
 TargetInfo with_instruction_costs(TargetInfo info) {
     set_instruction_costs(info, declared_instructions());
+    info.elf_machine = x86_64::em_x86_64;
+    info.linker = &x86_64::make_linker_target;
     info.integrated_assembler = &x86_64::assemble;
     info.max_source_integer_vector_lane_bits = 64;
     info.supports_manual_variadic_parameters = true;

@@ -88,6 +88,8 @@ foreach(target IN LISTS TARGETS)
         endif()
         set(linker "${LLD}")
         if(target MATCHES "^x86_64")
+            run_checked("${target} Cross link" "${CROSS_LD}" -e generic_instance_entry
+                        ${objects} -o "${OUTPUT}-${target}-cross.elf")
             set(linker "${HOST_LLD}")
             set(emulation elf_x86_64)
         elseif(target MATCHES "^mips64el")

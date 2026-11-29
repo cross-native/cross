@@ -12,7 +12,7 @@ files, or runs it as a script ([Scripts](#scripts)). `cpp` only preprocesses,
 writing Cross to standard output or to `-o`.
 `as` assembles hand-written assembly into an object file
 ([Assembling](#assembling)) -- GNU-syntax MIPS and AArch64, or AT&T-syntax
-x86-64 -- and `ld` links MIPS and AArch64 objects into a static executable
+x86-64 -- and `ld` links x86-64, MIPS, and AArch64 ELF objects into a static executable
 ([Linking](#linking)).
 `cc --help`, `cpp --help`, `as --help`, and
 `ld --help` list every option. Options of `cc`, `cpp`, and `as` taking a value
@@ -843,9 +843,10 @@ not available.
 symbol addresses of other images into one static ELF executable, laid out by
 a GNU ld script or an image script. It links MIPS objects of either class and byte order
 (o32, n64, and EABI32, from `cc -c`, `as`, GNU as, GCC, and Clang) and
-little-endian ELF64 AArch64 objects (from `as`, GNU as, and llvm-mc), the
-latter also into position-independent executables; objects of other
-machines are rejected. It accepts GNU ld's spelling of the options below,
+little-endian ELF64 x86-64 and AArch64 objects. AArch64 also supports
+position-independent executables. x86-64 supports static address, PC-relative,
+PLT, and GOT relocations. Eligible GOTPCRELX references to definitions in
+the executable relax to direct instructions. It accepts GNU ld's spelling of the options below,
 and runs no other program.
 
 | Option | Selects |

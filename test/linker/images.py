@@ -476,6 +476,10 @@ run(args.linker, 'missing-symbols.o', '-o', 'bad.elf', fail='invalid .cross.grou
 if mips:
     (root / 'x86.s').write_text('.text\n.globl _start\n_start: .byte 0xc3\n')
     run(args.assembler, '-target', 'x86_64-unknown-linux-gnu', 'x86.s', '-o', 'x86.o')
-    run(args.linker, 'x86.o', '-o', 'x86.elf', fail='ELF machine 62 is not supported')
+    run(args.linker, 'x86.o', '-o', 'x86.elf')
+    unknown = bytearray((root / 'x86.o').read_bytes())
+    struct.pack_into('<H', unknown, 18, 0xffff)
+    (root / 'unknown.o').write_bytes(unknown)
+    run(args.linker, 'unknown.o', '-o', 'bad.elf', fail='ELF machine 65535 is not supported')
 
 print(args.target + ': grouped and named inputs, overlays, raw/ELF outputs, partial links, and diagnostics passed')

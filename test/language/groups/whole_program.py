@@ -163,7 +163,7 @@ assert "main" not in bindings("default.o")
                                 "  return wp_local(wp_local_storage, 0u32, other) + other;\n"
                                 "}\n")
 run(cc, *compile_flags, "-c", "outside.x", "-o", "outside.o")
-linkers = (gnu_ld,) if arch == "x86_64" else (gnu_ld, cross_ld)
+linkers = (gnu_ld, cross_ld)
 for linker in linkers:
     for obj in ("whole.o", "named.o"):
         run(linker, *ldflags, "start.o", obj, "-o", "program")

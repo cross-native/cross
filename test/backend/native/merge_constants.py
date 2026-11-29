@@ -72,7 +72,7 @@ SECTIONS
     .bss : { *(.bss .bss.*) }
 }
 """
-    linkers = ["ld.bfd"]
+    linkers = ["ld.bfd", cross_ld]
 elif arch == "aarch64":
     require("qemu-system-aarch64")
     flags = ["-target", "aarch64-none-elf"]
