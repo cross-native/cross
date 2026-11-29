@@ -57,7 +57,7 @@ run_checked(macho-sections "${LLVM_READOBJ}" --sections --relocations "${OUTPUT}
 expect(macho "${stdout}"
     "Name: __mod_init_func [^\n]*\n    Segment: __DATA [^}]*Type: ModInitFuncPointers"
     "Name: __mod_term_func [^\n]*\n    Segment: __DATA [^}]*Type: ModTermFuncPointers"
-    "X86_64_RELOC_UNSIGNED 0 ${adapter}")
+    "X86_64_RELOC_UNSIGNED 0 _finish")
 execute_process(COMMAND "${CC}" -O2 -DPRIORITIES=1 -target x86_64-apple-darwin
                 -S "${SOURCE}" -o "${OUTPUT}/macho-priority.s"
     RESULT_VARIABLE status ERROR_VARIABLE stderr)
@@ -80,3 +80,14 @@ function(check_elf name size relocation)
 endfunction()
 check_elf(o32 4 R_MIPS_32 -mprofile=vr4300-o32)
 check_elf(n64 8 R_MIPS_64 -target mips64el-unknown-elf -mabi=n64)
+
+get_filename_component(source_dir "${SOURCE}" DIRECTORY)
+run_checked(elf-interface "${CC}" -O2 -target x86_64-unknown-linux-gnu
+            "--model=${source_dir}/interface.xm"
+            -c "${source_dir}/interface.x" -o "${OUTPUT}/interface.o")
+run_checked(elf-entries "${LLVM_READELF}" -r -W "${OUTPUT}/interface.o")
+expect(elf-interface "${stdout}" "R_X86_64_64[^\n]* compatible [+] 0"
+       "R_X86_64_64[^\n]* [.]text [+] ")
+if(stdout MATCHES "R_X86_64_64[^\n]* stricter [+] 0")
+    message(FATAL_ERROR "constructor missing its preservation adapter")
+endif()

@@ -1907,6 +1907,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             hir_module, *subtarget, group_options, diagnostics);
         if (options.verbose) std::cerr << "cc: lowering static data IR\n";
         auto data_module = data::lower(hir_module, *subtarget, diagnostics);
+        backend->resolve_table_entries(data_module, hir_module, *subtarget);
         data::place_data_bases(hir_module, data_module, group_options);
         if (options.verbose) std::cerr << "cc: lowering raw MIR\n";
         auto raw_mir = backend->lower_raw(

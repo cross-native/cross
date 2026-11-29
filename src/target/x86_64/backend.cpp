@@ -3,6 +3,7 @@
 #include "target/x86_64/backend.hpp"
 
 #include "backend/native/call_interfaces.hpp"
+#include "middle/data_ir.hpp"
 #include "middle/machine_ir.hpp"
 #include "middle/mir_transform.hpp"
 #include "model/model.hpp"
@@ -139,6 +140,50 @@ public:
             hir_module, subtarget.target(), subtarget, options,
             diagnostics);
         return diagnostics.errors() == 0;
+    }
+
+    void resolve_table_entries(data::Module& data, hir::Module& module,
+                               const Subtarget& subtarget) const override {
+        for (auto& object : data.objects) {
+            if (!module.object(object.source).table_entry) continue;
+            const auto use_direct_entry = [&](data::AddressConstant& address) {
+                if (!address.function || address.addend != 0) return;
+                const auto& adapter = module.function(*address.function);
+                if (!adapter.definition || !adapter.definition->adapted_function) return;
+                const auto underlying = module.function_ids.find(adapter.definition->adapted_function);
+                if (underlying == module.function_ids.end()) return;
+                const auto& target = module.function(underlying->second);
+                if (!can_use_direct_table_entry(module, adapter, target, subtarget)) return;
+                address.function = target.id;
+                hir::stabilize_function_address(module, target.id);
+            };
+            if (object.address) use_direct_entry(*object.address);
+            for (auto& relocation : object.relocations) use_direct_entry(relocation.address);
+        }
+    }
+
+    static bool can_use_direct_table_entry(
+        const hir::Module& module, const hir::Function& adapter,
+        const hir::Function& target, const Subtarget& subtarget) {
+        const auto& registry = model_registry();
+        const auto& caller_abi = *registry.find_abi(adapter.abi);
+        const auto& callee_abi = *registry.find_abi(target.abi);
+        const auto caller = classify_signature(caller_abi, {}, {}, subtarget.enabled_features());
+        const auto callee = classify_signature(callee_abi, {}, {}, subtarget.enabled_features());
+        if (!caller || !callee ||
+            caller_abi.return_address_bytes != callee_abi.return_address_bytes ||
+            caller.layout.call.outgoing_area_size < callee.layout.call.outgoing_area_size ||
+            caller.layout.call.outgoing_area_alignment < callee.layout.call.outgoing_area_alignment)
+            return false;
+
+        DynamicAbiPlans plans;
+        plans.initialize_preservation();
+        const auto& expected = plans.preserved_ranges(module, adapter.id);
+        const auto& provided = plans.preserved_ranges(module, target.id);
+        for (std::size_t reg = 0; reg < expected.size(); ++reg) {
+            if (!provided[reg].contains(expected[reg])) return false;
+        }
+        return true;
     }
 
     mir::RawModule lower_raw(

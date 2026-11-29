@@ -44,6 +44,10 @@ The shipped profiles name these initializer tables for `[[constructor]]` and
 | MIPS profiles (ELF) | `.init_array`, `.init_array.NNNNN` | `.fini_array`, `.fini_array.NNNNN` | the compilation's |
 | AArch64 profiles (ELF) | `.init_array`, `.init_array.NNNNN` | `.fini_array`, `.fini_array.NNNNN` | `aapcs64` |
 
+On x86-64 the table points directly to a function when the table's call
+satisfies the function's stack requirements and the function preserves
+the registers required at the table boundary. Other interfaces use an adapter.
+
 glibc and other ELF C runtimes call `.init_array` before `main` and
 `.fini_array` at exit. MinGW-w64's startup code calls the `.CRT$XC*`
 entries before `main`, and the exit handler that its `__main` registers

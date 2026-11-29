@@ -43,6 +43,10 @@ public:
         const hir::Module& hir_module, const Subtarget& subtarget,
         const CompilerOptions& options, Diagnostics& diagnostics) const = 0;
 
+    // Resolve initializer-table entries once their addresses are typed.
+    virtual void resolve_table_entries(data::Module&, hir::Module&,
+                                       const Subtarget&) const {}
+
     [[nodiscard]] virtual mir::RawModule lower_raw(
         const hir::Module& hir_module, const Subtarget& subtarget,
         Diagnostics& diagnostics) const = 0;
