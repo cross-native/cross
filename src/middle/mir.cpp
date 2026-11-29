@@ -30398,6 +30398,8 @@ void optimize(ManagedModule& module, hir::Module& hir_context,
     std::optional<ConstantObjects> constant_objects;
     if (options.tree_ccp && data_module)
         constant_objects.emplace(hir_context, *data_module, options);
+    if (constant_objects && options.whole_program && options.ipa_reference_addressable)
+        fold_private_object_reads(module, hir_context, *constant_objects, subtarget.target());
     const auto propagate_constants = [&](ManagedFunction& function) {
         const auto fold = [&] {
             return fold_constants(function, hir_context, options.floating_environment,

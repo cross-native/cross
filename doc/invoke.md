@@ -171,7 +171,11 @@ entry selected by the linker script or `ld -e`. References between the
 command's groups also keep external linkage and a fixed ABI. A function
 whose address is taken can bind locally and still use its fixed ABI.
 An object whose address escapes can bind locally while the compiler
-preserves its storage. See
+preserves its storage. A private call that folds to a constant, or a
+store to an unused private object, need not keep an otherwise unused
+object alive just because it once took its address. Reads can use an
+internal object's initializer when all uses of its address through
+private calls and pointer cells preserve the object. See
 [the whole-program rules](spec.md#whole-program-linkage) for all exceptions.
 `-fno-whole-program` is the default.
 

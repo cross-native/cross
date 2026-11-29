@@ -99,10 +99,10 @@ struct Object {
     std::optional<std::string_view> string_literal;
     std::optional<hir::FunctionId> string_function;
     bool read_only{};
+    // Whole-program analysis proved that no execution can change the initializer.
+    bool invariant{};
     bool retain{};
     bool used{};
-    // Whole-program linkage is local even when other code can access the storage through a pointer.
-    bool address_escapes{};
     bool is_thread_local{};
     std::string tls_model;
 };

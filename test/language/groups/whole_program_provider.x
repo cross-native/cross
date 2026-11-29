@@ -9,6 +9,28 @@ global u32 wp_shared = 7u32;
 global volatile u32 wp_local_storage;
 global u32 wp_written[2];
 global const u32 wp_constant[2] = {11u32, 29u32};
+global const u32 private_seed = 13u32;
+global u32 inline_seed = 19u32;
+static u32 local_seed = 23u32;
+global u32 private_target;
+global u32 *private_slot;
+struct publication { u32 *address; };
+global u32 via_record = 3u32;
+static struct publication record_holder = { &via_record };
+[[export]] global struct publication get_record() { return record_holder; }
+[[export, noinline]] global u32 read_via_record() { return via_record; }
+global u32 modified = 7u32;
+global u32 recorded = 2u32;
+static u32 *publication[1];
+static void publish(in u32 *p) { publication[0] = p; }
+[[export]] global u32 *published() { return publication[0]; }
+[[export, noinline]] global u32 read_recorded() { return recorded; }
+static void change(in u32 *p, in u32 v) { *p = v; }
+static u32 *save_private(in u32 *p) { private_slot = p; return p; }
+global u32 *private_table[1] = { &private_target };
+static const u32 *relay(in const u32 *p) { return p; }
+[[noinline]] static u32 inspect(in const u32 *p) { return *relay(p); }
+
 global u32 wp_escaped;
 global u32 wp_initialized_address;
 [[export]] global u32 *wp_address_table[1] = { &wp_initialized_address };
@@ -39,6 +61,17 @@ global u32 wp_local(in u32 value, in u32 ignored, out u32 other) {
 
 [[noinline]]
 global u32 wp_provider(in u32 value) {
+    if (*save_private(&inline_seed) != 19u32 || inspect(&private_seed) != 13u32) return 0u32;
+    if (*save_private(&local_seed) != 23u32) return 0u32;
+    struct publication saved = get_record();
+    *saved.address = value;
+    if (read_via_record() != value) return 0u32;
+    publish(&recorded);
+    *published() = value;
+    if (read_recorded() != value) return 0u32;
+    change(&modified, value);
+    if (modified != value) return 0u32;
+    private_slot = &private_target;
     wp_written[value & 1u32] = value;
     wp_local_storage = value;
     u32 other;

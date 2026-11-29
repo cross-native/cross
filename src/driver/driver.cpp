@@ -1503,20 +1503,6 @@ void internalize_whole_program(
     for (const auto& group : groups) {
         auto& module = *group->hir;
         auto& lowered = *group->lowered;
-        auto observable = mir::observable_object_addresses(lowered.managed, module);
-        const auto observe_address = [&](const data::AddressConstant& address) {
-            if (address.object) observable[address.object->value] = true;
-        };
-        for (const auto& storage : lowered.data.objects) {
-            if (storage.address) observe_address(*storage.address);
-            for (const auto& relocation : storage.relocations)
-                observe_address(relocation.address);
-        }
-        for (const auto& function : lowered.managed.functions)
-            for (const auto& value : function.values)
-                if (value.patch_initial_address) observe_address(*value.patch_initial_address);
-        for (const auto id : lowered.raw.object_references) observable[id] = true;
-
         for (auto& function : module.functions) {
             if (function.linkage != Linkage::Global || !function.definition ||
                 function.abi_explicit || function.naked ||
@@ -1535,11 +1521,10 @@ void internalize_whole_program(
                 exports.contains(object.link_symbol) ||
                 whole_program_exported(object))
                 continue;
-            if (!storage.used && !storage.retain) {
-                object.linkage = Linkage::Group;
-                storage.address_escapes = observable[object.id.value];
-            }
+            if (!storage.used && !storage.retain) object.linkage = Linkage::Group;
         }
+        if (group->options.tree_ccp && group->options.ipa_reference_addressable)
+            mir::find_invariant_objects(lowered.managed, module, lowered.raw, lowered.data);
     }
 }
 

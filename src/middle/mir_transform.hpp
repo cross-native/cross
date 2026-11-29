@@ -430,7 +430,10 @@ private:
 [[nodiscard]] bool fold_constant_object_reads(ManagedFunction& function,
                                               const hir::Module& hir_module,
                                               const ConstantObjects& objects,
-                                              const TargetInfo& target);
+                                              const TargetInfo& target,
+                                              std::span<const std::optional<hir::ObjectId>> arguments = {});
+void fold_private_object_reads(ManagedModule& module, const hir::Module& hir_module,
+                               const ConstantObjects& objects, const TargetInfo& target);
 
 // Shared identity-preserving cleanup used by CFG transforms after they make
 // one or more non-addressable blocks unreachable.

@@ -2423,7 +2423,7 @@ ConstantObjects::ConstantObjects(const hir::Module& hir_module,
             entity.visibility == hir::SymbolVisibility::Default &&
             options.position_independent && !options.pie &&
             options.semantic_interposition;
-        if (!object.read_only || !entity.definition || entity.weak ||
+        if ((!object.read_only && !object.invariant) || !entity.definition || entity.weak ||
             entity.alias_target || entity.weakref_target ||
             entity.fixed_address || entity.is_thread_local || preemptible ||
             qualified(qualified, entity.type)) {
@@ -2519,7 +2519,8 @@ std::optional<UInt128> ConstantObjects::read_scalar(
 bool fold_constant_object_reads(ManagedFunction& function,
                                 const hir::Module& hir_module,
                                 const ConstantObjects& objects,
-                                const TargetInfo& target) {
+                                const TargetInfo& target,
+                                std::span<const std::optional<hir::ObjectId>> arguments) {
     const AccessAnalysis analysis(function, hir_module, target);
     ValueReplacements replacements;
     std::unordered_set<std::uint32_t> removed;
@@ -2535,12 +2536,18 @@ bool fold_constant_object_reads(ManagedFunction& function,
                                   type.builtin >= BuiltinType::F32 &&
                                   type.builtin <= BuiltinType::Fptr;
             std::optional<UInt128> bits;
-            if (access && !access->address.index &&
-                access->address.base == Address::Base::Object) {
-                bits = objects.read_scalar(hir_module, load.type,
-                                           hir::ObjectId{access->address.id},
-                                           access->address.offset,
-                                           access->size);
+            if (access && !access->address.index) {
+                const auto& address = access->address;
+                std::optional<hir::ObjectId> object;
+                if (address.base == Address::Base::Object) {
+                    object = hir::ObjectId{address.id};
+                } else if (address.base == Address::Base::Value && !arguments.empty()) {
+                    const auto& base = function.values[address.id];
+                    if (base.kind == ValueKind::Parameter && base.parameter_index < arguments.size())
+                        object = arguments[base.parameter_index];
+                }
+                if (object)
+                    bits = objects.read_scalar(hir_module, load.type, *object, address.offset, access->size);
             }
             if (bits) {
                 ManagedValue constant;
@@ -2566,6 +2573,68 @@ bool fold_constant_object_reads(ManagedFunction& function,
     replacements.apply(function);
     remove_effectful_values(function, removed);
     return true;
+}
+
+namespace {
+
+std::unordered_set<std::string_view> alias_targets(const hir::Module& hir_module) {
+    std::unordered_set<std::string_view> targets;
+    for (const auto& function : hir_module.functions) {
+        if (function.alias_target) targets.insert(*function.alias_target);
+        if (function.weakref_target) targets.insert(*function.weakref_target);
+    }
+    for (const auto& object : hir_module.objects) {
+        if (object.alias_target) targets.insert(*object.alias_target);
+        if (object.weakref_target) targets.insert(*object.weakref_target);
+    }
+    return targets;
+}
+
+bool private_entry(const hir::Function& callee, const std::unordered_set<std::string_view>& aliases) {
+    return callee.abi_contract == hir::AbiContract::Dynamic && !callee.address_taken &&
+           callee.linkage != Linkage::Global && !callee.used && !callee.retain && !callee.weak &&
+           !callee.alias_target && !callee.weakref_target && callee.labels.empty() &&
+           !callee.section && !callee.fixed_address && !callee.variadic && !aliases.contains(callee.link_symbol);
+}
+
+} // namespace
+
+// The addresses common to all incoming calls of a private function. A
+// missing argument, a different address, or an external entry loses the fact.
+void fold_private_object_reads(ManagedModule& module, const hir::Module& hir_module,
+                               const ConstantObjects& objects, const TargetInfo& target) {
+    const auto aliases = alias_targets(hir_module);
+    using Arguments = std::vector<std::optional<hir::ObjectId>>;
+    std::unordered_map<std::uint32_t, Arguments> incoming;
+    for (const auto& caller : module.functions) {
+        for (const auto& block : caller.blocks) {
+            for (const auto id : block.values) {
+                const auto& call = caller.values[id.value];
+                if (call.kind != ValueKind::Call || !call.callee) continue;
+                const auto& callee = hir_module.function(*call.callee);
+                if (!private_entry(callee, aliases)) continue;
+                const auto [entry, first] = incoming.try_emplace(callee.id.value, callee.parameters.size());
+                for (std::size_t i = 0; i < callee.parameters.size(); ++i) {
+                    auto& common = entry->second[i];
+                    if (!first && !common) continue;
+                    std::optional<hir::ObjectId> object;
+                    if (callee.parameters[i].mode == ParameterMode::In && i < call.call_arguments.size() &&
+                        call.call_arguments[i].value) {
+                        const auto& value = caller.values[call.call_arguments[i].value->value];
+                        if (value.kind == ValueKind::GlobalAddress) object = value.object;
+                    }
+                    if (first) common = object;
+                    else if (common != object) common.reset();
+                }
+            }
+        }
+    }
+    for (auto& function : module.functions) {
+        const auto args = incoming.find(function.source.value);
+        if (args != incoming.end() && std::ranges::any_of(args->second,
+                [](const auto& object) { return object.has_value(); }))
+            (void)fold_constant_object_reads(function, hir_module, objects, target, args->second);
+    }
 }
 
 namespace {
@@ -2622,39 +2691,175 @@ bool only_stored_to(const ManagedFunction& function, const hir::Module& module,
 
 } // namespace
 
-std::vector<bool> observable_object_addresses(const ManagedModule& module,
-                                              const hir::Module& hir_module) {
-    std::vector<bool> observable(hir_module.objects.size());
+// Follow pointer values backwards from operations that can write through or
+// publish them. A private call connects actuals to formals and returns to
+// results. A named pointer cell connects every store to every load.
+void find_invariant_objects(const ManagedModule& module, const hir::Module& hir,
+                            const RawModule& raw, data::Module& data) {
+    using Node = std::size_t;
+    constexpr Node exposed = 0;
+    constexpr Node transported = 1;
+    const auto address = [](hir::ObjectId id) -> Node { return 2 + id.value; };
+    const auto contents = [&](hir::ObjectId id) { return hir.objects.size() + address(id); };
+    Node next = 2 + 2 * hir.objects.size();
+    struct FunctionNodes {
+        const ManagedFunction* body{};
+        Node values{}, slots{}, result{};
+    };
+    std::vector<FunctionNodes> nodes(hir.functions.size());
     for (const auto& function : module.functions) {
+        auto& frame = nodes[function.source.value];
+        frame.body = &function;
+        frame.values = next;
+        next += function.values.size();
+        frame.slots = next;
+        next += function.slots.size();
+        frame.result = next++;
+    }
+    // A node depends on the pointer values that could reach it. Walk these
+    // edges from possible writes/escapes and from calls, returns and stores.
+    std::vector<std::vector<Node>> sources(next);
+    const auto aliases = alias_targets(hir);
+    const auto observe = [&](Node node) { sources[exposed].push_back(node); };
+    const auto take_address = [&](hir::ObjectId id, Node use) {
+        sources[use].push_back(address(id));
+    };
+    for (const auto& object : data.objects) {
+        const auto& entity = hir.object(object.source);
+        if (!entity.definition || entity.linkage == Linkage::Global || entity.weak ||
+            entity.fixed_address || entity.section || entity.alias_target || entity.weakref_target ||
+            object.used || object.retain || entity.provides_storage ||
+            aliases.contains(entity.link_symbol) || volatile_storage(hir, entity.type)) {
+            observe(contents(object.source));
+            observe(address(object.source));
+        }
+        const auto relocation = [&](const data::AddressConstant& value) {
+            if (value.object) {
+                take_address(*value.object, contents(object.source));
+                take_address(*value.object, transported);
+                observe(contents(*value.object));
+            }
+        };
+        if (object.address) relocation(*object.address);
+        for (const auto& entry : object.relocations) relocation(entry.address);
+    }
+    const auto observe_storage = [&](hir::ObjectId id) {
+        observe(contents(id));
+        observe(address(id));
+    };
+    for (const auto id : raw.object_references) observe_storage({id});
+    for (const auto id : raw.object_definitions) observe_storage({id});
+    for (const auto id : module.object_definitions) observe_storage({id});
+    const auto private_body = [&](hir::FunctionId id) {
+        const auto& entity = hir.function(id);
+        return nodes[id.value].body && private_entry(entity, aliases);
+    };
+    for (const auto& function : module.functions) {
+        const auto& frame = nodes[function.source.value];
+        for (const auto& slot : function.slots)
+            if (slot.live_on_return || slot.physical_location || slot.is_volatile) observe(frame.slots + slot.id.value);
+        // An access through the address of a named cell is still a use of
+        // that cell. If its address travels further, expose its contents.
+        std::vector<std::optional<Node>> cells(function.values.size());
+        for (const auto& value : function.values) {
+            auto& cell = cells[value.id.value];
+            if (value.kind == ValueKind::GlobalAddress) cell = contents(*value.object);
+            else if (value.kind == ValueKind::SlotAddress) cell = frame.slots + value.slot->value;
+            else if ((value.kind == ValueKind::IndexedAddress ||
+                      (value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret &&
+                       pointer_type(hir, value.type))) && !value.operands.empty())
+                cell = cells[value.operands.front().value];
+        }
         const UseLists uses(function);
         for (const auto& value : function.values) {
-            if (value.kind != ValueKind::GlobalAddress || observable[value.object->value])
+            const auto node = frame.values + value.id.value;
+            if (value.patch_sink) observe_storage(value.patch_sink->object);
+            if (value.patch_initial_address && value.patch_initial_address->object)
+                observe_storage(*value.patch_initial_address->object);
+            if (value.kind == ValueKind::GlobalStore) observe(address(*value.object));
+            if (value.kind == ValueKind::Call) {
+                for (const auto& arg : value.call_arguments)
+                    if (arg.cell) observe(frame.slots + arg.cell->value);
+            }
+            if (!pointer_type(hir, value.type)) {
+                // A whole-record load can carry an address in its bytes.
+                if (value.kind == ValueKind::GlobalLoad) observe(contents(*value.object));
+                if (value.kind == ValueKind::Load) observe(frame.slots + value.slot->value);
                 continue;
-            std::vector<ValueId> pending{value.id};
-            while (!pending.empty() && !observable[value.object->value]) {
-                const auto id = pending.back();
-                pending.pop_back();
-                for (const auto& use : uses.uses(id)) {
-                    if (use.kind == UseKind::Operand && use.user) {
-                        const auto& user = function.values[use.user->value];
-                        if (derives_object_address(hir_module, user, use)) {
-                            pending.push_back(*use.user);
-                            continue;
-                        }
-                        if (use.index == 0 &&
-                            (user.kind == ValueKind::PointerLoad ||
-                             user.kind == ValueKind::PointerStore ||
-                             user.kind == ValueKind::IndexedLoad ||
-                             user.kind == ValueKind::Atomic))
-                            continue;
-                    }
-                    observable[value.object->value] = true;
-                    break;
+            }
+            if (value.kind == ValueKind::GlobalAddress) take_address(*value.object, node);
+            if (value.kind == ValueKind::GlobalLoad) sources[node].push_back(contents(*value.object));
+            if (value.kind == ValueKind::Load) sources[node].push_back(frame.slots + value.slot->value);
+            if (value.kind == ValueKind::Call && value.callee && private_body(*value.callee))
+                sources[node].push_back(nodes[value.callee->value].result);
+            for (const auto& use : uses.uses(value.id)) {
+                const auto cell = cells[value.id.value];
+                if (!use.user) {
+                    if (cell) observe(*cell);
+                    const auto kind = function.blocks[use.block.value].terminator.kind;
+                    const bool private_result = kind == TerminatorKind::Return && private_body(function.source);
+                    sources[private_result ? frame.result : exposed].push_back(node);
+                    if (private_result) sources[transported].push_back(node);
+                    continue;
                 }
+                const auto& user = function.values[use.user->value];
+                const bool loads = use.index == 0 &&
+                    (user.kind == ValueKind::PointerLoad || user.kind == ValueKind::IndexedLoad);
+                const bool derives = derives_object_address(hir, user, use);
+                if (cell && loads)
+                    sources[pointer_type(hir, user.type) ? frame.values + user.id.value : exposed].push_back(*cell);
+                else if (cell && !(derives && cells[user.id.value] == cell) &&
+                         !(use.index == 0 && user.kind == ValueKind::PointerStore))
+                    observe(*cell);
+                if (user.kind == ValueKind::Call && user.callee && private_body(*user.callee)) {
+                    // Direct call operands duplicate the argument list.
+                    if (use.kind == UseKind::Operand) continue;
+                    const auto& callee = nodes[user.callee->value];
+                    if (use.index < callee.body->parameters.size()) {
+                        sources[callee.values + callee.body->parameters[use.index].value].push_back(node);
+                        sources[transported].push_back(node);
+                        continue;
+                    }
+                }
+                if (loads) continue;
+                Node destination = exposed;
+                if (derives || user.kind == ValueKind::Phi ||
+                    (user.kind == ValueKind::Select && use.index != 0))
+                    destination = frame.values + user.id.value;
+                else if (user.kind == ValueKind::PointerStore && use.index == 1 && !user.is_volatile_access)
+                    destination = cells[user.operands[0].value].value_or(exposed);
+                else if (user.kind == ValueKind::GlobalStore && !user.is_volatile_access)
+                    destination = contents(*user.object);
+                else if (user.kind == ValueKind::Store && !user.is_volatile_access)
+                    destination = frame.slots + user.slot->value;
+                if (destination != exposed && (user.kind == ValueKind::PointerStore ||
+                    user.kind == ValueKind::GlobalStore || user.kind == ValueKind::Store))
+                    sources[transported].push_back(node);
+                sources[destination].push_back(node);
             }
         }
     }
-    return observable;
+    const auto reachable = [&](Node root) {
+        std::vector<bool> seen(next);
+        std::vector<Node> pending{root};
+        seen[root] = true;
+        while (!pending.empty()) {
+            const auto use = pending.back();
+            pending.pop_back();
+            for (const auto source : sources[use]) {
+                if (seen[source]) continue;
+                seen[source] = true;
+                pending.push_back(source);
+            }
+        }
+        return seen;
+    };
+    const auto unsafe = reachable(exposed);
+    const auto carried = reachable(transported);
+    for (auto& object : data.objects) {
+        const auto node = address(object.source);
+        object.invariant = carried[node] && !unsafe[node];
+    }
 }
 
 bool discard_write_only_objects(ManagedModule& module,
@@ -2662,15 +2867,7 @@ bool discard_write_only_objects(ManagedModule& module,
                                 data::Module& data_module,
                                 const RawModule& raw_module,
                                 const CompilerOptions& options) {
-    std::unordered_set<std::string_view> targets;
-    for (const auto& function : hir_module.functions) {
-        if (function.alias_target) targets.insert(*function.alias_target);
-        if (function.weakref_target) targets.insert(*function.weakref_target);
-    }
-    for (const auto& object : hir_module.objects) {
-        if (object.alias_target) targets.insert(*object.alias_target);
-        if (object.weakref_target) targets.insert(*object.weakref_target);
-    }
+    const auto targets = alias_targets(hir_module);
     std::vector<bool> kept(hir_module.objects.size(), true);
     for (const auto& object : data_module.objects) {
         const auto& entity = hir_module.object(object.source);
@@ -2679,7 +2876,7 @@ bool discard_write_only_objects(ManagedModule& module,
             object.initializer == data::InitializerKind::Uninitialized ||
             entity.linkage == Linkage::Global || entity.weak ||
             entity.section || entity.alias_target || entity.weakref_target ||
-            entity.fixed_address || object.used || object.retain || object.address_escapes ||
+            entity.fixed_address || object.used || object.retain ||
             targets.contains(entity.link_symbol) ||
             module.object_definitions.contains(object.source.value) ||
             raw_module.object_definitions.contains(object.source.value) ||

@@ -564,9 +564,8 @@ void discard_unreferenced_functions(ManagedModule& module,
 
 struct RawModule;
 
-// Objects with addresses used for more than in-place memory access.
-[[nodiscard]] std::vector<bool> observable_object_addresses(
-    const ManagedModule& module, const hir::Module& hir_module);
+void find_invariant_objects(const ManagedModule& module, const hir::Module& hir,
+                            const RawModule& raw, data::Module& data);
 
 // Once no later pass adds a reference, removes the internal objects that no
 // emitted code reads, with their stores, from Data IR, and marks them

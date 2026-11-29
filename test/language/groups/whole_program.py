@@ -103,6 +103,9 @@ single = run(cc, *compile_flags, *whole, "-S", "--print-call-interfaces",
 asm = (work / "whole.s").read_text()
 assert not re.search(r'(?m)^\s*\.globl\s+"?wp_local"?\s*$', asm), asm[:1200]
 assert re.search(r'(?m)^"?wp_local"?:', asm), asm[:1200]
+# A private call that survives inlining reads the common constant object.
+helper = re.search(r'(?ms)^"?(__cross_static_\w+_inspect)"?:\n(.*?)^\.size ', asm)
+assert helper and re.search(r'(?<![\w.])(?:13|0xd)(?![\w.])', helper[2]), helper and helper[2]
 run(assembler, *flags, "whole.s", "-o", "whole.o")
 named = run(cc, *compile_flags, *whole, "-c", "--print-call-interfaces",
             f"left={provider}", f"right={caller}", "-o", "named.o")
@@ -119,8 +122,10 @@ for obj, log, expected_public in (("whole.o", single.stderr, public),
     for name in {"wp_local", "wp_local_storage", "wp_indirect", "wp_escaped",
                  "wp_initialized_address"} | (boundary - expected_public):
         assert table.get(name) == "LOCAL", (obj, name, table.get(name))
-    for name in ("wp_unused", "wp_written", "wp_inline", "wp_constant"):
+    for name in ("wp_unused", "wp_written", "wp_inline", "wp_constant",
+                 "inline_seed", "private_slot", "private_target", "private_table"):
         assert name not in table, (obj, name)
+    assert not any("local_seed" in name for name in table), obj
     interfaces = {name: mode for name, mode in re.findall(
         r"(?m)^call-interface\t([^\t]+)\t([^\t]+)", log)}
     assert interfaces.get("wp_local") == "private", interfaces
