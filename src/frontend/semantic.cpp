@@ -1196,7 +1196,18 @@ std::vector<GenericArgumentKey> generic_argument_keys(
     return result;
 }
 
-struct GenericExpansionState {
+struct FunctionBindings {
+    std::vector<NameKey> locals;
+    std::vector<std::pair<NameKey, TypePtr>> local_types;
+};
+
+struct FunctionLocalDeclarations {
+    FunctionBindings bindings;
+    std::vector<VariableDecl*> declarations;
+    NameMap<VariableDecl*> named;
+};
+
+struct GenericExpansionState : FunctionBindings {
     enum class RecordPreparation { Preparing, Prepared, Failed };
     struct Instance {
         const FunctionDecl* generic{};
@@ -1223,8 +1234,9 @@ struct GenericExpansionState {
     unsigned depth{};
     GenericPointerResolver pointer_resolver;
     GenericAbiCanonicalizer canonical_abi;
-    std::vector<NameKey> locals;
-    std::vector<std::pair<NameKey, TypePtr>> local_types;
+    const FunctionBindings* record_bindings{};
+    const FunctionBindings& bindings() const { return record_bindings ? *record_bindings : *this; }
+    std::unordered_map<const FunctionDecl*, std::shared_ptr<FunctionLocalDeclarations>> record_owners;
     std::unordered_map<NominalTypeKey, RecordPreparation, NominalTypeKeyHash> required_records;
     std::unordered_map<NominalTypeKey, RecordPreparation, NominalTypeKeyHash> required_record_alignments;
     // Shared by every record preparation of this expansion.
@@ -1238,6 +1250,21 @@ struct GenericExpansionState {
     std::optional<std::uint64_t> resource_epoch;
     bool resource_failed(const Program& program) const {
         return resource_epoch && *resource_epoch != program.evaluation_resource_errors;
+    }
+};
+
+// Reentrant preparation selects the declaring scope and restores the requester's
+// bindings, including any temporary prototype parameters.
+struct ScopedGenericBindings {
+    GenericExpansionState& state;
+    FunctionBindings saved;
+    const FunctionBindings* previous;
+    explicit ScopedGenericBindings(GenericExpansionState& state, const FunctionBindings* bindings = nullptr)
+        : state(state), saved(std::exchange(static_cast<FunctionBindings&>(state), {})),
+          previous(std::exchange(state.record_bindings, bindings)) {}
+    ~ScopedGenericBindings() {
+        static_cast<FunctionBindings&>(state) = std::move(saved);
+        state.record_bindings = previous;
     }
 };
 
@@ -2135,6 +2162,12 @@ EvaluationTask<void> rewrite_generic_type_bounds_async(TypePtr type, const Funct
         // Prototype cells have exact parser identities, including nested
         // callbacks. They provide types for unevaluated operands, never values
         // for fixed-bound proofs or names in the surrounding function body.
+        std::optional<ScopedGenericBindings> prototype;
+        if (state.record_bindings && !type->function->parameters.empty()) {
+            const auto* owner = state.record_bindings;
+            prototype.emplace(state);
+            static_cast<FunctionBindings&>(state) = *owner;
+        }
         struct RestorePrototypeTypes {
             GenericExpansionState& state;
             std::size_t names, types;
@@ -2171,7 +2204,7 @@ EvaluationTask<void> rewrite_generic_type_bounds_async(TypePtr type, const Funct
         if (type->element->kind != Type::Kind::Generic)
             (void)(co_await resolve_vector_bound_async(program, type, diagnostics,
                 program.evaluation_size_of, program.evaluation_align_of,
-                caller ? caller->source_namespace : std::string_view{}, caller, state.local_types,
+                caller ? caller->source_namespace : std::string_view{}, caller, state.bindings().local_types,
                 caller && evaluation_only(*caller) ? EvaluationIntegerContext::StagedDefinition
                                                    : EvaluationIntegerContext::Definition));
     }
@@ -2184,7 +2217,7 @@ EvaluationTask<void> rewrite_generic_type_bounds_async(TypePtr type, const Funct
         }
         (void)(co_await resolve_alignment_requests_async(program, type, diagnostics,
             program.evaluation_size_of, program.evaluation_align_of,
-            caller ? caller->source_namespace : std::string_view{}, caller, state.local_types,
+            caller ? caller->source_namespace : std::string_view{}, caller, state.bindings().local_types,
             caller && evaluation_only(*caller) ? EvaluationIntegerContext::StagedDefinition
                                                : EvaluationIntegerContext::Definition));
     }
@@ -2198,7 +2231,7 @@ EvaluationTask<void> rewrite_generic_type_bounds_async(TypePtr type, const Funct
     const auto bound_expression = type->array_bound;
     const auto result = co_await evaluate_target_integer_requirement_async(program, *bound_expression, diagnostics,
         program.evaluation_size_of, program.evaluation_align_of,
-        caller ? caller->source_namespace : std::string_view{}, caller, state.local_types,
+        caller ? caller->source_namespace : std::string_view{}, caller, state.bindings().local_types,
         caller && evaluation_only(*caller) ? EvaluationIntegerContext::StagedDefinition
                                            : EvaluationIntegerContext::Definition);
     if (result.status == EvaluationIntegerResult::Status::ContextUnavailable) {
@@ -2212,7 +2245,8 @@ EvaluationTask<void> rewrite_generic_type_bounds_async(TypePtr type, const Funct
     }
 }
 
-void collect_function_types(const FunctionDecl& function, GenericExpansionState& state) {
+void collect_function_types(const FunctionDecl& function, FunctionBindings& state,
+                            FunctionLocalDeclarations* declarations = nullptr) {
     for (const auto& parameter : function.parameters) {
         state.locals.push_back(name_key(parameter));
         state.local_types.emplace_back(name_key(parameter), parameter.type);
@@ -2228,36 +2262,35 @@ void collect_function_types(const FunctionDecl& function, GenericExpansionState&
         const auto& statement = *pending.back();
         pending.pop_back();
         if (statement.declaration) {
+            if (declarations) {
+                declarations->declarations.push_back(statement.declaration.get());
+                declarations->named.emplace(name_key(*statement.declaration), statement.declaration.get());
+            }
             state.locals.push_back(name_key(*statement.declaration));
             state.local_types.emplace_back(name_key(*statement.declaration), statement.declaration->type);
         }
         if (statement.second) pending.push_back(statement.second.get());
-        if (statement.first) pending.push_back(statement.first.get());
         for (auto child = statement.statements.rbegin(); child != statement.statements.rend(); ++child)
             pending.push_back(child->get());
+        if (statement.first) pending.push_back(statement.first.get());
     }
 }
 
+std::shared_ptr<FunctionLocalDeclarations> record_owner_declarations(
+    GenericExpansionState& state, const FunctionDecl& function) {
+    auto& entry = state.record_owners[&function];
+    if (!entry) {
+        entry = std::make_shared<FunctionLocalDeclarations>();
+        collect_function_types(function, entry->bindings, entry.get());
+    }
+    return entry;
+}
+
 EvaluationTask<void> prepare_generic_local_types_async(FunctionDecl& function, Program& program, Diagnostics& diagnostics,
-    GenericExpansionState& state, std::string_view mangling, const RecordDecl* consumer = nullptr) {
+    GenericExpansionState& state, std::string_view mangling, const FunctionLocalDeclarations& owner,
+    const RecordDecl* consumer = nullptr) {
     GenericResourceFrame resource_frame(state, program);
     if (state.resource_failed(program)) co_return;
-    std::vector<VariableDecl*> declarations;
-    NameMap<VariableDecl*> locals;
-    std::vector<const Statement*> pending;
-    if (function.body) pending.push_back(function.body.get());
-    while (!pending.empty()) {
-        const auto& statement = *pending.back();
-        pending.pop_back();
-        if (statement.declaration) {
-            declarations.push_back(statement.declaration.get());
-            locals.emplace(name_key(*statement.declaration), statement.declaration.get());
-        }
-        if (statement.second) pending.push_back(statement.second.get());
-        for (auto child = statement.statements.rbegin(); child != statement.statements.rend(); ++child)
-            pending.push_back(child->get());
-        if (statement.first) pending.push_back(statement.first.get());
-    }
     std::unordered_set<const VariableDecl*> prepared;
     std::unordered_set<const Type*> visited_types;
     std::function<EvaluationTask<void>(VariableDecl&)> prepare;
@@ -2281,10 +2314,10 @@ EvaluationTask<void> prepare_generic_local_types_async(FunctionDecl& function, P
     expression = [&](const Expr* value) -> EvaluationTask<void> {
         if (!value || state.resource_failed(program)) co_return;
         if (value->kind == Expr::Kind::Name) {
-            if (const auto found = locals.find(name_key(*value)); found != locals.end()) co_await prepare(*found->second);
+            if (const auto found = owner.named.find(name_key(*value)); found != owner.named.end()) co_await prepare(*found->second);
             else {
                 TypePtr binding;
-                for (const auto& [name, candidate] : state.local_types)
+                for (const auto& [name, candidate] : state.bindings().local_types)
                     if (name == name_key(*value)) { binding = candidate; break; }
                 if (binding) {
                     co_await type(binding);
@@ -2339,7 +2372,7 @@ EvaluationTask<void> prepare_generic_local_types_async(FunctionDecl& function, P
         }
     };
     if (!consumer) {
-        for (auto* declaration : declarations) co_await prepare(*declaration);
+        for (auto* declaration : owner.declarations) co_await prepare(*declaration);
     } else {
         // A record needs only its actual lexical dependencies, not a later
         // local whose initializer may itself query this record. Snapshot roots
@@ -2397,28 +2430,16 @@ EvaluationTask<bool> prepare_generic_record_async(NominalTypeKey key, Program& p
     if (location.file) context.source_unit = location.file->source_unit_at(location.line);
     // A reached record's expressions carry their lexical bindings. Do not let
     // the function that happened to request its layout shadow those bindings.
-    auto saved_locals = std::move(state.locals);
-    auto saved_local_types = std::move(state.local_types);
-    struct RestoreLocalTypes {
-        GenericExpansionState& state;
-        decltype(GenericExpansionState::locals) locals;
-        decltype(GenericExpansionState::local_types) types;
-        ~RestoreLocalTypes() {
-            state.locals = std::move(locals);
-            state.local_types = std::move(types);
-        }
-    } restore{state, std::move(saved_locals), std::move(saved_local_types)};
-    state.locals.clear();
-    state.local_types.clear();
     auto* owner = key.identity ? lexical_function(program, key.identity->function_scope) : nullptr;
-    if (owner) collect_function_types(*owner, state);
+    const auto declarations = owner ? record_owner_declarations(state, *owner) : nullptr;
+    ScopedGenericBindings bindings{state, declarations ? &declarations->bindings : nullptr};
     auto* caller = owner ? owner : &context;
     // Record requirements may query an alias-expanded local array type before
     // ordinary function rewriting reaches it. Prepare those exact lexical
     // types with their owner, retaining missing-context dependencies rather
     // than sending an unowned array to the target's layout service.
     if (owner) {
-        co_await prepare_generic_local_types_async(*owner, program, diagnostics, state, mangling, &program.records[index]);
+        co_await prepare_generic_local_types_async(*owner, program, diagnostics, state, mangling, *declarations, &program.records[index]);
     }
     const auto rewrite_attribute = [&](std::optional<std::size_t> member, std::size_t attribute) -> EvaluationTask<void> {
         if (state.resource_failed(program)) co_return;
@@ -2753,6 +2774,7 @@ EvaluationTask<void> rewrite_generic_statement_async(
                 co_await normalize_automatic_array_bound_async(*statement.declaration, caller, program,
                     diagnostics, state.local_types);
             state.local_types.back().second = statement.declaration->type;
+            state.record_owners.erase(caller);
         }
         if (statement.declaration->initializer) {
             co_await rewrite_generic_expr_async(statement.declaration->initializer, caller,
@@ -2815,17 +2837,7 @@ EvaluationTask<void> rewrite_generic_function_async(FunctionDecl& function, Prog
         }
     }
     const auto errors_before_bounds = diagnostics.errors();
-    struct RestoreBindings {
-        GenericExpansionState& state;
-        decltype(GenericExpansionState::locals) locals;
-        decltype(GenericExpansionState::local_types) types;
-        ~RestoreBindings() {
-            state.locals = std::move(locals);
-            state.local_types = std::move(types);
-        }
-    } restore_bindings{state, std::move(state.locals), std::move(state.local_types)};
-    state.locals.clear();
-    state.local_types.clear();
+    ScopedGenericBindings restore_bindings{state};
     auto header_binding_count = function.parameters.size();
     for (const auto& attribute : function.attributes)
         header_binding_count += attribute.variadic_bindings.size();
@@ -2833,11 +2845,12 @@ EvaluationTask<void> rewrite_generic_function_async(FunctionDecl& function, Prog
     // declarations' types (never values) to required layout operands, even in
     // unused typedef constraints. This does not make later or unrelated
     // same-spelled declarations visible to an earlier use.
-    collect_function_types(function, state);
+    const auto declarations = record_owner_declarations(state, function);
+    static_cast<FunctionBindings&>(state) = declarations->bindings;
     // Typedef requirements can query earlier locals. Their alias-expanded
     // types are distinct graphs, so prepare those exact declaration types
     // before a required layout query can reach a context-free target service.
-    co_await prepare_generic_local_types_async(function, program, diagnostics, state, mangling);
+    co_await prepare_generic_local_types_async(function, program, diagnostics, state, mangling, *declarations);
     // Record bounds may query an earlier initializer-inferred local. Prepare
     // those lexical extents first, then records before ordinary expression
     // deduction can project their members. Invocation-private record views
@@ -2870,6 +2883,7 @@ EvaluationTask<void> rewrite_generic_function_async(FunctionDecl& function, Prog
     // Translation-only bodies have no emitted storage. Keep their declarations
     // for source validation and reached sandbox checks; lifting them would force
     // invocation-dependent initializers outside the expansion that owns them.
+    state.record_owners.erase(&function);
     if (function.body && !state.expansion_evaluation && !evaluation_only(function))
         lift_static_locals(program, function);
     // Function attributes contain required expressions too. Rewrite after
@@ -3145,8 +3159,8 @@ EvaluationTask<void> rewrite_generic_expr_async(std::unique_ptr<Expr>& expressio
     auto* designator = address_use ? expression.get()
         : expression->kind == Expr::Kind::Call ? expression->left.get() : nullptr;
     if (!designator || designator->kind != Expr::Kind::Name) co_return;
-    if (std::find(state.locals.begin(), state.locals.end(),
-                  name_key(*designator)) != state.locals.end()) {
+    if (std::find(state.bindings().locals.begin(), state.bindings().locals.end(),
+                  name_key(*designator)) != state.bindings().locals.end()) {
         if (!expression->generic_arguments.empty())
             diagnostics.error(expression->location,
                 "generic arguments applied to non-generic local value '" + designator->text + "'");
@@ -3361,17 +3375,7 @@ EvaluationTask<bool> prepare_generic_object_async(ObjectDecl& object, Program& p
     state.prepared_objects.emplace(&object, false);
     const auto errors = diagnostics.errors();
     auto* owner = object_lexical_function(program, object);
-    struct RestoreBindings {
-        GenericExpansionState& state;
-        decltype(GenericExpansionState::locals) locals;
-        decltype(GenericExpansionState::local_types) types;
-        ~RestoreBindings() {
-            state.locals = std::move(locals);
-            state.local_types = std::move(types);
-        }
-    } restore_bindings{state, std::move(state.locals), std::move(state.local_types)};
-    state.locals.clear();
-    state.local_types.clear();
+    ScopedGenericBindings restore_bindings{state};
     if (owner) collect_function_types(*owner, state);
     FunctionDecl type_context;
     type_context.source_namespace = namespace_prefix(object.name);
@@ -5226,8 +5230,8 @@ TypePtr infer_generic_actual_step(const Expr& expression,
         if (expression.name_context && expression.name_context->label_address)
             return builtin_type(BuiltinType::Label);
         const auto key = name_key(expression);
-        for (auto entry = state.local_types.rbegin();
-             entry != state.local_types.rend(); ++entry)
+        for (auto entry = state.bindings().local_types.rbegin();
+             entry != state.bindings().local_types.rend(); ++entry)
             if (entry->first == key) return adjusted(entry->second);
         if (const auto* object = resolve_object(program, caller, expression))
             return adjusted(object->type);
@@ -9455,18 +9459,31 @@ public:
         }
     }
 
+    struct LayoutBindings {
+        Evaluator& evaluator;
+        const FunctionDecl* owner;
+        LayoutBindings* previous;
+        FunctionBindings storage;
+        LayoutBindings(Evaluator& evaluator, const FunctionDecl* owner)
+            : evaluator(evaluator), owner(owner), previous(evaluator.layout_bindings_) {
+            if (!previous || previous->owner != owner) {
+                if (owner) collect_function_types(*owner, storage);
+                evaluator.layout_bindings_ = this;
+            }
+        }
+        ~LayoutBindings() { evaluator.layout_bindings_ = previous; }
+    };
+
     EvaluationTask<Preparation> prepare_layout_async(const TypePtr& type, EvaluationLayoutKind kind) {
         if (!type) co_return Preparation::Ready;
         if (!type->alignment_requests.empty()) {
-            GenericExpansionState bindings;
-            if (current_function_) collect_function_types(*current_function_, bindings);
-            const auto prepared = co_await prepare_alignment_requests_async(type, bindings.local_types);
+            LayoutBindings scope{*this, current_function_};
+            const auto prepared = co_await prepare_alignment_requests_async(type, layout_bindings_->storage.local_types);
             if (prepared != Preparation::Ready) co_return prepared;
         }
         if (type->kind == Type::Kind::Vector) {
-            GenericExpansionState bindings;
-            if (current_function_) collect_function_types(*current_function_, bindings);
-            co_return co_await prepare_vector_extent_async(type, bindings.local_types);
+            LayoutBindings scope{*this, current_function_};
+            co_return co_await prepare_vector_extent_async(type, layout_bindings_->storage.local_types);
         }
         if (type->kind == Type::Kind::Array) {
             const auto element = co_await prepare_layout_async(type->element, kind);
@@ -9476,10 +9493,9 @@ public:
                 fail(type->array_bound->location, "fixed array bound depends on its own layout");
                 co_return Preparation::Invalid;
             }
-            GenericExpansionState bindings;
-            if (current_function_) collect_function_types(*current_function_, bindings);
+            LayoutBindings scope{*this, current_function_};
             bool needs_context{};
-            const auto value = co_await probe_integer_async(*type->array_bound, bindings.local_types,
+            const auto value = co_await probe_integer_async(*type->array_bound, layout_bindings_->storage.local_types,
                 validation_phase_ == SourceValidationPhase::Definition ? &needs_context : nullptr, true);
             preparing_type_bounds_.erase(type.get());
             if (needs_context) {
@@ -9541,8 +9557,7 @@ public:
             std::string name_space;
             ~Restore() { evaluator.current_function_ = function; evaluator.current_namespace_ = std::move(name_space); }
         } restore{*this, previous_function, std::move(previous_namespace)};
-        GenericExpansionState bindings;
-        collect_function_types(*owner, bindings);
+        LayoutBindings scope{*this, owner};
         bool deferred{};
         const auto accept = [&](Preparation result) {
             if (result == Preparation::Deferred) deferred = true;
@@ -9553,10 +9568,10 @@ public:
             if (!accept(co_await prepare_layout_async(type, EvaluationLayoutKind::Alignment))) co_return state;
         } else {
             if (!accept(co_await prepare_record_attributes_async(record.definition->attributes,
-                    "a record definition", bindings.local_types))) co_return state;
+                    "a record definition", layout_bindings_->storage.local_types))) co_return state;
             for (auto& member : record.definition->members)
                 if (!accept(co_await prepare_record_attributes_async(member.attributes,
-                        "a record member", bindings.local_types))) co_return state;
+                        "a record member", layout_bindings_->storage.local_types))) co_return state;
         }
         for (auto& member : record.definition->members) {
             const auto prepared = co_await prepare_layout_async(member.type, kind);
@@ -9570,7 +9585,7 @@ public:
             }
             if (kind == EvaluationLayoutKind::Alignment || !member.bit_width) continue;
             bool needs_context{};
-            const auto value = co_await probe_integer_async(*member.bit_width, bindings.local_types,
+            const auto value = co_await probe_integer_async(*member.bit_width, layout_bindings_->storage.local_types,
                 validation_phase_ == SourceValidationPhase::Definition ? &needs_context : nullptr, true);
             if (needs_context) { deferred = true; continue; }
             if (!value) {
@@ -9662,8 +9677,9 @@ public:
 
     EvaluationTask<bool> prepare_bound_types_async(const FunctionDecl& function, SourceValidationPhase phase) {
         if (!evaluation_only(function) || !function.generic_parameters.empty()) co_return true;
-        GenericExpansionState bindings;
-        collect_function_types(function, bindings);
+        LayoutBindings scope{*this, &function};
+        // Nested prototypes add bindings only to this traversal.
+        auto bindings = layout_bindings_->storage;
         std::unordered_map<const Type*, VariableDecl*> inferred_arrays;
         // A compound literal's omitted bound is prepared like a declaration's.
         std::vector<std::unique_ptr<VariableDecl>> literals;
@@ -9999,11 +10015,9 @@ public:
             // publishes its record copies into the source declaration table.
             for (const auto& [key, view] : *record_views_) {
                 if (!key.identity || key.identity->function_scope != function.function_scope) continue;
-                for (auto& record : program_.records)
-                    if (record.complete && record.nominal_key() == key) {
-                        record = copy_evaluation_declaration(*view.definition);
-                        break;
-                    }
+                const auto position = program_.record_index.declaration(program_, key);
+                if (position && program_.records[*position].complete)
+                    program_.records[*position] = copy_evaluation_declaration(*view.definition);
             }
         }
         validation_phase_ = previous_phase;
@@ -18381,6 +18395,7 @@ private:
     std::function<std::shared_ptr<const RecordDecl>(const NominalTypeKey&)>
         previous_record_query_, inherited_record_query_;
     ContinuationQuery<bool(const TypePtr&, EvaluationLayoutKind)> previous_layout_preparation_;
+    LayoutBindings* layout_bindings_{};
     std::shared_ptr<RecordViews> record_views_{std::make_shared<RecordViews>()};
     RecordSourceProofs record_source_proofs_;
     std::shared_ptr<const EvaluationLayoutScopeIdentity> layout_scope_{
@@ -19429,7 +19444,7 @@ EvaluationTask<void> prepare_generic_inferred_array_async(VariableDecl& declarat
     // expansion. Invocation-owned declarations were prepared by the evaluator.
     if (state.invocation_owner == &caller) co_return;
     const auto errors = diagnostics.errors();
-    (void)(co_await prepare_inferred_array_async(declaration, program, state.local_types,
+    (void)(co_await prepare_inferred_array_async(declaration, program, state.bindings().local_types,
         [&](const Expr& source, std::span<const std::pair<NameKey, TypePtr>> types,
             const TypePtr&) -> EvaluationTask<SourceConstantProbe> {
             const auto proof = co_await evaluate_target_integer_requirement_async(program, source, diagnostics,
@@ -19528,11 +19543,11 @@ EvaluationTask<bool> normalize_generic_arguments_async(std::span<const GenericPa
             EvaluationGenericValueResult result;
             if (program.evaluation_generic_value) {
                 const auto query = program.evaluation_generic_value;
-                result = co_await query.async(*argument.value, value_type, diagnostics, caller, state.local_types, context);
+                result = co_await query.async(*argument.value, value_type, diagnostics, caller, state.bindings().local_types, context);
             } else {
                 Evaluator evaluator(program, diagnostics, caller);
                 result = co_await evaluator.generic_value_requirement_async(*argument.value, value_type,
-                    diagnostics, caller, state.local_types, context);
+                    diagnostics, caller, state.bindings().local_types, context);
             }
             if (result.status == EvaluationGenericValueResult::Status::ContextUnavailable && context_dependent) {
                 *context_dependent = true;
@@ -19555,7 +19570,7 @@ EvaluationTask<bool> normalize_generic_arguments_async(std::span<const GenericPa
         if (value_type->kind == Type::Kind::Pointer && state.pointer_resolver) {
             lift_pointer_argument_strings(program, argument.value, caller);
             if (!(co_await state.pointer_resolver.async(argument.value, value_type, caller,
-                                         state.locals))) co_return false;
+                                         state.bindings().locals))) co_return false;
             values.emplace(name_key(parameter), argument.value.get());
             continue;
         }
@@ -22846,14 +22861,9 @@ struct ExpansionSemantics::Impl {
             struct Restore {
                 GenericExpansionState& state;
                 const FunctionDecl* previous;
-                decltype(GenericExpansionState::locals) locals;
-                decltype(GenericExpansionState::local_types) local_types;
-                ~Restore() {
-                    state.locals = std::move(locals);
-                    state.local_types = std::move(local_types);
-                    state.invocation_owner = previous;
-                }
-            } restore{state, state.invocation_owner, std::move(state.locals), std::move(state.local_types)};
+                ~Restore() { state.invocation_owner = previous; }
+            } restore{state, state.invocation_owner};
+            ScopedGenericBindings restore_bindings{state};
             state.invocation_owner = caller;
             state.local_types.assign(types.begin(), types.end());
             state.locals.clear();
@@ -22878,17 +22888,7 @@ struct ExpansionSemantics::Impl {
             } pop{active_enumerations, position.declaration};
             // A nested enum dependency must not inherit an outer function's
             // automatic-name classification while preparing generic arguments.
-            struct RestoreLocals {
-                GenericExpansionState& state;
-                decltype(GenericExpansionState::locals) locals;
-                decltype(GenericExpansionState::local_types) types;
-                ~RestoreLocals() {
-                    state.locals = std::move(locals);
-                    state.local_types = std::move(types);
-                }
-            } restore{state, std::move(state.locals), std::move(state.local_types)};
-            state.locals.clear();
-            state.local_types.clear();
+            ScopedGenericBindings restore_bindings{state};
             co_return co_await evaluate_enumerations_async(program, diagnostics, position.declaration,
                 [this](std::unique_ptr<Expr>& expression) -> EvaluationTask<void> {
                     co_await rewrite_generic_expr_async(expression, nullptr, program, diagnostics, state, mangling);
@@ -22968,16 +22968,7 @@ ContinuationTask<bool> ExpansionSemantics::validate_assertions_async() {
             context.source_unit = assertion.location.file->source_unit_at(assertion.location.line);
         auto* owner = assertion_lexical_function(impl_->program, assertion);
         {
-            struct RestoreLocals {
-                GenericExpansionState& state;
-                decltype(GenericExpansionState::locals) locals;
-                decltype(GenericExpansionState::local_types) types;
-                ~RestoreLocals() {
-                    state.locals = std::move(locals);
-                    state.local_types = std::move(types);
-                }
-            } restore{impl_->state, std::move(impl_->state.locals), std::move(impl_->state.local_types)};
-            impl_->state.locals.clear();
+            ScopedGenericBindings restore_bindings{impl_->state};
             impl_->state.local_types = assertion.local_types;
             for (const auto& [name, type] : assertion.local_types) impl_->state.locals.push_back(name);
             co_await rewrite_generic_expr_async(assertion.condition, owner ? owner : &context, impl_->program,
