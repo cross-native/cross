@@ -764,26 +764,53 @@ bool same_type(const TypePtr& left, const TypePtr& right) {
     return same_type_impl(left, right, TypeComparisonMode::Exact, unused);
 }
 
-const RecordDecl* RecordSourceIndex::definition(const Program& program, const NominalTypeKey& key) {
-    program.observe_constant_name(key.name);
-    if (program_ != &program || records_ != program.records.data() || count_ != program.records.size()) {
-        definitions_.clear();
-        for (const auto& record : program.records)
-            definitions_[record.nominal_key()].push_back(&record);
+void RecordSourceIndex::extend(const Program& program) {
+    if (program_ != &program || indexed_ > program.records.size()) {
+        *this = {};
         program_ = &program;
-        records_ = program.records.data();
-        count_ = program.records.size();
     }
-    const auto found = definitions_.find(key);
-    if (found != definitions_.end())
-        for (const auto* record : found->second)
-            if (record->complete) return record;
-    return nullptr;
+    for (; indexed_ < program.records.size(); ++indexed_) {
+        const auto& record = program.records[indexed_];
+        declarations_[record.nominal_key()].push_back(indexed_);
+        if (record.nominal_identity && record.nominal_identity->generic_owner)
+            owners_[record.nominal_identity->generic_owner.get()].push_back(indexed_);
+    }
+}
+
+std::optional<std::size_t> RecordSourceIndex::declaration(const Program& program, const NominalTypeKey& key) {
+    program.observe_constant_name(key.name);
+    extend(program);
+    const auto found = declarations_.find(key);
+    if (found == declarations_.end()) return std::nullopt;
+    for (const auto position : found->second)
+        if (program.records[position].complete) return position;
+    return found->second.front();
+}
+
+const RecordDecl* RecordSourceIndex::definition(const Program& program, const NominalTypeKey& key) {
+    const auto position = declaration(program, key);
+    return position && program.records[*position].complete ? &program.records[*position] : nullptr;
+}
+
+std::span<const std::size_t> RecordSourceIndex::owned(const Program& program, const GenericTagOwner& owner) {
+    extend(program);
+    const auto found = owners_.find(&owner);
+    if (found == owners_.end()) return {};
+    return found->second;
+}
+
+std::span<const std::size_t> Program::EnumeratorIndex::owned(const Program& program, const GenericTagOwner& owner) {
+    extend(program);
+    const auto found = owners_.find(&owner);
+    if (found == owners_.end()) return {};
+    return found->second;
 }
 
 void Program::EnumeratorIndex::extend(const Program& program) {
     for (; indexed_ < program.enumerations.size(); ++indexed_) {
         const auto& enumeration = program.enumerations[indexed_];
+        if (enumeration.nominal_identity && enumeration.nominal_identity->generic_owner)
+            owners_[enumeration.nominal_identity->generic_owner.get()].push_back(indexed_);
         for (std::size_t index = 0; index < enumeration.enumerators.size(); ++index) {
             const auto& enumerator = enumeration.enumerators[index];
             const EnumerationPosition position{indexed_, index};

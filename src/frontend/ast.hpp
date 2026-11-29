@@ -875,18 +875,19 @@ using EvaluationPointerQuery = ContinuationQuery<bool(std::unique_ptr<Expr>&,
 
 struct Program;
 
-// Positions of published record declarations by nominal key, never a private
-// view or a constraint result. A lookup tests completeness and returns the
-// first complete definition; a change in the table's size or storage rebuilds
-// the index.
+// Index published positions, so vector growth and in-place completion do not
+// invalidate earlier entries. Erasure resets the index.
 class RecordSourceIndex {
 public:
     const RecordDecl* definition(const Program& program, const NominalTypeKey& key);
+    std::optional<std::size_t> declaration(const Program& program, const NominalTypeKey& key);
+    std::span<const std::size_t> owned(const Program& program, const GenericTagOwner& owner);
 private:
+    void extend(const Program& program);
     const Program* program_{};
-    const RecordDecl* records_{};
-    std::size_t count_{};
-    std::unordered_map<NominalTypeKey, std::vector<const RecordDecl*>, NominalTypeKeyHash> definitions_;
+    std::size_t indexed_{};
+    std::unordered_map<NominalTypeKey, std::vector<std::size_t>, NominalTypeKeyHash> declarations_;
+    std::unordered_map<const GenericTagOwner*, std::vector<std::size_t>> owners_;
 };
 
 // The values of constant objects that the evaluators of one evaluation phase
@@ -930,6 +931,7 @@ struct Program {
     class EnumeratorIndex {
     public:
         std::span<const EnumerationPosition> named(const Program& program, std::string_view name);
+        std::span<const std::size_t> owned(const Program& program, const GenericTagOwner& owner);
         std::optional<EnumerationPosition> bound(const Program& program, const ValueBinding& binding);
 
     private:
@@ -937,6 +939,7 @@ struct Program {
         std::size_t indexed_{};
         std::unordered_map<std::string_view, std::vector<EnumerationPosition>> names_;
         std::unordered_map<ValueBinding, EnumerationPosition, ValueBindingHash> bindings_;
+        std::unordered_map<const GenericTagOwner*, std::vector<std::size_t>> owners_;
     };
     unsigned address_bits{64};
     EvaluationLimits evaluation_limits;
@@ -1039,8 +1042,7 @@ struct Program {
     std::shared_ptr<const EvaluationLayoutScopeIdentity> evaluation_layout_scope;
     EvaluationPointerQuery evaluation_pointer_resolver;
     std::vector<RecordDecl> records;
-    // Serves record_definition and structural record checks. Code that removes
-    // records resets it: a later append could restore the size it compares.
+    // Code that erases or reorders records resets their position index.
     mutable RecordSourceIndex record_index;
     // These owners undergo source validation before erasure. Their local
     // records are laid out on demand, not forced by the eager runtime pass.

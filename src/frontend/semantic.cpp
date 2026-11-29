@@ -108,8 +108,7 @@ struct NominalInstantiation {
 // instance's spelling, `::`, and the tag, in source order: a repeated tag
 // adds `#N` for its N-th repetition, and the N-th anonymous type is `{N}`.
 std::unordered_map<const NominalTypeIdentity*, OwnedTypeSpelling> owned_type_spellings(
-    const std::vector<RecordDecl>& records, const std::vector<EnumDecl>& enumerations,
-    const std::shared_ptr<const GenericTagOwner>& owner, const std::string& instance,
+    const Program& program, const std::shared_ptr<const GenericTagOwner>& owner, const std::string& instance,
     const std::string& mangled_instance) {
     std::vector<std::pair<const NominalTypeIdentity*, const std::string*>> owned;
     const auto add = [&](const auto& declaration) {
@@ -118,8 +117,8 @@ std::unordered_map<const NominalTypeIdentity*, OwnedTypeSpelling> owned_type_spe
             std::none_of(owned.begin(), owned.end(), [&](const auto& item) { return item.first == identity; }))
             owned.emplace_back(identity, &declaration.name);
     };
-    for (const auto& record : records) add(record);
-    for (const auto& enumeration : enumerations) add(enumeration);
+    for (auto index : program.record_index.owned(program, *owner)) add(program.records[index]);
+    for (auto index : program.enumerator_index.owned(program, *owner)) add(program.enumerations[index]);
     std::stable_sort(owned.begin(), owned.end(),
         [](const auto& left, const auto& right) { return left.first->ordinal < right.first->ordinal; });
     std::unordered_map<const NominalTypeIdentity*, OwnedTypeSpelling> result;
@@ -2462,15 +2461,6 @@ bool prepare_generic_record(const NominalTypeKey& key, Program& program,
     return prepare_generic_record_async(key, program, diagnostics, state, mangling, kind).run();
 }
 
-// The declaration of `key`, preferring a definition.
-std::optional<std::size_t> record_declaration(Program& program, const NominalTypeKey& key) {
-    if (const auto* definition = program.record_index.definition(program, key))
-        return static_cast<std::size_t>(definition - program.records.data());
-    for (std::size_t index = 0; index < program.records.size(); ++index)
-        if (program.records[index].nominal_key() == key) return index;
-    return std::nullopt;
-}
-
 // An instance has the generic record's members and attributes with the
 // arguments substituted for the parameters, followed by copies of the
 // anonymous records and unions those members define.
@@ -2491,7 +2481,7 @@ std::vector<RecordDecl> make_record_instance(const Program& program, const Recor
         types.nominal->serialization = generic.name +
             canonical_nominal_arguments(*arguments, TypeSpelling::Identity);
         if (!generic.nominal_identity)
-            types.nominal->spellings = owned_type_spellings(program.records, program.enumerations,
+            types.nominal->spellings = owned_type_spellings(program,
                 generic.generic_tag_owner, types.nominal->serialization,
                 generic.name + canonical_nominal_arguments(*arguments));
     }
@@ -2509,9 +2499,8 @@ std::vector<RecordDecl> make_record_instance(const Program& program, const Recor
             member.bit_width ? clone_expr(*member.bit_width, types, values) : nullptr,
             clone_attributes(member.attributes, types, values), member.fresh, member.embedded, member.name_location});
     if (types.nominal)
-        for (const auto& record : program.records)
-            if (record.nominal_identity && record.nominal_identity->generic_owner == generic.generic_tag_owner)
-                result.push_back(instantiate_record(record, types, values));
+        for (auto index : program.record_index.owned(program, *generic.generic_tag_owner))
+            result.push_back(instantiate_record(program.records[index], types, values));
     return result;
 }
 
@@ -2525,7 +2514,7 @@ EvaluationTask<bool> instantiate_record_use_async(TypePtr type, const FunctionDe
     const auto written = type->nominal_arguments;
     const NominalTypeKey generic_key{type->nominal_name, type->nominal_identity};
     const auto display = type_name(record_type(type->nominal_name, type->is_union));
-    auto generic = record_declaration(program, generic_key);
+    auto generic = program.record_index.declaration(program, generic_key);
     if (!generic || program.records[*generic].generic_parameters.empty()) {
         diagnostics.error(written->location, "record '" + type->nominal_name + "' is not generic");
         co_return false;
@@ -2580,8 +2569,8 @@ EvaluationTask<bool> instantiate_record_use_async(TypePtr type, const FunctionDe
         type->nominal_arguments = std::move(normalized);
     }
     const auto key = type->nominal_key();
-    generic = record_declaration(program, generic_key);
-    const auto existing = record_declaration(program, key);
+    generic = program.record_index.declaration(program, generic_key);
+    const auto existing = program.record_index.declaration(program, key);
     if (existing && (program.records[*existing].complete || !program.records[*generic].complete)) co_return true;
     if (const auto prior = state.incomplete_instances.find(key);
         prior != state.incomplete_instances.end() && prior->second == program.evaluation_phase) co_return true;
@@ -2606,7 +2595,7 @@ EvaluationTask<bool> instantiate_record_use_async(TypePtr type, const FunctionDe
         const auto record_key = record.nominal_key();
         keys.push_back(record_key);
         // Refresh the instance and its anonymous members in place after a publication.
-        if (const auto previous = existing ? record_declaration(program, record_key) : std::nullopt) {
+        if (const auto previous = existing ? program.record_index.declaration(program, record_key) : std::nullopt) {
             program.records[*previous] = std::move(record);
             state.member_records.erase(record_key);
             state.required_records.erase(record_key);
@@ -2632,7 +2621,7 @@ EvaluationTask<bool> instantiate_record_use_async(TypePtr type, const FunctionDe
 EvaluationTask<bool> instantiate_member_records_async(NominalTypeKey key, Program& program,
     Diagnostics& diagnostics, GenericExpansionState& state, std::string_view mangling) {
     if ((key.identity && key.identity->generic_owner) || !state.member_records.insert(key).second) co_return true;
-    const auto index = record_declaration(program, key);
+    const auto index = program.record_index.declaration(program, key);
     if (!index || !program.records[*index].generic_parameters.empty()) co_return true;
     const auto& record = program.records[*index];
     FunctionDecl context;
@@ -2928,7 +2917,7 @@ std::unique_ptr<FunctionDecl> instantiate(
                     spelling += (index ? "," : "") + descriptors[index].spelling;
                 return spelling + '>';
             };
-            types.nominal->spellings = owned_type_spellings(program.records, program.enumerations,
+            types.nominal->spellings = owned_type_spellings(program,
                 source.generic_tag_owner, instance_spelling(TypeSpelling::Identity),
                 instance_spelling(TypeSpelling::Mangling));
         }
