@@ -6,6 +6,7 @@
 #include "middle/mir_profile.hpp"
 #include "middle/mir_transform.hpp"
 #include "middle/shrink_wrap.hpp"
+#include "backend/native/function_jobs.hpp"
 #include "backend/native/block_profile.hpp"
 #include "backend/native/debug_info.hpp"
 #include "backend/native/frame_cfi.hpp"
@@ -7434,10 +7435,24 @@ public:
           diagnostics_(diagnostics) {}
 
     machine::Module run() {
-        for (const auto& function : managed_.functions) {
-            lower_function(function);
-        }
-        return std::move(result_);
+        const auto jobs = options_.print_machine_after.empty() ? options_.jobs : 1;
+        std::vector<std::optional<machine::Function>> lowered(managed_.functions.size());
+        native::run_function_jobs(lowered.size(), jobs, diagnostics_,
+            [&](std::size_t index, Diagnostics& local) {
+                const auto& function = managed_.functions[index];
+                if (&local == &diagnostics_) {
+                    lowered[index] = lower_function(function);
+                } else {
+                    MachineLowerer worker(managed_, hir_, manual_plans_, dynamic_plans_,
+                                          subtarget_, options_, local);
+                    lowered[index] = worker.lower_function(function);
+                }
+            });
+        machine::Module result;
+        result.functions.reserve(lowered.size());
+        for (auto& function : lowered)
+            if (function) result.functions.push_back(std::move(*function));
+        return result;
     }
 
 private:
@@ -20886,13 +20901,13 @@ private:
         return rewritten;
     }
 
-    void lower_function(const mir::ManagedFunction& original) {
+    std::optional<machine::Function> lower_function(const mir::ManagedFunction& original) {
         auto narrowed = narrow_vector_expressions(original);
         const auto& source = narrowed ? *narrowed : original;
         current_ = {};
         shared_gpr_ranges_.clear();
         source_ = &source;
-        if (!interfaces_placeable(source)) return;
+        if (!interfaces_placeable(source)) return std::nullopt;
         const auto& entity = hir_.function(source.source);
         const auto unsupported_vector = std::find_if(
             source.values.begin(), source.values.end(),
@@ -20908,7 +20923,7 @@ private:
                 "fixed-vector values (got " +
                     std::to_string(type_bits(hir_, unsupported_vector->type)) +
                     " bits)");
-            return;
+            return std::nullopt;
         }
         current_.source = source.source;
         current_.source_entry = source.entry;
@@ -21115,8 +21130,8 @@ private:
             "finalize-frame", &MachineLowerer::finalize_frame);
         (void)passes.run(current_, native::MachinePrinter(
                                        options_, machine_names(), hir_, diagnostics_));
-        result_.functions.push_back(std::move(current_));
         source_ = nullptr;
+        return std::move(current_);
     }
 
     const mir::ManagedModule& managed_;
@@ -21126,7 +21141,6 @@ private:
     const Subtarget& subtarget_;
     const CompilerOptions& options_;
     Diagnostics& diagnostics_;
-    machine::Module result_;
     machine::Function current_;
     std::vector<bool> shared_gpr_ranges_;
     const mir::ManagedFunction* source_{};
@@ -26305,7 +26319,8 @@ void MachineLowerer::prepare_edge_programs() {
     if (std::ranges::none_of(current_.blocks, [](const auto& block) {
             return std::ranges::any_of(block.instructions, phi_instruction);
         })) return;
-    AssemblyEmitter emitter(result_, hir_, manual_plans_, dynamic_plans_, subtarget_, options_, diagnostics_);
+    machine::Module module;
+    AssemblyEmitter emitter(module, hir_, manual_plans_, dynamic_plans_, subtarget_, options_, diagnostics_);
     emitter.plan_edge_programs(current_);
 }
 

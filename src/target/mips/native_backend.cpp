@@ -3,6 +3,7 @@
 
 #include "target/mips/native_backend.hpp"
 
+#include "backend/native/function_jobs.hpp"
 #include "backend/native/call_interfaces.hpp"
 #include "backend/native/debug_info.hpp"
 #include "backend/native/jump_tables.hpp"
@@ -25,6 +26,7 @@
 #include "target/mips/machine_description.hpp"
 #include "target/mips/select_operations.hpp"
 
+#include <numeric>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -2390,6 +2392,19 @@ void select_registry_fields(machine::Instruction& value, const ModelInstruction&
     }
 }
 
+struct PrivateCallSummary {
+    std::vector<machine::PhysicalRegisterId> clobbers;
+    std::uint16_t kept_bits{};
+};
+
+struct LoweringGroup {
+    std::optional<mir::GroupEffects> effects;
+    std::unordered_set<std::uint32_t> called;
+    std::vector<std::size_t> positions;
+    std::vector<std::size_t> ranks;
+    std::vector<std::optional<PrivateCallSummary>> summaries;
+};
+
 class MachineLowerer {
 public:
     MachineLowerer(const mir::ManagedModule& managed,
@@ -2414,26 +2429,28 @@ public:
         schedule_allocated_instructions(function, &plan);
     }
 
-    machine::Module run() {
+    machine::Module run(const std::unordered_set<std::uint32_t>& branch_bases) {
+        const auto count = managed_.functions.size();
+        LoweringGroup group;
+        group.positions.resize(hir_.functions.size(), count);
+        group.ranks.resize(hir_.functions.size(), count);
+        group.summaries.resize(hir_.functions.size());
+        group_ = &group;
+        for (std::size_t index = 0; index < count; ++index)
+            group.positions[managed_.functions[index].source.value] = index;
         if (options_.ipa_modref) {
-            group_effects_ = mir::infer_group_effects(managed_, hir_, subtarget_.target(), options_);
+            group.effects = mir::infer_group_effects(managed_, hir_, subtarget_.target(), options_);
         }
         for (const auto& function : managed_.functions) {
             for (const auto& value : function.values) {
                 if (value.kind == mir::ValueKind::Call && value.callee) {
-                    called_.insert(value.callee->value);
+                    group.called.insert(value.callee->value);
                 }
             }
         }
         std::vector<std::size_t> order;
         order.reserve(managed_.functions.size());
         if (options_.ipa_ra && options_.private_abi) {
-            std::unordered_map<std::uint32_t, std::size_t> indices;
-            for (std::size_t index = 0; index < managed_.functions.size();
-                 ++index) {
-                indices.emplace(
-                    managed_.functions[index].source.value, index);
-            }
             std::vector<unsigned char> state(managed_.functions.size());
             std::function<void(std::size_t)> visit =
                 [&](std::size_t index) {
@@ -2445,11 +2462,8 @@ public:
                             !value.callee) {
                             continue;
                         }
-                        const auto found = indices.find(value.callee->value);
-                        if (found != indices.end() &&
-                            state[found->second] == 0) {
-                            visit(found->second);
-                        }
+                        const auto callee = group.positions[value.callee->value];
+                        if (callee != count && state[callee] == 0) visit(callee);
                     }
                     state[index] = 2;
                     order.push_back(index);
@@ -2465,20 +2479,72 @@ public:
             }
         }
 
-        std::vector<std::optional<machine::Function>> lowered(
-            managed_.functions.size());
-        for (const auto index : order) {
-            lowered[index] = lower_function(managed_.functions[index]);
+        const auto jobs = options_.print_machine_after.empty() ? options_.jobs : 1;
+        native::FunctionJobs work(order);
+        for (std::size_t rank = 0; rank < count; ++rank)
+            group.ranks[managed_.functions[order[rank]].source.value] = rank;
+        if (options_.call_interfaces) {
+            for (const auto& function : managed_.functions)
+                options_.call_interfaces->functions.try_emplace(function.source.value);
         }
-        for (auto& function : lowered) {
-            if (function) {
-                result_.functions.push_back(std::move(*function));
+        if (jobs != 1 && options_.ipa_ra && options_.private_abi) {
+            for (const auto index : order) {
+                for (const auto& value : managed_.functions[index].values) {
+                    if (value.kind != mir::ValueKind::Call || !value.callee ||
+                        !private_clobbers(hir_.function(*value.callee))) continue;
+                    const auto callee = group.positions[value.callee->value];
+                    if (callee != count) work.depend(index, callee);
+                }
             }
         }
-        return std::move(result_);
+
+        std::vector<machine::Function> lowered(count);
+        const auto lower = [&](std::size_t index, Diagnostics& diagnostics) {
+            if (&diagnostics == &diagnostics_) {
+                lowered[index] = lower_function(managed_.functions[index]);
+                return;
+            }
+            FunctionPlan frame_plan(subtarget_);
+            FunctionPlanner frame_lowering(managed_, hir_, subtarget_, options_, diagnostics, frame_plan);
+            MachineLowerer worker(managed_, hir_, subtarget_, options_, diagnostics,
+                [&](machine::Function& function) {
+                    function.needs_branch_base = branch_bases.contains(function.source.value);
+                    return frame_lowering.lower_frame(function);
+                });
+            worker.group_ = &group;
+            lowered[index] = worker.lower_function(managed_.functions[index]);
+        };
+        if (jobs == 1 || count < 2) {
+            work.run(1, diagnostics_, lower);
+        } else {
+            std::optional<native::CallInterfaces> original_interfaces;
+            if (options_.call_interfaces) original_interfaces = *options_.call_interfaces;
+            DiagnosticBuffer pending;
+            Diagnostics local(diagnostics_, pending);
+            work.run(jobs, local, lower);
+            if (local.errors()) {
+                // Allocation can stop once an earlier function diagnosed an
+                // invalid ABI. Reproduce that diagnostic path in serial order.
+                std::ranges::fill(group.summaries, std::nullopt);
+                if (original_interfaces)
+                    *options_.call_interfaces = std::move(*original_interfaces);
+                work.run(1, diagnostics_, lower);
+            } else {
+                pending.replay(diagnostics_);
+            }
+        }
+        group_ = nullptr;
+        return {std::move(lowered)};
     }
 
 private:
+    const PrivateCallSummary* earlier_summary(const hir::Function& callee) const {
+        if (!private_clobbers(callee) ||
+            group_->ranks[callee.id.value] >= group_->ranks[source_->source.value]) return nullptr;
+        const auto& summary = group_->summaries[callee.id.value];
+        return summary ? &*summary : nullptr;
+    }
+
     bool summarized(const hir::Function& entity) const {
         return detail::summarized(entity, pic_ != PicModel::None);
     }
@@ -5484,12 +5550,9 @@ private:
             } else if (const auto* abi =
                     entity ? managed_abi_model(hir_, *entity, subtarget_, options_)
                            : abi_model(callee.abi)) {
-                const auto exact =
-                    entity && options_.ipa_ra && options_.private_abi && summarized(*entity)
-                        ? private_clobbers_.find(entity->id.value)
-                        : private_clobbers_.end();
-                if (exact != private_clobbers_.end()) {
-                    append_physical_clobbers(exact->second);
+                const auto* exact = entity ? earlier_summary(*entity) : nullptr;
+                if (exact) {
+                    append_physical_clobbers(exact->clobbers);
                 } else if (entity && entity->dynamic_registers) {
                     // A planned callee keeps only the stack and frame
                     // pointers.
@@ -5571,11 +5634,9 @@ private:
                 ? preserved_integer_bits(*abi, register_bits) : register_bits;
             // A planned callee keeps the GPRs outside its summary only as
             // far as its own callees keep them.
-            const auto kept = entity && entity->dynamic_registers
-                ? private_kept_bits_.find(entity->id.value) : private_kept_bits_.end();
-            const bool planned_kept =
-                kept != private_kept_bits_.end() && kept->second < preserved_bits;
-            if (planned_kept) preserved_bits = kept->second;
+            const auto* kept = entity && entity->dynamic_registers ? earlier_summary(*entity) : nullptr;
+            const bool planned_kept = kept && kept->kept_bits < preserved_bits;
+            if (planned_kept) preserved_bits = kept->kept_bits;
             if (preserved_bits < register_bits) {
                 for (std::uint32_t id = 1; id < fpr_physical_base; ++id) {
                     if (planned_kept &&
@@ -6181,7 +6242,7 @@ private:
     void lower_blocks(const mir::ManagedFunction& source) {
         const mir::AccessAnalysis accesses(
             source, hir_, subtarget_.target(),
-            group_effects_ ? &*group_effects_ : nullptr,
+            group_->effects ? &*group_->effects : nullptr,
             machine::frame_slot_alias_roots(current_, source.slots.size()));
         const bool combine_frame = options_.combine_addresses && !naked_;
         const auto indexed = combine_frame && options_.delayed_branch
@@ -8058,7 +8119,7 @@ private:
         // A function whose callers read its exact clobbers may write only
         // the registers it already writes, and the scratches.
         const bool exact =
-            private_clobbers(entity) && called_.contains(entity.id.value);
+            private_clobbers(entity) && group_ && group_->called.contains(entity.id.value);
         const auto written = exact ? clobbered_registers(function, true)
                                    : std::unordered_set<std::uint32_t>{};
         const auto& saved = function.callee_saved_registers;
@@ -18468,7 +18529,7 @@ private:
         // leaves unchanged (-fipa-ra), it takes only registers that it
         // changes anyway, as -fspill-to-registers does.
         const bool exact =
-            private_clobbers(entity) && called_.contains(entity.id.value);
+            private_clobbers(entity) && group_ && group_->called.contains(entity.id.value);
         const auto changed = exact ? clobbered_registers(function, true)
                                    : std::unordered_set<std::uint32_t>{};
         state.preserved = native::DenseSet(units);
@@ -22256,14 +22317,14 @@ private:
 
     void list_call_interface(const machine::Function& function) const {
         const auto& entity = hir_.function(function.source);
-        auto& entry = options_.call_interfaces->functions[entity.id.value];
+        auto& entry = options_.call_interfaces->functions.at(entity.id.value);
         const auto* base = abi_model(entity.abi);
         const auto* chosen = abi_model(function.abi);
         entry.fallback = "base-layout";
         entry.private_layout = chosen != base || entity.dynamic_registers.has_value() ||
                                !entry.constants.empty();
-        const auto summary = private_clobbers_.find(entity.id.value);
-        if (summary == private_clobbers_.end()) return;
+        const auto& summary = group_->summaries[entity.id.value];
+        if (!summary) return;
         const auto layout = classify_function_interface(entity, *chosen);
         if (!layout) return;
         const auto file = register_file(function);
@@ -22272,7 +22333,7 @@ private:
         const auto gpr_bits = subtarget_.integer_register_bits();
         auto kept_bits = preserved_integer_bits(*chosen, gpr_bits);
         if (entity.dynamic_registers)
-            kept_bits = std::min<unsigned>(kept_bits, private_kept_bits_.at(entity.id.value));
+            kept_bits = std::min<unsigned>(kept_bits, summary->kept_bits);
         for (const auto& unit : file.units) {
             const auto id = unit.id;
             const bool floating = id.value >= fpr_physical_base;
@@ -22282,7 +22343,7 @@ private:
                 (name == "t9" && pic_ != PicModel::None) ||
                 (floating && (!colorable_floating(subtarget_, 32) ||
                               (id.value % 2 && !odd_single_fprs(subtarget_)))) ||
-                std::ranges::find(summary->second, id) != summary->second.end() ||
+                std::ranges::find(summary->clobbers, id) != summary->clobbers.end() ||
                 layout_uses_register(*layout, name)) continue;
             const unsigned bits = floating || keeps_whole(name, hir_.address_bits == 32)
                 ? unit.bits : kept_bits;
@@ -22304,9 +22365,8 @@ private:
                      machine::PhysicalRegisterId right) {
                       return left.value < right.value;
                   });
-        private_clobbers_.insert_or_assign(entity.id.value,
-                                            std::move(summary));
-        record_private_kept_bits(function);
+        group_->summaries[entity.id.value] = PrivateCallSummary{
+            std::move(summary), private_kept_bits(function)};
     }
 
     // The registers that a function changes for its callers, with or
@@ -22398,7 +22458,7 @@ private:
         return clobbered;
     }
 
-    void record_private_kept_bits(const machine::Function& function) {
+    std::uint16_t private_kept_bits(const machine::Function& function) const {
         const auto& entity = hir_.function(function.source);
 
         // A planned function keeps the GPRs outside its summary only as far
@@ -22417,7 +22477,7 @@ private:
                 }
             }
         }
-        private_kept_bits_.insert_or_assign(entity.id.value, kept);
+        return kept;
     }
 
     void color_home_slots(machine::Function& function) const {
@@ -22835,10 +22895,7 @@ private:
     // Whether the function's operations that may raise a trapped floating
     // exception keep their order (trap_order).
     bool traps_in_place_{};
-    // What the group's calls write and which pointers they keep, for the
-    // access facts of loads and stores (-fipa-modref).
-    std::optional<mir::GroupEffects> group_effects_;
-    machine::Module result_;
+    LoweringGroup* group_{};
     machine::Function current_;
     const mir::ManagedFunction* source_{};
     std::unordered_set<std::uint32_t> forwarded_results_;
@@ -22852,14 +22909,6 @@ private:
     // selection defined as zero.
     std::unordered_map<std::uint32_t, std::vector<machine::Register>> wide_registers_;
     std::unordered_set<std::uint32_t> zero_registers_;
-    std::unordered_map<std::uint32_t,
-                       std::vector<machine::PhysicalRegisterId>>
-        private_clobbers_;
-    // The functions that the group calls directly.
-    std::unordered_set<std::uint32_t> called_;
-    // The bits of the GPRs outside its summary that a private function
-    // keeps (record_private_clobbers).
-    std::unordered_map<std::uint32_t, std::uint16_t> private_kept_bits_;
     // The function is naked: frameless, spill-free allocation over its
     // declared registers, and hard-bound objects live in their registers.
     bool naked_{};
@@ -24065,14 +24114,24 @@ machine::Module lower_managed_machine(
             [&](machine::Function& function) {
                 function.needs_branch_base = branch_bases.contains(function.source.value);
                 return frame_lowering.lower_frame(function);
-            }).run();
+            }).run(branch_bases);
         if (diagnostics.errors() == 0) {
             FunctionPlan pinned_plan(subtarget);
             FunctionPlanner pinned_frames(managed, hir_module, subtarget, options, diagnostics, pinned_plan);
-            for (auto& function : module.functions) {
-                function.needs_branch_base = branch_bases.contains(function.source.value);
-                pinned_frames.select_final_frames_and_calls(function);
-            }
+            std::vector<std::size_t> order(module.functions.size());
+            std::iota(order.begin(), order.end(), 0);
+            native::FunctionJobs(order).run(options.jobs, diagnostics,
+                [&](std::size_t index, Diagnostics& local) {
+                    auto& function = module.functions[index];
+                    function.needs_branch_base = branch_bases.contains(function.source.value);
+                    if (&local == &diagnostics) {
+                        pinned_frames.select_final_frames_and_calls(function);
+                    } else {
+                        FunctionPlan plan(subtarget);
+                        FunctionPlanner planner(managed, hir_module, subtarget, options, local, plan);
+                        planner.select_final_frames_and_calls(function);
+                    }
+                });
         }
         return module;
     };
@@ -24098,11 +24157,13 @@ mir::ManagedAssembly emit_managed_machine_assembly(
     const hir::Module& hir_module, const Subtarget& subtarget,
     const CompilerOptions& options, Diagnostics& diagnostics,
     native::DebugInfo* debug) {
-    MachineLowerer scheduler(managed, hir_module, subtarget, options, diagnostics, {});
     FunctionPlan plan(subtarget);
     return FunctionPlanner(managed, hir_module, subtarget, options, diagnostics, plan, debug)
-        .run(module, [&](auto& function, const auto& bound) {
-            scheduler.schedule_bound_transfers(function, bound);
+        .run(module, [&](Diagnostics& local) -> BoundScheduler {
+            return [&, diagnostics = &local](auto& function, const auto& bound) {
+                MachineLowerer scheduler(managed, hir_module, subtarget, options, *diagnostics, {});
+                scheduler.schedule_bound_transfers(function, bound);
+            };
         });
 }
 

@@ -14,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <vector>
 
 namespace cross {
 
@@ -62,10 +63,31 @@ struct WarningPolicy {
     bool inhibit{};
 };
 
+class Diagnostics;
+
+class DiagnosticBuffer {
+public:
+    void replay(Diagnostics& diagnostics) const;
+
+private:
+    friend class Diagnostics;
+    struct Report {
+        DiagnosticLevel level;
+        SourceLocation location;
+        std::string message;
+        std::optional<Warning> warning;
+        std::string file_position;
+        bool command_note{};
+    };
+    std::vector<Report> reports_;
+};
+
 class Diagnostics {
 public:
     // `tool` prefixes diagnostics that have no source position.
     explicit Diagnostics(std::ostream& stream, std::string_view tool = "cc");
+
+    Diagnostics(const Diagnostics& parent, DiagnosticBuffer& buffer);
 
     void report(DiagnosticLevel level, SourceLocation location,
                 std::string_view message);
@@ -99,6 +121,7 @@ private:
     bool first_report(SourceLocation location, std::string_view message);
 
     std::ostream& stream_;
+    DiagnosticBuffer* buffer_{};
     std::string tool_;
     WarningPolicy policy_;
     std::set<std::tuple<const SourceFile*, std::size_t, std::string>> reported_;

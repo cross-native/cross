@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/aarch64/backend.hpp"
 
+#include "backend/native/function_jobs.hpp"
 #include "backend/native/call_interfaces.hpp"
 #include "common/options.hpp"
 #include "middle/mir_analysis.hpp"
@@ -330,14 +331,39 @@ public:
             order.push_back(index);
         };
         for (std::size_t index = 0; index < selected.size(); ++index) visit(index);
+        native::FunctionJobs work(order);
+        const auto jobs = options.print_machine_after.empty() ? options.jobs : 1;
+        if (summaries && jobs != 1) {
+            for (const auto position : order) {
+                machine::for_each_instruction(selected[position].function, [&](const auto& instruction) {
+                    if (instruction.kind != machine::InstructionKind::Call || !instruction.direct_callee) return;
+                    const auto found = positions.find(instruction.direct_callee->value);
+                    if (found != positions.end()) work.depend(position, found->second);
+                });
+            }
+        }
+        if (options.call_interfaces) {
+            for (const auto& body : selected)
+                options.call_interfaces->functions.try_emplace(body.function.source.value);
+        }
+
         // The units each summarized function's calls change, sorted.
-        std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> summary;
+        std::vector<std::optional<std::vector<std::uint32_t>>> summary(selected.size());
         std::vector<std::optional<machine::Function>> lowered(selected.size());
-        for (const auto position : order) {
+        work.run(jobs, diagnostics, [&](std::size_t position, Diagnostics& local) {
+            const native::MachinePrinter local_printer(options, machine_names(), hir_module, local);
             auto& function = selected[position];
             const auto& entity = hir_module.function(function.function.source);
             const auto* abi = abi_model(entity.abi);
-            if (summaries) narrow_call_clobbers(function.function, summary);
+            if (summaries) {
+                narrow_call_clobbers(function.function, [&](hir::FunctionId callee)
+                    -> const std::vector<std::uint32_t>* {
+                    const auto found = positions.find(callee.value);
+                    if (found == positions.end() || !work.precedes(found->second, position)) return nullptr;
+                    const auto& written = summary[found->second];
+                    return written ? &*written : nullptr;
+                });
+            }
             auto file = allocation_register_file(subtarget, options, *abi);
             const auto colors = [&](std::size_t index) {
                 return static_cast<unsigned>(std::count_if(
@@ -345,7 +371,7 @@ public:
                     [&](const auto& candidate) { return !file.reserved.contains(candidate.first); }));
             };
             optimize_selected(function.function, hir_module, subtarget, options,
-                              {colors(0), colors(1)}, printer);
+                              {colors(0), colors(1)}, local_printer);
             native::AllocationPolicy policy;
             policy.enabled = options.register_allocation;
             policy.is_phi = [](const machine::Instruction& instruction) { return instruction.opcode == Opcode::Phi; };
@@ -407,9 +433,9 @@ public:
             if (upper_frame > 4095) file.reserved.insert(frame_scratch);
             std::optional<SelectedFunction> original;
             if (!file.reserved.contains(frame_scratch)) original = function;
-            if (!native::allocate_registers(function.function, file, own, policy, diagnostics).valid) continue;
-            printer.print(native::MachinePoint::Allocation, function.function);
-            if (!finalize_frame(function, entity, *abi, own, options, diagnostics)) continue;
+            if (!native::allocate_registers(function.function, file, own, policy, local).valid) return;
+            local_printer.print(native::MachinePoint::Allocation, function.function);
+            if (!finalize_frame(function, entity, *abi, own, options, local)) return;
             const auto far = [&](const machine::Instruction& instruction) {
                 return std::find(instruction.clobbers.begin(), instruction.clobbers.end(), gpr(frame_scratch, 64)) != instruction.clobbers.end();
             };
@@ -419,19 +445,18 @@ public:
             if (needs_scratch && !file.reserved.contains(frame_scratch)) {
                 function = std::move(*original);
                 file.reserved.insert(frame_scratch);
-                if (!native::allocate_registers(function.function, file, own, policy, diagnostics).valid) continue;
-                printer.print(native::MachinePoint::Allocation, function.function);
-                if (!finalize_frame(function, entity, *abi, own, options, diagnostics)) continue;
+                if (!native::allocate_registers(function.function, file, own, policy, local).valid) return;
+                local_printer.print(native::MachinePoint::Allocation, function.function);
+                if (!finalize_frame(function, entity, *abi, own, options, local)) return;
             }
             if (options.call_interfaces) {
-                auto& entry = options.call_interfaces->functions[entity.id.value];
+                auto& entry = options.call_interfaces->functions.at(entity.id.value);
                 entry.private_layout = !entity.dynamic_unread.empty() || returns_cells(entity) ||
                                        !entry.constants.empty();
                 entry.fallback = summaries ? "base-layout" : "disabled";
             }
             if (summaries && summarized(entity, options.position_independent)) {
-                auto& written = summary[entity.id.value];
-                written = written_registers(function.function, file, own);
+                auto& written = summary[position].emplace(written_registers(function.function, file, own));
                 // A returned cell's register changes even where no copy-out
                 // assigns the cell.
                 for (const auto& name : entity.dynamic_outputs) {
@@ -442,7 +467,7 @@ public:
                 std::sort(written.begin(), written.end());
                 written.erase(std::unique(written.begin(), written.end()), written.end());
                 if (options.call_interfaces) {
-                    auto& kept = options.call_interfaces->functions[entity.id.value].kept;
+                    auto& kept = options.call_interfaces->functions.at(entity.id.value).kept;
                     const auto layout = classify_function(hir_module, entity, subtarget, *abi);
                     for (const auto& name : abi->call_clobbers) {
                         const auto unit = physical_register(name);
@@ -455,7 +480,7 @@ public:
                 }
             }
             lowered[position] = std::move(function.function);
-        }
+        });
         for (auto& function : lowered) {
             if (function) result.functions.push_back(std::move(*function));
         }
@@ -532,19 +557,18 @@ public:
     // names; the registers it keeps in part keep their views.
     static void narrow_call_clobbers(
         machine::Function& function,
-        const std::unordered_map<std::uint32_t, std::vector<std::uint32_t>>& summary) {
+        const std::function<const std::vector<std::uint32_t>*(hir::FunctionId)>& summary) {
         for (auto& block : function.blocks) {
             for (auto& instruction : block.instructions) {
                 if (instruction.kind != machine::InstructionKind::Call ||
                     !instruction.direct_callee) {
                     continue;
                 }
-                const auto found = summary.find(instruction.direct_callee->value);
-                if (found == summary.end()) continue;
+                const auto* written = summary(*instruction.direct_callee);
+                if (!written) continue;
                 std::erase_if(instruction.clobbers, [&](const machine::Register& reg) {
                     return reg.kind == machine::RegisterKind::Physical &&
-                           !std::binary_search(found->second.begin(), found->second.end(),
-                                               reg.id);
+                           !std::binary_search(written->begin(), written->end(), reg.id);
                 });
             }
         }

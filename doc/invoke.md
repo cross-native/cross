@@ -119,6 +119,11 @@ requires an ELF target. With `-g`, each group has a compilation unit named
 after its first input and its own line program. Patch labels are numbered per
 primary input. Primary paths have reserved line-table indices.
 
+`-j N` (also `-jN`) runs independent code generation work within a group
+using up to N threads. The default is one thread. With `-j` or `-j 0`,
+`cc` uses the host's hardware concurrency, or one thread if it is unknown.
+Group-wide decisions and output order are the same for every job count.
+
 The text serializers write one module per group. A named group defaults to
 `GROUP.ll` for `-emit-llvm` and `GROUP.gimple.c` for `-emit-gimple` or
 `-emit-gimple=rtl`. The unnamed group uses its first input's stem. Use

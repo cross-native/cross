@@ -93,8 +93,13 @@ add_library(cross_common
     src/common/options.cpp
     src/common/sample_profile.cpp
     src/common/source.cpp
+    src/common/workers.cpp
 )
 cross_component(cross_common)
+if(NOT WIN32)
+    find_package(Threads REQUIRED)
+    target_link_libraries(cross_common PRIVATE Threads::Threads)
+endif()
 target_compile_definitions(cross_common PRIVATE
     CROSS_DEFAULT_TARGET="${cross_default_target}")
 
@@ -326,10 +331,6 @@ add_library(cross_driver
     "${CMAKE_CURRENT_BINARY_DIR}/generated/shipped_checkers.cpp"
 )
 target_link_libraries(cross_driver PUBLIC cross_native_backend)
-if(NOT WIN32)
-    find_package(Threads REQUIRED)
-    target_link_libraries(cross_driver PRIVATE Threads::Threads)
-endif()
 if(CROSS_ENABLE_LLVM_TEXT)
     target_link_libraries(cross_driver PRIVATE cross_llvm_debug)
     target_compile_definitions(cross_driver PRIVATE CROSS_ENABLE_LLVM_TEXT=1)
@@ -16454,6 +16455,13 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/language/groups/groups.cmake")
     set_tests_properties(cross_compilation_groups PROPERTIES
         LABELS "check.runtime;diagnostics;arch.x86_64;arch.mips;arch.aarch64;backend.native;feature.linkage;feature.driver;feature.object;endian.big;endian.little")
+    foreach(arch IN ITEMS x86_64 aarch64 mips)
+        add_test(NAME cross_parallel_codegen_${arch}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/language/groups/parallel_codegen.py"
+                    $<TARGET_FILE:cross_cc> "${arch}" "${CMAKE_CURRENT_BINARY_DIR}/parallel-codegen/${arch}")
+        set_tests_properties(cross_parallel_codegen_${arch} PROPERTIES
+            LABELS "check.codegen;arch.${arch};backend.native;feature.groups;feature.driver;feature.object")
+    endforeach()
     foreach(arch IN ITEMS x86_64 aarch64 mips)
         add_test(NAME cross_whole_program_${arch}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/language/groups/whole_program.py"

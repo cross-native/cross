@@ -12971,11 +12971,15 @@ void remove_dead_address_values(ManagedFunction& function,
     remove_replaced_values(function, removed);
 }
 
+// Address rewrites use these pre-interned types while function passes
+// share the group's HIR.
+using BytePointers = std::unordered_map<std::uint32_t, hir::TypeId>;
+
 // Fold only merges made trivial by constant-address identity. A new PHI
 // address belongs in its own block, never above the branch that reaches it.
 bool fold_constant_address_merges(ManagedFunction& function,
-                                 hir::Module& module,
-                                 const TargetInfo& target) {
+                                 const hir::Module& module,
+                                 const TargetInfo& target, const BytePointers& byte_pointers) {
     std::vector<std::pair<BlockId, ValueId>> candidates;
     for (const auto& block : function.blocks) {
         for (const auto id : block.values) {
@@ -13061,8 +13065,7 @@ bool fold_constant_address_merges(ManagedFunction& function,
                     if (!available) origin = append(root);
                     kept = origin;
                     if (offset != UInt128{} || function.values[origin.value].type != source.type) {
-                        const auto byte_type = module.pointer_to(*module.builtin(BuiltinType::U8),
-                                                                 module.type(source.type).address_space);
+                        const auto byte_type = byte_pointers.at(module.type(source.type).address_space);
                         ManagedValue cast;
                         cast.kind = ValueKind::Cast;
                         cast.cast = CastOperation::Reinterpret;
@@ -13194,8 +13197,9 @@ bool shared_across_blocks(const ManagedFunction& function, const hir::Module& hi
 // on every predecessor after PHI translation. shared_across_blocks keeps
 // rematerialized values local. Operations that may trap stay in place.
 void eliminate_fully_redundant_expressions(
-    ManagedFunction& function, hir::Module& hir_module,
-    const Subtarget& subtarget, const CompilerOptions& options) {
+    ManagedFunction& function, const hir::Module& hir_module,
+    const Subtarget& subtarget, const CompilerOptions& options,
+    const BytePointers& byte_pointers) {
     const auto& environment = options.floating_environment;
     const auto shared = [&](const ManagedValue& value) {
         return shared_across_blocks(function, hir_module, subtarget, value);
@@ -13361,7 +13365,7 @@ void eliminate_fully_redundant_expressions(
     }
     replacements.apply(function);
     remove_replaced_values(function, removed);
-    if (fold_constant_address_merges(function, hir_module, subtarget.target())) {
+    if (fold_constant_address_merges(function, hir_module, subtarget.target(), byte_pointers)) {
         if (options.tree_copy_prop) propagate_trivial_copies(function);
         if (options.tree_dce) remove_dead_address_values(function, hir_module);
     }
@@ -21202,9 +21206,9 @@ bool loop_pressure_fits(const ManagedFunction& function,
                         unsigned extra_integer, bool entries_only);
 
 bool reduce_affine_address_inductions(
-    ManagedFunction& function, hir::Module& hir_module,
+    ManagedFunction& function, const hir::Module& hir_module,
     const Subtarget& subtarget, const CompilerOptions& options,
-    const LoopForest& forest) {
+    const LoopForest& forest, const BytePointers& byte_pointers) {
     const auto& target = subtarget.target();
     struct Access {
         ValueId load;
@@ -22869,7 +22873,7 @@ bool reduce_affine_address_inductions(
         }
     }
     if (widened_indices && options.tree_fre) {
-        eliminate_fully_redundant_expressions(function, hir_module, subtarget, options);
+        eliminate_fully_redundant_expressions(function, hir_module, subtarget, options, byte_pointers);
     }
     return changed;
 }
@@ -25118,10 +25122,11 @@ bool close_early_exit(ManagedFunction& function, const CompletePeel& peel,
 
 // An unknown early exit may avoid all later passes. Price the copies after
 // forwarding, and require them to share arithmetic along the continuing path.
-bool try_early_peel(ManagedFunction& function, hir::Module& module,
+bool try_early_peel(ManagedFunction& function, const hir::Module& module,
                     const Subtarget& subtarget, const CompilerOptions& options,
                     const CanonicalLoop& loop, const DominatorTree& dom,
-                    const CompletePeel& peel) {
+                    const CompletePeel& peel,
+                    const BytePointers& byte_pointers) {
     if (!options.tree_fre || !peel.backedges) return false;
     auto candidate = function;
     if (!close_early_exit(candidate, peel, loop, dom)) return false;
@@ -25142,10 +25147,10 @@ bool try_early_peel(ManagedFunction& function, hir::Module& module,
         return operations;
     };
     const auto before = float_ops();
-    eliminate_fully_redundant_expressions(trial, module, subtarget, options);
+    eliminate_fully_redundant_expressions(trial, module, subtarget, options, byte_pointers);
     const auto room = call_register_room(trial, module, subtarget, options);
     if (forward_memory_values(trial, module, subtarget.target(), nullptr, &room))
-        eliminate_fully_redundant_expressions(trial, module, subtarget, options);
+        eliminate_fully_redundant_expressions(trial, module, subtarget, options, byte_pointers);
     if (float_ops() >= before) return false;
     if (options.tree_dce)
         eliminate_dead_values(trial, module, options.floating_environment);
@@ -25165,10 +25170,11 @@ bool try_early_peel(ManagedFunction& function, hir::Module& module,
 // Completely peels loops, innermost first, while one qualifies. Peeling
 // replaces a loop's blocks, so every peel starts from a fresh loop forest.
 bool peel_loops_completely(ManagedFunction& function,
-                           hir::Module& hir_module,
+                           const hir::Module& hir_module,
                            const Subtarget& subtarget,
                            const CompilerOptions& options,
-                           const ConstantObjects* objects) {
+                           const ConstantObjects* objects,
+                           const BytePointers& byte_pointers) {
     bool changed = false;
     while (true) {
         const DominatorTree dominators(function);
@@ -25182,7 +25188,7 @@ bool peel_loops_completely(ManagedFunction& function,
                 options.peel_limit, options.peel_times,
                 options.loop_bounds_from_extents);
             if (peel && peel->early &&
-                !try_early_peel(function, hir_module, subtarget, options, loop, dominators, *peel))
+                !try_early_peel(function, hir_module, subtarget, options, loop, dominators, *peel, byte_pointers))
                 peel.reset();
             if (peel) break;
         }
@@ -25441,9 +25447,10 @@ bool split_constant_address_indices(ManagedFunction& function,
 // the byte address of that expansion; elsewhere the target keeps scaling it,
 // also when it does not price its multiply, which its addressing may fuse
 // with the addition of the base.
-bool expand_address_scales(ManagedFunction& function, hir::Module& hir_module,
+bool expand_address_scales(ManagedFunction& function, const hir::Module& hir_module,
                            const Subtarget& subtarget,
-                           const CompilerOptions& options) {
+                           const CompilerOptions& options,
+                           const BytePointers& byte_pointers) {
     const auto bits = hir_module.address_bits;
     const auto domain = hir_module.builtin(BuiltinType::Uptr);
     const auto byte = hir_module.builtin(BuiltinType::U8);
@@ -25513,7 +25520,7 @@ bool expand_address_scales(ManagedFunction& function, hir::Module& hir_module,
                     amount.integer = shift;
                     return append(std::move(amount));
                 });
-            const auto bytes_type = hir_module.pointer_to(*byte, address_space);
+            const auto bytes_type = byte_pointers.at(address_space);
             ManagedValue address;
             address.kind = ValueKind::IndexedAddress;
             address.type = bytes_type;
@@ -30194,7 +30201,7 @@ void optimize_record_arguments(ManagedFunction& function, hir::Module& module,
 }
 
 static void simplify_rotated_loop(ManagedFunction& function,
-                                 hir::Module& hir_module,
+                                 const hir::Module& hir_module,
                                  const Subtarget& subtarget,
                                  const CompilerOptions& options, bool size_goal) {
     // Rotation clones the continuation predicate after the
@@ -30257,28 +30264,28 @@ bool schedule_loop_test_loads(ManagedModule& module, hir::Module& hir_module,
     return pipeline.run(module);
 }
 
-void optimize(ManagedModule& module, hir::Module& hir_module,
+void optimize(ManagedModule& module, hir::Module& hir_context,
               const Subtarget& subtarget, const CompilerOptions& options,
               Diagnostics& diagnostics, const data::Module* data_module,
               const CallTransport& call_transport) {
     const bool size_goal =
         options.optimize_for == OptimizationGoal::Size ||
         options.optimize_for == OptimizationGoal::MinimumSize;
-    inline_managed_calls(module, hir_module, subtarget, options, diagnostics, data_module,
+    inline_managed_calls(module, hir_context, subtarget, options, diagnostics, data_module,
                          call_transport);
     // Called-once inlining limits a caller's growth by the bodies that
     // ordinary and required inlining left, as GCC measures its growth from
     // the bodies that early inlining leaves.
     std::vector<InlineSize> original;
     if (options.inline_functions_called_once && data_module) {
-        original.resize(hir_module.functions.size());
+        original.resize(hir_context.functions.size());
         for (const auto& function : module.functions)
-            original[function.source.value] = inline_size(function, hir_module, subtarget, options);
+            original[function.source.value] = inline_size(function, hir_context, subtarget, options);
     }
     // Specialization cleanup has no complete data-reference graph and must
     // leave the function set intact until its ABI plans have been rebuilt.
     if (options.inline_functions_called_once && data_module)
-        inline_single_call_functions(module, hir_module, *data_module, subtarget, options,
+        inline_single_call_functions(module, hir_context, *data_module, subtarget, options,
                                      original);
 
     // Scalar cells are a source-language ownership device, not a mandate for
@@ -30289,22 +30296,22 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
         promotion.add(
             PassId::PromoteScalarSlots,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                promote_scalar_slots(function, hir_module);
+                promote_scalar_slots(function, hir_context);
                 return PassResult::changed_values();
             });
         (void)promotion.run(module);
     }
     std::optional<ConstantObjects> constant_objects;
     if (options.tree_ccp && data_module)
-        constant_objects.emplace(hir_module, *data_module, options);
+        constant_objects.emplace(hir_context, *data_module, options);
     const auto propagate_constants = [&](ManagedFunction& function) {
         const auto fold = [&] {
-            return fold_constants(function, hir_module, options.floating_environment,
+            return fold_constants(function, hir_context, options.floating_environment,
                                   subtarget.nan_encoding());
         };
         bool changed = fold();
         if (constant_objects && fold_constant_object_reads(
-                                    function, hir_module, *constant_objects, subtarget.target())) {
+                                    function, hir_context, *constant_objects, subtarget.target())) {
             (void)fold();
             changed = true;
         }
@@ -30324,7 +30331,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
         }
         std::vector<sample::BlockCount> counts;
         if (module.sample_profile && !size_goal) {
-            const auto& entity = hir_module.function(function.source);
+            const auto& entity = hir_context.function(function.source);
             if (!module.sample_profile->find(entity.link_symbol)) {
                 // The sampling run never observed this function.
                 counts.resize(function.blocks.size());
@@ -30333,10 +30340,10 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                 // this sampling view without changing later passes' inputs.
                 auto sampling = function;
                 assign_discriminators(sampling);
-                counts = sample_block_counts(module, sampling, hir_module);
+                counts = sample_block_counts(module, sampling, hir_context);
             }
         }
-        if (expand_memory_intrinsics(function, hir_module, subtarget, options,
+        if (expand_memory_intrinsics(function, hir_context, subtarget, options,
                                      MemoryExpansion::Codegen, counts))
             refresh_debug_bindings(function);
     }
@@ -30346,17 +30353,17 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
     // pass forwards a record, which the order of their units relies on.
     if (options.tree_sra) {
         for (auto& function : module.functions) {
-            const bool copies = copy_records_by_units(function, hir_module, subtarget, options);
+            const bool copies = copy_records_by_units(function, hir_context, subtarget, options);
             refresh_debug_bindings(function);
             if (copies && options.tree_fre) {
-                const auto room = call_register_room(function, hir_module, subtarget, options);
-                (void)forward_memory_values(function, hir_module, subtarget.target(), nullptr,
+                const auto room = call_register_room(function, hir_context, subtarget, options);
+                (void)forward_memory_values(function, hir_context, subtarget.target(), nullptr,
                                             &room);
                 refresh_debug_bindings(function);
             }
-            if (scalarize_local_records(function, hir_module, subtarget)) {
+            if (scalarize_local_records(function, hir_context, subtarget)) {
                 refresh_debug_bindings(function);
-                promote_scalar_slots(function, hir_module);
+                promote_scalar_slots(function, hir_context);
                 refresh_debug_bindings(function);
             }
         }
@@ -30367,31 +30374,31 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
         // Preserve reciprocal multiplication before word expansion hides
         // doubleword divisions from scalar strength reduction.
         if (subtarget.selected_integer_bits() < 64 && options.div_by_constant) {
-            (void)reduce_constant_divisions(function, hir_module, subtarget, options,
+            (void)reduce_constant_divisions(function, hir_context, subtarget, options,
                                              subtarget.selected_integer_bits() + 1);
             refresh_debug_bindings(function);
         }
-        (void)expand_wide_integers(function, hir_module, subtarget, diagnostics, options);
+        (void)expand_wide_integers(function, hir_context, subtarget, diagnostics, options);
         refresh_debug_bindings(function);
     }
 
     // A naked function has no frame: the scalar cells of its inlined
     // helpers and its dead temporaries disappear at every level.
     for (auto& function : module.functions) {
-        if (!hir_module.function(function.source).naked) continue;
+        if (!hir_context.function(function.source).naked) continue;
         if (!options.tree_copy_prop) {
-            promote_scalar_slots(function, hir_module);
+            promote_scalar_slots(function, hir_context);
             propagate_trivial_copies(function);
         }
         if (!options.tree_ccp) {
-            (void)fold_constants(function, hir_module,
+            (void)fold_constants(function, hir_context,
                                  options.floating_environment,
                                  subtarget.nan_encoding());
-            simplify_integer_operations(function, hir_module, subtarget.target(), size_goal,
+            simplify_integer_operations(function, hir_context, subtarget.target(), size_goal,
                                         options.tree_dce);
         }
         if (!options.tree_dce) {
-            eliminate_dead_values(function, hir_module,
+            eliminate_dead_values(function, hir_context,
                                   options.floating_environment);
         }
     }
@@ -30401,7 +30408,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
     // the per-function pass managers.
     if (options.ipa_pure_const) {
         const auto removable = infer_removable_functions(
-            module, hir_module, options.floating_environment);
+            module, hir_context, options.floating_environment);
         for (auto& function : module.functions) {
             eliminate_dead_removable_calls(function, removable);
             refresh_debug_bindings(function);
@@ -30411,9 +30418,21 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
     // What the calls of the group's functions may write and which pointers
     // they keep, for the memory passes of the pipeline.
     const auto group_effects_table = options.ipa_modref
-        ? infer_group_effects(module, hir_module, subtarget.target(), options)
+        ? infer_group_effects(module, hir_context, subtarget.target(), options)
         : GroupEffects{};
     const GroupEffects* group_effects = options.ipa_modref ? &group_effects_table : nullptr;
+
+    const auto& hir_module = hir_context;
+    BytePointers byte_pointers;
+    if (options.tree_fre || options.tree_slsr) {
+        std::set<std::uint32_t> spaces{0};
+        for (const auto& type : hir_module.types) {
+            if (type.kind == hir::Type::Kind::Pointer) spaces.insert(type.address_space);
+        }
+        const auto byte = *hir_module.builtin(BuiltinType::U8);
+        for (const auto space : spaces)
+            byte_pointers.emplace(space, hir_context.pointer_to(byte, space));
+    }
 
     FunctionPassManager pipeline;
     if (options.tree_dse) {
@@ -30490,7 +30509,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 eliminate_fully_redundant_expressions(
                     function, hir_module, subtarget,
-                    options);
+                    options, byte_pointers);
                 return PassResult::changed_values();
             });
         pipeline.add(
@@ -30505,7 +30524,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                 // them before threading needs the shared predicate.
                 eliminate_fully_redundant_expressions(
                     function, hir_module, subtarget,
-                    options);
+                    options, byte_pointers);
                 return PassResult::changed_values();
             });
     }
@@ -30592,7 +30611,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 eliminate_fully_redundant_expressions(
                     function, hir_module, subtarget,
-                    options);
+                    options, byte_pointers);
                 return PassResult::changed_values();
             });
         pipeline.add(
@@ -30652,30 +30671,30 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
             });
     }
     if (options.tree_loop_vectorize) {
-        pipeline.add(
+        pipeline.add_serial(
             PassId::MemoryVectorization,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
-                return vectorize_memory_loops(function, hir_module, subtarget,
+                return vectorize_memory_loops(function, hir_context, subtarget,
                                                options, analyses.loops().canonical_loops())
                     ? PassResult::changed_cfg() : PassResult::unchanged();
             });
-        pipeline.add(
+        pipeline.add_serial(
             PassId::ReductionVectorization,
             [&](ManagedFunction& function,
                 FunctionAnalysisManager& analyses) {
                 vectorize_reduction_loops(
-                    function, hir_module, subtarget, options,
+                    function, hir_context, subtarget, options,
                     analyses.loops().canonical_loops());
                 return PassResult::changed_cfg();
             });
     }
     if (options.tree_early_exit_vectorize) {
-        pipeline.add(
+        pipeline.add_serial(
             PassId::EarlyExitVectorization,
             [&](ManagedFunction& function,
                 FunctionAnalysisManager& analyses) {
                 const bool changed = vectorize_early_exit_loops(
-                    function, hir_module, subtarget, options,
+                    function, hir_context, subtarget, options,
                     analyses.loops().canonical_loops(), analyses.uses());
                 return changed ? PassResult::changed_cfg()
                                : PassResult::unchanged();
@@ -30691,7 +30710,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 if (!peel_loops_completely(
                         function, hir_module, subtarget, options,
-                        constant_objects ? &*constant_objects : nullptr)) {
+                        constant_objects ? &*constant_objects : nullptr, byte_pointers)) {
                     return PassResult::unchanged();
                 }
                 if (options.tree_ccp) {
@@ -30817,7 +30836,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 eliminate_fully_redundant_expressions(
                     function, hir_module, subtarget,
-                    options);
+                    options, byte_pointers);
                 return PassResult::changed_values();
             });
         // Peeled and unrolled copies access memory at constant offsets, and
@@ -30833,21 +30852,21 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                 }
                 eliminate_fully_redundant_expressions(
                     function, hir_module, subtarget,
-                    options);
+                    options, byte_pointers);
                 return PassResult::changed_values();
             });
     }
     // After forwarding has made peeled loads of stored constants constant
     // leaves; invariant leaves then pack once in a loop's preheader.
     if (options.tree_slp_vectorize) {
-        pipeline.add(
+        pipeline.add_serial(
             PassId::SlpVectorization,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
-                if (!vectorize_slp(function, hir_module, subtarget, options)) {
+                if (!vectorize_slp(function, hir_context, subtarget, options)) {
                     return PassResult::unchanged();
                 }
                 if (options.move_loop_invariants &&
-                    move_loop_invariants(function, hir_module, subtarget, options,
+                    move_loop_invariants(function, hir_context, subtarget, options,
                                          analyses.loops().canonical_loops(),
                                          group_effects)) {
                     return PassResult::changed_cfg();
@@ -30867,7 +30886,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                     // The widened operand is often extended already.
                     eliminate_fully_redundant_expressions(
                         function, hir_module, subtarget,
-                        options);
+                        options, byte_pointers);
                 }
                 if (options.tree_copy_prop) {
                     propagate_trivial_copies(function);
@@ -30898,11 +30917,11 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
             });
     }
     if (options.tree_bit_ccp) {
-        pipeline.add(
+        pipeline.add_serial(
             PassId::BitwiseValueNarrowing,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 return narrow_bitwise_values(
-                           function, hir_module, subtarget.target())
+                           function, hir_context, subtarget.target())
                     ? PassResult::changed_values()
                     : PassResult::unchanged();
             });
@@ -30969,7 +30988,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                 FunctionAnalysisManager& analyses) {
                 const auto blocks = function.blocks.size();
                 const bool changed = reduce_affine_address_inductions(
-                    function, hir_module, subtarget, options, analyses.loops());
+                    function, hir_module, subtarget, options, analyses.loops(), byte_pointers);
                 if (function.blocks.size() != blocks) return PassResult::changed_cfg();
                 return changed ? PassResult::changed_values()
                                : PassResult::unchanged();
@@ -30999,7 +31018,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                 if (options.tree_fre) {
                     eliminate_fully_redundant_expressions(
                         function, hir_module, subtarget,
-                        options);
+                        options, byte_pointers);
                 }
                 return PassResult::changed_values();
             });
@@ -31011,13 +31030,13 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
             PassId::StraightLineStrengthReduction,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 if (!expand_address_scales(function, hir_module, subtarget,
-                                           options)) {
+                                           options, byte_pointers)) {
                     return PassResult::unchanged();
                 }
                 if (options.tree_fre) {
                     eliminate_fully_redundant_expressions(
                         function, hir_module, subtarget,
-                        options);
+                        options, byte_pointers);
                 }
                 return PassResult::changed_values();
             });
@@ -31035,7 +31054,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                         break;
                     }
                     eliminate_fully_redundant_expressions(
-                        function, hir_module, subtarget, options);
+                        function, hir_module, subtarget, options, byte_pointers);
                     changed = true;
                 }
                 return changed ? PassResult::changed_values() : PassResult::unchanged();
@@ -31149,7 +31168,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
             });
     }
 
-    (void)pipeline.run(module);
+    (void)pipeline.run(module, {}, options.jobs);
 }
 
 bool specialize_surviving_calls(ManagedModule& module,

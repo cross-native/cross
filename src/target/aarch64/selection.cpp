@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/aarch64/selection.hpp"
 
+#include "backend/native/function_jobs.hpp"
 #include "backend/native/machine_transform.hpp"
 #include "backend/native/variable_locations.hpp"
 #include "middle/mir_analysis.hpp"
@@ -5665,17 +5666,22 @@ std::vector<SelectedFunction> select_module(const mir::ManagedModule& managed,
                                             const Subtarget& subtarget,
                                             const CompilerOptions& options,
                                             Diagnostics& diagnostics) {
+    std::vector<std::optional<SelectedFunction>> selected(managed.functions.size());
+    native::run_function_jobs(selected.size(), options.jobs, diagnostics,
+        [&](std::size_t index, Diagnostics& local) {
+            const auto& function = managed.functions[index];
+            auto body = Selector(hir_module, subtarget, options, local).select(function);
+            if (!body) return;
+            const auto counts = mir::sample_block_counts(managed, function, hir_module);
+            for (auto& block : body->function.blocks) {
+                if (block.id.value < counts.size()) block.count = counts[block.id.value];
+            }
+            selected[index] = std::move(body);
+        });
     std::vector<SelectedFunction> result;
-    Selector selector(hir_module, subtarget, options, diagnostics);
-    for (const auto& function : managed.functions) {
-        auto selected = selector.select(function);
-        if (!selected) continue;
-        const auto counts = mir::sample_block_counts(managed, function, hir_module);
-        for (auto& block : selected->function.blocks) {
-            if (block.id.value < counts.size()) block.count = counts[block.id.value];
-        }
-        result.push_back(std::move(*selected));
-    }
+    result.reserve(selected.size());
+    for (auto& body : selected)
+        if (body) result.push_back(std::move(*body));
     return result;
 }
 

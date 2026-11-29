@@ -2981,14 +2981,24 @@ const Function* Module::function(const FunctionDecl& declaration) const {
 }
 
 std::optional<TypeId> Module::builtin(BuiltinType kind) const {
-    Type type;
-    type.builtin = kind;
-    return find_type(*this, type, [&](const Type& candidate) {
+    const auto matches = [kind](const Type& candidate) {
         return candidate.kind == Type::Kind::Builtin && candidate.builtin == kind &&
             !candidate.is_const && !candidate.is_volatile &&
             !candidate.is_atomic && !candidate.is_restrict && !candidate.may_alias &&
             !candidate.alignment;
-    });
+    };
+    // Code generation can read types on several threads. Plain builtins
+    // precede source types, so this search also avoids updating the lazy
+    // interning index after a serial pass appends new types.
+    if (alias_cache_mutex) {
+        const auto found = std::ranges::find_if(types, matches);
+        if (found != types.end())
+            return TypeId{static_cast<std::uint32_t>(found - types.begin())};
+        return std::nullopt;
+    }
+    Type type;
+    type.builtin = kind;
+    return find_type(*this, type, matches);
 }
 
 TypeId Module::intern_type(const TypePtr& source) {
@@ -3340,6 +3350,8 @@ std::optional<RecordId> held_record(const Module& module, TypeId id) {
 } // namespace
 
 const RecordSharing& Module::record_sharing(RecordId id, const TargetInfo& target) const {
+    std::unique_lock<std::recursive_mutex> lock;
+    if (alias_cache_mutex) lock = std::unique_lock(*alias_cache_mutex);
     const auto count = records.size();
     if (holder_count != count || record_sharings.size() != count) {
         for (auto& done : record_sharings) {
@@ -3526,6 +3538,8 @@ bool any_hits(const std::vector<OffsetRun>& runs, WideOffset low, WideOffset hig
 } // namespace
 
 const RecordPlacement& Module::record_placement(RecordId id, const TargetInfo& target) const {
+    std::unique_lock<std::recursive_mutex> lock;
+    if (alias_cache_mutex) lock = std::unique_lock(*alias_cache_mutex);
     if (record_placements.size() < records.size()) record_placements.resize(records.size());
     if (const auto& done = record_placements[id.value]) return *done;
     const auto& record = records[id.value];
@@ -3574,6 +3588,8 @@ const RecordPlacement& Module::record_placement(RecordId id, const TargetInfo& t
 }
 
 std::optional<DefinedRecords> Module::defined_records(TypeId id, const TargetInfo& target) const {
+    std::unique_lock<std::recursive_mutex> lock;
+    if (alias_cache_mutex) lock = std::unique_lock(*alias_cache_mutex);
     if (const auto found = defined_types.find(id.value); found != defined_types.end()) {
         return found->second;
     }

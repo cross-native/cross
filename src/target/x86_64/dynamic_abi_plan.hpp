@@ -10,6 +10,8 @@
 #include "target/x86_64/manual_abi_plan.hpp"
 
 #include <array>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <unordered_map>
 #include <vector>
@@ -64,6 +66,7 @@ public:
 private:
     std::vector<DynamicAbiPlan> entries_;
     std::vector<PreservedRegisterRanges> abi_preservation_;
+    std::unique_ptr<std::mutex> boundary_mutex_{std::make_unique<std::mutex>()};
     mutable std::unordered_map<std::uint64_t, PreservedRegisterRanges>
         boundary_preservation_;
 };

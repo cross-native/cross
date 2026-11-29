@@ -1624,6 +1624,25 @@ bool parse_cc_options(int argc, char** argv, CompilerOptions& options,
             add_input(argument, *group);
             continue;
         }
+        if (argument.starts_with("-j")) {
+            auto value = argument.substr(2);
+            if (argument == "-j" && index + 1 < argc &&
+                !expanded[static_cast<std::size_t>(index)].group) {
+                const std::string_view next = argv[index + 1];
+                const auto digits = next.starts_with('-') || next.starts_with('+')
+                    ? next.substr(1) : next;
+                if (!digits.empty() && digits.find_first_not_of("0123456789") == std::string_view::npos)
+                    value = argv[++index];
+            }
+            options.jobs = 0;
+            if (!value.empty()) {
+                const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(),
+                                                         options.jobs);
+                if (error != std::errc{} || end != value.data() + value.size())
+                    diagnostics.command_error("invalid job count '" + std::string(value) + "' for -j");
+            }
+            continue;
+        }
         if (argument == "-o" || argument.starts_with("-o")) {
             std::string value;
             if (!take_value(argc, argv, index, "-o", value, diagnostics)) continue;
@@ -1924,6 +1943,8 @@ void print_cc_help() {
   -O0/-Og/-O1/-O2/-O3/-Os/-Oz
                         select a model-defined optimization preset
   -O=NAME               select any loaded optimization preset
+  -j [N]                use N code generation jobs per group (default 1)
+                        omit N or use 0 for hardware concurrency
   -g, -g=NAME           emit debugging information per the profile's or the
                         named debug model entry
   -g0                   emit no debugging information

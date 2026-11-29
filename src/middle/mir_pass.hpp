@@ -75,14 +75,18 @@ using PassObserver =
 class FunctionPassManager {
 public:
     void add(PassId id, FunctionPass pass);
+    // This pass may intern types in the compilation group's HIR.
+    void add_serial(PassId id, FunctionPass pass);
     [[nodiscard]] bool empty() const { return passes_.empty(); }
     [[nodiscard]] bool run(ManagedModule& module,
-                           const PassObserver& observer = {}) const;
+                           const PassObserver& observer = {},
+                           unsigned jobs = 1) const;
 
 private:
     struct Entry {
         PassId id;
         FunctionPass run;
+        bool serial{};
     };
     std::vector<Entry> passes_;
 };

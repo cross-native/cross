@@ -507,6 +507,7 @@ const PreservedRegisterRanges& DynamicAbiPlans::preserved_ranges(
     if (!direct && !signature) return empty;
     const auto key = direct ? std::uint64_t{direct->value}
                            : (std::uint64_t{1} << 32U) | signature->value;
+    const std::lock_guard lock(*boundary_mutex_);
     if (const auto found = boundary_preservation_.find(key);
         found != boundary_preservation_.end()) return found->second;
     const auto callee = hir::call_signature(module, direct, signature);

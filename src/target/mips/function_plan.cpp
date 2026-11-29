@@ -3,8 +3,11 @@
 
 #include "target/mips/function_plan.hpp"
 
+#include "backend/native/function_jobs.hpp"
 #include "middle/shrink_wrap.hpp"
 #include "target/mips/relaxation.hpp"
+
+#include <numeric>
 
 namespace cross::mips::detail {
 
@@ -52,7 +55,8 @@ std::unordered_set<std::uint32_t> FunctionPlanner::probe_branch_bases(const mach
     return bases;
 }
 
-mir::ManagedAssembly FunctionPlanner::run(machine::Module& module, const BoundScheduler& scheduler) {
+mir::ManagedAssembly FunctionPlanner::run(
+    machine::Module& module, const std::function<BoundScheduler(Diagnostics&)>& make_scheduler) {
     mir::ManagedAssembly result;
     if (format_ != ObjectFormat::Elf && !module.functions.empty()) {
         diagnostics_.error(
@@ -72,21 +76,48 @@ mir::ManagedAssembly FunctionPlanner::run(machine::Module& module, const BoundSc
         result.header += ".section .mdebug.eabi32\n.previous\n"
                          ".section .gcc_compiled_long32\n.previous\n";
     }
-    for (auto& function : module.functions) {
-        plan_.next_label = 0;
-        const auto& entity = hir_.function(function.source);
-        plan_.shared_literals = entity.section || !own_section(entity)
-            ? &unit_literals_[entity.unit_index] : nullptr;
-        plan_.stack_usage = {};
-        if (!plan_function_code(function, scheduler)) continue;
-        std::ostringstream out;
-        print_function_code(out, std::move(plan_.directives).str(), plan_.hazards.code(), numeric_gprs_);
-        plan_.directives.str({});
-        emit_literal_pools(function, out);
-        emit_jump_tables(function, out);
-        result.functions.push_back({function.source, std::move(out).str(), plan_.stack_usage});
-    }
+    // Debug tables, named group sections and unit literal pools are
+    // populated in first-use order by the emitter.
+    const bool independent = !debug_ && !options_.group_sections &&
+        options_.print_machine_after.empty() && !subtarget_.lacks_instructions() &&
+        std::ranges::all_of(module.functions, [&](const auto& function) {
+            const auto& entity = hir_.function(function.source);
+            return !entity.section && own_section(entity);
+        });
+    const auto jobs = independent ? options_.jobs : 1;
+    std::vector<std::size_t> order(module.functions.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::vector<std::optional<mir::FunctionAssembly>> emitted(order.size());
+    native::FunctionJobs(order).run(jobs, diagnostics_, [&](std::size_t index, Diagnostics& local) {
+        auto& function = module.functions[index];
+        const auto scheduler = make_scheduler(local);
+        if (&local == &diagnostics_) {
+            emitted[index] = emit_function(function, scheduler);
+        } else {
+            FunctionPlan plan(subtarget_);
+            FunctionPlanner planner(managed_, hir_, subtarget_, options_, local, plan);
+            emitted[index] = planner.emit_function(function, scheduler);
+        }
+    });
+    for (auto& function : emitted)
+        if (function) result.functions.push_back(std::move(*function));
     return result;
+}
+
+std::optional<mir::FunctionAssembly> FunctionPlanner::emit_function(
+    machine::Function& function, const BoundScheduler& scheduler) {
+    plan_.next_label = 0;
+    const auto& entity = hir_.function(function.source);
+    plan_.shared_literals = entity.section || !own_section(entity)
+        ? &unit_literals_[entity.unit_index] : nullptr;
+    plan_.stack_usage = {};
+    if (!plan_function_code(function, scheduler)) return std::nullopt;
+    std::ostringstream out;
+    print_function_code(out, std::move(plan_.directives).str(), plan_.hazards.code(), numeric_gprs_);
+    plan_.directives.str({});
+    emit_literal_pools(function, out);
+    emit_jump_tables(function, out);
+    return mir::FunctionAssembly{function.source, std::move(out).str(), plan_.stack_usage};
 }
 
 // The assembler temporary is outside allocation. A source or ABI can

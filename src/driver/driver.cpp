@@ -1926,6 +1926,8 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         auto& hir_module = *group.hir;
         const auto& group_options = group.options;
         const auto* backend = target_backend_for(*target);
+        if (group_options.jobs != 1)
+            hir_module.alias_cache_mutex = std::make_shared<std::recursive_mutex>();
         auto [data_module, raw_mir, managed_mir] = std::move(*group.lowered);
         group.lowered.reset();
         for (auto& function : managed_mir.functions)

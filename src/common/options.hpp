@@ -136,6 +136,7 @@ struct GroupSections {
 
 struct CompilerOptions {
     EmitKind emit{EmitKind::Link};
+    unsigned jobs{1};
     std::string optimization{"O0"};
     std::string target{default_target()};
     std::string cpu{"generic"};

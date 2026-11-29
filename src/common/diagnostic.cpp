@@ -54,6 +54,18 @@ WarningPolicy::WarningPolicy() {
 Diagnostics::Diagnostics(std::ostream& stream, std::string_view tool)
     : stream_(stream), tool_(tool) {}
 
+Diagnostics::Diagnostics(const Diagnostics& parent, DiagnosticBuffer& buffer)
+    : stream_(parent.stream_), buffer_(&buffer), tool_(parent.tool_), policy_(parent.policy_) {}
+
+void DiagnosticBuffer::replay(Diagnostics& diagnostics) const {
+    for (const auto& report : reports_) {
+        if (report.warning) diagnostics.warning(*report.warning, report.location, report.message);
+        else if (report.command_note) diagnostics.command_note(report.message);
+        else if (!report.file_position.empty()) diagnostics.file_error(report.file_position, report.message);
+        else diagnostics.report(report.level, report.location, report.message);
+    }
+}
+
 bool Diagnostics::first_report(SourceLocation location, std::string_view message) {
     if (!location.valid()) return true;
     return reported_.emplace(location.file, location.offset, std::string(message)).second;
@@ -61,6 +73,8 @@ bool Diagnostics::first_report(SourceLocation location, std::string_view message
 
 void Diagnostics::report(DiagnosticLevel level, SourceLocation location,
                          std::string_view message) {
+    if (buffer_)
+        buffer_->reports_.push_back({level, location, std::string(message), {}, {}, false});
     if (level != DiagnosticLevel::Warning) {
         emit(level, location, message);
         return;
@@ -79,6 +93,8 @@ void Diagnostics::report(DiagnosticLevel level, SourceLocation location,
 
 void Diagnostics::warning(Warning warning, SourceLocation location,
                           std::string_view message) {
+    if (buffer_)
+        buffer_->reports_.push_back({DiagnosticLevel::Warning, location, std::string(message), warning, {}, false});
     const auto index = static_cast<std::size_t>(warning);
     if (!enabled(warning) || !first_report(location, message)) {
         suppress_notes_ = true;
@@ -107,6 +123,8 @@ void Diagnostics::emit(DiagnosticLevel level, SourceLocation location,
         label = "error";
         ++errors_;
     }
+
+    if (buffer_) return;
 
     const auto emit_line = [&](SourceLocation item, std::string_view item_label,
                                std::string_view item_message) {
@@ -177,13 +195,19 @@ void Diagnostics::command_error(std::string_view message) {
 
 void Diagnostics::command_note(std::string_view message) {
     suppress_notes_ = false;
-    note({}, message);
+    if (buffer_)
+        buffer_->reports_.push_back({DiagnosticLevel::Note, {}, std::string(message), {}, {}, true});
+    else note({}, message);
 }
 
 void Diagnostics::file_error(std::string_view position,
                              std::string_view message) {
     ++errors_;
     suppress_notes_ = false;
+    if (buffer_) {
+        buffer_->reports_.push_back({DiagnosticLevel::Error, {}, std::string(message), {}, std::string(position), false});
+        return;
+    }
     stream_ << position << ": error: " << message << '\n';
 }
 

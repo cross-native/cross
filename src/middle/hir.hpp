@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -467,6 +468,8 @@ public:
     std::unordered_map<const FunctionDecl*, FunctionId> function_ids;
     std::unordered_map<const ObjectDecl*, ObjectId> object_ids;
     std::unordered_map<NominalTypeKey, RecordId, NominalTypeKeyHash> record_ids;
+    // Set before code generation publishes this module to workers.
+    std::shared_ptr<std::recursive_mutex> alias_cache_mutex;
     // record_sharing's state: the records whose members hold each record,
     // built for `holder_count` records, and the results by record. A record
     // added later rebuilds them; results already handed out stay alive.

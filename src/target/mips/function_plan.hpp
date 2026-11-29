@@ -745,7 +745,8 @@ public:
     bool lower_frame(machine::Function& function);
     void select_final_frames_and_calls(machine::Function& function);
     std::unordered_set<std::uint32_t> probe_branch_bases(const machine::Module& module, const BoundScheduler& scheduler);
-    mir::ManagedAssembly run(machine::Module& module, const BoundScheduler& scheduler);
+    mir::ManagedAssembly run(machine::Module& module,
+                             const std::function<BoundScheduler(Diagnostics&)>& make_scheduler);
 
 private:
     bool branch_scratch_available(const machine::Function& function) const;
@@ -783,6 +784,8 @@ private:
     bool place_jump_targets(machine::Function& function);
     static const machine::Block* find_block(const machine::Function& function,
                                             machine::BlockId id);
+    std::optional<mir::FunctionAssembly> emit_function(machine::Function& function,
+                                                       const BoundScheduler& scheduler);
     bool labeled_block(const machine::Function& function,
                        machine::BlockId id) const;
     bool no_output_prefix(const machine::Function& function,

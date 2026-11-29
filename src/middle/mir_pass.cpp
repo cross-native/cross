@@ -3,6 +3,10 @@
 
 #include "middle/mir_pass.hpp"
 
+#include "common/workers.hpp"
+
+#include <atomic>
+
 #include <utility>
 
 namespace cross::mir {
@@ -75,24 +79,41 @@ void FunctionPassManager::add(PassId id, FunctionPass pass) {
     passes_.push_back({id, std::move(pass)});
 }
 
+void FunctionPassManager::add_serial(PassId id, FunctionPass pass) {
+    passes_.push_back({id, std::move(pass), true});
+}
+
 bool FunctionPassManager::run(ManagedModule& module,
-                              const PassObserver& observer) const {
-    bool changed = false;
-    for (auto& function : module.functions) {
-        FunctionAnalysisManager analyses(function);
-        for (const auto& pass : passes_) {
-            const auto copies = copies_bindings(pass.id) ? DebugCopyCounts{} : count_debug_copies(function);
-            const auto result = pass.run(function, analyses);
-            if (result.changed) {
-                changed = true;
-                analyses.invalidate(result.preserved);
-                refresh_debug_bindings(function);
-                lose_copied_variables(function, copies);
+                              const PassObserver& observer, unsigned jobs) const {
+    if (passes_.empty()) return false;
+    std::atomic<bool> changed{};
+    // Adjacent passes that share only read-only HIR can run as one job per
+    // function. Type interning finishes in function order before they resume.
+    for (std::size_t first = 0; first < passes_.size();) {
+        const bool serial = passes_[first].serial;
+        auto last = first + 1;
+        while (last < passes_.size() && passes_[last].serial == serial) ++last;
+        run_jobs(module.functions.size(), serial || observer ? 1 : jobs, [&](std::size_t index) {
+            auto& function = module.functions[index];
+            FunctionAnalysisManager analyses(function);
+            bool function_changed = false;
+            for (auto at = first; at < last; ++at) {
+                const auto& pass = passes_[at];
+                const auto copies = copies_bindings(pass.id) ? DebugCopyCounts{} : count_debug_copies(function);
+                const auto result = pass.run(function, analyses);
+                if (result.changed) {
+                    function_changed = true;
+                    analyses.invalidate(result.preserved);
+                    refresh_debug_bindings(function);
+                    lose_copied_variables(function, copies);
+                }
+                if (observer) observer(pass.id, function, result);
             }
-            if (observer) observer(pass.id, function, result);
-        }
+            if (function_changed) changed.store(true, std::memory_order_relaxed);
+        });
+        first = last;
     }
-    return changed;
+    return changed.load(std::memory_order_relaxed);
 }
 
 } // namespace cross::mir
