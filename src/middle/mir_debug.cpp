@@ -307,6 +307,20 @@ void remap_debug_blocks(ManagedFunction& function,
     for (auto& binding : function.debug_bindings) binding.block = *remap[binding.block.value];
 }
 
+DebugVariableId add_debug_fragment(ManagedFunction& function, DebugVariableId variable,
+                                   hir::TypeId type, std::uint64_t offset, std::uint64_t bytes,
+                                   std::optional<SlotId> slot) {
+    const auto& source = function.debug_variables[variable.value];
+    if (source.fragment) {
+        variable = source.fragment->variable;
+        offset += source.fragment->offset;
+    }
+    const DebugVariableId id{static_cast<std::uint32_t>(function.debug_variables.size())};
+    function.debug_variables.push_back({{}, type, source.location, {}, slot, source.inline_site,
+                                        0, DebugFragment{variable, offset, bytes}});
+    return id;
+}
+
 void remap_debug_slots(ManagedFunction& function,
                        const std::vector<std::optional<SlotId>>& remap) {
     for (auto& variable : function.debug_variables) {

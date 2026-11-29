@@ -21,7 +21,7 @@ namespace cross::native {
 
 // Where a variable's value is at a point of the code.
 struct DebugLocation {
-    enum class Kind : std::uint8_t { None, Register, Memory, Constant };
+    enum class Kind : std::uint8_t { None, Register, Memory, Constant, Composite };
     Kind kind{Kind::None};
     // The DWARF register that holds the value or addresses its memory.
     unsigned reg{};
@@ -29,6 +29,9 @@ struct DebugLocation {
     std::int64_t offset{};
     // The constant is a signed number.
     bool is_signed{};
+    // Used only for a composite expression, in memory order.
+    std::vector<DebugLocation> pieces{};
+    std::uint64_t bytes{};
     friend bool operator==(const DebugLocation&, const DebugLocation&) = default;
 };
 
@@ -184,6 +187,7 @@ private:
     std::string stem_;
     std::size_t next_label_{};
     std::size_t instruction_{};
+    bool has_fragments_{};
     const mir::ManagedFunction* body_{};
     std::vector<std::uint32_t> open_sites_;
     std::vector<std::vector<Range>> site_ranges_;
@@ -208,6 +212,7 @@ private:
     std::optional<LocationState> writing_;
     bool writing_armed_{};
 
+    [[nodiscard]] LocationState combine_fragments(const LocationState& state) const;
     void apply_locations(std::ostream& output, const LocationState& state);
 };
 

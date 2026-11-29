@@ -261,6 +261,9 @@ void remap_debug_values(ManagedFunction& function,
 void replace_debug_value(ManagedFunction& function, ValueId from, ValueId to);
 void remap_debug_blocks(ManagedFunction& function,
                         const std::vector<std::optional<BlockId>>& remap);
+DebugVariableId add_debug_fragment(ManagedFunction& function, DebugVariableId variable,
+                                   hir::TypeId type, std::uint64_t offset, std::uint64_t bytes,
+                                   std::optional<SlotId> slot = {});
 void remap_debug_slots(ManagedFunction& function,
                        const std::vector<std::optional<SlotId>>& remap);
 

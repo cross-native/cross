@@ -96,6 +96,7 @@ constexpr unsigned op_consts = 0x11;
 constexpr unsigned op_and = 0x1a;
 constexpr unsigned op_reg0 = 0x50;
 constexpr unsigned op_breg0 = 0x70;
+constexpr unsigned op_piece = 0x93;
 constexpr unsigned op_regx = 0x90;
 constexpr unsigned op_fbreg = 0x91;
 constexpr unsigned op_bregx = 0x92;
@@ -683,6 +684,8 @@ void DebugInfo::begin_function(hir::FunctionId function) {
     next_label_ = 0;
     instruction_ = 0;
     body_ = managed_.find(function);
+    has_fragments_ = body_ && std::any_of(body_->debug_variables.begin(), body_->debug_variables.end(),
+        [](const mir::DebugVariable& variable) { return variable.fragment.has_value(); });
     open_sites_.clear();
     site_ranges_.assign(body_ ? body_->inline_sites.size() : 0, {});
     parameters_.clear();
@@ -812,7 +815,57 @@ void DebugInfo::variable_locations(std::ostream& output, const LocationState& st
     apply_locations(output, state);
 }
 
-void DebugInfo::apply_locations(std::ostream& output, const LocationState& state) {
+DebugInfo::LocationState DebugInfo::combine_fragments(const LocationState& state) const {
+    LocationState result;
+    std::map<std::uint32_t, std::vector<std::pair<std::uint64_t, DebugLocation>>> fragments;
+    for (const auto& [id, place] : state) {
+        const auto& variable = body_->debug_variables[id];
+        if (!variable.fragment) {
+            result.emplace_back(id, place);
+            continue;
+        }
+        const auto& fragment = *variable.fragment;
+        auto piece = place;
+        piece.bytes = fragment.bytes;
+        fragments[fragment.variable.value].emplace_back(fragment.offset, std::move(piece));
+    }
+    for (auto& [id, parts] : fragments) {
+        const auto size = hir::natural_size(module_, body_->debug_variables[id].type, subtarget_.target());
+        if (!size) continue;
+        std::sort(parts.begin(), parts.end(), [](const auto& left, const auto& right) {
+            return left.first < right.first;
+        });
+        DebugLocation location{DebugLocation::Kind::Composite};
+        std::uint64_t cursor = 0;
+        for (auto& [offset, piece] : parts) {
+            if (offset < cursor || offset > *size || piece.bytes > *size - offset) continue;
+            if (offset > cursor) {
+                DebugLocation gap;
+                gap.bytes = offset - cursor;
+                location.pieces.push_back(std::move(gap));
+            }
+            cursor = offset + piece.bytes;
+            location.pieces.push_back(std::move(piece));
+        }
+        if (location.pieces.empty()) continue;
+        if (cursor < *size) {
+            DebugLocation gap;
+            gap.bytes = *size - cursor;
+            location.pieces.push_back(std::move(gap));
+        }
+        result.emplace_back(id, std::move(location));
+    }
+    if (!fragments.empty()) {
+        std::sort(result.begin(), result.end(), [](const auto& left, const auto& right) {
+            return left.first < right.first;
+        });
+    }
+    return result;
+}
+
+void DebugInfo::apply_locations(std::ostream& output, const LocationState& bindings) {
+    const auto combined = has_fragments_ ? combine_fragments(bindings) : LocationState{};
+    const auto& state = has_fragments_ ? combined : bindings;
     if (state == located_) return;
     // Changes with no instruction between them share a label.
     if (instruction_since_label_ || location_label_.label.empty()) {
@@ -982,10 +1035,19 @@ std::string DebugInfo::finish(std::string assembly) {
         if (found != function.homes.end() && found->second.name == slot.name)
             add_location(die, function, found->second, slot.rounded_alignment);
     };
-    const auto location_bytes = [&](const Function& function, const DebugLocation& location) {
+    const auto location_bytes = [&](auto&& self, const Function& function, const DebugLocation& location)
+        -> std::vector<std::uint8_t> {
         std::vector<std::uint8_t> bytes;
         switch (location.kind) {
         case DebugLocation::Kind::None:
+            break;
+        case DebugLocation::Kind::Composite:
+            for (const auto& piece : location.pieces) {
+                const auto code = self(self, function, piece);
+                bytes.insert(bytes.end(), code.begin(), code.end());
+                bytes.push_back(static_cast<std::uint8_t>(dw::op_piece));
+                append_uleb(bytes, piece.bytes);
+            }
             break;
         case DebugLocation::Kind::Register:
             if (location.reg < 32) {
@@ -1030,7 +1092,7 @@ std::string DebugInfo::finish(std::string assembly) {
         if (found == function.placements.end()) return false;
         std::vector<std::pair<Range, std::vector<std::uint8_t>>> entries;
         for (const auto& placement : found->second) {
-            auto bytes = location_bytes(function, placement.location);
+            auto bytes = location_bytes(location_bytes, function, placement.location);
             if (bytes.empty()) continue;
             if (!scope) {
                 entries.emplace_back(placement.range, std::move(bytes));
@@ -1089,7 +1151,7 @@ std::string DebugInfo::finish(std::string assembly) {
     if (entry.variables) {
         for (const auto& body : managed_.functions) {
             for (const auto& variable : body.debug_variables) {
-                if (!variable.inline_site || variable.parameter) continue;
+                if (!variable.inline_site || variable.parameter || variable.fragment) continue;
                 const auto callee = body.inline_sites[variable.inline_site->value].callee;
                 inline_locals[callee.value].try_emplace(variable.origin, &variable);
             }
@@ -1164,7 +1226,7 @@ std::string DebugInfo::finish(std::string assembly) {
             const auto used = used_slots(body);
             for (std::uint32_t index = 0; index < body.debug_variables.size(); ++index) {
                 const auto& variable = body.debug_variables[index];
-                if (!variable.inline_site) continue;
+                if (!variable.inline_site || variable.fragment) continue;
                 const auto site = variable.inline_site->value;
                 if (!entries[site]) continue;
                 const auto tag = variable.parameter ? dw::tag_formal_parameter : dw::tag_variable;
@@ -1239,7 +1301,7 @@ std::string DebugInfo::finish(std::string assembly) {
                 const bool captured = body && index < body->parameters.size() &&
                     body->values[body->parameters[index].value].parameter_fields;
                 if (captured) {
-                    // The field values have no single record location.
+                    if (variable) (void)add_placements(item, function, *variable);
                 } else if (cell) {
                     add_home(item, function, *cell);
                 } else if (const auto found = function.parameter_homes.find(index);
@@ -1254,7 +1316,7 @@ std::string DebugInfo::finish(std::string assembly) {
             if (variables && !variables->empty()) {
                 for (std::uint32_t index = 0; index < variables->size(); ++index) {
                     const auto& local = (*variables)[index];
-                    if (local.parameter || local.inline_site) continue;
+                    if (local.parameter || local.inline_site || local.fragment) continue;
                     Die item{dw::tag_variable, {}, {}};
                     item.attributes.push_back({dw::at_name, dw::form_strp,
                                                writer.string(local.name)});

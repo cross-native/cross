@@ -66,7 +66,14 @@ struct DebugVariableId {
     friend bool operator==(DebugVariableId, DebugVariableId) = default;
 };
 
-// A named local or a parameter that -g describes.
+// A byte range of another debug variable, in target memory order.
+struct DebugFragment {
+    DebugVariableId variable;
+    std::uint64_t offset;
+    std::uint64_t bytes;
+};
+
+// A named local or parameter, or a fragment of one that is tracked separately.
 struct DebugVariable {
     std::string name;
     hir::TypeId type;
@@ -77,6 +84,7 @@ struct DebugVariable {
     std::optional<InlineSiteId> inline_site;
     // Index in the original function's debug variables.
     std::uint32_t origin{};
+    std::optional<DebugFragment> fragment{};
 };
 
 // From its position on, `variable` holds `value`, or no value that remains.

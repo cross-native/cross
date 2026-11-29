@@ -10973,6 +10973,7 @@ std::vector<BlockId> inline_call(ManagedFunction& caller, BlockId site,
         if (!variable.inline_site) variable.origin = index;
         variable.inline_site = inlined_site(variable.inline_site);
         if (variable.slot) variable.slot = SlotId{slot_base + variable.slot->value};
+        if (variable.fragment) variable.fragment->variable.value += variable_base;
         caller.debug_variables.push_back(std::move(variable));
     }
 

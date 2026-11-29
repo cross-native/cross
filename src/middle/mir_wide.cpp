@@ -65,6 +65,7 @@ public:
             replacements_.add(placeholder.low, found->second.low);
             replacements_.add(placeholder.high, found->second.high);
         }
+        split_debug_bindings();
         replacements_.apply(function_);
         compact_managed_values(function_);
         return true;
@@ -1537,7 +1538,13 @@ private:
         effect_ = function_.blocks[block.value].effect;
         const auto original = function_.blocks[block.value].values;
         current_.clear();
-        for (const auto id : original) process(id);
+        for (const auto id : original) {
+            process(id);
+            if (!function_.debug_bindings.empty()) {
+                positions_.emplace(id.value, DebugPosition{
+                    block_, current_.empty() ? std::nullopt : std::optional{current_.back()}});
+            }
+        }
         auto& terminator = function_.blocks[block_.value].terminator;
         if (terminator.value && wide(function_.values[terminator.value->value].type)) {
             location_ = terminator.location;
@@ -1547,6 +1554,43 @@ private:
         }
         function_.blocks[block_.value].values = std::move(current_);
         current_.clear();
+    }
+
+    void split_debug_bindings() {
+        if (function_.debug_bindings.empty()) return;
+        const auto bytes = half_bits_ / 8U;
+        const bool big = subtarget_.target().data_layout.byte_order == ByteOrder::Big;
+        const auto bindings = std::exchange(function_.debug_bindings, {});
+        std::unordered_map<std::uint32_t, std::pair<DebugVariableId, DebugVariableId>> variables;
+        for (auto binding : bindings) {
+            // Preserve the assignment boundary even if the original
+            // instruction expanded into several operations or blocks.
+            for (const auto id : binding.after) {
+                const auto position = positions_.find(id.value);
+                if (position == positions_.end()) continue;
+                binding.block = position->second.block;
+                binding.after.clear();
+                if (position->second.after) binding.after.push_back(*position->second.after);
+                binding.before.clear();
+                break;
+            }
+            if (!wide(function_.debug_variables[binding.variable.value].type)) {
+                function_.debug_bindings.push_back(std::move(binding));
+                continue;
+            }
+            const auto [at, inserted] = variables.try_emplace(binding.variable.value);
+            if (inserted) {
+                at->second.first = add_debug_fragment(function_, binding.variable, half_, big ? bytes : 0, bytes);
+                at->second.second = add_debug_fragment(function_, binding.variable, half_, big ? 0 : bytes, bytes);
+            }
+            const auto parts = binding.value ? halves_.find(binding.value->value) : halves_.end();
+            binding.variable = at->second.first;
+            binding.value = parts == halves_.end() ? std::nullopt : std::optional{parts->second.low};
+            function_.debug_bindings.push_back(binding);
+            binding.variable = at->second.second;
+            binding.value = parts == halves_.end() ? std::nullopt : std::optional{parts->second.high};
+            function_.debug_bindings.push_back(std::move(binding));
+        }
     }
 
     void process(ValueId id) {
@@ -1844,6 +1888,11 @@ private:
     std::unordered_map<std::uint32_t, Pair> placeholders_;
     std::unordered_set<std::uint32_t> kept_;
     ValueReplacements replacements_;
+    struct DebugPosition {
+        BlockId block;
+        std::optional<ValueId> after;
+    };
+    std::unordered_map<std::uint32_t, DebugPosition> positions_;
     std::vector<ValueId> current_;
     BlockId block_;
     EffectId effect_;

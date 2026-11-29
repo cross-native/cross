@@ -2192,6 +2192,11 @@ bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
 
     struct Cell { SlotId slot; std::uint64_t offset; unsigned bytes; bool floating; };
     std::vector<std::vector<Cell>> cells(original_slots);
+    std::unordered_map<std::uint32_t, DebugVariableId> variables;
+    for (std::uint32_t id = 0; id < function.debug_variables.size(); ++id) {
+        const auto slot = function.debug_variables[id].slot;
+        if (slot) variables.emplace(slot->value, DebugVariableId{id});
+    }
     const auto unsigned_type = [&](unsigned bytes) {
         return *module.builtin(bytes == 1 ? BuiltinType::U8 : bytes == 2 ? BuiltinType::U16
             : bytes == 4 ? BuiltinType::U32 : BuiltinType::U64);
@@ -2228,6 +2233,10 @@ bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
                                            extents[next_extent].first >= offset + bytes);
             cell.type = floating ? *whole->floating : unsigned_type(bytes);
             cells[index].push_back({cell.id, offset, bytes, floating});
+            if (const auto variable = variables.find(static_cast<std::uint32_t>(index));
+                covered > offset && variable != variables.end()) {
+                add_debug_fragment(function, variable->second, cell.type, offset, bytes, cell.id);
+            }
             function.slots.push_back(std::move(cell));
             offset += bytes;
         }
@@ -2672,6 +2681,21 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
                     assembled = at_read(cast(CastOperation::Reinterpret, load.type, *assembled));
                 replacements.add(read.load, *assembled);
                 removed.insert(read.load.value);
+            }
+            const auto variable = std::find_if(function.debug_variables.begin(), function.debug_variables.end(),
+                [&](const DebugVariable& var) { return var.slot == slot.id; });
+            if (!indirect && variable != function.debug_variables.end()) {
+                const DebugVariableId id{static_cast<std::uint32_t>(variable - function.debug_variables.begin())};
+                for (const auto& piece : assignment.pieces) {
+                    if (!register_piece(piece) || piece.value_bits != carrier(piece)) continue;
+                    const auto start = piece.value_bit_offset / 8U;
+                    const auto found = entry_parts.find(start * 16U);
+                    if (found == entry_parts.end()) continue;
+                    const auto capture = found->second;
+                    const auto part = add_debug_fragment(function, id, function.values[capture.value].type,
+                                                         start, piece.value_bits / 8U);
+                    function.debug_bindings.push_back({part, capture, function.entry, {}, {}});
+                }
             }
             function.slots[slot.id.value].source_parameter.reset();
         } else if (owned) {
