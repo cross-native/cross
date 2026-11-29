@@ -2773,6 +2773,9 @@ if(BUILD_TESTING)
         "endian.big" -DCHECK=${mips_assembler_checks}/conventions_check.cmake)
     # Release 6: its instructions and the forms it re-encodes, and its
     # branches, whose PC-relative relocations GNU as keeps in their section.
+    cross_mips_assembler_words(rotate_vr5400 rotate_vr5400.s
+        "-target mips-unknown-elf -march=vr5400" "-EB -march=vr5400 -mabi=32"
+        "endian.big;isa.vr5400" -DGNU_WORDS=ON)
     cross_mips_assembler_words(instructions_mips32r6 instructions_r6.s
         "-target mips-unknown-elf -march=mips32r6" "-EB -march=mips32r6 -mabi=32"
         "endian.big;isa.mips32r6")

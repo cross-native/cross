@@ -647,6 +647,10 @@ public:
                 const auto& entry = table.entries[encoded];
                 Form form{&spelled, &entry, 0, 0, plans[encoded]};
                 for (const auto& name : entry.features) form.features |= feature_bit(features, name);
+                // The assembler also accepts the word encodings on
+                // pre-Release 2 CPUs that advertise standalone rotates.
+                if (entry.mnemonic == "rotr" || entry.mnemonic == "rotrv")
+                    form.features |= bit(Feature::Rotate);
                 for (const auto& name : entry.excludes) form.excludes |= feature_bit(features, name);
                 forms.push_back(std::move(form));
             }

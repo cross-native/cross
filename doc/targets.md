@@ -534,6 +534,8 @@ bytes with `dsbh` and `dshd`, and rotate doublewords with `drotr`,
 and Allegrex code uses its `seb`, `seh`, `ext`, and `ins` words. Each
 replaces the sequence it shortens only where the `-mtune` latencies are no
 higher.
+The assembler accepts `ror` and `rotr` word forms on CPUs with the
+`rotate` feature, including the VR5400 and VR5500.
 
 CPUs with conditional moves select integers of up to 32 bits with `movn` or
 `movz`, and Release 6 CPUs select with `seleqz`, `selnez`, and `or`, but
