@@ -481,6 +481,7 @@ keeps that setting whatever groups it also enables, wherever they appear, so
 | `-Waligned-typedef-size` | default | A typedef's requested alignment increases its size beyond its record's size; put `[[aligned(...)]]` after the record's tag to align the record itself. |
 | `-Wcpp` | default | `#warning` directives. |
 | `-Wformat` | `-Wall` | Calls whose arguments do not match their format string, as checked by `$::format::printf` and `$::format::scanf` ([language.md](language.md#abis-and-interoperability)) or by any call checker declared for this warning ([metaprogramming.md](metaprogramming.md#call-checkers)). |
+| `-Wmissing-field-initializers` | `-Wextra` | The first trailing member omitted by a positional structure initializer, at each brace level. An empty list, a single scalar zero, a base, or a designator suppresses the warning for that level. |
 | `-Wuninitialized` | `-Wall`, `-Wextra` | A read of a scalar of a local object that no path to the read assigns. |
 | `-Wmaybe-uninitialized` | `-Wuninitialized` | A read of a scalar of a local object that some path to the read leaves unassigned. |
 | `-Wunused-but-set-variable` | `-Wunused`, which `-Wall` enables | A local assigned after its declaration whose value is never used. A discarded assignment, increment, or compound assignment to the variable counts as a write, as does passing it as an `out` argument. |

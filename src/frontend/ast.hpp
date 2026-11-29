@@ -662,6 +662,7 @@ struct RecordMemberDecl {
     // An embedded record or union: named by its tag or typedef name, or, when
     // anonymous, with an empty name and a private identity.
     bool embedded{};
+    SourceLocation name_location{};
     [[nodiscard]] MemberName member_name() const { return {name, fresh}; }
     // Initializers fill every member except an unnamed bit-field.
     [[nodiscard]] bool initialized() const { return !name.empty() || embedded; }

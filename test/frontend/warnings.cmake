@@ -559,3 +559,41 @@ expect_clean(but_set_extra "${but_set}" -Wextra)
 expect_clean(but_set_off "${but_set}" -Wno-unused-but-set-variable -Wall)
 expect_error(but_set_promote "${but_set}"
     "but_set_promote.x:4:9: error: variable 'assigned' set but not used \\[-Werror=unused-but-set-variable\\]" -Werror=unused-but-set-variable)
+
+set(fields [=[
+struct pair { u32 x; u32 : 3; u32 y; u32 z; };
+struct box { struct pair p; u32 tag; };
+union choice { u32 a; u32 b; };
+global struct pair partial = {3};
+global struct box nested = {{1, 2}};
+global struct pair mixed = {3, .y = 5};
+global struct pair zero = {0};
+global struct pair empty = {};
+global struct pair folded = {2 - 2};
+global struct pair two_zeroes = {0, 0};
+global union choice one = {7};
+global struct pair local(in struct pair original) {
+    struct pair base = {original};
+    struct pair p = {1, 2, 3};
+    return (struct pair){p.x};
+}
+]=])
+expect(fields "${fields}"
+    "fields.x:4:30: warning: missing initializer for field 'y' of 'struct pair' \\[-Wmissing-field-initializers\\]"
+    -Wmissing-field-initializers)
+foreach(at "5:29" "5:28" "10:33" "15:25")
+    if(NOT err MATCHES "fields.x:${at}: warning: missing initializer")
+        message(FATAL_ERROR "fields: missing warning at ${at}\n${err}")
+    endif()
+endforeach()
+if(NOT err MATCHES "fields.x:1:35: note: field 'y' declared here")
+    message(FATAL_ERROR "fields: missing member declaration location\n${err}")
+endif()
+expect_count(fields 5)
+expect(fields_extra "${fields}" "missing initializer" -Wextra)
+expect_count(fields_extra 5)
+expect_clean(fields_all "${fields}" -Wall -Wno-unused-variable)
+expect_clean(fields_disabled "${fields}" -Wno-missing-field-initializers -Wextra)
+expect_error(fields_promoted "${fields}"
+    "fields_promoted.x:15:25: error: missing initializer.*\\[-Werror=missing-field-initializers\\]"
+    -Werror=missing-field-initializers)

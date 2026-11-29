@@ -830,7 +830,7 @@ RecordDecl instantiate_record(const RecordDecl& source, const TypeSubstitutions&
     for (const auto& member : source.members)
         copy.members.push_back({member.location, member.name, clone_type(member.type, types, values),
             member.bit_width ? clone_expr(*member.bit_width, types, values) : nullptr,
-            clone_attributes(member.attributes, types, values), member.fresh, member.embedded});
+            clone_attributes(member.attributes, types, values), member.fresh, member.embedded, member.name_location});
     return copy;
 }
 
@@ -2506,7 +2506,7 @@ std::vector<RecordDecl> make_record_instance(const Program& program, const Recor
     for (const auto& member : generic.members)
         instance.members.push_back({member.location, member.name, clone_type(member.type, types, values),
             member.bit_width ? clone_expr(*member.bit_width, types, values) : nullptr,
-            clone_attributes(member.attributes, types, values), member.fresh, member.embedded});
+            clone_attributes(member.attributes, types, values), member.fresh, member.embedded, member.name_location});
     if (types.nominal)
         for (const auto& record : program.records)
             if (record.nominal_identity && record.nominal_identity->generic_owner == generic.generic_tag_owner)
@@ -20455,7 +20455,8 @@ public:
 
     // Whether a warning or a checker that may run needs the walk.
     static bool wanted(Program& program, const Diagnostics& diagnostics) {
-        if (diagnostics.enabled(Warning::SignCompare) || conversions(diagnostics)) return true;
+        if (diagnostics.enabled(Warning::SignCompare) || conversions(diagnostics) ||
+            diagnostics.enabled(Warning::MissingFieldInitializers)) return true;
         for (const auto& function : program.functions)
             for (const auto& attribute : function->attributes) {
                 if (attribute.name != "check") continue;
@@ -20542,12 +20543,17 @@ private:
         }
     }
 
-    EvaluationTask<std::optional<EvalValue>> constant_async(const Expr& expression) {
+    EvaluationTask<std::optional<EvalValue>> constant_async(const Expr& expression,
+                                                       const TypePtr& destination = {}) {
         if (!written_constant(expression)) co_return std::nullopt;
         std::ostringstream sink;
         Diagnostics quiet(sink);
         Evaluator evaluator(program_, quiet, &function_, function_.source_namespace);
         evaluator.resource_reporting(Evaluator::ResourceReporting::Speculative);
+        if (destination && (is_integer(destination) || is_floating(destination))) {
+            evaluator.push_source_types(types_.local_types);
+            co_return co_await evaluator.required_scalar_initializer_async(expression, destination);
+        }
         co_return co_await evaluator.required_scalar_with_types_async(expression, types_.local_types);
     }
 
@@ -20688,9 +20694,49 @@ private:
         co_return std::nullopt;
     }
 
+    // Each brace level has its own designators, base, and positional cursor.
+    EvaluationTask<void> missing_fields_async(const Expr& list, const TypePtr& destination) {
+        if (!destination || list.kind != Expr::Kind::AggregateInitializer ||
+            (destination->kind != Type::Kind::Record && destination->kind != Type::Kind::Array)) co_return;
+        std::size_t cursor{};
+        bool positional = true;
+        for (const auto& entry : list.initializer_entries) {
+            if (entry.base) co_return;
+            positional &= entry.designators.empty();
+            auto child = initializer_entry_type(program_, destination, entry, cursor);
+            if (entry.value && entry.value->kind == Expr::Kind::AggregateInitializer)
+                co_await missing_fields_async(*entry.value, child);
+        }
+        if (!positional || !cursor || destination->kind != Type::Kind::Record) co_return;
+        const auto record = program_.record_definition(destination->nominal_key());
+        if (!record || record->is_union || record->attribute("exhaustive")) co_return;
+        const RecordMemberDecl* first{};
+        for (const auto& member : record->members) {
+            if (!member.initialized()) continue;
+            if (!first) first = &member;
+            if (cursor) { --cursor; continue; }
+            if (list.initializer_entries.size() == 1 && list.initializer_entries.front().value) {
+                const auto* value = unbrace_initializer(*list.initializer_entries.front().value, first->type).value;
+                if (value && is_scalar(first->type)) {
+                    const auto constant = co_await constant_async(*value, first->type);
+                    if (constant && !constant->truthy()) co_return;
+                }
+            }
+            const auto field = member.name.empty() ? "anonymous embedded member" : "field '" + member.name + "'";
+            diagnostics_.warning(Warning::MissingFieldInitializers, list.location,
+                                 "missing initializer for " + field + " of '" + type_name(destination) + "'");
+            diagnostics_.note(member.name_location.valid() ? member.name_location : member.location,
+                              field + " declared here");
+            co_return;
+        }
+    }
+
     // --- -Wconversion, -Wsign-conversion, -Wfloat-conversion ---
 
     EvaluationTask<void> conversion_async(const Expr& value, const TypePtr& destination) {
+        if (!library_ && value.kind == Expr::Kind::AggregateInitializer &&
+            diagnostics_.enabled(Warning::MissingFieldInitializers))
+            co_await missing_fields_async(value, destination);
         if (!conversions(diagnostics_)) co_return;
         if (value.kind == Expr::Kind::AggregateInitializer) {
             const auto* enclosed = unbrace_initializer(value, destination).value;
@@ -22118,7 +22164,7 @@ RecordDecl copy_evaluation_declaration(const RecordDecl& source) {
     for (const auto& member : source.members)
         result.members.push_back({member.location, member.name, clone_type(member.type),
             member.bit_width ? clone_expr(*member.bit_width) : nullptr,
-            clone_attributes(member.attributes, {}, {}), member.fresh, member.embedded});
+            clone_attributes(member.attributes, {}, {}), member.fresh, member.embedded, member.name_location});
     return result;
 }
 

@@ -6671,7 +6671,8 @@ EvaluationTask<void> Parser::parse_record_members_async(RecordDecl& declaration)
                 const auto text = tokens_[*name_index].text;
                 embedded.name = std::string(text.substr(text.rfind("::") == std::string_view::npos
                     ? 0 : text.rfind("::") + 2));
-                embedded.fresh = token_origin(tokens_[*name_index].location).fresh;
+                embedded.name_location = tokens_[*name_index].location;
+                embedded.fresh = token_origin(embedded.name_location).fresh;
             } else {
                 embedded.fresh = std::make_shared<const FreshIdentifier>();
             }
@@ -6712,7 +6713,7 @@ EvaluationTask<void> Parser::parse_record_members_async(RecordDecl& declaration)
             declaration.members.push_back(
                 {member_location, member_name.value_or(std::string{}),
                  std::move(member_type), std::move(bit_width),
-                 std::move(item_attributes), member_fresh});
+                 std::move(item_attributes), member_fresh, false, member_name_location});
             parsed_member = true;
         } while ((co_await consume_async(",")));
         if (!parsed_member) {

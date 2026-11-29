@@ -24,6 +24,7 @@ std::span<const WarningInfo, warning_count> warning_table() {
          "a switch case that falls through into the next label"},
         {"maybe-uninitialized", false,
          "reads of automatic objects that some path leaves unassigned"},
+        {"missing-field-initializers", false, "trailing members omitted from a positional record initializer"},
         {"sign-compare", false,
          "comparisons of integers of different signedness"},
         {"sign-conversion", false,
