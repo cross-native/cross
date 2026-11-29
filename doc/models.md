@@ -1396,7 +1396,8 @@ forms of one mnemonic may divide its values among them.
 `reads` and `writes` name register operands, registers as
 `cc --print-registers` lists them, and other resources: any other name,
 such as `memory` or a coprocessor's state. A memory operand's base register
-is read. A `clobber` attribute ([spec.md](spec.md)) may name a resource that
+is read. The effect `NAME.base` names that register explicitly, including
+in `writes` for a writeback form. A `clobber` attribute ([spec.md](spec.md)) may name a resource that
 the entry of a built-in names. A register operand in `keeps` is one that
 `writes` names and whose old value can survive the form, such as the
 destination of a conditional move or of a load that merges into its

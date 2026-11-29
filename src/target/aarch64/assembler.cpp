@@ -2117,16 +2117,47 @@ void Aarch64Target::instruction(Assembler& as, Statement& statement) {
             type_id(operand) == OperandTypeId::XSp || type_id(operand) == OperandTypeId::WSp)) bank = "stack";
         return std::pair{bank, number};
     };
+    const bool exclusive_store = !entry.operands.empty() && entry.operands.front().name == "rs";
+    bool writeback_overlap = false;
+    bool load_pair_overlap = false;
+    std::vector<SourceLocation> exclusive_transfer_overlaps;
+    bool exclusive_base_overlap = false;
     for (const auto& group : entry.distinct) {
         for (std::size_t i = 0; i < group.size(); ++i) {
             for (std::size_t j = 0; j < i; ++j) {
-                if (storage(group[i]) == storage(group[j])) {
+                const auto first = storage(group[j]);
+                const auto second = storage(group[i]);
+                const bool memory = entry.operands[group[i]].type.kind == OperandKind::Memory ||
+                                    entry.operands[group[j]].type.kind == OperandKind::Memory;
+                // Single-register exclusives compare encoded numbers even for SP.
+                // Pair exclusives exempt SP when checking the base.
+                const bool encoded_numbers = entry.shipped && exclusive_store &&
+                                             (!memory || entry.operands.size() == 3);
+                const bool same = encoded_numbers ? first.second == second.second : first == second;
+                if (!same) continue;
+                if (!entry.shipped) {
                     as.error(values[group[i]].location,
                              "the operands of '" + name + "' must use distinct registers");
                     return;
                 }
+                if (exclusive_store) {
+                    if (memory) exclusive_base_overlap = true;
+                    else exclusive_transfer_overlaps.push_back(values[group[i]].location);
+                } else if (memory) {
+                    writeback_overlap = true;
+                } else {
+                    load_pair_overlap = true;
+                }
             }
         }
+    }
+    if (writeback_overlap) as.warning(statement.location, "unpredictable transfer with writeback");
+    if (load_pair_overlap) as.warning(statement.location, "unpredictable load of register pair");
+    for (const auto& location : exclusive_transfer_overlaps) {
+        as.warning(location, "unpredictable: identical transfer and status registers");
+    }
+    if (exclusive_base_overlap) {
+        as.warning(statement.location, "unpredictable: identical base and status registers");
     }
     if (values.size() == 2 && values[1].literal) {
         using Id = OperandTypeId;

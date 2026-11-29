@@ -261,3 +261,48 @@ gone .req x1
 .unreq gone
 ]=]
     "3:8: error: unknown register alias 'gone'")
+
+# GNU as warns for the overlaps and still emits the instruction.
+set(overlaps "${OUTPUT}/overlaps.s")
+file(WRITE "${overlaps}" [=[
+ldp w0, w0, [x0], #8
+ldp q3, q3, [x3]
+ldnp d9, d9, [sp]
+ldxp x5, x5, [x6]
+str x1, [x1, #-8]!
+stp xzr, xzr, [sp], #16
+str q1, [x1], #16
+stxp w0, x1, x0, [x0]
+stxp wzr, x1, x2, [sp]
+stxp wzr, xzr, xzr, [sp]
+]=])
+set(expected
+    "1:1: warning: unpredictable transfer with writeback"
+    "1:1: warning: unpredictable load of register pair"
+    "2:1: warning: unpredictable load of register pair"
+    "3:1: warning: unpredictable load of register pair"
+    "4:1: warning: unpredictable load of register pair"
+    "5:1: warning: unpredictable transfer with writeback"
+    "8:14: warning: unpredictable: identical transfer and status registers"
+    "8:1: warning: unpredictable: identical base and status registers"
+    "10:11: warning: unpredictable: identical transfer and status registers"
+    "10:16: warning: unpredictable: identical transfer and status registers")
+execute_process(COMMAND "${AS}" -target aarch64-none-elf "${overlaps}"
+                        -o "${OUTPUT}/overlaps.o"
+                RESULT_VARIABLE status ERROR_VARIABLE err)
+string(REGEX MATCHALL "[0-9]+:[0-9]+: warning: [^\n]+" warnings "${err}")
+if(NOT status EQUAL 0 OR NOT warnings STREQUAL expected)
+    message(FATAL_ERROR "overlap diagnostics differ\n${err}")
+endif()
+execute_process(COMMAND "${AS}" -target aarch64-none-elf --fatal-warnings "${overlaps}"
+                        -o "${OUTPUT}/overlaps_fatal.o"
+                RESULT_VARIABLE status ERROR_VARIABLE err)
+if(status EQUAL 0 OR NOT err MATCHES "error: unpredictable")
+    message(FATAL_ERROR "overlap warnings did not become errors\n${err}")
+endif()
+execute_process(COMMAND "${AS}" -target aarch64-none-elf --no-warn "${overlaps}"
+                        -o "${OUTPUT}/overlaps_quiet.o"
+                RESULT_VARIABLE status ERROR_VARIABLE err)
+if(NOT status EQUAL 0 OR NOT err STREQUAL "")
+    message(FATAL_ERROR "overlap warnings were not suppressed\n${err}")
+endif()

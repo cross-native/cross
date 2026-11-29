@@ -593,8 +593,13 @@ public:
         for (const auto& name : reader_.list(property)) {
             ModelEffect effect;
             effect.name = name;
-            if (const auto* operand = find_operand(name)) {
-                if (operand->type.kind != OperandKind::Register) {
+            const bool base = name.ends_with(".base");
+            const auto operand_name = std::string_view(name).substr(0, name.size() - (base ? 5 : 0));
+            if (const auto* operand = find_operand(operand_name)) {
+                if (base && operand->type.kind != OperandKind::Memory) {
+                    return fail(line, "'" + name + "' needs a memory operand");
+                }
+                if (!base && operand->type.kind != OperandKind::Register) {
                     return fail(line, "operand '" + name + "' is not a register; name 'memory' "
                                           "or another resource");
                 }
@@ -1006,7 +1011,13 @@ std::string builtin_unavailability(const ModelInstruction& entry) {
             return "its operand '" + operand.spelling + "' cannot be a built-in operand";
         }
         if (operand.type.kind == OperandKind::Label) {
-            if (!transfers) {
+            for (const auto& effect : entry.writes) {
+        if (effect.kind == ModelEffect::Kind::Operand &&
+            entry.operands[effect.operand].type.kind == OperandKind::Memory) {
+            return "it writes the base of a memory operand";
+        }
+    }
+    if (!transfers) {
                 return "its label operand '" + operand.spelling + "' needs a jump or a branch";
             }
             label = true;

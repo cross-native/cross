@@ -806,8 +806,10 @@ Any remaining pools are emitted at the end of assembly. Entries are
 aligned to their width. `NAME .req REG` defines a register alias and
 `.unreq NAME` removes it. A vector alias names the bare register and
 takes its arrangement or lane suffix at each use. A64 instructions
-start on a word: one that
-follows data in its section is preceded by zeros up to the next word.
+start on a word. One that follows data in its section is preceded by zeros
+up to the next word. Unpredictable register overlaps in the shipped
+instruction forms produce warnings, including a load pair with equal
+registers and a writeback base that overlaps a transfer register.
 
 The objects are little-endian ELF64 with RELA relocations. Code sections are
 aligned to 4 bytes and padded with `nop`s; `$x` and `$d` mapping symbols
