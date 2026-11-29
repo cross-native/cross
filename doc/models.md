@@ -624,6 +624,7 @@ In an `"integer"`-class bank, a
 `"direct"`, `"split"`, or `"coerce"` rule may set `extension` to `"zero"` or
 `"sign"`, which fills the register bits above `carrier_bits` by zero- or
 sign-extending the carrier; the default `"none"` leaves them undefined.
+An automatic register argument keeps this rule beside a manual endpoint.
 Extension belongs to the transfer, not to the source type: the shipped
 `o32` entry sign-extends every 32-bit integer, signed or not, and every
 word of a floating value that it passes in integer registers, which matters

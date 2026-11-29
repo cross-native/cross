@@ -46,6 +46,8 @@ struct ManualRegisterPiece {
     std::uint16_t value_bit_offset{};
     std::uint16_t value_bits{};
     std::uint16_t carrier_bits{};
+    AbiExtensionKind extension{AbiExtensionKind::None};
+    AbiExtensionKind promotion{AbiExtensionKind::None};
 };
 
 // A boundary is fully resolved: `auto`, stack allocation, and LIFO spelling
@@ -58,6 +60,7 @@ struct ManualBoundary {
     bool fixed_stack_offset{};
     LifoEndpointForm source_lifo{LifoEndpointForm::none};
     std::vector<ManualRegisterPiece> register_pieces;
+    AbiExtensionKind extension{AbiExtensionKind::None};
     // How the ABI model promotes a value it places in one piece, and the
     // carrier it extends that value to.
     AbiExtensionKind promotion{AbiExtensionKind::None};

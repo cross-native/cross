@@ -8848,17 +8848,18 @@ private:
     static std::vector<ValuePiece> manual_pieces(const ManualBoundary& boundary, unsigned bits) {
         std::vector<ValuePiece> pieces;
         const auto append = [&](const RegisterView& view, unsigned offset, unsigned width,
-                                unsigned carrier) {
+                                unsigned carrier, AbiExtensionKind extension, AbiExtensionKind promotion) {
             pieces.push_back({{LocationKind::Register, std::string(view.name)},
                 static_cast<std::uint16_t>(offset), static_cast<std::uint16_t>(width),
-                static_cast<std::uint16_t>(carrier)});
+                static_cast<std::uint16_t>(carrier), 0, extension, false, promotion});
         };
         if (boundary.kind == ManualBoundaryKind::RegisterPieces) {
             for (const auto& piece : boundary.register_pieces)
                 append(*piece.register_view, piece.value_bit_offset, piece.value_bits,
-                       piece.carrier_bits);
+                       piece.carrier_bits, piece.extension, piece.promotion);
         } else {
-            append(*boundary.register_view, 0, bits, bits);
+            append(*boundary.register_view, 0, bits, boundary.carrier_bits ? boundary.carrier_bits : bits,
+                   boundary.extension, AbiExtensionKind::None);
         }
         return pieces;
     }
@@ -8886,7 +8887,8 @@ private:
             auto transfer = boundary_access(boundary, at, endpoint, width, load, &piece);
             const bool frame = std::holds_alternative<machine::StackSlotOperand>(at.base) ||
                                at.value_home;
-            if (load && width == piece.value_bits && carrier != bytes && scratch && frame) {
+            if (load && width == piece.value_bits && carrier != bytes && scratch && frame &&
+                piece.extension == AbiExtensionKind::None && piece.promotion == AbiExtensionKind::None) {
                 transfer.operands.push_back(immediate_operand(scratch->storage_id, 0, machine::i16));
                 append_fixed_clobber(transfer, scratch->storage_name, machine::i64);
             }

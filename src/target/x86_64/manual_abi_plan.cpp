@@ -338,7 +338,12 @@ ManualBoundary automatic_boundary(
             physical->register_class == RegisterClass::integer
                 ? integer_view(physical->storage_name, type_bits(module, type))
                 : physical;
-        if (view) return direct_boundary(view);
+        if (view) {
+            auto boundary = direct_boundary(view);
+            boundary.extension = piece.extension;
+            boundary.carrier_bits = piece.carrier_bits;
+            return boundary;
+        }
     }
 
     ManualBoundary result;
@@ -349,7 +354,7 @@ ManualBoundary automatic_boundary(
         if (!view || piece.value_bits == 0) return {};
         result.register_pieces.push_back(
             {view, piece.value_bit_offset, piece.value_bits,
-             piece.carrier_bits});
+             piece.carrier_bits, piece.extension, piece.promotion});
     }
     return result;
 }

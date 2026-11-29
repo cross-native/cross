@@ -66,7 +66,11 @@ static i64 c_mix(i8 a, u8 b, i16 c, u16 d, i64 e, i64 f, i8 g, u8 h, i16 i, u16 
 // The bits above the narrow values that main passes.
 volatile unsigned c_noise = 0x12340000u;
 
+i64 mixed_extended(unsigned value);
+i64 c_extended(unsigned fixed, i64 value) { return fixed == 9 ? value : 0; }
+
 int main(void) {
+    if (mixed_extended(c_noise + 0x80u) != -128) return 29;
     const int status = cross_checks();
     if (status != 0) return status;
     const unsigned n = c_noise;

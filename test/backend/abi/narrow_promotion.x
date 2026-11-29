@@ -96,3 +96,8 @@ volatile c_unary indirect = c_i8;
     }
     return 0;
 }
+
+[[abi("extended_byte")]] global i64 c_extended(in u32 fixed "edi", in u8 value);
+[[abi("sysv_abi")]] global i64 mixed_extended(in u32 value) {
+    return c_extended(9u32, (u8)value);
+}

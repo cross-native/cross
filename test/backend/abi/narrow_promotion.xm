@@ -39,3 +39,25 @@ abi "promoted" {
         applies_to = ["arguments"];
     }
 }
+
+abi "extended_byte" {
+    architecture = "x86-64";
+    address_bits = 64;
+    stack_alignment = 16;
+    stack_slot_bytes = 8;
+    return_address_bytes = 8;
+    call_clobbers = ["rax", "rdi", "rsi", "memory", "flags"];
+    bank "integer" {
+        class = "integer";
+        register_bits = 64;
+        arguments = ["rdi", "rsi"];
+        results = ["rax"];
+    }
+    rule "integer" {
+        match = ["integer"];
+        action = "direct";
+        bank = "integer";
+        carrier_bits = 8;
+        extension = "sign";
+    }
+}
