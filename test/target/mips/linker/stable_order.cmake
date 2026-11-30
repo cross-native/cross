@@ -27,17 +27,16 @@ function(stable_profile name rename first second)
          "follower:500:100\nother:3500:1\n 1: 100 follower:${second}\n")
 endfunction()
 
-function(stable_link name object profile seed)
+function(stable_link name object profile)
     set(order "${out}/${name}.order")
     set(script "${out}/${name}.ld")
     file(WRITE "${script}"
-         "SECTION_ORDER(SLACK(32), REPORT(\"${out}/${name}.tsv\"), SEED(\"${seed}\" )\n"
-         "#ifdef RECOMPUTE\n , REFRESH\n#endif\n)\n"
          "ENTRY(start)\nSECTIONS {\n  . = 0x80004000;\n"
          "  .text : { INCLUDE ${order} *(.text.*) }\n"
          "  /DISCARD/ : { *(.text .data .bss .reginfo .MIPS.abiflags .pdr .gnu.attributes) }\n}\n")
     run_checked("${name}" "${LD}" -T "${script}" "${out}/${object}.o" "${model}" -march=tiny-direct
                 "--sample-profile=${out}/${profile}.prof" "--print-section-order=${order}"
+                --section-order-slack=32 "--section-order-report=${out}/${name}.tsv"
                 -o "${out}/${name}.elf" ${ARGN})
 endfunction()
 
@@ -51,11 +50,11 @@ file(WRITE "${out}/legacy.order"
     "/* .text: legacy.ld:3 */\n*(.text.start)\n*(.text.kept)\n*(.text.old)\n"
     "*(.text.follower)\n*(.text.grow)\n*(.text.other)\n")
 
-stable_link(seed original original "${out}/legacy.order")
+stable_link(seed original original "--section-order-seed=${out}/legacy.order")
 expect_symbols("stable seed" "${out}/seed.elf" start=80004000 kept=80004010 old=80004020
                follower=80004030 grow=80004040 other=80004070)
 
-stable_link(edit edit edit "${out}/seed.order")
+stable_link(edit edit edit "--section-order-seed=${out}/seed.order")
 expect_symbols("stable edit" "${out}/edit.elf" start=80004000 renamed=80004010 added=80004020
                follower=80004030 grow=80004040 other=80004070)
 file(READ "${out}/edit.tsv" churn)
@@ -67,7 +66,7 @@ if(churn MATCHES "\nmoved\t")
     message(FATAL_ERROR "the minor profile change or in-slot growth moved code: ${churn}")
 endif()
 
-stable_link(edit-repeat edit edit "${out}/seed.order")
+stable_link(edit-repeat edit edit "--section-order-seed=${out}/seed.order")
 foreach(suffix order elf tsv)
     file(SHA256 "${out}/edit.${suffix}" first)
     file(SHA256 "${out}/edit-repeat.${suffix}" second)
@@ -75,35 +74,36 @@ foreach(suffix order elf tsv)
         message(FATAL_ERROR "seeded ${suffix} differs between identical links")
     endif()
 endforeach()
-stable_link(edit-reseed edit edit "${out}/edit.order")
+stable_link(edit-reseed edit edit "--section-order-seed=${out}/edit.order")
 file(READ "${out}/edit-reseed.tsv" churn)
 if(churn MATCHES "\n(moved|added|removed|renamed|resized)\t")
     message(FATAL_ERROR "identical inputs churned after adopting the new seed: ${churn}")
 endif()
 
-stable_link(retuned edit retuned "${out}/edit.order")
+stable_link(retuned edit retuned "--section-order-seed=${out}/edit.order")
 expect_symbols("stable profile change" "${out}/retuned.elf" follower=80004080 other=80004070)
 file(READ "${out}/retuned.tsv" churn)
 expect("stable profile move" "${churn}" "moved\tprofile\t48\t16\t\"\\*\\(.text.follower\\)\"\t128\t16\t")
 
-stable_link(overflow overflow edit "${out}/edit.order")
+stable_link(overflow overflow edit "--section-order-seed=${out}/edit.order")
 expect_symbols("stable overflow" "${out}/overflow.elf" other=80004070 grow=800040a0)
 file(READ "${out}/overflow.tsv" churn)
 expect("stable overflow reason" "${churn}" "moved\tsize-or-alignment\t64\t28\t\"\\*\\(.text.grow\\)\"\t160\t80\t")
 
-stable_link(refreshed edit edit "${out}/missing.order" -DRECOMPUTE)
+# A fresh generation omits the seed and can overwrite its existing INCLUDE.
+file(WRITE "${out}/refreshed.order" "stale order\n")
+stable_link(refreshed edit edit)
+file(READ "${out}/refreshed.order" refreshed)
+expect("fresh stable order" "${refreshed}" "^/\\* cross-order-v1 \\*/")
 file(READ "${out}/refreshed.tsv" churn)
 if(churn MATCHES "\n(moved|added|removed|renamed|resized)\t")
     message(FATAL_ERROR "refresh compared against a seed: ${churn}")
 endif()
 
-file(READ "${out}/edit.ld" include_script)
-string(REGEX REPLACE "^SECTION_ORDER[^#]*#ifdef RECOMPUTE\n , REFRESH\n#endif\n\\)\n" "" include_script "${include_script}")
-file(WRITE "${out}/consume.ld" "${include_script}")
-run_checked("consume stable fragment" "${LD}" -T "${out}/consume.ld" "${out}/edit.o" -o "${out}/consumed.elf")
+run_checked("consume stable fragment" "${LD}" -T "${out}/edit.ld" "${out}/edit.o" -o "${out}/consumed.elf")
 expect_symbols("consumed stable edit" "${out}/consumed.elf" renamed=80004010 added=80004020 grow=80004040 other=80004070)
 if(GNU_LD)
-    run_checked("consume stable fragment in GNU ld" "${GNU_LD}" -EB -T "${out}/consume.ld" "${out}/edit.o"
+    run_checked("consume stable fragment in GNU ld" "${GNU_LD}" -EB -T "${out}/edit.ld" "${out}/edit.o"
                 -o "${out}/consumed-gnu.elf")
     same_as_gnu("stable fragment GNU ld" "${out}/consumed.elf" "${out}/consumed-gnu.elf")
 endif()
@@ -111,7 +111,7 @@ endif()
 # A removal can alter the distribution of the surviving call edges even
 # though the profile itself is the same.
 stable_object(removal start:16:17 follower:16:68 grow:16:85 other:16:102)
-stable_link(removal removal original "${out}/seed.order")
+stable_link(removal removal original "--section-order-seed=${out}/seed.order")
 expect_symbols("same profile after removals" "${out}/removal.elf" follower=80004030
                grow=80004040 other=80004070)
 
@@ -124,12 +124,12 @@ set(split_seed "${out}/split-legacy.order")
 foreach(pass before after)
     set(order "${out}/split-${pass}.order")
     file(WRITE "${out}/split.ld"
-         "SECTION_ORDER(SEED(\"${split_seed}\"), REPORT(\"${out}/split-${pass}.tsv\"))\n"
          "ENTRY(start)\nSECTIONS {\n  . = 0x80004000;\n"
          "  .text : { INCLUDE ${order} *(.text.start .text.grow) *(.text.late*) }\n"
          "  /DISCARD/ : { *(.text .data .bss .reginfo .MIPS.abiflags .pdr .gnu.attributes) }\n}\n")
     run_checked("split ${pass}" "${LD}" -T "${out}/split.ld" "${out}/split-${pass}.o" "${model}"
                 -march=tiny-direct "--sample-profile=${out}/split.prof" "--print-section-order=${order}"
+                "--section-order-seed=${split_seed}" "--section-order-report=${out}/split-${pass}.tsv"
                 -o "${out}/split-${pass}.elf")
     set(split_seed "${order}")
 endforeach()
@@ -144,11 +144,29 @@ set(high_seed "${out}/split-legacy.order")
 foreach(pass first repeat)
     set(order "${out}/high-${pass}.order")
     file(WRITE "${out}/high.ld"
-         "SECTION_ORDER = 1;\nSECTION_ORDER(SEED(\"${high_seed}\"))\n"
          "ENTRY(start)\nSECTIONS {\n  .text 0xffff8000 : { . = 20480; INCLUDE ${order} *(.text.*) }\n"
          "  /DISCARD/ : { *(.text .data .bss .reginfo .MIPS.abiflags .pdr .gnu.attributes) }\n}\n")
     run_checked("high stable ${pass}" "${LD}" -T "${out}/high.ld" "${out}/split-before.o"
-                "--sample-profile=${out}/split.prof" "--print-section-order=${order}" -o "${out}/high.elf")
+                "--sample-profile=${out}/split.prof" "--print-section-order=${order}"
+                "--section-order-seed=${high_seed}" -o "${out}/high.elf")
     set(high_seed "${order}")
 endforeach()
 expect_symbols("high stable range" "${out}/high.elf" start=ffffd000 late_b=ffffd030)
+
+set(cli "${LD}" -T "${out}/refreshed.ld" "${out}/edit.o" "--sample-profile=${out}/edit.prof")
+set(print "--print-section-order=${out}/refreshed.order")
+run_checked("explicit zero stable slack" ${cli} ${print} --section-order-slack=0 -o "${out}/zero.elf")
+file(READ "${out}/refreshed.order" zero_order)
+expect("explicit zero stable slack" "${zero_order}" "^/\\* cross-order-v1 \\*/")
+run_checked("default zero stable slack" ${cli} ${print} "--section-order-report=${out}/zero.tsv" -o "${out}/zero.elf")
+expect_file("default zero stable slack" "${out}/refreshed.order" "${zero_order}")
+run_failing("stable options without print" ${cli} --section-order-slack=0 -o "${out}/bad.elf")
+expect("stable options without print" "${run_stderr}" "stable section order options require --print-section-order")
+run_failing("missing stable seed" ${cli} ${print}
+            "--section-order-seed=${out}/missing.order" -o "${out}/bad.elf")
+expect("missing stable seed" "${run_stderr}" "cannot read section order seed")
+foreach(slack -1 4294967296 16x)
+    run_failing("invalid stable slack ${slack}" ${cli} ${print}
+                "--section-order-slack=${slack}" -o "${out}/bad.elf")
+    expect("invalid stable slack ${slack}" "${run_stderr}" "--section-order-slack expects a byte count")
+endforeach()

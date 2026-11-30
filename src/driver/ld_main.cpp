@@ -10,6 +10,7 @@
 #include "target/target.hpp"
 
 #include <array>
+#include <charconv>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
@@ -86,6 +87,12 @@ void print_help() {
   --model=FILE            load a Cross model file, for its CPUs
   --print-section-order=FILE
                           write that order as input section descriptions
+  --section-order-seed=FILE
+                          preserve slots from a previous order fragment
+  --section-order-slack=BYTES
+                          reserve bytes after each new hot cluster (default 0)
+  --section-order-report=FILE
+                          write stable order changes and padding to FILE
 )";
 }
 
@@ -201,6 +208,29 @@ public:
                 options.sample_profile = *value;
             } else if ((value = take(argument, "--print-section-order", {}))) {
                 options.section_order = *value;
+            } else if ((value = take(argument, "--section-order-seed", {}))) {
+                if (value->empty()) {
+                    if (!failed_) diagnostics_.command_error("--section-order-seed expects a file name");
+                    return false;
+                }
+                options.stable_order.seed = *value;
+            } else if ((value = take(argument, "--section-order-slack", {}))) {
+                std::uint32_t slack{};
+                const auto end = value->data() + value->size();
+                const auto parsed = std::from_chars(value->data(), end, slack);
+                if (parsed.ec != std::errc{} || parsed.ptr != end) {
+                    if (!failed_) {
+                        diagnostics_.command_error("--section-order-slack expects a byte count from 0 to 4294967295");
+                    }
+                    return false;
+                }
+                options.stable_order.slack = slack;
+            } else if ((value = take(argument, "--section-order-report", {}))) {
+                if (value->empty()) {
+                    if (!failed_) diagnostics_.command_error("--section-order-report expects a file name");
+                    return false;
+                }
+                options.stable_order.report = *value;
             } else if ((value = take(argument, "--print-export-list", {}))) {
                 options.export_list = *value;
             } else if ((value = take(argument, "-march", {}))) {

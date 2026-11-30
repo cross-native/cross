@@ -1188,6 +1188,10 @@ bool Link::run() {
         diagnostics_.command_error("--print-section-order requires --sample-profile");
         return false;
     }
+    if (options_.stable_order && !options_.section_order) {
+        diagnostics_.command_error("stable section order options require --print-section-order");
+        return false;
+    }
     const auto definition = [&](const std::string& text) {
         const auto* source = sources_.add("--defsym", text);
         return script::parse_definition(*source, script_, sources_, diagnostics_);
@@ -1207,10 +1211,6 @@ bool Link::run() {
         if (!script::parse(*source, script_, options_.library_paths, sources_, diagnostics_)) {
             return false;
         }
-    }
-    if (script_.section_order && !options_.section_order) {
-        diagnostics_.command_error("SECTION_ORDER requires --print-section-order");
-        return false;
     }
     for (std::size_t index = options_.definitions_before_script; index < options_.definitions.size(); ++index) {
         if (!definition(options_.definitions[index])) return false;

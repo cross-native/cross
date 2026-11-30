@@ -369,6 +369,14 @@ struct InstructionCache {
 using CacheLookup = std::function<bool(std::uint16_t machine, std::optional<InstructionCache>& cache,
                                        Diagnostics& diagnostics)>;
 
+struct StableSectionOrder {
+    std::optional<std::filesystem::path> seed;
+    std::optional<std::filesystem::path> report;
+    std::optional<std::uint32_t> slack;
+
+    explicit operator bool() const { return seed || report || slack; }
+};
+
 struct Options {
     std::vector<Input> inputs;
     std::vector<std::filesystem::path> library_paths;
@@ -422,6 +430,7 @@ struct Options {
     // `-march` CPU, which the order follows (unset without -march).
     std::optional<std::filesystem::path> sample_profile;
     std::optional<std::filesystem::path> section_order;
+    StableSectionOrder stable_order;
     CacheLookup instruction_cache;
 };
 

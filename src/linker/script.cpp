@@ -330,47 +330,6 @@ private:
         return true;
     }
 
-    bool section_order(std::size_t start) {
-        if (script_.section_order) {
-            error(start, "multiple SECTION_ORDER commands");
-            return false;
-        }
-        auto& order = script_.section_order.emplace();
-        if (!expect("(")) return false;
-        if (consume(")")) return true;
-        bool slack = false;
-        do {
-            const auto option = pos_;
-            const auto name = word();
-            if (name == "REFRESH" && !order.refresh) {
-                order.refresh = true;
-                continue;
-            }
-            if (name == "SEED" && !order.seed) {
-                if (!expect("(")) return false;
-                order.seed = required_word("a seed file name");
-            } else if (name == "REPORT" && !order.report) {
-                if (!expect("(")) return false;
-                order.report = required_word("a report file name");
-            } else if (name == "SLACK" && !slack) {
-                slack = true;
-                if (!expect("(")) return false;
-                const auto value = word();
-                const auto end = value.data() + value.size();
-                const auto parsed = std::from_chars(value.data(), end, order.slack);
-                if (parsed.ec != std::errc{} || parsed.ptr != end || order.slack > 0xffffffffU) {
-                    error(option, "SLACK expects a byte count from 0 to 4294967295");
-                    return false;
-                }
-            } else {
-                error(option, "unknown or repeated SECTION_ORDER option");
-                return false;
-            }
-            if (!expect(")")) return false;
-        } while (consume(","));
-        return expect(")");
-    }
-
     bool commands(bool in_sections, bool included) {
         while (!failed_) {
             if (at_end()) {
@@ -401,13 +360,6 @@ private:
                 continue;
             }
             if (!in_sections) {
-                if (keyword("SECTION_ORDER")) {
-                    if (peek() == '(') {
-                        if (!section_order(start)) return false;
-                        continue;
-                    }
-                    pos_ = start;
-                }
                 if (keyword("SECTIONS")) {
                     if (!expect("{")) return false;
                     script_.has_sections = true;

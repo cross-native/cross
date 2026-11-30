@@ -912,6 +912,9 @@ and runs no other program.
 | `--sample-profile=FILE` | Order hot code by the sample profile FILE ([Linking](#linking), code order). |
 | `-march=CPU`, `--model=FILE` | The CPU whose instruction cache the order follows: a `cpu` model entry of the inputs' architecture, spelled as for `cc`, from the shipped models or a model file of your own. |
 | `--print-section-order=FILE` | Write the order to FILE as input section descriptions with a comment giving the cache interference score when cache facts are available. |
+| `--section-order-seed=FILE` | Preserve slots from a previous stable or ordinary order fragment. Omit to compute a fresh order. |
+| `--section-order-slack=BYTES` | Reserve this many bytes after each newly placed hot cluster. The default is zero. |
+| `--section-order-report=FILE` | Write stable order changes and padding totals to FILE. |
 
 **Whole-program exports.** `--print-export-list=FILE` writes one ELF link
 name per line, sorted and without duplicates, after a successful link.
@@ -998,42 +1001,42 @@ FILE as empty, so linking with the same script regenerates the order.
 it. The order sees code by sections and functions, not the lines within them
 that run most.
 
-**Stable code order.** A top-level `SECTION_ORDER` command in a conventional
-`SECTIONS` script enables stable order generation with `--sample-profile`
-and `--print-section-order`. Omit the command when consuming the generated
-fragment. Use `-D` with the linker script preprocessor to select generation
-and refresh.
+**Stable code order.** Pass any of `--section-order-seed`,
+`--section-order-slack`, or `--section-order-report` with `--sample-profile`
+and `--print-section-order` to generate a stable fragment. Use the same
+plain linker script with `INCLUDE order.ld` when generating the order or
+linking with it. Start with a fresh order that includes growth room.
 
-```text
-#ifdef GENERATE_ORDER
-SECTION_ORDER(SEED("previous.ld"), SLACK(32), REPORT("churn.tsv")
-#ifdef REFRESH_ORDER
-             , REFRESH
-#endif
-)
-#endif
-SECTIONS {
-    .text : {
-        *(.text)
-        INCLUDE order.ld
-        *(.text.*)
-    }
-}
+```sh
+ld -T app.ld app.o -o app.elf --sample-profile=app.prof \
+    --print-section-order=order.ld --section-order-slack=32
 ```
 
-Pass `-DGENERATE_ORDER --sample-profile=app.prof --print-section-order=order.ld`
-when generating the fragment. Add `-DREFRESH_ORDER` to compute a fresh layout
-without opening the seed. All four fields are optional. Paths in `SEED`
-and `REPORT` are relative to the working directory. A seed can be a previous
-stable fragment or an ordinary fragment from `--print-section-order`.
-Import an ordinary fragment with its original objects and script to capture
-their offsets and sizes. Set `SLACK(0)` to keep its packed layout when
-importing it. A stable fragment records the code ranges, cluster boundaries,
-and slots in versioned comments. Its input section descriptions and
-location-counter assignments work with GNU ld and Cross `ld`.
+For later builds, pass the previous fragment as the seed. This example
+updates the fragment in place and writes a churn report.
 
-`SLACK(BYTES)` reserves that many bytes after each hot cluster when it is
-first placed. The default is zero. A seed keeps its existing reserves.
+```sh
+ld -T app.ld app.o -o app.elf --sample-profile=app.prof \
+    --print-section-order=order.ld --section-order-seed=order.ld \
+    --section-order-slack=32 --section-order-report=churn.tsv
+```
+
+Omit `--section-order-seed` when you want the linker to compute a fresh
+layout, for example after a major profile update. For cache-aware
+placement, use the same `-march` in both steps. Paths in the seed and
+report options are relative to the working directory. To link using an
+existing fragment, omit the order generation options and the sample
+profile. The generated input section descriptions and location-counter
+assignments work with GNU ld and Cross `ld`.
+
+A seed can also be an ordinary fragment from `--print-section-order`.
+Import it with its original objects and script to capture their offsets
+and sizes. Use `--section-order-slack=0` to keep its packed layout when
+importing it. A stable fragment records the code ranges, cluster
+boundaries, and slots in versioned comments.
+
+`--section-order-slack=BYTES` reserves that many bytes after each hot
+cluster when it is first placed. A seed keeps its existing reserves.
 The linker retains each surviving section's output-relative offset while
 its size and alignment fit. Shrinkage and removal free space. An unmatched
 section inherits an old slot when its bytes and relocation fingerprint
@@ -1055,7 +1058,7 @@ Stable ranges require explicit code-only input descriptions without
 `SUBALIGN`. Regenerate the fragment for changed objects before consuming
 it. The link fails if linker-generated thunks overrun a reserved slot.
 
-The fragment reports total padding in bytes. `REPORT(FILE)` additionally
+The fragment reports total padding in bytes. `--section-order-report=FILE`
 writes a tab-separated report with the old and new section selectors,
 output-relative offsets, sizes, and reasons for changes. It also reports
 the number of clusters, occupied bytes, and padding bytes per range.

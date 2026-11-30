@@ -851,7 +851,8 @@ bool replace_order_file(const std::filesystem::path& path, const std::string& co
 } // namespace
 
 bool Link::order_sections() {
-    const auto& stable = script_.section_order;
+    const auto& stable = options_.stable_order;
+    const auto slack = stable.slack.value_or(0);
     OrderSeed seed;
     if (stable) {
         const auto same = [](const auto& a, const auto& b) {
@@ -861,22 +862,22 @@ bool Link::order_sections() {
             return !first && !second && left == right;
         };
         if (same(*options_.section_order, options_.output)) {
-            diagnostics_.command_error("SECTION_ORDER needs separate executable and order output files");
+            diagnostics_.command_error("--print-section-order needs a separate output file in stable mode");
             return false;
         }
-        if (stable->report && (same(*stable->report, *options_.section_order) ||
-                               same(*stable->report, options_.output) ||
-                               (stable->seed && same(*stable->report, *stable->seed)))) {
-            diagnostics_.command_error("SECTION_ORDER REPORT needs a separate output file");
+        if (stable.report && (same(*stable.report, *options_.section_order) ||
+                              same(*stable.report, options_.output) ||
+                              (stable.seed && same(*stable.report, *stable.seed)))) {
+            diagnostics_.command_error("--section-order-report needs a separate output file");
             return false;
         }
     }
-    if (stable && stable->seed && !stable->refresh && !seed.read(*stable->seed)) {
-        diagnostics_.command_error("cannot read section order seed '" + stable->seed->string() + "'");
+    if (stable.seed && !seed.read(*stable.seed)) {
+        diagnostics_.command_error("cannot read section order seed '" + stable.seed->string() + "'");
         return false;
     }
     if (stable && script_.images) {
-        diagnostics_.command_error("SECTION_ORDER requires a SECTIONS script");
+        diagnostics_.command_error("stable section order requires a SECTIONS script");
         return false;
     }
     auto profile = sample::read(*options_.sample_profile, diagnostics_);
@@ -995,7 +996,7 @@ bool Link::order_sections() {
                            std::ranges::any_of(item.sections, [](const InputSection* section) {
                                return section->included() && section->size != 0 && !code(*section);
                            }))) {
-                diagnostics_.command_error("SECTION_ORDER needs code-only descriptions without SUBALIGN in '" +
+                diagnostics_.command_error("stable section order needs code-only descriptions without SUBALIGN in '" +
                                            key.first + "'");
                 return false;
             }
@@ -1078,7 +1079,6 @@ bool Link::order_sections() {
                 Placer placer(nodes, affinity, *cache, addresses ? origin + item.offset : 0);
                 populate(placer);
                 placer.fillers(cold);
-                const auto slack = stable ? stable->slack : 0;
                 std::set<std::vector<std::size_t>> starts;
                 const auto trial = [&](std::optional<std::uint64_t> shift) {
                     auto candidate = placer;
@@ -1122,7 +1122,7 @@ bool Link::order_sections() {
                                                                                      (cache->line * cache->ways), 1)
                                               : 1;
                     if (!update_slots(range, *prior, slots, nodes, recorded_edges, edges, origin, limit, period,
-                                      stable->slack, current_profile != seed.profile, report)) {
+                                      slack, current_profile != seed.profile, report)) {
                         diagnostics_.command_error("section order seed range exceeds the address space in '" +
                                                    key.first + "'");
                         return false;
@@ -1139,7 +1139,7 @@ bool Link::order_sections() {
                             if (!named[i]) order.push_back(i);
                         }
                     }
-                    initial_slots(range, slots, nodes, order, groups, origin, stable->slack);
+                    initial_slots(range, slots, nodes, order, groups, origin, slack);
                 }
                 const auto weights = cluster_weights(slots, recorded_edges);
                 std::uint64_t used_bytes = 0;
@@ -1246,8 +1246,8 @@ bool Link::order_sections() {
 }
 
 bool Link::write_stable_order() {
-    if (!script_.section_order) return true;
-    const auto& report = script_.section_order->report;
+    if (!options_.stable_order) return true;
+    const auto& report = options_.stable_order.report;
     return (!report || replace_order_file(*report, stable_order_report_, diagnostics_)) &&
            replace_order_file(*options_.section_order, stable_order_fragment_, diagnostics_);
 }
