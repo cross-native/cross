@@ -20,10 +20,9 @@ if(NOT status EQUAL 0)
         "native f128 compilation failed\n${compile_stdout}\n${compile_stderr}")
 endif()
 file(READ "${OUTPUT}.s" assembly)
-if(assembly MATCHES "__(add|sub|mul|div)tf3" OR
-   NOT assembly MATCHES "btcq[\t ]+\\\$63" OR
-   NOT compile_stderr MATCHES "x86\\.split\\.jump" OR
-   NOT compile_stderr MATCHES "x86\\.simd\\.sete")
+if(assembly MATCHES "__[a-z]+tf[a-z0-9]*" OR
+   compile_stderr MATCHES "x86\\.f(add|sub|mul|div|cmp)" OR
+   NOT assembly MATCHES "retq")
     message(FATAL_ERROR
-        "f128 constants/comparisons were not lowered inline\n${assembly}")
+        "f128 operations were not lowered to inline integer instructions")
 endif()

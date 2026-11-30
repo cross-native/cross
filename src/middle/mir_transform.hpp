@@ -145,9 +145,9 @@ using DominatingEdgeIndex = std::unordered_map<std::uint32_t, std::optional<Bloc
 
 bool fold_constants(ManagedFunction& function, const hir::Module& module,
                     const floating::Environment& environment, floating::NanEncoding encoding);
-void expand_software_floating(ManagedFunction& function, const hir::Module& module, bool soft_scalar,
-                              const floating::Environment& environment, std::optional<floating::NanEncoding> folding,
-                              Diagnostics& diagnostics);
+bool expand_software_floating(ManagedFunction& function, const hir::Module& module, bool soft_scalar,
+                              const floating::Environment& environment, floating::NanEncoding encoding,
+                              bool fold, Diagnostics& diagnostics);
 
 // Splits integers wider than the subtarget's selected integer width into
 // operations on halves, in descending rounds, as inline sequences: division and
@@ -156,7 +156,7 @@ void expand_software_floating(ManagedFunction& function, const hir::Module& modu
 // joined before their uses, so only those boundary forms stay wide.
 bool expand_wide_integers(ManagedFunction& function, hir::Module& hir_module,
                           const Subtarget& subtarget, Diagnostics& diagnostics,
-                          const CompilerOptions& options);
+                          const CompilerOptions& options, bool software_float = false);
 
 // The widest native vector that the subtarget and -mprefer-vector-width
 // allow for at least two lanes of `element_bits`, lanes it implements, or

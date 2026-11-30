@@ -399,11 +399,6 @@ bool is_floating(const hir::Module& module, hir::TypeId id) {
             type.builtin == BuiltinType::Fptr);
 }
 
-bool is_binary128(const hir::Module& module, hir::TypeId id) {
-    const auto& type = module.type(id);
-    return type.kind == hir::Type::Kind::Builtin &&
-           type.builtin == BuiltinType::F128;
-}
 
 bool is_vector(const hir::Module& module, hir::TypeId id) {
     const auto& type = module.type(id);
@@ -1652,6 +1647,15 @@ public:
                    value_.defs.front().mode.bits == 64) {
             select_double_constant();
         } else if (vector_memory() || wide_control()) {
+        } else if (value_.opcode == Op::ComposeWords) {
+            const auto target = value_.defs.front();
+            for (unsigned i = 0; i < 2; ++i) {
+                const auto source = value_.uses[i];
+                const auto work = color(source).value_or(gpr("rax", 64));
+                load_integer(source, work);
+                const unsigned bits = i == 1 && target.mode.bits == 80 ? 16 : 64;
+                form(integer_move(bits), {r(view(work, bits))}, slot(target, bits, i * 8));
+            }
         } else if (has_property(value_.opcode, OpcodeProperty::Atomic)) {
             atomic(diagnostics);
         } else if (value_.opcode == Op::Constant || value_.opcode == Op::Fconstant) {
@@ -2161,6 +2165,17 @@ private:
         const bool extend = (sign || value_.opcode == Op::Zext) && from < to;
         const auto input = color(source);
         const auto output = color(target);
+        if (value_.opcode == Op::Reinterpret &&
+            ((from == 80 && to == 128) || (from == 128 && to == 80))) {
+            const auto low = gpr("rax", 64);
+            const auto high = gpr("rdx", 64);
+            form(Op::SimdMovq, {slot(source, 64)}, r(low)).uses.push_back(source);
+            form(Op::SimdMovzwl, {slot(source, 16, 8)}, r(view(high, 32))).uses.push_back(source);
+            form(Op::SimdMovq, {r(low)}, slot(target, 64));
+            form(to == 80 ? Op::SimdMovw : Op::SimdMovq,
+                 {r(view(high, to == 80 ? 16 : 64))}, slot(target, to == 80 ? 16 : 64, 8));
+            return;
+        }
         if (from <= 64 && to <= 64) {
             const auto& operand = value_.operands.front();
             const bool memory = std::holds_alternative<machine::StackSlotOperand>(operand);
@@ -5367,11 +5382,6 @@ private:
         form(Op::SimdMovq, {r(low)}, slot(value, 64));
         form(Op::SimdMovq, {r(high)}, slot(value, 64, 8));
     }
-    machine::StackSlotOperand work(std::int32_t offset) const {
-        const auto id = std::ranges::find(function_.stack_slots, "$f128.work", &machine::StackSlot::name)->id;
-        return {id, offset, machine::i64};
-    }
-
     Reg st(unsigned position) const {
         return Reg::physical_register({find_register_view("st0")->storage_id + position}, {80});
     }
@@ -5469,37 +5479,11 @@ private:
             case Op::Sdiv: case Op::Udiv: case Op::Srem: case Op::Urem:
                 wide_divide(left, value_.uses[1], target);
                 return true;
-            case Op::Fneg: case Op::Fiszero: case Op::Fabs: case Op::Fcopysign:
-                quad_sign();
-                return true;
-            case Op::Fadd: case Op::Fsub:
-                f128_add_subtract();
-                return true;
-            case Op::Fmul:
-                f128_multiply();
-                return true;
-            case Op::Fdiv:
-                f128_divide();
-                return true;
-            case Op::FcmpEq: case Op::FcmpNe: case Op::FcmpLt: case Op::FcmpLe:
-            case Op::FcmpGt: case Op::FcmpGe:
-                f128_compare();
-                return true;
             default:
                 break;
             }
         }
         if (opcode == Op::Fextend || opcode == Op::Ftruncate) {
-            if (left.mode.bits == 128) {
-                if (target.mode.bits == 80) quad_to_extended();
-                else quad_to_ieee();
-                return true;
-            }
-            if (target.mode.bits == 128) {
-                if (left.mode.bits == 80) extended_to_quad(left, target);
-                else ieee_to_quad(left, target);
-                return true;
-            }
             if (left.mode.bits == 80 || target.mode.bits == 80) {
                 x87_push(left.mode.bits == 32 ? Op::SimdFlds :
                          left.mode.bits == 64 ? Op::SimdFldl : Op::SimdFldt,
@@ -5511,33 +5495,23 @@ private:
                 return true;
             }
         }
-        if ((opcode == Op::Sitofp || opcode == Op::Uitofp) && target.mode.bits >= 80) {
-            const bool signed_value = opcode == Op::Sitofp;
-            if (left.mode.bits == 128 && target.mode.bits == 128) {
-                integer128_to_quad(target);
-            } else {
-                integer_to_extended(left, target, signed_value);
-                if (target.mode.bits == 128) extended_to_quad(target, target);
-            }
+        if ((opcode == Op::Sitofp || opcode == Op::Uitofp) && target.mode.bits == 80) {
+            integer_to_extended(left, target, opcode == Op::Sitofp);
             return true;
         }
         if (opcode == Op::Fptosi || opcode == Op::Fptoui) {
-            if (target.mode.bits == 128) {
-                auto input = left;
-                if (left.mode.bits < 128) {
-                    if (left.mode.bits == 80) extended_to_quad(left, target);
-                    else ieee_to_quad(left, target);
-                    input = target;
-                }
-                quad_to_integer128(input);
-            } else if (left.mode.bits == 80) {
-                extended_to_integer();
-            } else if (left.mode.bits == 128) {
-                quad_to_integer();
-            } else {
-                return false;
+            if (target.mode.bits == 128 && left.mode.bits < 128) {
+                // Retain the staging format used by the scalar-to-wide-int
+                // path. The temporary lives in the integer result's home.
+                if (left.mode.bits == 80) stage_extended_integer(left, target);
+                else stage_ieee_integer(left, target);
+                finish_staged_integer(target);
+                return true;
             }
-            return true;
+            if (left.mode.bits == 80) {
+                extended_to_integer();
+                return true;
+            }
         }
         if (opcode == Op::Fcopysign && left.mode.bits == 80) {
             const auto st0 = x87_top();
@@ -5557,28 +5531,6 @@ private:
             return true;
         }
         return false;
-    }
-
-    void quad_sign() {
-        const auto opcode = value_.opcode;
-        const auto low = gpr("rax", 64);
-        const auto high = gpr("rdx", 64);
-        const auto sign = gpr("rcx", 64);
-        if (opcode == Op::Fcopysign) {
-            form(Op::SimdMovq, {slot(value_.uses[1], 64, 8)}, r(sign)).uses.push_back(value_.uses[1]);
-            wide_form(Op::SimdShrq, {imm(63)}, r(sign), true);
-            wide_form(Op::SimdShlq, {imm(63)}, r(sign), true);
-        }
-        load_halves(value_.uses.front(), low, high);
-        wide_form(opcode == Op::Fneg ? Op::SimdBtcq : Op::SimdBtrq, {imm(63)}, r(high), true);
-        if (opcode == Op::Fiszero) {
-            wide_form(Op::SimdOrq, {r(high)}, r(low), true);
-            wide_form(Op::SimdSete, {}, r(view(low, 8)));
-            store_integer(value_.defs.front(), low);
-        } else {
-            if (opcode == Op::Fcopysign) wide_form(Op::SimdOrq, {r(sign)}, r(high), true);
-            store_halves(value_.defs.front(), low, high);
-        }
     }
 
     void wide_compare() {
@@ -5772,761 +5724,7 @@ private:
         }
     }
 
-    void f128_default_nan() {
-        const auto rax = gpr("rax", 64);
-        const auto rdx = gpr("rdx", 64);
-        const auto bits = floating::nan(floating::Format::Binary128,
-                                        subtarget_.nan_encoding()).bits;
-        if (bits.low == 0) wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
-        else wide_form(Op::SimdMovabsq, {imm(bits.low)}, r(rax));
-        wide_form(Op::SimdMovabsq, {imm(bits.high)}, r(rdx));
-    }
-
-    void f128_shift_right_jam(std::int32_t word) {
-        const auto rax = gpr("rax", 64);
-        const auto al = gpr("rax", 8);
-        const auto rdx = gpr("rdx", 64);
-        const auto ecx = gpr("rcx", 32);
-        const auto cl = gpr("rcx", 8);
-        const auto r8 = gpr("r8", 64);
-        const auto r8b = gpr("r8", 8);
-        const auto r9 = gpr("r9", 64);
-        const auto small = new_label();
-        const auto wide = new_label();
-        const auto exactly_64 = new_label();
-        const auto huge = new_label();
-        const auto done = new_label();
-        wide_form(Op::SimdMovq, {work(word)}, r(rax));
-        wide_form(Op::SimdMovq, {work(word + 8)}, r(rdx));
-        wide_form(Op::SimdTestl, {r(ecx), r(ecx)});
-        branch(Op::FlagsEq, done);
-        wide_form(Op::SimdCmpl, {imm(128), r(ecx)});
-        branch(Op::FlagsUge, huge);
-        wide_form(Op::SimdCmpl, {imm(64), r(ecx)});
-        branch(Op::FlagsUge, wide);
-        place_label(small);
-        wide_form(Op::SimdMovq, {r(rax)}, r(r8));
-        wide_form(Op::SimdShrdq, {r(cl), r(rdx)}, r(rax), true);
-        wide_form(Op::SimdShrq, {r(cl)}, r(rdx), true);
-        wide_form(Op::SimdMovq, {imm(std::uint64_t(-1), true)}, r(r9));
-        wide_form(Op::SimdShlq, {r(cl)}, r(r9), true);
-        wide_form(Op::SimdNotq, {}, r(r9), true);
-        wide_form(Op::SimdAndq, {r(r9)}, r(r8), true);
-        wide_form(Op::SimdSetne, {}, r(r8b));
-        wide_form(Op::SimdMovzbq, {r(r8b)}, r(r8));
-        wide_form(Op::SimdOrq, {r(r8)}, r(rax), true);
-        jump(done);
-        place_label(wide);
-        wide_form(Op::SimdSubl, {imm(64)}, r(ecx), true);
-        branch(Op::FlagsEq, exactly_64);
-        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
-        wide_form(Op::SimdShrq, {r(cl)}, r(rdx), true);
-        wide_form(Op::SimdMovq, {imm(std::uint64_t(-1), true)}, r(r9));
-        wide_form(Op::SimdShlq, {r(cl)}, r(r9), true);
-        wide_form(Op::SimdNotq, {}, r(r9), true);
-        wide_form(Op::SimdAndq, {r(r8)}, r(r9), true);
-        wide_form(Op::SimdOrq, {r(r9)}, r(rax), true);
-        wide_form(Op::SimdSetne, {}, r(r8b));
-        wide_form(Op::SimdMovzbq, {r(r8b)}, r(r8));
-        wide_form(Op::SimdMovq, {r(rdx)}, r(rax));
-        wide_form(Op::SimdOrq, {r(r8)}, r(rax), true);
-        wide_form(Op::SimdXorq, {r(rdx)}, r(rdx), true);
-        jump(done);
-        place_label(exactly_64);
-        wide_form(Op::SimdTestq, {r(rax), r(rax)});
-        wide_form(Op::SimdSetne, {}, r(r8b));
-        wide_form(Op::SimdMovzbq, {r(r8b)}, r(r8));
-        wide_form(Op::SimdMovq, {r(rdx)}, r(rax));
-        wide_form(Op::SimdOrq, {r(r8)}, r(rax), true);
-        wide_form(Op::SimdXorq, {r(rdx)}, r(rdx), true);
-        jump(done);
-        place_label(huge);
-        wide_form(Op::SimdOrq, {r(rdx)}, r(rax), true);
-        wide_form(Op::SimdSetne, {}, r(al));
-        wide_form(Op::SimdMovzbq, {r(al)}, r(rax));
-        wide_form(Op::SimdXorq, {r(rdx)}, r(rdx), true);
-        place_label(done);
-        wide_form(Op::SimdMovq, {r(rax)}, work(word));
-        wide_form(Op::SimdMovq, {r(rdx)}, work(word + 8));
-    }
-
-    void f128_round_pack(machine::Register target) {
-        const auto rax = gpr("rax", 64);
-        const auto eax = gpr("rax", 32);
-        const auto al = gpr("rax", 8);
-        const auto rdx = gpr("rdx", 64);
-        const auto rcx = gpr("rcx", 64);
-        const auto ecx = gpr("rcx", 32);
-        const auto r8 = gpr("r8", 64);
-        const auto normal_range = new_label();
-        const auto no_increment = new_label();
-        const auto rounded = new_label();
-        const auto no_carry = new_label();
-        const auto subnormal = new_label();
-        const auto pack = new_label();
-        const auto infinity = new_label();
-        const auto done = new_label();
-
-        wide_form(Op::SimdMovq, {work(128)}, r(rcx));
-        wide_form(Op::SimdCmpq, {imm(std::uint64_t(-16382), true), r(rcx)});
-        branch(Op::FlagsSge, normal_range);
-        wide_form(Op::SimdMovl, {imm(std::uint64_t(-16382), true)}, r(eax));
-        wide_form(Op::SimdSubl, {r(ecx)}, r(eax), true);
-        wide_form(Op::SimdMovl, {r(eax)}, r(ecx));
-        f128_shift_right_jam(64);
-        wide_form(Op::SimdMovq, {imm(std::uint64_t(-16382), true)}, work(128));
-        place_label(normal_range);
-
-        wide_form(Op::SimdMovq, {work(64)}, r(rax));
-        wide_form(Op::SimdMovq, {r(rax)}, r(rcx));
-        wide_form(Op::SimdAndl, {imm(7)}, r(ecx), true);
-        wide_form(Op::SimdCmpl, {imm(4), r(ecx)});
-        branch(Op::FlagsUlt, no_increment);
-        branch(Op::FlagsUgt, rounded);
-        wide_form(Op::SimdTestb, {imm(8), r(al)});
-        branch(Op::FlagsEq, no_increment);
-        place_label(rounded);
-        wide_form(Op::SimdAddq, {imm(8)}, r(rax), true);
-        wide_form(Op::SimdAdcq, {imm(0)}, work(72), true);
-        wide_form(Op::SimdMovq, {r(rax)}, work(64));
-        place_label(no_increment);
-        wide_form(Op::SimdMovq, {work(64)}, r(rax));
-        wide_form(Op::SimdMovq, {work(72)}, r(rdx));
-        wide_form(Op::SimdShrdq, {imm(3), r(rdx)}, r(rax), true);
-        wide_form(Op::SimdShrq, {imm(3)}, r(rdx), true);
-        // Rounding can create bit 113; renormalize it and advance E.
-        wide_form(Op::SimdBtq, {imm(49), r(rdx)});
-        branch(Op::FlagsUge, no_carry);
-        wide_form(Op::SimdShrdq, {imm(1), r(rdx)}, r(rax), true);
-        wide_form(Op::SimdShrq, {imm(1)}, r(rdx), true);
-        wide_form(Op::SimdAddq, {imm(1)}, work(128), true);
-        place_label(no_carry);
-        wide_form(Op::SimdCmpq, {imm(16383), work(128)});
-        branch(Op::FlagsSgt, infinity);
-        wide_form(Op::SimdCmpq, {imm(std::uint64_t(-16382), true), work(128)});
-        branch(Op::FlagsNe, pack);
-        wide_form(Op::SimdBtq, {imm(48), r(rdx)});
-        branch(Op::FlagsUge, subnormal);
-        place_label(pack);
-        wide_form(Op::SimdMovq, {work(128)}, r(rcx));
-        wide_form(Op::SimdAddq, {imm(16383)}, r(rcx), true);
-        jump(done);
-        place_label(subnormal);
-        wide_form(Op::SimdXorq, {r(rcx)}, r(rcx), true);
-        jump(done);
-        place_label(infinity);
-        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
-        wide_form(Op::SimdXorq, {r(rdx)}, r(rdx), true);
-        wide_form(Op::SimdMovl, {imm(32767)}, r(ecx));
-        place_label(done);
-        wide_form(Op::SimdMovabsq, {imm(281474976710655)}, r(r8));
-        wide_form(Op::SimdAndq, {r(r8)}, r(rdx), true);
-        wide_form(Op::SimdShlq, {imm(48)}, r(rcx), true);
-        wide_form(Op::SimdOrq, {r(rcx)}, r(rdx), true);
-        wide_form(Op::SimdOrq, {work(112)}, r(rdx), true);
-        store_halves(target, rax, rdx);
-    }
-
-    void f128_unpack_normalized(std::int32_t bits,
-                                     std::int32_t significand,
-                                     std::int32_t exponent) {
-        const auto rax = gpr("rax", 64);
-        const auto rdx = gpr("rdx", 64);
-        const auto r8 = gpr("r8", 64);
-        const auto subnormal = new_label();
-        const auto normalize = new_label();
-        const auto done = new_label();
-        wide_form(Op::SimdMovq, {work(bits)}, r(rax));
-        wide_form(Op::SimdMovq, {work(bits + 8)}, r(rdx));
-        wide_form(Op::SimdMovabsq, {imm(281474976710655)}, r(r8));
-        wide_form(Op::SimdAndq, {r(r8)}, r(rdx), true);
-        wide_form(Op::SimdCmpq, {imm(0), work(exponent)});
-        branch(Op::FlagsEq, subnormal);
-        wide_form(Op::SimdBtsq, {imm(48)}, r(rdx), true);
-        wide_form(Op::SimdSubq, {imm(16383)}, work(exponent), true);
-        jump(done);
-        place_label(subnormal);
-        wide_form(Op::SimdMovq, {imm(std::uint64_t(-16382), true)}, work(exponent));
-        place_label(normalize);
-        wide_form(Op::SimdBtq, {imm(48), r(rdx)});
-        branch(Op::FlagsUlt, done);
-        wide_form(Op::SimdShlq, {imm(1)}, r(rax), true);
-        wide_form(Op::SimdRclq, {imm(1)}, r(rdx), true);
-        wide_form(Op::SimdSubq, {imm(1)}, work(exponent), true);
-        jump(normalize);
-        place_label(done);
-        wide_form(Op::SimdMovq, {r(rax)}, work(significand));
-        wide_form(Op::SimdMovq, {r(rdx)}, work(significand + 8));
-    }
-
-    void f128_add_subtract() {
-        const auto rax = gpr("rax", 64);
-        const auto rdx = gpr("rdx", 64);
-        const auto rcx = gpr("rcx", 64);
-        const auto ecx = gpr("rcx", 32);
-        const auto r8 = gpr("r8", 64);
-        const auto r9 = gpr("r9", 64);
-        const auto r10 = gpr("r10", 64);
-        const auto r11 = gpr("r11", 64);
-        const auto target = value_.defs.front();
-        const auto check_b = new_label();
-        const auto classified = new_label();
-        const auto finite = new_label();
-        const auto a_subnormal = new_label();
-        const auto a_unpacked = new_label();
-        const auto b_subnormal = new_label();
-        const auto b_unpacked = new_label();
-        const auto compare_significand =
-            new_label();
-        const auto compare_low = new_label();
-        const auto swap = new_label();
-        const auto sorted = new_label();
-        const auto different_sign = new_label();
-        const auto add_ready = new_label();
-        const auto normalize = new_label();
-        const auto arithmetic_ready = new_label();
-        const auto zero = new_label();
-        const auto nan_a = new_label();
-        const auto nan_b = new_label();
-        const auto return_a = new_label();
-        const auto return_b = new_label();
-        const auto invalid = new_label();
-        const auto done = new_label();
-
-        load_halves(value_.uses[0], rax, rdx);
-        load_halves(value_.uses[1], r10, r11);
-        if (value_.opcode == Opcode::Fsub) wide_form(Op::SimdBtcq, {imm(63)}, r(r11), true);
-        wide_form(Op::SimdMovq, {r(rax)}, work(0));
-        wide_form(Op::SimdMovq, {r(rdx)}, work(8));
-        wide_form(Op::SimdMovq, {r(r10)}, work(16));
-        wide_form(Op::SimdMovq, {r(r11)}, work(24));
-
-        // Preserve raw exponent fields while classifying NaNs and infinities.
-        wide_form(Op::SimdMovq, {r(rdx)}, r(rcx));
-        wide_form(Op::SimdShrq, {imm(48)}, r(rcx), true);
-        wide_form(Op::SimdAndl, {imm(32767)}, r(ecx), true);
-        wide_form(Op::SimdMovq, {r(rcx)}, work(96));
-        wide_form(Op::SimdCmpl, {imm(32767), r(ecx)});
-        branch(Op::FlagsNe, check_b);
-        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
-        wide_form(Op::SimdShlq, {imm(16)}, r(r8), true);
-        wide_form(Op::SimdOrq, {r(rax)}, r(r8), true);
-        branch(Op::FlagsNe, nan_a);
-        place_label(check_b);
-        wide_form(Op::SimdMovq, {r(r11)}, r(rcx));
-        wide_form(Op::SimdShrq, {imm(48)}, r(rcx), true);
-        wide_form(Op::SimdAndl, {imm(32767)}, r(ecx), true);
-        wide_form(Op::SimdMovq, {r(rcx)}, work(104));
-        wide_form(Op::SimdCmpl, {imm(32767), r(ecx)});
-        branch(Op::FlagsNe, classified);
-        wide_form(Op::SimdMovq, {r(r11)}, r(r8));
-        wide_form(Op::SimdShlq, {imm(16)}, r(r8), true);
-        wide_form(Op::SimdOrq, {r(r10)}, r(r8), true);
-        branch(Op::FlagsNe, nan_b);
-        place_label(classified);
-        wide_form(Op::SimdCmpq, {imm(32767), work(96)});
-        branch(Op::FlagsNe, finite);
-        wide_form(Op::SimdCmpq, {imm(32767), work(104)});
-        branch(Op::FlagsNe, return_a);
-        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
-        wide_form(Op::SimdXorq, {r(r11)}, r(r8), true);
-        branch(Op::FlagsSign, invalid);
-        jump(return_a);
-        place_label(finite);
-        wide_form(Op::SimdCmpq, {imm(32767), work(104)});
-        branch(Op::FlagsEq, return_b);
-
-        // A: split sign, unbiased exponent, and 113-bit significand, then
-        // append the three rounding bits used throughout the operation.
-        wide_form(Op::SimdMovq, {work(0)}, r(rax));
-        wide_form(Op::SimdMovq, {work(8)}, r(rdx));
-        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
-        wide_form(Op::SimdShrq, {imm(63)}, r(r8), true);
-        wide_form(Op::SimdShlq, {imm(63)}, r(r8), true);
-        wide_form(Op::SimdMovq, {r(r8)}, work(112));
-        wide_form(Op::SimdMovabsq, {imm(281474976710655)}, r(r9));
-        wide_form(Op::SimdAndq, {r(r9)}, r(rdx), true);
-        wide_form(Op::SimdCmpq, {imm(0), work(96)});
-        branch(Op::FlagsEq, a_subnormal);
-        wide_form(Op::SimdBtsq, {imm(48)}, r(rdx), true);
-        wide_form(Op::SimdSubq, {imm(16383)}, work(96), true);
-        jump(a_unpacked);
-        place_label(a_subnormal);
-        wide_form(Op::SimdMovq, {imm(std::uint64_t(-16382), true)}, work(96));
-        place_label(a_unpacked);
-        wide_form(Op::SimdShldq, {imm(3), r(rax)}, r(rdx), true);
-        wide_form(Op::SimdShlq, {imm(3)}, r(rax), true);
-        wide_form(Op::SimdMovq, {r(rax)}, work(32));
-        wide_form(Op::SimdMovq, {r(rdx)}, work(40));
-
-        // B.
-        wide_form(Op::SimdMovq, {work(16)}, r(rax));
-        wide_form(Op::SimdMovq, {work(24)}, r(rdx));
-        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
-        wide_form(Op::SimdShrq, {imm(63)}, r(r8), true);
-        wide_form(Op::SimdShlq, {imm(63)}, r(r8), true);
-        wide_form(Op::SimdMovq, {r(r8)}, work(120));
-        wide_form(Op::SimdMovabsq, {imm(281474976710655)}, r(r9));
-        wide_form(Op::SimdAndq, {r(r9)}, r(rdx), true);
-        wide_form(Op::SimdCmpq, {imm(0), work(104)});
-        branch(Op::FlagsEq, b_subnormal);
-        wide_form(Op::SimdBtsq, {imm(48)}, r(rdx), true);
-        wide_form(Op::SimdSubq, {imm(16383)}, work(104), true);
-        jump(b_unpacked);
-        place_label(b_subnormal);
-        wide_form(Op::SimdMovq, {imm(std::uint64_t(-16382), true)}, work(104));
-        place_label(b_unpacked);
-        wide_form(Op::SimdShldq, {imm(3), r(rax)}, r(rdx), true);
-        wide_form(Op::SimdShlq, {imm(3)}, r(rax), true);
-        wide_form(Op::SimdMovq, {r(rax)}, work(48));
-        wide_form(Op::SimdMovq, {r(rdx)}, work(56));
-
-        // Put the greater magnitude in A. This simultaneously chooses the
-        // correct sign for unlike-sign subtraction.
-        wide_form(Op::SimdMovq, {work(96)}, r(rax));
-        wide_form(Op::SimdCmpq, {work(104), r(rax)});
-        branch(Op::FlagsSlt, swap);
-        branch(Op::FlagsSgt, sorted);
-        place_label(compare_significand);
-        wide_form(Op::SimdMovq, {work(40)}, r(rax));
-        wide_form(Op::SimdCmpq, {work(56), r(rax)});
-        branch(Op::FlagsUlt, swap);
-        branch(Op::FlagsUgt, sorted);
-        place_label(compare_low);
-        wide_form(Op::SimdMovq, {work(32)}, r(rax));
-        wide_form(Op::SimdCmpq, {work(48), r(rax)});
-        branch(Op::FlagsUlt, swap);
-        jump(sorted);
-        place_label(swap);
-        for (const auto [a, b] : std::array<std::pair<int, int>, 4>{
-                 std::pair{32, 48}, std::pair{40, 56},
-                 std::pair{96, 104}, std::pair{112, 120}}) {
-            wide_form(Op::SimdMovq, {work(a)}, r(rax));
-            wide_form(Op::SimdMovq, {work(b)}, r(rdx));
-            wide_form(Op::SimdMovq, {r(rdx)}, work(a));
-            wide_form(Op::SimdMovq, {r(rax)}, work(b));
-        }
-        place_label(sorted);
-        wide_form(Op::SimdMovq, {work(96)}, r(rcx));
-        wide_form(Op::SimdSubq, {work(104)}, r(rcx), true);
-        f128_shift_right_jam(48);
-        wide_form(Op::SimdMovq, {work(112)}, r(rax));
-        wide_form(Op::SimdXorq, {work(120)}, r(rax), true);
-        branch(Op::FlagsNe, different_sign);
-
-        wide_form(Op::SimdMovq, {work(32)}, r(rax));
-        wide_form(Op::SimdMovq, {work(40)}, r(rdx));
-        wide_form(Op::SimdAddq, {work(48)}, r(rax), true);
-        wide_form(Op::SimdAdcq, {work(56)}, r(rdx), true);
-        wide_form(Op::SimdMovq, {r(rax)}, work(64));
-        wide_form(Op::SimdMovq, {r(rdx)}, work(72));
-        wide_form(Op::SimdMovq, {work(96)}, r(rax));
-        wide_form(Op::SimdMovq, {r(rax)}, work(128));
-        wide_form(Op::SimdBtq, {imm(52), r(rdx)});
-        branch(Op::FlagsUge, add_ready);
-        wide_form(Op::SimdMovl, {imm(1)}, r(ecx));
-        f128_shift_right_jam(64);
-        wide_form(Op::SimdAddq, {imm(1)}, work(128), true);
-        place_label(add_ready);
-        jump(arithmetic_ready);
-
-        place_label(different_sign);
-        wide_form(Op::SimdMovq, {work(32)}, r(rax));
-        wide_form(Op::SimdMovq, {work(40)}, r(rdx));
-        wide_form(Op::SimdSubq, {work(48)}, r(rax), true);
-        wide_form(Op::SimdSbbq, {work(56)}, r(rdx), true);
-        wide_form(Op::SimdMovq, {r(rax)}, r(r8));
-        wide_form(Op::SimdOrq, {r(rdx)}, r(r8), true);
-        branch(Op::FlagsEq, zero);
-        wide_form(Op::SimdMovq, {r(rax)}, work(64));
-        wide_form(Op::SimdMovq, {r(rdx)}, work(72));
-        wide_form(Op::SimdMovq, {work(96)}, r(rax));
-        wide_form(Op::SimdMovq, {r(rax)}, work(128));
-        place_label(normalize);
-        wide_form(Op::SimdBtq, {imm(51), work(72)});
-        branch(Op::FlagsUlt, arithmetic_ready);
-        wide_form(Op::SimdCmpq, {imm(std::uint64_t(-16382), true), work(128)});
-        branch(Op::FlagsSle, arithmetic_ready);
-        wide_form(Op::SimdShlq, {imm(1)}, work(64), true);
-        wide_form(Op::SimdRclq, {imm(1)}, work(72), true);
-        wide_form(Op::SimdSubq, {imm(1)}, work(128), true);
-        jump(normalize);
-
-        place_label(arithmetic_ready);
-        f128_round_pack(target);
-        jump(done);
-        place_label(zero);
-        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
-        wide_form(Op::SimdXorq, {r(rdx)}, r(rdx), true);
-        store_halves(target, rax, rdx);
-        jump(done);
-        place_label(nan_a);
-        wide_form(Op::SimdBtsq, {imm(47)}, r(rdx), true);
-        store_halves(target, rax, rdx);
-        jump(done);
-        place_label(nan_b);
-        wide_form(Op::SimdMovq, {r(r10)}, r(rax));
-        wide_form(Op::SimdMovq, {r(r11)}, r(rdx));
-        // A NaN subtrahend keeps its sign.
-        if (value_.opcode == Opcode::Fsub) wide_form(Op::SimdBtcq, {imm(63)}, r(rdx), true);
-        wide_form(Op::SimdBtsq, {imm(47)}, r(rdx), true);
-        store_halves(target, rax, rdx);
-        jump(done);
-        place_label(return_a);
-        wide_form(Op::SimdMovq, {work(0)}, r(rax));
-        wide_form(Op::SimdMovq, {work(8)}, r(rdx));
-        store_halves(target, rax, rdx);
-        jump(done);
-        place_label(return_b);
-        wide_form(Op::SimdMovq, {work(16)}, r(rax));
-        wide_form(Op::SimdMovq, {work(24)}, r(rdx));
-        store_halves(target, rax, rdx);
-        jump(done);
-        place_label(invalid);
-        f128_default_nan();
-        store_halves(target, rax, rdx);
-        place_label(done);
-    }
-
-    void f128_multiply() {
-        const auto rax = gpr("rax", 64);
-        const auto rdx = gpr("rdx", 64);
-        const auto rcx = gpr("rcx", 64);
-        const auto ecx = gpr("rcx", 32);
-        const auto cl = gpr("rcx", 8);
-        const auto r8 = gpr("r8", 64);
-        const auto r9 = gpr("r9", 64);
-        const auto r10 = gpr("r10", 64);
-        const auto r10b = gpr("r10", 8);
-        const auto r11 = gpr("r11", 64);
-        const auto target = value_.defs.front();
-        const auto check_b = new_label();
-        const auto classified = new_label();
-        const auto b_finite = new_label();
-        const auto finite = new_label();
-        const auto lower_product = new_label();
-        const auto extract = new_label();
-        const auto nan_a = new_label();
-        const auto nan_b = new_label();
-        const auto infinity = new_label();
-        const auto zero = new_label();
-        const auto invalid = new_label();
-        const auto done = new_label();
-
-        load_halves(value_.uses[0], rax, rdx);
-        load_halves(value_.uses[1], r10, r11);
-        wide_form(Op::SimdMovq, {r(rax)}, work(0));
-        wide_form(Op::SimdMovq, {r(rdx)}, work(8));
-        wide_form(Op::SimdMovq, {r(r10)}, work(16));
-        wide_form(Op::SimdMovq, {r(r11)}, work(24));
-        wide_form(Op::SimdMovq, {r(rdx)}, r(rcx));
-        wide_form(Op::SimdShrq, {imm(48)}, r(rcx), true);
-        wide_form(Op::SimdAndl, {imm(32767)}, r(ecx), true);
-        wide_form(Op::SimdMovq, {r(rcx)}, work(96));
-        wide_form(Op::SimdCmpl, {imm(32767), r(ecx)});
-        branch(Op::FlagsNe, check_b);
-        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
-        wide_form(Op::SimdShlq, {imm(16)}, r(r8), true);
-        wide_form(Op::SimdOrq, {r(rax)}, r(r8), true);
-        branch(Op::FlagsNe, nan_a);
-        place_label(check_b);
-        wide_form(Op::SimdMovq, {r(r11)}, r(rcx));
-        wide_form(Op::SimdShrq, {imm(48)}, r(rcx), true);
-        wide_form(Op::SimdAndl, {imm(32767)}, r(ecx), true);
-        wide_form(Op::SimdMovq, {r(rcx)}, work(104));
-        wide_form(Op::SimdCmpl, {imm(32767), r(ecx)});
-        branch(Op::FlagsNe, classified);
-        wide_form(Op::SimdMovq, {r(r11)}, r(r8));
-        wide_form(Op::SimdShlq, {imm(16)}, r(r8), true);
-        wide_form(Op::SimdOrq, {r(r10)}, r(r8), true);
-        branch(Op::FlagsNe, nan_b);
-        place_label(classified);
-        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
-        wide_form(Op::SimdXorq, {r(r11)}, r(r8), true);
-        wide_form(Op::SimdShrq, {imm(63)}, r(r8), true);
-        wide_form(Op::SimdShlq, {imm(63)}, r(r8), true);
-        wide_form(Op::SimdMovq, {r(r8)}, work(112));
-
-        wide_form(Op::SimdCmpq, {imm(32767), work(96)});
-        branch(Op::FlagsNe, b_finite);
-        wide_form(Op::SimdMovq, {work(24)}, r(r8));
-        wide_form(Op::SimdBtrq, {imm(63)}, r(r8), true);
-        wide_form(Op::SimdOrq, {work(16)}, r(r8), true);
-        branch(Op::FlagsEq, invalid);
-        jump(infinity);
-        place_label(b_finite);
-        wide_form(Op::SimdCmpq, {imm(32767), work(104)});
-        branch(Op::FlagsNe, finite);
-        wide_form(Op::SimdMovq, {work(8)}, r(r8));
-        wide_form(Op::SimdBtrq, {imm(63)}, r(r8), true);
-        wide_form(Op::SimdOrq, {work(0)}, r(r8), true);
-        branch(Op::FlagsEq, invalid);
-        jump(infinity);
-        place_label(finite);
-        wide_form(Op::SimdMovq, {work(8)}, r(r8));
-        wide_form(Op::SimdBtrq, {imm(63)}, r(r8), true);
-        wide_form(Op::SimdOrq, {work(0)}, r(r8), true);
-        branch(Op::FlagsEq, zero);
-        wide_form(Op::SimdMovq, {work(24)}, r(r8));
-        wide_form(Op::SimdBtrq, {imm(63)}, r(r8), true);
-        wide_form(Op::SimdOrq, {work(16)}, r(r8), true);
-        branch(Op::FlagsEq, zero);
-
-        f128_unpack_normalized(0, 32, 96);
-        f128_unpack_normalized(16, 48, 104);
-        wide_form(Op::SimdMovq, {work(96)}, r(rax));
-        wide_form(Op::SimdAddq, {work(104)}, r(rax), true);
-        wide_form(Op::SimdMovq, {r(rax)}, work(128));
-
-        wide_form(Op::SimdMovq, {work(32)}, r(rax));
-        wide_form(Op::SimdMulq, {work(48)});
-        wide_form(Op::SimdMovq, {r(rax)}, work(64));
-        wide_form(Op::SimdMovq, {r(rdx)}, work(72));
-        wide_form(Op::SimdMovq, {imm(0)}, work(80));
-        wide_form(Op::SimdMovq, {imm(0)}, work(88));
-        wide_form(Op::SimdMovq, {work(32)}, r(rax));
-        wide_form(Op::SimdMulq, {work(56)});
-        wide_form(Op::SimdAddq, {r(rax)}, work(72), true);
-        wide_form(Op::SimdAdcq, {r(rdx)}, work(80), true);
-        wide_form(Op::SimdAdcq, {imm(0)}, work(88), true);
-        wide_form(Op::SimdMovq, {work(40)}, r(rax));
-        wide_form(Op::SimdMulq, {work(48)});
-        wide_form(Op::SimdAddq, {r(rax)}, work(72), true);
-        wide_form(Op::SimdAdcq, {r(rdx)}, work(80), true);
-        wide_form(Op::SimdAdcq, {imm(0)}, work(88), true);
-        wide_form(Op::SimdMovq, {work(40)}, r(rax));
-        wide_form(Op::SimdMulq, {work(56)});
-        wide_form(Op::SimdAddq, {r(rax)}, work(80), true);
-        wide_form(Op::SimdAdcq, {r(rdx)}, work(88), true);
-
-        wide_form(Op::SimdBtq, {imm(33), work(88)});
-        branch(Op::FlagsUge, lower_product);
-        wide_form(Op::SimdAddq, {imm(1)}, work(128), true);
-        wide_form(Op::SimdMovl, {imm(46)}, r(ecx));
-        jump(extract);
-        place_label(lower_product);
-        wide_form(Op::SimdMovl, {imm(45)}, r(ecx));
-        place_label(extract);
-        wide_form(Op::SimdMovq, {work(72)}, r(rax));
-        wide_form(Op::SimdMovq, {r(rax)}, r(r10));
-        wide_form(Op::SimdMovq, {work(80)}, r(r8));
-        wide_form(Op::SimdMovq, {work(88)}, r(r9));
-        wide_form(Op::SimdShrdq, {r(cl), r(r8)}, r(rax), true);
-        wide_form(Op::SimdShrdq, {r(cl), r(r9)}, r(r8), true);
-        wide_form(Op::SimdMovq, {imm(std::uint64_t(-1), true)}, r(r9));
-        wide_form(Op::SimdShlq, {r(cl)}, r(r9), true);
-        wide_form(Op::SimdNotq, {}, r(r9), true);
-        wide_form(Op::SimdAndq, {r(r9)}, r(r10), true);
-        wide_form(Op::SimdOrq, {work(64)}, r(r10), true);
-        wide_form(Op::SimdSetne, {}, r(r10b));
-        wide_form(Op::SimdMovzbq, {r(r10b)}, r(r10));
-        wide_form(Op::SimdOrq, {r(r10)}, r(rax), true);
-        wide_form(Op::SimdMovq, {r(rax)}, work(64));
-        wide_form(Op::SimdMovq, {r(r8)}, work(72));
-        f128_round_pack(target);
-        jump(done);
-
-        place_label(nan_a);
-        wide_form(Op::SimdBtsq, {imm(47)}, r(rdx), true);
-        store_halves(target, rax, rdx);
-        jump(done);
-        place_label(nan_b);
-        wide_form(Op::SimdMovq, {r(r10)}, r(rax));
-        wide_form(Op::SimdMovq, {r(r11)}, r(rdx));
-        wide_form(Op::SimdBtsq, {imm(47)}, r(rdx), true);
-        store_halves(target, rax, rdx);
-        jump(done);
-        place_label(infinity);
-        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
-        wide_form(Op::SimdMovabsq, {imm(9223090561878065152)}, r(rdx));
-        wide_form(Op::SimdOrq, {work(112)}, r(rdx), true);
-        store_halves(target, rax, rdx);
-        jump(done);
-        place_label(zero);
-        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
-        wide_form(Op::SimdMovq, {work(112)}, r(rdx));
-        store_halves(target, rax, rdx);
-        jump(done);
-        place_label(invalid);
-        f128_default_nan();
-        store_halves(target, rax, rdx);
-        place_label(done);
-    }
-
-    void f128_divide() {
-        const auto rax = gpr("rax", 64);
-        const auto al = gpr("rax", 8);
-        const auto rdx = gpr("rdx", 64);
-        const auto rcx = gpr("rcx", 64);
-        const auto ecx = gpr("rcx", 32);
-        const auto r8 = gpr("r8", 64);
-        const auto r10 = gpr("r10", 64);
-        const auto r11 = gpr("r11", 64);
-        const auto target = value_.defs.front();
-        const auto check_b = new_label();
-        const auto classified = new_label();
-        const auto a_finite = new_label();
-        const auto b_finite = new_label();
-        const auto nonzero_divisor = new_label();
-        const auto finite = new_label();
-        const auto less = new_label();
-        const auto remainder_ready = new_label();
-        const auto loop = new_label();
-        const auto compare_low = new_label();
-        const auto next_bit = new_label();
-        const auto nan_a = new_label();
-        const auto nan_b = new_label();
-        const auto infinity = new_label();
-        const auto zero = new_label();
-        const auto invalid = new_label();
-        const auto done = new_label();
-
-        load_halves(value_.uses[0], rax, rdx);
-        load_halves(value_.uses[1], r10, r11);
-        wide_form(Op::SimdMovq, {r(rax)}, work(0));
-        wide_form(Op::SimdMovq, {r(rdx)}, work(8));
-        wide_form(Op::SimdMovq, {r(r10)}, work(16));
-        wide_form(Op::SimdMovq, {r(r11)}, work(24));
-        wide_form(Op::SimdMovq, {r(rdx)}, r(rcx));
-        wide_form(Op::SimdShrq, {imm(48)}, r(rcx), true);
-        wide_form(Op::SimdAndl, {imm(32767)}, r(ecx), true);
-        wide_form(Op::SimdMovq, {r(rcx)}, work(96));
-        wide_form(Op::SimdCmpl, {imm(32767), r(ecx)});
-        branch(Op::FlagsNe, check_b);
-        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
-        wide_form(Op::SimdShlq, {imm(16)}, r(r8), true);
-        wide_form(Op::SimdOrq, {r(rax)}, r(r8), true);
-        branch(Op::FlagsNe, nan_a);
-        place_label(check_b);
-        wide_form(Op::SimdMovq, {r(r11)}, r(rcx));
-        wide_form(Op::SimdShrq, {imm(48)}, r(rcx), true);
-        wide_form(Op::SimdAndl, {imm(32767)}, r(ecx), true);
-        wide_form(Op::SimdMovq, {r(rcx)}, work(104));
-        wide_form(Op::SimdCmpl, {imm(32767), r(ecx)});
-        branch(Op::FlagsNe, classified);
-        wide_form(Op::SimdMovq, {r(r11)}, r(r8));
-        wide_form(Op::SimdShlq, {imm(16)}, r(r8), true);
-        wide_form(Op::SimdOrq, {r(r10)}, r(r8), true);
-        branch(Op::FlagsNe, nan_b);
-        place_label(classified);
-        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
-        wide_form(Op::SimdXorq, {r(r11)}, r(r8), true);
-        wide_form(Op::SimdShrq, {imm(63)}, r(r8), true);
-        wide_form(Op::SimdShlq, {imm(63)}, r(r8), true);
-        wide_form(Op::SimdMovq, {r(r8)}, work(112));
-
-        wide_form(Op::SimdCmpq, {imm(32767), work(96)});
-        branch(Op::FlagsNe, a_finite);
-        wide_form(Op::SimdCmpq, {imm(32767), work(104)});
-        branch(Op::FlagsEq, invalid);
-        jump(infinity);
-        place_label(a_finite);
-        wide_form(Op::SimdCmpq, {imm(32767), work(104)});
-        branch(Op::FlagsNe, b_finite);
-        jump(zero);
-        place_label(b_finite);
-        wide_form(Op::SimdMovq, {work(24)}, r(r8));
-        wide_form(Op::SimdBtrq, {imm(63)}, r(r8), true);
-        wide_form(Op::SimdOrq, {work(16)}, r(r8), true);
-        branch(Op::FlagsNe, nonzero_divisor);
-        wide_form(Op::SimdMovq, {work(8)}, r(r8));
-        wide_form(Op::SimdBtrq, {imm(63)}, r(r8), true);
-        wide_form(Op::SimdOrq, {work(0)}, r(r8), true);
-        branch(Op::FlagsEq, invalid);
-        jump(infinity);
-        place_label(nonzero_divisor);
-        wide_form(Op::SimdMovq, {work(8)}, r(r8));
-        wide_form(Op::SimdBtrq, {imm(63)}, r(r8), true);
-        wide_form(Op::SimdOrq, {work(0)}, r(r8), true);
-        branch(Op::FlagsEq, zero);
-        place_label(finite);
-
-        f128_unpack_normalized(0, 32, 96);
-        f128_unpack_normalized(16, 48, 104);
-        wide_form(Op::SimdMovq, {work(96)}, r(rax));
-        wide_form(Op::SimdSubq, {work(104)}, r(rax), true);
-        wide_form(Op::SimdMovq, {r(rax)}, work(128));
-        wide_form(Op::SimdMovq, {imm(0)}, work(64));
-        wide_form(Op::SimdMovabsq, {imm(2251799813685248)}, r(rax));
-        wide_form(Op::SimdMovq, {r(rax)}, work(72));
-
-        wide_form(Op::SimdMovq, {work(40)}, r(rax));
-        wide_form(Op::SimdCmpq, {work(56), r(rax)});
-        branch(Op::FlagsUlt, less);
-        branch(Op::FlagsUgt, remainder_ready);
-        wide_form(Op::SimdMovq, {work(32)}, r(rax));
-        wide_form(Op::SimdCmpq, {work(48), r(rax)});
-        branch(Op::FlagsUlt, less);
-        jump(remainder_ready);
-        place_label(less);
-        wide_form(Op::SimdSubq, {imm(1)}, work(128), true);
-        wide_form(Op::SimdShlq, {imm(1)}, work(32), true);
-        wide_form(Op::SimdRclq, {imm(1)}, work(40), true);
-        place_label(remainder_ready);
-        wide_form(Op::SimdMovq, {work(32)}, r(rax));
-        wide_form(Op::SimdMovq, {work(40)}, r(rdx));
-        wide_form(Op::SimdSubq, {work(48)}, r(rax), true);
-        wide_form(Op::SimdSbbq, {work(56)}, r(rdx), true);
-        wide_form(Op::SimdMovq, {r(rax)}, work(32));
-        wide_form(Op::SimdMovq, {r(rdx)}, work(40));
-        wide_form(Op::SimdMovl, {imm(114)}, r(ecx));
-        place_label(loop);
-        wide_form(Op::SimdShlq, {imm(1)}, work(32), true);
-        wide_form(Op::SimdRclq, {imm(1)}, work(40), true);
-        wide_form(Op::SimdMovq, {work(40)}, r(rax));
-        wide_form(Op::SimdCmpq, {work(56), r(rax)});
-        branch(Op::FlagsUlt, next_bit);
-        branch(Op::FlagsUgt, compare_low);
-        wide_form(Op::SimdMovq, {work(32)}, r(rax));
-        wide_form(Op::SimdCmpq, {work(48), r(rax)});
-        branch(Op::FlagsUlt, next_bit);
-        place_label(compare_low);
-        wide_form(Op::SimdMovq, {work(32)}, r(rax));
-        wide_form(Op::SimdMovq, {work(40)}, r(rdx));
-        wide_form(Op::SimdSubq, {work(48)}, r(rax), true);
-        wide_form(Op::SimdSbbq, {work(56)}, r(rdx), true);
-        wide_form(Op::SimdMovq, {r(rax)}, work(32));
-        wide_form(Op::SimdMovq, {r(rdx)}, work(40));
-        wide_form(Op::SimdBtsq, {r(rcx)}, work(64), true);
-        place_label(next_bit);
-        wide_form(Op::SimdDecl, {}, r(ecx), true);
-        branch(Op::FlagsNotSign, loop);
-        wide_form(Op::SimdMovq, {work(32)}, r(rax));
-        wide_form(Op::SimdOrq, {work(40)}, r(rax), true);
-        wide_form(Op::SimdSetne, {}, r(al));
-        wide_form(Op::SimdMovzbq, {r(al)}, r(rax));
-        wide_form(Op::SimdOrq, {r(rax)}, work(64), true);
-        f128_round_pack(target);
-        jump(done);
-
-        place_label(nan_a);
-        wide_form(Op::SimdBtsq, {imm(47)}, r(rdx), true);
-        store_halves(target, rax, rdx);
-        jump(done);
-        place_label(nan_b);
-        wide_form(Op::SimdMovq, {r(r10)}, r(rax));
-        wide_form(Op::SimdMovq, {r(r11)}, r(rdx));
-        wide_form(Op::SimdBtsq, {imm(47)}, r(rdx), true);
-        store_halves(target, rax, rdx);
-        jump(done);
-        place_label(infinity);
-        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
-        wide_form(Op::SimdMovabsq, {imm(9223090561878065152)}, r(rdx));
-        wide_form(Op::SimdOrq, {work(112)}, r(rdx), true);
-        store_halves(target, rax, rdx);
-        jump(done);
-        place_label(zero);
-        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
-        wide_form(Op::SimdMovq, {work(112)}, r(rdx));
-        store_halves(target, rax, rdx);
-        jump(done);
-        place_label(invalid);
-        f128_default_nan();
-        store_halves(target, rax, rdx);
-        place_label(done);
-    }
-
-    void ieee_to_quad(machine::Register source, machine::Register target) {
+    void stage_ieee_integer(machine::Register source, machine::Register target) {
         const auto rax = gpr("rax", 64);
         const auto rdx = gpr("rdx", 64);
         const auto edx = gpr("rdx", 32);
@@ -6626,139 +5824,7 @@ private:
         place_label(done);
     }
 
-    void quad_to_ieee() {
-        const auto rax = gpr("rax", 64);
-        const auto al = gpr("rax", 8);
-        const auto rdx = gpr("rdx", 64);
-        const auto rcx = gpr("rcx", 64);
-        const auto ecx = gpr("rcx", 32);
-        const auto r8 = gpr("r8", 64);
-        const auto source = value_.uses.front();
-        const auto target = value_.defs.front();
-        const unsigned target_bits = target.mode.bits;
-        const unsigned precision = target_bits == 32 ? 24U : 53U;
-        const unsigned fraction_bits = precision - 1U;
-        const unsigned exponent_max = target_bits == 32 ? 255U : 2047U;
-        const int bias = target_bits == 32 ? 127 : 1023;
-        const int minimum_exponent = 1 - bias;
-        const int maximum_exponent = bias;
-        const auto finite = new_label();
-        const auto rounding = new_label();
-        const auto no_increment = new_label();
-        const auto increment = new_label();
-        const auto no_carry = new_label();
-        const auto pack = new_label();
-        const auto subnormal = new_label();
-        const auto infinity = new_label();
-        const auto nan = new_label();
-        const auto zero = new_label();
-        const auto done = new_label();
-
-        load_halves(source, rax, rdx);
-        wide_form(Op::SimdMovq, {r(rax)}, work(0));
-        wide_form(Op::SimdMovq, {r(rdx)}, work(8));
-        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
-        wide_form(Op::SimdShrq, {imm(63)}, r(r8), true);
-        wide_form(Op::SimdMovq, {r(r8)}, work(112));
-        wide_form(Op::SimdMovq, {r(rdx)}, r(rcx));
-        wide_form(Op::SimdShrq, {imm(48)}, r(rcx), true);
-        wide_form(Op::SimdAndl, {imm(32767)}, r(ecx), true);
-        wide_form(Op::SimdMovq, {r(rcx)}, work(96));
-        wide_form(Op::SimdCmpl, {imm(32767), r(ecx)});
-        branch(Op::FlagsNe, finite);
-        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
-        wide_form(Op::SimdShlq, {imm(16)}, r(r8), true);
-        wide_form(Op::SimdOrq, {r(rax)}, r(r8), true);
-        branch(Op::FlagsNe, nan);
-        jump(infinity);
-        place_label(finite);
-        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
-        wide_form(Op::SimdBtrq, {imm(63)}, r(r8), true);
-        wide_form(Op::SimdOrq, {r(rax)}, r(r8), true);
-        branch(Op::FlagsEq, zero);
-        f128_unpack_normalized(0, 32, 96);
-        wide_form(Op::SimdMovq, {work(32)}, r(rax));
-        wide_form(Op::SimdMovq, {work(40)}, r(rdx));
-        wide_form(Op::SimdShldq, {imm(3), r(rax)}, r(rdx), true);
-        wide_form(Op::SimdShlq, {imm(3)}, r(rax), true);
-        wide_form(Op::SimdMovq, {r(rax)}, work(64));
-        wide_form(Op::SimdMovq, {r(rdx)}, work(72));
-        wide_form(Op::SimdMovl, {imm(113U - precision)}, r(ecx));
-        f128_shift_right_jam(64);
-        wide_form(Op::SimdCmpq, {imm(static_cast<std::uint64_t>(minimum_exponent), true), work(96)});
-        branch(Op::FlagsSge, rounding);
-        wide_form(Op::SimdMovl, {imm(static_cast<std::uint64_t>(minimum_exponent), true)}, r(ecx));
-        wide_form(Op::SimdSubl, {work(96)}, r(ecx), true);
-        f128_shift_right_jam(64);
-        wide_form(Op::SimdMovq, {imm(static_cast<std::uint64_t>(minimum_exponent), true)}, work(96));
-        place_label(rounding);
-        wide_form(Op::SimdMovq, {work(64)}, r(rax));
-        wide_form(Op::SimdMovq, {r(rax)}, r(rcx));
-        wide_form(Op::SimdAndl, {imm(7)}, r(ecx), true);
-        wide_form(Op::SimdCmpl, {imm(4), r(ecx)});
-        branch(Op::FlagsUlt, no_increment);
-        branch(Op::FlagsUgt, increment);
-        wide_form(Op::SimdTestb, {imm(8), r(al)});
-        branch(Op::FlagsEq, no_increment);
-        place_label(increment);
-        wide_form(Op::SimdAddq, {imm(8)}, r(rax), true);
-        wide_form(Op::SimdMovq, {r(rax)}, work(64));
-        place_label(no_increment);
-        wide_form(Op::SimdMovq, {work(64)}, r(rax));
-        wide_form(Op::SimdShrq, {imm(3)}, r(rax), true);
-        wide_form(Op::SimdBtq, {imm(precision), r(rax)});
-        branch(Op::FlagsUge, no_carry);
-        wide_form(Op::SimdShrq, {imm(1)}, r(rax), true);
-        wide_form(Op::SimdAddq, {imm(1)}, work(96), true);
-        place_label(no_carry);
-        wide_form(Op::SimdCmpq, {imm(static_cast<unsigned>(maximum_exponent)), work(96)});
-        branch(Op::FlagsSgt, infinity);
-        wide_form(Op::SimdCmpq, {imm(static_cast<std::uint64_t>(minimum_exponent), true), work(96)});
-        branch(Op::FlagsNe, pack);
-        wide_form(Op::SimdBtq, {imm(precision - 1U), r(rax)});
-        branch(Op::FlagsUge, subnormal);
-        place_label(pack);
-        wide_form(Op::SimdMovq, {work(96)}, r(rcx));
-        wide_form(Op::SimdAddq, {imm(static_cast<unsigned>(bias))}, r(rcx), true);
-        jump(done);
-        place_label(subnormal);
-        wide_form(Op::SimdXorq, {r(rcx)}, r(rcx), true);
-        jump(done);
-        place_label(infinity);
-        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
-        wide_form(Op::SimdMovl, {imm(exponent_max)}, r(ecx));
-        jump(done);
-        // A NaN keeps the leading bits of its payload, quieted.
-        place_label(nan);
-        if (target_bits == 32) {
-            wide_form(Op::SimdMovq, {r(rdx)}, r(rax));
-            wide_form(Op::SimdShrq, {imm(25)}, r(rax), true);
-        } else {
-            wide_form(Op::SimdShldq, {imm(4), r(rax)}, r(rdx), true);
-            wide_form(Op::SimdMovq, {r(rdx)}, r(rax));
-        }
-        wide_form(Op::SimdBtsq, {imm(fraction_bits - 1U)}, r(rax), true);
-        wide_form(Op::SimdMovl, {imm(exponent_max)}, r(ecx));
-        jump(done);
-        place_label(zero);
-        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
-        wide_form(Op::SimdXorq, {r(rcx)}, r(rcx), true);
-        place_label(done);
-        const auto fraction_mask =
-            (std::uint64_t{1} << fraction_bits) - 1U;
-        wide_form(Op::SimdMovabsq, {imm(fraction_mask)}, r(r8));
-        wide_form(Op::SimdAndq, {r(r8)}, r(rax), true);
-        wide_form(Op::SimdShlq, {imm(fraction_bits)}, r(rcx), true);
-        wide_form(Op::SimdOrq, {r(rcx)}, r(rax), true);
-        wide_form(Op::SimdMovq, {work(112)}, r(rcx));
-        wide_form(Op::SimdShlq, {imm(target_bits - 1U)}, r(rcx), true);
-        wide_form(Op::SimdOrq, {r(rcx)}, r(rax), true);
-        form(target_bits == 32 ? Op::SimdMovd : Op::SimdMovq,
-             {r(gpr("rax", target_bits))}, r(xmm(0, target_bits)));
-        store_float(target, xmm(0, target_bits));
-    }
-
-    void extended_to_quad(machine::Register source, machine::Register target) {
+    void stage_extended_integer(machine::Register source, machine::Register target) {
         const auto rax = gpr("rax", 64);
         const auto rdx = gpr("rdx", 64);
         const auto rcx = gpr("rcx", 64);
@@ -6831,125 +5897,6 @@ private:
         place_label(done);
     }
 
-    void quad_to_extended() {
-        const auto rax = gpr("rax", 64);
-        const auto al = gpr("rax", 8);
-        const auto rdx = gpr("rdx", 64);
-        const auto edx = gpr("rdx", 32);
-        const auto dx = gpr("rdx", 16);
-        const auto rcx = gpr("rcx", 64);
-        const auto ecx = gpr("rcx", 32);
-        const auto r8 = gpr("r8", 64);
-        const auto source = value_.uses.front();
-        const auto target = value_.defs.front();
-        const auto finite = new_label();
-        const auto rounding = new_label();
-        const auto no_increment = new_label();
-        const auto increment = new_label();
-        const auto no_carry = new_label();
-        const auto pack = new_label();
-        const auto subnormal = new_label();
-        const auto infinity = new_label();
-        const auto nan = new_label();
-        const auto zero = new_label();
-        const auto done = new_label();
-        load_halves(source, rax, rdx);
-        wide_form(Op::SimdMovq, {r(rax)}, work(0));
-        wide_form(Op::SimdMovq, {r(rdx)}, work(8));
-        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
-        wide_form(Op::SimdShrq, {imm(63)}, r(r8), true);
-        wide_form(Op::SimdMovq, {r(r8)}, work(112));
-        wide_form(Op::SimdMovq, {r(rdx)}, r(rcx));
-        wide_form(Op::SimdShrq, {imm(48)}, r(rcx), true);
-        wide_form(Op::SimdAndl, {imm(32767)}, r(ecx), true);
-        wide_form(Op::SimdMovq, {r(rcx)}, work(96));
-        wide_form(Op::SimdCmpl, {imm(32767), r(ecx)});
-        branch(Op::FlagsNe, finite);
-        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
-        wide_form(Op::SimdShlq, {imm(16)}, r(r8), true);
-        wide_form(Op::SimdOrq, {r(rax)}, r(r8), true);
-        branch(Op::FlagsNe, nan);
-        jump(infinity);
-        place_label(finite);
-        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
-        wide_form(Op::SimdBtrq, {imm(63)}, r(r8), true);
-        wide_form(Op::SimdOrq, {r(rax)}, r(r8), true);
-        branch(Op::FlagsEq, zero);
-        f128_unpack_normalized(0, 32, 96);
-        wide_form(Op::SimdMovq, {work(32)}, r(rax));
-        wide_form(Op::SimdMovq, {work(40)}, r(rdx));
-        wide_form(Op::SimdShldq, {imm(3), r(rax)}, r(rdx), true);
-        wide_form(Op::SimdShlq, {imm(3)}, r(rax), true);
-        wide_form(Op::SimdMovq, {r(rax)}, work(64));
-        wide_form(Op::SimdMovq, {r(rdx)}, work(72));
-        wide_form(Op::SimdMovl, {imm(49)}, r(ecx));
-        f128_shift_right_jam(64);
-        wide_form(Op::SimdCmpq, {imm(std::uint64_t(-16382), true), work(96)});
-        branch(Op::FlagsSge, rounding);
-        wide_form(Op::SimdMovl, {imm(std::uint64_t(-16382), true)}, r(ecx));
-        wide_form(Op::SimdSubl, {work(96)}, r(ecx), true);
-        f128_shift_right_jam(64);
-        wide_form(Op::SimdMovq, {imm(std::uint64_t(-16382), true)}, work(96));
-        place_label(rounding);
-        wide_form(Op::SimdMovq, {work(64)}, r(rax));
-        wide_form(Op::SimdMovq, {r(rax)}, r(rcx));
-        wide_form(Op::SimdAndl, {imm(7)}, r(ecx), true);
-        wide_form(Op::SimdCmpl, {imm(4), r(ecx)});
-        branch(Op::FlagsUlt, no_increment);
-        branch(Op::FlagsUgt, increment);
-        wide_form(Op::SimdTestb, {imm(8), r(al)});
-        branch(Op::FlagsEq, no_increment);
-        place_label(increment);
-        wide_form(Op::SimdAddq, {imm(8)}, r(rax), true);
-        wide_form(Op::SimdAdcq, {imm(0)}, work(72), true);
-        wide_form(Op::SimdMovq, {r(rax)}, work(64));
-        place_label(no_increment);
-        wide_form(Op::SimdMovq, {work(64)}, r(rax));
-        wide_form(Op::SimdMovq, {work(72)}, r(rdx));
-        wide_form(Op::SimdShrdq, {imm(3), r(rdx)}, r(rax), true);
-        wide_form(Op::SimdShrq, {imm(3)}, r(rdx), true);
-        wide_form(Op::SimdTestq, {r(rdx), r(rdx)});
-        branch(Op::FlagsEq, no_carry);
-        wide_form(Op::SimdShrdq, {imm(1), r(rdx)}, r(rax), true);
-        wide_form(Op::SimdShrq, {imm(1)}, r(rdx), true);
-        wide_form(Op::SimdAddq, {imm(1)}, work(96), true);
-        place_label(no_carry);
-        wide_form(Op::SimdCmpq, {imm(16383), work(96)});
-        branch(Op::FlagsSgt, infinity);
-        wide_form(Op::SimdCmpq, {imm(std::uint64_t(-16382), true), work(96)});
-        branch(Op::FlagsNe, pack);
-        wide_form(Op::SimdBtq, {imm(63), r(rax)});
-        branch(Op::FlagsUge, subnormal);
-        place_label(pack);
-        wide_form(Op::SimdMovq, {work(96)}, r(rdx));
-        wide_form(Op::SimdAddq, {imm(16383)}, r(rdx), true);
-        jump(done);
-        place_label(subnormal);
-        wide_form(Op::SimdXorq, {r(rdx)}, r(rdx), true);
-        jump(done);
-        place_label(infinity);
-        wide_form(Op::SimdMovabsq, {imm(std::uint64_t{1} << 63, true)}, r(rax));
-        wide_form(Op::SimdMovl, {imm(32767)}, r(edx));
-        jump(done);
-        // A NaN keeps the leading bits of its payload, quieted.
-        place_label(nan);
-        wide_form(Op::SimdShldq, {imm(15), r(rax)}, r(rdx), true);
-        wide_form(Op::SimdMovq, {r(rdx)}, r(rax));
-        wide_form(Op::SimdBtsq, {imm(63)}, r(rax), true);
-        wide_form(Op::SimdBtsq, {imm(62)}, r(rax), true);
-        wide_form(Op::SimdMovl, {imm(32767)}, r(edx));
-        jump(done);
-        place_label(zero);
-        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
-        wide_form(Op::SimdXorq, {r(rdx)}, r(rdx), true);
-        place_label(done);
-        wide_form(Op::SimdMovq, {work(112)}, r(rcx));
-        wide_form(Op::SimdShlq, {imm(15)}, r(rcx), true);
-        wide_form(Op::SimdOrq, {r(rcx)}, r(rdx), true);
-        wide_form(Op::SimdMovq, {r(rax)}, slot(target, 64));
-        wide_form(Op::SimdMovw, {r(dx)}, slot(target, 16, 8));
-    }
-
     void extended_to_integer() {
         const auto rax = gpr("rax", 64);
         const auto edx = gpr("rdx", 32);
@@ -6989,65 +5936,7 @@ private:
         store_integer(target, rax);
     }
 
-    void quad_to_integer() {
-        const auto rax = gpr("rax", 64);
-        const auto rdx = gpr("rdx", 64);
-        const auto ecx = gpr("rcx", 32);
-        const auto cl = gpr("rcx", 8);
-        const auto r8 = gpr("r8", 64);
-        const auto r10 = gpr("r10", 64);
-        const auto r11 = gpr("r11", 64);
-        const auto r11d = gpr("r11", 32);
-        const auto source = value_.uses.front();
-        const auto target = value_.defs.front();
-        const auto zero = new_label();
-        const auto low_exponent = new_label();
-        const auto signed_result = new_label();
-        const auto done = new_label();
-        load_halves(source, rax, rdx);
-        wide_form(Op::SimdMovq, {r(rdx)}, r(r10));
-        wide_form(Op::SimdMovq, {r(rdx)}, r(r11));
-        wide_form(Op::SimdShrq, {imm(48)}, r(r11), true);
-        wide_form(Op::SimdAndl, {imm(32767)}, r(r11d), true);
-        wide_form(Op::SimdSubl, {imm(16383)}, r(r11d), true);
-        wide_form(Op::SimdCmpl, {imm(0), r(r11d)});
-        branch(Op::FlagsSlt, zero);
-        wide_form(Op::SimdCmpl, {imm(63), r(r11d)});
-        branch(Op::FlagsSgt, zero);
-        wide_form(Op::SimdMovabsq, {imm(281474976710655)}, r(r8));
-        wide_form(Op::SimdAndq, {r(r8)}, r(rdx), true);
-        wide_form(Op::SimdBtsq, {imm(48)}, r(rdx), true);
-        wide_form(Op::SimdCmpl, {imm(48), r(r11d)});
-        branch(Op::FlagsSle, low_exponent);
-        wide_form(Op::SimdMovl, {r(r11d)}, r(ecx));
-        wide_form(Op::SimdSubl, {imm(48)}, r(ecx), true);
-        wide_form(Op::SimdShlq, {r(cl)}, r(rdx), true);
-        wide_form(Op::SimdMovl, {imm(112)}, r(ecx));
-        wide_form(Op::SimdSubl, {r(r11d)}, r(ecx), true);
-        wide_form(Op::SimdShrq, {r(cl)}, r(rax), true);
-        wide_form(Op::SimdOrq, {r(rdx)}, r(rax), true);
-        jump(signed_result);
-        place_label(low_exponent);
-        wide_form(Op::SimdMovl, {imm(48)}, r(ecx));
-        wide_form(Op::SimdSubl, {r(r11d)}, r(ecx), true);
-        wide_form(Op::SimdShrq, {r(cl)}, r(rdx), true);
-        wide_form(Op::SimdMovq, {r(rdx)}, r(rax));
-        jump(signed_result);
-        place_label(zero);
-        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
-        place_label(signed_result);
-        if (value_.opcode == Opcode::Fptosi) {
-            wide_form(Op::SimdTestq, {r(r10), r(r10)});
-            const auto positive = new_label();
-            branch(Op::FlagsNotSign, positive);
-            wide_form(Op::SimdNegq, {}, r(rax), true);
-            place_label(positive);
-        }
-        place_label(done);
-        store_integer(target, rax);
-    }
-
-    void quad_to_integer128(machine::Register source) {
+    void finish_staged_integer(machine::Register source) {
         const auto rax = gpr("rax", 64);
         const auto rdx = gpr("rdx", 64);
         const auto ecx = gpr("rcx", 32);
@@ -7112,244 +6001,6 @@ private:
         }
         store_halves(target, rax, rdx);
         place_label(done);
-    }
-
-    void integer128_to_quad(machine::Register output) {
-        const auto rax = gpr("rax", 64);
-        const auto al = gpr("rax", 8);
-        const auto rdx = gpr("rdx", 64);
-        const auto rcx = gpr("rcx", 64);
-        const auto ecx = gpr("rcx", 32);
-        const auto cl = gpr("rcx", 8);
-        const auto r8 = gpr("r8", 64);
-        const auto r9 = gpr("r9", 64);
-        const auto r10 = gpr("r10", 64);
-        const auto r10d = gpr("r10", 32);
-        const auto r11 = gpr("r11", 64);
-        const auto r11d = gpr("r11", 32);
-        const auto source = value_.uses.front();
-        const bool signed_integer = value_.opcode == Opcode::Sitofp;
-        const auto magnitude = new_label();
-        const auto low_half = new_label();
-        const auto align_small = new_label();
-        const auto round = new_label();
-        const auto no_round = new_label();
-        const auto no_carry = new_label();
-        const auto pack = new_label();
-        const auto zero = new_label();
-        const auto done = new_label();
-        load_halves(source, rax, rdx);
-        wide_form(Op::SimdXorl, {r(r10d)}, r(r10d), true);
-        if (signed_integer) {
-            wide_form(Op::SimdTestq, {r(rdx), r(rdx)});
-            branch(Op::FlagsNotSign, magnitude);
-            wide_form(Op::SimdMovl, {imm(1)}, r(r10d));
-            wide_form(Op::SimdNotq, {}, r(rax), true);
-            wide_form(Op::SimdNotq, {}, r(rdx), true);
-            wide_form(Op::SimdAddq, {imm(1)}, r(rax), true);
-            wide_form(Op::SimdAdcq, {imm(0)}, r(rdx), true);
-        }
-        place_label(magnitude);
-        wide_form(Op::SimdTestq, {r(rdx), r(rdx)});
-        branch(Op::FlagsEq, low_half);
-        wide_form(Op::SimdBsrq, {r(rdx)}, r(rcx), true);
-        wide_form(Op::SimdAddl, {imm(64)}, r(ecx), true);
-        jump(align_small);
-        place_label(low_half);
-        wide_form(Op::SimdTestq, {r(rax), r(rax)});
-        branch(Op::FlagsEq, zero);
-        wide_form(Op::SimdBsrq, {r(rax)}, r(rcx), true);
-        place_label(align_small);
-        wide_form(Op::SimdMovl, {r(ecx)}, r(r11d));
-        wide_form(Op::SimdCmpl, {imm(112), r(ecx)});
-        const auto align_left = new_label();
-        branch(Op::FlagsSle, align_left);
-        wide_form(Op::SimdSubl, {imm(112)}, r(ecx), true);
-        wide_form(Op::SimdMovq, {r(rax)}, r(r8));
-        wide_form(Op::SimdShrdq, {r(cl), r(rdx)}, r(rax), true);
-        wide_form(Op::SimdShrq, {r(cl)}, r(rdx), true);
-        wide_form(Op::SimdMovq, {imm(1)}, r(r9));
-        wide_form(Op::SimdShlq, {r(cl)}, r(r9), true);
-        wide_form(Op::SimdSubq, {imm(1)}, r(r9), true);
-        wide_form(Op::SimdAndq, {r(r9)}, r(r8), true);
-        wide_form(Op::SimdAddq, {imm(1)}, r(r9), true);
-        wide_form(Op::SimdShrq, {imm(1)}, r(r9), true);
-        wide_form(Op::SimdCmpq, {r(r9), r(r8)});
-        branch(Op::FlagsUgt, round);
-        branch(Op::FlagsUlt, no_round);
-        wide_form(Op::SimdTestb, {imm(1), r(al)});
-        branch(Op::FlagsEq, no_round);
-        place_label(round);
-        wide_form(Op::SimdAddq, {imm(1)}, r(rax), true);
-        wide_form(Op::SimdAdcq, {imm(0)}, r(rdx), true);
-        place_label(no_round);
-        wide_form(Op::SimdBtq, {imm(49), r(rdx)});
-        branch(Op::FlagsUge, no_carry);
-        wide_form(Op::SimdShrdq, {imm(1), r(rdx)}, r(rax), true);
-        wide_form(Op::SimdShrq, {imm(1)}, r(rdx), true);
-        wide_form(Op::SimdAddl, {imm(1)}, r(r11d), true);
-        place_label(no_carry);
-        jump(pack);
-        place_label(align_left);
-        wide_form(Op::SimdMovl, {imm(112)}, r(ecx));
-        wide_form(Op::SimdSubl, {r(r11d)}, r(ecx), true);
-        wide_form(Op::SimdCmpl, {imm(64), r(ecx)});
-        const auto left_small = new_label();
-        branch(Op::FlagsSlt, left_small);
-        wide_form(Op::SimdSubl, {imm(64)}, r(ecx), true);
-        wide_form(Op::SimdMovq, {r(rax)}, r(rdx));
-        wide_form(Op::SimdShlq, {r(cl)}, r(rdx), true);
-        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
-        jump(pack);
-        place_label(left_small);
-        wide_form(Op::SimdShldq, {r(cl), r(rax)}, r(rdx), true);
-        wide_form(Op::SimdShlq, {r(cl)}, r(rax), true);
-        place_label(pack);
-        wide_form(Op::SimdMovabsq, {imm(281474976710655)}, r(r8));
-        wide_form(Op::SimdAndq, {r(r8)}, r(rdx), true);
-        wide_form(Op::SimdAddl, {imm(16383)}, r(r11d), true);
-        wide_form(Op::SimdShlq, {imm(48)}, r(r11), true);
-        wide_form(Op::SimdOrq, {r(r11)}, r(rdx), true);
-        wide_form(Op::SimdShlq, {imm(63)}, r(r10), true);
-        wide_form(Op::SimdOrq, {r(r10)}, r(rdx), true);
-        store_halves(output, rax, rdx);
-        jump(done);
-        place_label(zero);
-        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
-        wide_form(Op::SimdXorq, {r(rdx)}, r(rdx), true);
-        store_halves(output, rax, rdx);
-        place_label(done);
-    }
-
-    void f128_compare() {
-        const auto rax = gpr("rax", 64);
-        const auto al = gpr("rax", 8);
-        const auto rdx = gpr("rdx", 64);
-        const auto rcx = gpr("rcx", 64);
-        const auto ecx = gpr("rcx", 32);
-        const auto r8 = gpr("r8", 64);
-        const auto r10 = gpr("r10", 64);
-        const auto r11 = gpr("r11", 64);
-        const auto left = value_.uses[0];
-        const auto right = value_.uses[1];
-        const auto target = value_.defs.front();
-        load_halves(left, rax, rdx);
-        load_halves(right, r10, r11);
-        const auto left_not_nan =
-            new_label();
-        const auto ordered = new_label();
-        const auto nonzero = new_label();
-        const auto left_positive =
-            new_label();
-        const auto left_key_done =
-            new_label();
-        const auto right_positive =
-            new_label();
-        const auto right_key_done =
-            new_label();
-        const auto compare_low =
-            new_label();
-        const auto set_result =
-            new_label();
-        const auto unordered =
-            new_label();
-        const auto write_boolean = [&](bool value) {
-            if (value) wide_form(Op::SimdMovb, {imm(1)}, r(al));
-            else wide_form(Op::SimdXorb, {r(al)}, r(al), true);
-        };
-        const auto done = new_label();
-
-        // NaN iff exponent is all ones and either fraction limb is nonzero.
-        wide_form(Op::SimdMovq, {r(rdx)}, r(rcx));
-        wide_form(Op::SimdShrq, {imm(48)}, r(rcx), true);
-        wide_form(Op::SimdAndl, {imm(32767)}, r(ecx), true);
-        wide_form(Op::SimdCmpl, {imm(32767), r(ecx)});
-        branch(Op::FlagsNe, left_not_nan);
-        wide_form(Op::SimdMovq, {r(rdx)}, r(rcx));
-        wide_form(Op::SimdShlq, {imm(16)}, r(rcx), true);
-        wide_form(Op::SimdOrq, {r(rax)}, r(rcx), true);
-        branch(Op::FlagsNe, unordered);
-        place_label(left_not_nan);
-        wide_form(Op::SimdMovq, {r(r11)}, r(rcx));
-        wide_form(Op::SimdShrq, {imm(48)}, r(rcx), true);
-        wide_form(Op::SimdAndl, {imm(32767)}, r(ecx), true);
-        wide_form(Op::SimdCmpl, {imm(32767), r(ecx)});
-        branch(Op::FlagsNe, ordered);
-        wide_form(Op::SimdMovq, {r(r11)}, r(rcx));
-        wide_form(Op::SimdShlq, {imm(16)}, r(rcx), true);
-        wide_form(Op::SimdOrq, {r(r10)}, r(rcx), true);
-        branch(Op::FlagsNe, unordered);
-        place_label(ordered);
-
-        if (value_.opcode == Opcode::FcmpEq ||
-            value_.opcode == Opcode::FcmpNe) {
-            // IEEE equality folds the two signed-zero encodings together.
-            wide_form(Op::SimdMovq, {r(rdx)}, r(rcx));
-            wide_form(Op::SimdBtrq, {imm(63)}, r(rcx), true);
-            wide_form(Op::SimdOrq, {r(rax)}, r(rcx), true);
-            branch(Op::FlagsNe, nonzero);
-            wide_form(Op::SimdMovq, {r(r11)}, r(r8));
-            wide_form(Op::SimdBtrq, {imm(63)}, r(r8), true);
-            wide_form(Op::SimdOrq, {r(r10)}, r(r8), true);
-            branch(Op::FlagsNe, nonzero);
-            write_boolean(value_.opcode == Op::FcmpEq);
-            jump(done);
-            place_label(nonzero);
-            wide_form(Op::SimdXorq, {r(r10)}, r(rax), true);
-            wide_form(Op::SimdXorq, {r(r11)}, r(rdx), true);
-            wide_form(Op::SimdOrq, {r(rdx)}, r(rax), true);
-            wide_form(value_.opcode == Op::FcmpEq ? Op::SimdSete : Op::SimdSetne, {}, r(al));
-            jump(done);
-        } else {
-            // Both signed zero encodings compare equal.
-            wide_form(Op::SimdMovq, {r(rdx)}, r(rcx));
-            wide_form(Op::SimdBtrq, {imm(63)}, r(rcx), true);
-            wide_form(Op::SimdOrq, {r(rax)}, r(rcx), true);
-            branch(Op::FlagsNe, nonzero);
-            wide_form(Op::SimdMovq, {r(r11)}, r(r8));
-            wide_form(Op::SimdBtrq, {imm(63)}, r(r8), true);
-            wide_form(Op::SimdOrq, {r(r10)}, r(r8), true);
-            branch(Op::FlagsNe, nonzero);
-            write_boolean(value_.opcode == Op::FcmpLe || value_.opcode == Op::FcmpGe);
-            jump(done);
-            place_label(nonzero);
-
-            // Map sign-magnitude IEEE encodings to monotonically increasing
-            // unsigned keys: complement negatives, toggle the sign of
-            // nonnegatives, then compare the two 128-bit keys.
-            wide_form(Op::SimdTestq, {r(rdx), r(rdx)});
-            branch(Op::FlagsNotSign, left_positive);
-            wide_form(Op::SimdNotq, {}, r(rax), true);
-            wide_form(Op::SimdNotq, {}, r(rdx), true);
-            jump(left_key_done);
-            place_label(left_positive);
-            wide_form(Op::SimdBtcq, {imm(63)}, r(rdx), true);
-            place_label(left_key_done);
-            wide_form(Op::SimdTestq, {r(r11), r(r11)});
-            branch(Op::FlagsNotSign, right_positive);
-            wide_form(Op::SimdNotq, {}, r(r10), true);
-            wide_form(Op::SimdNotq, {}, r(r11), true);
-            jump(right_key_done);
-            place_label(right_positive);
-            wide_form(Op::SimdBtcq, {imm(63)}, r(r11), true);
-            place_label(right_key_done);
-            wide_form(Op::SimdCmpq, {r(r11), r(rdx)});
-            branch(Op::FlagsEq, compare_low);
-            jump(set_result);
-            place_label(compare_low);
-            wide_form(Op::SimdCmpq, {r(r10), r(rax)});
-            place_label(set_result);
-            const auto condition =
-                value_.opcode == Op::FcmpLt ? Op::SimdSetb :
-                value_.opcode == Op::FcmpLe ? Op::SimdSetbe :
-                value_.opcode == Op::FcmpGt ? Op::SimdSeta : Op::SimdSetae;
-            wide_form(condition, {}, r(al));
-            jump(done);
-        }
-        place_label(unordered);
-        write_boolean(value_.opcode == Op::FcmpNe);
-        place_label(done);
-        store_integer(target, rax);
     }
 
     static bool wide_integer_form(const machine::Instruction& inst) {
@@ -10156,39 +8807,6 @@ private:
                 static_cast<std::uint32_t>(index)};
             current_.stack_slots.push_back(std::move(spill));
         }
-        const bool needs_f128_work = std::any_of(
-            source.values.begin(), source.values.end(),
-            [&](const mir::ManagedValue& value) {
-                if (value.kind == mir::ValueKind::Cast &&
-                    !value.operands.empty()) {
-                    return is_binary128(hir_, value.type) ||
-                           is_binary128(
-                               hir_, source.values[
-                                         value.operands.front().value].type);
-                }
-                if (value.kind != mir::ValueKind::Binary ||
-                    value.operands.empty() ||
-                    !is_binary128(
-                        hir_, source.values[
-                                  value.operands.front().value].type)) {
-                    return false;
-                }
-                return value.binary == mir::BinaryOperation::Add ||
-                       value.binary == mir::BinaryOperation::Subtract ||
-                       value.binary == mir::BinaryOperation::Multiply ||
-                       value.binary == mir::BinaryOperation::SignedDivide;
-            });
-        if (needs_f128_work) {
-            machine::StackSlot scratch;
-            scratch.id = {
-                static_cast<std::uint32_t>(current_.stack_slots.size())};
-            scratch.kind = machine::StackSlotKind::Spill;
-            scratch.size = 160;
-            scratch.alignment = 16;
-            scratch.location = source.location;
-            scratch.name = "$f128.work";
-            current_.stack_slots.push_back(std::move(scratch));
-        }
     }
 
     VariadicStateValue resolve_variadic_state(const mir::ManagedValue& value) const {
@@ -10254,9 +8872,83 @@ private:
         return lea;
     }
 
+    // Fold the split/join of a wide floating bit cast into its storage
+    // transfers. Arithmetic on the words has already been lowered in MIR.
+    std::optional<machine::Instruction> select_float_words(const mir::ManagedValue& value) {
+        using mir::BinaryOperation;
+        using mir::CastOperation;
+        using mir::ValueKind;
+
+        const auto& input = source_->values[value.operands.front().value];
+        const auto source = reg(input.id);
+        const auto target = reg(value.id);
+        const auto float_home = [&](const mir::ManagedValue& node) {
+            return is_floating(hir_, node.type) && type_bits(hir_, node.type) >= 80;
+        };
+        if (value.cast == CastOperation::Truncate && source.mode.bits == 128 && target.mode.bits <= 64) {
+            const bool high = wide_float_shift(*source_, hir_, input, BinaryOperation::ShiftRightLogical);
+            const auto& cast = high ? source_->values[input.operands.front().value] : input;
+            if (cast.kind != ValueKind::Cast || cast.cast != CastOperation::Reinterpret) return {};
+            const auto& from = source_->values[cast.operands.front().value];
+            if (!float_home(from)) return {};
+            auto address = value_home(reg(from.id));
+            address.offset = high ? 8 : 0;
+            transferred_words_.insert(source.id);
+            transferred_words_.insert(reg(cast.id).id);
+            const auto bits = high && type_bits(hir_, from.type) == 80
+                ? std::min<unsigned>(16, target.mode.bits) : target.mode.bits;
+            return boundary_access(target_instruction(Opcode::AbiLoad, value.location),
+                                   std::move(address), target, bits, true);
+        }
+
+        if (value.cast != CastOperation::Reinterpret || !float_home(value) ||
+            source.mode.bits != 128 || input.kind != ValueKind::Binary ||
+            input.binary != BinaryOperation::BitOr) return {};
+        return select_composed_words(input, target);
+    }
+
+    static bool wide_float_shift(const mir::ManagedFunction& function, const hir::Module& hir,
+                                 const mir::ManagedValue& node, mir::BinaryOperation op) {
+        if (node.kind != mir::ValueKind::Binary || node.binary != op ||
+            type_bits(hir, node.type) != 128) return false;
+        const auto& shift = function.values[node.operands[1].value];
+        return shift.kind == mir::ValueKind::ConstantInteger && shift.integer == 64;
+    }
+
+    std::optional<machine::Instruction> select_composed_words(
+        const mir::ManagedValue& input, machine::Register target) {
+        using mir::BinaryOperation;
+        using mir::CastOperation;
+        using mir::ValueKind;
+        if (input.kind != ValueKind::Binary || input.binary != BinaryOperation::BitOr) return {};
+        const auto* lo = &source_->values[input.operands[0].value];
+        const auto* hi = &source_->values[input.operands[1].value];
+        if (wide_float_shift(*source_, hir_, *lo, BinaryOperation::ShiftLeft)) std::swap(lo, hi);
+        if (!wide_float_shift(*source_, hir_, *hi, BinaryOperation::ShiftLeft)) return {};
+        const auto shifted = hi->id;
+        hi = &source_->values[hi->operands.front().value];
+        const auto extend_word = [&](const mir::ManagedValue& node) {
+            return node.kind == ValueKind::Cast && node.cast == CastOperation::ZeroExtend &&
+                   reg(node.operands.front()).mode.bits == 64;
+        };
+        if (!extend_word(*lo) || !extend_word(*hi)) return {};
+        for (const auto id : {input.id, shifted, lo->id, hi->id})
+            transferred_words_.insert(reg(id).id);
+        auto words = target_instruction(Opcode::ComposeWords, input.location);
+        words.defs = {target};
+        words.uses = {reg(lo->operands.front()), reg(hi->operands.front())};
+        for (const auto use : words.uses) words.operands.push_back(register_operand(use));
+        append_fixed_clobber(words, "rax", machine::i64);
+        words.may_store = true;
+        return words;
+    }
+
     machine::Instruction lower_value(const mir::ManagedValue& value,
                                      std::optional<mir::FrameSlotAccess> frame) {
         using mir::ValueKind;
+        if (software_float_returns_.contains(value.id.value)) {
+            if (const auto words = select_composed_words(value, reg(value.id))) return *words;
+        }
         if (value.kind == ValueKind::Parameter) {
             auto instruction =
                 target_instruction(is_aggregate(hir_, value.type)
@@ -10952,25 +9644,13 @@ private:
             }
             const auto target = reg(value.id);
             instruction.defs.push_back(target);
-            if (target.mode.bits == 128 &&
-                operation != IntrinsicOperation::Fabs &&
-                operation != IntrinsicOperation::Copysign) {
-                diagnostics_.error(
-                    value.location,
-                    std::string(operation == IntrinsicOperation::Sqrt ? "$::sqrt"
-                                : operation == IntrinsicOperation::Fmin ? "$::fmin"
-                                                                        : "$::fmax") +
-                        " has no inline x86-64 form for f128");
-            }
-            // Scalar forms build masks in RAX and compute in XMM0-XMM2;
-            // binary128 sign operations use RAX, RCX, and RDX.
+            if (target.mode.bits == 128)
+                diagnostics_.error(value.location, "$::sqrt has no inline x86-64 form for f128");
+            // Scalar forms build masks in RAX and compute in XMM0-XMM2.
             if (target.mode.bits <= 64) {
                 append_fixed_clobber(instruction, "rax", machine::i64);
                 for (const auto name : {"xmm0", "xmm1", "xmm2"})
                     append_fixed_clobber(instruction, name, machine::i128);
-            } else if (target.mode.bits == 128) {
-                for (const auto name : {"rax", "rcx", "rdx"})
-                    append_fixed_clobber(instruction, name, machine::i64);
             }
             return instruction;
         }
@@ -11050,21 +9730,13 @@ private:
                 // XMM1 before the exclusive or.
                 append_fixed_clobber(instruction, "rax", machine::i64);
                 append_fixed_clobber(instruction, "xmm1", machine::i128);
-            } else if (instruction.opcode == Opcode::Fneg &&
-                       source.mode.bits == 128) {
-                // The binary128 form toggles the sign in the RAX/RDX pair.
-                append_fixed_clobber(instruction, "rax", machine::i64);
-                append_fixed_clobber(instruction, "rdx", machine::i64);
             } else if (instruction.opcode == Opcode::Fiszero) {
                 // Every floating zero test combines its condition byte with
                 // a parity term staged in %dl.  The scalar form additionally
-                // zeroes XMM1 as the comparison operand and the binary128
-                // form folds both halves through RAX.
+                // zeroes XMM1 as the comparison operand.
                 append_fixed_clobber(instruction, "rdx", machine::i64);
                 if (source.mode.bits <= 64) {
                     append_fixed_clobber(instruction, "xmm1", machine::i128);
-                } else if (source.mode.bits == 128) {
-                    append_fixed_clobber(instruction, "rax", machine::i64);
                 }
             }
             return instruction;
@@ -11094,6 +9766,7 @@ private:
             }
         }
         if (value.kind == ValueKind::Cast) {
+            if (const auto words = select_float_words(value)) return *words;
             const auto source_type =
                 source_->values[value.operands.front().value].type;
             if (value.cast == mir::CastOperation::Reinterpret &&
@@ -11150,9 +9823,8 @@ private:
                  value.cast == mir::CastOperation::FloatToUnsignedInteger);
             if (converts_floating &&
                 (source_bits > 64 || target_bits > 64)) {
-                // The x87 and binary128 conversions are software expansions
-                // over the whole fixed integer scratch bank and publish
-                // their scalar result from RAX.
+                // Extended and wide-integer conversions use fixed scratches
+                // and publish their scalar result from RAX.
                 for (const auto name : {"rax", "rcx", "rdx", "r8", "r9",
                                         "r10", "r11"}) {
                     append_clobber(name, machine::i64);
@@ -11361,14 +10033,12 @@ private:
             if (wide || instruction.opcode == Opcode::FcmpEq ||
                 instruction.opcode == Opcode::FcmpNe) {
                 // An equality folds a parity term staged in %dl into its
-                // condition byte, and so does every x87 and binary128
-                // comparison.
+                // condition byte, and so does every x87 comparison.
                 append_fixed_clobber(instruction, "rdx", machine::i64);
             }
             if (wide) {
-                // The x87 and binary128 comparisons are software expansions
-                // that form their condition byte in %al over the fixed
-                // integer scratches.
+                // x87 comparisons form their condition byte in %al over
+                // the fixed integer scratches.
                 for (const auto name : {"rax", "rcx", "r8", "r10", "r11"}) {
                     append_fixed_clobber(instruction, name, machine::i64);
                 }
@@ -11584,6 +10254,13 @@ private:
             if (debug_selection_) debug_selection_->mark(target.instructions, first);
             current_.blocks.push_back(std::move(target));
             current_.layout.push_back({block.id.value});
+        }
+        if (!transferred_words_.empty()) {
+            (void)native::eliminate_dead_definitions(current_, [&](machine::Register definition) {
+                return definition.kind != machine::RegisterKind::Virtual ||
+                       !transferred_words_.contains(definition.id);
+            });
+            transferred_words_.clear();
         }
     }
 
@@ -21548,7 +20225,21 @@ private:
         const auto& source = narrowed ? *narrowed : original;
         current_ = {};
         shared_gpr_ranges_.clear();
+        software_float_returns_.clear();
         source_ = &source;
+        if (std::ranges::any_of(source.values, [&](const mir::ManagedValue& value) {
+                const auto& t = hir_.type(value.type);
+                return t.kind == hir::Type::Kind::Builtin && t.builtin == BuiltinType::F128;
+            })) {
+            for (const auto& block : source.blocks) {
+                const auto& term = block.terminator;
+                if (term.kind != mir::TerminatorKind::Return || !term.value) continue;
+                const auto& result = hir_.type(source.values[term.value->value].type);
+                if (result.kind == hir::Type::Kind::Builtin &&
+                    (result.builtin == BuiltinType::I128 || result.builtin == BuiltinType::U128))
+                    software_float_returns_.insert(term.value->value);
+            }
+        }
         if (!interfaces_placeable(source)) return std::nullopt;
         const auto& entity = hir_.function(source.source);
         const auto unsupported_vector = std::find_if(
@@ -21797,6 +20488,8 @@ private:
     const mir::ManagedFunction* source_{};
     // Gives the selected instructions what the variables hold, for -g.
     native::DebugBindingSelection* debug_selection_{};
+    std::unordered_set<std::uint32_t> transferred_words_;
+    std::unordered_set<std::uint32_t> software_float_returns_;
     std::vector<std::optional<machine::VirtualRegisterId>> value_registers_;
     // The home of the hidden pointer to the function's result object.
     std::optional<machine::StackSlotId> result_pointer_home_;

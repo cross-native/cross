@@ -18,5 +18,6 @@ global i32 test_main() {
     if (widen(-0x1p-149f32) != -0x1p-149f64 || narrow(0x1.000001p0f64) != 1.0f32) return 5;
     if (less(-0.0f32, 0.0f32) || !less(-1.0f32, 0.0f32)) return 6;
     if (from_int(18446744073709551615u64) != 0x1p64f64 || to_int(-127.75f64) != -127i64) return 7;
+    if (from_int(0u64) != 0.0f64) return 8;
     return 0;
 }

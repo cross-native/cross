@@ -97,7 +97,8 @@ private:
 
     unsigned floating_bits(hir::TypeId id) const {
         const auto& type = module_.type(id);
-        if (type.builtin == BuiltinType::F128 && subtarget_.target().architecture == "aarch64") return 128;
+        if (type.builtin == BuiltinType::F128 || type.builtin == BuiltinType::F80)
+            return 128; // Object representation, including extended80 padding.
         if (type.builtin == BuiltinType::Fptr) return module_.address_bits;
         return type.builtin == BuiltinType::F32 ? 32U
              : type.builtin == BuiltinType::F64 ? 64U : 0U;
@@ -1908,9 +1909,10 @@ private:
 
 bool expand_wide_integers(ManagedFunction& function, hir::Module& hir_module,
                           const Subtarget& subtarget, Diagnostics& diagnostics,
-                          const CompilerOptions& options) {
+                          const CompilerOptions& options, bool software_float) {
     bool changed = false;
-    for (unsigned half = 64; half >= subtarget.selected_integer_bits(); half /= 2)
+    const auto selected = software_float ? 64U : subtarget.selected_integer_bits();
+    for (unsigned half = 64; half >= selected; half /= 2)
         changed |= WideIntegerExpansion(function, hir_module, subtarget, diagnostics, half, options).run();
     return changed;
 }

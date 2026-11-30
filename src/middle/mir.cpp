@@ -30899,6 +30899,10 @@ void optimize(ManagedModule& module, hir::Module& hir_context,
             }
         }
     }
+    // The optional x86 text serializers retain typed floating operations.
+    const bool aarch64 = subtarget.target().architecture == "aarch64";
+    const bool native_x86 = subtarget.target().architecture == "x86-64" &&
+        (options.emit == EmitKind::Assembly || options.emit == EmitKind::Object || options.emit == EmitKind::Link);
     // Integers wider than the target selects become pairs of halves at
     // every level, before the passes that optimize the halves.
     for (auto& function : module.functions) {
@@ -30909,11 +30913,11 @@ void optimize(ManagedModule& module, hir::Module& hir_context,
                                              subtarget.selected_integer_bits() + 1);
             refresh_debug_bindings(function);
         }
-        if (subtarget.target().architecture == "aarch64")
-            expand_software_floating(function, hir_context, !subtarget.has_feature("fp"),
-                                     options.floating_environment, options.tree_ccp ?
-                                         std::optional(subtarget.nan_encoding()) : std::nullopt, diagnostics);
-        (void)expand_wide_integers(function, hir_context, subtarget, diagnostics, options);
+        const bool software_float = (aarch64 || native_x86) &&
+            expand_software_floating(function, hir_context, aarch64 && !subtarget.has_feature("fp"),
+                                     options.floating_environment, subtarget.nan_encoding(),
+                                     options.tree_ccp, diagnostics);
+        (void)expand_wide_integers(function, hir_context, subtarget, diagnostics, options, software_float);
         refresh_debug_bindings(function);
     }
 

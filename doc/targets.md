@@ -301,18 +301,20 @@ a signaling one, then the larger significand, then the positive one; `f128`
 operations and `f32` and `f64` subtraction and division take the left one,
 and `f32` and `f64` `+` and `*` either one, because the compiler may swap
 their operands. Compile-time evaluation produces the same NaNs, taking the
-left operand of `+` and `*`. FTZ does not apply to `f80` and `f128` results,
-and `f128` operations raise no exceptions.
+left operand of `+` and `*`. FTZ does not apply to hardware `f80` results.
+The inline integer expansion of `f128` follows the profile's denormal-result
+rule and leaves hardware status flags unchanged. An operation that must
+reproduce an enabled trap under strict or maytrap behavior is diagnosed.
 
 The floating intrinsics use SSE for `f32` and `f64` and the x87 unit for
 `f80`; `$::fmin` and `$::fmax` are `minss`/`maxss` (`minsd`/`maxsd`) with an
 ordered compare that substitutes the second operand for a NaN first one.
 Because those instructions raise the invalid-operation exception for a quiet
 NaN, under a profile that traps that exception the two intrinsics compare with
-`ucomiss` or `ucomisd` and branch instead. On `f128`, `$::fabs` and `$::copysign` change
-the sign bit, and `$::sqrt`, `$::fmin`, and `$::fmax` are errors. The `f80`
-forms round as the x87 precision control selects, which must be the 64-bit
-significand.
+`ucomiss` or `ucomisd` and branch instead. The integer expansion implements
+`$::fabs`, `$::copysign`, `$::fmin`, and `$::fmax` on `f128`. Square root on
+`f128` is diagnosed. The `f80` hardware forms round as the x87 precision
+control selects, which must be the 64-bit significand.
 
 Within an x86-64 naked body, the scalar bit intrinsics on integers through
 64 bits and the floating intrinsics on `f32` and `f64` use registers.

@@ -19,6 +19,11 @@ static f128 f128_difference(in f128 a, in f128 b) {
     return a - b;
 }
 
+[[noinline]]
+static f128 f128_widen_extended(in f80 value) {
+    return value;
+}
+
 global i32 f128_entry() {
     f128 positive = 1.5f128;
     f128 same = 0x1.8p0f128;
@@ -58,7 +63,9 @@ global i32 f128_entry() {
     f80 narrowed_f80 = thirds;
     f64 tie_f64 = 1.0f128 + 0x1p-53f128;
     f128 runtime_difference = $::runtime(f128_difference(5.0f128, 7.0f128));
-    return positive == same &&
+    f128 extended_subnormal = $::runtime(f128_widen_extended(-0x1p-16383f80));
+    return extended_subnormal == -0x1p-16383f128 &&
+           positive == same &&
            positive != negative &&
            negative < positive_zero &&
            positive > negative &&
