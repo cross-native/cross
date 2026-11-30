@@ -2964,6 +2964,14 @@ if(BUILD_TESTING)
                         ${view_target} $<TARGET_FILE:cross_as> "${CMAKE_CURRENT_BINARY_DIR}/${arch}-assembler/views")
             set_tests_properties(cross_${arch}_assembler_location_views PROPERTIES SKIP_RETURN_CODE 77
                 LABELS "feature.assembler;feature.dwarf;arch.${arch};check.compile")
+            foreach(case provide imports alignment binary)
+                add_test(NAME cross_${arch}_linker_gnu_${case}
+                    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/gnu_output.py"
+                            ${case} ${arch} $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+                            "${CMAKE_CURRENT_BINARY_DIR}/${arch}-linker/gnu-${case}")
+                set_tests_properties(cross_${arch}_linker_gnu_${case} PROPERTIES SKIP_RETURN_CODE 77
+                    LABELS "feature.linker;arch.${arch};check.compile")
+            endforeach()
             add_test(NAME cross_${arch}_linker_relro
                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/relro.py"
                         ${arch} $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/${arch}-linker/relro")

@@ -69,7 +69,7 @@ void print_help() {
   -m EMULATION            select the output: elf32btsmip, elf32ltsmip,
                           elf32ebmip, elf32elmip, elf64btsmip, elf64ltsmip,
                           aarch64linux, aarch64elf, elf_x86_64
-  --oformat=FORMAT        select the output by BFD name, such as elf32-bigmips
+  --oformat=FORMAT        select the output by BFD name, such as elf32-bigmips or binary
                           or elf64-x86-64
   -G N                    set the MIPS small common size limit (default 8)
   -EB, -EL                select big- or little-endian output
@@ -236,7 +236,9 @@ public:
                 }
                 options.small_data_limit = static_cast<unsigned>(*size);
             } else if ((value = take(argument, "--oformat", {}))) {
-                if (!format(options, *value, linker::elf_formats, "output format")) return false;
+                options.binary_output = *value == "binary";
+                if (!options.binary_output && !format(options, *value, linker::elf_formats, "output format"))
+                    return false;
             } else if ((value = take(argument, "--format", "-b", true))) {
                 options.inputs.push_back({linker::Input::Kind::Format, *value, {}});
             } else if ((value = take(argument, "--output", "-o", true))) {

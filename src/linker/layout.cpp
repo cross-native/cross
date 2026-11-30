@@ -649,10 +649,22 @@ std::optional<Link::Value> Link::evaluate(const script::Expression& expression) 
             expression_error(expression, "name '" + expression.name + "' used before its definition");
             return std::nullopt;
         }
-        const auto* target = find(expression.name);
+        auto* target = find(expression.name);
+        if (target && !target->defined()) {
+            const auto pending = pending_provides_.find(expression.name);
+            if (pending != pending_provides_.end()) {
+                define_assignment(*target, *pending->second);
+            }
+        }
         if (!target || !target->defined()) {
             expression_error(expression, "undefined symbol '" + expression.name +
                                              "' referenced in expression");
+            return std::nullopt;
+        }
+        // A forward assignment has no value until layout has evaluated it.
+        // In particular, its initial zero must not select a conditional arm.
+        if (target->script && !target->script_value_known) {
+            expression_error(expression, "value of '" + expression.name + "' is not yet known");
             return std::nullopt;
         }
         if (target->script && target->output && !target->absolute) {
@@ -1039,6 +1051,7 @@ void Link::assign(const script::Assignment& assignment, OutputSection* section, 
     target.script = true;
     target.section = nullptr;
     target.value = mask(value->value);
+    target.script_value_known = true;
     target.absolute = false;
     if (value->kind == Value::Kind::Relative) {
         target.output = value->section;
@@ -1592,7 +1605,10 @@ bool Link::layout(bool final) {
             values.push_back(output->size);
         }
         for (const auto& entry : symbols_) {
-            if (entry.script) values.push_back(entry.value);
+            if (entry.script) {
+                values.push_back(entry.script_value_known);
+                values.push_back(entry.value);
+            }
         }
         return values;
     };
@@ -1671,6 +1687,7 @@ bool Link::layout(bool final) {
 }
 
 std::uint64_t Link::headers_size() const {
+    if (options_.binary_output) return 0;
     const std::uint64_t header = object_.elf64 ? 64 : 52;
     const std::uint64_t entry = object_.elf64 ? 56 : 32;
     return header + entry * segment_estimate_;

@@ -165,7 +165,6 @@ std::uint64_t Link::entry_address() {
 bool Link::write_images() {
     for (const auto& [name, path] : options_.image_outputs) {
         bool known = false;
-        std::vector<const OutputSection*> sections;
         for (const auto& command : script_.commands) {
             const auto* image = std::get_if<script::Image>(&command);
             if (image && image->name == name) known = true;
@@ -174,35 +173,45 @@ bool Link::write_images() {
             diagnostics_.command_error("unknown image '" + name + "' in -o");
             return false;
         }
-        for (const auto& step : steps_) {
-            if (!step.placement || !step.placement->emitted) continue;
-            const auto* output = step.placement->output;
-            if (output && output->image == name && !output->nobits() && output->size != 0) sections.push_back(output);
-        }
-        std::stable_sort(sections.begin(), sections.end(), [](const auto* a, const auto* b) {
-            return a->load_address < b->load_address;
-        });
-        std::ofstream file(path, std::ios::binary | std::ios::trunc);
-        if (!file) { diagnostics_.command_error("cannot write '" + path.string() + "'"); return false; }
-        const auto base = sections.empty() ? 0 : sections.front()->load_address;
-        std::uint64_t end = 0;
-        for (const auto* section : sections) {
-            // Write gaps explicitly: raw images have defined zero bytes.
-            const auto at = section->load_address - base;
-            file.seekp(static_cast<std::streamoff>(end));
-            static constexpr char zeros[4096]{};
-            for (auto gap = end < at ? at - end : 0; gap != 0;) {
-                const auto count = std::min<std::uint64_t>(gap, sizeof zeros);
-                file.write(zeros, static_cast<std::streamsize>(count));
-                gap -= count;
-            }
-            file.seekp(static_cast<std::streamoff>(at));
-            file.write(reinterpret_cast<const char*>(section->data.data()),
-                       static_cast<std::streamsize>(section->data.size()));
-            end = std::max(end, at + section->size);
-        }
-        if (!file) { diagnostics_.command_error("cannot write '" + path.string() + "'"); return false; }
+        if (!write_raw_image(path, name)) return false;
     }
+    return true;
+}
+
+bool Link::write_raw_image(const std::filesystem::path& path, std::optional<std::string_view> image) {
+    std::vector<const OutputSection*> sections;
+    for (const auto& step : steps_) {
+        if (!step.placement || !step.placement->emitted) continue;
+        const auto* output = step.placement->output;
+        if (!output || output->nobits() || !output->size) continue;
+        if (image && output->image != *image) continue;
+        if (!image && !(step.placement->attributes & script::region_loaded)) continue;
+        sections.push_back(output);
+    }
+    std::stable_sort(sections.begin(), sections.end(), [](const auto* a, const auto* b) {
+        return a->load_address < b->load_address;
+    });
+    if (!image) {
+        for (std::size_t i = 1; i < sections.size(); ++i) {
+            const auto* before = sections[i - 1];
+            if (sections[i]->load_address - before->load_address < before->size) {
+                diagnostics_.command_error("overlapping load addresses for '" + before->name +
+                                           "' and '" + sections[i]->name + "'");
+                return false;
+            }
+        }
+    }
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    if (!file) { diagnostics_.command_error("cannot write '" + path.string() + "'"); return false; }
+    const auto base = sections.empty() ? 0 : sections.front()->load_address;
+    for (const auto* section : sections) {
+        // A seek past the end of the newly created file leaves a zero-filled gap.
+        file.seekp(static_cast<std::streamoff>(section->load_address - base));
+        file.write(reinterpret_cast<const char*>(section->data.data()),
+                   static_cast<std::streamsize>(section->data.size()));
+    }
+    file.close();
+    if (!file) { diagnostics_.command_error("cannot write '" + path.string() + "'"); return false; }
     return true;
 }
 
@@ -222,7 +231,7 @@ bool Link::write_executable() {
         section.name = names.add(output->name);
         section.type = output->type;
         section.flags = output->flags;
-        section.alignment = output->alignment;
+        section.alignment = output->elf_alignment();
         section.entry_size = output->entry_size;
         // Initializer tables hold addresses (BFD's elf_fake_sections).
         if (section.type == elf::sht_init_array || section.type == elf::sht_fini_array ||

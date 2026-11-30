@@ -177,6 +177,7 @@ private:
     [[nodiscard]] Symbol* find(const std::string& name) const;
     void reference(Symbol& symbol, bool weak, InputFile* file);
     void fetch_pending();
+    void define_assignment(Symbol& target, const script::Assignment& assignment);
     void define_script_symbols(bool provides = false);
     [[nodiscard]] std::set<std::string> collect_exports() const;
     bool write_export_list(const std::set<std::string>& names);
@@ -261,6 +262,7 @@ private:
     bool write_contents();
     bool write_executable();
     bool write_images();
+    bool write_raw_image(const std::filesystem::path& path, std::optional<std::string_view> image);
     bool layout_images();
     bool check_unplaced();
     bool write_relocatable();
@@ -290,6 +292,8 @@ private:
     // Symbols the script reads, which garbage collection keeps, and the
     // symbols that relocations of live sections refer to after it.
     std::set<std::string> script_references_;
+    std::set<std::string> unconditional_references_;
+    std::unordered_map<std::string, const script::Assignment*> pending_provides_;
     // First script command to initialize a section by taking its address.
     std::map<std::string, std::size_t> addressed_sections_;
     std::unordered_set<const Symbol*> live_references_;

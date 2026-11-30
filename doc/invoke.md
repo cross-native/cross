@@ -887,7 +887,7 @@ and runs no other program.
 | `-T FILE`, `--script=FILE` | The linker script. Files its `INPUT` and `GROUP` commands name are linked where `-T` stands among the inputs. |
 | `-e SYMBOL`, `--entry=SYMBOL` | The entry point, a symbol or an address. Without it, `ENTRY` in the script, then `_start`, then the start of `.text` (with a warning). |
 | `-L DIR`, `-l NAME` | `-l NAME` links `libNAME.a` (`-l:NAME` links `NAME`) from the `-L` directories and the script's `SEARCH_DIR`s. |
-| `-R FILE`, `--just-symbols=FILE` | The addresses of the global symbols that the ELF file FILE defines, without its contents. |
+| `-R FILE`, `--just-symbols=FILE` | The addresses of the global symbols that the ELF file FILE defines, without its contents. Under `--gc-sections`, a live relocation preserves the bindings of imports from the same source section. Other section-defined imports become local absolute symbols unless named as entry or required by `-u` or `EXTERN`. |
 | `-b binary`, `--format=binary` | Read the following inputs as raw data, each as a writable `.data` section with the symbols `_binary_NAME_start`, `_binary_NAME_end`, and `_binary_NAME_size`, where NAME is the path as written with each character other than a letter or digit replaced by `_`. `-b elf32-bigmips` (any ELF format) or `--format=default` ends raw input. |
 | `-u SYMBOL` | Require SYMBOL, linking an archive member that defines it. |
 | `--defsym SYMBOL=EXPRESSION` | Define SYMBOL with a script expression. |
@@ -901,6 +901,7 @@ and runs no other program.
 | `-Map FILE`, `-M` | Write a link map to FILE, or to standard output. It lists input patterns and script assignment expressions with the final symbol values. |
 | `--print-export-list=FILE` | Write the whole-program export list to FILE. |
 | `-m EMULATION`, `--oformat=FORMAT`, `-EB`, `-EL` | The output class and byte order instead of the first object's: the emulations `elf32btsmip`, `elf32ltsmip`, `elf32ebmip`, `elf32elmip`, `elf64btsmip`, `elf64ltsmip`, `aarch64linux`, `aarch64elf`, and `elf_x86_64`, or the formats `elf32-bigmips`, `elf32-littlemips`, `elf32-tradbigmips`, `elf32-tradlittlemips`, their `elf64-` counterparts, `elf64-littleaarch64`, and `elf64-x86-64`. |
+| `--oformat=binary`, `--oformat binary` | Write the final link as a raw image to the ordinary output file. The first byte is at the lowest load address of a nonempty, allocated section with loadable contents. Gaps read as zero. `NOLOAD`, `NOBITS`, and nonallocated sections contribute no bytes. |
 | `-z relro`, `-z norelro` | Emit a GNU RELRO segment for protected data, or disable it (the default). The last option wins. |
 | `-z max-page-size=SIZE` | The alignment of loadable segments in the file: by default 4 KiB on x86-64, 64 KiB on AArch64, and on MIPS 64 KiB for ELF64, the `ts` emulations and `trad` formats, otherwise 4 KiB. |
 | `-s`, `--strip-all` | Omit the symbol table. |
@@ -1107,7 +1108,9 @@ directories), `SEARCH_DIR`, `EXTERN`, `INSERT AFTER` and `INSERT BEFORE`,
 `REGION_ALIAS`, `NOCROSSREFS`, `NOCROSSREFS_TO`, `ASSERT`, `OUTPUT_ARCH`,
 `OUTPUT_FORMAT` (selects the ELF output format with `TARGET`), and assignments, also inside `PROVIDE`,
 `HIDDEN`, and `PROVIDE_HIDDEN`. `PROVIDE` and `PROVIDE_HIDDEN` supply a
-symbol only when it is referenced and defined nowhere else; an object or
+symbol only when it is referenced and defined nowhere else. In a conditional
+expression, evaluation requests symbols from the condition and the selected
+arm. An object or
 `--defsym` definition takes precedence regardless of which side of `-T` the
 option appears on. `PROVIDE_HIDDEN` also gives the symbol hidden visibility.
 An unresolved name requested by `EXTERN` or `-u` stays undefined in the
@@ -1129,7 +1132,10 @@ number), `AT(...)`, `ALIGN(...)`, `ALIGN_WITH_INPUT`, `SUBALIGN(...)`,
 its contents are input section descriptions, `BYTE`, `SHORT`, `LONG`, `QUAD`,
 `SQUAD`, `FILL(...)`, `CONSTRUCTORS` and `LINKER_VERSION` (which place
 nothing), assignments to
-symbols and to `.`, and `ASSERT`. `OVERLAY` gives its sections one address
+symbols and to `.`, and `ASSERT`. For an explicit section address, the ELF
+header alignment is the largest divisor of that address up to the section's
+required power-of-two alignment. Input placement and `ALIGNOF` use the
+required alignment. `OVERLAY` gives its sections one address
 and consecutive load addresses, defines `__load_start_NAME` and
 `__load_stop_NAME` for each (NAME being the section name without characters
 other than letters, digits, and `_`), and moves `.` past the largest. An input

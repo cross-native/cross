@@ -326,7 +326,7 @@ bool Link::write_relocatable() {
         header.type = output->type;
         header.address = output->address;
         header.flags = output->flags;
-        header.alignment = output->alignment;
+        header.alignment = output->elf_alignment();
         header.entry_size = output->entry_size;
         // Initializer tables hold addresses (BFD's elf_fake_sections).
         if (header.type == elf::sht_init_array || header.type == elf::sht_fini_array ||

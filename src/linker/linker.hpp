@@ -6,6 +6,7 @@
 #include "common/block_profile.hpp"
 #include "common/diagnostic.hpp"
 
+#include <numeric>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -154,7 +155,8 @@ struct Symbol {
     std::string_view common_section;
     std::uint32_t common_index{};
     bool script{};
-    bool imported_section{}; // Defined in a discarded section of a symbols-only input.
+    bool script_value_known{};
+    std::uint32_t imported_section{}; // Original section index in a symbols-only input, or zero.
     bool referenced{};
     bool forced_undefined{}; // -u or EXTERN
     bool hidden{};
@@ -179,6 +181,7 @@ struct OutputSection {
     std::vector<std::uint8_t> data;
     [[nodiscard]] bool nobits() const { return type == elf::sht_nobits; }
     [[nodiscard]] bool alloc() const { return (flags & elf::shf_alloc) != 0; }
+    [[nodiscard]] std::uint64_t elf_alignment() const { return std::gcd(address, alignment); }
 };
 
 // What a relocation sees of its symbol.
@@ -395,6 +398,7 @@ struct Options {
     std::optional<bool> elf64;
     std::optional<bool> big_endian;
     OutputFormat format;
+    bool binary_output{};
     bool gc_sections{};
     bool print_gc_sections{};
     // `--gc-keep-exported`: global symbols of default or protected
