@@ -1565,6 +1565,7 @@ std::optional<assembler::RelocationChoice> X86Target::relocation(
     switch (kind) {
     case data1.value: return choice(r_x86_64_8);
     case data2.value: return choice(r_x86_64_16);
+    case assembler::fixup::data2_pc.value: return choice(r_x86_64_pc16);
     case data8.value:
         switch (specifier) {
         case spec_none: return choice(r_x86_64_64);

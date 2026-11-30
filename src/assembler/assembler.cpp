@@ -261,9 +261,10 @@ struct Assembler::Impl {
     };
     std::unordered_map<std::string, Macro> macros;
     struct Capture {
-        enum class Kind { Macro, Repeat } kind{};
+        enum class Kind { Macro, Repeat, Iterate } kind{};
         Macro macro;
         std::uint64_t count{};
+        std::vector<std::string> values;
         unsigned depth{};
         SourceLocation location;
     };
@@ -367,6 +368,16 @@ struct Assembler::Impl {
         std::vector<std::uint8_t> bytes;
         SourceLocation location;
     };
+    struct EncodedPointer {
+        unsigned encoding{0xff}; // DW_EH_PE_omit
+        std::optional<SymbolId> symbol;
+        std::int64_t addend{};
+        unsigned size(unsigned address_size) const {
+            if (encoding == 0xff) return 0;
+            const auto format = encoding & 7;
+            return format ? 1U << (format - 1) : address_size;
+        }
+    };
     struct Frame {
         SectionId section{};
         SymbolId begin{};
@@ -374,6 +385,8 @@ struct Assembler::Impl {
         std::vector<FrameInstruction> instructions;
         bool simple{};
         bool signal{};
+        EncodedPointer personality;
+        EncodedPointer lsda;
         unsigned return_address{};
         SourceLocation location;
     };
@@ -446,6 +459,9 @@ struct Assembler::Impl {
     SectionId debug_section(std::string_view name);
     void macro_directive(Statement& statement);
     void repeat(Statement& statement);
+    void iterate(Statement& statement, bool characters);
+    bool expand_body(const Macro& macro, const std::vector<std::string>& arguments,
+                     SourceLocation location, std::uint64_t counter, std::uint64_t instance);
     std::optional<unsigned> cfi_register(Cursor& cursor);
     // The current section and subsection; switching to a subsection starts
     // a fragment in it unless it is the section's last one.
@@ -1371,7 +1387,8 @@ void Assembler::Impl::process_line(std::string_view line, SourceLocation locatio
         if (probe.consume(":")) {
             if (const auto name = probe.identifier()) first = lower(*name);
         }
-        const bool opens = first == (capture->kind == Capture::Kind::Macro ? ".macro" : ".rept");
+        const bool opens = capture->kind == Capture::Kind::Macro ? first == ".macro" :
+                           first == ".rept" || first == ".irp" || first == ".irpc";
         const bool closes = capture->kind == Capture::Kind::Macro
                                 ? (first == ".endm" || first == ".endmacro")
                                 : first == ".endr";
@@ -1384,6 +1401,12 @@ void Assembler::Impl::process_line(std::string_view line, SourceLocation locatio
                     finished.macro.body.shrink_to_fit();
                     const auto name = finished.macro.name;
                     macros[name] = std::move(finished.macro);
+                } else if (finished.kind == Capture::Kind::Iterate) {
+                    std::uint64_t instance = 0;
+                    for (const auto& value : finished.values) {
+                        if (expand_body(finished.macro, {value}, finished.location, macro_counter, instance++))
+                            break;
+                    }
                 } else {
                     std::string body;
                     for (const auto& text : finished.macro.body) {
@@ -1394,8 +1417,14 @@ void Assembler::Impl::process_line(std::string_view line, SourceLocation locatio
                     if (++expansion_depth > 64) {
                         as.error(finished.location, "repetitions nest too deeply");
                     } else {
+                        const auto depth = conditionals.size();
                         for (std::uint64_t index = 0; index < finished.count; ++index) {
                             process_text(body, nullptr, 0, 1, finished.location);
+                            if (exit_macro) {
+                                conditionals.resize(depth);
+                                exit_macro = false;
+                                break;
+                            }
                         }
                     }
                     --expansion_depth;
@@ -1648,74 +1677,76 @@ bool Assembler::Impl::conditional_directive(std::string_view name,
     return false;
 }
 
+static std::vector<std::string> macro_arguments(std::string_view rest, bool alternate_macro) {
+    std::vector<std::string> pieces;
+    std::string current;
+    int depth = 0;
+    bool quoted = false;
+    bool pending = false;
+    for (std::size_t index = 0; index < rest.size(); ++index) {
+        const char c = rest[index];
+        if (quoted) {
+            current.push_back(c);
+            if (c == '\\' && index + 1 < rest.size()) {
+                current.push_back(rest[++index]);
+            } else if (c == '"') {
+                quoted = false;
+            }
+            continue;
+        }
+        if (c == '"') {
+            quoted = true;
+            current.push_back(c);
+            pending = true;
+            continue;
+        }
+        if (alternate_macro && c == '<' && current.empty()) {
+            // `<text>` quotes text; `!` escapes the next character.
+            for (++index; index < rest.size() && rest[index] != '>'; ++index) {
+                if (rest[index] == '!' && index + 1 < rest.size()) ++index;
+                current.push_back(rest[index]);
+            }
+            pending = true;
+            continue;
+        }
+        if (c == '(') ++depth;
+        if (c == ')') --depth;
+        if (depth == 0 && c == ',') {
+            pieces.push_back(current);
+            current.clear();
+            pending = false;
+            continue;
+        }
+        if (depth == 0 && space(c)) {
+            // A blank ends an argument unless an operator joins it.
+            std::size_t next = index;
+            while (next < rest.size() && space(rest[next])) ++next;
+            const bool operator_next = next < rest.size() &&
+                std::string_view("+-*/|&^<>=,").find(rest[next]) != std::string_view::npos;
+            const bool operator_before = !current.empty() &&
+                std::string_view("+-*/|&^<>=(").find(current.back()) != std::string_view::npos;
+            if (pending && !operator_next && !operator_before && next < rest.size()) {
+                pieces.push_back(current);
+                current.clear();
+                pending = false;
+            }
+            index = next - 1;
+            continue;
+        }
+        current.push_back(c);
+        pending = true;
+    }
+    if (pending || !pieces.empty()) pieces.push_back(current);
+    return pieces;
+}
+
 void Assembler::Impl::expand_macro(const Macro& macro, Statement& statement) {
     auto& cursor = statement.operands;
     std::vector<std::string> arguments(macro.parameters.size());
     std::vector<bool> given(macro.parameters.size());
     // Arguments are separated by commas or, outside parentheses and
     // strings, by blanks; `name=value` selects a parameter by name.
-    std::vector<std::string> pieces;
-    {
-        const auto rest = cursor.rest();
-        std::string current;
-        int depth = 0;
-        bool quoted = false;
-        bool pending = false;
-        for (std::size_t index = 0; index < rest.size(); ++index) {
-            const char c = rest[index];
-            if (quoted) {
-                current.push_back(c);
-                if (c == '\\' && index + 1 < rest.size()) {
-                    current.push_back(rest[++index]);
-                } else if (c == '"') {
-                    quoted = false;
-                }
-                continue;
-            }
-            if (c == '"') {
-                quoted = true;
-                current.push_back(c);
-                pending = true;
-                continue;
-            }
-            if (alternate_macro && c == '<' && current.empty()) {
-                // `<text>` quotes text; `!` escapes the next character.
-                for (++index; index < rest.size() && rest[index] != '>'; ++index) {
-                    if (rest[index] == '!' && index + 1 < rest.size()) ++index;
-                    current.push_back(rest[index]);
-                }
-                pending = true;
-                continue;
-            }
-            if (c == '(') ++depth;
-            if (c == ')') --depth;
-            if (depth == 0 && c == ',') {
-                pieces.push_back(current);
-                current.clear();
-                pending = false;
-                continue;
-            }
-            if (depth == 0 && space(c)) {
-                // A blank ends an argument unless an operator joins it.
-                std::size_t next = index;
-                while (next < rest.size() && space(rest[next])) ++next;
-                const bool operator_next = next < rest.size() &&
-                    std::string_view("+-*/|&^<>=,").find(rest[next]) != std::string_view::npos;
-                const bool operator_before = !current.empty() &&
-                    std::string_view("+-*/|&^<>=(").find(current.back()) != std::string_view::npos;
-                if (pending && !operator_next && !operator_before && next < rest.size()) {
-                    pieces.push_back(current);
-                    current.clear();
-                    pending = false;
-                }
-                index = next - 1;
-                continue;
-            }
-            current.push_back(c);
-            pending = true;
-        }
-        if (pending || !pieces.empty()) pieces.push_back(current);
-    }
+    auto pieces = macro_arguments(cursor.rest(), alternate_macro);
     // An argument's text: in alternate mode `%expr` passes the expression's
     // decimal value; otherwise a quoted argument passes its text, adjacent
     // quoted strings joining and a doubled quote standing for one.
@@ -1799,19 +1830,23 @@ void Assembler::Impl::expand_macro(const Macro& macro, Statement& statement) {
         }
         if (!given[index]) arguments[index] = macro.parameters[index].default_value;
     }
-    const auto counter = macro_counter++;
+    expand_body(macro, arguments, statement.location, macro_counter++, 0);
+}
+
+bool Assembler::Impl::expand_body(const Macro& macro, const std::vector<std::string>& arguments,
+                                  SourceLocation location, std::uint64_t counter, std::uint64_t instance) {
     // `LOCAL name, ...` lines of an alternate-mode expansion name labels
     // unique to it.
     std::vector<std::pair<std::string, std::string>> locals;
     const auto local_line = [&](std::string_view line) {
-        Cursor probe(line, statement.location, false);
+        Cursor probe(line, location, false);
         const auto word = probe.identifier();
         return alternate_macro && word && lower(*word) == "local" &&
                (probe.at_end() || space(probe.rest().front()));
     };
     for (const auto& line : macro.body) {
         if (!local_line(line)) continue;
-        Cursor names(line, statement.location, false);
+        Cursor names(line, location, false);
         (void)names.identifier();
         while (const auto name = names.identifier()) {
             char buffer[24];
@@ -1855,8 +1890,8 @@ void Assembler::Impl::expand_macro(const Macro& macro, Statement& statement) {
                 body.push_back(c);
                 continue;
             }
-            if (line[index + 1] == '@') {
-                body += std::to_string(counter);
+            if (line[index + 1] == '@' || (macro.name.empty() && line[index + 1] == '+')) {
+                body += std::to_string(line[index + 1] == '@' ? counter : instance);
                 ++index;
                 continue;
             }
@@ -1882,13 +1917,17 @@ void Assembler::Impl::expand_macro(const Macro& macro, Statement& statement) {
     }
     if (!body.empty()) body.pop_back();
     if (++expansion_depth > 64) {
-        as.error(statement.location, "macro '" + macro.name + "' expands too deeply");
+        as.error(location, "macro '" + macro.name + "' expands too deeply");
         --expansion_depth;
-        return;
+        return true;
     }
-    process_text(body, nullptr, 0, 1, statement.location);
+    const auto depth = conditionals.size();
+    process_text(body, nullptr, 0, 1, location);
+    const bool exited = exit_macro;
+    if (exited) conditionals.resize(depth);
     exit_macro = false;
     --expansion_depth;
+    return exited;
 }
 
 void Assembler::Impl::macro_directive(Statement& statement) {
@@ -1936,6 +1975,36 @@ void Assembler::Impl::macro_directive(Statement& statement) {
         }
         next.macro.parameters.push_back(std::move(entry));
         cursor.consume(",");
+    }
+    capture = std::move(next);
+}
+
+void Assembler::Impl::iterate(Statement& statement, bool characters) {
+    auto& cursor = statement.operands;
+    const auto name = cursor.identifier();
+    if (!name) {
+        as.error(cursor.location(), "expected an iteration parameter");
+        return;
+    }
+    Capture next;
+    next.kind = Capture::Kind::Iterate;
+    next.location = statement.location;
+    next.macro.parameters.push_back({std::string(*name), {}, false, false});
+    cursor.consume(",");
+    cursor.skip_space();
+    if (cursor.at_end()) next.values.emplace_back();
+    else if (characters) {
+        bool quoted = false;
+        for (char ch : cursor.rest()) {
+            if (ch == '"') quoted = !quoted;
+            else if (quoted || !space(ch)) next.values.emplace_back(1, ch);
+        }
+    } else {
+        next.values = macro_arguments(cursor.rest(), alternate_macro);
+        for (auto& value : next.values) {
+            if (value.size() >= 2 && value.front() == '"' && value.back() == '"')
+                value = value.substr(1, value.size() - 2);
+        }
     }
     capture = std::move(next);
 }
@@ -2074,6 +2143,7 @@ void Assembler::Impl::directive(Statement& statement) {
         }
         return;
     }
+    if (name == ".irp" || name == ".irpc") return iterate(statement, name == ".irpc");
     if (name == ".rept") return repeat(statement);
     if (name == ".endr") {
         as.error(statement.location, ".endr without .rept");
@@ -3560,6 +3630,38 @@ void Assembler::Impl::cfi(Statement& statement) {
         return;
     }
     auto& frame = frames[*open_frame];
+    if (name == ".cfi_personality" || name == ".cfi_lsda") {
+        auto& pointer = name == ".cfi_personality" ? frame.personality : frame.lsda;
+        const auto encoding = as.parse_absolute(cursor);
+        if (!encoding) return;
+        pointer = {};
+        if (*encoding != 0xff) {
+            const auto format = *encoding & 7;
+            const auto application = *encoding & 0x70;
+            if (*encoding < 0 || *encoding > 255 || format == 1 || format > 4 ||
+                (application != 0 && application != 0x10) ||
+                (as.object_.machine == 8 && application && *encoding != 0x1b)) {
+                as.error(statement.location, "invalid pointer encoding for " + name);
+                return;
+            }
+            if (!cursor.consume(",")) {
+                as.error(cursor.location(), "expected a comma and pointer operand");
+                return;
+            }
+            const auto expr = as.parse_expression(cursor);
+            if (!expr) return;
+            const auto value = as.evaluate(*expr, false, true);
+            if (!value || value->subtract || value->specifier || (!value->add && application)) {
+                as.error(cursor.location(), "expected a symbol with a constant offset");
+                return;
+            }
+            pointer.encoding = static_cast<unsigned>(*encoding);
+            pointer.symbol = value->add;
+            pointer.addend = value->constant;
+        }
+        if (!cursor.at_end()) as.error(cursor.location(), "unexpected text after " + name);
+        return;
+    }
     if (name == ".cfi_endproc") {
         frame.end = as.temporary_label();
         open_frame.reset();
@@ -4017,6 +4119,15 @@ void Assembler::Impl::emit_frames(bool eh) {
         out.fixups.push_back({out.bytes.size(), kind, expression});
         word(0, size);
     };
+    const auto emit_pointer = [&](const EncodedPointer& pointer) {
+        const auto size = pointer.size(address_size);
+        if (!pointer.symbol) word(static_cast<std::uint64_t>(pointer.addend), size);
+        else {
+            const auto kind = !(pointer.encoding & 0x10) ? FixupKind{static_cast<std::uint16_t>(size)} :
+                              size == 2 ? fixup::data2_pc : size == 4 ? fixup::data4_pc : fixup::data8_pc;
+            reference(*pointer.symbol, size, kind, pointer.addend);
+        }
+    };
     const std::uint8_t pointer_encoding = facts.eh_pointer_encoding;
     const unsigned pointer_size = eh ? ((pointer_encoding & 0x0f) == 0x0c ||
                                         (pointer_encoding & 0x0f) == 0x04 ? 8U
@@ -4026,12 +4137,14 @@ void Assembler::Impl::emit_frames(bool eh) {
     std::vector<const Frame*> ordered;
     for (const auto& frame : frames) ordered.push_back(&frame);
     const auto key = [&](const Frame* frame) {
-        return eh ? std::tuple{frame->signal, frame->simple, frame->return_address}
-                  : std::tuple{false, frame->simple, frame->return_address};
+        auto personality = eh ? frame->personality : EncodedPointer{};
+        return std::tuple{eh && frame->signal, frame->simple, frame->return_address,
+                          personality.encoding, personality.symbol ? personality.symbol->value + 1 : 0U,
+                          personality.addend, eh ? frame->lsda.encoding : 0xffU};
     };
     std::stable_sort(ordered.begin(), ordered.end(),
                      [&](const Frame* left, const Frame* right) { return key(left) < key(right); });
-    std::optional<std::tuple<bool, bool, unsigned>> last_key;
+    std::optional<decltype(key(ordered.front()))> last_key;
     std::size_t cie_offset = 0;
     std::int64_t initial_cfa_offset = 0;
     for (std::size_t index = 0; index < ordered.size(); ++index) {
@@ -4045,6 +4158,8 @@ void Assembler::Impl::emit_frames(bool eh) {
             out.u8(version);
             if (eh) {
                 out.u8('z');
+                if (frame.personality.encoding != 0xff) out.u8('P');
+                if (frame.lsda.encoding != 0xff) out.u8('L');
                 out.u8('R');
                 if (frame.signal) out.u8('S');
             }
@@ -4058,7 +4173,13 @@ void Assembler::Impl::emit_frames(bool eh) {
             if (version == 1) out.u8(frame.return_address);
             else append_uleb(out.bytes, frame.return_address);
             if (eh) {
-                append_uleb(out.bytes, 1);
+                const auto psize = frame.personality.size(address_size);
+                append_uleb(out.bytes, 1U + (frame.lsda.encoding != 0xff) + (psize ? 1 + psize : 0));
+                if (psize) {
+                    out.u8(frame.personality.encoding);
+                    emit_pointer(frame.personality);
+                }
+                if (frame.lsda.encoding != 0xff) out.u8(frame.lsda.encoding);
                 out.u8(pointer_encoding);
             }
             if (!frame.simple) {
@@ -4087,7 +4208,10 @@ void Assembler::Impl::emit_frames(bool eh) {
                       FixupKind{static_cast<std::uint16_t>(pointer_size)}, 0);
         }
         word(end - begin, pointer_size);
-        if (eh) append_uleb(out.bytes, 0);
+        if (eh) {
+            append_uleb(out.bytes, frame.lsda.size(address_size));
+            if (frame.lsda.encoding != 0xff) emit_pointer(frame.lsda);
+        }
         std::int64_t cfa_offset = initial_cfa_offset;
         std::uint64_t location = begin;
         for (const auto& instruction : frame.instructions) {

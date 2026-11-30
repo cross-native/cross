@@ -602,9 +602,13 @@ other section directives with a number, `.pushsection NAME, N`), symbols
 `.dword`, `.quad`, `.uleb128`, `.sleb128`, `.ascii`, `.asciz`, `.string`,
 `.float`, `.double`, `.zero`, `.space`, `.fill`, `.incbin`), layout (`.p2align`,
 `.balign`, `.align`, `.org`), source structure (`.include`, `.macro`,
-`.altmacro` and `.noaltmacro`, `.rept`, `.if` and its variants, `.error`),
+`.altmacro` and `.noaltmacro`, `.rept`, `.irp`, `.irpc`, `.if` and its variants, `.error`),
 and DWARF (`.file`, `.loc`, and the `.cfi_*` directives, which produce
-`.debug_line`, `.debug_frame`, and `.eh_frame`). A subsection's contents
+`.debug_line`, `.debug_frame`, and `.eh_frame`). `.irp name, values` repeats a body for each argument and
+`.irpc name, text` for each character. Both end at `.endr` and substitute
+`\name` in the body. Within a call frame, `.cfi_personality encoding, routine`
+and `.cfi_lsda encoding, table` describe an exception handler and its
+language-specific data. Encoding 255 omits the pointer. A subsection's contents
 follow those of the lower-numbered subsections of its section, and `.org`
 counts from the section's start. Data, fill counts, `.org`, symbol
 assignments, and instruction immediates may use label differences that only

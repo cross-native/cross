@@ -2844,6 +2844,14 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/tool.cmake")
     set_tests_properties(cross_mips_assembler_tool PROPERTIES
         LABELS "feature.assembler;arch.mips;check.compile;endian.big;endian.little")
+    foreach(arch mips aarch64 x86_64)
+        add_test(NAME cross_${arch}_assembler_iteration_cfi
+            COMMAND "${CMAKE_COMMAND}" -DAS=$<TARGET_FILE:cross_as> -DTRIPLE=${arch}-unknown-elf
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${arch}-iteration-cfi/case
+                    -P "${CMAKE_SOURCE_DIR}/test/assembler/iteration_cfi.cmake")
+        set_tests_properties(cross_${arch}_assembler_iteration_cfi PROPERTIES
+            LABELS "feature.assembler;feature.dwarf;arch.${arch};check.compile")
+    endforeach()
     add_test(NAME cross_mips_assembler_source_macros
         COMMAND "${CMAKE_COMMAND}" -DAS=$<TARGET_FILE:cross_as>
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-source-macros/case
