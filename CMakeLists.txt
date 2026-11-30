@@ -2065,6 +2065,13 @@ if(BUILD_TESTING)
     set_tests_properties(cross_register_allocation_core PROPERTIES
         LABELS "check.unit;arch.independent;feature.ir;feature.register-allocation")
 
+    add_executable(cross_allocation_loops_test test/backend/native/allocation_loops_test.cpp)
+    target_link_libraries(cross_allocation_loops_test PRIVATE cross_native_backend)
+    cross_component(cross_allocation_loops_test)
+    add_test(NAME cross_register_allocation_loop_scaling COMMAND $<TARGET_FILE:cross_allocation_loops_test>)
+    set_tests_properties(cross_register_allocation_loop_scaling PROPERTIES
+        TIMEOUT 15 LABELS "check.unit;arch.independent;feature.ir;feature.register-allocation")
+
     add_executable(cross_abi_rules_test test/model/abi_rules_test.cpp)
     target_link_libraries(cross_abi_rules_test PRIVATE cross_native_backend)
     cross_component(cross_abi_rules_test)

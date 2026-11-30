@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backend/native/register_allocation.hpp"
 #include "backend/native/register_verifier.hpp"
+#include "common/control_flow.hpp"
 
 #include <algorithm>
 #include <map>
@@ -38,50 +39,58 @@ void unique(std::vector<std::uint32_t>& items) {
 
 struct LoopInfo {
     std::vector<std::uint64_t> weights;
-    std::vector<DenseSet> dominators;
+    Dominance tree;
+
+    bool dominates(std::size_t header, std::size_t block) const {
+        const auto b = static_cast<std::uint32_t>(block);
+        // Without a path from any root, the predecessor intersection stays universal.
+        return !tree.reachable(b) || tree.dominates(static_cast<std::uint32_t>(header), b);
+    }
 };
+
+Dominance allocation_dominance(const machine::Function& function, const MachineLiveness& live) {
+    const auto root = static_cast<std::uint32_t>(function.blocks.size());
+    std::vector<std::vector<machine::BlockId>> successors(root + 1), predecessors(root + 1);
+    for (std::uint32_t b = 0; b < root; ++b) {
+        const auto& block = function.blocks[b];
+        // The entry and every predecessor-free block start with singleton sets.
+        if (block.id == function.entry || block.predecessors.empty()) {
+            successors[root].push_back({b});
+            predecessors[b].push_back({root});
+        } else {
+            for (const auto id : block.predecessors) {
+                const auto from = static_cast<std::uint32_t>(live.index(id));
+                successors[from].push_back({b});
+                predecessors[b].push_back({from});
+            }
+        }
+    }
+    return Dominance(successors.size(), root,
+        [&](std::uint32_t b) -> const auto& { return successors[b]; },
+        [&](std::uint32_t b) -> const auto& { return predecessors[b]; });
+}
+
 LoopInfo loops(const machine::Function& function, const MachineLiveness& live) {
     const auto count = function.blocks.size();
-    LoopInfo result;
-    result.weights.assign(count, 1);
-    DenseSet all(count);
-    for (std::size_t b = 0; b < count; ++b) all.insert(b);
-    result.dominators.assign(count, all);
-    const auto entry = live.index(function.entry);
-    result.dominators[entry] = DenseSet(count);
-    result.dominators[entry].insert(entry);
-    bool changed;
-    do {
-        changed = false;
-        for (std::size_t b = 0; b < count; ++b) {
-            if (b == entry) continue;
-            auto dom = all;
-            if (function.blocks[b].predecessors.empty()) dom = DenseSet(count);
-            for (auto predecessor : function.blocks[b].predecessors) {
-                const auto& other = result.dominators[live.index(predecessor)];
-                dom.intersect(other);
-            }
-            dom.insert(b);
-            changed |= dom != result.dominators[b];
-            result.dominators[b] = std::move(dom);
-        }
-    } while (changed);
+    LoopInfo result{std::vector<std::uint64_t>(count, 1), allocation_dominance(function, live)};
+    std::vector<std::size_t> seen(count, count), pending;
     for (std::size_t header = 0; header < count; ++header) {
-        DenseSet body(count);
-        std::vector<std::size_t> pending;
         for (auto predecessor : function.blocks[header].predecessors) {
             const auto b = live.index(predecessor);
-            if (result.dominators[b].contains(header)) pending.push_back(b);
+            if (result.dominates(header, b)) pending.push_back(b);
         }
         if (pending.empty()) continue;
-        body.insert(header);
+        const auto weight_member = [&](std::size_t b) {
+            seen[b] = header;
+            result.weights[b] = std::min<std::uint64_t>(1048576, result.weights[b] * 16);
+        };
+        weight_member(header);
         while (!pending.empty()) {
             const auto b = pending.back(); pending.pop_back();
-            if (body.contains(b)) continue;
-            body.insert(b);
+            if (seen[b] == header) continue;
+            weight_member(b);
             for (auto predecessor : function.blocks[b].predecessors) pending.push_back(live.index(predecessor));
         }
-        body.each([&](std::size_t b) { result.weights[b] = std::min<std::uint64_t>(1048576, result.weights[b] * 16); });
     }
     return result;
 }
@@ -169,7 +178,7 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                 const auto source = std::get<machine::RegisterOperand>(instruction.operands[i + 1]).value;
                 if (virtual_reg(target) && virtual_reg(source) && same_class(target, source)) {
                     link(preferred, target, source);
-                    link(loop.dominators[from].contains(b) ? loop_phis : forward_phis, target, source);
+                    link(loop.dominates(b, from) ? loop_phis : forward_phis, target, source);
                 }
             }
         }
@@ -376,7 +385,7 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                         const auto predecessor = std::get<machine::BlockOperand>(instruction.operands[i]).target;
                         const auto incoming = std::get<machine::RegisterOperand>(instruction.operands[i + 1]).value;
                         const auto from = result.live.index(predecessor);
-                        affinity(target, incoming, loop.dominators[from].contains(b));
+                        affinity(target, incoming, loop.dominates(b, from));
                         if (policy.parallel_exchange_cost && target != incoming && seen.insert(from).second)
                             copies[from].push_back({copy_endpoint(incoming), copy_endpoint(target),
                                 target.mode == incoming.mode ? target.mode.bits : 0U});
