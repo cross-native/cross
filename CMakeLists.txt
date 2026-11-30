@@ -451,7 +451,7 @@ if(BUILD_TESTING)
                      -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/compile-scaling
                      -P "${CMAKE_SOURCE_DIR}/test/language/compile_scaling.cmake")
     set_tests_properties(cross_compile_scaling PROPERTIES
-        LABELS "feature.resources;arch.x86_64;check.compile;opt.O0;opt.O2")
+        LABELS "feature.resources;arch.x86_64;arch.aarch64;check.compile;opt.O0;opt.O2")
     add_test(NAME cross_storage_constraints
              COMMAND "${CMAKE_COMMAND}"
                      -DCC=$<TARGET_FILE:cross_cc>

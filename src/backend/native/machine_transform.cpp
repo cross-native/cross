@@ -1576,6 +1576,7 @@ bool hoist_loop_constants(machine::Function& function,
         }
     }
     bool changed = false;
+    std::vector<bool> visited(count);
     for (const auto& loop : loops) {
         std::optional<std::uint32_t> preheader;
         bool unique = true;
@@ -1593,10 +1594,23 @@ bool hoist_loop_constants(machine::Function& function,
             !control_transfer(function.blocks[*preheader].instructions.back())) {
             continue;
         }
+        // Every member reaches a back edge without passing through the
+        // header. Visit just those blocks, in the original decision order.
+        std::vector<std::uint32_t> members{loop.header};
+        visited[loop.header] = true;
+        for (std::size_t i = 0; i < members.size(); ++i) {
+            for (const auto pred : function.blocks[members[i]].predecessors) {
+                if (pred.value < count && loop.members[pred.value] && !visited[pred.value]) {
+                    visited[pred.value] = true;
+                    members.push_back(pred.value);
+                }
+            }
+        }
+        for (const auto b : members) visited[b] = false;
+        std::sort(members.begin(), members.end());
         bool calls = false;
         bool candidates = false;
-        for (std::uint32_t block = 0; block < count; ++block) {
-            if (!loop.members[block]) continue;
+        for (const auto block : members) {
             for (const auto& instruction : function.blocks[block].instructions) {
                 calls = calls ||
                         instruction.kind == machine::InstructionKind::Call;
@@ -1638,8 +1652,7 @@ bool hoist_loop_constants(machine::Function& function,
         std::uint64_t crossing = 0;
         if (calls && !policy.frequencies.empty()) {
             crossing = frequency(*preheader);
-            for (std::uint32_t block = 0; block < count; ++block) {
-                if (!loop.members[block]) continue;
+            for (const auto block : members) {
                 for (const auto& instruction : function.blocks[block].instructions) {
                     if (instruction.kind == machine::InstructionKind::Call) {
                         crossing += 2 * frequency(block);
@@ -1650,8 +1663,7 @@ bool hoist_loop_constants(machine::Function& function,
         const auto formed_often = [&](const machine::Instruction& value) {
             if (policy.frequencies.empty()) return false;
             std::uint64_t formed = 0;
-            for (std::uint32_t block = 0; block < count; ++block) {
-                if (!loop.members[block]) continue;
+            for (const auto block : members) {
                 for (const auto& instruction : function.blocks[block].instructions) {
                     if (constant(instruction) &&
                         same_selected_expression(instruction, value) &&
@@ -1667,8 +1679,7 @@ bool hoist_loop_constants(machine::Function& function,
         // The loop's points, and the preheader's end and terminator, before
         // which the constants go.
         std::vector<const PressurePoint*> region;
-        for (std::uint32_t b = 0; b < count; ++b) {
-            if (!loop.members[b]) continue;
+        for (const auto b : members) {
             for (const auto& point : pressure.blocks[b].points) region.push_back(&point);
         }
         for (std::size_t i = 0; i < 3; ++i) {
@@ -1686,8 +1697,7 @@ bool hoist_loop_constants(machine::Function& function,
             writes.push_back(instruction.defs.front());
             writes.insert(writes.end(), instruction.clobbers.begin(), instruction.clobbers.end());
         };
-        for (std::uint32_t block = 0; block < count; ++block) {
-            if (!loop.members[block]) continue;
+        for (const auto block : members) {
             auto& instructions = function.blocks[block].instructions;
             for (auto instruction = instructions.begin();
                  instruction != instructions.end();) {
