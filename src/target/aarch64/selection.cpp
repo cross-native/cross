@@ -4730,6 +4730,10 @@ private:
         if (!options_.machine_combine ||
             (item.binary != BinaryOperation::BitOr && item.binary != BinaryOperation::BitXor)) return false;
         const auto select = [&](mir::ValueId mask, mir::ValueId truth, mir::ValueId falsity) {
+            if (unary_is(mask, mir::UnaryOperation::BitNot)) {
+                mask = vector_bits(value(mask).operands.front());
+                std::swap(truth, falsity);
+            }
             for (const auto input : {mask, truth, falsity})
                 if (!held(input) || claimed(input) || reduced_.contains(input.value)) return false;
             define(Opcode::VectorSelect, reg(item.id), {reg(mask), reg(truth), reg(falsity)}, {shape.bytes()});

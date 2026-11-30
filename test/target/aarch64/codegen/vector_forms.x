@@ -92,6 +92,7 @@ global u32 vf_product_one(in u32 a, in u32 b) {
     return z[0];
 }
 global u32x4 vf_bit_select(in u32x4 b, in u32x4 a, in u32x4 m) { return ((b ^ a) & m) ^ b; }
+global u32x4 vf_inverted_mask(in u32x4 a, in u32x4 b, in u32x4 m) { return a ^ (~m & (a ^ b)); }
 global u32x4 vf_insert_false(in u32x4 a, in u32x4 b, in u32x4 m) { return (~m & b) ^ (m & a); }
 global u32x4 vf_select(in u32x4 m, in u32x4 a, in u32x4 b) { return (a & m) | (b & ~m); }
 
