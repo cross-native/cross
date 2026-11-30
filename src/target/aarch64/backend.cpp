@@ -451,7 +451,7 @@ public:
             if (upper_frame > 4095) file.reserved.insert(frame_scratch);
             std::optional<SelectedFunction> original;
             if (!file.reserved.contains(frame_scratch)) original = function;
-            if (fully_custom_interface(hir_module, entity) &&
+            if (hir::fully_custom(hir_module, entity) &&
                 std::ranges::none_of(entity.clobbers, [](std::string_view name) {
                     return physical_register(name) == flags;
                 })) {

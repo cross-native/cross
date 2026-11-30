@@ -1120,7 +1120,7 @@ bool FunctionPlanner::can_emit_tail_call(const machine::Function& function,
                 return id && id->value == physical;
             });
     };
-    const bool custom = fully_custom(hir_, caller);
+    const bool custom = managed_fully_custom(hir_, caller);
     const auto writable = custom ? manual_writes(subtarget_, hir_, caller) : std::bitset<64>{};
     const auto caller_changes = [&](std::uint32_t physical) {
         if (custom) return writable.test(physical);

@@ -82,7 +82,7 @@ native::CallPreservation function_preservation(const native::RegisterFile& file,
     const Subtarget& subtarget, const CompilerOptions& options, const hir::Module& module,
     const hir::Function& entity) {
     auto own = preservation(file, subtarget, options, *abi_model(entity.abi));
-    if (fully_custom_interface(module, entity) && !entity.naked) {
+    if (hir::fully_custom(module, entity) && !entity.naked) {
         for (std::uint32_t unit = 0; unit < flags; ++unit)
             own.preserved_bits[unit] = file.units[unit].bits;
     }

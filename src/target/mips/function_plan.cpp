@@ -113,7 +113,7 @@ std::optional<mir::FunctionAssembly> FunctionPlanner::emit_function(
         ? &unit_literals_[entity.unit_index] : nullptr;
     plan_.stack_usage = {};
     if (!plan_function_code(function, scheduler)) return std::nullopt;
-    if (fully_custom(hir_, entity)) {
+    if (managed_fully_custom(hir_, entity)) {
         auto allowed = manual_writes(subtarget_, hir_, entity);
         for (const auto& slot : function.stack_slots) {
             if (!slot.saved_register) continue;
@@ -132,7 +132,7 @@ std::optional<mir::FunctionAssembly> FunctionPlanner::emit_function(
                 if (call.kind != machine::InstructionKind::Call) continue;
                 const auto signature = hir::call_signature(hir_, call.direct_callee, call.call_signature);
                 const auto* callee = call.direct_callee ? &hir_.function(*call.direct_callee) : nullptr;
-                const auto* abi = !callee || (!callee->naked && !fully_custom(hir_, *callee))
+                const auto* abi = !callee || (!callee->naked && !managed_fully_custom(hir_, *callee))
                     ? abi_model(signature->abi) : nullptr;
                 for (const std::string_view name : {"hi", "lo", "flags"}) {
                     if (special(name) || (name != "flags" && release6(subtarget_))) continue;

@@ -189,13 +189,6 @@ AbiValue abi_value_for(const hir::Module& module, hir::TypeId id, const TargetIn
     return result;
 }
 
-bool fully_custom_interface(const hir::Module& module, const hir::Function& function) {
-    return !function.abi_explicit && !function.variadic && hir::manual_interface(function) &&
-           (is_void(module, function.result_type) || manual_register(function.result_location)) &&
-           std::ranges::all_of(function.parameters, [](const auto& parameter) {
-               return manual_register(parameter.physical_location).has_value();
-           });
-}
 
 std::optional<std::string_view> manual_register(const std::optional<std::string>& location) {
     if (!location || *location == "auto") return std::nullopt;

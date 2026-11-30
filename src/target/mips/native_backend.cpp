@@ -1649,12 +1649,8 @@ std::optional<SignatureLayout> classify_managed_interface(
     return std::move(classified.layout);
 }
 
-bool fully_custom(const hir::Module& module, const hir::Function& entity) {
-    return !entity.naked && !entity.variadic && !entity.abi_explicit && hir::manual_interface(entity) &&
-        (is_void(module, entity.result_type) || (entity.result_location && *entity.result_location != "auto")) &&
-        std::ranges::all_of(entity.parameters, [](const auto& parameter) {
-            return parameter.physical_location && *parameter.physical_location != "auto";
-        });
+bool managed_fully_custom(const hir::Module& module, const hir::Function& entity) {
+    return !entity.naked && hir::fully_custom(module, entity);
 }
 
 const AbiEntry* managed_abi_model(const hir::Module& module,
@@ -1704,7 +1700,7 @@ std::uint16_t kept_register_bits(const hir::Module& module, const Subtarget& sub
                                  machine::PhysicalRegisterId reg) {
     const auto& entity = module.function(function.source);
     const auto register_bits = static_cast<std::uint16_t>(subtarget.integer_register_bits());
-    if (fully_custom(module, entity)) return register_bits;
+    if (managed_fully_custom(module, entity)) return register_bits;
     if (!entity.dynamic_registers) {
         return static_cast<std::uint16_t>(
             preserved_integer_bits(*abi_model(function.abi), register_bits));
@@ -5923,7 +5919,7 @@ private:
                         }
                     }
                     append_clobbers(everything);
-                } else if (!entity || !fully_custom(hir_, *entity)) {
+                } else if (!entity || !managed_fully_custom(hir_, *entity)) {
                     append_clobbers(abi->call_clobbers);
                 }
                 auto classified = classify_signature_layout(
@@ -5964,7 +5960,7 @@ private:
             const auto* abi = entity
                 ? managed_abi_model(hir_, *entity, subtarget_, options_)
                 : abi_model(callee.abi);
-            auto preserved_bits = abi && (!entity || !fully_custom(hir_, *entity))
+            auto preserved_bits = abi && (!entity || !managed_fully_custom(hir_, *entity))
                 ? preserved_integer_bits(*abi, register_bits) : register_bits;
             // A planned callee keeps the GPRs outside its summary only as
             // far as its own callees keep them.
@@ -10540,7 +10536,7 @@ private:
         auto own = native::call_preservation(file, subtarget_.target(),
             *abi_model(function.abi), pic_ != PicModel::None, physical_register_id);
         const auto& entity = hir_.function(function.source);
-        if (fully_custom(hir_, entity)) {
+        if (managed_fully_custom(hir_, entity)) {
             // Ordinary o32 calls can destroy the upper halves of preserved
             // GPRs even when they keep their low words.
             const auto writable = manual_writes(subtarget_, hir_, entity);
@@ -10591,7 +10587,7 @@ private:
     // registers used by late instruction expansions.
     void preserve_custom_registers(machine::Function& function) {
         const auto& entity = hir_.function(function.source);
-        if (!fully_custom(hir_, entity)) return;
+        if (!managed_fully_custom(hir_, entity)) return;
         const auto writable = manual_writes(subtarget_, hir_, entity);
         const bool uses_fp = std::ranges::find(function.virtual_register_classes,
             machine::VirtualRegisterClass::Floating) != function.virtual_register_classes.end() ||

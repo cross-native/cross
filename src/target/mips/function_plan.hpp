@@ -170,7 +170,8 @@ bool initial_exec(PicModel pic, const hir::Object& object);
 bool binds_variadic_state(const hir::Function& entity);
 bool binds_variadic_kind(const hir::Function& entity, const AbiEntry& abi,
                          AbiVariadicStateKind kind);
-bool fully_custom(const hir::Module& module, const hir::Function& entity);
+// A fully custom function that is not naked.
+bool managed_fully_custom(const hir::Module& module, const hir::Function& entity);
 std::bitset<64> manual_writes(const Subtarget& subtarget, const hir::Module& module,
                               const hir::Function& entity);
 void apply_dynamic_plan(const hir::Module& module, const hir::Function& entity,

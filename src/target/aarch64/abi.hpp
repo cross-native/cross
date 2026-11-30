@@ -35,11 +35,10 @@ namespace cross::aarch64 {
                                      const TargetInfo& target, const AbiEntry& abi,
                                      ValueTransport transport = ValueTransport::Direct);
 
-// Whether a planned function does not read its parameter `index`, which
-// its callers then do not pass (plan_dynamic_interfaces).
-[[nodiscard]] bool fully_custom_interface(const hir::Module& module, const hir::Function& function);
 [[nodiscard]] std::optional<std::string_view> manual_register(const std::optional<std::string>& location);
 
+// Whether a planned function does not read its parameter `index`, which
+// its callers then do not pass (plan_dynamic_interfaces).
 bool planned_unread(const hir::Function& function, std::size_t index);
 
 // The register in which a planned function returns the final cell of its

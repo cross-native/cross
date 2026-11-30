@@ -542,6 +542,9 @@ bool validate_source_target_types(Program& program,
 // out in MIR through the transport pointer.
 [[nodiscard]] bool manual_interface(const Function& function);
 [[nodiscard]] bool manual_interface(const FunctionSignature& signature);
+// No abi attribute supplies a base: every parameter and a non-void result
+// have a manual location.
+[[nodiscard]] bool fully_custom(const Module& module, const Function& function);
 [[nodiscard]] std::optional<FunctionSignature>
 call_signature(const Module& module, std::optional<FunctionId> direct,
                std::optional<TypeId> indirect);

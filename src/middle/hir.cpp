@@ -2215,7 +2215,7 @@ private:
             // Without an ABI base, nothing else states an external
             // interface's clobbers.
             if (!function.definition && !function.alias_target &&
-                fully_custom(function)) {
+                fully_custom(module_, function)) {
                 for (const auto* declaration : function.declarations) {
                     if (!declaration->attribute("clobber")) {
                         diagnostics_.error(
@@ -2436,21 +2436,6 @@ private:
                  declaration.qualified_name, symbol, {&declaration}, nullptr,
                  true, NameKey{declaration.qualified_name.substr(split + 2)}, {}});
         }
-    }
-
-    // Every endpoint is manual and no abi attribute supplies a base.
-    bool fully_custom(const Function& function) const {
-        const auto& result = module_.type(function.result_type);
-        const bool is_void = result.kind == Type::Kind::Builtin &&
-                             result.builtin == BuiltinType::Void;
-        const auto manual = [](const Parameter& parameter) {
-            return !automatic(parameter.physical_location);
-        };
-        return !function.abi_explicit && !function.variadic &&
-               (is_void || !automatic(function.result_location)) &&
-               std::all_of(function.parameters.begin(), function.parameters.end(), manual) &&
-               (!automatic(function.result_location) ||
-                std::any_of(function.parameters.begin(), function.parameters.end(), manual));
     }
 
     void validate_naked_interface(const Function& function) {
@@ -3946,6 +3931,21 @@ bool manual_interface(const Function& function) {
 
 bool manual_interface(const FunctionSignature& signature) {
     return manual_endpoints(signature.result_location, signature.parameters);
+}
+
+bool fully_custom(const Module& module, const Function& function) {
+    const auto& result = module.type(function.result_type);
+    const bool is_void = result.kind == Type::Kind::Builtin &&
+                         result.builtin == BuiltinType::Void;
+    const auto manual = [](const std::optional<std::string>& location) {
+        return location && *location != "auto";
+    };
+    return !function.abi_explicit && !function.variadic && manual_interface(function) &&
+           (is_void || manual(function.result_location)) &&
+           std::all_of(function.parameters.begin(), function.parameters.end(),
+                       [&](const Parameter& parameter) {
+                           return manual(parameter.physical_location);
+                       });
 }
 
 std::optional<FunctionSignature>
