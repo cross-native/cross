@@ -91,6 +91,10 @@ Affinities interference(const std::vector<Node>& nodes, std::span<const Edge> ed
     constexpr unsigned max_depth = 4;
     // Every extra hop adds uncertainty about reuse in the ancestor's body.
     constexpr double depth_discount = 3;
+    // A single intervening callee can still evict the caller's lines before
+    // it resumes. Give two-hop caller-to-callee overlap more weight than
+    // the weaker evidence used for longer paths and cross-branch reuse.
+    constexpr double two_hop_affinity = 4;
     callees.assign(nodes.size(), {});
     for (const auto& edge : edges.first(recorded_count)) {
         if (edge.weight > 0) callees[edge.from].push_back(&edge);
@@ -117,7 +121,7 @@ Affinities interference(const std::vector<Node>& nodes, std::span<const Edge> ed
             }
             for (const auto& [to, calls] : next) {
                 seen[to] = true;
-                add(root, to, calls);
+                add(root, to, depth == 2 ? calls * two_hop_affinity : calls);
                 // A direct callee may run between visits to a different
                 // branch of the same ancestor. Use the strongest such
                 // witness when multiple ancestors see the same pair.

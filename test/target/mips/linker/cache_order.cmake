@@ -217,7 +217,17 @@ foreach(case depth control)
                 "--sample-profile=${out}/${case}.prof" ${cached} -o "${out}/${case}.elf")
 endforeach()
 expect_symbols("direct edges only" "${out}/control.elf" root=80001000 middle=800010a0 leaf=80001100)
-expect_symbols("depth-two interference" "${out}/depth.elf" root=80001000 middle=800010a0 leaf=800011e0)
+expect_symbols("depth-two interference" "${out}/depth.elf" root=80001000 middle=800010a0 leaf=800011c0)
+
+# Middle also calls the bystander, adding sibling interference with leaf.
+# The root-to-leaf path outweighs that sibling edge. With the depth
+# discount alone, keeping both leaf lines on the root was cheaper.
+file(WRITE "${out}/sibling.prof"
+     "root:20000:1\n 0: 20000 middle:128\nmiddle:6000:128\n 0: 6000 leaf:64 bystander:40\n"
+     "bystander:3200:512\n 0: 3200\nleaf:128:64\n 0: 128\n")
+run_checked("depth-two versus sibling" "${LD}" -T "${out}/depth.ld" "${out}/placement.o"
+            "--sample-profile=${out}/sibling.prof" ${cached} -o "${out}/sibling.elf")
+expect_symbols("depth-two versus sibling" "${out}/sibling.elf" root=80001000 middle=800010a0 leaf=800011c0)
 
 # Four one-line fillers can move the large cluster off the fixed obstacle.
 # The greedy start puts the first cluster on the only set that would allow
