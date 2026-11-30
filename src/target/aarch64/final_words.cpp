@@ -412,6 +412,17 @@ private:
             keep_ = false;
             return;
         }
+        case Opcode::LoadTprel: {
+            const auto to = instruction.defs.front();
+            const auto symbol = instruction.operands.front();
+            debug_anchor();
+            word(Opcode::AdrpTprelGot, {to}, {}, {symbol});
+            instruction.opcode = Opcode::LoadTprelGot;
+            instruction.uses = {to};
+            instruction.operands = {reg(to), symbol};
+            instruction.debug_continuation = true;
+            return;
+        }
         case Opcode::ReadStackPointer:
         case Opcode::StackSave:
             instruction.opcode = Opcode::Mov;

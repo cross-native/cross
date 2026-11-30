@@ -168,7 +168,7 @@ private:
             return physical_register(text.substr(at, stop == std::string_view::npos ? stop : stop - at));
         };
         constexpr std::string_view first_def[] = {
-            "mov", "movz", "movn", "movk", "adr", "adrp", "add", "sub", "neg", "mul", "madd", "msub",
+            "mov", "movz", "movn", "movk", "adr", "adrp", "mrs", "add", "sub", "neg", "mul", "madd", "msub",
             "smulh", "umulh", "smull", "umull", "smaddl", "umaddl", "smsubl", "umsubl",
             "sdiv", "udiv", "and", "orr", "eor", "bic", "orn", "eon", "mvn", "lsl", "lsr", "asr",
             "lslv", "lsrv", "asrv", "ror", "rorv", "ubfx", "sbfx", "clz", "rbit", "rev", "rev16",
@@ -441,6 +441,23 @@ private:
             return;
         case Opcode::LoadGot:
             line("ldr " + def(64) + ", [" + operand(0, 64) + ", :got_lo12:" +
+                 symbol(std::get<machine::SymbolOperand>(instruction.operands[1])) + "]");
+            return;
+        case Opcode::ReadThreadPointer:
+            line("mrs " + def(64) + ", tpidr_el0");
+            return;
+        case Opcode::AddTprelHigh:
+        case Opcode::AddTprelLow:
+            line("add " + def(64) + ", " + operand(0, 64) +
+                 (opcode == Opcode::AddTprelHigh ? ", :tprel_hi12:" : ", :tprel_lo12_nc:") +
+                 symbol(std::get<machine::SymbolOperand>(instruction.operands[1])));
+            return;
+        case Opcode::AdrpTprelGot:
+            line("adrp " + def(64) + ", :gottprel:" +
+                 symbol(std::get<machine::SymbolOperand>(instruction.operands[0])));
+            return;
+        case Opcode::LoadTprelGot:
+            line("ldr " + def(64) + ", [" + operand(0, 64) + ", :gottprel_lo12:" +
                  symbol(std::get<machine::SymbolOperand>(instruction.operands[1])) + "]");
             return;
         case Opcode::Adr:

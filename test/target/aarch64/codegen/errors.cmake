@@ -83,7 +83,8 @@ unsupported(nofp 1 25 "${prefix} floating-point values without the fp extension"
 }
 ")
 set(FLAGS "")
-unsupported(tls 3 12 "${prefix} thread-local objects" "[[thread_local]] static u32 slot = 1u32;
+unsupported(tls 1 54 "TLS model 'global-dynamic' requires a hidden resolver call"
+"[[thread_local, tls_model(\"global-dynamic\")]] static u32 slot = 1u32;
 global u32 read() {
     return slot;
 }

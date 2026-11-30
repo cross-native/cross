@@ -27,6 +27,13 @@ X(Adrp, "aarch64.adrp")
 X(AddLow, "aarch64.add.low")
 X(AdrpGot, "aarch64.adrp.got")
 X(LoadGot, "aarch64.load.got")
+X(ReadThreadPointer, "aarch64.read.thread.pointer")
+X(AddTprelHigh, "aarch64.add.tprel.high")
+X(AddTprelLow, "aarch64.add.tprel.low")
+// Keep the initial-exec pair adjacent and in the same register for relaxation.
+X(LoadTprel, "aarch64.load.tprel")
+X(AdrpTprelGot, "aarch64.adrp.tprel.got")
+X(LoadTprelGot, "aarch64.load.tprel.got")
 X(Adr, "aarch64.adr")
 // Integer operations on w or x registers by the mode of their result. Add,
 // sub, and, orr, eor, bic, orn, and eon may shift their second register:

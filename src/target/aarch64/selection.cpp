@@ -849,11 +849,6 @@ private:
             return;
         case ValueKind::GlobalLoad:
         case ValueKind::GlobalStore: {
-            const auto& object = hir_.object(*item.object);
-            if (object.is_thread_local) {
-                unsupported(item.location, "thread-local objects");
-                return;
-            }
             const auto address = object_address(*item.object, 0, 1);
             if (item.kind == ValueKind::GlobalLoad) {
                 copy_bytes(own(item.id), address, size, alignment);
@@ -1950,11 +1945,11 @@ private:
         case ValueKind::GlobalAddress: {
             const auto& object = hir_.object(*item.object);
             if (object.is_thread_local) {
-                unsupported(item.location, "thread-local objects");
-                return;
+                thread_local_address(reg(item.id), *item.object);
+            } else {
+                symbol_address(reg(item.id), {object.link_symbol, 0, false, item.object},
+                               object.fixed_address);
             }
-            symbol_address(reg(item.id), {object.link_symbol, 0, false, item.object},
-                           object.fixed_address);
             return;
         }
         case ValueKind::SlotAddress: {
@@ -2031,11 +2026,6 @@ private:
         }
         case ValueKind::GlobalLoad:
         case ValueKind::GlobalStore: {
-            const auto& object = hir_.object(*item.object);
-            if (object.is_thread_local) {
-                unsupported(item.location, "thread-local objects");
-                return;
-            }
             const bool loads = item.kind == ValueKind::GlobalLoad;
             const auto data = loads ? item.id : item.operands.front();
             const auto bytes = (bits_of(data) + 7U) / 8U;
@@ -2571,9 +2561,38 @@ private:
         emit(std::move(low));
     }
 
+    void thread_local_address(Register to, hir::ObjectId id) {
+        const auto& object = hir_.object(id);
+        const machine::SymbolOperand symbol{object.link_symbol, 0, false, id};
+        const auto tp = new_register(64);
+        define(Opcode::ReadThreadPointer, tp, {}, {});
+        const bool local_exec = object.tls_model.empty()
+            ? object.definition && object.linkage != Linkage::Global
+            : object.tls_model == "local-exec";
+        const auto intermediate = new_register(64);
+        if (local_exec) {
+            const auto add = [&](Opcode opcode, Register dst, Register src) {
+                auto& word = define(opcode, dst, {src}, {});
+                word.operands.push_back(symbol);
+            };
+            add(Opcode::AddTprelHigh, intermediate, tp);
+            add(Opcode::AddTprelLow, to, intermediate);
+        } else {
+            auto& load = define(Opcode::LoadTprel, intermediate, {}, {});
+            load.operands.push_back(symbol);
+            load.may_load = true;
+            define(Opcode::Add, to, {tp, intermediate}, {});
+        }
+    }
+
     // The address of `object` plus `offset` for an access of `bytes`.
     Address object_address(hir::ObjectId id, std::int64_t offset, unsigned bytes) {
         const auto& object = hir_.object(id);
+        if (object.is_thread_local) {
+            const auto address = new_register(64);
+            thread_local_address(address, id);
+            return Address::at(address, offset);
+        }
         machine::SymbolOperand symbol{object.link_symbol, offset, false, id};
         const auto alignment = std::max<std::uint64_t>(
             {hir::layout_alignment(hir_, object.type, target_).value_or(1),

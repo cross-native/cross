@@ -210,6 +210,13 @@ public:
         if (options.code_model != CodeModel::Small) {
             diagnostics.command_error("AArch64 code generation supports only the small code model");
         }
+        for (const auto& object : hir_module.objects) {
+            if (object.is_thread_local &&
+                (object.tls_model == "local-dynamic" || object.tls_model == "global-dynamic")) {
+                diagnostics.error(object.location, "TLS model '" + object.tls_model +
+                    "' requires a hidden resolver call; AArch64 supports local-exec and initial-exec");
+            }
+        }
         for (const auto& function : hir_module.functions) {
             if (function.ownership == hir::BodyOwnership::Discarded) continue;
             const bool defined = function.definition != nullptr;
