@@ -512,6 +512,15 @@ struct InlineBudgetUsage {
     std::size_t refused_sites{};
 };
 
+// The size fitter can run the same inliner over the whole call graph, then
+// run the remaining passes on the few bodies it needs to price.
+void inline_calls(ManagedModule& module, hir::Module& hir_module,
+                  const Subtarget& subtarget, const CompilerOptions& options,
+                  Diagnostics& diagnostics, const data::Module* data_module,
+                  const CallTransport& call_transport, InlineBudgetUsage* usage);
+void optimize_after_inlining(ManagedModule& module, hir::Module& hir_module,
+                             const Subtarget& subtarget, const CompilerOptions& options,
+                             Diagnostics& diagnostics, const data::Module* data_module);
 
 // `data_module` supplies const initializers and the complete data-reference
 // graph for called-once inlining. Without it, cleanup keeps the function set.

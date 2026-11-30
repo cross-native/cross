@@ -11651,10 +11651,10 @@ void inline_managed_calls(ManagedModule& module,
             if (!budget) return price(0);
             // A queue refresh can change the charge without changing either
             // body. Reuse the site cost until a splice changes one of them.
-            const auto revision = revisions[callee->source.value];
+            const auto callee_revision = revisions[callee->source.value];
             const auto [entry, added] = state.prices.try_emplace(call_id.value);
-            if (added || entry->second.callee_revision != revision)
-                entry->second = price(revision);
+            if (added || entry->second.callee_revision != callee_revision)
+                entry->second = price(callee_revision);
             return entry->second;
         }();
         // What inlining the callee at each of its calls adds to the
@@ -30863,13 +30863,10 @@ std::uint64_t estimated_body_bytes(const ManagedFunction& function, const hir::M
            subtarget.target().cost_model.inline_instruction_bytes;
 }
 
-void optimize(ManagedModule& module, hir::Module& hir_context,
-              const Subtarget& subtarget, const CompilerOptions& options,
-              Diagnostics& diagnostics, const data::Module* data_module,
-              const CallTransport& call_transport, InlineBudgetUsage* usage) {
-    const bool size_goal =
-        options.optimize_for == OptimizationGoal::Size ||
-        options.optimize_for == OptimizationGoal::MinimumSize;
+void inline_calls(ManagedModule& module, hir::Module& hir_context,
+                  const Subtarget& subtarget, const CompilerOptions& options,
+                  Diagnostics& diagnostics, const data::Module* data_module,
+                  const CallTransport& call_transport, InlineBudgetUsage* usage) {
     inline_managed_calls(module, hir_context, subtarget, options, diagnostics, data_module,
                          call_transport, usage);
     if (options.print_inlining && data_module) {
@@ -30890,6 +30887,13 @@ void optimize(ManagedModule& module, hir::Module& hir_context,
     if (options.inline_functions_called_once && data_module)
         inline_single_call_functions(module, hir_context, *data_module, subtarget, options,
                                      original);
+}
+
+void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
+                             const Subtarget& subtarget, const CompilerOptions& options,
+                             Diagnostics& diagnostics, const data::Module* data_module) {
+    const bool size_goal = options.optimize_for == OptimizationGoal::Size ||
+                           options.optimize_for == OptimizationGoal::MinimumSize;
 
     // Scalar cells are a source-language ownership device, not a mandate for
     // machine stack traffic. Promote eligible cells before the remaining SSA
@@ -31788,6 +31792,15 @@ void optimize(ManagedModule& module, hir::Module& hir_context,
             if (keep_packed_byte_division(function, hir_context, subtarget)) refresh_debug_bindings(function);
         }
     }
+}
+
+void optimize(ManagedModule& module, hir::Module& hir_context,
+              const Subtarget& subtarget, const CompilerOptions& options,
+              Diagnostics& diagnostics, const data::Module* data_module,
+              const CallTransport& call_transport, InlineBudgetUsage* usage) {
+    inline_calls(module, hir_context, subtarget, options, diagnostics, data_module,
+                 call_transport, usage);
+    optimize_after_inlining(module, hir_context, subtarget, options, diagnostics, data_module);
 }
 
 bool specialize_surviving_calls(ManagedModule& module,

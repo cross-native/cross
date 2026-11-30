@@ -73,6 +73,23 @@ if reader:
                  and v[3] == "FUNC" and v[6] != "UND")
     assert actual == function_bytes(fitted)
 
+# The same batch changes only a small share of this group. Check the exact
+# fit after sparse repricing, with debug output and different worker counts.
+sparse = Path(output).with_suffix(".sparse.x")
+sparse.write_text(many.read_text() + "".join(
+    f"global u32 unchanged_{i}(in u32 value) {{ return value ^ {i}u32; }}\n"
+    for i in range(384)))
+sparse_flags = [*ordinary, "-ffunction-sections", "-g"]
+_, zero = compile("-c", 0, unit=sparse, options=sparse_flags)
+serial, fitted = compile("-c", 840, unit=sparse, options=sparse_flags)
+parallel, quiet = compile("-c", 840, False, unit=sparse, options=[*sparse_flags, "-j8"])
+assert not quiet and serial == parallel
+record, = [r for r in fitted if r[0] == "inline-budget"]
+request, allowance, floor_bytes, growth = map(int, record[1:])
+assert request == 840 and allowance > request, record
+assert floor_bytes == function_bytes(zero)
+assert growth == max(0, function_bytes(fitted) - floor_bytes) <= request
+
 # Doubleword shifts expand after selection on o32. On x86-64 the encoded
 # operations also cost more than their nominal instruction width here.
 wide = Path(output).with_suffix(".wide.x")

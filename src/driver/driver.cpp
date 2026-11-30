@@ -2137,29 +2137,21 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             mir::InlineBudgetUsage usage;
             std::uint64_t bytes{};
         };
-        const auto measure = [&](std::uint64_t budget) -> std::optional<Observation> {
-            Observation result;
-            CompilationGroup trial;
-            trial.hir = group.hir;
-            trial.lowered = group.lowered;
-            trial.options = opt;
+        const auto trial_options = [&](std::uint64_t budget) {
+            auto options = opt;
             if (opt.group_sections)
-                trial.options.group_sections = std::make_shared<GroupSections>(*opt.group_sections);
-            trial.options.inline_group_growth = budget;
-            trial.options.emit = EmitKind::Assembly;
-            trial.options.measure_inline_sizes = true;
-            trial.options.print_inlining = false;
-            trial.options.verbose = false;
-            trial.options.print_machine_after.clear();
-            trial.options.call_interfaces.reset();
-            Diagnostics pending(diagnostics, result.messages);
-            std::vector<assembler::SymbolExtent> sizes;
-            if (!generate(trial, group.program, result.assembly, pending, sizes, &result.usage))
-                return std::nullopt;
-            result.sections = trial.options.group_sections;
-            std::string text = result.assembly.header;
-            if (result.sections) text += group_preamble(*result.sections);
-            text += result.assembly.body;
+                options.group_sections = std::make_shared<GroupSections>(*opt.group_sections);
+            options.inline_group_growth = budget;
+            options.emit = EmitKind::Assembly;
+            options.measure_inline_sizes = true;
+            options.print_inlining = false;
+            options.verbose = false;
+            options.print_machine_after.clear();
+            options.call_interfaces.reset();
+            return options;
+        };
+        const auto assembled_bytes = [&](std::string text, std::span<assembler::SymbolExtent> sizes)
+            -> std::optional<std::uint64_t> {
             SourceManager listings;
             const auto* listing = listings.add("<inline-size>", std::move(text));
             assembler::Options as;
@@ -2169,11 +2161,158 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             Diagnostics quiet(discarded);
             if (!target->integrated_assembler({listing}, *subtarget, as, listings, quiet))
                 return std::nullopt;
-            for (const auto& symbol : sizes) result.bytes += symbol.bytes;
+            std::uint64_t bytes = 0;
+            for (const auto& symbol : sizes) bytes += symbol.bytes;
+            return bytes;
+        };
+        const auto measure = [&](std::uint64_t budget) -> std::optional<Observation> {
+            Observation result;
+            CompilationGroup trial;
+            trial.hir = group.hir;
+            trial.lowered = group.lowered;
+            trial.options = trial_options(budget);
+            Diagnostics pending(diagnostics, result.messages);
+            std::vector<assembler::SymbolExtent> sizes;
+            if (!generate(trial, group.program, result.assembly, pending, sizes, &result.usage))
+                return std::nullopt;
+            result.sections = trial.options.group_sections;
+            std::string text = result.assembly.header;
+            if (result.sections) text += group_preamble(*result.sections);
+            text += result.assembly.body;
+            const auto bytes = assembled_bytes(std::move(text), sizes);
+            if (!bytes) return std::nullopt;
+            result.bytes = *bytes;
             return result;
         };
         const auto requested = *opt.inline_group_growth;
-        auto sample = measure(requested);
+        const auto goal = requested - requested / 32;
+        const auto project = [](long double next, std::uint64_t lower, std::uint64_t upper) {
+            const auto projected = next >= static_cast<long double>(upper)
+                ? upper : static_cast<std::uint64_t>(next);
+            return std::max(lower, projected);
+        };
+        // Price a sparse change with paired native probes. Both sides omit
+        // the same unchanged bodies and use fixed call interfaces. The
+        // resulting delta is only a starting point for the full fit.
+        const auto first_allowance = [&]() -> std::uint64_t {
+            const auto& lowered = *group.lowered;
+            if (lowered.managed.functions.size() < 128 || !opt.function_sections ||
+                !lowered.managed.object_definitions.empty() ||
+                subtarget->object_format() != ObjectFormat::Elf || opt.group_sections)
+                return requested;
+
+            const auto* backend = target_backend_for(*target);
+            auto positive = lowered.managed;
+            auto zero = lowered.managed;
+            auto positive_hir = *group.hir;
+            auto zero_hir = *group.hir;
+            auto positive_options = trial_options(requested);
+            auto zero_options = trial_options(0);
+            positive_options.inline_functions_called_once = false;
+            zero_options.inline_functions_called_once = false;
+            DiagnosticBuffer buffer;
+            Diagnostics quiet(diagnostics, buffer);
+            const auto plan = [&](mir::ManagedModule& module, hir::Module& hir,
+                                  const CompilerOptions& options, mir::InlineBudgetUsage* usage) {
+                for (auto& body : module.functions)
+                    body.interface_registers = backend->interface_registers();
+                module.sample_profile = sample_profile;
+                mir::inline_calls(module, hir, *subtarget, options, quiet, &lowered.data,
+                    [&](const hir::Function& callee) {
+                        return backend->call_transport(hir, *subtarget, options, callee);
+                    }, usage);
+                mir::discard_unreferenced_functions(module, hir, lowered.data);
+            };
+            mir::InlineBudgetUsage usage;
+            plan(positive, positive_hir, positive_options, &usage);
+            // A small batch gives too little evidence to replace the first
+            // full observation with a projection from partial code.
+            if (quiet.errors() || usage.growing_sites < 64) return requested;
+            plan(zero, zero_hir, zero_options, nullptr);
+            if (quiet.errors()) return requested;
+
+            const auto body_count = group.hir->functions.size();
+            std::vector<const mir::ManagedFunction*> floor(body_count);
+            for (const auto& body : zero.functions) floor[body.source.value] = &body;
+            std::vector<bool> changed(body_count);
+            const auto same_site = [](const mir::InlineSite& a, const mir::InlineSite& b) {
+                return a.callee == b.callee && a.parent == b.parent &&
+                       a.location.file == b.location.file && a.location.offset == b.location.offset;
+            };
+            for (const auto& body : positive.functions) {
+                const auto id = body.source.value;
+                changed[id] = !floor[id] ||
+                    !std::ranges::equal(body.inline_sites, floor[id]->inline_sites, same_site);
+            }
+            for (const auto& body : zero.functions)
+                if (!positive.owns(body.source)) changed[body.source.value] = true;
+            const auto changed_count = std::ranges::count(changed, true);
+            if (changed_count == 0 ||
+                static_cast<std::size_t>(changed_count) > lowered.managed.functions.size() / 4)
+                return requested;
+
+            const auto probe = [&](mir::ManagedModule& module, hir::Module& hir,
+                                   CompilerOptions& options) -> std::optional<std::uint64_t> {
+                std::erase_if(module.functions, [&](const mir::ManagedFunction& body) {
+                    if (changed[body.source.value]) return false;
+                    module.definitions.erase(body.source.value);
+                    hir.function(body.source).ownership = hir::BodyOwnership::Discarded;
+                    return true;
+                });
+                if (module.functions.empty()) return 0;
+                options.ipa_ra = false;
+                options.private_abi = false;
+                options.ipa_cp_clone = false;
+                options.debug_info.reset();
+                if (options.jobs != 1) hir.alias_cache_mutex = std::make_shared<std::recursive_mutex>();
+                mir::optimize_after_inlining(module, hir, *subtarget, options, quiet, &lowered.data);
+                if (sample_profile) mir::assign_discriminators(module);
+                if (quiet.errors() ||
+                    !backend->prepare_managed(module, hir, *subtarget, options, quiet))
+                    return std::nullopt;
+                if (target->round_overaligned_locals)
+                    mir::round_overaligned_slots(module, hir, *subtarget);
+                native::DebugFiles files(options, unit_names.size() > 1, false);
+                native::DebugInfo debug(options, hir, module, group.program, *subtarget, files);
+                auto assembly = backend->emit_managed_assembly(
+                    module, hir, *subtarget, options, debug, quiet);
+                if (quiet.errors()) return std::nullopt;
+                std::vector<assembler::SymbolExtent> sizes;
+                for (const auto& body : assembly.functions)
+                    append_extent(hir.function(body.function), body, sizes);
+                // Retain the data definitions, including private literals
+                // referenced by the selected bodies. References to omitted
+                // functions, including aliases, remain relocations.
+                for (auto& entity : hir.functions) entity.alias_target.reset();
+                const mir::AssemblyBundle raw_assembly;
+                const codegen::ModuleView view{hir, lowered.data, module, lowered.raw, raw_assembly};
+                assembly.header += native::emit_module_assembly(
+                    view, std::move(assembly.functions), *subtarget, options, quiet);
+                if (quiet.errors()) return std::nullopt;
+                return assembled_bytes(std::move(assembly.header), sizes);
+            };
+            const auto floor_bytes = probe(zero, zero_hir, zero_options);
+            if (!floor_bytes) return requested;
+            const auto positive_bytes = probe(positive, positive_hir, positive_options);
+            if (!positive_bytes) return requested;
+            const auto growth = *positive_bytes - std::min(*positive_bytes, *floor_bytes);
+            if (growth <= requested &&
+                (!usage.refused_sites || requested - growth <= requested / 16))
+                return requested;
+            // Leave room for growth outside the sampled bodies and for
+            // the call interfaces suppressed in the probe.
+            const auto probe_goal = goal - goal / 8;
+            const auto scale = growth ? static_cast<long double>(probe_goal) / growth : 2;
+            return project(requested * scale, 1, UINT64_MAX);
+        };
+        auto budget = first_allowance();
+        unsigned attempt = 1;
+        auto sample = measure(budget);
+        if (!sample && budget != requested) {
+            ++attempt;
+            budget = requested;
+            sample = measure(budget);
+        }
         if (!sample) return emit();
         const auto publish = [&](Observation& best) {
             if (opt.print_inlining || opt.call_interfaces || !opt.print_machine_after.empty() ||
@@ -2184,16 +2323,16 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             group.lowered.reset();
             return !diagnostics.errors();
         };
-        if (!sample->usage.growing_sites) return publish(*sample);
+        if (!sample->usage.growing_sites && budget == requested) return publish(*sample);
         auto best = measure(0);
-        if (!best) return publish(*sample);
+        if (!best) return budget == requested ? publish(*sample) : emit();
         const auto floor = best->bytes;
-        std::uint64_t lo = 0, lo_growth = 0, budget = requested;
+        std::uint64_t lo = 0, lo_growth = 0;
         std::optional<std::uint64_t> hi;
         std::uint64_t hi_growth = 0;
         // A clone or a loop can make size nonmonotone. Keep a measured fit
         // even if the next observation overshoots or cannot be assembled.
-        for (unsigned attempt = 1; ; ++attempt) {
+        for (;; ++attempt) {
             const auto growth = sample->bytes - std::min(sample->bytes, floor);
             if (growth <= requested) {
                 lo = budget;
@@ -2208,14 +2347,11 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 hi_growth = growth;
             }
             if (attempt == 5 || (hi && *hi - lo <= 1) || lo == UINT64_MAX) break;
-            const auto goal = requested - requested / 32;
             const long double next = hi
                 ? lo + static_cast<long double>(*hi - lo) * (goal - lo_growth) / (hi_growth - lo_growth)
                 : static_cast<long double>(budget) * (growth ? static_cast<long double>(goal) / growth : 2);
             const auto upper = hi ? *hi - 1 : UINT64_MAX;
-            const auto projected = next >= static_cast<long double>(upper)
-                ? upper : static_cast<std::uint64_t>(next);
-            budget = std::max(lo + 1, projected);
+            budget = project(next, lo + 1, upper);
             sample = measure(budget);
             if (!sample) break;
         }
