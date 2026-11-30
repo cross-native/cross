@@ -22,9 +22,7 @@ endfunction()
 
 if(ARCH STREQUAL mips)
     expect_error(mips-unknown-elf MIPS_ENDPOINTS
-        "manual MIPS function-pointer endpoints are not implemented yet")
-    expect_error(mips-unknown-elf MIPS_ADAPTER
-        "manual MIPS result endpoints are not implemented yet")
+        "overlapping MIPS input registers")
 else()
     expect_error(x86_64-unknown-linux-gnu VALUE_CONVERSION
         "a function-pointer value cannot change its callable parameter endpoints, result location, clobbers, and stack cleanup in return")

@@ -893,7 +893,8 @@ fixed registers replace its placements. An `inout` location can name one
 register or separate input and output registers with `"A=>B"`. A register
 output must be writable under the ABI or an explicit `clobber`. Overlapping
 inputs or simultaneous outputs are errors. Unfixed scalar output channels
-keep their ABI pointer transport.
+keep their ABI pointer transport. Indirect calls apply the same rules to the fixed
+endpoints of the pointed-to function type.
 
 A `[[naked]]` function names a register for each parameter and its result,
 binds every local object to a register, and leaves through `$::_jr`,

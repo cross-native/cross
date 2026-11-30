@@ -473,26 +473,22 @@ public:
                                 "data_base '" + base.name + "'");
                     }
                 }
-                const auto manual = [](const std::optional<std::string>& location) {
-                    return location && *location != "auto";
-                };
-                if (signature && signature->variadic && hir::manual_interface(*signature)) {
+                if (signature && hir::manual_interface(*signature)) {
                     if (const auto* abi = find_abi(subtarget.target(), signature->abi)) {
                         (void)detail::classify_signature_layout(hir_module, subtarget, *signature,
                             *abi, {}, &diagnostics, value.location);
                     }
-                }
-                if (signature && !signature->variadic &&
-                    (manual(signature->result_location) ||
-                     std::any_of(signature->parameters.begin(),
-                                 signature->parameters.end(),
-                                 [&](const hir::Parameter& parameter) {
-                                     return manual(parameter.physical_location);
-                                 }))) {
-                    diagnostics.error(
-                        value.location,
-                        "manual MIPS function-pointer endpoints are not "
-                        "implemented yet; use a registered ABI");
+                    for (const auto& base : options.data_bases) {
+                        const auto uses_base = [&](const auto& name) {
+                            return name && names_register(subtarget.target(), *name, base.base);
+                        };
+                        if (uses_base(signature->result_location) ||
+                            std::ranges::any_of(signature->parameters, [&](const auto& p) {
+                                return uses_base(p.physical_location);
+                            }))
+                            diagnostics.error(value.location, "manual MIPS function-pointer endpoint names the "
+                                "base register of data_base '" + base.name + "'");
+                    }
                 }
             }
         }

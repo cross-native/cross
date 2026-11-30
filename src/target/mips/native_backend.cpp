@@ -1479,6 +1479,13 @@ std::optional<std::string_view> planned_output(const hir::Function& entity,
     return std::string_view{entity.dynamic_outputs[index]};
 }
 
+std::optional<std::string_view> call_output(const hir::FunctionSignature& signature,
+    const hir::Function* callee, std::size_t index) {
+    if (callee) return planned_output(*callee, index);
+    return index < signature.parameters.size() ? manual_endpoint(signature.parameters[index], true)
+                                                : std::nullopt;
+}
+
 // Whether a planned function does not read its parameter `index`, which
 // its callers then do not pass.
 bool planned_unread(const hir::Function& entity, std::size_t index) {
@@ -4167,10 +4174,10 @@ private:
                         if (!after.empty()) call_result_types_.emplace(call.defs.front().id, callee->result_type);
                     }
                 }
-                if (call.direct_callee) {
-                    const auto& entity = hir_.function(*call.direct_callee);
-                    for (std::size_t index = 0; index < entity.parameters.size(); ++index) {
-                        const auto channel = planned_output(entity, index);
+                {
+                    const auto* entity = call.direct_callee ? &hir_.function(*call.direct_callee) : nullptr;
+                    for (std::size_t index = 0; index < callee->parameters.size(); ++index) {
+                        const auto channel = call_output(*callee, entity, index);
                         if (!channel) continue;
                         const auto reg = physical_register_id(*channel);
                         if (!reg || definitions >= call.defs.size()) {
@@ -4331,8 +4338,8 @@ private:
                 const auto& arguments = site->second.call.arguments;
                 const auto* callee = call.direct_callee ? &hir_.function(*call.direct_callee) : nullptr;
                 const auto skip = [&](std::size_t index) {
-                    return callee && (planned_unread(*callee, index) ||
-                        (planned_output(*callee, index) && callee->parameters[index].mode == ParameterMode::Out));
+                    return (callee && planned_unread(*callee, index)) ||
+                        (call_output(*signature, callee, index) && signature->parameters[index].mode == ParameterMode::Out);
                 };
                 bool supported = arguments.size() == call.call_argument_types.size();
                 for (std::size_t i = 0; supported && i < arguments.size(); ++i) {
@@ -4410,8 +4417,8 @@ private:
                     counts.push_back(static_cast<std::uint16_t>(pieces.size()));
                     const auto publish = [&](const ValuePiece& piece, std::size_t j) -> machine::Operand {
                         const auto& op = call.operands[range.first + (range.count == 1 ? 0 : j)];
-                        const auto bits = (!callee || !planned_output(*callee, i)) && i < signature->parameters.size() &&
-                            signature->parameters[i].mode != ParameterMode::In
+                        const auto bits = i < signature->parameters.size() && signature->parameters[i].mode != ParameterMode::In &&
+                            !manual_endpoint(signature->parameters[i], true)
                             ? hir_.address_bits : type_bits(hir_, call.call_argument_types[i]);
                         if (record && piece.indirect_value_bits) {
                             auto object = *record;
@@ -5715,6 +5722,8 @@ private:
             result.location = value.location;
             const auto callee =
                 *hir::call_signature(hir_, value.callee, value.call_signature);
+            const auto* entity =
+                value.callee ? &hir_.function(*value.callee) : nullptr;
             result.direct_callee = value.callee;
             result.call_signature = value.call_signature;
             result.must_tail = value.must_tail;
@@ -5772,8 +5781,7 @@ private:
                     result.operands.push_back(register_operand(source));
                     result.uses.push_back(source);
                 } else if (const auto index = result.call_argument_types.size() - 1;
-                           value.callee &&
-                           planned_output(hir_.function(*value.callee), index)) {
+                           call_output(callee, entity, index)) {
                     // A returned cell passes no channel: an `out` one
                     // nothing, an `inout` one its initial word.
                     const auto input = cell_inputs_.find({value.id.value, index});
@@ -5814,9 +5822,8 @@ private:
                 if (has_result(value)) result.defs.push_back(reg(value.id));
             }
             // The cells it returns follow the result, in parameter order.
-            for (std::size_t index = 0; value.callee && index < value.call_arguments.size();
-                 ++index) {
-                if (!planned_output(hir_.function(*value.callee), index)) continue;
+            for (std::size_t index = 0; index < value.call_arguments.size(); ++index) {
+                if (!call_output(callee, entity, index)) continue;
                 const auto copy = cell_definitions_.find({value.id.value, index});
                 const auto type = value.call_arguments[index].type;
                 const auto cell = copy != cell_definitions_.end() ? reg(copy->second) :
@@ -5884,8 +5891,6 @@ private:
                                 physical, machine::i64));
                     }
                 };
-            const auto* entity =
-                value.callee ? &hir_.function(*value.callee) : nullptr;
             if (entity && entity->naked) {
                 // A naked callee writes its clobbers and its interface.
                 for (const auto& parameter : callee.parameters) {
@@ -5947,7 +5952,7 @@ private:
                     }
                 }
             }
-            if (entity && !entity->naked) {
+            if (!entity || !entity->naked) {
                 for (const auto& p : callee.parameters)
                     if (const auto name = manual_endpoint(p, true)) append_clobbers({std::string(*name)});
             }

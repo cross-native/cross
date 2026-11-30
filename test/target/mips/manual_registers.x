@@ -34,6 +34,17 @@ global volatile u32 seed = 13u32;
 }
 #endif
 
+typedef u32 (*transform)(in u32 first "s1", in u32 second, inout u32 total "t4=>t5",
+                         out f32 twice "f6", in f32 scale "f8", in u32 last) -> "t6";
+
+[[noinline]] global u32 invoke(in transform op, inout u32 value, out f32 twice) {
+    return op(value, 32u32, value, twice, 2.5f32, value == 13u32 ? 9u32 : 17u32);
+}
+
+typedef u32 (*increment)(in u32 x "a1") -> "v1";
+[[noinline]] global u32 successor(in u32 x) { return x + 1u32; }
+increment adapted = successor;
+
 struct packet { u64 a; u64 b; u64 c; };
 [[noinline]] global struct packet make(in u32 x "t7", out u32 side "t5") {
     struct packet p;
@@ -41,6 +52,13 @@ struct packet { u64 a; u64 b; u64 c; };
     side = x + 7u32;
     return p;
 }
+typedef struct packet (*maker)(in u32 x "t7", out u32 side "t5");
+[[noinline]] global u32 check_packet(in maker build, in u32 x) {
+    u32 side;
+    struct packet p = build(x, side);
+    return p.a != x + 1u32 || p.b != x + 3u32 || p.c != x + 5u32 || side != x + 7u32;
+}
+
 global u32 test_entry() {
     u32 value = seed;
     f32 twice;
@@ -53,8 +71,12 @@ global u32 test_entry() {
 #if defined(CUSTOM_MODEL)
     if (modeled(seed, 3u32, twice) != 10u32 || twice != 2.5f32) return 4u32;
 #endif
+    value = seed;
+    if (invoke(combine, value, twice) != 19u32 || value != 35u32 || twice != 5.0f32) return 5u32;
+    if (adapted(seed) != 14u32) return 6u32;
     u32 side;
     struct packet p = make(value, side);
     if (p.a != 36u64 || p.b != 38u64 || p.c != 40u64 || side != 42u32) return 9u32;
+    if (check_packet(make, seed)) return 10u32;
     return 0u32;
 }

@@ -64,19 +64,9 @@ global void call(in uptr frame) {
     switch_stack(frame);
 }
 #elif defined(MIPS_ENDPOINTS)
-typedef u32 (*manual_fn)(in u32 a "a1") -> "v1";
+typedef u32 (*manual_fn)(in u32 a "a1", in u32 b);
 
 global u32 call(in manual_fn callback) {
-    return callback(1u32);
-}
-#elif defined(MIPS_ADAPTER)
-typedef u32 (*manual_fn)(in u32 a "a1") -> "v1";
-
-static u32 plain(in u32 a) {
-    return a + 1u32;
-}
-
-global manual_fn adapt() {
-    return plain;
+    return callback(1u32, 2u32);
 }
 #endif
