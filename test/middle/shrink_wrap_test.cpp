@@ -416,6 +416,21 @@ int main() {
                         invalid_components(function).empty(),
                     "overlapping call regions did not share a save and restore") && ok;
     }
+    // A more distant head can tie a local save and restore across a split
+    // and rejoin. Each group keeps its lowest head.
+    {
+        auto function = graph({{1, 7}, {2, 3}, {4}, {4}, {5}, {6}, {7}, {}});
+        clobbering_call(function, 1);
+        clobbering_call(function, 5);
+        terminate(function);
+        save_preserved(function);
+        const std::vector<std::uint64_t> frequency{64, 16, 8, 8, 16, 16, 16, 64};
+        ok = expect(wrap_components_separately(function, frequency, rules()) &&
+                        transfers(function.blocks[1].instructions.front(), FrameOperation::Save) &&
+                        transfers(function.blocks[5].instructions.front(), FrameOperation::Save) &&
+                        invalid_components(function).empty(),
+                    "tied component placements did not keep their lowest heads") && ok;
+    }
     // The same call in a hot loop keeps the save in the prologue:
     // 0 -> 1; 1 -> {2, 3}; 2 calls -> 1; 3 returns.
     {

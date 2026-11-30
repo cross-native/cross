@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <iterator>
+#include <limits>
+#include <ranges>
 #include <set>
 
 namespace cross::native {
@@ -143,6 +145,8 @@ public:
                                      (rules_.is_tail && rules_.is_tail(instruction)));
                             });
         }
+        scratch_.resize(count);
+        if (groups.size() > 1) compute_cost_bounds();
 
         std::vector<Region> regions;
         for (const auto& group : groups) {
@@ -218,26 +222,120 @@ private:
         });
     }
 
+    void compute_cost_bounds() {
+        const auto infinity = std::numeric_limits<std::uint64_t>::max();
+        const auto count = function_.blocks.size();
+        minimum_save_.assign(count, infinity);
+        std::vector<std::uint32_t> pending{function_.entry.value};
+        while (!pending.empty()) {
+            const auto block = pending.back();
+            pending.pop_back();
+            auto& minimum = minimum_save_[block];
+            if (block == frame_head_) minimum = infinity;
+            if (framed_[block] && !facts_[block].back_edge) minimum = std::min(minimum, cost(block));
+            for (const auto child : tree_.children(block)) {
+                minimum_save_[child] = minimum;
+                pending.push_back(child);
+            }
+        }
+
+        // A flow into a block must cross the region's restores before
+        // reaching a return or a block the region cannot contain. Cap a
+        // restorable block's flow by the price of its restore. Any feasible
+        // flow gives a lower bound, so use only forward edges in reverse
+        // postorder and route once in each direction.
+        std::vector<std::uint32_t> order;
+        std::vector<std::size_t> position(count, count);
+        std::vector<std::pair<std::uint32_t, std::size_t>> walk{{frame_head_, 0}};
+        position[frame_head_] = 0;
+        while (!walk.empty()) {
+            auto& [block, next] = walk.back();
+            const auto& succs = function_.blocks[block].successors;
+            if (next == succs.size()) {
+                order.push_back(block);
+                walk.pop_back();
+            } else {
+                const auto succ = succs[next++].value;
+                if (position[succ] != count) continue;
+                position[succ] = 0;
+                walk.emplace_back(succ, 0);
+            }
+        }
+        std::reverse(order.begin(), order.end());
+        for (std::size_t at = 0; at < order.size(); ++at) position[order[at]] = at;
+
+        struct Edge {
+            std::uint32_t block;
+            std::uint64_t flow{};
+        };
+        std::vector<std::vector<Edge>> edges(count);
+        std::vector<std::uint64_t> capacity(count);
+        std::vector<bool> sink(count);
+        for (auto block : order | std::views::reverse) {
+            const auto& value = function_.blocks[block];
+            sink[block] = facts_[block].forbidden ||
+                (value.successors.empty() && !value.instructions.empty() &&
+                 value.instructions.back().kind == InstructionKind::Return);
+            auto& limit = capacity[block];
+            if (sink[block]) {
+                limit = facts_[block].forbidden ? infinity : cost(block);
+                continue;
+            }
+            for (const auto succ : value.successors) {
+                if (position[succ.value] <= position[block]) continue;
+                edges[block].push_back({succ.value});
+                limit += std::min(infinity - limit, capacity[succ.value]);
+            }
+            if (facts_[block].restorable) limit = std::min(limit, cost(block));
+        }
+
+        std::vector<std::uint64_t> received(count);
+        received[frame_head_] = capacity[frame_head_];
+        for (const auto block : order) {
+            auto available = received[block];
+            for (auto& edge : edges[block]) {
+                edge.flow = std::min(available, capacity[edge.block] - received[edge.block]);
+                received[edge.block] += edge.flow;
+                available -= edge.flow;
+            }
+        }
+        // Some flow can strand at a join whose capacity another path used.
+        // Propagate just the flow that made it to a sink back to its sources.
+        minimum_restore_.resize(count);
+        std::vector<std::uint64_t> delivered(count);
+        for (auto block : order | std::views::reverse) {
+            auto total = sink[block] ? received[block] : 0;
+            for (const auto& edge : edges[block]) {
+                const auto kept = std::min(edge.flow, delivered[edge.block]);
+                delivered[edge.block] -= kept;
+                total += kept;
+            }
+            minimum_restore_[block] = delivered[block] = total;
+        }
+    }
+
     // The cheapest region for the group, preferring the lowest head at a tie.
-    std::optional<Region> region_for(const std::vector<std::uint32_t>& group) const {
+    std::optional<Region> region_for(const std::vector<std::uint32_t>& group) {
         auto head = group.front();
         for (const auto block : group) {
             while (!tree_.dominates(head, block)) head = *tree_.immediate_dominator(head);
         }
 
-        const auto count = function_.blocks.size();
-        std::vector<bool> in_slice(count), stays(count);
-        std::vector<std::size_t> member_at(count, count);
+        ++generation_;
         std::vector<std::uint32_t> members, reverse, expand;
         auto common = head;
         std::uint64_t exit_cost = 0;
+        std::uint64_t restore_bound = 0;
         std::size_t entries = 0;
         bool forbidden = false;
-        const auto contains = [&](std::uint32_t block) { return member_at[block] != count; };
+        const auto contains = [&](std::uint32_t block) { return scratch_[block].member == generation_; };
         const auto add_member = [&](std::uint32_t block) {
             if (contains(block)) return;
-            member_at[block] = members.size();
+            auto& state = scratch_[block];
+            state.member = generation_;
+            state.index = members.size();
             members.push_back(block);
+            if (!minimum_restore_.empty()) restore_bound = std::max(restore_bound, minimum_restore_[block]);
             while (!tree_.dominates(common, block)) common = *tree_.immediate_dominator(common);
             forbidden |= facts_[block].forbidden;
 
@@ -249,8 +347,8 @@ private:
                 const auto previous = pred.value;
                 if (!tree_.reachable(previous)) continue;
                 if (!contains(previous)) ++entries;
-                if (stays[previous]) continue;
-                stays[previous] = true;
+                if (scratch_[previous].stays == generation_) continue;
+                scratch_[previous].stays = generation_;
                 if (previous != block && contains(previous) && facts_[previous].restorable) {
                     exit_cost -= cost(previous);
                     expand.push_back(previous);
@@ -259,12 +357,12 @@ private:
             for (const auto successor : facts_[block].entered) {
                 if (successor != block && contains(successor)) --entries;
             }
-            if (stays[block] || !facts_[block].restorable) expand.push_back(block);
+            if (state.stays == generation_ || !facts_[block].restorable) expand.push_back(block);
             else exit_cost += cost(block);
         };
         const auto add_to_slice = [&](std::uint32_t block) {
-            if (in_slice[block]) return;
-            in_slice[block] = true;
+            if (scratch_[block].slice == generation_) return;
+            scratch_[block].slice = generation_;
             reverse.push_back(block);
             add_member(block);
         };
@@ -301,6 +399,10 @@ private:
             }
             const auto parent = tree_.immediate_dominator(head);
             if (head == frame_head_ || !parent) break;
+            if (best && !minimum_save_.empty()) {
+                const auto save = minimum_save_[*parent];
+                if (save >= best->cost || restore_bound >= best->cost - save) break;
+            }
             reverse.push_back(head);
             head = *parent;
         }
@@ -311,7 +413,9 @@ private:
             if (facts_[block].restorable &&
                 std::none_of(function_.blocks[block].successors.begin(),
                              function_.blocks[block].successors.end(),
-                             [&](BlockId succ) { return member_at[succ.value] < best_size; })) {
+                             [&](BlockId succ) {
+                                 return contains(succ.value) && scratch_[succ.value].index < best_size;
+                             })) {
                 best->exits.push_back(block);
             }
         }
@@ -330,7 +434,13 @@ private:
         bool restorable{};
         bool forbidden{};
     };
+    struct BlockState {
+        std::size_t member{}, slice{}, stays{}, index{};
+    };
     std::vector<BlockFacts> facts_;
+    std::vector<BlockState> scratch_;
+    std::size_t generation_{};
+    std::vector<std::uint64_t> minimum_save_, minimum_restore_;
     const Function& function_;
     const Dominance& tree_;
     const std::vector<bool>& framed_;
