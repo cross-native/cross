@@ -107,6 +107,7 @@ int assemble_main(int argc, char** argv) {
         return 1;
     }
     assembler_options.small_data_limit = command.small_data_limit;
+    assembler_options.debug_lines = command.debug_lines;
     // Bare-metal o32 follows the native MIPS BFD convention. The Cross
     // ABI and hosted ELF keep the System V local/global symbol split.
     const bool embedded_o32 = options.target.starts_with("mips") && options.target.ends_with("-elf") &&

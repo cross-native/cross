@@ -1462,6 +1462,7 @@ void MipsTarget::emit_nops(Assembler& as, unsigned count) {
 
 void MipsTarget::emit_word(Assembler& as, std::uint32_t word,
                            const std::optional<PendingFixup>& fixup, Emitted& placed) {
+    if (as.options().debug_lines) as.begin_instruction();
     if (fixup) as.add_fixup(FixupKind{fixup->kind}, fixup->expression, fixup->location);
     as.emit_integer(word, 4);
     const auto& section = as.section(as.current_section());

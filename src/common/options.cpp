@@ -1847,6 +1847,10 @@ bool parse_as_options(int argc, char** argv, CompilerOptions& options,
             command.no_warnings = true;
             continue;
         }
+        if (argument == "-g" || argument == "--gen-debug" || argument == "--gdwarf-2") {
+            command.debug_lines = true;
+            continue;
+        }
         if (argument == "--traditional-format") {
             command.traditional_format = true;
             continue;
@@ -2030,6 +2034,9 @@ void print_as_help() {
   -mprofile=NAME        select a model profile
   -march=CPU, -mipsN    select the CPU or ISA level
   -mabi=NAME            select a registered target ABI (32, 64, eabi, ...)
+  -g, --gdwarf-2        generate DWARF line information for assembly source
+  --traditional-format  use the native embedded MIPS ELF32 layout
+  --trap, --break       select traps or breakpoints for MIPS divide checks
   -G N                  maximum MIPS small common object size (default 8)
   -32, -64              select the o32 or n64 ABI and its ELF class
   -EB, -EL              select big- or little-endian output

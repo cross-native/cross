@@ -894,6 +894,7 @@ public:
         facts.eh_pointer_encoding = 0x1b; // pcrel sdata4
         return facts;
     }
+    unsigned line_instruction_size() const override { return 4; }
     [[nodiscard]] bool hash_comments() const override { return false; }
     [[nodiscard]] std::optional<unsigned> dwarf_register(std::string_view name) const override {
         const auto reg = lookup_register(name);

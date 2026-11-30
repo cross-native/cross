@@ -343,6 +343,11 @@ struct Assembler::Impl {
     static constexpr std::uint8_t prologue_end = 4;
     static constexpr std::uint8_t epilogue_begin = 8;
     bool line_table{};
+    bool source_lines{};
+    SourceLocation debug_location;
+    SourceLocation last_debug_location;
+    void source_row();
+    void emit_assembly_unit(SectionId line_section);
     std::string compilation_directory;
     std::vector<std::string> line_directories;
     std::vector<LineFile> line_files;
@@ -350,6 +355,7 @@ struct Assembler::Impl {
     bool has_all_md5{true};
     std::optional<LineRow> pending_row;
     bool loc_is_stmt{true};
+    unsigned source_line_version{2};
     std::vector<std::pair<SectionId, std::vector<LineRow>>> line_sections;
     std::vector<std::string> file_symbols;
     std::vector<std::uint32_t> file_symbol_order;
@@ -517,6 +523,7 @@ Assembler::Assembler(Target& target, const Options& options,
     : target_(target), options_(options), sources_(sources),
       diagnostics_(diagnostics), object_(target.object()),
       impl_(std::make_unique<Impl>(*this)) {
+    impl_->source_lines = options.debug_lines;
     SectionId text;
     switch (object_.format) {
     case Format::Elf:
@@ -855,6 +862,7 @@ void Assembler::emit_relaxable(std::vector<std::uint8_t> bytes, std::uint32_t of
 }
 
 void Assembler::begin_instruction() {
+    if (impl_->source_lines) impl_->source_row();
     impl_->materialize_row();
     sections_[current_.value].has_instructions = true;
 }
@@ -1354,6 +1362,9 @@ void Assembler::Impl::process_text(std::string_view text, const SourceFile* file
                                    std::optional<SourceLocation> origin) {
     std::size_t start = 0;
     unsigned line = first_line;
+    const auto saved_location = debug_location;
+    const SourceFile* debug_file = file;
+    unsigned logical_line = first_line;
     while (start <= text.size()) {
         auto end = text.find('\n', start);
         if (end == std::string_view::npos) end = text.size();
@@ -1368,12 +1379,37 @@ void Assembler::Impl::process_text(std::string_view text, const SourceFile* file
             location.line = line;
             location.column = 1;
         }
-        process_line(text.substr(start, end - start), location, exact);
-        if (exit_macro && origin) return;
+        auto contents = text.substr(start, end - start);
+        if (source_lines && !origin) {
+            debug_location.file = debug_file;
+            debug_location.line = logical_line++;
+            // A preprocessor linemarker describes the following line.
+            Cursor marker(contents, location);
+            if (!in_block_comment && marker.consume("#")) {
+                marker.consume("line");
+                marker.skip_space();
+                auto rest = marker.rest();
+                unsigned number{};
+                const auto parsed = std::from_chars(rest.data(), rest.data() + rest.size(), number);
+                if (parsed.ec == std::errc{} && parsed.ptr != rest.data() + rest.size() && space(*parsed.ptr)) {
+                    marker.set_position(marker.position() + static_cast<std::size_t>(parsed.ptr - rest.data()));
+                    marker.skip_space();
+                    if (marker.peek() == '"' && marker.rest().find('"', 1) != std::string_view::npos) {
+                        if (auto name = marker.string_literal(as.diagnostics_)) {
+                            debug_file = as.sources_.line_filename(*name);
+                            logical_line = number;
+                        }
+                    }
+                }
+            }
+        }
+        process_line(contents, location, exact);
+        if (exit_macro && origin) break;
         if (end == text.size()) break;
         start = end + 1;
         ++line;
     }
+    debug_location = saved_location;
 }
 
 void Assembler::Impl::process_line(std::string_view line, SourceLocation location,
@@ -3389,6 +3425,14 @@ void Assembler::Impl::file(Statement& statement) {
         file_symbol_order.push_back(static_cast<std::uint32_t>(as.symbols_.size()));
         return;
     }
+    if (source_lines) {
+        // A numbered .file supplies an explicit line table for this unit.
+        source_lines = false;
+        line_files.clear();
+        line_directories.clear();
+        line_sections.clear();
+        pending_row.reset();
+    }
     const auto number = as.parse_absolute(cursor);
     if (!number) return;
     if (*number < 0) {
@@ -3477,6 +3521,30 @@ void Assembler::Impl::file(Statement& statement) {
     track_md5(md5.has_value());
 }
 
+void Assembler::Impl::source_row() {
+    if (!debug_location.file || !debug_location.line ||
+        (last_debug_location.file == debug_location.file && last_debug_location.line == debug_location.line))
+        return;
+    last_debug_location = debug_location;
+    const auto& path = debug_location.file->path;
+    const auto name = path.filename().generic_string();
+    const auto directory = path.parent_path().generic_string();
+    unsigned dir = 0;
+    if (!directory.empty() && directory != ".") {
+        auto it = std::find(line_directories.begin(), line_directories.end(), directory);
+        dir = static_cast<unsigned>(it - line_directories.begin()) + 1;
+        if (it == line_directories.end()) line_directories.push_back(directory);
+    }
+    if (line_files.empty()) line_files.emplace_back();
+    const auto it = std::find_if(line_files.begin() + 1, line_files.end(), [&](const LineFile& file) {
+        return file.directory == dir && file.name == name;
+    });
+    const auto index = static_cast<unsigned>(it - line_files.begin());
+    if (it == line_files.end()) line_files.push_back({name, dir, {}, true});
+    pending_row = LineRow{{}, index, debug_location.line, 0, is_stmt};
+    line_table = true;
+}
+
 void Assembler::Impl::materialize_row() {
     if (!pending_row) return;
     auto row = *pending_row;
@@ -3555,6 +3623,7 @@ void Assembler::Impl::loc(Statement& statement) {
             return;
         }
     }
+    if ((row.flags & (prologue_end | epilogue_begin)) || row.isa) source_line_version = 3;
     line_table = true;
     loc_is_stmt = (row.flags & is_stmt) != 0;
     pending_row = row;
@@ -3999,11 +4068,10 @@ namespace {
 // DWARF line-program parameters shared by GNU as and LLVM MC.
 constexpr int line_base = -5;
 constexpr unsigned line_range = 14;
-constexpr unsigned opcode_base = 13;
 
 void encode_line_advance(std::vector<std::uint8_t>& out, std::int64_t line_delta,
-                         std::uint64_t address_delta, bool end_sequence) {
-    constexpr std::uint64_t max_special_address_delta = (255 - opcode_base) / line_range;
+                         std::uint64_t address_delta, bool end_sequence, unsigned opcode_base) {
+    const std::uint64_t max_special_address_delta = (255 - opcode_base) / line_range;
     if (end_sequence) {
         if (address_delta == max_special_address_delta) {
             out.push_back(8); // DW_LNS_const_add_pc
@@ -4334,10 +4402,17 @@ void Assembler::Impl::emit_line_table() {
     }
     // DWARF 4 uses an empty name to terminate the file list.
     const unsigned version = root_file || std::ranges::any_of(line_files,
-        [](const LineFile& file) { return file.assigned && file.name.empty(); }) ? 5 : 4;
-    const auto facts = as.target_.frame_facts();
+        [](const LineFile& file) { return file.assigned && file.name.empty(); }) ? 5 :
+        as.options_.debug_lines ? source_line_version : 4;
+    const auto opcode_base = version == 2 ? 10U : 13U;
+    const auto minimum = as.options_.debug_lines ? as.target_.line_instruction_size() :
+                                                  as.target_.frame_facts().code_alignment;
     const unsigned address_size = as.object_.elf64 ? 8 : 4;
     const auto id = debug_section(".debug_line");
+    if (as.options_.debug_lines && as.section(id).size) {
+        if (!source_lines) as.error({}, "duplicate .debug_line sections");
+        return;
+    }
     std::optional<SectionId> strings_id;
     std::vector<std::uint8_t> string_bytes;
     std::unordered_map<std::string, std::uint32_t> string_offsets;
@@ -4379,13 +4454,14 @@ void Assembler::Impl::emit_line_table() {
     }
     const auto header_length = out.bytes.size();
     word(0, 4);
-    out.u8(facts.code_alignment);
-    out.u8(1);
+    out.u8(minimum);
+    if (version >= 4) out.u8(1);
     out.u8(1);
     out.u8(static_cast<std::uint8_t>(line_base));
     out.u8(line_range);
     out.u8(opcode_base);
-    for (const unsigned length : {0U, 1U, 1U, 1U, 1U, 0U, 0U, 0U, 1U, 0U, 0U, 1U}) out.u8(length);
+    constexpr unsigned operands[] = {0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1};
+    for (unsigned i = 0; i < opcode_base - 1; ++i) out.u8(operands[i]);
     if (version >= 5) {
         out.u8(1);
         append_uleb(out.bytes, 1);    // DW_LNCT_path
@@ -4431,7 +4507,11 @@ void Assembler::Impl::emit_line_table() {
     }
     as.write_integer(std::span(out.bytes.data() + header_length, 4),
                      out.bytes.size() - header_length - 4);
-    for (const auto& [section_id, rows] : line_sections) {
+    for (auto& [section_id, rows] : line_sections) {
+        if (as.options_.debug_lines && has_subsections)
+            std::stable_sort(rows.begin(), rows.end(), [&](const LineRow& a, const LineRow& b) {
+                return address(as.symbol(a.label)) < address(as.symbol(b.label));
+            });
         unsigned file_number = 1;
         unsigned last_line = 1;
         unsigned column = 0;
@@ -4479,10 +4559,10 @@ void Assembler::Impl::emit_line_table() {
                                       FixupKind{static_cast<std::uint16_t>(address_size)},
                                       as.symbol_reference(row.label, {})});
                 word(0, address_size);
-                encode_line_advance(out.bytes, line_delta, 0, false);
+                encode_line_advance(out.bytes, line_delta, 0, false, opcode_base);
             } else {
                 encode_line_advance(out.bytes, line_delta,
-                                    (here - *previous_address) / facts.code_alignment, false);
+                                    (here - *previous_address) / minimum, false, opcode_base);
             }
             discriminator = 0;
             last_line = row.line;
@@ -4490,8 +4570,7 @@ void Assembler::Impl::emit_line_table() {
         }
         if (previous_address) {
             const auto end = as.sections_[section_id.value].size;
-            encode_line_advance(out.bytes, 0, (end - *previous_address) / facts.code_alignment,
-                                true);
+            encode_line_advance(out.bytes, 0, (end - *previous_address) / minimum, true, opcode_base);
         }
     }
     as.write_integer(std::span(out.bytes.data(), 4), out.bytes.size() - 4);
@@ -4511,6 +4590,91 @@ void Assembler::Impl::emit_line_table() {
         auto& bytes = strings_section.fragments.back().bytes;
         bytes.insert(bytes.end(), string_bytes.begin(), string_bytes.end());
     }
+    if (as.options_.debug_lines && !line_sections.empty()) emit_assembly_unit(id);
+}
+
+// Describe the line table and its code ranges to consumers that locate a
+// line program through its compilation unit (including addr2line).
+void Assembler::Impl::emit_assembly_unit(SectionId line_section) {
+    const unsigned width = as.object_.elf64 ? 8 : 4;
+    const auto info = debug_section(".debug_info");
+    if (as.section(info).size) return; // Source already supplies a CU.
+    const auto abbrev = debug_section(".debug_abbrev");
+    const auto aranges = debug_section(".debug_aranges");
+    const auto strings = as.object_.format == Format::Elf ?
+        as.section(".debug_str", elf::sht_progbits, elf::shf_strings | elf::shf_merge, 1) :
+        debug_section(".debug_str");
+    const bool multi = line_sections.size() > 1;
+    auto reference = [&](SectionId section, unsigned size, bool address, std::uint64_t offset = 0) {
+        auto expr = as.symbol_reference(as.section(section).symbol, {});
+        if (offset) expr = as.binary(Operator::Add, expr, as.constant(static_cast<std::int64_t>(offset), {}));
+        as.add_fixup(address ? FixupKind{static_cast<std::uint16_t>(size)} : fixup::section_offset4, expr, {});
+        as.emit_integer(0, size);
+    };
+    as.push_section(abbrev);
+    as.emit_bytes(std::array<std::uint8_t, 5>{1, 0x11, 0, 0x10, 6}); // compile_unit, stmt_list
+    if (multi) as.emit_bytes(std::array<std::uint8_t, 2>{0x55, 6}); // ranges
+    else as.emit_bytes(std::array<std::uint8_t, 4>{0x11, 1, 0x12, 1}); // low_pc, high_pc
+    as.emit_bytes(std::array<std::uint8_t, 11>{3, 0x0e, 0x1b, 0x0e, 0x25, 0x0e, 0x13, 5, 0, 0, 0});
+    as.pop_section({});
+    as.push_section(info);
+    as.emit_integer(26 + (multi ? 4 : 2 * width), 4);
+    as.emit_integer(2, 2);
+    reference(abbrev, 4, false);
+    as.emit_integer(width, 1);
+    as.emit_integer(1, 1);
+    reference(line_section, 4, false);
+    if (multi) {
+        const auto ranges = debug_section(".debug_ranges");
+        reference(ranges, 4, false);
+        as.push_section(ranges);
+        as.emit_integer(~std::uint64_t{}, width);
+        as.emit_integer(0, width);
+        for (const auto& [code, rows] : line_sections) {
+            reference(code, width, true);
+            reference(code, width, true, as.section(code).size);
+        }
+        as.emit_integer(0, width);
+        as.emit_integer(0, width);
+        as.pop_section({});
+    } else {
+        const auto code = line_sections.front().first;
+        reference(code, width, true);
+        reference(code, width, true, as.section(code).size);
+    }
+    const auto first_file = line_sections.front().second.front().file;
+    const auto& file = first_file ? line_files[first_file] : *root_file;
+    auto filename = file.directory ? std::filesystem::path(line_directories[file.directory - 1]) / file.name :
+                                     std::filesystem::path(file.name);
+    std::error_code error;
+    const auto directory = std::filesystem::current_path(error);
+    for (const auto& value : {filename.generic_string(), directory.generic_string(), std::string("Cross as")}) {
+        as.push_section(strings);
+        const auto symbol = as.temporary_label();
+        as.emit_bytes(std::span(reinterpret_cast<const std::uint8_t*>(value.data()), value.size()));
+        as.emit_integer(0, 1);
+        as.pop_section({});
+        as.add_fixup(fixup::section_offset4, as.symbol_reference(symbol, {}), {});
+        as.emit_integer(0, 4);
+    }
+    as.emit_integer(0x8001, 2); // DW_LANG_Mips_Assembler
+    as.pop_section({});
+    as.push_section(aranges);
+    as.section(aranges).alignment = 2 * width;
+    const unsigned header = 16; // 12 bytes plus padding to the first address pair
+    as.emit_integer(header - 4 + (line_sections.size() + 1) * 2 * width, 4);
+    as.emit_integer(2, 2);
+    reference(info, 4, false);
+    as.emit_integer(width, 1);
+    as.emit_integer(0, 1);
+    as.emit_integer(0, 4);
+    for (const auto& [code, rows] : line_sections) {
+        reference(code, width, true);
+        as.emit_integer(as.section(code).size, width);
+    }
+    as.emit_integer(0, width);
+    as.emit_integer(0, width);
+    as.pop_section({});
 }
 
 // ---------------------------------------------------------------------------

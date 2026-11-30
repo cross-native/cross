@@ -383,6 +383,7 @@ struct AssemblerCommand {
     std::optional<bool> big_endian;
     std::optional<unsigned> address_bits;
     bool fatal_warnings{};
+    bool debug_lines{};
     bool traditional_format{};
     bool mips_trap{};
     bool no_warnings{};

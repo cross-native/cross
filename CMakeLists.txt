@@ -2851,6 +2851,17 @@ if(BUILD_TESTING)
                     -P "${CMAKE_SOURCE_DIR}/test/assembler/iteration_cfi.cmake")
         set_tests_properties(cross_${arch}_assembler_iteration_cfi PROPERTIES
             LABELS "feature.assembler;feature.dwarf;arch.${arch};check.compile")
+        if(arch STREQUAL "mips")
+            set(gnu_prefix mips64-elf)
+        else()
+            set(gnu_prefix ${arch}-linux-gnu)
+        endif()
+        add_test(NAME cross_${arch}_assembler_source_lines
+            COMMAND "${CMAKE_COMMAND}" -DAS=$<TARGET_FILE:cross_as> -DTRIPLE=${arch}-unknown-elf
+                    -DPREFIX=${gnu_prefix} -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${arch}-source-lines/case
+                    -P "${CMAKE_SOURCE_DIR}/test/assembler/source_lines.cmake")
+        set_tests_properties(cross_${arch}_assembler_source_lines PROPERTIES
+            LABELS "feature.assembler;feature.dwarf;arch.${arch};check.compile")
     endforeach()
     add_test(NAME cross_mips_assembler_source_macros
         COMMAND "${CMAKE_COMMAND}" -DAS=$<TARGET_FILE:cross_as>

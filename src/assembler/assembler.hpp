@@ -428,6 +428,7 @@ public:
     // Whether `.file` alone, without `.loc` rows, yields a line table, as in
     // LLVM MC; GNU as writes none.
     [[nodiscard]] virtual bool line_table_without_rows() const { return true; }
+    virtual unsigned line_instruction_size() const { return 1; }
     // The alignment of `.lcomm NAME, SIZE` without an alignment operand.
     [[nodiscard]] virtual std::uint64_t common_alignment(std::uint64_t, bool /*local*/) const {
         return 1;
@@ -515,6 +516,7 @@ struct Options {
     // Directory of the main source for `.include` and `.incbin` lookups.
     std::filesystem::path source_directory;
     bool fatal_warnings{};
+    bool debug_lines{};
     bool traditional_format{};
     bool mips_trap{};
     bool no_warnings{};

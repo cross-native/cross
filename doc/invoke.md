@@ -608,7 +608,11 @@ and DWARF (`.file`, `.loc`, and the `.cfi_*` directives, which produce
 `.irpc name, text` for each character. Both end at `.endr` and substitute
 `\name` in the body. Within a call frame, `.cfi_personality encoding, routine`
 and `.cfi_lsda encoding, table` describe an exception handler and its
-language-specific data. Encoding 255 omits the pointer. A subsection's contents
+language-specific data. Encoding 255 omits the pointer. `as -g` (also `--gdwarf-2`) writes a DWARF line program for assembly
+instructions and a compilation unit describing their code ranges. Macro
+expansions use the invocation line. Preprocessor line markers set the logical
+source position, and numbered `.file` directives select explicit `.loc` rows.
+A subsection's contents
 follow those of the lower-numbered subsections of its section, and `.org`
 counts from the section's start. Data, fill counts, `.org`, symbol
 assignments, and instruction immediates may use label differences that only
