@@ -1308,8 +1308,12 @@ Variable-length arrays use a stable frame base while their storage adjusts
 captured at entry and the current `sp`, respectively. A variable-length
 allocation checks its bound and size and traps on an invalid bound or overflow.
 
+AAPCS64 passes and returns scalar `f128` in Q registers. Its arithmetic,
+comparisons, and numeric conversions expand inline using integer operations.
+Arithmetic rounds to nearest with ties to even and supports gradual underflow.
+
 `cc` reports the following with an error at their source location instead:
-`f80` and `f128` values, floating-point values without the `fp` extension
+`f80` values, `f128` square root, floating-point values without the `fp` extension
 (`-mno-fp`), vectors without the `simd` extension and vectors other than
 64- and 128-bit ones of two or more lanes of up to 64-bit integers, `f32`,
 or `f64` (binary operators promote more than four 8- or 16-bit lanes to

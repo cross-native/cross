@@ -136,6 +136,8 @@ canonicalize_bitwise_operations(ManagedFunction& function,
                                         const hir::Module& hir_module,
                                         const Subtarget& subtarget);
 
+void expand_software_floating(ManagedFunction& function, const hir::Module& module);
+
 // Splits integers wider than the subtarget's selected integer width into
 // operations on halves, in descending rounds, as inline sequences: division and
 // remainder use digit division or a restoring loop. Parameters and call results

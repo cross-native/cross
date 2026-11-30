@@ -97,6 +97,7 @@ private:
 
     unsigned floating_bits(hir::TypeId id) const {
         const auto& type = module_.type(id);
+        if (type.builtin == BuiltinType::F128 && subtarget_.target().architecture == "aarch64") return 128;
         if (type.builtin == BuiltinType::Fptr) return module_.address_bits;
         return type.builtin == BuiltinType::F32 ? 32U
              : type.builtin == BuiltinType::F64 ? 64U : 0U;

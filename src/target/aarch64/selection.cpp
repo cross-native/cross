@@ -229,6 +229,7 @@ public:
         captures_.clear();
         hard_slots_.clear();
         wide_.clear();
+        quad_transfer_.reset();
         floating_bits_.clear();
         aggregates_.clear();
         result_addresses_.clear();
@@ -602,7 +603,7 @@ private:
     std::string_view unsupported_type(hir::TypeId type) const {
         if (is_void(hir_, type) || is_general_scalar(hir_, type) || wide_integer(type)) return {};
         if (is_floating(hir_, type)) {
-            if (!floating_scalar(type)) return type_bits(hir_, type) == 80 ? "f80 values" : "f128 values";
+            if (type_bits(hir_, type) == 80) return "f80 values";
             if (!subtarget_.has_feature("fp")) {
                 return "floating-point values without the fp extension";
             }
@@ -659,6 +660,10 @@ private:
             if (const auto why = unsupported_type(item.type); !why.empty()) {
                 unsupported(item.location, why);
                 continue;
+            }
+            if (is_floating(hir_, item.type) && type_bits(hir_, item.type) == 128 &&
+                !subtarget_.has_feature("simd") && !quad_transfer_) {
+                quad_transfer_ = temporary_slot(16, 16, "$quad.transfer", item.location);
             }
             if (wide_integer(item.type)) {
                 const auto low = new_register(64);
@@ -1955,7 +1960,11 @@ private:
         switch (item.kind) {
         case ValueKind::Parameter: lower_parameter(item); return;
         case ValueKind::ConstantInteger: constant(reg(item.id), item.integer); return;
-        case ValueKind::ConstantFloating: floating_constant(reg(item.id), item.integer); return;
+        case ValueKind::ConstantFloating:
+            if (bits_of(item.id) == 128)
+                literal(reg(item.id), {128, 64, 2, false}, {item.integer, item.integer_high});
+            else floating_constant(reg(item.id), item.integer);
+            return;
         case ValueKind::LabelAddress: lower_label_address(item); return;
         case ValueKind::FunctionAddress:
             symbol_address(reg(item.id),
@@ -2295,6 +2304,33 @@ private:
             const auto source = item.operands.front();
             const bool from_wide = wide_.contains(source.value);
             const bool to_wide = wide_.contains(item.id.value);
+            if (item.cast == mir::CastOperation::Reinterpret && from_wide &&
+                is_floating(hir_, item.type) && bits_of(item.id) == 128) {
+                const auto [low, high] = halves(source);
+                if (quad_transfer_) {
+                    store(low, Address::in_slot(*quad_transfer_), 8);
+                    store(high, Address::in_slot(*quad_transfer_, 8), 8);
+                    load_bytes(reg(item.id), Address::in_slot(*quad_transfer_), 16, false, false);
+                    return;
+                }
+                const auto bottom = new_floating(64);
+                move(bottom, low);
+                define(Opcode::VectorInsert, reg(item.id), {bottom, high}, {1, 64});
+                return;
+            }
+            if (item.cast == mir::CastOperation::Reinterpret && to_wide &&
+                is_floating(hir_, value(source).type) && bits_of(source) == 128) {
+                const auto [low, high] = halves(item.id);
+                if (quad_transfer_) {
+                    store(reg(source), Address::in_slot(*quad_transfer_), 16);
+                    load_bytes(low, Address::in_slot(*quad_transfer_), 8, false, false);
+                    load_bytes(high, Address::in_slot(*quad_transfer_, 8), 8, false, false);
+                    return;
+                }
+                define(Opcode::VectorExtract, low, {reg(source)}, {0, 64});
+                define(Opcode::VectorExtract, high, {reg(source)}, {1, 64});
+                return;
+            }
             if (from_wide && to_wide) {
                 const auto [low, high] = halves(source);
                 const auto [to_low, to_high] = halves(item.id);
@@ -2950,6 +2986,21 @@ private:
             return;
         }
         const auto bytes = (bits_of(data) + 7U) / 8U;
+        if (is_floating(hir_, value(data).type) && bytes == 16) {
+            const auto alignment = access_alignment(item, value(data).type);
+            if (quad_transfer_ && resolved_bool(options_, "m.strict-align") && alignment < 16) {
+                store(reg(data), Address::in_slot(*quad_transfer_), 16);
+                for (unsigned offset : {0U, 8U}) {
+                    const auto half = new_register(64);
+                    load_bytes(half, Address::in_slot(*quad_transfer_, offset), 8, false, false);
+                    store_piece(half, advanced(address, offset, 8), 64, alignment, item.is_volatile_access);
+                }
+                return;
+            }
+            store_vector(reg(data), address, {128, 64, 2, false}, alignment,
+                         item.is_volatile_access);
+            return;
+        }
         if (const auto shape = shape_of(data)) {
             store_vector(reg(data), address, *shape, vector_alignment(item), item.is_volatile_access);
             return;
@@ -2960,6 +3011,20 @@ private:
 
     void load(const mir::ManagedValue& item, Register to, const Address& address,
               unsigned bytes) {
+        if (is_floating(hir_, item.type) && bytes == 16 && resolved_bool(options_, "m.strict-align") &&
+            access_alignment(item, item.type) < bytes) {
+            if (quad_transfer_) {
+                for (unsigned offset : {0U, 8U}) {
+                    const auto half = load_piece(advanced(address, offset, 8), 64,
+                        access_alignment(item, item.type), item.is_volatile_access);
+                    store(half, Address::in_slot(*quad_transfer_, offset), 8);
+                }
+                load_bytes(to, Address::in_slot(*quad_transfer_), 16, false, false);
+                return;
+            }
+            load_vector_split(to, address, {128, 64, 2, false}, item.is_volatile_access);
+            return;
+        }
         if (const auto shape = vector_shape(item.type)) {
             if (resolved_bool(options_, "m.strict-align") && vector_alignment(item) < bytes) {
                 load_vector_split(to, address, *shape, item.is_volatile_access);
@@ -3642,6 +3707,10 @@ private:
             return;
         }
         case IntrinsicOperation::Sqrt:
+            if (bits_of(item.id) == 128) {
+                unsupported(item.location, "f128 square root");
+                return;
+            }
             define(Opcode::Fsqrt, reg(item.id), {reg(item.operands.front())});
             return;
         case IntrinsicOperation::Fabs:
@@ -5914,6 +5983,7 @@ private:
     // The frame slot of each record or array value.
     std::unordered_map<std::uint32_t, machine::StackSlotId> aggregates_;
     // The incoming addresses of the function's result in memory.
+    std::optional<machine::StackSlotId> quad_transfer_;
     std::vector<std::pair<Register, const ValuePiece*>> result_addresses_;
     // Slot addresses that the entry computes, after its captures.
     std::unordered_map<std::uint32_t, Register> entry_addresses_;

@@ -30783,6 +30783,8 @@ void optimize(ManagedModule& module, hir::Module& hir_context,
                                              subtarget.selected_integer_bits() + 1);
             refresh_debug_bindings(function);
         }
+        if (subtarget.target().architecture == "aarch64")
+            expand_software_floating(function, hir_context);
         (void)expand_wide_integers(function, hir_context, subtarget, diagnostics, options);
         refresh_debug_bindings(function);
     }

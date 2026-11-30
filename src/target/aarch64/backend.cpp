@@ -590,6 +590,37 @@ public:
         }
     }
 
+    // FP-only A64 can load and store Q registers. A general Q-to-Q move
+    // requires SIMD. Route surviving copies (including PHI copies) through
+    // the same aligned slot as integer representation transfers.
+    static void lower_quad_copies(machine::Function& function) {
+        const auto slot = std::ranges::find(function.stack_slots, "$quad.transfer", &machine::StackSlot::name);
+        if (slot == function.stack_slots.end()) return;
+        const machine::StackSlotOperand memory{slot->id, 0, {128}};
+        for (auto& block : function.blocks) {
+            std::vector<machine::Instruction> code;
+            for (auto& inst : block.instructions) {
+                if (inst.kind == machine::InstructionKind::Copy && inst.defs.size() == 1 &&
+                    inst.uses.size() == 1 && inst.operands.empty() && inst.defs[0].mode.bits == 128) {
+                    auto save = inst;
+                    save.kind = machine::InstructionKind::Target;
+                    save.opcode = Opcode::Store128;
+                    save.operands = {machine::RegisterOperand{inst.uses[0]}, memory};
+                    save.defs.clear();
+                    save.may_store = true;
+                    code.push_back(std::move(save));
+                    inst.kind = machine::InstructionKind::Target;
+                    inst.opcode = Opcode::Load128;
+                    inst.operands = {memory};
+                    inst.uses.clear();
+                    inst.may_load = true;
+                }
+                code.push_back(std::move(inst));
+            }
+            block.instructions.swap(code);
+        }
+    }
+
     bool finalize_machine(machine::Module& module, const hir::Module& hir_module,
                           const Subtarget& subtarget, const CompilerOptions& options,
                           Diagnostics& diagnostics) const override {
@@ -635,6 +666,7 @@ public:
                         }
                         return code;
                     }, diagnostics)) return false;
+            if (!subtarget.has_feature("simd")) lower_quad_copies(function);
             (void)mark_frame_accesses(function, *abi_model(function.abi), options, diagnostics);
             optimize_allocated(function, options);
             native::settle_resolved_locations(function);

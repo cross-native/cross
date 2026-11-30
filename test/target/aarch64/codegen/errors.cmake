@@ -37,10 +37,6 @@ function(unsupported name line column message source)
     endforeach()
 endfunction()
 
-unsupported(f128 1 26 "${prefix} f128 values" "global f128 copy(in f128 x) {
-    return x;
-}
-")
 unsupported(f80 2 16 "${prefix} f80 values" "global f64 round(in f64 x) {
     f80 wide = x;
     return wide;

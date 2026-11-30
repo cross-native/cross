@@ -238,6 +238,7 @@ add_library(cross_middle
     src/middle/mir_ranges.cpp
     src/middle/mir_transform.cpp
     src/middle/mir_wide.cpp
+    src/middle/mir_soft_float.cpp
     src/middle/shrink_wrap.cpp
 )
 target_link_libraries(cross_middle PUBLIC cross_frontend cross_targets)
@@ -6930,7 +6931,7 @@ if(BUILD_TESTING)
             LABELS "check.codegen;check.runtime;arch.aarch64;backend.native;feature.calls;feature.optimization;endian.little;opt.O2"
             SKIP_REGULAR_EXPRESSION "skipping: qemu")
     endforeach()
-    foreach(runtime_case calls memory control bits noreturn records vla)
+    foreach(runtime_case calls memory control bits noreturn records vla quad)
         foreach(runtime_level O0 O2)
             add_test(NAME cross_aarch64_codegen_${runtime_case}_${runtime_level}
                 COMMAND "${CMAKE_COMMAND}"
@@ -6955,6 +6956,8 @@ if(BUILD_TESTING)
                  APPEND PROPERTY LABELS "feature.intrinsics")
     set_property(TEST cross_aarch64_codegen_noreturn_O0 cross_aarch64_codegen_noreturn_O2
                  APPEND PROPERTY LABELS "feature.frame;feature.calls")
+    set_property(TEST cross_aarch64_codegen_quad_O0 cross_aarch64_codegen_quad_O2
+                 APPEND PROPERTY LABELS "feature.floating;feature.abi")
     set_property(TEST cross_aarch64_codegen_records_O0 cross_aarch64_codegen_records_O2
                  APPEND PROPERTY LABELS "feature.abi;feature.calls;feature.records;feature.array")
     foreach(variant pic linux unwind record)
