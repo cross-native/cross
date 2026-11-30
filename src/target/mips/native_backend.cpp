@@ -11274,15 +11274,10 @@ private:
                 cells.push_back(*homes[id]);
             }
         if (cells.empty()) return;
+        const auto storage = machine::frame_slot_alias_roots(function, function.stack_slots.size());
         std::vector<std::vector<unsigned>> aliases(function.stack_slots.size());
-        for (const auto& slot : function.stack_slots) {
-            if (slot.elided || slot.kind != machine::StackSlotKind::Spill) continue;
-            for (unsigned i = 0; i < cells.size(); ++i) {
-                const auto& cell = function.stack_slots[cells[i].value];
-                if (slot.id == cell.id || (cell.frame_color && cell.frame_color == slot.frame_color))
-                    aliases[slot.id.value].push_back(i);
-            }
-        }
+        for (unsigned i = 0; i < cells.size(); ++i)
+            aliases[storage[cells[i].value]].push_back(i);
         const auto apply = [&](const machine::Block& block, native::DenseSet stored, bool check) {
             for (const auto& op : block.instructions) {
                 const auto* field = op.operands.empty() ? nullptr :
@@ -11306,7 +11301,9 @@ private:
                     }
                 }
                 if (!op.may_store || !field) continue;
-                for (auto i : aliases[field->slot.value]) stored.erase(i);
+                const auto& slot = function.stack_slots[field->slot.value];
+                if (!slot.elided && slot.kind == machine::StackSlotKind::Spill)
+                    for (auto i : aliases[storage[slot.id.value]]) stored.erase(i);
                 if ((op.opcode != Opcode::Store && op.opcode != Opcode::Fstore) || op.uses.size() != 1 ||
                     op.uses.front().kind != machine::RegisterKind::Virtual) continue;
                 const auto value = op.uses.front();

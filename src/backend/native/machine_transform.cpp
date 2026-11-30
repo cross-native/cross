@@ -1812,45 +1812,75 @@ bool sink_past_calls(machine::Function& function,
     for (std::size_t b = 0; b < function.blocks.size(); ++b) {
         auto& block = function.blocks[b];
         auto& code = block.instructions;
-        for (std::size_t call = 0; call < code.size(); ++call) {
-            if (code[call].kind != machine::InstructionKind::Call) continue;
-            LiveSet after;
-            walk_liveness(block, live.blocks[b], virtual_id, policy.is_phi,
-                [&](std::size_t index, const LiveSet&, const LiveSet& out) {
-                    if (index == call) after = out;
-                });
-            // What the instructions that stay before the call read, the
-            // call included.
-            LiveSet read;
-            const auto note = [&](const machine::Instruction& instruction) {
-                for (const auto use : instruction.uses) {
-                    if (const auto id = virtual_id(use)) read.insert(*id);
-                }
+        if (std::ranges::none_of(code, [](const auto& instruction) {
+                return instruction.kind == machine::InstructionKind::Call;
+            })) continue;
+        // Moves across an earlier call end before the next call. Its
+        // position and the set live after it are therefore still valid.
+        std::vector<std::pair<std::size_t, LiveSet>> calls;
+        walk_liveness(block, live.blocks[b], virtual_id, policy.is_phi,
+            [&](std::size_t index, const LiveSet&, const LiveSet& out) {
+                if (code[index].kind == machine::InstructionKind::Call)
+                    calls.emplace_back(index, out);
+            });
+        struct Positions {
+            std::set<std::size_t> definitions, reads;
+        };
+        std::unordered_map<std::size_t, Positions> positions;
+        const auto index_instruction = [&](std::size_t at, bool insert) {
+            const auto& instruction = code[at];
+            const auto update = [&](auto& entries) {
+                if (insert) entries.insert(at);
+                else entries.erase(at);
             };
-            note(code[call]);
-            std::vector<std::size_t> moved;
-            for (std::size_t index = call; index-- > 0;) {
-                const auto& instruction = code[index];
-                if (policy.is_phi(instruction)) break;
-                const auto definition = instruction.defs.size() == 1
-                    ? virtual_id(instruction.defs.front()) : std::nullopt;
-                const bool movable = definition && policy.is_movable(instruction) &&
-                    !read.contains(*definition) && after.contains(*definition) &&
-                    std::all_of(instruction.uses.begin(), instruction.uses.end(),
-                        [&](machine::Register use) {
-                            const auto id = virtual_id(use);
-                            return id && after.contains(*id);
-                        });
-                if (movable) moved.push_back(index);
-                else note(instruction);
+            for (auto use : instruction.uses)
+                if (const auto id = virtual_id(use)) update(positions[*id].reads);
+            if (instruction.defs.size() == 1 && policy.is_movable(instruction)) {
+                if (const auto id = virtual_id(instruction.defs.front()))
+                    update(positions[*id].definitions);
             }
-            if (moved.empty()) continue;
-            std::vector<machine::Instruction> sunk;
-            for (auto index = moved.rbegin(); index != moved.rend(); ++index) {
-                sunk.push_back(std::move(code[*index]));
+        };
+        std::vector<std::size_t> phis;
+        for (std::size_t at = 0; at < code.size(); ++at) {
+            if (policy.is_phi(code[at])) phis.push_back(at);
+            index_instruction(at, true);
+        }
+        std::vector<bool> moved(code.size());
+        for (auto site = calls.rbegin(); site != calls.rend(); ++site) {
+            const auto& [call, after] = *site;
+            const auto phi = std::lower_bound(phis.begin(), phis.end(), call);
+            const auto begin = phi == phis.begin() ? 0 : *std::prev(phi) + 1;
+            std::vector<std::size_t> candidates;
+            after.each([&](std::size_t value) {
+                const auto found = positions.find(value);
+                if (found == positions.end()) return;
+                const auto& definitions = found->second.definitions;
+                const auto end = definitions.lower_bound(call);
+                for (auto at = end; at != definitions.begin();) {
+                    if (*--at < begin) break;
+                    candidates.push_back(*at);
+                }
+            });
+            std::sort(candidates.rbegin(), candidates.rend());
+            std::size_t first = call, count = 0;
+            for (const auto at : candidates) {
+                const auto& instruction = code[at];
+                if (!std::ranges::all_of(instruction.uses, [&](auto use) {
+                        const auto id = virtual_id(use);
+                        return id && after.contains(*id);
+                    })) continue;
+
+                // A read after this definition blocks sinking, except when
+                // the reader itself is moving past this call.
+                const auto& reads = positions.at(instruction.defs.front().id).reads;
+                auto read = reads.upper_bound(call);
+                while (read != reads.begin() && moved[*std::prev(read)]) --read;
+                if (read != reads.begin() && *std::prev(read) > at) continue;
+                moved[at] = true;
+                first = at;
+                ++count;
             }
-            for (const auto index : moved) code.erase(code.begin() + static_cast<std::ptrdiff_t>(index));
-            call -= moved.size();
+            if (count == 0) continue;
             // Finish capturing fixed call results before inserting work.
             // This keeps their live ranges short and the sunk work in the
             // same scheduling region as the rest of its consumers.
@@ -1863,9 +1893,21 @@ bool sink_past_calls(machine::Function& function,
                         code[call].defs.end()) break;
                 ++insertion;
             }
-            code.insert(code.begin() + static_cast<std::ptrdiff_t>(insertion),
-                        std::make_move_iterator(sunk.begin()),
-                        std::make_move_iterator(sunk.end()));
+            std::vector<machine::Instruction> sunk;
+            sunk.reserve(count);
+            auto write = first;
+            for (auto at = first; at < insertion; ++at) {
+                index_instruction(at, false);
+                if (moved[at]) {
+                    sunk.push_back(std::move(code[at]));
+                    moved[at] = false;
+                } else {
+                    if (write != at) code[write] = std::move(code[at]);
+                    ++write;
+                }
+            }
+            std::move(sunk.begin(), sunk.end(), code.begin() + static_cast<std::ptrdiff_t>(write));
+            for (auto at = first; at < insertion; ++at) index_instruction(at, true);
             changed = true;
         }
     }
