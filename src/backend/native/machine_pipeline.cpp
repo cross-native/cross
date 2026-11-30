@@ -10,7 +10,9 @@
 
 namespace cross::native {
 
-mir::ManagedAssembly run_machine_pipeline(
+namespace {
+
+mir::ManagedAssembly select_and_emit(
     const TargetBackend& backend, mir::ManagedModule& managed_module,
     hir::Module& hir_module, const Subtarget& subtarget,
     const CompilerOptions& options, DebugInfo& debug,
@@ -36,6 +38,20 @@ mir::ManagedAssembly run_machine_pipeline(
     return backend.emit_machine_assembly_with_debug(
         module, managed_module, hir_module, subtarget, options, debug,
         diagnostics);
+}
+
+} // namespace
+
+mir::ManagedAssembly run_machine_pipeline(
+    const TargetBackend& backend, mir::ManagedModule& managed_module,
+    hir::Module& hir_module, const Subtarget& subtarget,
+    const CompilerOptions& options, DebugInfo& debug, Diagnostics& diagnostics) {
+    DiagnosticBuffer buffer;
+    Diagnostics selection(diagnostics, buffer);
+    auto assembly = select_and_emit(backend, managed_module, hir_module, subtarget,
+                                    options, debug, selection);
+    buffer.replay(diagnostics, DiagnosticBuffer::Errors::OncePerLocation);
+    return assembly;
 }
 
 } // namespace cross::native

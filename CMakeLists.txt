@@ -11137,6 +11137,14 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/vector_packed_operations.cmake")
     set_tests_properties(cross_vector_packed_operations_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;middle;backend.native;feature.optimization;feature.vector;opt.O2")
+    add_test(NAME cross_mips_selection_diagnostics
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/selection_diagnostics.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-selection-diagnostics.s
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/selection_diagnostics.cmake")
+    set_tests_properties(cross_mips_selection_diagnostics PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;isa.r3000;opt.O0;opt.O3")
     # Stores into local unions and records that nothing observes.
     foreach(store_level O0 O1 O2 O3 Os)
         add_test(NAME cross_runtime_dead_local_stores_${store_level}

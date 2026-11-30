@@ -70,7 +70,8 @@ class Diagnostics;
 
 class DiagnosticBuffer {
 public:
-    void replay(Diagnostics& diagnostics) const;
+    enum class Errors { All, OncePerLocation };
+    void replay(Diagnostics& diagnostics, Errors errors = Errors::All) const;
 
 private:
     friend class Diagnostics;

@@ -60,8 +60,16 @@ Diagnostics::Diagnostics(std::ostream& stream, std::string_view tool)
 Diagnostics::Diagnostics(const Diagnostics& parent, DiagnosticBuffer& buffer)
     : stream_(parent.stream_), buffer_(&buffer), tool_(parent.tool_), policy_(parent.policy_) {}
 
-void DiagnosticBuffer::replay(Diagnostics& diagnostics) const {
+void DiagnosticBuffer::replay(Diagnostics& diagnostics, Errors errors) const {
+    std::set<std::tuple<const SourceFile*, std::size_t, std::string_view>> seen;
+    bool suppress_notes = false;
     for (const auto& report : reports_) {
+        if (report.level != DiagnosticLevel::Note) {
+            suppress_notes = errors == Errors::OncePerLocation &&
+                report.level == DiagnosticLevel::Error && report.location.valid() &&
+                !seen.emplace(report.location.file, report.location.offset, report.message).second;
+        }
+        if (suppress_notes) continue;
         if (report.warning) diagnostics.warning(*report.warning, report.location, report.message);
         else if (report.command_note) diagnostics.command_note(report.message);
         else if (!report.file_position.empty()) diagnostics.file_error(report.file_position, report.message);
