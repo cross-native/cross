@@ -607,7 +607,7 @@ abi "a" {
 ]=])
 set(record_fields "ABI variadic state fields are required by, and only valid for, a record_address state")
 set(record_shape "ABI variadic record_address state requires a pointer type and takes no cursor, base, stride, limit, or llvm_va_list_offset")
-set(record_members "ABI variadic state 'list' fields must name other states once, none of kind record_address")
+set(record_members "ABI variadic state 'list' fields must each name a distinct non-record state available under the same features")
 function(expect_record_rejected label message state)
     expect_rejected(${label} 12 "${message}" "${record_abi_head}    ${state}\n}\n")
 endfunction()

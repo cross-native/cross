@@ -2035,7 +2035,12 @@ private:
                             selected_abi->variadic_states.begin(),
                             selected_abi->variadic_states.end(),
                             [&](const AbiVariadicState& candidate) {
-                                return candidate.canonical_name == declaration.state;
+                                const auto enabled = [&](const std::string& feature) {
+                                    return resolved_target_feature(options_, feature);
+                                };
+                                return candidate.canonical_name == declaration.state &&
+                                       std::ranges::all_of(candidate.required_features, enabled) &&
+                                       std::ranges::none_of(candidate.forbidden_features, enabled);
                             });
                         if (state == selected_abi->variadic_states.end()) {
                             diagnostics_.error(

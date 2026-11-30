@@ -327,3 +327,45 @@ expect_model_error(feature-conflict
 expect_model_error(feature-fact
     "feature-fact[.]y:6: error: ABI feature 'allegrex' is a CPU fact that options cannot select"
     feature_fact 32 "features = [\"allegrex\"];")
+
+# The same binding name selects distinct user-defined states at compile time.
+set(state_model "${OUTPUT}/feature-state.y")
+string(REPLACE "    rule \"integer\" {" "    variadic_supported = true;
+    variadic_state \"token\" {
+        type = \"u32\";
+        kind = \"cursor_offset\";
+        base = 31;
+        requires_features = [\"hard-float\"];
+    }
+    variadic_state \"token\" {
+        type = \"u32\";
+        kind = \"cursor_offset\";
+        base = 53;
+        forbids_features = [\"hard-float\"];
+    }
+    rule \"integer\" {" state_text "${follow_text}")
+file(WRITE "${state_model}" "${state_text}")
+set(state_source "${OUTPUT}/feature-state.x")
+file(WRITE "${state_source}" [=[
+[[variadic(u32 token "token")]]
+global u32 lookup(in u32 named, ...) { return token; }
+]=])
+foreach(float hard soft)
+    execute_process(
+        COMMAND "${CC}" "--model=${state_model}" -S -O2 -target mips-unknown-elf
+                -march=vr4300 -mabi=user_follow -m${float}-float
+                "${state_source}" -o "${OUTPUT}/${float}-state.s"
+        RESULT_VARIABLE status ERROR_VARIABLE error)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "custom ${float}-float state failed\n${error}")
+    endif()
+    file(READ "${OUTPUT}/${float}-state.s" state_assembly)
+    if(float STREQUAL hard)
+        set(expected 31)
+    else()
+        set(expected 53)
+    endif()
+    if(NOT state_assembly MATCHES "[\t ]li[\t ]+[$]v0,${expected}\n")
+        message(FATAL_ERROR "wrong custom ${float}-float state\n${state_assembly}")
+    endif()
+endforeach()

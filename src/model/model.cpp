@@ -2273,21 +2273,22 @@ private:
             result.rules.push_back(std::move(rule));
         }
 
-        std::unordered_set<std::string> variadic_state_names;
         for (const auto& block : blocks.variadic_states) {
-            if (!variadic_state_names.insert(block.name).second) {
-                fail(block.line, "duplicate ABI variadic state '" +
-                                     block.name + "'");
-                return std::nullopt;
-            }
             if (!known_properties(
                     block.properties,
                     {"type", "kind", "cursor", "base", "stride", "limit",
-                     "alignment", "llvm_va_list_offset", "fields"})) {
+                     "alignment", "llvm_va_list_offset", "fields",
+                     "requires_features", "forbids_features"})) {
                 return std::nullopt;
             }
             AbiVariadicState state;
             state.canonical_name = block.name;
+            state.required_features =
+                list_property(block.properties, "requires_features").value_or(
+                    std::vector<std::string>{});
+            state.forbidden_features =
+                list_property(block.properties, "forbids_features").value_or(
+                    std::vector<std::string>{});
             const auto type = text_property(block.properties, "type", block.line);
             const auto kind = text_property(block.properties, "kind", block.line);
             if (!type || type->empty() || !kind || !error_.empty()) {
@@ -2565,15 +2566,22 @@ private:
                 const auto field = std::find_if(
                     abi.variadic_states.begin(), abi.variadic_states.end(),
                     [&](const AbiVariadicState& candidate) {
-                        return candidate.canonical_name == name;
+                        const auto includes = [](const auto& features, const auto& needed) {
+                            return std::ranges::all_of(needed, [&](const auto& feature) {
+                                return std::ranges::find(features, feature) != features.end();
+                            });
+                        };
+                        return candidate.canonical_name == name &&
+                               includes(state.required_features, candidate.required_features) &&
+                               includes(state.forbidden_features, candidate.forbidden_features);
                     });
                 if (field == abi.variadic_states.end() ||
                     field->kind == AbiVariadicStateKind::RecordAddress ||
                     std::count(state.field_names.begin(),
                                state.field_names.end(), name) > 1) {
                     fail(line, "ABI variadic state '" + state.canonical_name +
-                                   "' fields must name other states once, "
-                                   "none of kind record_address");
+                                   "' fields must each name a distinct non-record state "
+                                   "available under the same features");
                     return false;
                 }
                 const auto [size, field_alignment] = *variadic_state_layout(
@@ -2700,39 +2708,40 @@ private:
         std::unordered_set<std::string_view> slot_cursors;
         bool needs_argument_stack{};
         bool needs_result_stack{};
-        for (std::size_t index = 0; index < abi.rules.size(); ++index) {
-            const auto& rule = abi.rules[index];
-            const auto rule_line = blocks.rules[index].line;
-            const auto rule_model =
-                model + " rule '" + rule.canonical_name + "'";
+        const auto validate_features = [&](const auto& item, const std::string& description,
+                                           unsigned line) {
             for (const auto* features :
-                 {&rule.required_features, &rule.forbidden_features}) {
+                 {&item.required_features, &item.forbidden_features}) {
                 for (const auto& feature : *features) {
                     if (target_extension(target, feature)) continue;
-                    fail(rule_line, rule_model + " names unknown " +
+                    fail(line, description + " names unknown " +
                                         std::string(target.architecture) +
                                         " feature '" + feature + "'");
                     return false;
                 }
             }
             std::unordered_set<std::string_view> required_features;
-            for (const auto& feature : rule.required_features) {
+            for (const auto& feature : item.required_features) {
                 if (!required_features.insert(feature).second) {
-                    fail(rule_line,
-                         rule_model + " contains a duplicate required feature");
+                    fail(line, description + " contains a duplicate required feature");
                     return false;
                 }
             }
             std::unordered_set<std::string_view> forbidden_features;
-            for (const auto& feature : rule.forbidden_features) {
+            for (const auto& feature : item.forbidden_features) {
                 if (!forbidden_features.insert(feature).second ||
                     required_features.contains(feature)) {
-                    fail(rule_line,
-                         rule_model + " contains a duplicate or "
-                                      "contradictory forbidden feature");
+                    fail(line, description + " contains a duplicate or contradictory forbidden feature");
                     return false;
                 }
             }
+            return true;
+        };
+        for (std::size_t index = 0; index < abi.rules.size(); ++index) {
+            const auto& rule = abi.rules[index];
+            const auto rule_line = blocks.rules[index].line;
+            const auto rule_model = model + " rule '" + rule.canonical_name + "'";
+            if (!validate_features(rule, rule_model, rule_line)) return false;
             const bool needs_bank =
                 rule.action == AbiRuleAction::Direct ||
                 rule.action == AbiRuleAction::Split ||
@@ -3065,6 +3074,23 @@ private:
         for (std::size_t index = 0; index < abi.variadic_states.size();
              ++index) {
             const auto& state = abi.variadic_states[index];
+            const auto line = blocks.variadic_states[index].line;
+            if (!validate_features(state, model + " variadic state '" + state.canonical_name + "'", line))
+                return false;
+            const auto disjoint = [](const auto& lhs, const auto& rhs) {
+                return std::ranges::any_of(lhs.required_features, [&](const auto& feature) {
+                    return std::ranges::find(rhs.forbidden_features, feature) !=
+                           rhs.forbidden_features.end();
+                });
+            };
+            for (const auto& previous : std::span(abi.variadic_states).first(index)) {
+                if (previous.canonical_name == state.canonical_name &&
+                    !disjoint(previous, state) && !disjoint(state, previous)) {
+                    fail(line, "duplicate ABI variadic state '" + state.canonical_name +
+                               "' with overlapping features");
+                    return false;
+                }
+            }
             if ((!state.cursor.empty() && !cursor_known(state.cursor)) ||
                 (state.kind == AbiVariadicStateKind::RegisterSaveAddress &&
                  abi.variadic_save_banks.empty()) ||

@@ -1008,6 +1008,34 @@ abi "eabi32" {
         base = 32;
     }
 
+    variadic_state "va_list" {
+        type = "void*";
+        kind = "record_address";
+        requires_features = ["hard-float"];
+        forbids_features = ["single-float"];
+        fields = ["overflow_arg_area", "gpr_top", "fpr_top", "gpr_offset", "fpr_offset"];
+    }
+
+    variadic_state "va_list" {
+        type = "void*";
+        kind = "cursor_address";
+        forbids_features = ["hard-float"];
+        cursor = "integer";
+        base = -32;
+        stride = 4;
+        llvm_va_list_offset = 0;
+    }
+
+    variadic_state "va_list" {
+        type = "void*";
+        kind = "cursor_address";
+        requires_features = ["hard-float", "single-float"];
+        cursor = "integer";
+        base = -32;
+        stride = 4;
+        llvm_va_list_offset = 0;
+    }
+
     variadic_state "gpr_offset" {
         type = "u8";
         kind = "cursor_offset";

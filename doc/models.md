@@ -817,6 +817,13 @@ a `variadic_state` block of the function's ABI:
 | `alignment` | integer | `1` | no |
 | `llvm_va_list_offset` | integer | none | no |
 | `fields` | list | none | see below |
+| `requires_features` | list of texts | empty | no |
+| `forbids_features` | list of texts | empty | no |
+
+A binding selects the state whose required features are all enabled and
+whose forbidden features are all disabled. Blocks with the same name must
+have disjoint feature predicates. A record state must require or forbid
+every feature that each referenced field state requires or forbids.
 
 With `n` the number of positions of `cursor` that the named arguments use,
 but no more than `limit`, or 0 without `cursor`, the kinds are:
@@ -840,16 +847,18 @@ has neither `stride` nor `limit`; `base` and `stride` may be negative.
 which names in it other states of the entry, each once and none of kind
 `"record_address"`; such a state has a pointer `type` and none of
 `cursor`, `base`, `stride`, `limit`, and `llvm_va_list_offset`. The shipped
-C ABIs other than `eabi32` define a state `va_list` that holds the value C
-passes for a `va_list` argument: in `sysv_abi` a `"record_address"` state
+C ABIs define a state `va_list` that exposes the argument list: in `sysv_abi` a `"record_address"` state
 of `gp_offset`, `fp_offset`, `overflow_arg_area`, and `reg_save_area`, the
 address of a `__va_list_tag`, and in `ms_abi`, `o32`, and `n64` the address
-of the next argument slot.
+of the next argument slot. In MIPS EABI32 it is the address of the next
+argument slot without a double-precision FPU, or the address of a record
+containing `overflow_arg_area`, `gpr_top`, `fpr_top`, `gpr_offset`, and
+`fpr_offset` with one.
 `cursor` names a cursor, which need not be the name of a bank. `alignment`
 is a power of two. `type` is the exact Cross scalar or pointer type, without
 qualifiers, that the binding must have: typedefs and generic arguments are
-resolved first, and no conversion applies. State names, and the names of a
-definition's bindings, must be unique. A definition without bindings
+resolved first, and no conversion applies. The names of a definition's
+bindings must be unique. A definition without bindings
 reserves no storage for them.
 
 `-emit-llvm` describes the `llvm.va_start` area with

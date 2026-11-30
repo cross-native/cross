@@ -97,23 +97,8 @@ global u32 walk(in const u8 *format, in struct va_record list) {
     return 0u32;
 }
 
-#define LIST_STATES variadic(void *overflow "overflow_arg_area", void *gpr_top "gpr_top", void *fpr_top "fpr_top", u8 gpr_offset "gpr_offset", u8 fpr_offset "fpr_offset")
-#define LIST_ARGUMENT make_list(overflow, gpr_top, fpr_top, gpr_offset, fpr_offset)
-
-[[runtime_only, noinline]]
-global struct va_record make_list(in void *overflow, in void *gpr_top,
-                                  in void *fpr_top, in u8 gpr_offset,
-                                  in u8 fpr_offset) {
-    struct va_record list;
-    list.overflow = overflow;
-    list.gpr_top = gpr_top;
-    list.fpr_top = fpr_top;
-    list.gpr_offset = gpr_offset;
-    list.fpr_offset = fpr_offset;
-    list.reserved[0] = 0u8;
-    list.reserved[1] = 0u8;
-    return list;
-}
+#define LIST_STATES variadic(void *arguments "va_list")
+#define LIST_ARGUMENT (*(struct va_record *)arguments)
 #else
 global u32 c_vcheck(in const u8 *format, in void *arguments);
 
@@ -151,7 +136,7 @@ global u32 walk(in const u8 *format, in void *arguments) {
     return 0u32;
 }
 
-#define LIST_STATES variadic(void *arguments "arg_area")
+#define LIST_STATES variadic(void *arguments "va_list")
 #define LIST_ARGUMENT arguments
 #endif
 

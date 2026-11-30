@@ -143,6 +143,8 @@ struct AbiVariadicState {
     std::string canonical_name;
     std::string type;
     AbiVariadicStateKind kind{AbiVariadicStateKind::CursorOffset};
+    std::vector<std::string> required_features;
+    std::vector<std::string> forbidden_features;
     std::string cursor;
     int base{};
     int stride{};
