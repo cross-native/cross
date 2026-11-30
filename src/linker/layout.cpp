@@ -1199,15 +1199,39 @@ void Link::lay_out_section(Placement& placement, bool final) {
     const auto pad = [&](std::uint64_t from) {
         if (final && dot_ > from) placement.padding.push_back({from - start, dot_ - from, fill});
     };
+    const auto order_pad = [&](std::uint64_t offset) {
+        const auto from = dot_;
+        if (offset < dot_ - start || offset > mask(~std::uint64_t{}) - start) {
+            if (final) diagnostics_.command_error("stable section order overflows a slot in '" + output->name + "'");
+            expression_failed_ = true;
+            return;
+        }
+        dot_ = start + offset;
+        pad(from);
+    };
     for (auto& item : placement.items) {
         if (!item.item || std::holds_alternative<script::InputPattern>(*item.item)) {
             item.offset = dot_ - start;
+            auto reserved_end = item.order_end;
             for (auto* section : item.sections) {
                 // An input folded into another has no placement or padding of its own.
                 if (!section->included() || (section->merged && section->merged != section)) {
                     section->output = output;
                     section->offset = dot_ - start;
                     continue;
+                }
+                if (item.order_end) {
+                    const auto slot = item.order_slots.find(section);
+                    if (slot != item.order_slots.end()) {
+                        order_pad(slot->second);
+                        if (dot_ % section->alignment != 0) {
+                            if (final) diagnostics_.command_error("stable section order misaligns " + section->name);
+                            expression_failed_ = true;
+                        }
+                    } else if (reserved_end && section->size == 0) {
+                        order_pad(*reserved_end);
+                        reserved_end.reset();
+                    }
                 }
                 const auto from = dot_;
                 dot_ = align_up(dot_, subalign ? *subalign : section->alignment);
@@ -1216,6 +1240,7 @@ void Link::lay_out_section(Placement& placement, bool final) {
                 section->offset = dot_ - start;
                 dot_ += section->size;
             }
+            if (reserved_end) order_pad(*reserved_end);
         } else if (const auto* data = std::get_if<script::Data>(item.item)) {
             item.offset = dot_ - start;
             if (const auto value = evaluate(*data->value)) item.value = value->value;
@@ -1441,6 +1466,7 @@ void Link::compute_output_attributes() {
             }
         };
         for (const auto& item : placement->items) {
+            if (item.order_end) placement->created = placement->keep = true;
             if (item.item && !std::holds_alternative<script::InputPattern>(*item.item)) {
                 placement->created = true;
                 if (std::holds_alternative<script::Data>(*item.item)) data = true;

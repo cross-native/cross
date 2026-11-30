@@ -182,6 +182,13 @@ struct CrossReferences {
     SourceLocation location;
 };
 
+struct SectionOrder {
+    std::optional<std::filesystem::path> seed;
+    std::optional<std::filesystem::path> report;
+    std::uint64_t slack{};
+    bool refresh{};
+};
+
 struct Script {
     bool images{};
     std::optional<std::string> entry;
@@ -203,6 +210,7 @@ struct Script {
     // A file that INCLUDE reads as empty: the section order the link
     // writes, which a script may include.
     std::optional<std::filesystem::path> generated;
+    std::optional<SectionOrder> section_order;
 };
 
 // Parses a script into `script`, following INCLUDE through `search` (and

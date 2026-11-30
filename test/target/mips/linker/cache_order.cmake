@@ -280,3 +280,5 @@ run_failing("profile" "${LD}" "${object}" --sample-profile=${OUTPUT}/bad.prof -o
 expect("profile" "${run_stderr}" "bad[.]prof:2: error: ")
 run_failing("missing" "${LD}" "${object}" --sample-profile=${OUTPUT}/none.prof -o "${OUTPUT}/x.elf")
 expect("missing" "${run_stderr}" "cannot read sample profile")
+
+include("${CMAKE_CURRENT_LIST_DIR}/stable_order.cmake")

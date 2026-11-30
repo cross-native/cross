@@ -998,6 +998,70 @@ FILE as empty, so linking with the same script regenerates the order.
 it. The order sees code by sections and functions, not the lines within them
 that run most.
 
+**Stable code order.** A top-level `SECTION_ORDER` command in a conventional
+`SECTIONS` script enables stable order generation with `--sample-profile`
+and `--print-section-order`. Omit the command when consuming the generated
+fragment. Use `-D` with the linker script preprocessor to select generation
+and refresh.
+
+```text
+#ifdef GENERATE_ORDER
+SECTION_ORDER(SEED("previous.ld"), SLACK(32), REPORT("churn.tsv")
+#ifdef REFRESH_ORDER
+             , REFRESH
+#endif
+)
+#endif
+SECTIONS {
+    .text : {
+        *(.text)
+        INCLUDE order.ld
+        *(.text.*)
+    }
+}
+```
+
+Pass `-DGENERATE_ORDER --sample-profile=app.prof --print-section-order=order.ld`
+when generating the fragment. Add `-DREFRESH_ORDER` to compute a fresh layout
+without opening the seed. All four fields are optional. Paths in `SEED`
+and `REPORT` are relative to the working directory. A seed can be a previous
+stable fragment or an ordinary fragment from `--print-section-order`.
+Import an ordinary fragment with its original objects and script to capture
+their offsets and sizes. Set `SLACK(0)` to keep its packed layout when
+importing it. A stable fragment records the code ranges, cluster boundaries,
+and slots in versioned comments. Its input section descriptions and
+location-counter assignments work with GNU ld and Cross `ld`.
+
+`SLACK(BYTES)` reserves that many bytes after each hot cluster when it is
+first placed. The default is zero. A seed keeps its existing reserves.
+The linker retains each surviving section's output-relative offset while
+its size and alignment fit. Shrinkage and removal free space. An unmatched
+section inherits an old slot when its bytes and relocation fingerprint
+match a single removed section and the match is unique in both directions.
+New sections try the free space of clusters in descending order of call
+weight. A grown section tries its home cluster first. If no candidate fits,
+the linker appends a cluster. A profile update can move an existing section
+into a free slot when another cluster accounts for at least 60% of its
+recorded call weight and the home cluster's share falls by at least
+20 percentage points from the seed.
+
+The fixed offsets are scoped to each input section description. Keep the
+script's output section addresses, descriptions, and INCLUDE sites
+consistent across links. If an earlier description outgrows its reserve
+and reaches the next range, the linker advances that range by a multiple of
+its input alignment and one cache way's address period, when cache facts
+are available. This preserves its cache sets at the new addresses.
+Stable ranges require explicit code-only input descriptions without
+`SUBALIGN`. Regenerate the fragment for changed objects before consuming
+it. The link fails if linker-generated thunks overrun a reserved slot.
+
+The fragment reports total padding in bytes. `REPORT(FILE)` additionally
+writes a tab-separated report with the old and new section selectors,
+output-relative offsets, sizes, and reasons for changes. It also reports
+the number of clusters, occupied bytes, and padding bytes per range.
+Padding includes ordinary alignment, reserved space, and holes left by
+edits. The initial generation has no old offsets or sizes to compare.
+
 **Symbols.** Repeated strong definitions of an absolute symbol are accepted
 when their values agree. A definition in a section discarded by a symbols-only input
 does not cause a multiple-definition error. Other strong definitions must be

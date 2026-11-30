@@ -42,6 +42,9 @@ struct Placement {
         // assignment's.
         std::uint64_t offset{};
         std::uint64_t value{};
+        // Output-relative offsets of stable code slots and the reserved end.
+        std::map<const InputSection*, std::uint64_t> order_slots;
+        std::optional<std::uint64_t> order_end;
     };
     std::vector<Item> items;
     // Whether input sections, data, assignments, or fills were placed in
@@ -211,6 +214,9 @@ private:
 
     // The order of hot code for the instruction cache (order.cpp).
     bool order_sections();
+    bool write_stable_order();
+    std::string stable_order_fragment_;
+    std::string stable_order_report_;
 
     // Placement and addresses (layout.cpp).
     bool place_sections();

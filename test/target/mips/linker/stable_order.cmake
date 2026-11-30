@@ -1,0 +1,139 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+set(out "${OUTPUT}/stable")
+file(MAKE_DIRECTORY "${out}")
+
+function(stable_object name)
+    set(assembly ".set noreorder\n")
+    foreach(spec IN LISTS ARGN)
+        string(REPLACE ":" ";" fields "${spec}")
+        list(GET fields 0 function)
+        list(GET fields 1 size)
+        list(GET fields 2 byte)
+        string(APPEND assembly ".section .text.${function},\"ax\",@progbits\n.balign 4\n"
+               ".globl ${function}\n.type ${function}, @function\n${function}:\n.space ${size}, ${byte}\n"
+               ".size ${function}, . - ${function}\n")
+    endforeach()
+    file(WRITE "${out}/${name}.s" "${assembly}")
+    run_checked("assemble ${name}" "${AS}" -target mips-unknown-elf "${out}/${name}.s"
+                -o "${out}/${name}.o")
+endfunction()
+
+function(stable_profile name rename first second)
+    file(WRITE "${out}/${name}.prof"
+         "start:4000:1\n 1: 200 ${rename}:100 grow:100 follower:${first} old:100 added:100\n"
+         "${rename}:600:100\ngrow:500:100\nold:300:100\nadded:300:100\n"
+         "follower:500:100\nother:3500:1\n 1: 100 follower:${second}\n")
+endfunction()
+
+function(stable_link name object profile seed)
+    set(order "${out}/${name}.order")
+    set(script "${out}/${name}.ld")
+    file(WRITE "${script}"
+         "SECTION_ORDER(SLACK(32), REPORT(\"${out}/${name}.tsv\"), SEED(\"${seed}\" )\n"
+         "#ifdef RECOMPUTE\n , REFRESH\n#endif\n)\n"
+         "ENTRY(start)\nSECTIONS {\n  . = 0x80004000;\n"
+         "  .text : { INCLUDE ${order} *(.text.*) }\n"
+         "  /DISCARD/ : { *(.text .data .bss .reginfo .MIPS.abiflags .pdr .gnu.attributes) }\n}\n")
+    run_checked("${name}" "${LD}" -T "${script}" "${out}/${object}.o" "${model}" -march=tiny-direct
+                "--sample-profile=${out}/${profile}.prof" "--print-section-order=${order}"
+                -o "${out}/${name}.elf" ${ARGN})
+endfunction()
+
+stable_object(original start:16:17 kept:16:34 old:16:51 follower:16:68 grow:16:85 other:16:102)
+stable_object(edit start:16:17 renamed:16:34 follower:16:68 grow:28:85 other:16:102 added:12:119)
+stable_object(overflow start:16:17 renamed:16:34 follower:16:68 grow:80:85 other:16:102 added:12:119)
+stable_profile(original kept 51 49)
+stable_profile(edit renamed 49 51)
+stable_profile(retuned renamed 5 95)
+file(WRITE "${out}/legacy.order"
+    "/* .text: legacy.ld:3 */\n*(.text.start)\n*(.text.kept)\n*(.text.old)\n"
+    "*(.text.follower)\n*(.text.grow)\n*(.text.other)\n")
+
+stable_link(seed original original "${out}/legacy.order")
+expect_symbols("stable seed" "${out}/seed.elf" start=80004000 kept=80004010 old=80004020
+               follower=80004030 grow=80004040 other=80004070)
+
+stable_link(edit edit edit "${out}/seed.order")
+expect_symbols("stable edit" "${out}/edit.elf" start=80004000 renamed=80004010 added=80004020
+               follower=80004030 grow=80004040 other=80004070)
+file(READ "${out}/edit.tsv" churn)
+expect("stable rename" "${churn}" "renamed\trenamed\t16\t16\t\"\\*\\(.text.kept\\)\"\t16\t16\t")
+expect("stable remove" "${churn}" "removed\tremoved\t32\t16\t\"\\*\\(.text.old\\)\"\t-\t-\t-")
+expect("stable add" "${churn}" "added\tnew\t-\t-\t-\t32\t12\t\"\\*\\(.text.added\\)\"")
+expect("stable resize" "${churn}" "resized\tsize\t64\t16\t\"\\*\\(.text.grow\\)\"\t64\t28\t")
+if(churn MATCHES "\nmoved\t")
+    message(FATAL_ERROR "the minor profile change or in-slot growth moved code: ${churn}")
+endif()
+
+stable_link(edit-repeat edit edit "${out}/seed.order")
+foreach(suffix order elf tsv)
+    file(SHA256 "${out}/edit.${suffix}" first)
+    file(SHA256 "${out}/edit-repeat.${suffix}" second)
+    if(NOT first STREQUAL second)
+        message(FATAL_ERROR "seeded ${suffix} differs between identical links")
+    endif()
+endforeach()
+stable_link(edit-reseed edit edit "${out}/edit.order")
+file(READ "${out}/edit-reseed.tsv" churn)
+if(churn MATCHES "\n(moved|added|removed|renamed|resized)\t")
+    message(FATAL_ERROR "identical inputs churned after adopting the new seed: ${churn}")
+endif()
+
+stable_link(retuned edit retuned "${out}/edit.order")
+expect_symbols("stable profile change" "${out}/retuned.elf" follower=80004080 other=80004070)
+file(READ "${out}/retuned.tsv" churn)
+expect("stable profile move" "${churn}" "moved\tprofile\t48\t16\t\"\\*\\(.text.follower\\)\"\t128\t16\t")
+
+stable_link(overflow overflow edit "${out}/edit.order")
+expect_symbols("stable overflow" "${out}/overflow.elf" other=80004070 grow=800040a0)
+file(READ "${out}/overflow.tsv" churn)
+expect("stable overflow reason" "${churn}" "moved\tsize-or-alignment\t64\t28\t\"\\*\\(.text.grow\\)\"\t160\t80\t")
+
+stable_link(refreshed edit edit "${out}/missing.order" -DRECOMPUTE)
+file(READ "${out}/refreshed.tsv" churn)
+if(churn MATCHES "\n(moved|added|removed|renamed|resized)\t")
+    message(FATAL_ERROR "refresh compared against a seed: ${churn}")
+endif()
+
+file(READ "${out}/edit.ld" include_script)
+string(REGEX REPLACE "^SECTION_ORDER[^#]*#ifdef RECOMPUTE\n , REFRESH\n#endif\n\\)\n" "" include_script "${include_script}")
+file(WRITE "${out}/consume.ld" "${include_script}")
+run_checked("consume stable fragment" "${LD}" -T "${out}/consume.ld" "${out}/edit.o" -o "${out}/consumed.elf")
+expect_symbols("consumed stable edit" "${out}/consumed.elf" renamed=80004010 added=80004020 grow=80004040 other=80004070)
+if(GNU_LD)
+    run_checked("consume stable fragment in GNU ld" "${GNU_LD}" -EB -T "${out}/consume.ld" "${out}/edit.o"
+                -o "${out}/consumed-gnu.elf")
+    same_as_gnu("stable fragment GNU ld" "${out}/consumed.elf" "${out}/consumed-gnu.elf")
+endif()
+
+# A removal can alter the distribution of the surviving call edges even
+# though the profile itself is the same.
+stable_object(removal start:16:17 follower:16:68 grow:16:85 other:16:102)
+stable_link(removal removal original "${out}/seed.order")
+expect_symbols("same profile after removals" "${out}/removal.elf" follower=80004030
+               grow=80004040 other=80004070)
+
+# Growing past the first description moves the next by a cache period.
+stable_object(split-before start:16:17 grow:16:85 late_a:16:34 late_b:16:51)
+stable_object(split-after start:16:17 grow:80:85 late_a:16:34 late_b:16:51)
+file(WRITE "${out}/split.prof" "start:200:1\ngrow:180:1\nlate_a:200:1\nlate_b:180:1\n")
+file(WRITE "${out}/split-legacy.order" "*(.text.start)\n*(.text.grow)\n*(.text.late_a)\n*(.text.late_b)\n")
+set(split_seed "${out}/split-legacy.order")
+foreach(pass before after)
+    set(order "${out}/split-${pass}.order")
+    file(WRITE "${out}/split.ld"
+         "SECTION_ORDER(SEED(\"${split_seed}\"), REPORT(\"${out}/split-${pass}.tsv\"))\n"
+         "ENTRY(start)\nSECTIONS {\n  . = 0x80004000;\n"
+         "  .text : { INCLUDE ${order} *(.text.start .text.grow) *(.text.late*) }\n"
+         "  /DISCARD/ : { *(.text .data .bss .reginfo .MIPS.abiflags .pdr .gnu.attributes) }\n}\n")
+    run_checked("split ${pass}" "${LD}" -T "${out}/split.ld" "${out}/split-${pass}.o" "${model}"
+                -march=tiny-direct "--sample-profile=${out}/split.prof" "--print-section-order=${order}"
+                -o "${out}/split-${pass}.elf")
+    set(split_seed "${order}")
+endforeach()
+expect_symbols("second description before" "${out}/split-before.elf" late_a=80004020 late_b=80004030)
+expect_symbols("second description after" "${out}/split-after.elf" late_a=80004120 late_b=80004130)
+file(READ "${out}/split-after.tsv" churn)
+expect("stable prefix reason" "${churn}" "moved\tprefix\t32\t16\t\"\\*\\(.text.late_a\\)\"\t288\t16\t")

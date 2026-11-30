@@ -1208,6 +1208,10 @@ bool Link::run() {
             return false;
         }
     }
+    if (script_.section_order && !options_.section_order) {
+        diagnostics_.command_error("SECTION_ORDER requires --print-section-order");
+        return false;
+    }
     for (std::size_t index = options_.definitions_before_script; index < options_.definitions.size(); ++index) {
         if (!definition(options_.definitions[index])) return false;
     }
@@ -1392,7 +1396,7 @@ bool Link::run() {
         } else if (!write_executable()) return false;
     }
     if (options_.map) write_map();
-    return diagnostics_.errors() == 0 && write_export_list(exports);
+    return diagnostics_.errors() == 0 && write_export_list(exports) && write_stable_order();
 }
 
 bool link(const Options& options, TargetLookup lookup, Diagnostics& diagnostics) {
