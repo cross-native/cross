@@ -1127,8 +1127,22 @@ bool pair_accesses(machine::Function& function) {
 // their form, and no data register may be the base.
 bool index_updates(machine::Function& function) {
     const Units units(function, true);
+    std::unordered_map<unsigned, machine::Block*> by_id;
+    for (auto& block : function.blocks) by_id.emplace(block.id.value, &block);
     bool changed = false;
     for (auto& block : function.blocks) {
+        // Continue a backward search across an unconditional, single-entry
+        // edge, as between the accesses in a loop and its latch updates.
+        machine::Block* previous = nullptr;
+        if (block.predecessors.size() == 1 && block.id != function.entry &&
+            std::ranges::none_of(function.labels, [&](const auto& label) { return label.block == block.id; })) {
+            const auto pred = by_id.find(block.predecessors.front().value);
+            if (pred != by_id.end() && pred->second != &block && pred->second->successors.size() == 1 &&
+                pred->second->successors.front() == block.id && pred->second->edge_programs.empty() &&
+                !pred->second->instructions.empty() &&
+                pred->second->instructions.back().kind == machine::InstructionKind::Branch)
+                previous = pred->second;
+        }
         auto& code = block.instructions;
         for (std::size_t index = 0; index < code.size(); ++index) {
             const auto& add = code[index];
@@ -1145,8 +1159,7 @@ bool index_updates(machine::Function& function) {
             if (!base || units(add.defs.front()) != base) continue;
             // The access of `at` with the offset it then has from the
             // base before the add; whether it takes the amount.
-            const auto merge = [&](std::size_t at, bool after) {
-                auto& access = code[at];
+            const auto merge = [&](Instruction& access, bool after) {
                 if (access.kind != machine::InstructionKind::Target || access.has_side_effects ||
                     !access.clobbers.empty()) {
                     return false;
@@ -1185,17 +1198,23 @@ bool index_updates(machine::Function& function) {
                 access.defs.push_back(add.defs.front());
                 return true;
             };
-            std::optional<std::size_t> found;
-            for (auto at = index; at-- > 0;) {
-                if (code[at].kind == machine::InstructionKind::Call) break;
-                if (!touches(units, code[at], *base)) continue;
-                if (merge(at, true)) found = at;
-                break;
-            }
+            bool found = false;
+            const auto search_back = [&](auto& instructions, std::size_t end) {
+                while (end > 0) {
+                    auto& access = instructions[--end];
+                    if (access.kind == machine::InstructionKind::Call) return false;
+                    if (!touches(units, access, *base)) continue;
+                    found = merge(access, true);
+                    return false;
+                }
+                return true;
+            };
+            if (search_back(code, index) && previous)
+                search_back(previous->instructions, previous->instructions.size());
             for (auto at = index + 1; !found && at < code.size(); ++at) {
                 if (code[at].kind == machine::InstructionKind::Call) break;
                 if (!touches(units, code[at], *base)) continue;
-                if (merge(at, false)) found = at;
+                found = merge(code[at], false);
                 break;
             }
             if (!found) continue;

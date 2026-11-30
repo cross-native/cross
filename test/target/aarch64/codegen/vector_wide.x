@@ -93,8 +93,12 @@ global volatile words saved;
         }
         right[2][6] = 9.0f32;
         add_loop(outbuf, left, right, 3);
+        add_loop(outbuf, left, right, 0);
         floats r = c_shift(outbuf[2]);
         if (r[6] != 18.0f32 || r[7] != 12.0f32 || outbuf[1][0] != 4.0f32) return 6;
+        // The following iteration reads the previous iteration's store.
+        add_loop(&left[1], left, right, 2);
+        if (left[1][3] != 4.0f32 || left[2][3] != 7.0f32) return 14;
         halves packed = pack(outbuf[2], &x);
         if (packed[8] != 4 || packed[15] != x[15]) return 8;
         doubles wide = widen(outbuf[2]);

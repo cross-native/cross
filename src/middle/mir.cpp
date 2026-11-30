@@ -24449,6 +24449,25 @@ void unroll_loops(ManagedFunction& function,
                 ? 4U
                 : 2U;
         unsigned factor = std::min(preferred, options.unroll_factor);
+        // A source vector wider than a native instruction already supplies
+        // independent groups of lanes in each iteration. Count those groups
+        // toward the interleave factor before cloning the loop and its tail.
+        unsigned groups = 1;
+        for (const auto id : pattern->body_values) {
+            const auto& value = function.values[id.value];
+            if (value.kind != ValueKind::Binary) continue;
+            const auto& type = hir_module.type(value.type);
+            if (type.kind != hir::Type::Kind::Vector || !type.element) continue;
+            const auto native = preferred_vector_bits(
+                subtarget, options, floating_type(hir_module, *type.element),
+                type_bits(hir_module, *type.element));
+            if (native) {
+                const auto bits = type_bits(hir_module, value.type);
+                groups = std::max(groups, bits / native + (bits % native != 0));
+            }
+        }
+        factor /= groups;
+        if (factor < 2) continue;
         if (!options.unroll_register_pressure) {
             (void)unroll_loop(function, *pattern, hir_module, factor, options.ivopts);
             // An abandoned in-place clone can already have appended values.
