@@ -24,6 +24,13 @@ static f128 f128_widen_extended(in f80 value) {
     return value;
 }
 
+[[noinline]]
+static f80 f128_mix_extended(in f128 wide, in f80 extended) {
+    i128 left = wide + 0.5f128;
+    i128 right = extended;
+    return left + right;
+}
+
 global i32 f128_entry() {
     f128 positive = 1.5f128;
     f128 same = 0x1.8p0f128;
@@ -64,7 +71,9 @@ global i32 f128_entry() {
     f64 tie_f64 = 1.0f128 + 0x1p-53f128;
     f128 runtime_difference = $::runtime(f128_difference(5.0f128, 7.0f128));
     f128 extended_subnormal = $::runtime(f128_widen_extended(-0x1p-16383f80));
-    return extended_subnormal == -0x1p-16383f128 &&
+    f80 mixed_extended = $::runtime(f128_mix_extended(positive, source_f80));
+    return mixed_extended == 3.0f80 &&
+           extended_subnormal == -0x1p-16383f128 &&
            positive == same &&
            positive != negative &&
            negative < positive_zero &&

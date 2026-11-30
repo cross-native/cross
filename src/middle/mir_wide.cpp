@@ -143,6 +143,23 @@ private:
         return false;
     }
 
+    // A software float can need pairs on a target that still selects
+    // whole wide integers. Keep its other native numeric casts at that
+    // boundary and legalize their integer inputs and outputs as needed.
+    bool native_wide_float_cast(const ManagedValue& value) const {
+        if (subtarget_.selected_integer_bits() <= half_bits_ || value.kind != ValueKind::Cast) return false;
+        switch (value.cast) {
+        case CastOperation::SignedIntegerToFloat:
+        case CastOperation::UnsignedIntegerToFloat:
+            return wide(function_.values[value.operands.front().value].type);
+        case CastOperation::FloatToSignedInteger:
+        case CastOperation::FloatToUnsignedInteger:
+            return wide(value.type);
+        default:
+            return false;
+        }
+    }
+
     // Diagnoses the operations on wide integers this pass does not split,
     // before it changes anything.
     bool supported() {
@@ -156,7 +173,7 @@ private:
         for (const auto& block : function_.blocks) {
             for (const auto id : block.values) {
                 const auto& value = function_.values[id.value];
-                if (!wide(value.type) && !wide_operand(value)) continue;
+                if ((!wide(value.type) && !wide_operand(value)) || native_wide_float_cast(value)) continue;
                 switch (value.kind) {
                 case ValueKind::Parameter:
                 case ValueKind::ConstantInteger:
@@ -1645,7 +1662,7 @@ private:
         const auto larger = [&](hir::TypeId type) {
             return integer_bits(type) > 2 * half_bits_;
         };
-        if (value.kind == ValueKind::Atomic || larger(value.type) ||
+        if (value.kind == ValueKind::Atomic || native_wide_float_cast(value) || larger(value.type) ||
             std::any_of(value.operands.begin(), value.operands.end(),
                         [&](ValueId source) { return larger(function_.values[source.value].type); }) ||
             (value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret &&
