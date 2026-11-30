@@ -1143,7 +1143,11 @@ and `cc -c` assembles it with `as`. Code generation covers:
   post-indexed forms;
 - addresses of objects, functions, and labels in the small code model:
   `adrp` and `add`, and under `-fpic` a load from the GOT for a symbol that
-  another module may preempt;
+  another module may preempt. `-mcmodel=tiny` uses `adr` and PC-relative
+  literal loads with a signed 1 MiB reach. `-mcmodel=large` materializes
+  full 64-bit symbol addresses with `movz` and `movk`, calls through a
+  register, and uses absolute jump-table entries. It requires static,
+  position-dependent code;
 - records and arrays as values: whole copies, 16 bytes at a time in a `q`
   register and the rest in 8, 4, 2, and 1 bytes, at any alignment, and
   arguments and results in general registers, on the stack, by reference,

@@ -2,13 +2,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "common/options.hpp"
 #include "target/aarch64/machine.hpp"
 
 namespace cross { class Diagnostics; }
 
 namespace cross::aarch64 {
 
-void select_final_words(machine::Function& function, bool debug, Diagnostics& diagnostics);
+void select_final_words(machine::Function& function, bool debug, Diagnostics& diagnostics,
+                        CodeModel model = CodeModel::Small);
 
 // Target-local code labels use immediate operands. VLA labels come in
 // trap/done pairs, while branch islands use a separate range of IDs.

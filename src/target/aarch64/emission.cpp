@@ -461,6 +461,24 @@ private:
                  ", #" + std::to_string(immediate_at(instruction, 1)) + ", " +
                  branch_target(instruction.operands[2]));
             return;
+        case Opcode::MovzAddress:
+        case Opcode::MovkAddress: {
+            static constexpr std::string_view modifiers[]{":abs_g0_nc:", ":abs_g1_nc:", ":abs_g2_nc:", ":abs_g3:"};
+            const auto& address = instruction.operands[0];
+            const auto label = std::holds_alternative<machine::LiteralPoolOperand>(address)
+                ? literal(address) : branch_target(address);
+            line(std::string(opcode == Opcode::MovzAddress ? "movz " : "movk ") + def(64) + ", " +
+                 std::string(modifiers[immediate_at(instruction, 1)]) + label);
+            return;
+        }
+        case Opcode::LoadGotLiteral:
+        case Opcode::LoadTprelLiteral:
+            line("ldr " + def(64) + (opcode == Opcode::LoadGotLiteral ? ", :got:" : ", :gottprel:") +
+                 symbol(std::get<machine::SymbolOperand>(instruction.operands[0])));
+            return;
+        case Opcode::PoolLoadLiteral:
+            line("ldr " + def(instruction.defs.front().mode.bits) + ", " + literal(instruction.operands[0]));
+            return;
         case Opcode::Adrp:
             line("adrp " + def(64) + ", " +
                  symbol(std::get<machine::SymbolOperand>(instruction.operands[0])));
@@ -496,7 +514,7 @@ private:
             return;
         case Opcode::Adr:
             line("adr " + def(64) + ", " +
-                 block_label(std::get<machine::BlockOperand>(instruction.operands[0]).target));
+                 branch_target(instruction.operands[0]));
             return;
         case Opcode::Add: three("add"); return;
         case Opcode::Sub: three("sub"); return;
@@ -1321,9 +1339,11 @@ private:
         if (!function.jump_tables.empty() && !sections.select()) return;
         for (std::size_t index = 0; index < function.jump_tables.size(); ++index) {
             const auto label = jump_table_label(hir_, function, index);
-            out_ << ".p2align 2\n" << label << ":\n";
+            const bool absolute = options_.code_model == CodeModel::Large;
+            out_ << (absolute ? ".p2align 3\n" : ".p2align 2\n") << label << ":\n";
             for (const auto entry : function.jump_tables[index].entries) {
-                out_ << "\t.word " << block_label(entry) << '-' << label << '\n';
+                if (absolute) out_ << "\t.xword " << block_label(entry) << '\n';
+                else out_ << "\t.word " << block_label(entry) << '-' << label << '\n';
             }
         }
     }

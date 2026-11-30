@@ -141,6 +141,9 @@ std::vector<OptionDefinition> target_options() {
     // and simd sets, so every option is partial: it selects model entries
     // and the features that the assembler accepts instructions of.
     std::vector<OptionDefinition> result{
+        {"m.cmodel", {}, OptionValueKind::Enumeration, std::string("small"), {"tiny", "small", "large"},
+         0, 0, OptionCategory::Target, false, OptionImplementation::Implemented,
+         "AArch64 symbol addressability model"},
         {"m.strict-align", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Target, false, OptionImplementation::Implemented,
          "split scalar accesses whose proven alignment is below their width"},

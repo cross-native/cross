@@ -31,8 +31,8 @@ std::uint64_t imm(const Instruction& value, std::size_t index) {
 
 class WordSelection {
 public:
-    WordSelection(machine::Function& function, bool debug, Diagnostics& diagnostics)
-        : function_(function), debug_(debug), diagnostics_(diagnostics) {}
+    WordSelection(machine::Function& function, bool debug, Diagnostics& diagnostics, CodeModel model)
+        : function_(function), debug_(debug), diagnostics_(diagnostics), model_(model) {}
 
     void run() {
         std::vector<machine::Block*> blocks;
@@ -397,6 +397,12 @@ private:
         }
     }
 
+    void absolute_address(Register to, const Operand& address) {
+        word(Opcode::MovzAddress, {to}, {}, {address, imm(0)});
+        for (unsigned part = 1; part < 4; ++part)
+            word(Opcode::MovkAddress, {to}, {to}, {address, imm(part)});
+    }
+
     void select_target(Instruction& instruction) {
         const auto opcode = decode_opcode(instruction.opcode);
         switch (opcode) {
@@ -412,7 +418,16 @@ private:
             keep_ = false;
             return;
         }
+        case Opcode::AbsoluteAddress:
+            debug_anchor();
+            absolute_address(instruction.defs.front(), instruction.operands.front());
+            keep_ = false;
+            return;
         case Opcode::LoadTprel: {
+            if (model_ == CodeModel::Tiny) {
+                instruction.opcode = Opcode::LoadTprelLiteral;
+                return;
+            }
             const auto to = instruction.defs.front();
             const auto symbol = instruction.operands.front();
             debug_anchor();
@@ -511,6 +526,20 @@ private:
             const auto literal = machine::LiteralPoolOperand{bits, {}, 0, machine::LiteralPoolKind::Vector};
             const auto page = instruction.defs[1];
             debug_anchor();
+            if (model_ == CodeModel::Tiny) {
+                instruction.opcode = Opcode::PoolLoadLiteral;
+                instruction.defs.resize(1);
+                instruction.operands = {literal};
+                return;
+            }
+            if (model_ == CodeModel::Large) {
+                absolute_address(page, literal);
+                instruction.opcode = bytes == 16 ? Opcode::Load128 : Opcode::Load64;
+                instruction.defs.resize(1);
+                instruction.uses = {page};
+                instruction.operands = {reg(page), imm(0)};
+                return;
+            }
             word(Opcode::PoolPage, {page}, {}, {literal});
             instruction.opcode = Opcode::PoolLoad;
             instruction.defs.resize(1);
@@ -568,6 +597,7 @@ private:
     bool debug_;
     bool framed_{};
     Diagnostics& diagnostics_;
+    CodeModel model_;
     const Instruction* near_{};
     std::vector<Instruction> words_;
     std::vector<Instruction> extra_;
@@ -602,8 +632,8 @@ unsigned scalar_access_bytes(Register value) {
          : value.mode.bits <= 32 ? 4U : value.mode.bits <= 64 ? 8U : 16U;
 }
 
-void select_final_words(machine::Function& function, bool debug, Diagnostics& diagnostics) {
-    WordSelection(function, debug, diagnostics).run();
+void select_final_words(machine::Function& function, bool debug, Diagnostics& diagnostics, CodeModel model) {
+    WordSelection(function, debug, diagnostics, model).run();
 }
 
 } // namespace cross::aarch64

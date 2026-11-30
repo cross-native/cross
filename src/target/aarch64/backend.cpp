@@ -203,8 +203,8 @@ public:
         if (subtarget.object_format() != ObjectFormat::Elf) {
             diagnostics.command_error("AArch64 code generation supports ELF objects only");
         }
-        if (options.code_model != CodeModel::Small) {
-            diagnostics.command_error("AArch64 code generation supports only the small code model");
+        if (options.code_model == CodeModel::Large && options.position_independent) {
+            diagnostics.command_error("AArch64 -mcmodel=large is incompatible with -fpic/-fpie");
         }
         for (const auto& object : hir_module.objects) {
             if (object.is_thread_local &&
@@ -686,7 +686,7 @@ public:
                 };
                 (void)native::partition_cold_blocks(function, policy);
             }
-            select_final_words(function, options.debug_info.has_value(), diagnostics);
+            select_final_words(function, options.debug_info.has_value(), diagnostics, options.code_model);
             if (diagnostics.errors()) return false;
             relax_branches(function);
         }

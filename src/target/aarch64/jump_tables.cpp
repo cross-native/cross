@@ -38,7 +38,7 @@ Register new_register(machine::Function& function, unsigned bits) {
 // b.eq. The dispatch is cmp and b.hi; the mov that zero-extends a 32-bit
 // index; adrp and add of the table's address, ldrsw of the entry, which
 // holds its block's offset from the table, and their add; and br.
-native::JumpTableCosts jump_table_costs(const Subtarget& subtarget) {
+native::JumpTableCosts jump_table_costs(const Subtarget& subtarget, CodeModel model) {
     const auto cost = [&](std::initializer_list<Instruction> instructions) {
         native::SequenceCost result;
         for (const auto instruction : instructions) {
@@ -54,7 +54,14 @@ native::JumpTableCosts jump_table_costs(const Subtarget& subtarget) {
                            Instruction::Add, Instruction::Ldrsw, Instruction::Add, Instruction::Br});
     costs.rebase = cost({Instruction::Sub});
     costs.landing = cost({Instruction::B});
-    costs.entry_bytes = 4;
+    if (model == CodeModel::Tiny)
+        costs.dispatch = cost({Instruction::Cmp, Instruction::BHi, Instruction::Mov, Instruction::Adr,
+                               Instruction::Ldrsw, Instruction::Add, Instruction::Br});
+    if (model == CodeModel::Large)
+        costs.dispatch = cost({Instruction::Cmp, Instruction::BHi, Instruction::Mov, Instruction::Movz,
+                               Instruction::Movk, Instruction::Movk, Instruction::Movk, Instruction::Ldr,
+                               Instruction::Br});
+    costs.entry_bytes = model == CodeModel::Large ? 8 : 4;
     return costs;
 }
 
@@ -92,7 +99,7 @@ machine::Operand immediate(std::uint64_t value) {
 // w-register write does. A table without a range check dispatches in its
 // block.
 void expand(machine::Function& function, const hir::Module& module, std::size_t block_index,
-            std::size_t table_index) {
+            std::size_t table_index, CodeModel model) {
     const auto table = function.jump_tables[table_index];
     const auto dispatch = std::move(function.blocks[block_index].instructions.back());
     function.blocks[block_index].instructions.pop_back();
@@ -185,22 +192,31 @@ void expand(machine::Function& function, const hir::Module& module, std::size_t 
     machine::SymbolOperand symbol;
     symbol.name = jump_table_label(module, function, table_index);
     symbol.jump_table = static_cast<std::uint32_t>(table_index);
-    const auto page = new_register(function, 64);
-    body.push_back(make(Opcode::Adrp, dispatch, {symbol}, {}, page));
-    const auto address = new_register(function, 64);
-    body.push_back(make(Opcode::AddLow, dispatch, {machine::RegisterOperand{page}, symbol}, {page},
-                        address));
-    const auto offset = new_register(function, 64);
-    auto load = make(Opcode::LoadS32, dispatch,
+    Register address;
+    if (model == CodeModel::Small) {
+        const auto page = new_register(function, 64);
+        address = new_register(function, 64);
+        body.push_back(make(Opcode::Adrp, dispatch, {symbol}, {}, page));
+        body.push_back(make(Opcode::AddLow, dispatch, {machine::RegisterOperand{page}, symbol}, {page}, address));
+    } else {
+        address = new_register(function, 64);
+        body.push_back(make(model == CodeModel::Tiny ? Opcode::Adr : Opcode::AbsoluteAddress,
+                            dispatch, {symbol}, {}, address));
+    }
+    const bool absolute = model == CodeModel::Large;
+    const auto entry = new_register(function, 64);
+    auto load = make(absolute ? Opcode::Load64 : Opcode::LoadS32, dispatch,
                      {machine::RegisterOperand{address}, machine::RegisterOperand{index},
-                      immediate(2)},
-                     {address, index}, offset);
+                      immediate(absolute ? 3 : 2)}, {address, index}, entry);
     load.may_load = true;
     body.push_back(std::move(load));
-    const auto target = new_register(function, 64);
-    body.push_back(make(Opcode::Add, dispatch,
-                        {machine::RegisterOperand{address}, machine::RegisterOperand{offset}},
-                        {address, offset}, target));
+    auto target = entry;
+    if (!absolute) {
+        target = new_register(function, 64);
+        body.push_back(make(Opcode::Add, dispatch,
+                            {machine::RegisterOperand{address}, machine::RegisterOperand{entry}},
+                            {address, entry}, target));
+    }
     machine::Instruction jump;
     jump.kind = machine::InstructionKind::IndirectBranch;
     jump.exhaustive_targets = dispatch.exhaustive_targets;
@@ -378,12 +394,12 @@ bool form_jump_tables(machine::Function& function, const hir::Module& module,
         }
     };
     policy.goal = options.optimize_for;
-    policy.costs = jump_table_costs(subtarget);
+    policy.costs = jump_table_costs(subtarget, options.code_model);
     if (!native::form_jump_tables(function, policy)) return false;
     for (std::size_t index = 0; index < function.blocks.size(); ++index) {
         if (function.blocks[index].instructions.empty()) continue;
         if (const auto table = native::jump_table_index(function.blocks[index].instructions.back())) {
-            expand(function, module, index, *table);
+            expand(function, module, index, *table, options.code_model);
         }
     }
     return true;

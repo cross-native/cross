@@ -42,7 +42,7 @@ struct DependencyTarget {
 };
 
 enum class OptimizationGoal { Debug, Speed, Size, MinimumSize };
-enum class CodeModel { Small, Kernel, Medium, Large };
+enum class CodeModel { Small, Kernel, Medium, Large, Tiny };
 enum class FpContractMode { Off, On, Fast };
 // -fstack-reuse: which automatic objects may share frame storage.
 enum class StackReuse { None, NamedVariables, All };

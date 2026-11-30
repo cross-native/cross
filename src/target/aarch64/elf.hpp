@@ -27,6 +27,8 @@ enum : std::uint32_t {
     r_aarch64_movw_sabs_g0 = 0x10e,
     r_aarch64_movw_sabs_g1 = 0x10f,
     r_aarch64_movw_sabs_g2 = 0x110,
+    r_aarch64_got_ld_prel19 = 0x135,
+    r_aarch64_tlsie_ld_gottprel_prel19 = 0x21f,
     r_aarch64_ld_prel_lo19 = 0x111,
     r_aarch64_adr_prel_lo21 = 0x112,
     r_aarch64_adr_prel_pg_hi21 = 0x113,

@@ -1436,7 +1436,7 @@ bool resolve_registered_options(
         : code_model == "medium"
               ? CodeModel::Medium
               : code_model == "large" ? CodeModel::Large
-                                        : CodeModel::Small;
+              : code_model == "tiny" ? CodeModel::Tiny : CodeModel::Small;
     options.fast_math = resolved_bool(options, "f.fast-math");
     const auto fp_contract =
         resolved_text(options, "f.fp-contract", "off");

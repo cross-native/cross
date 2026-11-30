@@ -596,10 +596,13 @@ std::uint32_t relocation_type(Operator op, Field field) {
         return 0;
     case Operator::PgHi21: return field == Field::Page21 ? r_aarch64_adr_prel_pg_hi21 : 0;
     case Operator::PgHi21Nc: return field == Field::Page21 ? r_aarch64_adr_prel_pg_hi21_nc : 0;
-    case Operator::Got: return field == Field::Page21 ? r_aarch64_adr_got_page : 0;
+    case Operator::Got:
+        return field == Field::Page21 ? r_aarch64_adr_got_page :
+               field == Field::Literal19 ? r_aarch64_got_ld_prel19 : 0;
     case Operator::GotLo12: return field == Field::Ldst64 ? r_aarch64_ld64_got_lo12_nc : 0;
     case Operator::Gottprel:
-        return field == Field::Page21 ? r_aarch64_tlsie_adr_gottprel_page21 : 0;
+        return field == Field::Page21 ? r_aarch64_tlsie_adr_gottprel_page21 :
+               field == Field::Literal19 ? r_aarch64_tlsie_ld_gottprel_prel19 : 0;
     case Operator::GottprelLo12:
         return field == Field::Ldst64 ? r_aarch64_tlsie_ld64_gottprel_lo12_nc : 0;
     case Operator::GottprelG1:

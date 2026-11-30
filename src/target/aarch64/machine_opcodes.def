@@ -24,6 +24,12 @@ X(StackAllocate, "aarch64.stack.allocate")
 X(StackRestore, "aarch64.stack.restore")
 // Symbol addresses: the page, the low 12 bits added to a page, the GOT
 // page, and the GOT entry; a block address.
+X(AbsoluteAddress, "aarch64.absolute.address")
+X(MovzAddress, "aarch64.movz.address")
+X(MovkAddress, "aarch64.movk.address")
+X(LoadGotLiteral, "aarch64.ldr.got.literal")
+X(LoadTprelLiteral, "aarch64.ldr.tprel.literal")
+X(PoolLoadLiteral, "aarch64.ldr.pool.literal")
 X(Adrp, "aarch64.adrp")
 X(AddLow, "aarch64.add.low")
 X(AdrpGot, "aarch64.adrp.got")

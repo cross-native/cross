@@ -6931,6 +6931,16 @@ if(BUILD_TESTING)
             LABELS "check.codegen;check.runtime;arch.aarch64;backend.native;feature.calls;feature.optimization;endian.little;opt.O2"
             SKIP_REGULAR_EXPRESSION "skipping: qemu")
     endforeach()
+    foreach(model_variant tiny tiny-pic large)
+        string(REPLACE "-pic" "" code_model "${model_variant}")
+        add_test(NAME cross_aarch64_codegen_model_${model_variant}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld> -DMODEL=${code_model} -DPIC=$<STREQUAL:${model_variant},tiny-pic>
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/model-${model_variant}
+                    -P "${aarch64_codegen}/code_models.cmake")
+        set_tests_properties(cross_aarch64_codegen_model_${model_variant} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.linker;feature.model;opt.O2")
+    endforeach()
     foreach(runtime_case calls memory control bits noreturn records vla quad tail_frames)
         foreach(runtime_level O0 O2)
             add_test(NAME cross_aarch64_codegen_${runtime_case}_${runtime_level}

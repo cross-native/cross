@@ -2683,7 +2683,7 @@ private:
             diagnostics_.error(item.location, "AArch64 label address has no target block");
             return;
         }
-        auto instruction = target(Opcode::Adr);
+        auto instruction = target(options_.code_model == CodeModel::Large ? Opcode::AbsoluteAddress : Opcode::Adr);
         instruction.operands.push_back(block_operand(found->block.value));
         instruction.defs.push_back(reg(item.id));
         emit(std::move(instruction));
@@ -2698,6 +2698,15 @@ private:
             return;
         }
         const bool got = reaches_through_got(hir_, options_, symbol);
+        if (options_.code_model != CodeModel::Small) {
+            auto address = target(options_.code_model == CodeModel::Large ? Opcode::AbsoluteAddress :
+                                  got ? Opcode::LoadGotLiteral : Opcode::Adr);
+            address.operands = {std::move(symbol)};
+            address.defs = {to};
+            address.may_load = got;
+            emit(std::move(address));
+            return;
+        }
         const auto page = new_register(64);
         auto high = target(got ? Opcode::AdrpGot : Opcode::Adrp);
         high.operands.push_back(symbol);
@@ -2748,7 +2757,7 @@ private:
         const auto alignment = std::max<std::uint64_t>(
             {hir::layout_alignment(hir_, object.type, target_).value_or(1),
              object.minimum_alignment, 1});
-        if (!object.fixed_address && !reaches_through_got(hir_, options_, symbol) &&
+        if (options_.code_model == CodeModel::Small && !object.fixed_address && !reaches_through_got(hir_, options_, symbol) &&
             alignment >= bytes && offset % static_cast<std::int64_t>(bytes) == 0) {
             const auto page = new_register(64);
             auto high = target(Opcode::Adrp);
@@ -5507,9 +5516,10 @@ private:
             emit(std::move(instruction));
         }
         if (callee) {
-            if (callee->fixed_address) {
+            if (callee->fixed_address || options_.code_model == CodeModel::Large) {
                 const auto address = new_register(64);
-                constant(address, *callee->fixed_address);
+                symbol_address(address, {callee->link_symbol, 0, true, std::nullopt, callee->id},
+                               callee->fixed_address);
                 call.operands.push_back(register_operand(address));
                 call.uses.push_back(address);
                 call.call_signature = item.call_signature;
