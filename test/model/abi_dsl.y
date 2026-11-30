@@ -320,3 +320,37 @@ abi "derived_follow" {
         applies_to = ["arguments"];
     }
 }
+
+abi "whole_chunks" {
+    architecture = "x86-64";
+    address_bits = 64;
+    stack_alignment = 16;
+    stack_slot_bytes = 8;
+    bank "integer" {
+        class = "integer";
+        cursor = "slots";
+        register_bits = 64;
+        arguments = ["rdi", "rsi"];
+    }
+    bank "floating" {
+        class = "simd";
+        cursor = "slots";
+        register_bits = 64;
+        arguments = ["xmm0", "xmm1"];
+    }
+    rule "double" {
+        match = ["floating"];
+        action = "direct";
+        bank = "floating";
+        applies_to = ["arguments"];
+    }
+    rule "structure" {
+        match = ["structure"];
+        action = "flatten";
+        unit_bits = 64;
+        merge_banks = ["floating", "integer"];
+        merge_full_chunk_banks = ["floating"];
+        padding_bank = "integer";
+        applies_to = ["arguments"];
+    }
+}

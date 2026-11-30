@@ -1066,6 +1066,24 @@ int main(int argc, char** argv) {
 
     const auto i64 = scalar(ScalarMode::integer(64));
     const auto f64 = scalar(ScalarMode::floating(64));
+    const auto* whole_chunks = registry.find_abi("x86-64", "whole_chunks", {});
+    if (!whole_chunks) return fail("whole_chunks ABI model is absent");
+    auto unaligned_chunk = aggregate(128, {f64});
+    unaligned_chunk.element_offsets_bits = {8};
+    auto aligned_chunk = aggregate(128, {f64});
+    aligned_chunk.element_offsets_bits = {64};
+    const auto unaligned_layout =
+        classify_call_arguments(*whole_chunks, std::array{unaligned_chunk});
+    const auto aligned_layout =
+        classify_call_arguments(*whole_chunks, std::array{aligned_chunk});
+    if (!unaligned_layout || !aligned_layout ||
+        !register_is(unaligned_layout.layout.arguments[0], 0, "rdi") ||
+        !register_is(unaligned_layout.layout.arguments[0], 1, "rsi") ||
+        !register_is(aligned_layout.layout.arguments[0], 0, "rdi") ||
+        !register_is(aligned_layout.layout.arguments[0], 1, "xmm1")) {
+        return fail("whole-chunk merge alignment");
+    }
+
     const auto go_struct = aggregate(192, {i64, f64, i64});
     const std::array go_arguments{go_struct};
     const auto go_layout =

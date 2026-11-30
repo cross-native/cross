@@ -7,6 +7,8 @@
 // structures, record results, and unnamed records of a variadic call.
 // records_entry returns 0 when every result matches.
 
+struct mixed_packed [[packed]] { u8 c; u32 x; u8 padding[3]; f64 d; };
+struct split_packed [[packed]] { u8 c; f64 d; };
 struct big { i64 a; i64 b; i64 c; };
 struct big5d { f64 a; i64 b; f64 c; i64 d; f64 e; };
 struct huge { i64 w[12]; };
@@ -192,7 +194,20 @@ global i64 x_variadic(in i32 count, ...) {
 }
 
 [[runtime_only, noinline]]
+global f64 c_mixed_packed(in struct mixed_packed r);
+global f64 c_split_packed(in struct split_packed r);
+[[runtime_only, noinline]]
+global f64 x_mixed_packed(in struct mixed_packed r) {
+    return r.d + (f64)r.c + (f64)r.x;
+}
+[[runtime_only, noinline]]
+global f64 x_split_packed(in struct split_packed r) { return r.d - (f64)r.c; }
+
 global u32 records_entry() {
+    struct mixed_packed mixed = {2, 7, {0, 0, 0}, 3.25};
+    struct split_packed split = {5, 1.5};
+    if (c_mixed_packed(mixed) != 12.25) return 30u32;
+    if (c_split_packed(split) != -3.5) return 31u32;
     struct big b;
     b.a = 11i64;
     b.b = -22i64;

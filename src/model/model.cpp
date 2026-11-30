@@ -2032,7 +2032,8 @@ private:
                      "stack_alignment", "stack_size", "stack_low_bytes",
                      "max_stack_alignment", "applies_to",
                      "register_failure", "requires_features",
-                     "forbids_features", "merge_banks", "member_banks",
+                     "forbids_features", "merge_banks", "merge_full_chunk_banks",
+                     "member_banks",
                      "members", "padding_bank",
                      "require_natural_alignment", "uniform_members",
                      "max_members", "copy", "variadic_functions"})) {
@@ -2148,6 +2149,10 @@ private:
             if (const auto value =
                     list_property(block.properties, "member_banks")) {
                 rule.member_banks = *value;
+            }
+            if (const auto value = list_property(
+                    block.properties, "merge_full_chunk_banks")) {
+                rule.merge_full_chunk_banks = *value;
             }
             rule.padding_bank =
                 text_property(block.properties, "padding_bank").value_or("");
@@ -2890,6 +2895,16 @@ private:
                 fail(rule_line, rule_model + " names a padding bank without "
                                              "merge_banks or an unknown one");
                 return false;
+            }
+            std::unordered_set<std::string_view> full_chunk_names;
+            for (const auto& name : rule.merge_full_chunk_banks) {
+                if (rule.padding_bank.empty() ||
+                    !full_chunk_names.insert(name).second ||
+                    std::ranges::find(rule.merge_banks, name) == rule.merge_banks.end()) {
+                    fail(rule_line, rule_model + " requires merge_full_chunk_banks "
+                                    "to name distinct merge banks and a padding_bank");
+                    return false;
+                }
             }
             std::unordered_set<std::string_view> merge_names;
             for (const auto& merge_name : rule.merge_banks) {

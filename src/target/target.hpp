@@ -216,6 +216,7 @@ struct AbiRule {
     // overlap one chunk. This expresses policies such as the SysV INTEGER
     // over SSE eightbyte merge without teaching the interpreter an ABI name.
     std::vector<std::string> merge_banks;
+    std::vector<std::string> merge_full_chunk_banks;
     // The bank of a merged chunk that no field overlaps; empty leaves such
     // a chunk without a register.
     std::string padding_bank;

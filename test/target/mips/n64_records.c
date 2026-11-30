@@ -12,6 +12,8 @@
 
 #include <stdarg.h>
 
+struct __attribute__((packed)) mixed_packed { unsigned char c; unsigned x; unsigned char padding[3]; double d; };
+struct __attribute__((packed)) split_packed { unsigned char c; double d; };
 struct big { long long a, b, c; };
 struct big5d { double a; long long b; double c; long long d; double e; };
 struct huge { long long w[12]; };
@@ -107,7 +109,16 @@ union ud x_ret_ud(double d);
 struct quad x_ret_quad(long long a);
 long long x_variadic(int count, ...);
 
+double c_mixed_packed(struct mixed_packed r) { return r.d + r.c + r.x; }
+double c_split_packed(struct split_packed r) { return r.d - r.c; }
+double x_mixed_packed(struct mixed_packed r);
+double x_split_packed(struct split_packed r);
+
 unsigned c_calls_cross(void) {
+    struct mixed_packed mixed = {2, 7, {0, 0, 0}, 3.25};
+    struct split_packed split = {5, 1.5};
+    if (x_mixed_packed(mixed) != c_mixed_packed(mixed)) return 23;
+    if (x_split_packed(split) != c_split_packed(split)) return 24;
     struct big b = {11, -22, 33};
     struct big5d f = {1.5, 7, -2.25, 9, 0.125};
     struct huge h;

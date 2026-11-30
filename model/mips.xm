@@ -821,7 +821,7 @@ abi "n64" {
         unit_bits = 64;
         merge_banks = ["floating", "integer"];
         padding_bank = "integer";
-        require_natural_alignment = true;
+        merge_full_chunk_banks = ["floating"];
         cursor_alignment = "value";
         members = "none";
         applies_to = ["fixed_arguments"];
@@ -842,8 +842,8 @@ abi "n64" {
         requires_features = ["mips3", "hard-float"];
     }
 
-    # Every other record, unions, arrays, unnamed and misaligned ones
-    # included, is integer data in the same register and stack sequence, or
+    # Other records, unions, arrays, and unnamed arguments travel as
+    # integer data in the same register and stack sequence, or
     # in v0 and v1 as a result through 128 bits.
     rule "aggregate-integer" {
         match = ["pair", "aggregate", "array"];

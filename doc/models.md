@@ -540,6 +540,7 @@ A `rule` block places values:
 | `merge_banks` | list | `[]` | no |
 | `member_banks` | list | `[]` | no |
 | `members` | text | `"any"` | no |
+| `merge_full_chunk_banks` | list of texts | empty | no |
 | `padding_bank` | text | none | no |
 | `require_natural_alignment` | boolean | `false` | no |
 | `uniform_members` | boolean | `false` | no |
@@ -694,7 +695,11 @@ as `"indirect"` or `"stack"` handles the value. A chunk that no field
 overlaps takes no register, as in the System V ABI, unless `padding_bank`
 names the bank whose register carries it, as GCC's n64 ABI does with every
 64-bit word of a structure. A field that by itself fits one register of a
-listed bank, such as a 128-bit vector, stays in one register. `member_banks` lets the rule apply only when every field and
+listed bank, such as a 128-bit vector, stays in one register. Banks in
+`merge_full_chunk_banks` participate only when a field piece starts at the
+chunk boundary and fills the entire chunk. They must appear in
+`merge_banks`, and `padding_bank` must name the fallback for chunks with
+no eligible field pieces. `member_banks` lets the rule apply only when every field and
 element takes one of the listed banks, and keeps one piece for each, as when
 GCC's n64 ABI returns a structure of two `f32` members in `f0` and `f2`.
 With `uniform_members = true`, the rule applies only when the fields and

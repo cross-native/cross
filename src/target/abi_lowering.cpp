@@ -442,6 +442,11 @@ std::optional<LoweredValue> lower_value(const AbiEntry& abi,
             return std::nullopt;
         }
         if (!rule->merge_banks.empty() && !result.pieces.empty()) {
+            const auto requires_full_chunk = [&](const AbiRegisterBank* bank) {
+                return bank && std::ranges::find(
+                    rule->merge_full_chunk_banks, bank->canonical_name) !=
+                    rule->merge_full_chunk_banks.end();
+            };
             // A single wide child (notably a fixed vector) already names one
             // legal carrier and may encode an ABI continuation class inside
             // that carrier. Preserve it rather than splitting it into chunks.
@@ -451,6 +456,7 @@ std::optional<LoweredValue> lower_value(const AbiEntry& abi,
                           rule->merge_banks.end(),
                           result.pieces.front().bank->canonical_name) !=
                     rule->merge_banks.end() &&
+                !requires_full_chunk(result.pieces.front().bank) &&
                 result.pieces.front().value_bits > rule->unit_bits &&
                 result.pieces.front().value_bit_offset % rule->unit_bits == 0 &&
                 result.pieces.front().value_bits <=
@@ -472,7 +478,6 @@ std::optional<LoweredValue> lower_value(const AbiEntry& abi,
                         effective_bits, begin + rule->unit_bits);
                     const AbiRegisterBank* selected{};
                     auto selected_precedence = rule->merge_banks.size();
-                    bool overlaps{};
                     for (const auto& piece : result.pieces) {
                         const auto piece_end =
                             piece.value_bit_offset + piece.value_bits;
@@ -480,7 +485,11 @@ std::optional<LoweredValue> lower_value(const AbiEntry& abi,
                             piece_end <= begin) {
                             continue;
                         }
-                        overlaps = true;
+                        if (requires_full_chunk(piece.bank) &&
+                            (piece.value_bit_offset != begin ||
+                             piece.value_bits != rule->unit_bits)) {
+                            continue;
+                        }
                         const auto priority = precedence(piece.bank);
                         if (priority == rule->merge_banks.size()) {
                             return std::nullopt;
@@ -490,7 +499,7 @@ std::optional<LoweredValue> lower_value(const AbiEntry& abi,
                             selected_precedence = priority;
                         }
                     }
-                    if (!overlaps) {
+                    if (!selected) {
                         if (const auto* padding =
                                 find_bank(abi, rule->padding_bank)) {
                             merged.push_back(
