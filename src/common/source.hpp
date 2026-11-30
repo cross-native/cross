@@ -369,9 +369,17 @@ struct SourceFile {
     [[nodiscard]] const SourceTokenOrigin* source_token_origin_at(std::size_t offset) const;
 };
 
+// The path with symbolic links and dot components resolved as far as the
+// file system allows: one spelling for each file.
+std::string path_identity(const std::filesystem::path& path);
+
 class SourceManager {
 public:
     SourceFile* load(const std::filesystem::path& path, std::string& error);
+    // path_identity and the regular-file test, each asked of the file system
+    // once per path: lookups dominate preprocessing on slow file systems.
+    const std::string& identity(const std::filesystem::path& path);
+    bool regular_file(const std::filesystem::path& path);
     const SourceFile* line_filename(const std::string& name);
     const SourceFile* add(std::filesystem::path path, std::string text,
                           std::vector<SourceExpansion> expansions = {},
@@ -385,6 +393,8 @@ private:
     SourceFile* store(std::unique_ptr<SourceFile> file);
     std::vector<std::unique_ptr<SourceFile>> files_;
     std::unordered_map<std::string, const SourceFile*> line_filenames_;
+    std::unordered_map<std::string, std::string> identities_;
+    std::unordered_map<std::string, bool> regular_files_;
     std::uint64_t next_expansion_{};
 };
 

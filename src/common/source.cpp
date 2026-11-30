@@ -151,6 +151,27 @@ std::string_view SourceFile::line(unsigned number) const {
     return std::string_view(text).substr(begin, end - begin);
 }
 
+std::string path_identity(const std::filesystem::path& path) {
+    std::error_code error;
+    const auto canonical = std::filesystem::weakly_canonical(path, error);
+    return (error ? path.lexically_normal() : canonical).generic_string();
+}
+
+const std::string& SourceManager::identity(const std::filesystem::path& path) {
+    const auto [entry, inserted] = identities_.try_emplace(path.generic_string());
+    if (inserted) entry->second = path_identity(path);
+    return entry->second;
+}
+
+bool SourceManager::regular_file(const std::filesystem::path& path) {
+    const auto [entry, inserted] = regular_files_.try_emplace(path.generic_string());
+    if (inserted) {
+        std::error_code error;
+        entry->second = std::filesystem::is_regular_file(path, error);
+    }
+    return entry->second;
+}
+
 SourceFile* SourceManager::load(const std::filesystem::path& path,
                                 std::string& error) {
     std::ifstream input(path, std::ios::binary);

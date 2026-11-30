@@ -782,12 +782,6 @@ void track_block_comment(std::string_view line, bool& inside) {
 }
 
 // Identifies one file among dependencies; never written to output.
-std::string dependency_identity(const std::filesystem::path& path) {
-    std::error_code error;
-    const auto canonical = std::filesystem::weakly_canonical(path, error);
-    return (error ? path.lexically_normal() : canonical).generic_string();
-}
-
 std::string unit_occurrence(std::string path,
                             std::unordered_map<std::string, unsigned>& counts) {
     const auto ordinal = ++counts[path];
@@ -1024,7 +1018,7 @@ bool preprocess_inputs(const CompilerOptions& options, SourceManager& sources,
                 (compiler && options.emit != EmitKind::Preprocess), &snapshots);
             preprocessed = embedded.source;
             std::unordered_set<std::string> seen;
-            for (const auto& path : found) seen.insert(dependency_identity(path));
+            for (const auto& path : found) seen.insert(sources.identity(path));
             for (const auto& path : embedded.dependencies)
                 if (seen.insert(path.generic_string()).second) found.push_back(path);
         }
@@ -1114,7 +1108,7 @@ ModuleOutputs module_outputs(const CompilerOptions& options, Diagnostics& diagno
     }
     std::set<std::filesystem::path> paths;
     const auto claim = [&](const std::filesystem::path& path) {
-        if (!paths.insert(dependency_identity(std::filesystem::absolute(path))).second)
+        if (!paths.insert(path_identity(std::filesystem::absolute(path))).second)
             diagnostics.command_error("multiple outputs use '" + path.string() + "'");
     };
     for (const auto& [name, path] : options.named_outputs) {
@@ -1131,7 +1125,7 @@ ModuleOutputs module_outputs(const CompilerOptions& options, Diagnostics& diagno
 // cpp writes one rule per input; cc writes one rule for the single output of
 // its group, whose prerequisites are those of every input.
 std::string dependency_text(
-    const CompilerOptions& options,
+    const CompilerOptions& options, SourceManager& sources,
     const std::vector<std::vector<std::filesystem::path>>& dependencies,
     bool compiler, const ModuleOutputs& modules) {
     std::vector<std::vector<std::filesystem::path>> rules;
@@ -1142,13 +1136,13 @@ std::string dependency_text(
         auto& group = rules.emplace_back();
         for (const auto& input : dependencies)
             for (const auto& path : input)
-                if (seen.insert(dependency_identity(path)).second) group.push_back(path);
+                if (seen.insert(sources.identity(path)).second) group.push_back(path);
         for (const auto& path : options.response_files)
-            if (seen.insert(dependency_identity(path)).second) group.push_back(path);
+            if (seen.insert(sources.identity(path)).second) group.push_back(path);
         if (options.whole_program &&
             (options.emit != EmitKind::Preprocess || options.dependency_mode == DependencyMode::Only))
             for (const auto& path : options.whole_program_exports)
-                if (seen.insert(dependency_identity(path)).second) group.emplace_back(path);
+                if (seen.insert(sources.identity(path)).second) group.emplace_back(path);
     }
     std::ostringstream output;
     for (std::size_t index = 0; index < rules.size(); ++index) {
@@ -1187,21 +1181,21 @@ std::string dependency_text(
     }
     if (options.dependency_phony_targets) {
         std::unordered_set<std::string> seen;
-        for (const auto& input : options.inputs) seen.insert(dependency_identity(input));
+        for (const auto& input : options.inputs) seen.insert(sources.identity(input));
         for (const auto& rule : rules)
             for (const auto& path : rule)
-                if (seen.insert(dependency_identity(path)).second)
+                if (seen.insert(sources.identity(path)).second)
                     output << make_escape(path.generic_string()) << ":\n";
     }
     return output.str();
 }
 
 bool emit_dependencies(
-    const CompilerOptions& options,
+    const CompilerOptions& options, SourceManager& sources,
     const std::vector<std::vector<std::filesystem::path>>& dependencies,
     bool compiler, Diagnostics& diagnostics, const ModuleOutputs& modules = {}) {
     if (options.dependency_mode == DependencyMode::None) return true;
-    const auto content = dependency_text(options, dependencies, compiler, modules);
+    const auto content = dependency_text(options, sources, dependencies, compiler, modules);
     std::optional<std::filesystem::path> path = options.dependency_file;
     if (!path && options.dependency_mode == DependencyMode::Only)
         path = options.output;
@@ -1212,8 +1206,8 @@ bool emit_dependencies(
     }
     if (path && options.dependency_mode == DependencyMode::Alongside) {
         for (const auto& [name, module] : modules) {
-            if (dependency_identity(std::filesystem::absolute(*path)) ==
-                dependency_identity(std::filesystem::absolute(module))) {
+            if (path_identity(std::filesystem::absolute(*path)) ==
+                path_identity(std::filesystem::absolute(module))) {
                 diagnostics.command_error("module output and dependency file must be different paths");
                 return false;
             }
@@ -1258,7 +1252,7 @@ int run_cpp(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& op
     std::vector<const SourceFile*> preprocessed_sources;
     if (!preprocess_inputs(options, sources, diagnostics, outputs, dependencies,
                            preprocessed_sources, false)) return 1;
-    if (!emit_dependencies(options, dependencies, false, diagnostics)) return 1;
+    if (!emit_dependencies(options, sources, dependencies, false, diagnostics)) return 1;
     if (options.dependency_mode == DependencyMode::Only) return 0;
     std::ostringstream joined;
     for (const auto& output : outputs) joined << output;
@@ -1640,7 +1634,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                            preprocessed_sources, true)) return 1;
     const auto modules = module_outputs(options, diagnostics);
     if (diagnostics.errors() != 0) return 1;
-    if (!diagnostics.failed() && !emit_dependencies(options, dependencies, true, diagnostics, modules)) return 1;
+    if (!diagnostics.failed() && !emit_dependencies(options, sources, dependencies, true, diagnostics, modules)) return 1;
     if (options.dependency_mode == DependencyMode::Only) return 0;
     if (options.emit == EmitKind::Preprocess) {
         std::ostringstream joined;

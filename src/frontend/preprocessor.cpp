@@ -58,12 +58,6 @@ std::size_t name_end(std::string_view text, std::size_t begin) {
     }
 }
 
-std::string normalized(const std::filesystem::path& path) {
-    std::error_code error;
-    const auto canonical = std::filesystem::weakly_canonical(path, error);
-    return (error ? path.lexically_normal() : canonical).generic_string();
-}
-
 // `start` locates text[0]; `runs` are the later discontinuities, in order.
 SourceLocation run_location(SourceLocation start, std::span<const TextRun> runs,
                             std::size_t index) {
@@ -334,15 +328,15 @@ std::filesystem::path Preprocessor::find_include(
     bool quoted) const {
     if (quoted) {
         auto candidate = including.parent_path() / std::string(name);
-        if (std::filesystem::is_regular_file(candidate)) return candidate;
+        if (sources_.regular_file(candidate)) return candidate;
     }
     for (const auto& directory : options_.include_paths) {
         auto candidate = directory / std::string(name);
-        if (std::filesystem::is_regular_file(candidate)) return candidate;
+        if (sources_.regular_file(candidate)) return candidate;
     }
     for (const auto& directory : options_.system_include_paths) {
         auto candidate = directory / std::string(name);
-        if (std::filesystem::is_regular_file(candidate)) return candidate;
+        if (sources_.regular_file(candidate)) return candidate;
     }
     return {};
 }
@@ -354,7 +348,7 @@ SourceFile* Preprocessor::load_file(const std::filesystem::path& path, std::vect
         diagnostics_.command_error(error);
         return nullptr;
     }
-    const auto identity = normalized(path);
+    const auto& identity = sources_.identity(path);
     already_included_.insert(identity);
     if (dependency_identities_.insert(identity).second) dependencies_.push_back(path);
     auto loaded = preprocessing_lines(*file, unterminated_comments_);
@@ -968,7 +962,7 @@ std::string Preprocessor::expand_macros(std::vector<PreprocessingLine> lines) {
             continue;
         }
         if (command.name == "pragma" && command.operand == "once") {
-            if (location.file) pragma_once_files_.insert(normalized(location.file->path));
+            if (location.file) pragma_once_files_.insert(sources_.identity(location.file->path));
             continue;
         }
         if (command.name == "include") {
@@ -986,7 +980,7 @@ std::string Preprocessor::expand_macros(std::vector<PreprocessingLine> lines) {
                 diagnostics_.error(location, "include file not found: " + operand);
                 continue;
             }
-            const auto identity = normalized(included);
+            const auto& identity = sources_.identity(included);
             if (pragma_once_files_.contains(identity) && already_included_.contains(identity))
                 continue;
             if (included_ends.size() >= max_include_depth) {

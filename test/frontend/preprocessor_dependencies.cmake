@@ -159,6 +159,17 @@ list(LENGTH copies copy_count)
 if(NOT status EQUAL 0 OR NOT copy_count EQUAL 1)
     message(FATAL_ERROR "a skipped #include was opened\n${skipped}\n${err}")
 endif()
+file(MAKE_DIRECTORY "${local_dir}/sub")
+file(WRITE "${local_dir}/spellings.x"
+    "#include \"once.h\"\n#include \"sub/../once.h\"\n#include \"once.h\"\n")
+execute_process(COMMAND "${CPP}" "${local_dir}/spellings.x" -o "${OUTPUT}.spellings.i"
+    RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
+file(READ "${OUTPUT}.spellings.i" spellings)
+string(REGEX MATCHALL "once_value" copies "${spellings}")
+list(LENGTH copies copy_count)
+if(NOT status EQUAL 0 OR NOT copy_count EQUAL 1)
+    message(FATAL_ERROR "#pragma once missed another spelling of its file\n${spellings}\n${err}")
+endif()
 file(WRITE "${local_dir}/mutual-a.h"
     "#ifndef MUTUAL_A\n#define MUTUAL_A\n#include \"mutual-b.h\"\nglobal i32 from_a = 1;\n#endif\n")
 file(WRITE "${local_dir}/mutual-b.h"
