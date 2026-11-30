@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <string>
+#include <unordered_set>
 
 namespace cross::native {
 
@@ -19,12 +20,19 @@ bool audit_standalone(const machine::Module& machine_module,
                       Diagnostics& diagnostics) {
     bool valid = true;
     for (const auto& function : machine_module.functions) {
+        std::unordered_set<std::uint32_t> patch_cells;
+        for (const auto& block : function.blocks) {
+            for (const auto& instruction : block.instructions) {
+                if (instruction.patch) patch_cells.insert(instruction.patch->identity);
+            }
+        }
         for (const auto& block : function.blocks) {
             for (const auto& instruction : block.instructions) {
                 for (const auto& operand : instruction.operands) {
                     const auto* symbol =
                         std::get_if<machine::SymbolOperand>(&operand);
                     if (!symbol ||
+                        (symbol->patch_cell && patch_cells.contains(*symbol->patch_cell)) ||
                         (symbol->jump_table &&
                          *symbol->jump_table < function.jump_tables.size()) ||
                         backend.is_implicit_machine_symbol(*symbol, subtarget)) {

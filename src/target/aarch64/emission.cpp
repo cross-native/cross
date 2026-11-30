@@ -22,6 +22,7 @@
 #include <array>
 #include <bit>
 #include <charconv>
+#include <map>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -461,6 +462,13 @@ private:
                  ", #" + std::to_string(immediate_at(instruction, 1)) + ", " +
                  branch_target(instruction.operands[2]));
             return;
+        case Opcode::PatchLoad: {
+            const auto bits = instruction.patch->field_bits;
+            const auto mnemonic = bits == 8 ? "ldrb " : bits == 16 ? "ldrh " : "ldr ";
+            line(std::string(mnemonic) + def(width) + ", [" + operand(0, 64) + "]");
+            patch_cells_.try_emplace(instruction.patch->identity, &instruction);
+            return;
+        }
         case Opcode::MovzAddress:
         case Opcode::MovkAddress: {
             static constexpr std::string_view modifiers[]{":abs_g0_nc:", ":abs_g1_nc:", ":abs_g2_nc:", ":abs_g3:"};
@@ -1093,6 +1101,7 @@ private:
         emitted_instructions_ = 0;
         function_ = &function;
         literals_.clear();
+        patch_cells_.clear();
         vla_starts_.clear();
         const auto& entity = hir_.function(function.source);
         emitted_ = nullptr;
@@ -1300,7 +1309,36 @@ private:
         out_ << ".size " << part << ", .-" << part << '\n';
         block_profile.emit(out_);
         emit_jump_tables(function);
+        emit_patch_cells(entity);
         return diagnostics_.errors() == 0;
+    }
+
+    // Writable, non-mergeable storage keeps equal initial values independently
+    // patchable. References from both the code and the sink retain the cell.
+    void emit_patch_cells(const hir::Function& entity) {
+        if (patch_cells_.empty()) return;
+        const auto section = ".data.cross.patch." + stem_;
+        const auto group = entity.mergeable ? assembly_symbol(format_, entity.link_symbol) : std::string{};
+        std::string error;
+        const auto directive = assembly_section_directive(format_,
+            {section, AssemblySectionKind::WritableData, false, entity.retain, group, true},
+            error, options_.group_sections.get());
+        if (!directive) {
+            diagnostics_.error(entity.location, error);
+            return;
+        }
+        out_ << *directive << '\n';
+        for (const auto& [id, inst] : patch_cells_) {
+            const auto bytes = inst->patch->field_bits / 8;
+            const auto label = patch_cell_label(id);
+            const auto& initial = inst->operands[1];
+            out_ << ".p2align " << std::countr_zero(bytes) << '\n' << label << ":\n\t"
+                 << (bytes == 8 ? ".xword " : bytes == 4 ? ".word " : bytes == 2 ? ".hword " : ".byte ")
+                 << (std::holds_alternative<machine::SymbolOperand>(initial)
+                         ? symbol(std::get<machine::SymbolOperand>(initial))
+                         : hex(std::get<machine::ImmediateOperand>(initial).value))
+                 << '\n' << label << ".end:\n";
+        }
     }
 
     // The label of a vector literal of `bytes` (8 or 16) with `words`, the
@@ -1387,6 +1425,7 @@ private:
     std::ostringstream out_;
     std::unordered_map<std::uint64_t, std::size_t> vla_starts_;
     // The function's vector literals, by their index in its pool.
+    std::map<std::uint32_t, const Instruction*> patch_cells_;
     struct Literal {
         std::array<std::uint64_t, 2> words{};
         unsigned bytes{};

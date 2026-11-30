@@ -11,12 +11,11 @@ cc, target, directory = sys.argv[1:]
 work = Path(directory)
 work.mkdir(parents=True, exist_ok=True)
 elf = "apple" not in target and "windows" not in target
-managed = not target.startswith("aarch64")
 raw = target.startswith("x86_64")
 
 def functions(name):
-    code = f"global uptr {name}_sink;\n" if managed else ""
-    result = f"$::patch(23u32, {name}_sink)" if managed else "23u32"
+    code = f"global uptr {name}_sink;\n"
+    result = f"$::patch(23u32, {name}_sink)"
     code += f"global u32 {name}() {{ return {result}; }}\n"
     if raw:
         code += (f"global uptr {name}_raw_sink;\n"
@@ -54,7 +53,6 @@ after = compile_case(True)
 assert before == after, f"{target}: editing first.x changed code, patch labels or rows in second.x"
 private = "L" if "apple" in target else ".L"
 patch = "^" + re.escape(private + "cross.patch.")
-if managed:
-    assert re.search(patch + r'value\.\d+\.end:', after, re.M), target
+assert re.search(patch + r'value\.\d+\.end:', after, re.M), target
 if raw:
     assert re.search(patch + r'\d+\.end:', after, re.M), target

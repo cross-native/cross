@@ -214,6 +214,18 @@ TargetInfo make_target() {
                             floating::NanPropagation::FirstSignaling,
                             floating::NanPropagation::FirstSignaling}}};
     result.registers = target_registers();
+    result.patch_value_materializers = {
+        {"i8", 8, "base", PatchAddressRepresentation::FlatUptr, false, true},
+        {"u8", 8, "base", PatchAddressRepresentation::FlatUptr, false, true},
+        {"i16", 16, "base", PatchAddressRepresentation::FlatUptr, false, true},
+        {"u16", 16, "base", PatchAddressRepresentation::FlatUptr, false, true},
+        {"i32", 32, "base", PatchAddressRepresentation::FlatUptr, false, true},
+        {"u32", 32, "base", PatchAddressRepresentation::FlatUptr, false, true},
+        {"i64", 64, "base", PatchAddressRepresentation::FlatUptr, true, true},
+        {"u64", 64, "base", PatchAddressRepresentation::FlatUptr, true, true},
+        {"iptr", 64, "base", PatchAddressRepresentation::FlatUptr, true, true},
+        {"uptr", 64, "base", PatchAddressRepresentation::FlatUptr, true, true},
+    };
     result.options = target_options();
     result.subtargets = &subtargets;
     result.cost_model.integer_operation = &aarch64::integer_operation_instructions;

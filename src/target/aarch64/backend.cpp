@@ -250,10 +250,25 @@ public:
         return transport_instructions(*abi, *layout);
     }
 
-    mir::AssemblyBundle emit_raw_assembly(const mir::RawModule&, const mir::ManagedModule&,
-                                          const hir::Module&, const Subtarget&,
-                                          const CompilerOptions&, Diagnostics&) const override {
-        return {};
+    mir::AssemblyBundle emit_raw_assembly(const mir::RawModule&, const mir::ManagedModule& managed,
+                                          const hir::Module& module, const Subtarget&,
+                                          const CompilerOptions& options, Diagnostics& diagnostics) const override {
+        mir::AssemblyBundle bundle;
+        std::unordered_set<std::uint32_t> sites;
+        for (const auto& function : managed.functions) {
+            for (const auto& value : function.values) {
+                if (value.kind != mir::ValueKind::PatchValue || !sites.insert(value.patch_id).second) continue;
+                if (options.emit == EmitKind::LlvmTextDebug) {
+                    diagnostics.error(value.location, "LLVM debug serialization cannot preserve an AArch64 patch cell");
+                    continue;
+                }
+                if (!value.patch_sink) continue;
+                bundle.object_definitions.insert(value.patch_sink->object.value);
+                bundle.patch_relocations.push_back({*value.patch_sink, patch_cell_label(value.patch_id) + ".end",
+                                                    type_bits(module, value.type) / 8});
+            }
+        }
+        return bundle;
     }
 
     bool prepare_managed(mir::ManagedModule& managed, hir::Module& module, const Subtarget& subtarget,

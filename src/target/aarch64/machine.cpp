@@ -101,6 +101,10 @@ native::CallPreservation function_preservation(const native::RegisterFile& file,
     return own;
 }
 
+std::string patch_cell_label(std::uint32_t identity) {
+    return ".Lcross.patch.value." + std::to_string(identity);
+}
+
 Opcode decode_opcode(machine::TargetOpcodeId opcode) noexcept {
     if (opcode.value >= static_cast<std::uint32_t>(Opcode::Count)) return Opcode::None;
     return static_cast<Opcode>(opcode.value);

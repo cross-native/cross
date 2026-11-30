@@ -173,6 +173,7 @@ struct SymbolOperand {
     // the target spells as `name`.
     std::optional<std::uint32_t> jump_table{};
     TargetRelocationId relocation{};
+    std::optional<std::uint32_t> patch_cell{};
     friend bool operator==(const SymbolOperand&,
                            const SymbolOperand&) = default;
 };

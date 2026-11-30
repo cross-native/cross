@@ -1312,6 +1312,11 @@ Variable-length arrays use a stable frame base while their storage adjusts
 captured at entry and the current `sp`, respectively. A variable-length
 allocation checks its bound and size and traps on an invalid bound or overflow.
 
+Each integer `$::patch` expression from 8 through 64 bits has one
+naturally aligned writable ELF cell. Copies within a function read the
+same cell. An optional sink receives its address, and an address-width
+initializer can contain a symbol plus an addend.
+
 AAPCS64 passes and returns scalar `f128` in Q registers. Its arithmetic,
 comparisons, and numeric conversions expand inline using integer operations.
 Arithmetic rounds to nearest with ties to even. Results follow the profile's
@@ -1327,11 +1332,12 @@ results. Software floating-point operations do not set FP status flags.
 64- and 128-bit ones of two or more lanes of up to 64-bit integers, `f32`,
 or `f64` (binary operators promote more than four 8- or 16-bit lanes to
 such vectors),
-`[[naked]]` functions, manual register locations of parameters and results,
+manual parameter and result locations other than scalar registers (stack
+and indirect locations, mixed interfaces with automatic `out` or `inout`
+channels, and variadic calls with manual locations),
 an object aligned to more than 16 bytes that an `out` or `inout` argument or
 a record parameter passes in its cell (other locals take rounded addresses
-of their own), floating atomics, thread-local objects, `$::patch`
-values, machine instruction built-ins (`$::_name`), and a `[[musttail]]` call
+of their own), and a `[[musttail]]` call
 whose stack arguments exceed the incoming area, whose by-reference record
 copies have no surviving storage, whose register preservation or result
 channels are incompatible, or that leaves bound variadic state. A tail

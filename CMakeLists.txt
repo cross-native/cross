@@ -6931,6 +6931,16 @@ if(BUILD_TESTING)
             LABELS "check.codegen;check.runtime;arch.aarch64;backend.native;feature.calls;feature.optimization;endian.little;opt.O2"
             SKIP_REGULAR_EXPRESSION "skipping: qemu")
     endforeach()
+    foreach(level O0 O2)
+        add_test(NAME cross_aarch64_patch_cells_${level}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld> -DOPT_LEVEL=-${level}
+                    "-DFLAGS=-ffunction-sections -fdata-sections -fcheck-machine-writes"
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/patch-cells-${level}
+                    -P "${aarch64_codegen}/patch_cells.cmake")
+        set_tests_properties(cross_aarch64_patch_cells_${level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.patch;feature.linker;opt.${level}")
+    endforeach()
     foreach(model_variant tiny tiny-pic large)
         string(REPLACE "-pic" "" code_model "${model_variant}")
         add_test(NAME cross_aarch64_codegen_model_${model_variant}

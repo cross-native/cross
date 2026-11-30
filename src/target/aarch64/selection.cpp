@@ -2111,9 +2111,42 @@ private:
             return;
         }
         case ValueKind::Atomic: return;
-        case ValueKind::PatchValue: unsupported(item.location, "$::patch values"); return;
+        case ValueKind::PatchValue: lower_patch(item); return;
         case ValueKind::MachineInstruction: lower_builtin(item); return;
         }
+    }
+
+    void lower_patch(const mir::ManagedValue& item) {
+        const auto bits = bits_of(item.id);
+        const auto address = new_register(64);
+        machine::SymbolOperand cell{patch_cell_label(item.patch_id), 0, false, {}};
+        cell.patch_cell = item.patch_id;
+        symbol_address(address, std::move(cell), {});
+        auto load = target(Opcode::PatchLoad);
+        load.operands = {register_operand(address), immediate_operand(item.integer)};
+        if (item.patch_initial_address) {
+            const auto& initial = *item.patch_initial_address;
+            machine::SymbolOperand symbol;
+            symbol.object = initial.object;
+            symbol.function = initial.function;
+            symbol.label = initial.label;
+            symbol.is_function = initial.function.has_value() || initial.label.has_value();
+            if (initial.object) symbol.name = hir_.object(*initial.object).link_symbol;
+            else if (initial.function) symbol.name = hir_.function(*initial.function).link_symbol;
+            else {
+                const auto& label = hir_.labels.at(initial.label->value);
+                symbol.name = label.is_global ? label.link_symbol : hir::local_label_symbol(hir_, label);
+                symbol.function = label.owner;
+            }
+            symbol.addend = initial.addend;
+            load.operands.back() = std::move(symbol);
+        }
+        load.defs = {reg(item.id)};
+        load.uses = {address};
+        load.patch = machine::PatchSite{item.patch_id, bits, item.patch_sink};
+        load.may_load = true;
+        load.has_side_effects = true;
+        emit(std::move(load));
     }
 
     void lower_builtin(const mir::ManagedValue& item) {
