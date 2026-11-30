@@ -613,6 +613,9 @@ language-specific data. Encoding 255 omits the pointer. `as -g` (also `--gdwarf-
 instructions and a compilation unit describing their code ranges. Macro
 expansions use the invocation line. Preprocessor line markers set the logical
 source position, and numbered `.file` directives select explicit `.loc` rows.
+A `.loc` with `view NAME` emits a row at the current address and gives NAME
+the number of earlier rows at that address since the last reset. `view 0`
+asserts that the count is zero. `view -0` starts the count again at zero.
 A subsection's contents
 follow those of the lower-numbered subsections of its section, and `.org`
 counts from the section's start. Data, fill counts, `.org`, symbol
@@ -742,7 +745,9 @@ Sections are as aligned as their contents and code sections end padded to their 
 `.lit4`, and `.lit8` sections are gp-relative (`SHF_MIPS_GPREL`); in ELF32
 objects every name starting with `$`, such as GCC's `$L` labels, stays out of
 the symbol table unless a relocation must name it, as `.L` names do in every
-object; the first `.file` gives the file symbol, and `.file` without `.loc`
+object. When a relocation needs a local `.set` alias by name, the alias
+carries its assigned address and inherits the label's type and size unless
+the alias supplies its own. The first `.file` gives the file symbol, and `.file` without `.loc`
 gives no line table; `.2byte` or `.half` of a symbol is an error in an o32
 object, which has no 2-byte data relocation, and `R_MIPS_REL16` in an n64
 object; and in a Release 6 object every PC-relative field, a branch's too,

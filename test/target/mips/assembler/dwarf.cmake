@@ -66,7 +66,7 @@ foreach(target mips-unknown-elf mips64el-unknown-elf)
            "include_directories\\[ *1\\] = \"/work/include\""
            "name: \"main.x\"\n +dir_index: 0" "name: \"header.x\"\n +dir_index: 1" "${rows}")
     dump("${target} frames" "${object}" --debug-frame)
-    expect("${target} frames" "${text}" "Version: +4\n  Augmentation: +\"\"" "${frames}")
+    expect("${target} frames" "${text}" "Version: +1\n  Augmentation: +\"\"" "${frames}")
     dump("${target} eh frames" "${object}" --eh-frame)
     expect("${target} eh frames" "${text}" "Version: +1\n  Augmentation: +\"zR\"" "${frames}")
 endforeach()

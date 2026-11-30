@@ -689,6 +689,10 @@ public:
 
     [[nodiscard]] assembler::FrameFacts frame_facts() const override {
         assembler::FrameFacts facts;
+        if (model_.gnu) {
+            facts.line_version = 3;
+            facts.debug_cie_version = 1;
+        }
         facts.code_alignment = 1;
         facts.data_alignment = model_.elf64 ? -8 : -4;
         facts.return_address = 31;

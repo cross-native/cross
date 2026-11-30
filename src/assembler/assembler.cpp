@@ -337,11 +337,15 @@ struct Assembler::Impl {
         std::uint8_t flags{};
         unsigned isa{};
         unsigned discriminator{};
+        std::optional<ExpressionId> view{};
     };
     static constexpr std::uint8_t is_stmt = 1;
     static constexpr std::uint8_t basic_block = 2;
     static constexpr std::uint8_t prologue_end = 4;
     static constexpr std::uint8_t epilogue_begin = 8;
+    static constexpr std::uint8_t reset_view = 16;
+    static constexpr std::uint8_t assert_view = 32;
+    bool has_views{};
     bool line_table{};
     bool source_lines{};
     SourceLocation debug_location;
@@ -359,6 +363,14 @@ struct Assembler::Impl {
     std::vector<std::pair<SectionId, std::vector<LineRow>>> line_sections;
     std::vector<std::string> file_symbols;
     std::vector<std::uint32_t> file_symbol_order;
+    std::uint32_t next_elf_order{};
+    void order_symbol(Symbol& entry) {
+        if (entry.elf_order == ~0U) entry.elf_order = next_elf_order++;
+    }
+    void order_file_symbol() {
+        const bool native_o32 = as.object_.machine == 8 && !as.object_.elf64 && as.options_.traditional_format;
+        file_symbol_order.push_back(native_o32 ? next_elf_order++ : static_cast<std::uint32_t>(as.symbols_.size()));
+    }
 
     // Call frames ------------------------------------------------------------------
     struct FrameInstruction {
@@ -477,7 +489,7 @@ struct Assembler::Impl {
     void merge_subsections();
 
     // Layout and output.
-    void materialize_row();
+    void materialize_row(SourceLocation location = {});
     bool layout(bool report);
     void emit_frames(bool eh);
     void emit_line_table();
@@ -594,6 +606,7 @@ SymbolId Assembler::symbol(std::string_view name, SourceLocation location) {
     entry.temporary = (object_.format == Format::MachO ? name.starts_with("L")
                                                        : name.starts_with(".L")) ||
                       target_.private_label(name);
+    if (!entry.temporary) impl_->order_symbol(entry);
     entry.location = location;
     symbols_.push_back(std::move(entry));
     impl_->resolving.push_back(false);
@@ -633,7 +646,7 @@ void Assembler::define_label(SymbolId id, SourceLocation location) {
 
 void Assembler::add_file_symbol(std::string name) {
     impl_->file_symbols.push_back(std::move(name));
-    impl_->file_symbol_order.push_back(static_cast<std::uint32_t>(symbols_.size()));
+    impl_->order_file_symbol();
 }
 
 void Assembler::move_label(SymbolId id) {
@@ -652,6 +665,7 @@ void Assembler::assign(SymbolId id, ExpressionId value,
         error(location, "symbol '" + entry.name + "' is already defined");
         return;
     }
+    impl_->order_symbol(entry);
     // A value that is absolute now is captured, so a later reassignment
     // such as `.set n, n + 1` sees this one.
     if (const auto known = absolute_now(value)) {
@@ -1156,6 +1170,7 @@ std::optional<std::int64_t> Assembler::constant_now(ExpressionId id) {
         const auto& expression = expressions_[each.value];
         switch (expression.kind) {
         case Expression::Kind::Constant: return true;
+        case Expression::Kind::LocationView: return false;
         case Expression::Kind::Symbol: {
             const auto& entry = symbols_[expression.symbol.value];
             if (expression.specifier != 0 || !entry.variable ||
@@ -1230,6 +1245,9 @@ std::optional<Value> Assembler::evaluate(ExpressionId id, bool report, bool keep
         return value;
     };
     switch (expression.kind) {
+    case Expression::Kind::LocationView:
+        if (expression.value < 0) return fail("location view is not yet known");
+        [[fallthrough]];
     case Expression::Kind::Constant:
         return Value{std::nullopt, std::nullopt, expression.value};
     case Expression::Kind::Symbol: {
@@ -3251,6 +3269,7 @@ void Assembler::Impl::symbol_binding(Statement& statement, Symbol::Binding bindi
             return;
         }
         auto& entry = as.symbol(as.symbol(*name, location));
+        order_symbol(entry);
         entry.binding = binding;
     } while (cursor.consume(","));
     if (!cursor.at_end()) as.error(cursor.location(), "expected ',' between symbols");
@@ -3265,7 +3284,9 @@ void Assembler::Impl::symbol_visibility(Statement& statement, std::uint8_t visib
             as.error(location, "expected a symbol name");
             return;
         }
-        as.symbol(as.symbol(*name, location)).visibility = visibility;
+        auto& entry = as.symbol(as.symbol(*name, location));
+        order_symbol(entry);
+        entry.visibility = visibility;
     } while (cursor.consume(","));
     if (!cursor.at_end()) as.error(cursor.location(), "expected ',' between symbols");
 }
@@ -3299,7 +3320,9 @@ void Assembler::Impl::type(Statement& statement) {
         as.error(statement.location, "unknown symbol type '" + std::string(*spelling) + "'");
         return;
     }
-    as.symbol(as.symbol(*name, statement.location)).type = value;
+    auto& entry = as.symbol(as.symbol(*name, statement.location));
+    order_symbol(entry);
+    entry.type = value;
 }
 
 void Assembler::Impl::size(Statement& statement) {
@@ -3315,7 +3338,9 @@ void Assembler::Impl::size(Statement& statement) {
         as.error(cursor.location(), "unexpected text after expression");
         return;
     }
-    as.symbol(as.symbol(*name, statement.location)).size = value;
+    auto& entry = as.symbol(as.symbol(*name, statement.location));
+    order_symbol(entry);
+    entry.size = value;
 }
 
 void Assembler::Impl::common(Statement& statement, bool local) {
@@ -3422,7 +3447,7 @@ void Assembler::Impl::file(Statement& statement) {
             return;
         }
         file_symbols.push_back(*name);
-        file_symbol_order.push_back(static_cast<std::uint32_t>(as.symbols_.size()));
+        order_file_symbol();
         return;
     }
     if (source_lines) {
@@ -3545,17 +3570,40 @@ void Assembler::Impl::source_row() {
     line_table = true;
 }
 
-void Assembler::Impl::materialize_row() {
+void Assembler::Impl::materialize_row(SourceLocation location) {
     if (!pending_row) return;
     auto row = *pending_row;
     pending_row.reset();
     row.label = as.temporary_label();
+    as.symbol(row.label).location = location;
     const auto section = as.current_;
     auto found = std::find_if(line_sections.begin(), line_sections.end(),
                               [&](const auto& entry) { return entry.first == section; });
     if (found == line_sections.end()) {
         line_sections.emplace_back(section, std::vector<LineRow>{});
         found = line_sections.end() - 1;
+    }
+    // Within a fragment the count may already be used in .if or .set.
+    // Across fragments, relaxation or subsection ordering can still move it.
+    if (row.view && as.current_subsection() == 0) {
+        const auto& label = as.symbol(row.label);
+        std::int64_t view = 0;
+        for (auto previous_row = found->second.rbegin(); previous_row != found->second.rend(); ++previous_row) {
+            const auto& prior = as.symbol(previous_row->label);
+            if (prior.fragment != label.fragment) {
+                view = -1;
+                break;
+            }
+            if (prior.offset != label.offset) break;
+            ++view;
+            if (previous_row->flags & reset_view) break;
+            if (previous_row->view) {
+                const auto count = as.expression(*previous_row->view).value;
+                view = count < 0 ? -1 : view + count;
+                break;
+            }
+        }
+        as.expressions_[row.view->value].value = view;
     }
     found->second.push_back(row);
 }
@@ -3566,6 +3614,7 @@ void Assembler::Impl::loc(Statement& statement) {
     const auto file_number = as.parse_absolute(cursor);
     if (!file_number) return;
     LineRow row;
+    bool immediate = false;
     row.file = static_cast<unsigned>(*file_number);
     if (*file_number != 0 && (static_cast<std::size_t>(*file_number) >= line_files.size() ||
                               !line_files[static_cast<std::size_t>(*file_number)].assigned)) {
@@ -3614,10 +3663,31 @@ void Assembler::Impl::loc(Statement& statement) {
             }
         } else if (*word == "view") {
             cursor.skip_space();
-            const auto rest = cursor.rest();
-            std::size_t end = 0;
-            while (end < rest.size() && !space(rest[end])) ++end;
-            cursor.set_position(cursor.position() + end);
+            immediate = has_views = true;
+            if (digit(cursor.peek()) || cursor.peek() == '-') {
+                const bool reset = cursor.peek() == '-';
+                const auto value = as.parse_absolute(cursor);
+                if (!value) return;
+                if (*value != 0) {
+                    as.error(statement.location, "numeric location view must be zero");
+                    return;
+                }
+                row.flags |= reset ? reset_view : assert_view;
+            } else {
+                const auto name = cursor.symbol_name();
+                if (!name) {
+                    as.error(cursor.location(), "expected a location view symbol or zero");
+                    return;
+                }
+                auto& symbol = as.symbol(as.symbol(*name, statement.location));
+                if (symbol.defined()) {
+                    as.error(statement.location, "symbol '" + *name + "' is already defined");
+                    return;
+                }
+                row.view = as.constant(-1, statement.location);
+                as.expressions_[row.view->value].kind = Expression::Kind::LocationView;
+                symbol.variable = row.view;
+            }
         } else {
             as.error(statement.location, "unknown .loc option '" + std::string(*word) + "'");
             return;
@@ -3627,6 +3697,7 @@ void Assembler::Impl::loc(Statement& statement) {
     line_table = true;
     loc_is_stmt = (row.flags & is_stmt) != 0;
     pending_row = row;
+    if (immediate) materialize_row(statement.location);
 }
 
 // ---------------------------------------------------------------------------
@@ -3934,6 +4005,26 @@ bool Assembler::Impl::layout(bool report) {
             }
             section.size = address;
         }
+        if (has_views) {
+            for (const auto& [section, rows] : line_sections) {
+                std::optional<std::uint64_t> previous_address;
+                std::int64_t view = 0;
+                for (const auto& row : rows) {
+                    const auto here = this->address(as.symbol(row.label));
+                    view = previous_address == here && !(row.flags & reset_view) ? view + 1 : 0;
+                    if (row.view) {
+                        auto& value = as.expressions_[row.view->value].value;
+                        changed |= value != view;
+                        value = view;
+                    }
+                    if (last && view && (row.flags & assert_view)) {
+                        as.error(as.symbol(row.label).location, "location view is not zero");
+                        ok = false;
+                    }
+                    previous_address = here;
+                }
+            }
+        }
         return {changed, ok};
     };
     // Relaxes the instructions whose short form cannot reach their target
@@ -4222,7 +4313,7 @@ void Assembler::Impl::emit_frames(bool eh) {
             cie_offset = out.bytes.size();
             word(0, 4);
             word(eh ? 0 : 0xffffffffU, 4);
-            const unsigned version = eh ? 1 : 4;
+            const unsigned version = eh ? 1 : facts.debug_cie_version;
             out.u8(version);
             if (eh) {
                 out.u8('z');
@@ -4403,7 +4494,7 @@ void Assembler::Impl::emit_line_table() {
     // DWARF 4 uses an empty name to terminate the file list.
     const unsigned version = root_file || std::ranges::any_of(line_files,
         [](const LineFile& file) { return file.assigned && file.name.empty(); }) ? 5 :
-        as.options_.debug_lines ? source_line_version : 4;
+        as.options_.debug_lines ? source_line_version : as.target_.frame_facts().line_version;
     const auto opcode_base = version == 2 ? 10U : 13U;
     const auto minimum = as.options_.debug_lines ? as.target_.line_instruction_size() :
                                                   as.target_.frame_facts().code_alignment;
@@ -4508,10 +4599,6 @@ void Assembler::Impl::emit_line_table() {
     as.write_integer(std::span(out.bytes.data() + header_length, 4),
                      out.bytes.size() - header_length - 4);
     for (auto& [section_id, rows] : line_sections) {
-        if (as.options_.debug_lines && has_subsections)
-            std::stable_sort(rows.begin(), rows.end(), [&](const LineRow& a, const LineRow& b) {
-                return address(as.symbol(a.label)) < address(as.symbol(b.label));
-            });
         unsigned file_number = 1;
         unsigned last_line = 1;
         unsigned column = 0;
@@ -4551,7 +4638,7 @@ void Assembler::Impl::emit_line_table() {
             if ((row.flags & prologue_end) != 0) out.u8(10);
             if ((row.flags & epilogue_begin) != 0) out.u8(11);
             const auto here = address(as.symbols_[row.label.value]);
-            if (!previous_address) {
+            if (!previous_address || ((row.flags & reset_view) && here == *previous_address)) {
                 out.u8(0);
                 append_uleb(out.bytes, address_size + 1);
                 out.u8(2); // DW_LNE_set_address
@@ -5039,6 +5126,15 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
         return {};
     }
 
+    std::vector<ElfSection> output(symtab_index + (mips_o32 ? 2 : 0));
+    for (const auto index : sections) {
+        if (as.sections_[index].type == elf::sht_nobits) continue;
+        auto& data = output[section_index[index] - 1].data;
+        data = as.section_contents(SectionId{static_cast<std::uint32_t>(index)});
+        if (!as.object_.rela && !relocations[index].empty())
+            as.target_.order_relocations(as, data, relocations[index]);
+    }
+
     // Symbols: locals in creation order, preceded by file symbols, then
     // globals in creation order.
     const auto local = [](const Symbol& symbol) {
@@ -5154,8 +5250,22 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
         for (auto i : ordered) emit_symbol(as.sections_[i].symbol.value, elf::stb_local);
         first_global = count;
     }
+    std::vector<std::size_t> ordered_symbols(as.symbols_.size());
+    std::iota(ordered_symbols.begin(), ordered_symbols.end(), 0U);
+    if (mips_o32) {
+        // A private label enters the BFD symbol chain at its first attribute
+        // or assignment, or when an emitted relocation needs it.
+        for (const auto section : sections) {
+            for (const auto& reloc : relocations[section]) {
+                if (!reloc.absolute_target) order_symbol(as.symbol(reloc.symbol));
+            }
+        }
+        std::stable_sort(ordered_symbols.begin(), ordered_symbols.end(), [&](auto a, auto b) {
+            return as.symbols_[a].elf_order < as.symbols_[b].elf_order;
+        });
+    }
     std::size_t file_cursor = 0;
-    for (std::size_t index = 0; index < as.symbols_.size(); ++index) {
+    for (const auto index : ordered_symbols) {
         const auto& symbol = as.symbols_[index];
         bool include = false;
         if (const auto lone = lone_signatures.find(static_cast<std::uint32_t>(index));
@@ -5179,7 +5289,7 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
         if (mips_o32 && symbol.type != elf::stt_section && !local(symbol) && !symbol.temporary &&
             (symbol.binding != Symbol::Binding::Unset || symbol.used_in_relocation)) include = true;
         if (!include) continue;
-        for (; file_cursor < file_symbols.size() && file_symbol_order[file_cursor] <= index;
+        for (; file_cursor < file_symbols.size() && file_symbol_order[file_cursor] <= (mips_o32 ? symbol.elf_order : index);
              ++file_cursor) {
             symbol_entry(strings.add(file_symbols[file_cursor]), 0, 0,
                          elf::stt_file, 0, shn_abs);
@@ -5202,7 +5312,6 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
     }
 
     const auto strtab_index = mips_o32 ? symtab_index + 1 : 1;
-    std::vector<ElfSection> output(symtab_index + (mips_o32 ? 2 : 0));
     auto& strtab = output[strtab_index - 1];
     strtab.type = elf::sht_strtab;
     for (auto index : sections) {
@@ -5240,11 +5349,8 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
                     break;
                 }
             }
-        } else {
-            entry.data = as.section_contents(SectionId{static_cast<std::uint32_t>(index)});
         }
         if (relocation_index[index] == 0) continue;
-        if (!as.object_.rela) as.target_.order_relocations(as, entry.data, relocations[index]);
         auto& rel = output[relocation_index[index] - 1];
         rel.name = names.add((as.object_.rela ? ".rela" : ".rel") + section.name);
         rel.type = as.object_.rela ? elf::sht_rela : elf::sht_rel;
@@ -5345,7 +5451,16 @@ std::optional<std::vector<std::uint8_t>> Assembler::run(
     target_.flush(*this);
     impl_->pending_row.reset();
     target_.finish(*this);
-    if (impl_->has_subsections) impl_->merge_subsections();
+    if (impl_->has_subsections) {
+        impl_->merge_subsections();
+        for (auto& [section, rows] : impl_->line_sections) {
+            std::stable_sort(rows.begin(), rows.end(), [&](const auto& a, const auto& b) {
+                const auto& left = symbol(a.label);
+                const auto& right = symbol(b.label);
+                return std::tie(left.fragment, left.offset) < std::tie(right.fragment, right.offset);
+            });
+        }
+    }
     if (diagnostics_.errors() != errors) return std::nullopt;
     if (!impl_->layout(true)) return std::nullopt;
     if (!impl_->frames.empty()) {
@@ -5358,6 +5473,23 @@ std::optional<std::vector<std::uint8_t>> Assembler::run(
     impl_->emit_line_table();
     if (!impl_->layout(true)) return std::nullopt;
     if (object_.format == Format::MachO) impl_->section_addresses = macho_section_addresses(*this);
+    if (object_.format == Format::Elf) {
+        // A local section-relative assignment is another name at that
+        // address. Let each relocation apply its usual section-symbol rule.
+        for (auto& entry : symbols_) {
+            if (!entry.variable || !local_binding(entry)) continue;
+            const auto value = evaluate(*entry.variable, false);
+            if (!value || !value->add || value->subtract) continue;
+            const auto& base = symbol(*value->add);
+            if (!base.section) continue;
+            entry.section = base.section;
+            entry.fragment = base.fragment;
+            entry.offset = base.offset + static_cast<std::uint64_t>(value->constant);
+            if (entry.type == elf::stt_notype) entry.type = base.type;
+            if (!entry.size) entry.size = base.size;
+            entry.variable.reset();
+        }
+    }
     if (!impl_->resolve_fixups() || diagnostics_.errors() != errors) return std::nullopt;
     for (auto& extent : options_.symbol_extents) {
         const auto start = impl_->symbol_map.find(extent.symbol);

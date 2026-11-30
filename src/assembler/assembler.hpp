@@ -174,7 +174,7 @@ enum class Operator : std::uint8_t {
 };
 
 struct Expression {
-    enum class Kind : std::uint8_t { Constant, Symbol, Unary, Binary } kind{};
+    enum class Kind : std::uint8_t { Constant, Symbol, Unary, Binary, LocationView } kind{};
     Operator op{};
     // A Symbol reference's relocation specifier (`sym@PLT`), numbered by
     // the target; 0 for none.
@@ -214,6 +214,8 @@ struct Symbol {
     // are omitted from the symbol table unless a relocation must name them.
     bool temporary{};
     bool used_in_relocation{};
+    // Position at which a native MIPS ELF symbol first needs a full entry.
+    std::uint32_t elf_order{~0U};
     bool common{};
     std::uint64_t common_size{};
     std::uint64_t common_alignment{};
@@ -353,6 +355,8 @@ struct ObjectInfo {
 
 // Call-frame facts of a target, in DWARF register numbers.
 struct FrameFacts {
+    unsigned line_version{4};
+    unsigned debug_cie_version{4};
     unsigned code_alignment{1};
     int data_alignment{-4};
     unsigned return_address{};

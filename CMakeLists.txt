@@ -2948,7 +2948,22 @@ if(BUILD_TESTING)
         endforeach()
     endif()
     if(Python3_Interpreter_FOUND)
+        add_test(NAME cross_mips_assembler_local_alias
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/local_alias.py"
+                    $<TARGET_FILE:cross_as> "${CMAKE_CURRENT_BINARY_DIR}/mips-assembler/local-alias")
+        set_tests_properties(cross_mips_assembler_local_alias PROPERTIES SKIP_RETURN_CODE 77
+            LABELS "feature.assembler;feature.relocation;arch.mips;endian.big;check.compile")
         foreach(arch mips aarch64 x86_64)
+            if(arch STREQUAL "x86_64")
+                set(view_target x86_64-unknown-linux-gnu)
+            else()
+                set(view_target ${arch}-unknown-elf)
+            endif()
+            add_test(NAME cross_${arch}_assembler_location_views
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/assembler/location_views.py"
+                        ${view_target} $<TARGET_FILE:cross_as> "${CMAKE_CURRENT_BINARY_DIR}/${arch}-assembler/views")
+            set_tests_properties(cross_${arch}_assembler_location_views PROPERTIES SKIP_RETURN_CODE 77
+                LABELS "feature.assembler;feature.dwarf;arch.${arch};check.compile")
             add_test(NAME cross_${arch}_linker_relro
                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/relro.py"
                         ${arch} $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/${arch}-linker/relro")
