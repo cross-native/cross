@@ -107,6 +107,8 @@ expect(O2 vf_accumulate "\tmla v${r}\\.4s, v1\\.4s, v2\\.4s\n")
 expect(O2 vf_deduct "\tmls v${r}\\.4s, v1\\.4s, v2\\.4s\n")
 reject(O0 vf_accumulate "mla")
 # Logic, comparisons with zero, shifts by constants.
+expect(O2 vf_divide_one "\tfdiv d0, d0, d1\n\tret")
+expect(O2 vf_product_one "\tmul w0, w0, w1\n\tret")
 expect(O2 vf_select "\tbsl v0\\.16b, v1\\.16b, v2\\.16b\n\tret")
 expect(O2 vf_bit_select "\tbit v0\\.16b, v1\\.16b, v2\\.16b\n\tret")
 expect(O2 vf_insert_false "\tbif v0\\.16b, v1\\.16b, v2\\.16b\n\tret")

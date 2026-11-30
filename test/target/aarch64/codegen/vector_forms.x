@@ -80,6 +80,13 @@ global void vf_slp(in const f32 *a, in f32 *r) {
 #if !defined(SCALAR_ONLY)
 global f32x4 vf_fma(in f32x4 a, in f32x4 b, in f32x4 c) { return a * b + c; }
 
+typedef f64 single_double [[vector_size(8)]];
+typedef u32 single_word [[vector_size(4)]];
+global single_double vf_divide_one(in single_double x, in single_double y) { return x / y; }
+global u32 vf_product_one(in u32 a, in u32 b) {
+    single_word x = a, y = b, z = x * y;
+    return z[0];
+}
 global u32x4 vf_bit_select(in u32x4 b, in u32x4 a, in u32x4 m) { return ((b ^ a) & m) ^ b; }
 global u32x4 vf_insert_false(in u32x4 a, in u32x4 b, in u32x4 m) { return (~m & b) ^ (m & a); }
 global u32x4 vf_select(in u32x4 m, in u32x4 a, in u32x4 b) { return (a & m) | (b & ~m); }

@@ -368,8 +368,10 @@ private:
         if (vector_part_) {
             if (const auto padded = padded_inputs_.find(id.value); padded != padded_inputs_.end())
                 return padded->second;
-            if (const auto found = vector_parts_.find(id.value); found != vector_parts_.end())
-                return found->second.at(*vector_part_);
+        }
+        if (const auto found = vector_parts_.find(id.value); found != vector_parts_.end()) {
+            if (vector_part_) return found->second.at(*vector_part_);
+            if (found->second.front().mode.bits < 128) return found->second.front();
         }
         if (id.value < registers_.size() && registers_[id.value]) return *registers_[id.value];
         diagnostics_.error(value(id).location,
@@ -683,6 +685,10 @@ private:
             }
             if (const auto shape = full_vector_shape(item.type); shape && !vector_shape(item.type)) {
                 auto& parts = vector_parts_[item.id.value];
+                if (shape->lanes == 1) {
+                    parts.push_back(shape->floating ? new_floating(shape->bits) : new_register(shape->bits));
+                    continue;
+                }
                 for (unsigned part = 0; part <= (shape->bits - 1) / 128; ++part)
                     parts.push_back(new_floating(128));
                 continue;
@@ -979,7 +985,8 @@ private:
         return !assignment.pieces.empty() && std::ranges::all_of(assignment.pieces, [&](const ValuePiece& piece) {
             const auto offset = piece.value_bit_offset;
             const auto unit = physical_register(piece.location.reg);
-            return piece.location.kind == LocationKind::Register && unit && vector_register(*unit) &&
+            return piece.location.kind == LocationKind::Register && unit && (vector_register(*unit) ||
+                   (vector_parts_.at(id.value).front().mode.bits < 128 && *unit < stack_pointer)) &&
                    offset < bits && offset % 128 == 0 && piece.value_bits == std::min(128U, bits - offset);
         });
     }
@@ -4119,6 +4126,14 @@ private:
         const auto& parts = vector_parts_.at(id.value);
         const auto size = bits_of(id) / 8U;
         const bool strict = resolved_bool(options_, "m.strict-align");
+        if (parts.front().mode.bits < 128) {
+            const auto lane = parts.front();
+            base = advanced(base, 0, size);
+            if (!read) store(lane, base, size, alignment, is_volatile);
+            else if (strict && alignment < size) move(lane, load_piece(base, size * 8, alignment, is_volatile));
+            else load_bytes(lane, base, size, false, is_volatile);
+            return;
+        }
         base = advanced(base, 0, 16);
         for (unsigned offset = 0; offset < size; offset += 16) {
             const auto part = parts[offset / 16];
@@ -4259,11 +4274,63 @@ private:
         }
     }
 
+    // A one-lane vector has no inactive lanes to evaluate. Keep its scalar
+    // value in the register class of the element, including across PHIs.
+    void lower_single_lane(const mir::ManagedValue& item) {
+        using mir::ValueKind;
+        if (item.operands.empty()) {
+            unsupported(item.location, "this one-lane vector operation");
+            return;
+        }
+        const auto to = reg(item.id);
+        const auto operand = item.operands.front();
+        const auto from = reg(operand);
+        switch (item.kind) {
+        case ValueKind::ExtractElement: case ValueKind::Splat: move(to, from); return;
+        case ValueKind::InsertElement: move(to, reg(item.operands[2])); return;
+        case ValueKind::Cast: lower_cast(item); return;
+        case ValueKind::Select:
+            if (is_vector(hir_, value(operand).type)) {
+                compare_zero(from, bits_of(operand));
+                define(floating_register(to) ? Opcode::Fcsel : Opcode::Csel, to,
+                       {reg(item.operands[1]), reg(item.operands[2])}, {static_cast<unsigned>(Condition::Ne)})
+                    .uses.push_back(flags_register());
+            } else lower_select(item);
+            return;
+        case ValueKind::Unary:
+            if (item.unary == mir::UnaryOperation::IsZero) {
+                if (floating_register(from)) flag_instruction(Opcode::FcmpZero, {from});
+                else compare_zero(from, bits_of(operand));
+                define(Opcode::Csetm, to, {}, {static_cast<unsigned>(Condition::Eq)}).uses.push_back(flags_register());
+            } else if (floating_register(from)) define(Opcode::Fneg, to, {from});
+            else lower_unary(item);
+            return;
+        case ValueKind::Binary:
+            if (comparison_condition(item.binary)) {
+                const auto holds = floating_register(from) ? emit_floating_comparison(item) : emit_comparison(item);
+                define(Opcode::Csetm, to, {}, {static_cast<unsigned>(holds)}).uses.push_back(flags_register());
+            } else if (floating_register(from)) lower_floating_binary(item);
+            else lower_binary(item);
+            return;
+        default: unsupported(item.location, "this one-lane vector operation"); return;
+        }
+    }
+
     void lower_vector_parts(const mir::ManagedValue& item) {
         using mir::ValueKind;
         const auto transfer = [&](mir::ValueId id, const Address& address, bool read) {
             vector_memory(id, address, read, vector_alignment(item), item.is_volatile_access);
         };
+        if (vector_operation(item)) {
+            const auto one = [&](mir::ValueId id) {
+                const auto& type = hir_.type(value(id).type);
+                return type.kind == hir::Type::Kind::Vector && type.lanes == 1;
+            };
+            if (one(item.id) || std::ranges::any_of(item.operands, one)) {
+                lower_single_lane(item);
+                return;
+            }
+        }
         switch (item.kind) {
         case ValueKind::Load: transfer(item.id, Address::in_slot({item.slot->value}), true); return;
         case ValueKind::Store: transfer(item.operands.front(), Address::in_slot({item.slot->value}), false); return;
@@ -6172,7 +6239,7 @@ private:
                 // A q view keeps a whole vector or a record's vector member.
                 const bool quad = vector_register(*physical) &&
                                   ((!aggregate_result && bits == 128 && piece.value_bits == 128) ||
-                                   (aggregate_result && piece.value_bits == 128) || (vector_result && !aggregate_result));
+                                   (aggregate_result && piece.value_bits == 128) || (vector_result && !aggregate_result && bits == 128));
                 const auto view = gpr(*physical, quad ? 128U : std::min<unsigned>(bits, 64));
                 call.defs.push_back(view);
                 results.emplace_back(view, &piece);
@@ -6247,7 +6314,7 @@ private:
         }
         if (vector_result && !result_slot) {
             for (const auto& [physical, piece] : results)
-                copy(vector_parts_.at(item.id.value)[piece->value_bit_offset / 128], physical);
+                move(vector_parts_.at(item.id.value)[piece->value_bit_offset / 128], physical);
             return;
         }
         if (result_slot) {
@@ -6559,8 +6626,9 @@ private:
                 const auto id = *terminator.value;
                 if (layout_->results.size() == 1 && vector_register_pieces(id, layout_->results.front())) {
                     for (const auto& piece : layout_->results.front().pieces) {
-                        const auto physical = gpr(*physical_register(piece.location.reg), 128);
-                        copy(physical, vector_parts_.at(id.value)[piece.value_bit_offset / 128]);
+                        const auto part = vector_parts_.at(id.value)[piece.value_bit_offset / 128];
+                        const auto physical = gpr(*physical_register(piece.location.reg), part.mode.bits);
+                        move(physical, part);
                         result.uses.push_back(physical);
                     }
                 } else if (!return_aggregate(terminator, result, vector_slot(id, true))) return;
