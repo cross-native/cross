@@ -2172,27 +2172,40 @@ private:
         const auto& pointer = hir_.type(value(item.operands.front()).type);
         const auto type = *pointer.pointee;
         const auto bits = std::max(8U, type_bits(hir_, type));
-        if (!is_general_scalar(hir_, type) || (bits != 8 && bits != 16 && bits != 32 && bits != 64)) {
-            unsupported(item.location, "atomics other than 8-, 16-, 32-, or 64-bit integer and pointer operations");
+        const bool floating = floating_scalar(type) && subtarget_.has_feature("fp");
+        if (!floating && (!is_general_scalar(hir_, type) ||
+                          (bits != 8 && bits != 16 && bits != 32 && bits != 64))) {
+            unsupported(item.location, "this atomic type");
             return;
         }
         const auto address = reg(item.operands.front());
+        // The memory instructions operate on the representation. A floating
+        // compound assignment already has its arithmetic outside the CAS in MIR.
+        const bool float_result = floating && item.atomic != AtomicOperation::CompareExchange &&
+                                  item.atomic != AtomicOperation::Store;
+        const auto output = [&]() { return float_result ? new_register(bits) : reg(item.id); };
+        const auto finish = [&](Register result) {
+            if (float_result) move(reg(item.id), result);
+        };
         if (item.atomic == AtomicOperation::Load) {
+            const auto result = output();
             if (order == MemoryOrder::Relaxed) {
-                load_bytes(reg(item.id), Address::at(address), bits / 8U, false, item.is_volatile_access);
+                load_bytes(result, Address::at(address), bits / 8U, false, item.is_volatile_access);
             } else {
-                define(Opcode::LoadAcquire, reg(item.id), {address}).may_load = true;
+                define(Opcode::LoadAcquire, result, {address}).may_load = true;
             }
             block_->instructions.back().has_side_effects = true;
+            finish(result);
             return;
         }
         if (item.atomic == AtomicOperation::Store) {
             // An atomic access keeps its place and width, as a volatile one.
+            const auto data = general(reg(item.operands[1]));
             if (order == MemoryOrder::Relaxed) {
-                store(reg(item.operands[1]), Address::at(address), bits / 8U, 16, true);
+                store(data, Address::at(address), bits / 8U, 16, true);
             } else {
                 auto instruction = target(Opcode::StoreRelease);
-                instruction.uses = {reg(item.operands[1]), address};
+                instruction.uses = {data, address};
                 instruction.operands = {register_operand(instruction.uses[0]), register_operand(address),
                                         immediate_operand(bits)};
                 instruction.may_store = true;
@@ -2213,26 +2226,30 @@ private:
             default: break;
             }
             if (opcode != Opcode::None) {
-                auto rhs = reg(item.operands[1]);
+                auto rhs = general(reg(item.operands[1]));
                 if (item.atomic == AtomicOperation::FetchSub || item.atomic == AtomicOperation::FetchAnd) {
                     rhs = compute(item.atomic == AtomicOperation::FetchSub ? Opcode::Neg : Opcode::Mvn,
                                   bits, {rhs});
                 }
-                auto& selected = define(opcode, reg(item.id), {rhs, address},
+                const auto result = output();
+                auto& selected = define(opcode, result, {rhs, address},
                                         {bits, acquire(order), release(order)});
                 selected.may_load = selected.may_store = selected.has_side_effects = true;
+                finish(result);
                 return;
             }
         }
         auto instruction = target(Opcode::AtomicRmw);
-        instruction.defs = {reg(item.id)};
-        for (const auto operand : item.operands) instruction.uses.push_back(reg(operand));
+        const auto result = output();
+        instruction.defs = {result};
+        for (const auto operand : item.operands) instruction.uses.push_back(general(reg(operand)));
         instruction.operands = {immediate_operand(static_cast<unsigned>(item.atomic)),
             immediate_operand(bits), immediate_operand(static_cast<unsigned>(order)),
             immediate_operand(static_cast<unsigned>(item.failure_order)),
             immediate_operand(static_cast<unsigned>(item.binary))};
         instruction.may_load = instruction.may_store = instruction.has_side_effects = true;
         emit(std::move(instruction));
+        finish(result);
     }
 
     // The forms that join and split 128-bit integers, whose other
