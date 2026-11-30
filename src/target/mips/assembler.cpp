@@ -797,6 +797,7 @@ private:
     struct Settings {
         Architecture architecture;
         bool gp64{};
+        bool sym32{};
         FprMode fpr{};
         // The odd single-precision option; odd_singles() applies it.
         bool odd_spreg{};
@@ -965,6 +966,8 @@ private:
     // The PIC directives, which emit instructions.
     void put(Assembler& as, std::string_view name, std::initializer_list<std::int64_t> registers,
              std::optional<PendingFixup> fixup, SourceLocation location);
+    void gp_stack_access(Assembler&, std::string_view, std::int64_t, std::int64_t,
+                         std::int64_t, SourceLocation);
     void pic_directive(Assembler& as, std::string_view name, Statement& statement);
     // .gpword and the other relocated data directives.
     void relocated_data(Assembler& as, std::string_view name, Statement& statement);
@@ -2367,7 +2370,7 @@ void MipsTarget::expand_short_memory(Assembler& as, const Form& form, std::vecto
             const auto high = static_cast<std::uint64_t>(*constant) - static_cast<std::uint64_t>(low);
             load_immediate(as, static_cast<unsigned>(temp), static_cast<std::int64_t>(high),
                            model_.elf64, location, false);
-        } else if (!model_.elf64) {
+        } else if (!model_.elf64 || options_.sym32) {
             put(as, "lui", {temp}, part(fixup_hi16), location);
             put(as, addi, {temp, temp}, part(fixup_lo16), location);
         } else if (temp != 1 && base != 1 && options_.at) {
@@ -2490,7 +2493,7 @@ void MipsTarget::address_macro(Assembler& as, const Form* memory,
                 low = static_cast<std::int16_t>(value->constant);
             } else pic_address(as, static_cast<unsigned>(temp), 0, expr, false, location);
         } else {
-            if (model_.elf64 && temp != 1 && base != 1 && options_.at) {
+            if (model_.elf64 && !options_.sym32 && temp != 1 && base != 1 && options_.at) {
                 put(as, "lui", {temp}, part(fixup_highest), location);
                 put(as, "lui", {1}, part(fixup_hi16), location);
                 put(as, addi, {temp, temp}, part(fixup_higher), location);
@@ -2502,7 +2505,7 @@ void MipsTarget::address_macro(Assembler& as, const Form* memory,
                 plain("dsll32", {temp, temp, 0});
                 plain(add, {temp, temp, 1});
             } else {
-                if (model_.elf64) {
+                if (model_.elf64 && !options_.sym32) {
                     put(as, "lui", {temp}, part(fixup_highest), location);
                     put(as, addi, {temp, temp}, part(fixup_higher), location);
                     plain("dsll", {temp, temp, 16});
@@ -2824,6 +2827,8 @@ MipsTarget::OptionResult MipsTarget::code_option(Assembler& as, std::string_view
         settings.move = true;
     } else if (option == "nomove" || option == "volatile") {
         settings.move = false;
+    } else if (option == "sym32" || option == "nosym32") {
+        settings.sym32 = option == "sym32";
     } else if (option == "gp=32" || option == "gp=64") {
         settings.gp64 = option == "gp=64";
     } else if (option == "fp=32" || option == "fp=xx" || option == "fp=64") {
@@ -2834,8 +2839,7 @@ MipsTarget::OptionResult MipsTarget::code_option(Assembler& as, std::string_view
     } else if (option == "softfloat" || option == "hardfloat" || option == "singlefloat" ||
                option == "doublefloat" || option == "bopt" || option == "nobopt" ||
                option == "nomips16" || option == "nomicromips" || option == "autoextend" ||
-               option == "noautoextend" || option == "insn32" || option == "noinsn32" ||
-               option == "sym32" || option == "nosym32") {
+               option == "noautoextend" || option == "insn32" || option == "noinsn32") {
         // Cross never enters a compressed mode; the others select checks
         // or macro forms Cross does not implement and leave encodings as
         // they are.
@@ -3264,6 +3268,29 @@ void MipsTarget::put(Assembler& as, std::string_view name,
     (void)emit(as, named(name), values);
 }
 
+// o32 saves and reloads $gp using $at for offsets beyond the instruction
+// field. NewABI .cpsetup and .cpreturn encode the low half directly.
+void MipsTarget::gp_stack_access(Assembler& as, std::string_view mnemonic, std::int64_t reg,
+                                 std::int64_t base, std::int64_t offset, SourceLocation location) {
+    if (!model_.elf64) {
+        if (offset >= 0 && offset <= UINT32_MAX) offset = static_cast<std::int32_t>(offset);
+        if (!is_int16(offset)) {
+            if (!use_at(as, location)) return;
+            if (offset < INT32_MIN - INT64_C(0x8000) || offset > INT32_MAX - 0x8000)
+                as.warning(location, "operand overflow");
+            put(as, "lui", {1, high16(static_cast<std::uint64_t>(offset))}, {}, location);
+            put(as, "addu", {1, 1, base}, {}, location);
+            base = 1;
+        }
+    }
+    std::vector<OperandValue> values(2);
+    values[0].value = reg;
+    values[1].base = base;
+    values[1].value = static_cast<std::int16_t>(offset);
+    values[0].location = values[1].location = location;
+    (void)emit(as, named(mnemonic), values);
+}
+
 // GNU as's PIC directives. Each is ignored outside SVR4 PIC mode, and
 // .cpload and .cprestore also in 64-bit objects, .cpsetup, .cplocal, and
 // .cpreturn in 32-bit ones.
@@ -3278,27 +3305,8 @@ void MipsTarget::pic_directive(Assembler& as, std::string_view name, Statement& 
         if (!as.symbol(id).defined()) as.symbol(id).type = elf::stt_object;
         return as.symbol_reference(id, location);
     };
-    const auto memory = [&](std::string_view mnemonic, std::int64_t reg, std::int64_t offset) {
-        std::vector<OperandValue> values(2);
-        values[0].value = reg;
-        values[1].value = offset;
-        values[1].base = 29;
-        values[0].location = values[1].location = location;
-        (void)emit(as, named(mnemonic), values);
-    };
-    const auto offset = [&]() -> std::optional<std::int64_t> {
-        cursor.skip_space();
-        const auto value_location = cursor.location();
-        const auto value = as.parse_absolute(cursor);
-        if (value && !is_int16(*value)) {
-            as.error(value_location, "the offset " + std::to_string(*value) +
-                                         " does not fit 16 bits");
-            return std::nullopt;
-        }
-        return value;
-    };
     // -mno-shared code is an executable's: gp comes from __gnu_local_gp.
-    const bool shared = subtarget_.has_feature(Feature::Shared) || model_.elf64;
+    const bool shared = subtarget_.has_feature(Feature::Shared) || (model_.elf64 && !options_.sym32);
     if (name == ".cpload") {
         const auto reg = gpr(as, cursor);
         if (!reg) return;
@@ -3308,11 +3316,11 @@ void MipsTarget::pic_directive(Assembler& as, std::string_view name, Statement& 
         put(as, "addiu", {gp, gp}, PendingFixup{fixup_lo16, base, location}, location);
         if (shared) put(as, "addu", {gp, gp, *reg}, std::nullopt, location);
     } else if (name == ".cprestore") {
-        const auto value = offset();
+        const auto value = as.parse_absolute(cursor);
         if (!value) return;
         cprestore_offset_ = *value;
         cprestore_valid_ = true;
-        memory("sw", gp, *value);
+        gp_stack_access(as, "sw", gp, 29, *value, location);
     } else if (name == ".cpsetup") {
         const auto reg = gpr(as, cursor);
         if (!reg || !comma(as, cursor)) return;
@@ -3322,24 +3330,30 @@ void MipsTarget::pic_directive(Assembler& as, std::string_view name, Statement& 
             cpreturn_offset_.reset();
             if (!cpreturn_register_) return;
         } else {
-            cpreturn_offset_ = offset();
+            cpreturn_offset_ = as.parse_absolute(cursor);
             cpreturn_register_.reset();
             if (!cpreturn_offset_) return;
         }
         if (!comma(as, cursor)) return;
         const auto label = as.parse_expression(cursor);
         if (!label) return;
-        if (cpreturn_offset_) memory("sd", gp, *cpreturn_offset_);
+        if (cpreturn_offset_) gp_stack_access(as, "sd", gp, 29, *cpreturn_offset_, location);
         else put(as, "or", {*cpreturn_register_, gp, 0}, std::nullopt, location);
-        put(as, "lui", {gp}, PendingFixup{fixup_gp_disp_hi16, *label, location}, location);
-        put(as, "addiu", {gp, gp}, PendingFixup{fixup_gp_disp_lo16, *label, location}, location);
-        put(as, "daddu", {gp, gp, *reg}, std::nullopt, location);
+        if (shared) {
+            put(as, "lui", {gp}, PendingFixup{fixup_gp_disp_hi16, *label, location}, location);
+            put(as, "addiu", {gp, gp}, PendingFixup{fixup_gp_disp_lo16, *label, location}, location);
+            put(as, "daddu", {gp, gp, *reg}, std::nullopt, location);
+        } else {
+            const auto base = symbol("__gnu_local_gp");
+            put(as, "lui", {gp}, PendingFixup{fixup_hi16, base, location}, location);
+            put(as, "addiu", {gp, gp}, PendingFixup{fixup_lo16, base, location}, location);
+        }
     } else if (name == ".cplocal") {
         const auto reg = gpr(as, cursor);
         if (reg) gp_register_ = *reg;
     } else if (name == ".cpreturn") {
-        if (cpreturn_offset_) memory("ld", gp, *cpreturn_offset_);
-        else if (cpreturn_register_) put(as, "or", {gp, *cpreturn_register_, 0}, std::nullopt, location);
+        if (cpreturn_register_) put(as, "or", {gp, *cpreturn_register_, 0}, std::nullopt, location);
+        else gp_stack_access(as, "ld", gp, 29, cpreturn_offset_.value_or(-1), location);
     } else {
         const auto reg = gpr(as, cursor);
         if (!reg) return;
@@ -3556,7 +3570,7 @@ void MipsTarget::pic_jump(Assembler& as, bool call, Statement& statement) {
     if (model_.elf64 || bare) as.add_fixup(FixupKind{fixup_jalr_hint}, *target, target_location);
     put(as, "jalr", {31, 25}, std::nullopt, location);
     if (model_.elf64) return;
-    if (!cprestore_offset_) {
+    if (!cprestore_offset_ || *cprestore_offset_ < 0) {
         as.warning(location, "no .cprestore pseudo-op used in PIC code");
         return;
     }
@@ -3569,12 +3583,7 @@ void MipsTarget::pic_jump(Assembler& as, bool call, Statement& statement) {
         cprestore_valid_ = true;
     }
     if (options_.noreorder) put(as, "nop", {}, std::nullopt, location);
-    std::vector<OperandValue> values(2);
-    values[0].value = gp;
-    values[1].value = *cprestore_offset_;
-    values[1].base = frame_register_;
-    values[0].location = values[1].location = location;
-    (void)emit(as, named("lw"), values);
+    gp_stack_access(as, "lw", gp, frame_register_, *cprestore_offset_, location);
 }
 
 // `.reloc OFFSET, NAME, EXPRESSION` for the relocations without a field,

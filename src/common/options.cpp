@@ -1888,6 +1888,10 @@ bool parse_as_options(int argc, char** argv, CompilerOptions& options,
             if (argument == "-call_nonpic") command.directives.emplace_back(".option pic0");
             continue;
         }
+        if (argument == "-msym32" || argument == "-mno-sym32") {
+            command.directives.emplace_back(argument == "-msym32" ? ".module sym32" : ".module nosym32");
+            continue;
+        }
         // The MIPS GPR width, which `.module gp=` also sets.
         if (argument == "-mgp32" || argument == "-mgp64") {
             command.directives.push_back(".module gp=" + std::string(argument.substr(4)));

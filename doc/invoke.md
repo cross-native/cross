@@ -636,7 +636,11 @@ and 64-bit floating-point registers for Release 6;
 the PIC directives do nothing outside SVR4 PIC code, `.cpload` and
 `.cprestore` nothing in ELF64 objects, and `.cpsetup`, `.cplocal`, and
 `.cpreturn` nothing in ELF32 ones; and `.gpword` and `.gpdword` give plain
-words outside SVR4 PIC code.
+words outside SVR4 PIC code. In o32, `.cprestore` accepts a word-sized
+stack offset and the PIC call reload uses the same offset. In n64,
+`.cpsetup` saves the selected gp register on the stack or in another register
+and `.cpreturn` restores it. With `-mno-shared` and `-msym32`
+(`.set sym32`), `.cpsetup` initializes gp from `__gnu_local_gp`.
 
 The instructions are those of the loaded MIPS instruction table
 ([models.md](models.md#instruction-entries)), each accepted where the

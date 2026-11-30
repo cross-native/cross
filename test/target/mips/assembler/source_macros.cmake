@@ -17,3 +17,10 @@ foreach(mode --break --trap)
         endif()
     endforeach()
 endforeach()
+set(pic "${CMAKE_CURRENT_LIST_DIR}/pic_stack.s")
+compare_with_gnu("PIC stack o32" "${pic}" "-target mips-unknown-elf -march=vr4300"
+                 "-march=vr4300 -mabi=32")
+compare_with_gnu("PIC stack n64" "${pic}" "-target mips64-unknown-elf -march=mips3"
+                 "-march=mips3 -mabi=64")
+compare_with_gnu("PIC executable gp" "${pic}" "-target mips64-unknown-elf -march=mips3 -msym32 -mno-shared"
+                 "-march=mips3 -mabi=64 -msym32 -mno-shared")
