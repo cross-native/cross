@@ -48,6 +48,19 @@ compile(large_switch -O2
 compile(many_locals -O2
     "global u32 f(in u32 x) {\n    u32 v0 = x;\n${temporaries}    return v8000;\n}\n")
 
+# Sequential loops exercise both failed peel plans and successful peels.
+# Each loop has its own counter and passes the running sum to the next.
+set(loops "")
+foreach(index RANGE 1 1536)
+    math(EXPR lane "${index} % 16")
+    string(APPEND loops "    for (u32 k = 0; k < bound; ++k) sum += lanes[${lane}] ^ k ^ ${index};\n")
+endforeach()
+set(loop_source "global volatile u32 lanes[16];\n\
+global u32 chain(in u32 n) {\n    u32 bound = n;\n    u32 sum = n;\n${loops}    return sum;\n}\n")
+compile(sequential_loops -O2 "${loop_source}")
+string(REPLACE "bound = n;" "bound = n & 3u32;" bounded_source "${loop_source}")
+compile(sequential_bounded_loops -O2 "${bounded_source}")
+
 # Nested blocks leave a chain of forwarding joins at -O2.
 string(REPEAT "    if (x) {\n" 4000 nested_open)
 string(REPEAT "    }\n" 4000 nested_close)
