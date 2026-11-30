@@ -36,7 +36,8 @@ bool FunctionPlanner::explicit_unwind() const {
 
 bool FunctionPlanner::pinned_frame(const machine::Function& function) const {
     return function.frame.program &&
-        (function.frame.program->target_stack_effects || explicit_unwind());
+        (function.frame.program->target_stack_effects || explicit_unwind() ||
+         !std::in_range<std::int16_t>(function.frame.program->stack_size));
 }
 
 void FunctionPlanner::prepare_frame(machine::Function& function) {
@@ -53,6 +54,9 @@ void FunctionPlanner::prepare_frame(machine::Function& function) {
         hir_.function(function.source), function.location, {}, true);
     if (!plan_.active_signature) return;
     if (!finalize_frame(function)) return;
+    // Wide frame operations issue multiple words. Keep them in the
+    // boundary program, where no scheduler can take one for a delay slot.
+    if (!std::in_range<std::int16_t>(plan_.frame_size)) return;
     select_frame_program(function);
     if (can_shrink_wrap(function)) {
         function.frame.prologue_block = machine::place_prologue(
@@ -423,6 +427,26 @@ machine::FrameAddressOperand FunctionPlanner::call_frame_address(
     return address;
 }
 
+void FunctionPlanner::append_control_frame_access(
+    std::vector<machine::Instruction>& code, machine::Register data,
+    machine::FrameAddressOperand address, bool load) {
+    using enum Opcode;
+    if (!std::in_range<std::int16_t>(address.offset)) {
+        const auto at = control_register("at");
+        append_stack_immediate(code, at, static_cast<std::uint64_t>(address.offset));
+        code.push_back(control_word(wide_addresses_ ? LateDaddu : LateAddu,
+                                    {at}, {address.base, at}));
+        address = {at, 0};
+    }
+    if (load) {
+        code.push_back(control_word(wide_addresses_ ? LateLd : LateLw,
+                                    {data}, {address.base}, address));
+    } else {
+        code.push_back(control_word(wide_addresses_ ? LateSd : LateSw,
+                                    {}, {data, address.base}, address));
+    }
+}
+
 void FunctionPlanner::select_gp_entry(machine::Function& function) {
     if (!plan_.gp_setup || !function.frame.program) return;
     using enum MipsRelocation;
@@ -447,8 +471,7 @@ void FunctionPlanner::select_gp_entry(machine::Function& function) {
     }
     if (!plan_.gp_reloads.empty()) {
         const auto address = call_frame_address(function, "$gp.home");
-        frame.after_prologue.push_back(
-            control_word(wide_addresses_ ? LateSd : LateSw, {}, {gp, address.base}, address));
+        append_control_frame_access(frame.after_prologue, gp, address, false);
     }
 }
 
@@ -1046,15 +1069,14 @@ bool FunctionPlanner::finalize_frame(machine::Function& function) {
         offset += bytes;
     }
     // A callee variadic home area ends at the incoming arguments.
-    plan_.frame_size = align_up(
-        offset + home, std::max(8U, function.frame.stack_alignment));
-    if (plan_.frame_size > 32760U) {
-        diagnostics_.error(
-            function.location,
-            "MIPS fixed frame exceeds the first backend slice's 16-bit "
-            "frame-offset range");
+    const auto alignment = std::max(8U, function.frame.stack_alignment);
+    const auto frame_size = (std::uint64_t{offset} + home + alignment - 1) &
+                            ~(std::uint64_t{alignment} - 1);
+    if (!std::in_range<std::int32_t>(frame_size)) {
+        diagnostics_.error(function.location, "MIPS fixed frame exceeds the 32-bit frame-offset range");
         return false;
     }
+    plan_.frame_size = static_cast<std::uint32_t>(frame_size);
     function.frame.local_size = plan_.frame_size;
     function.frame.finalized = true;
     return true;
@@ -1299,14 +1321,18 @@ void FunctionPlanner::select_calls(machine::Function& function) {
             if (pinned_frame(function))
                 epilogue = std::span{std::as_const(function.frame.program->epilogue)};
             std::shared_ptr<const machine::Instruction> release;
+            const bool wide_frame = !std::in_range<std::int16_t>(function.frame.local_size);
             if (tail && function.frame.local_size != 0 && framed[block.id.value]) {
-                if (!epilogue.empty() && epilogue.back().opcode == FrameAdjust) {
-                    release = std::make_shared<const machine::Instruction>(epilogue.back());
-                    epilogue = epilogue.first(epilogue.size() - 1);
-                } else {
-                    release = std::make_shared<const machine::Instruction>(
-                        control_word(address_adjustment(), {sp}, {sp},
-                                     control_immediate(function.frame.local_size)));
+                // A wide release needs its own packet before the transfer.
+                if (!wide_frame) {
+                    if (!epilogue.empty() && epilogue.back().opcode == FrameAdjust) {
+                        release = std::make_shared<const machine::Instruction>(epilogue.back());
+                        epilogue = epilogue.first(epilogue.size() - 1);
+                    } else {
+                        release = std::make_shared<const machine::Instruction>(
+                            control_word(address_adjustment(), {sp}, {sp},
+                                         control_immediate(function.frame.local_size)));
+                    }
                 }
                 code.insert(code.end(), epilogue.begin(), epilogue.end());
             }
@@ -1328,11 +1354,11 @@ void FunctionPlanner::select_calls(machine::Function& function) {
             code.back().delay_slot = std::move(release);
             if (!tail && plan_.gp_reloads.contains(&call)) {
                 const auto address = call_frame_address(function, "$gp.home");
-                emit(load, {gp}, {address.base}, address);
+                append_control_frame_access(code, gp, address, true);
             }
             if (!tail && plan_.dynamic_stack && !call.deferred_frame_restore) {
                 const auto address = call_frame_address(function, "$dynamic.call.sp");
-                emit(load, {sp}, {address.base}, address);
+                append_control_frame_access(code, sp, address, true);
             }
             call.local_program = std::make_shared<const std::vector<machine::Instruction>>(std::move(code));
         }
@@ -1520,20 +1546,25 @@ void FunctionPlanner::select_dynamic_frames(machine::Function& function) {
                 auto address = function.frame.program->addresses->local;
                 address.offset += *mark->frame_offset;
                 if (word.opcode == Opcode::CloseOutgoingFrame) {
-                    code.push_back(control_word(wide_addresses_ ? Opcode::LateLd : Opcode::LateLw,
-                                                {sp}, {address.base}, address));
+                    append_control_frame_access(code, sp, address, true);
                     break;
                 }
                 const auto size = std::get<ImmediateOperand>(word.operands[0]).value;
                 const auto alignment = std::get<ImmediateOperand>(word.operands[1]).value;
-                if (size > 32760 || alignment > 32768) {
+                if (!std::in_range<std::int32_t>(size) || alignment > 32768) {
                     diagnostics_.error(word.location, "MIPS dynamic outgoing call frame is too large");
                     continue;
                 }
-                code.push_back(control_word(wide_addresses_ ? Opcode::LateSd : Opcode::LateSw,
-                                            {}, {sp, address.base}, address));
-                code.push_back(control_word(address_adjustment(), {t0}, {sp},
-                                            control_immediate(-static_cast<std::int64_t>(size))));
+                append_control_frame_access(code, sp, address, false);
+                const auto delta = -static_cast<std::int64_t>(size);
+                if (std::in_range<std::int16_t>(delta)) {
+                    code.push_back(control_word(address_adjustment(), {t0}, {sp},
+                                                control_immediate(delta)));
+                } else {
+                    append_stack_immediate(code, t0, static_cast<std::uint64_t>(delta));
+                    code.push_back(control_word(wide_addresses_ ? Opcode::LateDaddu : Opcode::LateAddu,
+                                                {t0}, {sp, t0}));
+                }
                 append_stack_immediate(code, t1, -alignment);
                 code.push_back(control_word(Opcode::LateAnd, {t0}, {t0, t1}));
                 select_stack_probe(code, 0);

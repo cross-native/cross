@@ -94,13 +94,13 @@ public:
         if (value.frame_effect) {
             const auto& frame = *value.frame_effect;
             if (op == O::FrameAdjust) {
-                word(add_offset(), {frame.base, frame.base, frame.stack_delta});
+                add_frame_offset(frame.base, frame.base, frame.stack_delta);
             } else if (op == O::FrameCopy) {
                 copy(*frame.destination, frame.base);
             } else {
                 for (const auto& transfer : frame.transfers)
-                    access(transfer.reg, transfer.reg.mode.bits, op == O::FrameRestore, false,
-                           {frame.base, transfer.offset, {}});
+                    frame_memory(transfer.reg, transfer.reg.mode.bits, op == O::FrameRestore,
+                                 false, frame.base, transfer.offset);
             }
             if (!words.empty()) words.back().frame_unwind = value.frame_unwind;
             return true;
@@ -532,6 +532,27 @@ private:
         else word(add_offset(), {dst, address.base, address.offset});
     }
 
+    void add_frame_offset(R dst, R base, std::int64_t offset) {
+        if (std::in_range<std::int16_t>(offset)) {
+            word(add_offset(), {dst, base, offset});
+        } else {
+            const auto temp = dst.id == base.id ? address_reg(1) : dst;
+            immediate(temp, static_cast<std::uint64_t>(offset));
+            word(add_address(), {dst, base, temp});
+        }
+    }
+
+    void frame_memory(R data, unsigned bits, bool load, bool sign, R base, std::int64_t offset) {
+        const auto last = offset + (fp(data) && bits > 32 && split_fp_access(load) ? 4 : 0);
+        if (!std::in_range<std::int16_t>(offset) || !std::in_range<std::int16_t>(last)) {
+            const auto temp = address_reg(!load && data.id == 1 ? 8 : 1);
+            add_frame_offset(temp, base, offset);
+            base = temp;
+            offset = 0;
+        }
+        access(data, bits, load, sign, {base, offset, {}});
+    }
+
     static O access_opcode(unsigned bits, bool load, bool floating, bool sign) {
         if (floating)
             return load ? (bits <= 32 ? O::DataLwc1 : O::DataLdc1) : (bits <= 32 ? O::DataSwc1 : O::DataSdc1);
@@ -771,9 +792,8 @@ private:
         const auto [base, offset] = slot ? frame_address_(*value_, *slot) :
             FrameAddress{std::get<machine::RegisterOperand>(args[args.size() - 2]).value,
                          static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(args.back()).value)};
-        Address address{base, offset, {}};
         if (op == O::StackAddress || op == O::IncomingAddress) {
-            add(def(), address);
+            add_frame_offset(def(), base, offset);
             return;
         }
         const bool store = op == O::Store || op == O::Fstore || op == O::IncomingStore || op == O::OutgoingStore;
@@ -786,14 +806,8 @@ private:
             const auto& imm = std::get<machine::ImmediateOperand>(store ? args[args.size() - 3] : args.front());
             bits = fp(data) && !store ? data.mode.bits : imm.mode.bits;
             sign = imm.is_signed;
-            if (offset > 32767) {
-                const auto temp = address_reg(store && data.id == 1 ? 8 : 1);
-                immediate(temp, static_cast<std::uint64_t>(offset));
-                word(add_address(), {temp, base, temp});
-                address = {temp, 0, {}};
-            }
         }
-        access(data, bits, !store, sign, address);
+        frame_memory(data, bits, !store, sign, base, offset);
     }
 
     void zero_float(R dst) {
@@ -892,7 +906,7 @@ private:
         }
         const auto access_slot = [&](R data, const machine::StackSlotOperand& slot, bool load) {
             const auto [base, offset] = frame_address_(*value_, slot);
-            access(data, slot.mode.bits, load, false, {base, offset, {}});
+            frame_memory(data, slot.mode.bits, load, false, base, offset);
         };
         const auto t0 = reg(8, d ? machine::i64 : machine::i32), t1 = reg(9, t0.mode);
         const auto read = [&](R out, R in) {
@@ -946,7 +960,7 @@ void FunctionPlanner::select_data_words(const machine::Function& function,
         -> DataWordSelector::FrameAddress {
         const auto base = machine::Register::physical_register(*gpr_id(frame_base()),
             {static_cast<std::uint16_t>(hir_.address_bits)});
-        return {base, slot_offset(function, slot.slot, value.location) + slot.offset};
+        return {base, std::int64_t{slot_offset(function, slot.slot, value.location)} + slot.offset};
     };
     const auto label = [&](machine::BlockId block) { return block_label(function, block); };
     DataWordSelector selector(function, subtarget_, hir_, options_, frame_address, label, diagnostics_);
@@ -967,7 +981,9 @@ void FunctionPlanner::select_data_words(const machine::Function& function,
         visit(exit->transfer);
     };
     if (function.frame.program) {
+        for (const auto& word : function.frame.program->before_prologue) visit(word);
         for (const auto& word : function.frame.program->prologue) visit(word);
+        for (const auto& word : function.frame.program->after_prologue) visit(word);
         for (const auto& word : function.frame.program->epilogue) visit(word);
     }
     for (const auto& exit : layout.shared_epilogues) visit_exit(exit);

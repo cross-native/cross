@@ -456,6 +456,11 @@ exception handlers may change at any time. Select `o32`, `n64`, or `eabi32` at
 C boundaries, per declaration with `[[abi("n64")]]` or for the whole
 compilation with `-mabi=n64`.
 
+MIPS managed frames can exceed 32 KiB. The compiler forms a full address
+when a local, spill, saved register, or ABI argument lies beyond a load or
+store's signed 16-bit displacement. Large stack adjustments run outside
+delay slots when they require multiple instructions.
+
 The C ABIs name the C types ([models.md](models.md#entry-properties)), which
 the format checkers read; `char`, `short`, `int`, `long long`, `intmax_t`,
 `wchar_t`, `wint_t`, `float`, and `double` are `i8`, `i16`, `i32`, `i64`,

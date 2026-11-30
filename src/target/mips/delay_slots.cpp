@@ -577,6 +577,14 @@ bool FunctionPlanner::single_delay_slot_instruction(
             (floating || !doubleword_transfer(definition));
     }
     const auto opcode = decode_opcode(candidate.opcode);
+    if (!candidate.operands.empty()) {
+        if (const auto* cell = std::get_if<machine::StackSlotOperand>(&candidate.operands.front())) {
+            const auto& slot = function.stack_slots[cell->slot.value];
+            if (slot.frame_offset &&
+                !std::in_range<std::int16_t>(std::int64_t{*slot.frame_offset} + cell->offset))
+                return false;
+        }
+    }
     if (opcode == Opcode::MoveGpr || opcode == Opcode::MovS || opcode == Opcode::MovD)
         return true;
     // A global load is one instruction off a data base's register.

@@ -399,7 +399,8 @@ FrameExit FunctionPlanner::select_frame_exit(
     result.restores = epilogue;
     if (value.delay_slot && value.delay_slot->frame_effect) {
         transfer.delay_slot = value.delay_slot;
-    } else if (!epilogue.empty() && epilogue.back().opcode == Opcode::FrameAdjust) {
+    } else if (!epilogue.empty() && epilogue.back().opcode == Opcode::FrameAdjust &&
+               std::in_range<std::int16_t>(epilogue.back().frame_effect->stack_delta)) {
         result.restores = epilogue.first(epilogue.size() - 1);
         transfer.delay_slot = std::make_shared<const machine::Instruction>(epilogue.back());
     } else {

@@ -824,6 +824,9 @@ private:
     void prepare_gp_frame(machine::Function& function);
     machine::FrameAddressOperand call_frame_address(
         const machine::Function& function, std::string_view name) const;
+    void append_control_frame_access(std::vector<machine::Instruction>& code,
+                                     machine::Register data,
+                                     machine::FrameAddressOperand address, bool load);
     void select_gp_entry(machine::Function& function);
     std::uint32_t address_bytes() const;
     void require_frame() const;

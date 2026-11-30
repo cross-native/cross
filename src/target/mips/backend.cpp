@@ -667,15 +667,12 @@ public:
                         effect.base.mode.bits != subtarget.abi_info().address_bits ||
                         (effect.destination && effect.destination->id >= 32) ||
                         effect.update != machine::FrameUpdate::None ||
-                        !instruction.clobbers.empty() || effect.stack_delta < -32768 ||
-                        effect.stack_delta > 32767 ||
+                        !instruction.clobbers.empty() ||
                         (transfers && effect.transfers.size() != 1) ||
                         std::any_of(
                             effect.transfers.begin(), effect.transfers.end(),
                             [&](const machine::FrameTransfer& transfer) {
                                 return transfer.reg.id >= 64 ||
-                                       transfer.offset < -32768 ||
-                                       transfer.offset > 32767 ||
                                        (transfer.reg.mode.bits != 32 &&
                                         transfer.reg.mode.bits != 64) ||
                                        (transfer.reg.id < 32 &&
