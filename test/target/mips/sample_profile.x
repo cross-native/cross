@@ -3,9 +3,9 @@
 
 // A memo whose values cross a call only when a lookup misses. The static
 // estimate takes misses for rare, as sample_profile_cold.prof does, so lookup
-// keeps its values in volatile registers stored around the call; under
-// sample_profile_hot.prof every lookup misses, so it keeps them in preserved
-// registers that it saves once. test_entry (test_main for AArch64) returns
+// stores its volatile arguments around the call. When every lookup misses,
+// the save costs tie and keeping the incoming registers avoids copies.
+// The executable check in test_entry (test_main for AArch64) returns
 // zero when the results match values computed independently.
 
 global u32 fill_calls = 0u32;

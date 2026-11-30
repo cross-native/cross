@@ -2,10 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # sample_profile.x under -fprofile-sample-use, on the VR4300 (o32) and under
-# n64: with sample_profile_hot.prof, where every lookup misses its memo,
-# lookup saves preserved registers and stores nothing around its call; with
-# sample_profile_cold.prof, and without a profile, it saves none and stores
-# its arguments around the call. one_way saves registers only after its
+# n64. A miss on every run ties the cost of saving a register, so lookup
+# keeps its arguments in their ABI registers and splits them at the call.
+# A rare miss also favors the split. one_way saves registers only after its
 # branch without the hot profile, and before it with the profile, under
 # which every run calls. The hot profile's record of a function the program
 # does not define and its line that matches nothing change nothing else.
@@ -66,14 +65,12 @@ foreach(config "vr4300|-mprofile=vr4300-o32" "n64|-mprofile=mips64-n64;-mabi=n64
             message(FATAL_ERROR "${name} ${variant} lookup does not call fill\n${body}")
         endif()
         string(SUBSTRING "${body}" 0 ${call} before)
-        if(variant STREQUAL "hot")
-            if(NOT before MATCHES "${saved}" OR before MATCHES "${argument}")
-                message(FATAL_ERROR
-                    "${name} ${variant} lookup splits its values around the call\n${body}")
-            endif()
-        elseif(before MATCHES "${saved}" OR NOT before MATCHES "${argument}")
+        if(before MATCHES "${saved}" OR NOT before MATCHES "${argument}")
             message(FATAL_ERROR
-                "${name} ${variant} lookup keeps its values in preserved registers\n${body}")
+                "${name} ${variant} lookup does not split its arguments around the call")
+        endif()
+        if(variant STREQUAL "hot" AND before MATCHES "\n\tmove\t")
+            message(FATAL_ERROR "${name} copies the hot lookup arguments before their call")
         endif()
         function_body("${assembly}" one_way body)
         string(REGEX MATCH "\n\t(bne|beq)l?\t[^\n]*\n[^\n]*\n" branch "${body}")

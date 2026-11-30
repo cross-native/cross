@@ -4503,9 +4503,9 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/shared_epilogue.cmake")
     set_tests_properties(cross_mips_shared_epilogue_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.frame;profile.o32;profile.n64;isa.vr4300;isa.r3000;endian.big;opt.O2;opt.Os")
-    # -fprofile-sample-use: a profile in which every lookup misses its memo
-    # keeps lookup's values in preserved registers, one in which misses are
-    # rare keeps them in volatile ones stored around its call. Results with
+    # -fprofile-sample-use: a miss on every lookup ties the cost of a
+    # preserved register. Splitting the incoming register at its call
+    # avoids a copy. A rare miss also favors a split. Check results with
     # each on o32 (both CPUs and byte orders) and n64, on x86-64 and AArch64
     # with the first; the registers, line-table discriminators, and code
     # unchanged by -g.

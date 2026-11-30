@@ -358,7 +358,9 @@ writes counts for its hot and cold parts. Linkers discard these counts
 from final images.
 
 `-fprofile-sample-use=FILE` reads LLVM's sample profile text format, as
-Clang's option of that name does. Any tool that knows how often code ran,
+Clang's option of that name does. On MIPS, when saving a preserved
+register and spilling around calls have equal measured cost, a value can
+stay in its incoming or outgoing ABI register to save a copy. Any tool that knows how often code ran,
 such as a sampling profiler or an emulator that counts the instructions it
 executes, can write one from the line table of a `-g` build; `cc` only reads
 the file. A profile holds a record per function:

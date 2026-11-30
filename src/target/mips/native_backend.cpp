@@ -10644,6 +10644,8 @@ private:
             // whose calls lie outside loops, no two on one path, qualify:
             // a run then stores and reloads one at most once, so a wrong
             // estimate of how often the calls run costs at most the save.
+            const bool measured = !size && function.entry.value < function.blocks.size() &&
+                function.blocks[function.entry.value].sampled_executions().value_or(0) != 0;
             const auto depths = native::loop_depths(function);
             std::unordered_map<std::uint32_t, std::size_t> block_index;
             for (std::size_t index = 0; index < function.blocks.size(); ++index) {
@@ -10738,10 +10740,10 @@ private:
                             if (std::find(value.endpoints.begin(), value.endpoints.end(), other.first) !=
                                 value.endpoints.end()) ++endpoints;
                         }
-                        // At equal split cost, keep values in their existing
-                        // ABI endpoints and avoid the boundary copies.
+                        // A measured split that ties the save can still
+                        // remove a copy at a call or function boundary.
                         if (fits && (cost < target_cost ||
-                            (target && cost == target_cost && endpoints > target_endpoints))) {
+                            ((target || measured) && cost == target_cost && endpoints > target_endpoints))) {
                             target_endpoints = endpoints;
                             target = other.first;
                             target_cost = cost;
