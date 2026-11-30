@@ -9,6 +9,14 @@ typedef i64 longs [[vector_size(32)]];
 typedef i32 five [[ext_vector_type(5)]];
 typedef f32 three [[ext_vector_type(3)]];
 
+typedef u8 byte1 [[ext_vector_type(1)]];
+typedef f64 double1 [[ext_vector_type(1)]];
+typedef i32 int1 [[ext_vector_type(1)]];
+
+[[noinline]] global byte1 byte_op(in byte1 a, in byte1 b) { return a + b; }
+[[noinline]] global double1 double_op(in double1 a, in double1 b) { return a / b; }
+[[abi("aapcs64"), noinline]] global int1 convert_one(in double1 a) { return a; }
+
 typedef u16 halves [[vector_size(32)]];
 typedef f64 doubles [[vector_size(64)]];
 typedef u32 batch [[vector_size(128)]];
@@ -103,6 +111,10 @@ global volatile words saved;
         if (seen[4] != 52 || edge.first != 42 || edge.last != 91) return 11;
         ints masks = wide_compare(a, b);
         if (masks[0] != 0 || masks[15] != -1) return 12;
+        byte1 byte_result = byte_op((byte1)235, (byte1)46);
+        double1 double_result = double_op((double1)-17.0f64, (double1)2.0f64);
+        int1 integral = convert_one(double_result);
+        if (byte_result[0] != 25 || double_result[0] != -8.5f64 || integral[0] != -8) return 13;
         return c_check();
     }
 }

@@ -1141,7 +1141,7 @@ and `cc -c` assembles it with `as`. Code generation covers:
 - constants, with `movz`, `movn`, `movk`, or one `orr` of a logical
   immediate; floating constants with `fmov` of an 8-bit immediate, of the
   zero register for +0.0, or of their bits from a general register;
-- with the `simd` extension, fixed vectors of two or more 8- to 64-bit
+- with the `simd` extension, fixed vectors of 8- to 64-bit
   integer, `f32`, or `f64` lanes in SIMD and floating-point registers: lane-wise arithmetic, logic (with `bic` and
   `orn` for a complement), shifts by constants and by lanes (`ushl` and
   `sshl`, by negated lanes for right shifts), comparisons into masks
@@ -1368,7 +1368,7 @@ The shipped AAPCS64 model requires FP registers for floating parameters and
 results. Software floating-point operations do not set FP status flags.
 
 `cc` reports the following with an error at their source location instead:
-`f80` values, vectors without the `simd` extension, scalable or one-lane
+`f80` values, vectors without the `simd` extension, scalable
 vectors, vectors with integer lanes wider than 64 bits, by-value vector
 arguments and results larger than the ABI model's 65,535-bit width limit,
 manual parameter and result locations other than scalar registers (stack

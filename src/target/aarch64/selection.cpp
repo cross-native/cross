@@ -576,7 +576,7 @@ private:
     std::optional<VectorShape> full_vector_shape(hir::TypeId type) const {
         if (!is_vector(hir_, type)) return std::nullopt;
         const auto& entry = hir_.type(type);
-        if (!entry.element || entry.scalable || entry.lanes < 2) return std::nullopt;
+        if (!entry.element || entry.scalable || entry.lanes == 0) return std::nullopt;
         const auto& element = hir_.type(*entry.element);
         const auto element_bits = type_bits(hir_, *entry.element);
         const bool floating = floating_scalar(*entry.element);
@@ -591,7 +591,7 @@ private:
 
     std::optional<VectorShape> vector_shape(hir::TypeId type) const {
         auto shape = full_vector_shape(type);
-        if (!shape || shape->bits == 64 || shape->bits == 128) return shape;
+        if (!shape || ((shape->bits == 64 || shape->bits == 128) && shape->lanes >= 2)) return shape;
         if (!vector_part_) return std::nullopt;
         shape->bits = 128;
         shape->lanes = 128 / shape->element_bits;
@@ -629,7 +629,7 @@ private:
         }
         if (is_vector(hir_, type)) {
             if (!full_vector_shape(type)) {
-                return "vectors other than fixed vectors of two or more 8- to 64-bit integer, f32, or f64 lanes";
+                return "vectors other than fixed vectors of 8- to 64-bit integer, f32, or f64 lanes";
             }
             if (!subtarget_.has_feature("simd")) return "vector values without the simd extension";
             return {};
