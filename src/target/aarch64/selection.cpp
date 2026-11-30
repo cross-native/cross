@@ -227,6 +227,7 @@ public:
         reported_.clear();
         value_blocks_.clear();
         captures_.clear();
+        hard_slots_.clear();
         wide_.clear();
         floating_bits_.clear();
         aggregates_.clear();
@@ -1044,8 +1045,14 @@ private:
                 unsupported(slot.location, "stack objects aligned to more than 16 bytes");
                 target.alignment = 16;
             }
-            if (slot.physical_location && *slot.physical_location != "auto") {
-                unsupported(slot.location, "register-bound local objects");
+            if (const auto location = manual_register(slot.physical_location)) {
+                const auto unit = physical_register(*location);
+                if (!hir_.function(source_->source).naked || !unit) {
+                    unsupported(slot.location, "register-bound local objects outside a naked function");
+                } else {
+                    hard_slots_.emplace(slot.id.value, gpr(*unit, type_bits(hir_, slot.type)));
+                    target.elided = true;
+                }
             }
             function.stack_slots.push_back(std::move(target));
         }
@@ -1889,6 +1896,15 @@ private:
     void lower_value(const mir::ManagedValue& item) {
         using mir::ValueKind;
         if (item.parameter_unused) return;
+        if (item.slot) {
+            if (const auto hard = hard_slots_.find(item.slot->value); hard != hard_slots_.end()) {
+                if (item.kind == ValueKind::Load) move(reg(item.id), hard->second);
+                if (item.kind == ValueKind::Store) move(hard->second, reg(item.operands.front()));
+                if (item.kind == ValueKind::SlotAddress)
+                    unsupported(item.location, "addresses of hard-bound registers");
+                return;
+            }
+        }
         // A value of a type the backend cannot hold was reported where it
         // is defined.
         for (const auto operand : item.operands) {
@@ -2080,10 +2096,63 @@ private:
         }
         case ValueKind::Atomic: lower_atomic(item); return;
         case ValueKind::PatchValue: unsupported(item.location, "$::patch values"); return;
-        case ValueKind::MachineInstruction:
-            unsupported(item.location, "machine instruction built-ins");
-            return;
+        case ValueKind::MachineInstruction: lower_builtin(item); return;
         }
+    }
+
+    void lower_builtin(const mir::ManagedValue& item) {
+        const auto& form = instruction_form(target_, item.instruction_form);
+        auto instruction = target(Opcode::Builtin);
+        instruction.operands.emplace_back(immediate_operand(item.instruction_form.value));
+        const auto effects = [](const auto& resources, std::string_view name) {
+            return std::ranges::find(resources, name) != resources.end();
+        };
+        instruction.may_load = effects(form.implicit_reads, "memory");
+        instruction.may_store = effects(form.implicit_writes, "memory");
+        instruction.has_side_effects = !mir::pure_instruction_form(form);
+        std::size_t next = 0;
+        for (const auto& field : form.operands) {
+            if (field.allow_register && field.role != InstructionOperandRole::Input) {
+                const auto output = reg(item.id);
+                instruction.operands.emplace_back(register_operand(output));
+                instruction.defs.push_back(output);
+                if (field.role == InstructionOperandRole::Output) continue;
+                instruction.ties.push_back({0, static_cast<std::uint16_t>(instruction.uses.size())});
+                instruction.uses.push_back(reg(item.operands[next++]));
+                continue;
+            }
+            const auto input = item.operands[next++];
+            if (field.allow_register || field.allow_memory) {
+                const auto source = reg(input);
+                instruction.operands.emplace_back(register_operand(source));
+                instruction.uses.push_back(source);
+            } else if (field.pc_relative_label) {
+                const auto& label = hir_.labels.at(value(input).label->value);
+                instruction.operands.emplace_back(machine::SymbolOperand{
+                    hir::local_label_symbol(hir_, label), 0, true, std::nullopt, label.owner, label.id});
+            } else {
+                instruction.operands.emplace_back(immediate_operand(value(input).integer));
+            }
+        }
+        for (const auto name : form.implicit_reads) {
+            if (const auto unit = physical_register(name)) instruction.uses.push_back(gpr(*unit, 64));
+        }
+        for (const auto name : form.implicit_writes) {
+            if (const auto unit = physical_register(name)) instruction.clobbers.push_back(gpr(*unit, 64));
+        }
+        if (form.control == InstructionControlEffect::RawReturn) {
+            const auto& entity = hir_.function(source_->source);
+            for (const auto& parameter : entity.parameters) {
+                if (parameter.mode == ParameterMode::In) continue;
+                const auto unit = physical_register(*parameter.physical_location);
+                instruction.uses.push_back(gpr(*unit, type_bits(hir_, parameter.type)));
+            }
+            if (const auto location = manual_register(entity.result_location)) {
+                instruction.uses.push_back(gpr(*physical_register(*location),
+                    type_bits(hir_, entity.result_type)));
+            }
+        }
+        emit(std::move(instruction));
     }
 
     // Fences and ordered accesses become barriers and acquire or release
@@ -2310,7 +2379,7 @@ private:
         // A parameter that the plan leaves unread, and an `out` one whose
         // cell the function returns, arrive nowhere.
         const auto& entity = hir_.function(source_->source);
-        if (planned_unread(entity, item.parameter_index) ||
+        if (assignment.pieces.empty() || planned_unread(entity, item.parameter_index) ||
             (planned_output(entity, item.parameter_index) &&
              item.parameter_index < entity.parameters.size() &&
              entity.parameters[item.parameter_index].mode == ParameterMode::Out)) {
@@ -5048,7 +5117,7 @@ private:
                     return value.kind == mir::ValueKind::DynamicAlloca;
                 });
             const auto file = allocation_register_file(subtarget_, options_, *abi_);
-            sibling_preserved_ = function_preservation(file, subtarget_, options_, caller);
+            sibling_preserved_ = function_preservation(file, subtarget_, options_, hir_, caller);
         }
         return *sibling_frame_safe_ &&
             std::ranges::equal(sibling_preserved_.preserved_bits, kept.preserved_bits,
@@ -5063,8 +5132,13 @@ private:
             diagnostics_.error(item.location, "the callee's ABI has no AArch64 model entry");
             return;
         }
-        if (hir::manual_interface(*signature) || (callee && callee->naked)) {
-            unsupported(item.location, "calls through manual register endpoints");
+        const bool manual = hir::manual_interface(*signature);
+        if (manual && signature->variadic) {
+            unsupported(item.location, "calls through manual register endpoints in a variadic interface");
+            return;
+        }
+        if (item.must_tail && (manual || hir::manual_interface(hir_.function(source_->source)))) {
+            unsupported(item.location, "[[musttail]] calls through manual register endpoints");
             return;
         }
         if (item.must_tail && !hir_.function(source_->source).variadic_bindings.empty()) {
@@ -5091,8 +5165,8 @@ private:
             unsupported(item.location, "[[musttail]] calls that return records in memory");
             return;
         }
-        const auto kept = call_preservation(*signature, *abi);
-        const bool sibling = !item.must_tail && sibling_candidate_ == item.id &&
+        auto kept = call_preservation(*signature, *abi);
+        const bool sibling = !manual && !(callee && callee->naked) && !item.must_tail && sibling_candidate_ == item.id &&
             can_sibling_call(item, *signature, *abi, layout, kept);
         const bool tail = item.must_tail || sibling;
         std::optional<machine::StackSlotId> argument_area;
@@ -5133,6 +5207,14 @@ private:
                 if (assignment.pieces.size() != 1 && !is_vector(hir_, argument.type)) {
                     parts.front() = general(parts.front());
                 }
+            } else if (argument.cell && index < signature->parameters.size() &&
+                       manual_register(signature->parameters[index].physical_location)) {
+                if (signature->parameters[index].mode == ParameterMode::Out) continue;
+                const auto bits = type_bits(hir_, argument.type);
+                const auto input = is_floating(hir_, argument.type) ? new_floating(bits) : new_register(bits);
+                load_bytes(input, Address::in_slot({argument.cell->value}), bits / 8U,
+                           is_signed_integer(hir_, argument.type), false);
+                parts = {input};
             } else if (argument.cell) {
                 const auto address = new_register(64);
                 auto instruction = target(Opcode::StackAddress);
@@ -5311,11 +5393,30 @@ private:
                 cells.emplace_back(index, view);
             }
         }
+        std::vector<std::pair<machine::StackSlotId, Register>> manual_cells;
+        if (manual) {
+            for (std::size_t index = 0; index < signature->parameters.size(); ++index) {
+                const auto& parameter = signature->parameters[index];
+                if (parameter.mode == ParameterMode::In) continue;
+                const auto location = manual_register(parameter.physical_location);
+                if (!location) continue;
+                const auto unit = *physical_register(*location);
+                const auto view = gpr(unit, type_bits(hir_, parameter.type));
+                call.defs.push_back(view);
+                kept.preserved_bits[unit] = 0;
+                if (const auto cell = item.call_arguments[index].cell)
+                    manual_cells.emplace_back(machine::StackSlotId{cell->value}, view);
+            }
+            if (const auto location = manual_register(signature->result_location))
+                kept.preserved_bits[*physical_register(*location)] = 0;
+        }
         for (std::size_t unit = 0; unit < kept.preserved_bits.size(); ++unit) {
             if (kept.preserved_bits[unit]) call.call_preserved_views.push_back(
                 machine::Register::physical_register({static_cast<std::uint32_t>(unit)}, {kept.preserved_bits[unit]}));
         }
         emit(std::move(call));
+        for (const auto& [cell, view] : manual_cells)
+            store(view, Address::in_slot(cell), (view.mode.bits + 7U) / 8U);
         // The only copy-out of a cell takes its register, which other
         // copy-outs read through a register of their own.
         for (const auto& [index, view] : cells) {
@@ -5367,6 +5468,19 @@ private:
     // stores, or an `inout` cell's initial value where it stores nothing.
     bool return_cells(const mir::ManagedTerminator& terminator, Instruction& result) {
         const auto& entity = hir_.function(source_->source);
+        if (hir::manual_interface(entity)) {
+            for (const auto& slot : source_->slots) {
+                if (!slot.live_on_return || !slot.source_parameter) continue;
+                const auto& parameter = entity.parameters[*slot.source_parameter];
+                const auto location = manual_register(parameter.physical_location);
+                if (!location) continue;
+                const auto bits = type_bits(hir_, parameter.type);
+                const auto destination = gpr(*physical_register(*location), bits);
+                load_bytes(destination, Address::in_slot({slot.id.value}), (bits + 7U) / 8U,
+                           is_signed_integer(hir_, parameter.type), slot.is_volatile);
+                result.uses.push_back(destination);
+            }
+        }
         if (!returns_cells(entity)) return true;
         for (std::size_t index = 0; index < entity.parameters.size(); ++index) {
             const auto name = planned_output(entity, index);
@@ -5610,6 +5724,7 @@ private:
         emit(std::move(result));
     }
 
+    std::unordered_map<std::uint32_t, Register> hard_slots_;
     const hir::Module& hir_;
     const Subtarget& subtarget_;
     const TargetInfo& target_;

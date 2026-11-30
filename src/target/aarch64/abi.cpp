@@ -3,6 +3,7 @@
 #include "target/aarch64/abi.hpp"
 
 #include "model/model.hpp"
+#include "target/aarch64/machine.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -188,6 +189,19 @@ AbiValue abi_value_for(const hir::Module& module, hir::TypeId id, const TargetIn
     return result;
 }
 
+bool fully_custom_interface(const hir::Module& module, const hir::Function& function) {
+    return !function.abi_explicit && !function.variadic && hir::manual_interface(function) &&
+           (is_void(module, function.result_type) || manual_register(function.result_location)) &&
+           std::ranges::all_of(function.parameters, [](const auto& parameter) {
+               return manual_register(parameter.physical_location).has_value();
+           });
+}
+
+std::optional<std::string_view> manual_register(const std::optional<std::string>& location) {
+    if (!location || *location == "auto") return std::nullopt;
+    return *location;
+}
+
 bool planned_unread(const hir::Function& function, std::size_t index) {
     return index < function.dynamic_unread.size() && function.dynamic_unread[index];
 }
@@ -246,11 +260,91 @@ SignatureClassificationResult classify_call(const hir::Module& module,
     if (!is_void(module, signature.result_type)) {
         results.push_back(abi_value_for(module, signature.result_type, subtarget.target(), abi));
     }
-    return signature.variadic
-               ? classify_variadic_signature(abi, arguments, results,
-                                             signature.parameters.size(),
-                                             subtarget.enabled_features())
-               : classify_signature(abi, arguments, results, subtarget.enabled_features());
+    auto classified = signature.variadic
+        ? classify_variadic_signature(abi, arguments, results, signature.parameters.size(),
+                                      subtarget.enabled_features())
+        : classify_signature(abi, arguments, results, subtarget.enabled_features());
+    if (!classified || !hir::manual_interface(signature)) return classified;
+    const auto invalid = [] {
+        SignatureClassificationResult error;
+        error.error = ClassificationError::InvalidScalarMode;
+        return error;
+    };
+    const auto piece = [&](hir::TypeId type, std::string_view name) -> std::optional<ValuePiece> {
+        const auto* view = find_register(subtarget.target(), name);
+        const auto unit = physical_register(name);
+        const auto bits = type_bits(module, type);
+        const bool floating = is_floating(module, type);
+        if (!view || !unit || *unit == stack_pointer || *unit >= flags ||
+            (!floating && !is_general_scalar(module, type)) ||
+            (floating && !subtarget.has_feature("fp")) ||
+            !std::ranges::any_of(view->instruction_scalar_modes, [&](const auto& mode) {
+                return mode.bits == bits && mode.floating == floating;
+            })) return std::nullopt;
+        ValuePiece result;
+        result.location.kind = LocationKind::Register;
+        result.location.reg = std::string(name);
+        result.value_bits = static_cast<std::uint16_t>(bits);
+        result.carrier_bits = static_cast<std::uint16_t>(view->bits);
+        return result;
+    };
+    auto& layout = classified.layout;
+    std::vector<std::uint32_t> output_units;
+    const auto add_unit = [](std::vector<std::uint32_t>& units, std::string_view name) {
+        const auto unit = physical_register(name);
+        if (!unit) return true;
+        if (std::ranges::find(units, *unit) != units.end()) return false;
+        units.push_back(*unit);
+        return true;
+    };
+    if (const auto location = manual_register(signature.result_location)) {
+        const auto result = piece(signature.result_type, *location);
+        if (!result || layout.results.empty()) return invalid();
+        auto& assignment = layout.results.front();
+        assignment.indirect = false;
+        assignment.indirect_result_reg.clear();
+        assignment.pieces = {*result};
+    }
+    for (const auto& result : layout.results) {
+        if (result.indirect) continue;
+        for (const auto& part : result.pieces) {
+            if (part.location.kind == LocationKind::Register &&
+                !add_unit(output_units, part.location.reg)) return invalid();
+        }
+    }
+    std::vector<std::uint32_t> input_units;
+    for (std::size_t index = 0; index < layout.call.arguments.size(); ++index) {
+        auto& argument = layout.call.arguments[index];
+        if (index < signature.parameters.size()) {
+            const auto& parameter = signature.parameters[index];
+            if (const auto location = manual_register(parameter.physical_location)) {
+                const auto fixed = piece(parameter.type, *location);
+                if (!fixed) return invalid();
+                argument.value = abi_value_for(module, parameter.type, subtarget.target(), abi);
+                argument.pieces = parameter.mode == ParameterMode::Out
+                    ? std::vector<ValuePiece>{} : std::vector<ValuePiece>{*fixed};
+                argument.shadows.clear();
+                argument.indirect = false;
+                argument.stack_size = argument.stack_alignment = 0;
+                if (parameter.mode != ParameterMode::In &&
+                    !add_unit(output_units, *location)) return invalid();
+            } else if (parameter.mode != ParameterMode::In) {
+                return invalid();
+            }
+        }
+        for (const auto* pieces : {&argument.pieces, &argument.shadows}) {
+            for (const auto& part : *pieces) {
+                if (part.location.kind == LocationKind::Register &&
+                    !add_unit(input_units, part.location.reg)) return invalid();
+            }
+        }
+    }
+    if (!layout.results.empty() && layout.results.front().indirect) {
+        for (const auto& part : layout.results.front().pieces)
+            if (part.location.kind == LocationKind::Register &&
+                !add_unit(input_units, part.location.reg)) return invalid();
+    }
+    return classified;
 }
 
 } // namespace cross::aarch64

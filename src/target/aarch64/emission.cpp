@@ -223,9 +223,9 @@ private:
         });
     }
 
-    void line(const std::string& text) {
+    void line(const std::string& text, bool check = true) {
         ++emitted_instructions_;
-        if (audit_writes_) check_writes(text);
+        if (audit_writes_ && check) check_writes(text);
         out_ << '\t' << text << '\n';
     }
 
@@ -316,6 +316,36 @@ private:
 
     // --- Instructions ---
 
+    void emit_builtin(const Instruction& instruction) {
+        const auto& form = instruction_form(subtarget_.target(),
+            {static_cast<std::uint32_t>(immediate_at(instruction, 0))});
+        std::string text(form.assembly_mnemonic);
+        bool first = true;
+        const auto append = [&](std::string_view operand) {
+            text += first ? " " : ", ";
+            text += operand;
+            first = false;
+        };
+        for (std::size_t index = 0; index <= form.operands.size(); ++index) {
+            for (const auto& literal : form.assembly_literals)
+                if (literal.position == index) append(literal.text);
+            if (index == form.operands.size()) break;
+            const auto& field = form.operands[index];
+            const auto& operand = instruction.operands[index + 1];
+            if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand)) {
+                append(field.allow_memory ? "[" + wide(reg->value) + "]"
+                                          : name(reg->value, field.value_bits));
+            } else if (const auto* label = std::get_if<machine::SymbolOperand>(&operand)) {
+                append(symbol(*label));
+            } else {
+                append("#" + std::to_string(static_cast<std::int64_t>(
+                    std::get<machine::ImmediateOperand>(operand).value)));
+            }
+        }
+        // The selected registry form provides the operand effects.
+        line(text, false);
+    }
+
     void emit_target(const Instruction& instruction) {
         const auto opcode = decode_opcode(instruction.opcode);
         const auto def = [&](unsigned bits) { return name(instruction.defs.front(), bits); };
@@ -374,6 +404,7 @@ private:
         switch (opcode) {
         case Opcode::None:
         case Opcode::DebugAnchor: return;
+        case Opcode::Builtin: emit_builtin(instruction); return;
         case Opcode::DebugExit: leave_locations(); return;
         case Opcode::VlaStart:
             vla_starts_.emplace(immediate_at(instruction, 0), emitted_instructions_);
@@ -1077,7 +1108,7 @@ private:
                                            true);
         const auto profile_label = ".Lcross.a64." + stem_ + ".profile";
         block_profile.begin(out_, profile_label);
-        cfi_ = (options_.unwind_tables || options_.asynchronous_unwind_tables ||
+        cfi_ = !entity.naked && (options_.unwind_tables || options_.asynchronous_unwind_tables ||
                 (debug_ && debug_->frames())) &&
                assembly_uses_dwarf_cfi(format_);
         cfi_state_ = cfi_frame_.entry();

@@ -423,6 +423,19 @@ private:
             instruction.debug_continuation = true;
             return;
         }
+        case Opcode::Builtin:
+            for (const auto& tie : instruction.ties) {
+                const auto to = instruction.defs[tie.definition];
+                auto& from = instruction.uses[tie.use];
+                if (to.id != from.id) {
+                    debug_anchor();
+                    word(vector_register(to.id) ? Opcode::Fmov : Opcode::Mov,
+                         {to}, {from}, {reg(from)});
+                    instruction.debug_continuation = true;
+                }
+                from = to;
+            }
+            return;
         case Opcode::ReadStackPointer:
         case Opcode::StackSave:
             instruction.opcode = Opcode::Mov;

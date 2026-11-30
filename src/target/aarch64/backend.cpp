@@ -34,10 +34,6 @@
 namespace cross::aarch64 {
 namespace {
 
-bool manual_location(const std::optional<std::string>& location) {
-    return location && *location != "auto";
-}
-
 // Plans the interface of each function that only direct calls of the group
 // reach, outside the code that may reach it otherwise: an `in` parameter
 // that its body does not read, which travels whole in registers, takes no
@@ -220,21 +216,13 @@ public:
         for (const auto& function : hir_module.functions) {
             if (function.ownership == hir::BodyOwnership::Discarded) continue;
             const bool defined = function.definition != nullptr;
-            if (function.naked) {
+            if ((function.naked || hir::manual_interface(function)) &&
+                (!abi_model(function.abi) ||
+                 !classify_function(hir_module, function, subtarget, *abi_model(function.abi)))) {
                 diagnostics.error(function.location,
-                                  "AArch64 code generation does not yet support naked functions");
-                continue;
+                                  "invalid or overlapping AArch64 manual register endpoints");
             }
             if (!defined) continue;
-            if (manual_location(function.result_location) ||
-                std::any_of(function.parameters.begin(), function.parameters.end(),
-                            [](const hir::Parameter& parameter) {
-                                return manual_location(parameter.physical_location);
-                            })) {
-                diagnostics.error(function.location,
-                                  "AArch64 code generation does not yet support manual register "
-                                  "endpoints; use a registered ABI");
-            }
             const auto interrupt = [](const FunctionDecl* declaration) {
                 return declaration && declaration->attribute("interrupt");
             };
@@ -372,6 +360,7 @@ public:
                 });
             }
             auto file = allocation_register_file(subtarget, options, *abi);
+            constrain_naked_registers(file, entity);
             const auto colors = [&](std::size_t index) {
                 return static_cast<unsigned>(std::count_if(
                     file.classes[index].order.begin(), file.classes[index].order.end(),
@@ -380,7 +369,8 @@ public:
             optimize_selected(function.function, hir_module, subtarget, options,
                               {colors(0), colors(1)}, local_printer);
             native::AllocationPolicy policy;
-            policy.enabled = options.register_allocation;
+            policy.enabled = options.register_allocation || entity.naked;
+            policy.track_fixed_operands = entity.naked;
             policy.is_phi = [](const machine::Instruction& instruction) { return instruction.opcode == Opcode::Phi; };
             if (options.rematerialize) policy.is_rematerializable = [](const machine::Instruction& instruction) {
                 return instruction.opcode == Opcode::MovImmediate || instruction.opcode == Opcode::Adrp ||
@@ -402,7 +392,13 @@ public:
             policy.constraints = [](const machine::Instruction& instruction) {
                 native::InstructionConstraints result;
                 const auto opcode = decode_opcode(instruction.opcode);
-                if (opcode == Opcode::VectorInsertLane) {
+                if (opcode == Opcode::Builtin && !instruction.ties.empty()) {
+                    const auto& tie = instruction.ties.front();
+                    for (std::size_t index = 0; index < instruction.uses.size(); ++index) {
+                        if (index != tie.use)
+                            result.distinct.emplace_back(instruction.defs[tie.definition], instruction.uses[index]);
+                    }
+                } else if (opcode == Opcode::VectorInsertLane) {
                     result.distinct.emplace_back(instruction.defs.front(), instruction.uses[1]);
                 } else if (opcode == Opcode::VectorFmla || opcode == Opcode::VectorFmls ||
                            opcode == Opcode::VectorMla || opcode == Opcode::VectorMls ||
@@ -429,7 +425,7 @@ public:
             policy.save_cost = [](const native::DenseSet& saved, std::uint16_t unit) {
                 return (unit > 0 && saved.contains(unit - 1U)) || saved.contains(unit + 1U) ? 0U : 1U;
             };
-            const auto own = function_preservation(file, subtarget, options, entity);
+            const auto own = function_preservation(file, subtarget, options, hir_module, entity);
             std::uint64_t upper_frame = 32;
             for (const auto& slot : function.function.stack_slots) upper_frame += slot.size + slot.alignment;
             for (auto mode : function.function.virtual_registers) upper_frame += (mode.bits + 7U) / 8U + 16U;
@@ -440,6 +436,19 @@ public:
             if (upper_frame > 4095) file.reserved.insert(frame_scratch);
             std::optional<SelectedFunction> original;
             if (!file.reserved.contains(frame_scratch)) original = function;
+            if (fully_custom_interface(hir_module, entity) &&
+                std::ranges::none_of(entity.clobbers, [](std::string_view name) {
+                    return physical_register(name) == flags;
+                })) {
+                machine::for_each_instruction(function.function, [&](const auto& instruction) {
+                    const auto writes_flags = [](const auto& registers) {
+                        return std::ranges::find(registers, flags_register()) != registers.end();
+                    };
+                    if (writes_flags(instruction.defs) || writes_flags(instruction.clobbers))
+                        local.error(instruction.location, "AArch64 manual function must declare an NZCV clobber");
+                });
+                if (local.errors()) return;
+            }
             if (!native::allocate_registers(function.function, file, own, policy, local).valid) return;
             local_printer.print(native::MachinePoint::Allocation, function.function);
             if (!finalize_frame(function, entity, *abi, own, options, local)) return;
@@ -586,8 +595,10 @@ public:
                           Diagnostics& diagnostics) const override {
         const auto is_phi = [](const machine::Instruction& instruction) { return instruction.opcode == Opcode::Phi; };
         for (auto& function : module.functions) {
-            const auto file = allocation_register_file(subtarget, options, *abi_model(function.abi));
-            const auto own = function_preservation(file, subtarget, options, hir_module.function(function.source));
+            auto file = allocation_register_file(subtarget, options, *abi_model(function.abi));
+            const auto& entity = hir_module.function(function.source);
+            constrain_naked_registers(file, entity);
+            const auto own = function_preservation(file, subtarget, options, hir_module, entity);
             if (!native::verify_allocation(function, file, own, is_phi, diagnostics)) return false;
             // -g: where the variables are, from the liveness of the values
             // before their phis become copies, in the registers they take.

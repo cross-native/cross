@@ -53,6 +53,22 @@ native::RegisterFile allocation_register_file(const Subtarget& subtarget,
     return file;
 }
 
+void constrain_naked_registers(native::RegisterFile& file, const hir::Function& entity) {
+    if (!entity.naked) return;
+    for (std::uint32_t unit = 0; unit < file.units.size(); ++unit)
+        if (!naked_writable(entity, unit)) file.reserved.insert(unit);
+}
+
+bool naked_writable(const hir::Function& entity, std::uint32_t unit) {
+    const auto matches = [&](std::string_view name) { return physical_register(name) == unit; };
+    return std::ranges::any_of(entity.clobbers, matches) ||
+           (entity.result_location && matches(*entity.result_location)) ||
+           std::ranges::any_of(entity.parameters, [&](const hir::Parameter& parameter) {
+               return parameter.mode != ParameterMode::In && parameter.physical_location &&
+                      matches(*parameter.physical_location);
+           });
+}
+
 native::CallPreservation preservation(const native::RegisterFile& file,
     const Subtarget& subtarget, const CompilerOptions& options, const AbiEntry& abi) {
     return native::call_preservation(file, subtarget.target(), abi, options.position_independent,
@@ -63,13 +79,25 @@ native::CallPreservation preservation(const native::RegisterFile& file,
 }
 
 native::CallPreservation function_preservation(const native::RegisterFile& file,
-    const Subtarget& subtarget, const CompilerOptions& options, const hir::Function& entity) {
+    const Subtarget& subtarget, const CompilerOptions& options, const hir::Module& module,
+    const hir::Function& entity) {
     auto own = preservation(file, subtarget, options, *abi_model(entity.abi));
+    if (fully_custom_interface(module, entity) && !entity.naked) {
+        for (std::uint32_t unit = 0; unit < flags; ++unit)
+            own.preserved_bits[unit] = file.units[unit].bits;
+    }
     // Frame lowering restores sp; it has no ordinary callee-save home.
     own.preserved_bits[stack_pointer] = 0;
     for (const auto& name : entity.clobbers) {
         if (auto unit = physical_register(name)) own.preserved_bits[*unit] = 0;
     }
+    const auto output = [&](const auto& endpoint) {
+        if (const auto name = manual_register(endpoint))
+            if (const auto unit = physical_register(*name)) own.preserved_bits[*unit] = 0;
+    };
+    output(entity.result_location);
+    for (const auto& parameter : entity.parameters)
+        if (parameter.mode != ParameterMode::In) output(parameter.physical_location);
     return own;
 }
 
@@ -100,7 +128,7 @@ machine::Register flags_register() {
 
 std::optional<std::uint32_t> physical_register(std::string_view name) {
     if (name == "sp" || name == "wsp") return stack_pointer;
-    if (name == "nzcv") return flags;
+    if (name == "nzcv" || name == "flags") return flags;
     if (name == "xzr" || name == "wzr") return zero_register;
     if (name.size() < 2) return std::nullopt;
     const auto kind = name.front();

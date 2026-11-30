@@ -21,8 +21,11 @@ namespace cross::aarch64 {
 
 [[nodiscard]] native::RegisterFile allocation_register_file(const Subtarget& subtarget,
     const CompilerOptions& options, const AbiEntry& abi);
+void constrain_naked_registers(native::RegisterFile& file, const hir::Function& entity);
+bool naked_writable(const hir::Function& entity, std::uint32_t unit);
 [[nodiscard]] native::CallPreservation function_preservation(const native::RegisterFile& file,
-    const Subtarget& subtarget, const CompilerOptions& options, const hir::Function& entity);
+    const Subtarget& subtarget, const CompilerOptions& options, const hir::Module& module,
+    const hir::Function& entity);
 [[nodiscard]] native::CallPreservation preservation(const native::RegisterFile& file,
     const Subtarget& subtarget, const CompilerOptions& options, const AbiEntry& abi);
 

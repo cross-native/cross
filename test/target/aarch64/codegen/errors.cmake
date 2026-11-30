@@ -59,12 +59,13 @@ global u8 lane(in u8 a) {
     return v[1];
 }
 ")
-unsupported(naked 1 18 "${prefix} naked functions" "[[naked]] global void entry() {
+unsupported(naked 1 18 "reachable end of naked function requires an explicit target control transfer"
+"[[naked]] global void entry() {
 }
 ")
-unsupported(manual 1 8 "${prefix} manual register endpoints; use a registered ABI"
-"global u32 pinned(in u32 a \"x5\") {
-    return a;
+unsupported(manual 1 8 "invalid or overlapping AArch64 manual register endpoints"
+"global u32 pinned(in u32 a \"w1\", in u32 b) {
+    return a + b;
 }
 ")
 # Vectors need the SIMD and floating-point registers, and Cross calls no

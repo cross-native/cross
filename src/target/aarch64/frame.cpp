@@ -572,6 +572,33 @@ void shrink_wrap_frame(machine::Function& function, const hir::Function& entity,
 
 bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, const AbiEntry& abi, const native::CallPreservation& own,
                     const CompilerOptions& options, Diagnostics& diagnostics) {
+    if (entity.naked) {
+        auto& function = selected.function;
+        bool valid = !function.frame.dynamic_stack &&
+            std::ranges::all_of(function.stack_slots, [](const auto& slot) { return slot.elided; });
+        if (!valid)
+            diagnostics.error(entity.location, "AArch64 naked function requires a stack slot or a spill");
+        const bool memory = std::ranges::find(entity.clobbers, "memory") != entity.clobbers.end();
+        machine::for_each_instruction(function, [&](const auto& instruction) {
+            const auto undeclared = [&](const auto& registers) {
+                return std::ranges::any_of(registers, [&](auto reg) {
+                    return reg.kind == machine::RegisterKind::Physical && reg.id != zero_register &&
+                           !naked_writable(entity, reg.id);
+                });
+            };
+            if ((!memory && instruction.may_store) || undeclared(instruction.defs) ||
+                undeclared(instruction.clobbers)) {
+                diagnostics.error(instruction.location, "AArch64 naked function writes an undeclared resource");
+                valid = false;
+            }
+        });
+        function.frame.has_frame_pointer = false;
+        function.frame.finalized = true;
+        auto& program = function.frame.program.emplace();
+        program.stack_pointer = gpr(stack_pointer, 64);
+        program.entry_alignment = program.body_alignment = 16;
+        return valid;
+    }
     return FrameLowering(selected, entity, abi, own, options, diagnostics).run();
 }
 

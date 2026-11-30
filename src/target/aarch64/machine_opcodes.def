@@ -13,6 +13,7 @@ X(FrameProbeEnd, "aarch64.frame.probe.end")
 X(FrameProbeBegin, "aarch64.frame.probe.begin")
 // PHIs, which register allocation turns into copies on the incoming edges.
 X(Phi, "aarch64.phi")
+X(Builtin, "aarch64.builtin")
 // A constant: movz or movn and movk, or orr from the zero register.
 X(MovImmediate, "aarch64.mov.immediate")
 // The address of a frame slot plus an offset: add from sp.
