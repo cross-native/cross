@@ -233,20 +233,22 @@ bool FunctionPlanner::may_lead(const machine::Function& function,
 
 bool FunctionPlanner::profitable_edge_fill(const machine::Function& function,
                           const machine::Block& source, machine::BlockId edge,
-                          const machine::Block& target, std::size_t candidate) const {
+                          const machine::Block& target, std::size_t candidate,
+                          bool require_saving) const {
     if (options_.optimize_for != OptimizationGoal::Speed) return true;
     const auto& instructions = target.instructions;
-    const auto stalls = [&](bool fill) {
+    const auto cost = [&](bool fill) {
         LoadTiming timing(subtarget_, function);
-        timing.issue(fill ? &instructions[candidate] : nullptr);
+        timing.issue(fill ? &instructions[candidate] : nullptr, require_saving);
         for (std::size_t i = 0; i < instructions.size(); ++i) {
             if ((!fill || i != candidate) && !no_output_prefix(function, instructions[i]))
-                timing.issue(&instructions[i]);
+                timing.issue(&instructions[i], require_saving);
         }
-        return timing.stalls();
+        return require_saving ? timing.cycles() : timing.stalls();
     };
+    if (require_saving) return cost(true) < cost(false);
     return edge_probability(plan_.profile_edges, source, edge) *
-        (static_cast<double>(stalls(true)) - stalls(false)) <= 1;
+        (static_cast<double>(cost(true)) - cost(false)) <= 1;
 }
 
 void FunctionPlanner::lead_branch_targets(machine::Function& function) {

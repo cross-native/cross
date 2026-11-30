@@ -439,8 +439,82 @@ std::optional<std::size_t> FunctionPlanner::scan_call_slot(
     const auto found = scan_delay_candidates(
         function, sequence, sequence.size(), call, block.id, {}, kept_from);
     plan_.call_slot_layout = nullptr;
-    if (!found || found->second != 0) return std::nullopt;
-    return first + found->first;
+    if (found && found->second == 0) return first + found->first;
+
+    // A fixed argument move can follow private frame saves and stack
+    // stores if only the direct jump and its slot remain to be issued.
+    if (!options_.schedule_insns2 || release6(subtarget_) ||
+        options_.optimize_for != OptimizationGoal::Speed ||
+        !call.fixed_arguments || tail || plan_.dynamic_stack || far_calls() ||
+        got_call(call) ||
+        !std::holds_alternative<machine::SymbolOperand>(call.operands.front())) {
+        return std::nullopt;
+    }
+    const auto one_word_save = [&](const machine::Instruction& op) {
+        if (op.frame_effect && op.opcode == Opcode::FrameSave &&
+            op.frame_effect->transfers.size() == 1) {
+            const auto& transfer = op.frame_effect->transfers.front();
+            return transfer.reg.mode.bits <= subtarget_.selected_integer_bits() &&
+                transfer.reg.id < fpr_physical_base &&
+                std::in_range<std::int16_t>(transfer.offset);
+        }
+        if (op.opcode != Opcode::Store || op.patch || op.uses.size() != 1 ||
+            !assigned_gpr(function, op.uses.front())) return false;
+        const auto* cell = std::get_if<machine::StackSlotOperand>(&op.operands.front());
+        if (!cell || cell->mode.bits > subtarget_.selected_integer_bits()) return false;
+        const auto offset = function.stack_slots[cell->slot.value].frame_offset;
+        return offset && std::in_range<std::int16_t>(std::int64_t{*offset} + cell->offset);
+    };
+    auto end = call_index;
+    bool passed_save = false;
+    while (end > first) {
+        const auto& op = block.instructions[end - 1];
+        if (!frame_schedule_silent(function, op)) {
+            if (!one_word_save(op)) break;
+            passed_save = true;
+        }
+        --end;
+    }
+    if (!passed_save || end == first) return std::nullopt;
+    const auto index = end - 1;
+    const auto& candidate = block.instructions[index];
+    if (candidate.kind != machine::InstructionKind::Copy || candidate.patch ||
+        candidate.defs.size() != 1 || candidate.uses.size() != 1 ||
+        candidate.defs.front().kind != machine::RegisterKind::Physical ||
+        candidate.defs.front().id < 2 || candidate.defs.front().id >= 26 ||
+        !assigned_gpr(function, candidate.defs.front()) ||
+        !assigned_gpr(function, candidate.uses.front()) ||
+        doubleword_transfer(candidate.defs.front()) ||
+        !std::ranges::any_of(call.uses, [&](auto use) {
+            return use.kind == machine::RegisterKind::Physical &&
+                same_physical_assignment(function, use, candidate.defs.front());
+        })) return std::nullopt;
+    auto move = candidate;
+    move.kind = machine::InstructionKind::Target;
+    move.opcode = Opcode::MoveGpr;
+    if (!fills_call_slot(function, move, call, site->second)) return std::nullopt;
+    const auto writes = register_units(subtarget_, function, candidate.defs);
+    const auto reads = register_units(subtarget_, function, candidate.uses);
+    for (auto between = end; between < call_index; ++between) {
+        const auto& op = block.instructions[between];
+        const auto changed = register_units(subtarget_, function, op.defs) |
+            register_units(subtarget_, function, op.clobbers);
+        if (((changed & (writes | reads)) |
+             (register_units(subtarget_, function, op.uses) & writes)).any()) return std::nullopt;
+    }
+    const auto cycles = [&](bool fill) {
+        LoadTiming timing(subtarget_, function);
+        for (auto i = first; i < call_index; ++i) {
+            const auto& op = block.instructions[i];
+            if ((!fill || i != index) && !frame_schedule_silent(function, op))
+                timing.issue(&op, true);
+        }
+        timing.issue(&call);
+        timing.issue(fill ? &candidate : nullptr);
+        timing.enter_callee(call);
+        return timing.cycles();
+    };
+    return cycles(true) < cycles(false) ? std::optional{index} : std::nullopt;
 }
 
 // A return that leaves through `jr $ra` or a branch to the shared
@@ -2135,6 +2209,9 @@ void FunctionPlanner::plan_successor_delay_slots(const machine::Function& functi
     const auto hilo_delay_safe = [&](machine::BlockId source) {
         return hilo_writer_fits_slot(function, source);
     };
+    const bool cross_section_slots = options_.schedule_insns2 &&
+        options_.optimize_for == OptimizationGoal::Speed && !release6(subtarget_) &&
+        !subtarget_.has_feature(Feature::FixR5900);
     const auto plan_edge = [&](const machine::Block& source,
                                machine::BlockId target,
                                bool allow_fused_compare,
@@ -2142,13 +2219,12 @@ void FunctionPlanner::plan_successor_delay_slots(const machine::Function& functi
                                std::optional<machine::BlockId>
                                    speculative_against = {},
                                bool inline_copies = false) {
-        // A successor's first operation cannot run before its prologue,
-        // nor in the other part of a split function, where its
-        // relocations would leave their section. A loop of one block may
-        // run its own first operation in its branch's slot and resume
-        // after it.
+        const bool cross_section_jump = cross_section_slots &&
+            source.instructions.back().kind == machine::InstructionKind::Branch;
+        // Only an unconditional jump can borrow a word in another
+        // section. Its resume label remains in that section.
         if (function.frame.prologue_block == target ||
-            find_block(function, target)->cold != source.cold ||
+            (!cross_section_jump && find_block(function, target)->cold != source.cold) ||
             (!inline_copies &&
              layout_successor(function, source.id) == target) ||
             edge_has_phi_copies(function, source.id, target)) {
@@ -2162,6 +2238,9 @@ void FunctionPlanner::plan_successor_delay_slots(const machine::Function& functi
         }
         const auto* successor = find_block(function, target);
         if (!successor) return;
+        const bool cross_part = successor->cold != source.cold;
+        if (cross_part && (!cross_section_jump ||
+            plan_.framed[source.id.value] != plan_.framed[target.value])) return;
 
         // Keep a shared move block after a predecessor that can fall
         // through it. Absorbing its move into this otherwise empty jump
@@ -2180,6 +2259,12 @@ void FunctionPlanner::plan_successor_delay_slots(const machine::Function& functi
              index < successor->instructions.size(); ++index) {
             const auto& candidate = successor->instructions[index];
             if (no_output_prefix(function, candidate)) continue;
+            if (cross_part && (candidate.opcode == Opcode::Machine ||
+                candidate.frame_effect ||
+                std::ranges::any_of(candidate.operands, [](const auto& operand) {
+                    return std::holds_alternative<machine::SymbolOperand>(operand) ||
+                        std::holds_alternative<machine::LiteralPoolOperand>(operand);
+                }))) return;
             // The resume label follows a target operation. A slot that
             // runs only on this edge runs a store where it would run; one
             // that runs on both, an operation whose result the other
@@ -2201,19 +2286,19 @@ void FunctionPlanner::plan_successor_delay_slots(const machine::Function& functi
             if (candidate.kind == machine::InstructionKind::Target &&
                 (single_delay_slot_instruction(function, candidate) ||
                  slot_store(function, candidate) ||
-                 successor_zero_transfer(function, candidate))) {
+                 (!cross_part && successor_zero_transfer(function, candidate)))) {
                 if (split_hilo_start(decode_opcode(candidate.opcode)) &&
                     !prior_branch_clears_hilo &&
                     !hilo_delay_safe(source.id)) {
                     break;
                 }
                 candidate_index = index;
-            } else if (allow_fused_compare && candidate.defs.size() == 1 &&
+            } else if (!cross_part && allow_fused_compare && candidate.defs.size() == 1 &&
                        candidate.defs.front().kind == machine::RegisterKind::Physical &&
                        candidate.defs.front().id == 1 &&
                        order_test(candidate)) {
                 candidate_index = index;
-            } else if (allow_fused_compare &&
+            } else if (!cross_part && allow_fused_compare &&
                        single_fused_compare_instruction(
                            function, candidate)) {
                 candidate_index = index;
@@ -2222,7 +2307,7 @@ void FunctionPlanner::plan_successor_delay_slots(const machine::Function& functi
             break;
         }
         if (!candidate_index ||
-            !profitable_edge_fill(function, source, edge_target, *successor, *candidate_index) ||
+            !profitable_edge_fill(function, source, edge_target, *successor, *candidate_index, cross_part) ||
             (inline_copies && successor_zero_transfer(
                 function, successor->instructions[*candidate_index]))) {
             return;
@@ -2235,6 +2320,9 @@ void FunctionPlanner::plan_successor_delay_slots(const machine::Function& functi
         if (const auto forwarded = forwarded_operation(function, slots, target);
             !fused_compare && forwarded &&
             forwarded->instruction == *candidate_index) {
+            // Cross-section fills retain the destination block's exit
+            // plan, including a return that already takes this word.
+            if (cross_part) return;
             forward = forwarded->target;
         }
         if (!forward) {
@@ -2244,6 +2332,14 @@ void FunctionPlanner::plan_successor_delay_slots(const machine::Function& functi
                  successor_plan->candidate == *candidate_index) ||
                 given_delay_instruction(slots, target) == *candidate_index) {
                 return;
+            }
+            if (cross_part) {
+                const auto& code = successor->instructions;
+                for (auto at = *candidate_index + 1; at < code.size(); ++at) {
+                    if (code[at].kind != machine::InstructionKind::Call) continue;
+                    if (scan_call_slot(function, *successor, at) == *candidate_index) return;
+                    break;
+                }
             }
         }
 

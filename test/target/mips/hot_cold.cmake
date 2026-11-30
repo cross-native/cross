@@ -52,6 +52,17 @@ foreach(config "vr4300|-mprofile=vr4300-o32" "x86_64|-target;x86_64-unknown-linu
 
     compile(split -S -O2 -ffunction-sections ${profile} -o "${out}.split.s")
     file(READ "${out}.split.s" assembly)
+    if(target STREQUAL "vr4300")
+        string(REGEX MATCH "\ncold_returns:\n[^;]*[.]end cold_returns" hot "${assembly}")
+        if(NOT hot MATCHES "\tj\t([^\n]+)\n\tsll\t")
+            message(FATAL_ERROR "VR4300 jump did not take the cold calculation\n${hot}")
+        endif()
+        set(resume "${CMAKE_MATCH_1}")
+        string(FIND "${assembly}" "\n${resume}:\n\taddu\t" at)
+        if(at EQUAL -1)
+            message(FATAL_ERROR "VR4300 jump did not resume after the shifted word")
+        endif()
+    endif()
     if(NOT assembly MATCHES "\\.pushsection \\.debug_cross_block_profile,\"e\",@progbits" OR
        NOT assembly MATCHES "\\.[48]byte \\.L[^\n]+\\.profile\\.cold\n")
         message(FATAL_ERROR "${target}: missing excluded block profile for cold code")

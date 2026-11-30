@@ -821,7 +821,8 @@ private:
                   bool speculative = false) const;
     bool profitable_edge_fill(const machine::Function& function,
                               const machine::Block& source, machine::BlockId edge,
-                              const machine::Block& target, std::size_t candidate) const;
+                              const machine::Block& target, std::size_t candidate,
+                              bool require_saving = false) const;
     void lead_branch_targets(machine::Function& function);
     bool place_jump_targets(machine::Function& function);
     static const machine::Block* find_block(const machine::Function& function,

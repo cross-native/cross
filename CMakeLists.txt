@@ -2370,6 +2370,24 @@ if(BUILD_TESTING)
         set_tests_properties(cross_mips_${schedule_case}_codegen PROPERTIES
             LABELS "check.codegen;arch.mips;backend.native;feature.optimization;feature.abi;profile.o32;isa.vr4300;endian.big;opt.O2")
     endforeach()
+    add_test(NAME cross_mips_direct_call_delay_slot_codegen
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/direct_call_delay_slot.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-direct-call-delay-slot
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/direct_call_delay_slot.cmake")
+    set_tests_properties(cross_mips_direct_call_delay_slot_codegen PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.abi;feature.delay_slots;profile.o32;isa.vr4300;endian.big;opt.O2")
+    add_test(NAME cross_mips_direct_call_delay_slot_runtime
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/direct_call_delay_slot.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-direct-call-delay-slot
+            -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=b -DMIPS_SINGLE_CASE=ON
+            -DEXPECTED=P -DCC_FLAGS=-fno-eval-calls
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_mips_direct_call_delay_slot_runtime PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.delay_slots;profile.o32;isa.vr4300;endian.big;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
     add_test(NAME cross_mips_allocated_load_schedule_runtime
         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
             -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/allocated_load_schedule.x
