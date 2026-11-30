@@ -896,6 +896,12 @@ inputs or simultaneous outputs are errors. Unfixed scalar output channels
 keep their ABI pointer transport. Indirect calls apply the same rules to the fixed
 endpoints of the pointed-to function type.
 
+A managed local declared `register u32 word "t4"` uses that physical
+register. Bound locals can use compatible allocatable GPRs and FPRs.
+On CPUs with paired FPRs, a bound double occupies both words. The
+compiler keeps a live local across call setup, clobbers and result
+capture, and saves registers the function owes its caller.
+
 A `[[naked]]` function names a register for each parameter and its result,
 binds every local object to a register, and leaves through `$::_jr`,
 `$::_eret`, or `$::_rfe`:

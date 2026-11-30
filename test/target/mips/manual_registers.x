@@ -45,6 +45,25 @@ typedef u32 (*increment)(in u32 x "a1") -> "v1";
 [[noinline]] global u32 successor(in u32 x) { return x + 1u32; }
 increment adapted = successor;
 
+[[noinline]] global u32 bound(in u32 x) {
+    volatile register u32 saved "t4" = x + 1u32;
+    register u32 across "s0" = x + 2u32;
+    volatile register f32 scale "f6" = 2.5f32;
+    u32 sum = x;
+    f32 twice;
+    u32 delta = combine(x, x + 7u32, sum, twice, scale, 3u32);
+    if (twice != 5.0f32 || scale != 2.5f32) return 0u32;
+    saved += delta;
+    return saved + across + sum;
+}
+
+[[noinline]] global u32 scratch(in u32 x) {
+    register volatile u32 hold "t0" = x;
+    u32 y = x * x + seed;
+    if (x > 5u32) y += hold;
+    return hold + y;
+}
+
 struct packet { u64 a; u64 b; u64 c; };
 [[noinline]] global struct packet make(in u32 x "t7", out u32 side "t5") {
     struct packet p;
@@ -74,6 +93,8 @@ global u32 test_entry() {
     value = seed;
     if (invoke(combine, value, twice) != 19u32 || value != 35u32 || twice != 5.0f32) return 5u32;
     if (adapted(seed) != 14u32) return 6u32;
+    if (bound(seed) != 65u32) return 7u32;
+    if (scratch(seed) != 208u32) return 8u32;
     u32 side;
     struct packet p = make(value, side);
     if (p.a != 36u64 || p.b != 38u64 || p.c != 40u64 || side != 42u32) return 9u32;

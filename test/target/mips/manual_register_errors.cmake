@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 function(check case pattern)
-    execute_process(COMMAND "${CC}" -mprofile=vr4300-o32 -mfp32 -O0
+    execute_process(COMMAND "${CC}" -mprofile=vr4300-o32 -mfp32 -modd-spreg -O0
         --model=${MODEL} -D${case} -S "${SOURCE}" -o "${OUTPUT}-${case}.s"
         RESULT_VARIABLE status ERROR_VARIABLE err)
     if(status EQUAL 0 OR NOT err MATCHES "manual_register_errors.x:[0-9]+:[0-9]+: error: ${pattern}")
@@ -11,7 +11,8 @@ function(check case pattern)
 endfunction()
 check(INPUT "overlapping MIPS input")
 check(OUTPUT "overlapping MIPS output")
-check(PAIR "(overlapping MIPS input|manual MIPS input requires)")
+check(PAIR "overlapping MIPS input")
+check(BOUND_PAIR "overlapping MIPS hard register objects")
 check(PRESERVED "manual MIPS output register is preserved")
 check(WRONG_CLASS "manual MIPS input requires")
 check(OWNED "manual MIPS input requires")

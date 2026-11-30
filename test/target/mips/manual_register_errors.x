@@ -15,6 +15,12 @@ global void f(in f32 x "a0") {}
 global void f(in u32 x "sp") {}
 #elif defined(CUSTOM)
 [[abi("user_counted")]] global void f(in f32 x, out f32 y "f6") { y = x; }
+#elif defined(BOUND_PAIR)
+global f64 f(in f64 x) {
+    register volatile f64 both "f6" = x;
+    register volatile f32 upper "f7" = 3.5f32;
+    return both + (f64)upper;
+}
 #elif defined(HIDDEN_INPUT) || defined(HIDDEN_OUTPUT)
 struct packet { u64 a; u64 b; u64 c; };
 #if defined(HIDDEN_INPUT)

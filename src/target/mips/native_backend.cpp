@@ -3150,23 +3150,25 @@ private:
                 target.size = 1;
             }
             if (slot.physical_location && *slot.physical_location != "auto") {
-                // A naked body's hard-bound object is its register; its
-                // slot keeps MIR slot numbering only.
-                const auto physical =
-                    naked_ ? physical_register_id(*slot.physical_location)
-                           : std::nullopt;
-                if (physical) {
-                    hard_slots_.emplace(slot.id.value, *physical);
+                const auto name = *slot.physical_location;
+                const auto physical = physical_register_id(name);
+                const auto bits = type_bits(hir_, slot.type);
+                if (!physical) {
+                    diagnostics_.error(slot.location, "MIPS hard register '" + name +
+                        "' is not a general or floating register");
+                } else if (!naked_ && !scalar_endpoint(subtarget_,
+                        abi_value_for(hir_, slot.type, layout, *abi_model(current_.abi)), name)) {
+                    diagnostics_.error(slot.location, "MIPS hard register '" + name +
+                        "' cannot hold this scalar on the selected CPU");
                 } else {
-                    diagnostics_.error(
-                        slot.location,
-                        naked_ ? "naked MIPS hard register '" +
-                                     *slot.physical_location +
-                                     "' is not a general or floating "
-                                     "register"
-                               : std::string("MIPS managed hard-register "
-                                             "locals are not implemented "
-                                             "yet"));
+                    hard_slots_.emplace(slot.id.value, *physical);
+                    if (!naked_) {
+                        hard_units_ |= endpoint_units(subtarget_, name, bits);
+                        auto& width = hard_widths_[physical->value];
+                        width = std::max(width, bits);
+                        target.elided = true;
+                        target.hard_register = machine::TargetRegisterViewId{static_cast<std::uint16_t>(physical->value)};
+                    }
                 }
             }
             current_.stack_slots.push_back(std::move(target));
@@ -5554,7 +5556,7 @@ private:
                 hard_slots_.at(value.slot->value), data.mode);
             copy.defs = {load ? data : physical};
             copy.uses = {load ? physical : data};
-            copy.has_side_effects = !load;
+            copy.has_side_effects = !load || value.is_volatile_access;
             return copy;
         }
         if (value.kind == ValueKind::Load && cell_loads_.contains(value.id.value)) {
@@ -6572,6 +6574,126 @@ private:
         return value;
     }
 
+    // The source scope check handles repeated names. In FR=0 a double
+    // also owns the next FPR. Check the lifetimes of just the bindings
+    // whose physical units can overlap.
+    void check_hard_pairs(const mir::ManagedFunction& source) {
+        if (!paired_fprs(subtarget_) || hard_widths_.size() < 2) return;
+        std::vector<std::pair<unsigned, unsigned>> pairs;
+        for (const auto& [slot, reg] : hard_slots_) {
+            if (reg.value < fpr_physical_base || type_bits(hir_, source.slots[slot].type) != 64 ||
+                !hard_widths_.contains(reg.value + 1)) continue;
+            for (const auto& [other, half] : hard_slots_)
+                if (half.value == reg.value + 1) pairs.emplace_back(slot, other);
+        }
+        if (pairs.empty()) return;
+        // Expose only these register slots to the frame lifetime analysis.
+        auto objects = source;
+        for (auto& slot : objects.slots) {
+            slot.distinct = !hard_slots_.contains(slot.id.value);
+            slot.physical_location.reset();
+            slot.is_volatile = false;
+        }
+        const auto lifetimes = mir::slot_conflicts(objects, hir_, StackReuse::All);
+        for (const auto [slot, other] : pairs) {
+            if (!lifetimes.shared[slot] || std::ranges::find(lifetimes.conflicts[slot], other) !=
+                    lifetimes.conflicts[slot].end())
+                diagnostics_.error(source.slots[other].location, "overlapping MIPS hard register objects");
+        }
+    }
+
+    // A bound object's value is needed up to its next write or lifetime
+    // boundary. Calls can split that range even when its next read is in a
+    // different block.
+    std::vector<RegisterUnits> hard_liveness(const mir::ManagedFunction& source) const {
+        if (hard_widths_.empty()) return {};
+        std::vector<RegisterUnits> reads(source.blocks.size()), kills(reads.size()), incoming(reads.size());
+        const auto effect = [&](const mir::ManagedValue& value, RegisterUnits& live) {
+            if (!value.slot || !hard_slots_.contains(value.slot->value)) return;
+            const auto& slot = source.slots[value.slot->value];
+            const auto units = endpoint_units(subtarget_, *slot.physical_location, type_bits(hir_, slot.type));
+            if (value.kind == mir::ValueKind::Load) live |= units;
+            if (value.kind == mir::ValueKind::Store || value.kind == mir::ValueKind::LifetimeStart ||
+                value.kind == mir::ValueKind::LifetimeEnd) live &= ~units;
+        };
+        for (const auto& block : source.blocks) {
+            auto& gen = reads[block.id.value];
+            RegisterUnits surviving;
+            surviving.set();
+            for (auto id : std::views::reverse(block.values)) {
+                effect(source.values[id.value], gen);
+                effect(source.values[id.value], surviving);
+            }
+            kills[block.id.value] = ~surviving;
+        }
+        const auto outgoing = [&](const mir::ManagedBlock& block) {
+            RegisterUnits out;
+            for (auto successor : block.terminator.successors) out |= incoming[successor.value];
+            return out;
+        };
+        bool changed;
+        do {
+            changed = false;
+            for (const auto& block : std::views::reverse(source.blocks)) {
+                const auto i = block.id.value;
+                const auto next = reads[i] | (outgoing(block) & ~kills[i]);
+                if (incoming[i] != next) { incoming[i] = next; changed = true; }
+            }
+        } while (changed);
+        std::vector<RegisterUnits> after(source.values.size());
+        for (const auto& block : source.blocks) {
+            auto live = outgoing(block);
+            for (auto id : std::views::reverse(block.values)) {
+                after[id.value] = live;
+                effect(source.values[id.value], live);
+            }
+        }
+        return after;
+    }
+
+    // Keep bound objects through call setup, the call's own writes, and
+    // result capture. Their temporary values use ordinary call preservation.
+    void protect_hard_registers(machine::Instruction& instruction, RegisterUnits live) {
+        if (live.none() || instruction.must_tail) return;
+        RegisterUnits clobbered;
+        for (const auto reg : instruction.clobbers) {
+            if (reg.kind != machine::RegisterKind::Physical || reg.id >= 64) continue;
+            allocated_register_units(subtarget_, current_, reg, false,
+                                     [&](auto unit) { clobbered.set(unit); });
+        }
+        // Selection can expand an operation into several words using the
+        // emitter staging registers, even when allocation is disabled.
+        if (instruction.kind == machine::InstructionKind::Target &&
+            instruction.opcode != Opcode::Machine && instruction.opcode != Opcode::LifetimeStart &&
+            instruction.opcode != Opcode::LifetimeEnd && instruction.opcode != Opcode::Parameter &&
+            instruction.opcode != Opcode::Fparameter && instruction.opcode != Opcode::Phi) {
+            const bool low = !keeps_low_scratches(current_, instruction);
+            const bool high = uses_scratch_colors(instruction);
+            for (const auto id : {8U, 9U, 10U, 11U, 32U, 33U, 34U, 35U, 36U, 37U}) {
+                if (!live.test(id) || clobbered.test(id) ||
+                    (id < 10 && !low) || (id >= 10 && id < 12 && !high)) continue;
+                instruction.clobbers.push_back(machine::Register::physical_register({id}, machine::i32));
+                clobbered.set(id);
+            }
+        }
+        for (const auto& [id, bits] : hard_widths_) {
+            const auto hard = machine::Register::physical_register({id},
+                {static_cast<std::uint16_t>(bits)});
+            if (!live.test(id)) continue;
+            if (!clobbered.test(id) && !(id >= fpr_physical_base && bits == 64 &&
+                paired_fprs(subtarget_) && clobbered.test(id ^ 1U))) continue;
+            const auto temp = abi_temporary(bits, id >= fpr_physical_base, instruction.location);
+            machine::Instruction copy;
+            copy.kind = machine::InstructionKind::Copy;
+            copy.location = instruction.location;
+            copy.defs = {temp};
+            copy.uses = {hard};
+            prelude_.insert(prelude_.begin(), copy);
+            std::swap(copy.uses, copy.defs);
+            postlude_.push_back(std::move(copy));
+        }
+    }
+
     void prepare_returned_cells(const mir::ManagedFunction& source) {
         returned_channels_.clear();
         block_cells_.clear();
@@ -6784,6 +6906,7 @@ private:
     }
 
     void lower_blocks(const mir::ManagedFunction& source) {
+        const auto hard_live = hard_liveness(source);
         const auto floating_forms = select_floating_forms(source);
         const mir::AccessAnalysis accesses(
             source, hir_, subtarget_.target(),
@@ -6830,7 +6953,8 @@ private:
                 if (vanishing_values_.contains(value.value) ||
                     ((managed_value.kind == mir::ValueKind::LifetimeStart ||
                       managed_value.kind == mir::ValueKind::LifetimeEnd) &&
-                     managed_value.slot && vanishing_slots_.contains(managed_value.slot->value))) {
+                     managed_value.slot && (vanishing_slots_.contains(managed_value.slot->value) ||
+                       (!naked_ && hard_slots_.contains(managed_value.slot->value))))) {
                     continue;
                 }
                 if (managed_value.kind == mir::ValueKind::PointerStore &&
@@ -6865,6 +6989,7 @@ private:
                     instruction.uses = {temp};
                     instruction.operands = {register_operand(temp)};
                 }
+                if (!hard_live.empty()) protect_hard_registers(instruction, hard_live[value.value]);
                 for (auto& before : prelude_) {
                     before.inline_site = managed_value.inline_site;
                     target.instructions.push_back(std::move(before));
@@ -7165,8 +7290,8 @@ private:
         }
         if (frame_pointer_free(function)) integer_colors.push_back({30});
         std::erase_if(integer_colors, [&](machine::PhysicalRegisterId color) {
-            return register_reserved(subtarget_.target(), options_, *abi_model(function.abi),
-                                     gpr_name(color));
+            return hard_units_.test(color.value) ||
+                register_reserved(subtarget_.target(), options_, *abi_model(function.abi), gpr_name(color));
         });
         return integer_colors;
     }
@@ -7192,8 +7317,8 @@ private:
         if (!paired_fprs(subtarget_)) add_colors(release6(subtarget_) ? 3 : 1, 5, 2);
         add_colors(20, 31, 1);
         std::erase_if(floating_colors, [&](machine::PhysicalRegisterId color) {
-            return register_reserved(subtarget_.target(), options_, *abi_model(current_.abi),
-                                     fpr_name(color));
+            return hard_units_.test(color.value) ||
+                register_reserved(subtarget_.target(), options_, *abi_model(current_.abi), fpr_name(color));
         });
         return floating_colors;
     }
@@ -7221,6 +7346,8 @@ private:
                     static_cast<std::uint16_t>(paired_fprs(subtarget_) ? 2 : 1)});
             }
         }
+        for (unsigned id = 0; hard_units_.any() && id < hard_units_.size(); ++id)
+            if (hard_units_.test(id)) file.reserved.insert(id);
         file.class_rules.push_back({machine::VirtualRegisterClass::Integer, 1, gpr_bits, 0});
         if (colorable_floating(subtarget_, 32)) {
             file.class_rules.push_back({machine::VirtualRegisterClass::Floating, 1, 32, 1});
@@ -7382,6 +7509,8 @@ private:
 
     unsigned scratch_boundary_mask(const machine::Function& function) const {
         auto mask = own_scratch_mask(hir_, hir_.function(function.source), subtarget_, options_);
+        for (unsigned i = 0; hard_units_.any() && i < scratch_register_names.size(); ++i)
+            if (hard_units_.test(8 + i)) mask |= 1U << i;
         for (const auto& block : function.blocks) for (const auto& value : block.instructions) {
             if (value.kind == machine::InstructionKind::Call) {
                 mask |= call_scratch_mask(hir_, subtarget_, options_, value);
@@ -10443,6 +10572,17 @@ private:
         call_required_saves(function, register_file(function)).each([&](std::size_t unit) {
             changed |= save_register(function, {static_cast<std::uint32_t>(unit)});
         });
+        if (hard_units_.any() && !function.frame.elide_incoming_saves) {
+            const auto& entity = hir_.function(function.source);
+            const auto* abi = managed_abi_model(hir_, entity, subtarget_, options_);
+            for (unsigned id = 0; id < 64; ++id) {
+                if (!hard_units_.test(id)) continue;
+                const auto name = id < fpr_physical_base ? gpr_name({id}) : fpr_name({id});
+                if (!abi_clobbers(*abi, name, pic_ != PicModel::None) &&
+                    std::ranges::find(entity.clobbers, name) == entity.clobbers.end())
+                    changed |= save_register(function, {id});
+            }
+        }
         return changed;
     }
 
@@ -23754,9 +23894,12 @@ private:
         current_.frame.has_frame_pointer = !entity.naked;
         naked_ = entity.naked;
         hard_slots_.clear();
+        hard_units_.reset();
+        hard_widths_.clear();
         create_registers(source);
         variadic_save_slot_.reset();
         create_stack_slots(source);
+        check_hard_pairs(source);
         result_pointers_.clear();
         aggregate_homes_.clear();
         argument_copies_.reset();
@@ -23953,6 +24096,8 @@ private:
     // copy-in passes, the call and argument that each copy-out reads, the
     // only copy-out of a cell, whose value its call defines, and the value
     // each call defines for a cell.
+    RegisterUnits hard_units_;
+    std::map<std::uint32_t, unsigned> hard_widths_;
     std::map<std::size_t, machine::Register> manual_channels_;
     std::unordered_map<std::uint32_t, std::uint32_t> returned_channels_;
     std::unordered_map<std::uint32_t, mir::ValueId> block_cells_;
