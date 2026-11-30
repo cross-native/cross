@@ -17175,6 +17175,20 @@ private:
                 if (rax && rcx && conditional && !phi && item->kind != machine::InstructionKind::Call &&
                     item->opcode != Opcode::ScalarMove && !fixed_register_copy(*item)) {
                     machine::HomeRegisterEffect effect{{{rax->storage_id}, {rcx->storage_id}}, {}};
+                    // A scalar ALU reads a home as a memory source or into
+                    // its destination. An uncolored destination uses RAX.
+                    // Only a variable shift or folded address needs RCX.
+                    const auto base = x86_64::base_opcode(item->opcode);
+                    const bool immediate = has_property(item->opcode, OpcodeProperty::Immediate);
+                    if (!wide_form && item->kind == machine::InstructionKind::Target &&
+                        (item->opcode == Opcode::Constant || item->opcode == Opcode::Neg ||
+                         item->opcode == Opcode::Not ||
+                         (!has_property(item->opcode, OpcodeProperty::Memory) &&
+                          !scalar_arithmetic(base).empty() &&
+                          (base != Opcode::Mul || item->defs.front().mode.bits >= 16)) ||
+                         (immediate && !variable_shift(base).empty()))) {
+                        effect.units = {{rax->storage_id}};
+                    }
                     const bool capture = item->opcode == Opcode::Parameter && !item->operands.empty() &&
                         [&] {
                             const auto index = std::get<machine::ImmediateOperand>(item->operands.front()).value;
@@ -18923,27 +18937,38 @@ private:
     void forward_scalar_spills(std::vector<machine::Instruction>& code,
                                const std::vector<unsigned>& reads,
                                const std::vector<bool>& debug_homes) {
-        std::size_t kept = 0;
+        std::vector<bool> remove(code.size());
         for (std::size_t i = 0; i < code.size(); ++i) {
-            auto& save = code[i];
-            if (save.opcode == Opcode::SpillSave && save.defs.size() == 1 &&
-                save.defs.front().kind == machine::RegisterKind::Virtual && i + 1 < code.size()) {
-                const auto value = save.defs.front();
-                const auto scratch = save.uses.front();
-                auto& read = code[i + 1];
-                const auto integer = current_.virtual_register_classes[value.id] ==
-                    machine::VirtualRegisterClass::Integer;
-                const auto& home = std::get<machine::StackSlotOperand>(save.operands.front());
-                if (integer && scratch.mode == value.mode && home.mode == value.mode &&
-                    reads[value.id] == 1 && !debug_homes[value.id] && read.may_load &&
-                    !read.has_side_effects && !read.patch) {
-                    if (read.opcode == Opcode::SpillRestore && read.uses.size() == 1 &&
-                        read.uses.front() == value && read.operands.front() == machine::Operand(home) &&
-                        read.defs.front().mode == scratch.mode) {
+            const auto& save = code[i];
+            if (save.opcode != Opcode::SpillSave || save.defs.size() != 1 ||
+                save.defs.front().kind != machine::RegisterKind::Virtual) continue;
+            const auto value = save.defs.front();
+            const auto scratch = save.uses.front();
+            const auto& home = std::get<machine::StackSlotOperand>(save.operands.front());
+            if (current_.virtual_register_classes[value.id] != machine::VirtualRegisterClass::Integer ||
+                scratch.mode != value.mode || home.mode != value.mode) continue;
+            const auto unit = register_unit(current_, scratch);
+            if (!unit) continue;
+            const auto overwrites = [&](machine::Register reg) { return register_unit(current_, reg) == unit; };
+            for (auto j = i + 1; j < code.size(); ++j) {
+                auto& read = code[j];
+                if (read.kind != machine::InstructionKind::Target || read.patch ||
+                    read.has_side_effects || read.may_store) break;
+                const bool binary = !scalar_arithmetic(read.opcode).empty() &&
+                    read.uses.size() == 2 && !read.ties.empty();
+                const bool cast = read.opcode == Opcode::Trunc || read.opcode == Opcode::Zext ||
+                    read.opcode == Opcode::Sext || read.opcode == Opcode::Reinterpret;
+                const auto input = binary ? 1U : 0U;
+                const bool reload = read.opcode == Opcode::SpillRestore && read.uses.size() == 1 &&
+                    read.defs.front().mode == scratch.mode;
+                if ((reload || cast || binary) && read.may_load && input < read.uses.size() &&
+                    read.uses[input] == value && read.operands[input] == machine::Operand(home)) {
+                    if (reload) {
                         const auto target = read.defs.front();
-                        if (target == scratch && target.mode.bits != 32) ++i;
-                        else if (target == scratch) {
-                            // A dword reload also clears the upper half.
+                        if (target == scratch && target.mode.bits != 32) {
+                            remove[j] = true;
+                        } else if (target == scratch) {
+                            // A dword reload also clears the high half.
                             read.opcode = Opcode::SimdMovl;
                             read.uses = {scratch};
                             read.operands = {register_operand(scratch), register_operand(target)};
@@ -18951,28 +18976,33 @@ private:
                         } else {
                             read = integer_copy(read, target, scratch);
                         }
-                        current_.stack_slots[home.slot.value].elided = true;
-                        continue;
-                    }
-                    // These selected forms accept the scratch as a
-                    // register operand without any other expansion.
-                    const bool cast = read.opcode == Opcode::Trunc ||
-                        read.opcode == Opcode::Zext || read.opcode == Opcode::Sext ||
-                        read.opcode == Opcode::Reinterpret;
-                    const auto binary = !scalar_arithmetic(read.opcode).empty() &&
-                        read.uses.size() == 2 && !read.ties.empty();
-                    const std::size_t input = binary ? 1 : 0;
-                    if ((cast || binary) && input < read.uses.size() &&
-                        read.uses[input] == value && read.operands[input] == machine::Operand(home)) {
+                    } else {
                         read.uses[input] = scratch;
                         read.operands[input] = register_operand(scratch);
                         read.may_load = false;
+                    }
+                    if (reads[value.id] == 1 && !debug_homes[value.id]) {
+                        remove[i] = true;
                         current_.stack_slots[home.slot.value].elided = true;
-                        continue;
+                        break;
                     }
                 }
+                if (remove[j]) continue;
+                // Cross only operations whose selected destination accounts
+                // for every scratch write. A new store ends the home fact.
+                const bool move = read.opcode == Opcode::ScalarMove && assigned(read.uses.front());
+                if (!(binary || move || read.opcode == Opcode::SpillRestore ||
+                      read.opcode == Opcode::SimdMovl) ||
+                    read.defs.size() != 1 || read.defs.front().mode.bits > 64 ||
+                    read.uses.empty() || read.uses.front().mode.bits > 64 || !assigned(read.defs.front()) ||
+                    std::ranges::any_of(read.defs, overwrites) ||
+                    std::ranges::any_of(read.clobbers, overwrites)) break;
             }
-            if (kept != i) code[kept] = std::move(code[i]);
+        }
+        std::size_t kept = 0;
+        for (std::size_t i = 0; i < code.size(); ++i) {
+            if (remove[i]) continue;
+            if (i != kept) code[kept] = std::move(code[i]);
             ++kept;
         }
         code.resize(kept);

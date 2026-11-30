@@ -47,3 +47,21 @@ foreach(pair IN LISTS pairs)
         message(FATAL_ERROR "crowded round-trips an adjacent scalar through its home\n${pair}")
     endif()
 endforeach()
+
+# Include PHI edge copies and folded memory operands in the count. These
+# pressure loops have live values that can occupy RCX between fixed CL uses.
+foreach(name crowded rotate_phis)
+    string(FIND "${assembly}" "\n${name}:\n" start)
+    string(FIND "${assembly}" "\n.size ${name}," end)
+    if(start LESS 0 OR end LESS start)
+        message(FATAL_ERROR "missing ${name} body")
+    endif()
+    math(EXPR length "${end} - ${start}")
+    string(SUBSTRING "${assembly}" ${start} ${length} body)
+    string(REGEX MATCHALL "[(]%rsp[)]" homes "${body}")
+    list(LENGTH homes accesses)
+    if((name STREQUAL "crowded" AND accesses GREATER 143) OR
+       (name STREQUAL "rotate_phis" AND accesses GREATER 61))
+        message(FATAL_ERROR "${name} still uses ${accesses} frame operands")
+    endif()
+endforeach()
