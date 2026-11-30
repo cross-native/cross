@@ -137,3 +137,18 @@ expect_symbols("second description before" "${out}/split-before.elf" late_a=8000
 expect_symbols("second description after" "${out}/split-after.elf" late_a=80004120 late_b=80004130)
 file(READ "${out}/split-after.tsv" churn)
 expect("stable prefix reason" "${churn}" "moved\tprefix\t32\t16\t\"\\*\\(.text.late_a\\)\"\t288\t16\t")
+
+# The total of the range offset and the old end can exceed the address
+# space even when the range itself fits and needs no displacement.
+set(high_seed "${out}/split-legacy.order")
+foreach(pass first repeat)
+    set(order "${out}/high-${pass}.order")
+    file(WRITE "${out}/high.ld"
+         "SECTION_ORDER = 1;\nSECTION_ORDER(SEED(\"${high_seed}\"))\n"
+         "ENTRY(start)\nSECTIONS {\n  .text 0xffff8000 : { . = 20480; INCLUDE ${order} *(.text.*) }\n"
+         "  /DISCARD/ : { *(.text .data .bss .reginfo .MIPS.abiflags .pdr .gnu.attributes) }\n}\n")
+    run_checked("high stable ${pass}" "${LD}" -T "${out}/high.ld" "${out}/split-before.o"
+                "--sample-profile=${out}/split.prof" "--print-section-order=${order}" -o "${out}/high.elf")
+    set(high_seed "${order}")
+endforeach()
+expect_symbols("high stable range" "${out}/high.elf" start=ffffd000 late_b=ffffd030)

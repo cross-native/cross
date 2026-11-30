@@ -402,8 +402,11 @@ private:
             }
             if (!in_sections) {
                 if (keyword("SECTION_ORDER")) {
-                    if (!section_order(start)) return false;
-                    continue;
+                    if (peek() == '(') {
+                        if (!section_order(start)) return false;
+                        continue;
+                    }
+                    pos_ = start;
                 }
                 if (keyword("SECTIONS")) {
                     if (!expect("{")) return false;

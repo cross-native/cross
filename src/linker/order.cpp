@@ -677,13 +677,21 @@ void initial_slots(StableRange& range, std::vector<StableSlot>& slots, const std
     }
 }
 
-void update_slots(StableRange& range, const StableRange& seed, std::vector<StableSlot>& slots,
+bool update_slots(StableRange& range, const StableRange& seed, std::vector<StableSlot>& slots,
                   const std::vector<Node>& nodes, std::span<const Edge> recorded, std::span<const Edge> edges,
-                  std::uint64_t origin, std::uint64_t period, std::uint64_t slack, bool profile_changed,
-                  std::ostream& report) {
+                  std::uint64_t origin, std::uint64_t limit, std::uint64_t period, std::uint64_t slack,
+                  bool profile_changed, std::ostream& report) {
     auto alignment = std::uint64_t{1};
     for (const auto& node : nodes) alignment = std::max(alignment, node.section->alignment);
-    const auto shift = range.base > seed.base ? align_up(range.base - seed.base, std::lcm(alignment, period)) : 0;
+    alignment = std::lcm(alignment, period);
+    const auto advance = range.base > seed.base ? range.base - seed.base : 0;
+    const auto remainder = advance % alignment;
+    const auto extra = remainder == 0 ? 0 : alignment - remainder;
+    if (seed.ends.back() > limit || advance > limit - seed.ends.back() ||
+        extra > limit - seed.ends.back() - advance) {
+        return false;
+    }
+    const auto shift = advance + extra;
     range.base = seed.base + shift;
     for (const auto end : seed.ends) range.ends.push_back(end + shift);
 
@@ -714,7 +722,7 @@ void update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
     // Never consume a surviving neighbour's anchor. Shrinkage and removed
     // slots leave holes in their original clusters.
     auto next_cluster = no_slot;
-    std::uint64_t limit = 0;
+    std::uint64_t slot_end = 0;
     for (auto i = seed.slots.size(); i-- > 0;) {
         const auto node = used[i];
         if (node == no_slot) continue;
@@ -722,14 +730,14 @@ void update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
         auto& slot = slots[node];
         if (next_cluster != old.cluster) {
             next_cluster = old.cluster;
-            limit = range.ends[old.cluster];
+            slot_end = range.ends[old.cluster];
         }
         const auto at = old.offset + shift;
-        if (slot.size <= limit - at && (origin + at) % nodes[node].section->alignment == 0) {
+        if (slot.size <= slot_end - at && (origin + at) % nodes[node].section->alignment == 0) {
             slot.offset = at;
             slot.cluster = old.cluster;
         }
-        limit = at;
+        slot_end = at;
     }
 
     std::vector<bool> moved_for_profile(slots.size());
@@ -806,6 +814,7 @@ void update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
             report_change(report, "moved", reason, &old, &slot);
         }
     }
+    return true;
 }
 
 bool write_order_file(const std::filesystem::path& path, const std::string& contents, Diagnostics& diagnostics) {
@@ -844,15 +853,20 @@ bool replace_order_file(const std::filesystem::path& path, const std::string& co
 bool Link::order_sections() {
     const auto& stable = script_.section_order;
     OrderSeed seed;
-    if (stable && stable->report) {
+    if (stable) {
         const auto same = [](const auto& a, const auto& b) {
             std::error_code first, second;
             const auto left = std::filesystem::weakly_canonical(a, first);
             const auto right = std::filesystem::weakly_canonical(b, second);
             return !first && !second && left == right;
         };
-        if (same(*stable->report, *options_.section_order) || same(*stable->report, options_.output) ||
-            (stable->seed && same(*stable->report, *stable->seed))) {
+        if (same(*options_.section_order, options_.output)) {
+            diagnostics_.command_error("SECTION_ORDER needs separate executable and order output files");
+            return false;
+        }
+        if (stable->report && (same(*stable->report, *options_.section_order) ||
+                               same(*stable->report, options_.output) ||
+                               (stable->seed && same(*stable->report, *stable->seed)))) {
             diagnostics_.command_error("SECTION_ORDER REPORT needs a separate output file");
             return false;
         }
@@ -1104,15 +1118,15 @@ bool Link::order_sections() {
                 const auto recorded_edges = std::span(edges).first(recorded.size());
                 const auto limit = mask(~std::uint64_t{}) - origin;
                 if (prior) {
-                    if (prior->ends.back() > limit || item.offset > limit - prior->ends.back()) {
-                        diagnostics_.command_error("section order seed range exceeds the address space in '" + key.first + "'");
-                        return false;
-                    }
                     const auto period = cache ? cache->line * std::max<std::uint64_t>(cache->size /
                                                                                      (cache->line * cache->ways), 1)
                                               : 1;
-                    update_slots(range, *prior, slots, nodes, recorded_edges, edges, origin, period, stable->slack,
-                                 current_profile != seed.profile, report);
+                    if (!update_slots(range, *prior, slots, nodes, recorded_edges, edges, origin, limit, period,
+                                      stable->slack, current_profile != seed.profile, report)) {
+                        diagnostics_.command_error("section order seed range exceeds the address space in '" +
+                                                   key.first + "'");
+                        return false;
+                    }
                 } else {
                     std::vector<std::size_t> groups(nodes.size(), no_slot);
                     for (std::size_t i = 0; i < clusters.size(); ++i) {
