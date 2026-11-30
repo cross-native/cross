@@ -1176,7 +1176,15 @@ and `cc -c` assembles it with `as`. Code generation covers:
   replacement keep exclusive loops. Aligned 128-bit integer atomics use
   `casp` with LSE and paired exclusive loads and stores on base A64. A
   128-bit atomic load needs writable memory, including for a const-qualified
-  object.
+  object. `f32` and `f64` atomics use the integer instructions of their
+  width on the value's bits, and a compare-exchange compares the bits;
+- thread-local objects in ELF executables, through `tpidr_el0`: local exec
+  for internal definitions and initial exec for others, which `ld` relaxes
+  to local exec;
+- `[[naked]]` functions, manual register locations of scalar parameters and
+  results (also at calls, overlaid on the ABI's own placement), and the
+  machine instruction built-ins (`$::_name`) of the instruction table;
+- `$::patch` values, each in one naturally aligned writable cell.
 
 With `-fmachine-combine`, an operation and an operand of its block that only
 it reads, with no call between them, become one instruction: a multiply
