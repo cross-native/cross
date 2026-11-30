@@ -62,3 +62,22 @@ global u32 variadic_stack(in u32 a "push", ...) { return a; }
 #if defined(VARIADIC_ADDRESS)
 global u32 variadic_address(in u32 a, ...) -> "*a1" { return a; }
 #endif
+
+#if defined(AUTOMATIC_RESULT) || defined(EXPLICIT_RESULT)
+struct packet { u64 a; u64 b; u64 c; };
+
+#ifdef EXPLICIT_RESULT
+#define PLACEMENT -> "*t5"
+#else
+#define PLACEMENT
+#endif
+
+global struct packet result(in u32 marker "t4", out u32 side "t6") PLACEMENT {
+    struct packet packet;
+    packet.a = marker;
+    packet.b = marker + 1u32;
+    packet.c = marker + 2u32;
+    side = marker;
+    return packet;
+}
+#endif

@@ -39,6 +39,16 @@ typedef u32 (*operation)(in u32 step "stack", inout struct pair p "*t4",
     return result;
 }
 
+struct packet { u64 a; u64 b; u64 c; };
+[[noinline]] global struct packet packet_result(in u32 marker "t4", out u32 side "t6") -> "*t5" {
+    struct packet result;
+    result.a = marker;
+    result.b = marker + 1u32;
+    result.c = marker + 2u32;
+    side = marker + 3u32;
+    return result;
+}
+
 global u32 test_entry() {
     struct pair p;
     p.first = 7u32;
@@ -52,5 +62,7 @@ global u32 test_entry() {
     if (addressed(-5i16, side) != 6u32 || side != 3u32) return 4u32;
     got = stack_result(got, p);
     if (got.first != 29u32 || got.second != 69u32 || p.first != 58u32) return 5u32;
+    struct packet packet = packet_result(seed, side);
+    if (packet.a != 11u64 || packet.b != 12u64 || packet.c != 13u64 || side != 14u32) return 6u32;
     return 0u32;
 }

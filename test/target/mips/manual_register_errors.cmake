@@ -27,3 +27,17 @@ check(STACK_ALIGNMENT "MIPS manual stack endpoint offset is not naturally aligne
 check(ADDRESS_OVERLAP "overlapping MIPS input")
 check(VARIADIC_STACK "manual endpoint overlaps the unnamed stack argument area")
 check(VARIADIC_ADDRESS "manual endpoint overlaps an unnamed argument register")
+
+execute_process(COMMAND "${CC}" -target mips-unknown-elf -march=mips32r2 -O2
+    -DAUTOMATIC_RESULT -S "${SOURCE}" -o "${OUTPUT}-automatic-result.s"
+    RESULT_VARIABLE status ERROR_VARIABLE err)
+if(status EQUAL 0 OR NOT err MATCHES "ABI 'x32' cannot place the result of type 'struct packet'"
+   OR err MATCHES "register allocation")
+    message(FATAL_ERROR "AUTOMATIC_RESULT: ${err}")
+endif()
+execute_process(COMMAND "${CC}" -target mips-unknown-elf -march=mips32r2 -O2
+    -DEXPLICIT_RESULT -S "${SOURCE}" -o "${OUTPUT}-explicit-result.s"
+    RESULT_VARIABLE status ERROR_VARIABLE err)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "EXPLICIT_RESULT: ${err}")
+endif()

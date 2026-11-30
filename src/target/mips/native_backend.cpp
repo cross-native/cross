@@ -2098,6 +2098,22 @@ ManagedSignatureClassification classify_signature_layout(
         ? classify_variadic_signature(abi, arguments, results, entity.parameters.size(),
                                       subtarget.enabled_features())
         : classify_signature(abi, arguments, results, subtarget.enabled_features());
+    if (!automatic && automatic.error_in_results && !entity.variadic &&
+        named_endpoint(entity.result_location)) {
+        // An explicit result can replace an unavailable model result. No
+        // hidden model input exists to reserve in this case.
+        automatic = classify_signature(abi, arguments, {}, subtarget.enabled_features());
+        if (automatic) {
+            ReturnAssignment result;
+            result.value = results.front();
+            result.mode = result.value.mode;
+            automatic.layout.results.push_back(std::move(result));
+        }
+    }
+    if (!automatic && automatic.error_in_results && diagnostics) {
+        diagnostics->error(location, "ABI '" + abi.canonical_name +
+            "' cannot place the result of type '" + hir::type_name(module, entity.result_type) + "'");
+    }
     ManagedSignatureClassification classified{{std::move(automatic.layout), {}},
         automatic.error, automatic.error_value, automatic.error_in_results};
     if (classified && hir::manual_interface(entity)) {
