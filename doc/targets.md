@@ -781,20 +781,24 @@ under every ABI, function pointers, variable-length arrays, computed goto,
 `$::patch` values, LL/SC atomics, variadic functions, `-mabicalls` code,
 thread-local storage, the machine-instruction built-ins below, and naked
 functions. Register endpoints are available on naked functions and on
-variadic scalar interfaces. Vectors, MIPS16, microMIPS, and the Allegrex
+managed scalar interfaces. Vector operations, MIPS16, microMIPS, and the Allegrex
 VFPU are diagnosed. A `[[musttail]]` call may pass arguments in registers and reuse the
 caller’s incoming area for stack arguments. Its result pieces, including
 those of 128-bit integers, must agree at both boundaries. The callee is
 nonvariadic, the caller leaves variadic state unbound, and both functions
 use only `in` parameters.
 
-Manual register and stack locations on named scalar arguments and
-results of a variadic MIPS interface overlay the ABI's automatic
-placement. Named arguments still consume their original ABI slots.
-Manual inputs must leave the unnamed argument registers and count
-register available. Manual stack locations fit within the named argument
-area. A manual result register must be one that the interface permits
-the callee to clobber.
+A variadic interface uses the same manual register, stack and addressed
+endpoints on fixed parameters and the result. The fixed prefix consumes its
+automatic ABI slots even when endpoints move. Fixed inputs leave the count
+register, other parameters' shadows and the unnamed register channels
+available. If the ABI can pass unnamed arguments on the stack, manual slots
+must fit entirely before the model's unnamed stack cursor.
+
+LIFO slots such as `"push"` use the manual stack area in declaration order.
+The caller places inputs as if pushing in reverse order, collects any
+outputs and then releases the area. Variadic fixed parameters use LIFO
+input slots with caller cleanup.
 
 Machine-instruction built-ins. Every instruction of the table
 `model/mips_instructions.xm` is a built-in named after its mnemonic, with `_`
@@ -891,6 +895,7 @@ register. A scalar or record can also use `"stack"`, `"stack+N"`, or
 `"*reg"` as a parameter or ordinary result. The base ABI classifies the
 whole signature before manual locations replace individual endpoints.
 Stack offsets start after the selected ABI's mandatory argument area.
+Slot alignment is limited by the ABI's incoming stack alignment.
 Fixed ranges are reserved first, then implicit slots take the first aligned
 available range in declaration order. The caller releases the stack area
 after collecting outputs. An indirect endpoint uses an incoming general

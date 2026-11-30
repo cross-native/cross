@@ -221,8 +221,8 @@ static u32 indirect_relocated(in relocated_reader reader, in i32 a, in i64 b) {
 
 [[runtime_only, noinline, LIST_STATES]]
 global u32 manual_stack(in const u8 *format, u32 a, u32 b, u32 c, u32 d, u32 e,
-                       u32 f, u32 g, u32 tag "stack+0", ...) -> "stack+0" {
-    if (tag != 91u32) return 5u32;
+                       u32 f, u32 g, u32 pad "v0", u32 tag "stack+0", ...) -> "stack+4" {
+    if (pad != 89u32 || tag != 91u32) return 5u32;
     return walk(format, LIST_ARGUMENT);
 }
 #endif
@@ -252,7 +252,7 @@ global u32 variadic_entry() {
 #if MANUAL_VARIADIC
     EXPECT(20u32, relocated("il", 59u32, w[1], l[2]));
     EXPECT(21u32, indirect_relocated(relocated, w[1], l[2]));
-    EXPECT(22u32, manual_stack("i", 1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 91u32, w[1]));
+    EXPECT(22u32, manual_stack("i", 1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 89u32, 91u32, w[1]));
 #endif
     EXPECT(2u32, c_check("iiiiiiiiii", w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10]));
     EXPECT(3u32, c_check("ilblilil", w[1], l[2], (i8)b[3], l[4], w[5], l[6], w[7], l[8]));

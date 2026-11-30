@@ -25,3 +25,5 @@ check(FLAGS_CALL "manual MIPS function calls an interface that clobbers 'flags'"
 check(STACK_OVERLAP "overlapping MIPS manual stack endpoints")
 check(STACK_ALIGNMENT "MIPS manual stack endpoint offset is not naturally aligned")
 check(ADDRESS_OVERLAP "overlapping MIPS input")
+check(VARIADIC_STACK "manual endpoint overlaps the unnamed stack argument area")
+check(VARIADIC_ADDRESS "manual endpoint overlaps an unnamed argument register")

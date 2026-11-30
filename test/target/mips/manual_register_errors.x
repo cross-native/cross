@@ -54,3 +54,11 @@ global u32 address_overlap(in u32 a "*t4", out u32 b "*t4") {
     return a;
 }
 #endif
+
+#if defined(VARIADIC_STACK)
+global u32 variadic_stack(in u32 a "push", ...) { return a; }
+#endif
+
+#if defined(VARIADIC_ADDRESS)
+global u32 variadic_address(in u32 a, ...) -> "*a1" { return a; }
+#endif

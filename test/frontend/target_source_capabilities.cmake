@@ -38,11 +38,11 @@ check_source(x86_64-unknown-linux-gnu "${OUTPUT}/indirect.x" "")
 check_source(aarch64-none-elf "${OUTPUT}/manual.x"
     "aarch64 variadic interfaces require automatic fixed-parameter locations")
 check_source(mips64-unknown-elf "${OUTPUT}/manual.x"
-    "manual MIPS variadic input requires a scalar register")
+    "manual MIPS input requires a compatible location")
 check_source(aarch64-none-elf "${OUTPUT}/indirect.x"
     "AArch64 code generation does not yet support calls through manual register endpoints")
 check_source(mips64-unknown-elf "${OUTPUT}/indirect.x"
-    "manual MIPS variadic input requires a scalar register")
+    "manual MIPS input requires a compatible location")
 
 file(WRITE "${OUTPUT}/overlap.x" [=[
 global u64 illegal(in u64 first "a1", ...) { return first; }
