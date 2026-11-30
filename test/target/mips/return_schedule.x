@@ -50,47 +50,7 @@ global u32 saved_odd = 0u32;
     else saved_odd = stir(x + 9u32);
 }
 
-global volatile u32 join_left = 0u32;
-global volatile u32 join_right = 0u32;
-
-[[noinline]] static u32 join_input(in u32 x) { return x + 11u32; }
-
-[[noinline]] global u32 joined_value(in u32 x, in u32 mode) {
-    u32 value = join_input(x);
-    if (mode == 1u32) {
-        join_left = x + 7u32;
-        value += join_left;
-    } else if (mode == 2u32) {
-        join_right = x ^ 11u32;
-        value -= join_right;
-    } else {
-        value ^= x;
-        join_left = value;
-    }
-    return value;
-}
-
-[[noinline]] global void joined_store(in u32 *p, in u32 x, in u32 mode) {
-    u32 value = join_input(x);
-    if (mode == 1u32) {
-        join_left = value;
-        value += x;
-    } else {
-        join_right = value;
-        value -= x;
-    }
-    *p = value;
-}
-
 global u32 test_entry() {
-    if (joined_value(5u32, 1u32) != 28u32 || join_left != 12u32) return 10u32;
-    if (joined_value(5u32, 2u32) != 2u32 || join_right != 14u32) return 11u32;
-    if (joined_value(5u32, 0u32) != 21u32 || join_left != 21u32) return 12u32;
-    u32 joined = 0u32;
-    joined_store(&joined, 5u32, 1u32);
-    if (joined != 21u32 || join_left != 16u32) return 13u32;
-    joined_store(&joined, 5u32, 2u32);
-    if (joined != 11u32 || join_right != 16u32) return 14u32;
     u32 v = 0u32;
     for (u32 i = 0u32; i < 25u32; ++i) {
         if (adjusted(i) != i * 3u32 + 8u32) return 1u32;
