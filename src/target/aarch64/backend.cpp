@@ -452,7 +452,8 @@ public:
                 case Opcode::VectorMls:
                 case Opcode::VectorFmlaElement:
                 case Opcode::VectorFmlsElement: return {0};
-                case Opcode::VectorSelect: return {0, 1, 2};
+                // VectorSelect can overwrite any input. Preserve their own
+                // copy affinities when assigning the destination.
                 default: return {};
                 }
             };

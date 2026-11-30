@@ -4645,6 +4645,53 @@ private:
         }
     }
 
+    // Reinterpretations left by lane narrowing preserve the bit pattern.
+    mir::ValueId vector_bits(mir::ValueId id) const {
+        while (value(id).kind == mir::ValueKind::Cast && value(id).cast == mir::CastOperation::Reinterpret) {
+            const auto from = value(id).operands.front();
+            if (!is_vector(hir_, value(from).type) || bits_of(from) != bits_of(id)) break;
+            id = from;
+        }
+        return id;
+    }
+
+    // (a & m) | (b & ~m), including XOR of the disjoint arms, and
+    // b ^ ((a ^ b) & m). VectorSelect chooses its tied operand after RA.
+    bool bitwise_select(const mir::ManagedValue& item, const VectorShape& shape) {
+        using mir::BinaryOperation;
+        if (!options_.machine_combine ||
+            (item.binary != BinaryOperation::BitOr && item.binary != BinaryOperation::BitXor)) return false;
+        const auto select = [&](mir::ValueId mask, mir::ValueId truth, mir::ValueId falsity) {
+            define(Opcode::VectorSelect, reg(item.id), {reg(mask), reg(truth), reg(falsity)}, {shape.bytes()});
+            return true;
+        };
+        for (unsigned side = 0; side < 2; ++side) {
+            const auto masked = vector_bits(item.operands[side]);
+            const auto other = vector_bits(item.operands[1 - side]);
+            if (!binary_is(masked, BinaryOperation::BitAnd)) continue;
+            const auto& arms = value(masked).operands;
+            for (unsigned i = 0; i < 2; ++i) {
+                const auto expr = vector_bits(arms[i]);
+                const auto mask = vector_bits(arms[1 - i]);
+                if (item.binary == BinaryOperation::BitXor && binary_is(expr, BinaryOperation::BitXor)) {
+                    const auto& difference = value(expr).operands;
+                    for (unsigned j = 0; j < 2; ++j)
+                        if (vector_bits(difference[j]) == other)
+                            return select(mask, difference[1 - j], other);
+                }
+                if (!binary_is(other, BinaryOperation::BitAnd)) continue;
+                const auto& complement = value(other).operands;
+                for (unsigned j = 0; j < 2; ++j) {
+                    const auto inv = vector_bits(complement[j]);
+                    if (unary_is(inv, mir::UnaryOperation::BitNot) &&
+                        vector_bits(value(inv).operands.front()) == mask)
+                        return select(mask, expr, complement[1 - j]);
+                }
+            }
+        }
+        return false;
+    }
+
     void lower_vector_binary(const mir::ManagedValue& item) {
         using mir::BinaryOperation;
         const auto shape = *shape_of(item.operands[0]);
@@ -4667,6 +4714,7 @@ private:
         }
         if (item.binary == BinaryOperation::BitAnd || item.binary == BinaryOperation::BitOr ||
             item.binary == BinaryOperation::BitXor) {
+            if (bitwise_select(item, shape)) return;
             // A complement that bic or orn applies (-fmachine-combine).
             if (options_.machine_combine && item.binary != BinaryOperation::BitXor) {
                 for (const auto& [inverted, other] : {std::pair{right, left}, std::pair{left, right}}) {
