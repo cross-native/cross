@@ -1133,8 +1133,8 @@ its contents are input section descriptions, `BYTE`, `SHORT`, `LONG`, `QUAD`,
 `SQUAD`, `FILL(...)`, `CONSTRUCTORS` and `LINKER_VERSION` (which place
 nothing), assignments to
 symbols and to `.`, and `ASSERT`. For an explicit section address, the ELF
-header alignment is the largest divisor of that address up to the section's
-required power-of-two alignment. Input placement and `ALIGNOF` use the
+header alignment is the largest power of two that divides the address,
+capped at the section's required alignment. Input placement and `ALIGNOF` use the
 required alignment. `OVERLAY` gives its sections one address
 and consecutive load addresses, defines `__load_start_NAME` and
 `__load_stop_NAME` for each (NAME being the section name without characters
