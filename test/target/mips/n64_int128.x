@@ -100,6 +100,18 @@ global u32 x_compare(in u128 a, in u128 b) {
 }
 
 [[runtime_only, noinline]]
+[[runtime_only, noinline]]
+global u128 x_tail_registers(in u128 a, in u128 b) {
+    [[musttail]] return c_add(b, a + 1u128);
+}
+
+[[runtime_only, noinline]]
+global u128 x_tail_stack(in i64 a, in i64 b, in i64 c, in i64 d, in i64 e, in i64 f,
+                        in i64 g, in i64 h, in i64 i, in u128 j, in i32 k,
+                        in u128 l) {
+    [[musttail]] return c_stack(h, g, f, e, d, c, b, a, i, l, k, j);
+}
+
 global u32 int128_entry() {
     if (c_add(make(1u32), make(2u32)) != make(1u32) + make(2u32)) return 1u32;
     if (c_mixed(-5i32, (i128)make(3u32), 1i64 << 40u32, (i128)make(4u32), 9i32) !=

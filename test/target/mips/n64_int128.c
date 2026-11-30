@@ -60,6 +60,9 @@ u128 x_divide(u128 a, u128 b, int is_signed, int remainder);
 unsigned long long x_to_double(u128 a, int is_signed);
 unsigned x_to_float(u128 a, int is_signed);
 unsigned x_compare(u128 a, u128 b);
+u128 x_tail_registers(u128 a, u128 b);
+u128 x_tail_stack(long a, long b, long c, long d, long e, long f, long g, long h,
+                  long i, u128 j, int k, u128 l);
 
 static const struct {
     u128 dividend, divisor, quotient, remainder;
@@ -83,6 +86,9 @@ static const struct {
 };
 
 unsigned c_calls_cross(void) {
+    if (x_tail_registers(make(3), make(4)) != make(3) + make(4) + 1) return 41;
+    if (x_tail_stack(1, 2, 3, 4, 5, 6, 7, 8, 9, make(2), 10, make(5)) !=
+        c_stack(8, 7, 6, 5, 4, 3, 2, 1, 9, make(5), 10, make(2))) return 42;
     if (x_add(make(1), make(2)) != make(1) + make(2)) return 1;
     if (x_mixed(-5, (i128)make(3), 1LL << 40, (i128)make(4), 9) !=
         (i128)make(3) - (i128)make(4) - 5 + (1LL << 40) + 9) {

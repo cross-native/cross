@@ -771,10 +771,11 @@ under every ABI, function pointers, variable-length arrays, computed goto,
 thread-local storage, the machine-instruction built-ins below, and naked
 functions. Not supported: vectors, register locations outside naked
 functions, MIPS16, microMIPS, and the Allegrex VFPU. They are diagnosed when
-used. A `[[musttail]]` call passes every
-argument in a register, cannot target a variadic function or leave a function
-that binds variadic state, and neither function may have `out` or `inout`
-parameters.
+used. A `[[musttail]]` call may pass arguments in registers and reuse the
+caller’s incoming area for stack arguments. Its result pieces, including
+those of 128-bit integers, must agree at both boundaries. The callee is
+nonvariadic, the caller leaves variadic state unbound, and both functions
+use only `in` parameters.
 
 Machine-instruction built-ins. Every instruction of the table
 `model/mips_instructions.xm` is a built-in named after its mnemonic, with `_`

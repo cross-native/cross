@@ -1137,13 +1137,17 @@ bool FunctionPlanner::can_emit_tail_call(const machine::Function& function,
     const bool stack_arguments = std::any_of(
         signature->layout.call.arguments.begin(), signature->layout.call.arguments.end(),
         [](const ArgumentAssignment& argument) { return argument.stack_size != 0; });
+    // Fixed arguments have already been placed by the boundary selector.
+    // The late call does not need a scratch GPR to shuffle their pieces.
+    const bool fixed_tail = call.must_tail && call.fixed_arguments;
     if (stack_arguments &&
         (signature->layout.call.outgoing_area_size > 32767 ||
          signature->abi->return_address_bytes != 0 ||
-         !call.call_memory_alignments.empty() || !caller_changes(8) ||
-         std::any_of(call.uses.begin(), call.uses.end(), [&](machine::Register use) {
-             return storage_id(function, use) == 8U;
-         }) ||
+         !call.call_memory_alignments.empty() ||
+         (!fixed_tail && (!caller_changes(8) ||
+          std::any_of(call.uses.begin(), call.uses.end(), [&](machine::Register use) {
+              return storage_id(function, use) == 8U;
+          }))) ||
          std::any_of(options_.data_bases.begin(), options_.data_bases.end(),
                      [](const DataBaseOptions& base) {
                          return gpr_id(base.base) == machine::PhysicalRegisterId{8};
@@ -1179,9 +1183,12 @@ bool FunctionPlanner::can_emit_tail_call(const machine::Function& function,
     }
     // The return reads the call's result, or the result register a
     // copy left it in.
+    const auto& result_type = hir_.type(caller.result_type);
+    const bool wide_tail = call.must_tail && result_type.kind == hir::Type::Kind::Builtin &&
+        (result_type.builtin == BuiltinType::I128 || result_type.builtin == BuiltinType::U128);
     if (caller.result_type != callee.result_type ||
         result.result_extension != machine::ExtensionKind::None ||
-        call.defs.empty() || call.defs.size() != result.uses.size() ||
+        (call.defs.empty() && !wide_tail) || call.defs.size() != result.uses.size() ||
         !std::equal(call.defs.begin(), call.defs.end(), result.uses.begin(),
             [&](auto left, auto right) { return same_physical_assignment(function, left, right); }) ||
         plan_.active_signature->layout.results.size() != 1 ||
@@ -1192,7 +1199,7 @@ bool FunctionPlanner::can_emit_tail_call(const machine::Function& function,
         plan_.active_signature->layout.results.front();
     const auto& callee_result = signature->layout.results.front();
     if (caller_result.indirect || callee_result.indirect ||
-        caller_result.stack_size != 0 || callee_result.stack_size != 0 ||
+        (!wide_tail && (caller_result.stack_size != 0 || callee_result.stack_size != 0)) ||
         caller_result.pieces.size() != callee_result.pieces.size()) {
         return false;
     }

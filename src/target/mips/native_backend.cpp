@@ -4482,6 +4482,17 @@ private:
                                 layout.results.front().indirect, location)) {
             return;
         }
+        if (call.must_tail) {
+            // The tail callee delivers each result piece to our caller.
+            // Frame selection checks that our ABI promises the same placement.
+            for (const auto& piece : layout.results.front().pieces) {
+                if (piece.location.kind == LocationKind::Register) {
+                    call.defs.push_back(machine::Register::physical_register(
+                        *physical_register_id(piece.location.reg), {piece.value_bits}));
+                }
+            }
+            return;
+        }
         std::vector<std::pair<machine::Register, const ValuePiece*>> pieces;
         for (const auto& piece : layout.results.front().pieces) {
             const auto target = create_integer_temporary(
@@ -6011,6 +6022,21 @@ private:
                     !direct_wide_pieces(layout->results.front().pieces,
                                         layout->results.front().indirect,
                                         terminator.location)) {
+                    break;
+                }
+                if (source_->values[terminator.value->value].must_tail) {
+                    for (const auto& piece : layout->results.front().pieces) {
+                        if (piece.location.kind != LocationKind::Register) continue;
+                        const auto reg = gpr_id(piece.location.reg);
+                        if (!reg) {
+                            diagnostics_.error(terminator.location,
+                                "MIPS wide integer result must use general registers or stack pieces");
+                            break;
+                        }
+                        const auto fixed = machine::Register::physical_register(*reg, {piece.value_bits});
+                        result.uses.push_back(fixed);
+                        result.operands.push_back(register_operand(fixed));
+                    }
                     break;
                 }
                 std::vector<machine::Instruction> code;
