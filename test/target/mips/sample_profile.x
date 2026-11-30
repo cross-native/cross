@@ -38,6 +38,12 @@ global i32 test_entry() {
     if (one_way(12u32, 5u32, 9u32) != 0x0000003cu32 || fill_calls != 11u32) return 4;
     if (choose_step(3u32) != 3u32 * 2246822519u32 + 6u32 ||
         choose_step(2u32) != 25u32) return 4;
+    if (profiled_dispatch(0u32) != 11u32 ||
+        profiled_dispatch(1u32) != 22u32 ||
+        profiled_dispatch(2u32) != 33u32) return 5;
+    for (u32 index = 0u32; index < 8u32; ++index) {
+        if (profiled_choice(index) != 11u32 * (index + 1u32)) return 6;
+    }
     return 0;
 }
 
@@ -67,4 +73,32 @@ global u32 choose_step(in u32 value) {
         result = one_way(value, 4u32, 5u32);
     }
     return result + value;
+}
+
+global label destinations[3] = {
+    profiled_dispatch::first, profiled_dispatch::second, profiled_dispatch::third
+};
+
+[[noinline, runtime_only]]
+global u32 profiled_dispatch(in u32 index) {
+    goto destinations[index];
+first:
+    return 11u32;
+second:
+    return 22u32;
+third:
+    return 33u32;
+}
+
+[[noinline, runtime_only]]
+global u32 profiled_choice(in u32 selector) {
+    u32 value = selector & 7u32;
+    if (value == 0u32) return 11u32;
+    if (value == 1u32) return 22u32;
+    if (value == 2u32) return 33u32;
+    if (value == 3u32) return 44u32;
+    if (value == 4u32) return 55u32;
+    if (value == 5u32) return 66u32;
+    if (value == 6u32) return 77u32;
+    return 88u32;
 }

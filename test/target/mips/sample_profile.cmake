@@ -136,3 +136,28 @@ file(WRITE "${profile}" "choose_step:30000:10000\n 2: 10000\n 3: 9999\n 7: 10001
 check_counts(unobserved-arm "${profile}" 9999 0)
 file(WRITE "${profile}" "choose_step:30000:10000\n 2: 10000\n 3: 9800\n 7: 10001\n")
 check_counts(observable-remainder "${profile}" 9800 200)
+
+# The sample profile puts the hot jump-table destination first. The
+# computed-goto function has addressable labels and keeps its static order.
+set(returns "\tli\t\\$v0,")
+foreach(variant static disabled profiled)
+    set(profile)
+    set(order "${returns}11\n.*${returns}77\n")
+    if(variant STREQUAL "profiled")
+        set(profile "-fprofile-sample-use=${HOT}")
+        set(order "${returns}77\n.*${returns}11\n")
+    elseif(variant STREQUAL "disabled")
+        set(profile "-fprofile-sample-use=${HOT}" -fno-reorder-blocks)
+    endif()
+    set(assembly "${OUTPUT}.trace.${variant}.s")
+    compile(trace-${variant} -S -O2 -mprofile=vr4300-o32
+            -fno-reorder-blocks-and-partition ${profile} -o "${assembly}")
+    function_body("${assembly}" profiled_choice body)
+    if(NOT body MATCHES "${order}")
+        message(FATAL_ERROR "${variant} choice has the wrong trace order\n${body}")
+    endif()
+    function_body("${assembly}" profiled_dispatch body)
+    if(NOT body MATCHES "${returns}11\n.*${returns}22\n.*${returns}33\n")
+        message(FATAL_ERROR "${variant} dispatch changed its label order\n${body}")
+    endif()
+endforeach()

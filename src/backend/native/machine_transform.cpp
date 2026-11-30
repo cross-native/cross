@@ -1058,25 +1058,31 @@ innermost_loop_headers(const machine::Function& function) {
 
 namespace {
 
-// The profile counts of a function's blocks scaled to `entry` at the entry
-// block, or nothing when it has none or its entry never ran.
-std::optional<std::vector<std::uint64_t>> profile_frequencies(
-    const machine::Function& function, std::uint64_t entry) {
+// Recover the flow on the current CFG, including blocks added by lowering.
+std::vector<std::uint64_t> sampled_flow(
+    const machine::Function& function, EdgeCounts* edges = nullptr) {
     const auto count = function.blocks.size();
     std::vector<std::optional<std::uint64_t>> known(count);
     bool any = false;
     for (std::uint32_t block = 0; block < count; ++block) {
-        if (function.blocks[block].id.value != block) return std::nullopt;
+        if (function.blocks[block].id.value != block) return {};
         known[block] = function.blocks[block].sampled_executions();
         any = any || known[block].has_value();
     }
-    if (!any) return std::nullopt;
-    const auto counts = infer_block_counts(
+    if (!any) return {};
+    return infer_block_counts(
         count,
         [&](std::uint32_t block) -> const std::vector<machine::BlockId>& {
             return function.blocks[block].successors;
         },
-        known);
+        known, edges);
+}
+
+std::optional<std::vector<std::uint64_t>> profile_frequencies(
+    const machine::Function& function, std::uint64_t entry) {
+    const auto counts = sampled_flow(function);
+    if (counts.empty()) return std::nullopt;
+    const auto count = counts.size();
     const auto runs = counts[function.entry.value];
     if (runs == 0) return std::nullopt;
     std::vector<std::uint64_t> result(count);
@@ -2328,6 +2334,37 @@ bool schedule_block_layout(
                          if (left_cold != right_cold) return right_cold;
                          return earliest(left) < earliest(right);
                      });
+    // Keep the fallthroughs and loop rotations within each trace. Order
+    // traces by their measured transfers so paths used together stay near.
+    // With no sampled transfer to an unplaced trace, take the hottest one.
+    EdgeCounts flow;
+    if (placed.size() > 2 && function.blocks[entry].sampled_executions().value_or(0) &&
+        std::ranges::none_of(function.layout, [&](auto id) { return addressable(id.value); })) {
+        const auto counts = sampled_flow(function, &flow);
+        if (!counts.empty()) {
+            std::vector<std::uint64_t> peak(count);
+            for (const auto chain : placed) {
+                for (const auto block : chains[chain]) {
+                    peak[chain] = std::max(peak[chain], counts[block]);
+                }
+            }
+            std::vector<std::uint64_t> transfers(count);
+            for (std::size_t i = 1; i < placed.size(); ++i) {
+                std::fill(transfers.begin(), transfers.end(), 0);
+                for (const auto block : chains[placed[i - 1]]) {
+                    for (const auto& [target, hits] : flow[block]) {
+                        auto& best = transfers[chain_of[target]];
+                        best = std::max(best, hits);
+                    }
+                }
+                const auto first = placed.begin() + static_cast<std::ptrdiff_t>(i);
+                const auto next = std::max_element(first, placed.end(), [&](auto a, auto b) {
+                    return std::pair{transfers[a], peak[a]} < std::pair{transfers[b], peak[b]};
+                });
+                std::rotate(first, next, next + 1);
+            }
+        }
+    }
     std::vector<machine::BlockId> layout;
     layout.reserve(function.layout.size());
     for (const auto chain : placed) {
