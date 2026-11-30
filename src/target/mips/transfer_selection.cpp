@@ -411,6 +411,128 @@ FrameExit FunctionPlanner::select_frame_exit(
     return result;
 }
 
+void FunctionPlanner::place_return_link_reloads(const machine::Function& function,
+                                                BlockTransfers& layout) {
+    using Kind = machine::InstructionKind;
+    if (!options_.schedule_insns2 || !options_.delayed_branch ||
+        options_.optimize_for != OptimizationGoal::Speed || release6(subtarget_) ||
+        pic_ != PicModel::None || plan_.dynamic_stack || pinned_frame(function) ||
+        !function.frame.program || frame_motion_barrier(function)) return;
+
+    std::vector<bool> emitted(function.blocks.size());
+    std::array<unsigned, 2> shared{};
+    for (auto id : layout.emitted_blocks) {
+        emitted[id.value] = true;
+        const auto route = layout.block(id).return_route;
+        if (route == ReturnRoute::SharedJump || route == ReturnRoute::SharedFallthrough)
+            ++shared[function.blocks[id.value].cold];
+    }
+    const auto last_word = [&](const machine::Block& block, std::size_t end) {
+        const auto& plan = layout.block(block.id);
+        while (end != 0) {
+            const auto index = --end;
+            const auto& word = block.instructions[index];
+            if (!plan.moved.contains(index) && !phi_instruction(word) &&
+                !frame_schedule_silent(function, word)) return std::optional{index};
+        }
+        return std::optional<std::size_t>{};
+    };
+    const auto independent = [&](const machine::Instruction& word) {
+        if (word.frame_effect && word.frame_effect->transfers.size() != 1) return false;
+        return independent_of_ra_reload(function, word);
+    };
+    const auto available = [&](machine::BlockId id, std::size_t at) {
+        const auto& plan = layout.block(id);
+        return !plan.early_link_reload && (!plan.resume || plan.resume->instruction < at);
+    };
+
+    std::array<unsigned, 2> extra_words{};
+    for (auto id : layout.emitted_blocks) {
+        auto& plan = layout.blocks[id.value];
+        const auto& block = function.blocks[id.value];
+        const auto& code = block.instructions;
+        FrameExit* exit = nullptr;
+        if (plan.return_route == ReturnRoute::InlineFrame) {
+            exit = &*plan.epilogue;
+        } else if (plan.return_route == ReturnRoute::SharedFallthrough && shared[block.cold] == 1) {
+            exit = &*layout.shared_epilogues[block.cold];
+        }
+        if (!exit || exit->restores.size() != 1 || plan.resume ||
+            exit->transfer.delay_slot->opcode != Opcode::FrameAdjust) continue;
+        const auto& link = exit->restores.front();
+        if (link.opcode != Opcode::FrameRestore || link.defs.size() != 1 ||
+            link.defs.front().id != 31 || link.frame_effect->base.id != 29 ||
+            load_gap(subtarget_, link, &function) != 1) continue;
+
+        const auto saves_cycle = [&](const machine::Instruction* first,
+                                     const machine::Instruction* slot = nullptr) {
+            const auto cost = [&](bool early) {
+                LoadTiming timing(subtarget_, function);
+                if (early) timing.issue(&link);
+                timing.issue(first, true);
+                if (slot) timing.issue(slot, true);
+                if (!early) timing.issue(&link);
+                timing.issue(&exit->transfer);
+                timing.issue(exit->transfer.delay_slot.get());
+                return timing.cycles() + timing.wait(register_units(subtarget_, function, code.back().uses));
+            };
+            return cost(true) < cost(false);
+        };
+        const auto body = last_word(block, code.size() - block_epilogue(block).size() - 1);
+        if (body) {
+            const auto& word = code[*body];
+            if (available(id, *body) && independent(word) && saves_cycle(&word)) {
+                plan.early_link_reload = {*body, &link};
+                exit->restores = {};
+            }
+            continue;
+        }
+        if (id == function.entry || id == function.frame.prologue_block ||
+            labeled_block(function, id)) continue;
+
+        // An empty return can share its release after every incoming
+        // jump has covered the link load with real work or the jump itself.
+        std::vector<std::pair<machine::BlockId, std::size_t>> placements;
+        bool all_edges = true;
+        for (const auto pred_id : block.predecessors) {
+            const auto& pred = function.blocks[pred_id.value];
+            if (!pred.reachable) continue;
+            const auto& in = pred.instructions;
+            const auto& edge = layout.block(pred_id);
+            all_edges = false;
+            if (!emitted[pred_id.value] || !plan_.framed[pred_id.value] ||
+                pred.cold != block.cold || in.empty() || in.back().kind != Kind::Branch ||
+                pred.successors.size() != 1 || edge.returns_on_edge ||
+                edge_has_phi_copies(function, pred_id, id)) break;
+            const auto end = in.size() - 1;
+            const auto* slot = edge.branch_slot == BranchSlot::Ordinary ? in.back().delay_slot.get() : nullptr;
+            if (edge.edge_jump && !edge.edge_jump->successor_slot && available(pred_id, end) &&
+                (!slot || slot->opcode == Opcode::Nop || independent(*slot))) {
+                const auto* word = slot ? slot : edge.edge_jump->transfer.delay_slot.get();
+                if (!saves_cycle(&edge.edge_jump->ordinary, word)) break;
+                placements.emplace_back(pred_id, end);
+            } else if (!edge.edge_jump && edge.fallthrough) {
+                if (slot && slot->opcode != Opcode::Nop) {
+                    if (!available(pred_id, end) || !independent(*slot) || !saves_cycle(slot)) break;
+                    placements.emplace_back(pred_id, end);
+                } else {
+                    const auto at = last_word(pred, end);
+                    if (!at || !available(pred_id, *at) || !independent(in[*at]) || !saves_cycle(&in[*at])) break;
+                    placements.emplace_back(pred_id, *at);
+                }
+            } else break;
+            all_edges = true;
+        }
+        if (!all_edges || placements.empty()) continue;
+        const auto growth = placements.size() - 1;
+        if (extra_words[block.cold] + growth > 8) continue;
+        extra_words[block.cold] += growth;
+        for (const auto& [source, index] : placements)
+            layout.blocks[source.value].early_link_reload = {index, &link};
+        exit->restores = {};
+    }
+}
+
 void FunctionPlanner::select_transfer_templates(const machine::Function& function,
                                                BlockTransfers& layout) {
     using Kind = machine::InstructionKind;

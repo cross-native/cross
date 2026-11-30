@@ -333,6 +333,7 @@ bool FunctionPlanner::lower_function_plan(machine::Function& function, const Bou
     }
     plan_.next_label = layout.resume_labels;
     select_transfer_templates(function, layout);
+    place_return_link_reloads(function, layout);
     select_local_labels(function, layout);
     select_data_words(function, layout);
     build_issued_stream(function, layout);

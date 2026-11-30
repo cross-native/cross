@@ -1937,6 +1937,8 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
                 plan_.epilogue_location = value.location;
                 plan_.epilogue_site = value.inline_site;
             }
+            if (planned.early_link_reload && planned.early_link_reload->first == index)
+                emit_frame_instruction(function, *planned.early_link_reload->second);
             if (value.kind == machine::InstructionKind::Target) {
                 // A forwarded edge resumes at another block's label.
                 const bool resumes_here = resume && resume->instruction == index &&

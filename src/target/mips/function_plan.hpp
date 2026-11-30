@@ -578,6 +578,7 @@ struct BlockPlan {
     std::optional<ConditionalTransfer> phi_branch;
     std::optional<EdgeJump> edge_jump;
     std::optional<FrameExit> epilogue;
+    std::optional<std::pair<std::size_t, const machine::Instruction*>> early_link_reload;
     ReturnRoute return_route{ReturnRoute::Direct};
     std::optional<machine::Instruction> exit_word;
     std::optional<machine::Instruction> fallthrough;
@@ -962,6 +963,7 @@ private:
             const SuccessorDelayEntry* resume = nullptr) const;
     FrameExit select_frame_exit(std::span<const machine::Instruction> epilogue,
                                     const machine::Instruction& value) const;
+    void place_return_link_reloads(const machine::Function& function, BlockTransfers& layout);
     void select_transfer_templates(const machine::Function& function, BlockTransfers& layout);
     void select_local_labels(const machine::Function& function, BlockTransfers& layout);
 
