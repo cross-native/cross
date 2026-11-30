@@ -1806,11 +1806,6 @@ bool overlay_manual_locations(const hir::Module& module, const Subtarget& subtar
         const auto& parameter = signature.parameters[index];
         if (!named_endpoint(parameter.physical_location)) {
             reserve_automatic(call.arguments[index]);
-            if (parameter.mode != ParameterMode::In &&
-                (is_aggregate(module, parameter.type) ||
-                 (!is_floating(module, parameter.type) &&
-                  type_bits(module, parameter.type) > subtarget.selected_integer_bits())))
-                return fail(parameter.location, "automatic MIPS output channel in a manual interface requires a native scalar");
             continue;
         }
         const auto value = abi_value_for(module, parameter.type, subtarget.target(), abi);
@@ -1872,6 +1867,20 @@ bool overlay_manual_locations(const hir::Module& module, const Subtarget& subtar
     if (!slots.empty())
         call.outgoing_area_size = align(call.used_stack_size, call.outgoing_area_alignment);
 
+    const auto direct_pieces = [&](const AbiValue& value, const ValuePiece& piece) {
+        std::vector<ValuePiece> pieces{piece};
+        if (piece.location.kind != LocationKind::Stack || value.mode.kind != ScalarKind::Integer ||
+            value.mode.bits <= subtarget.selected_integer_bits())
+            return pieces;
+        pieces.clear();
+        const auto word = subtarget.selected_integer_bits();
+        for (unsigned offset = 0; offset < value.mode.bits; offset += word) {
+            const auto bits = static_cast<std::uint16_t>(std::min(word, value.mode.bits - offset));
+            pieces.push_back({{LocationKind::Stack, {}, piece.location.stack_offset + offset / 8U},
+                              static_cast<std::uint16_t>(offset), bits, bits});
+        }
+        return pieces;
+    };
     std::size_t next_slot = 0;
     const auto place = [&](std::string_view name, const AbiValue& value) -> std::optional<ValuePiece> {
         if (stack_endpoint(name)) {
@@ -1879,6 +1888,13 @@ bool overlay_manual_locations(const hir::Module& module, const Subtarget& subtar
                               value.mode.bits, value.mode.bits};
         }
         if (name.starts_with('*')) return addressed_endpoint(subtarget, abi, value, name.substr(1));
+        if (value.mode.kind == ScalarKind::Aggregate || value.mode.kind == ScalarKind::Vector) {
+            const auto word = static_cast<std::uint16_t>(subtarget.selected_integer_bits());
+            if (value.mode.bits > word || !value.mode.bits) return std::nullopt;
+            auto piece = scalar_endpoint(subtarget, AbiValue{ScalarMode::integer(word)}, name);
+            if (piece) piece->value_bits = value.mode.bits;
+            return piece;
+        }
         return scalar_endpoint(subtarget, value, name);
     };
     RegisterUnits inputs, outputs, writable;
@@ -1911,7 +1927,7 @@ bool overlay_manual_locations(const hir::Module& module, const Subtarget& subtar
             if (input) {
                 const auto piece = place(*input, argument.value);
                 if (!piece) return fail(parameter.location, "manual MIPS input requires a compatible location");
-                argument.pieces = {*piece};
+                argument.pieces = direct_pieces(argument.value, *piece);
                 argument.indirect = piece->indirect_value_bits != 0;
                 if (piece->location.kind == LocationKind::Stack) {
                     argument.stack_size = (piece->carrier_bits + 7U) / 8U;
@@ -1923,6 +1939,8 @@ bool overlay_manual_locations(const hir::Module& module, const Subtarget& subtar
                     (input->starts_with('*') || input->starts_with("stack+") ||
                      parameter.physical_location->find("=>") == std::string::npos);
                 auto piece = shared ? std::optional{argument.pieces.front()} : place(*output, argument.value);
+                if (shared && piece->location.kind == LocationKind::Stack)
+                    piece->value_bits = piece->carrier_bits = argument.value.mode.bits;
                 if (!piece) return fail(parameter.location, "manual MIPS output requires a compatible location");
                 const bool address = piece->indirect_value_bits != 0;
                 if (!(shared && address) && !occupy(*piece, address, true, parameter.location)) return false;
@@ -1940,7 +1958,7 @@ bool overlay_manual_locations(const hir::Module& module, const Subtarget& subtar
             if (!piece) return fail(location, "manual MIPS result requires a compatible location");
             result.indirect = piece->indirect_value_bits != 0;
             result.indirect_result_reg.clear();
-            result.pieces = {*piece};
+            result.pieces = direct_pieces(result.value, *piece);
             result.stack_size = result.stack_alignment = 0;
         }
         for (const auto& piece : result.pieces)
@@ -2302,10 +2320,15 @@ std::optional<std::string_view> assigned_gpr(
                         : std::optional<std::string_view>{name};
 }
 
-unsigned layout_scratch_mask(const SignatureLayout& layout) {
+unsigned layout_scratch_mask(const ManagedSignatureLayout& layout) {
     unsigned mask = 0;
     for (unsigned i = 0; i < scratch_register_names.size(); ++i) {
-        if (layout_uses_register(layout, scratch_register_names[i])) mask |= 1U << i;
+        const auto name = scratch_register_names[i];
+        if (layout_uses_register(layout, name) ||
+            std::ranges::any_of(layout.manual_outputs, [&](const auto& output) {
+                return output && output->location.reg == name;
+            }))
+            mask |= 1U << i;
     }
     return mask;
 }
@@ -3632,6 +3655,19 @@ private:
         return to;
     }
 
+    // Split an integer object in address order. The wide-value composer
+    // maps these offsets to significance order independently of byte order.
+    std::vector<ValuePiece> object_words(unsigned bits) const {
+        const auto word = subtarget_.selected_integer_bits();
+        std::vector<ValuePiece> pieces;
+        for (unsigned offset = 0; offset < bits; offset += word) {
+            const auto width = static_cast<std::uint16_t>(std::min(word, bits - offset));
+            pieces.push_back({{LocationKind::Stack, {}, offset / 8U},
+                static_cast<std::uint16_t>(offset), width, width});
+        }
+        return pieces;
+    }
+
     // Read or write a direct record piece. Subdivide memory-to-memory copies
     // at the alignment of both objects, and keep a full FPR payload in its bank.
     machine::Operand transfer_record(const RecordObject& object, const ValuePiece& piece,
@@ -4071,6 +4107,21 @@ private:
             receive_scalar(pointer, layout->call.arguments[index].pieces, true, &abi, entity.location, hidden);
         for (const auto& [index, pointer] : manual_output_pointers_)
             receive_piece(pointer, *layout->manual_outputs[index], true, &abi, entity.location, hidden);
+        std::map<std::size_t, machine::Register> addressed_inputs;
+        for (std::size_t index = 0; index < layout->call.arguments.size(); ++index) {
+            const auto& parameter = entity.parameters[index];
+            const auto& assignment = layout->call.arguments[index];
+            if (!assignment.indirect || !named_endpoint(parameter.physical_location)) continue;
+            const auto& piece = assignment.pieces.front();
+            const auto& output = layout->manual_outputs[index];
+            if (output && output->indirect_value_bits && output->location.reg == piece.location.reg) {
+                addressed_inputs.emplace(index, manual_output_pointers_.at(index));
+            } else {
+                const auto pointer = abi_temporary(hir_.address_bits, false, parameter.location);
+                receive_piece(pointer, piece, true, &abi, parameter.location, hidden);
+                addressed_inputs.emplace(index, pointer);
+            }
+        }
         for (std::size_t i = 0; i < result_pointers_.size(); ++i) {
             receive_piece(result_pointers_[i], layout->results.front().pieces[i], true, &abi, entity.location, hidden);
         }
@@ -4090,10 +4141,33 @@ private:
                 std::vector<machine::Instruction> selected;
                 if (parameter.mode == ParameterMode::Out && named_endpoint(parameter.physical_location))
                     continue;
-                if (const auto channel = manual_channels_.find(index); channel != manual_channels_.end()) {
-                    if (parameter.mode == ParameterMode::InOut)
-                        access_record({register_operand(channel->second), 1}, 0, value.defs.front(),
-                                      true, false, value.location, selected);
+                const auto automatic_channel = manual_channels_.find(index);
+                const auto manual_channel = addressed_inputs.find(index);
+                if (automatic_channel != manual_channels_.end() || manual_channel != addressed_inputs.end()) {
+                    if (parameter.mode == ParameterMode::Out) continue;
+                    const auto pointer = automatic_channel != manual_channels_.end()
+                        ? automatic_channel->second : manual_channel->second;
+                    const RecordObject object{register_operand(pointer), record_alignment(parameter.type)};
+                    if (is_aggregate(hir_, parameter.type)) {
+                        const auto slot = value.parameter_slot ? *value.parameter_slot
+                            : aggregate_homes_.at(value.defs.front().id);
+                        copy_record(frame_record(slot), 0, object, 0,
+                                    storage_size(hir_, parameter.type, subtarget_.target()),
+                                    value.location, selected);
+                        if (!value.parameter_slot && !selected.empty()) selected.back().defs = value.defs;
+                    } else {
+                        unsigned offset = 0;
+                        if (value.input_projection) {
+                            const auto& projection = *value.input_projection;
+                            offset = subtarget_.target().data_layout.byte_order == ByteOrder::Little
+                                ? projection.bit_offset
+                                : type_bits(hir_, parameter.type) - projection.bit_offset - projection.bit_width;
+                            offset /= 8U;
+                        }
+                        access_record(object, offset, value.defs.front(), true, false, value.location, selected);
+                        if (!value.input_projection && is_signed_integer(hir_, parameter.type))
+                            selected.back().opcode = Opcode::PointerLoadSigned;
+                    }
                 } else if (value.parameter_byte_offset && value.defs.size() == 1) {
                     const auto at = *value.parameter_byte_offset;
                     const auto* piece = record_parameter_piece(assignment.pieces, at, 1, &diagnostics_, value.location);
@@ -4123,14 +4197,6 @@ private:
                         }
                     }
                     if (!value.parameter_slot && !selected.empty()) selected.back().defs = value.defs;
-                } else if (assignment.indirect && named_endpoint(parameter.physical_location)) {
-                    const auto& piece = assignment.pieces.front();
-                    auto pointer = abi_temporary(hir_.address_bits, false, value.location);
-                    receive_piece(pointer, piece, true, &abi, value.location, selected);
-                    access_record({register_operand(pointer), record_alignment(parameter.type)},
-                                  0, value.defs.front(), true, false, value.location, selected);
-                    if (is_signed_integer(hir_, parameter.type))
-                        selected.back().opcode = Opcode::PointerLoadSigned;
                 } else {
                     const auto to = value.defs.front();
                     const bool pointer = parameter.mode != ParameterMode::In && !manual_endpoint(parameter, false);
@@ -4292,11 +4358,16 @@ private:
                 const auto memory_defs = std::span(call.defs).first(definitions);
                 std::vector<machine::Register> fixed(memory_defs.begin(), memory_defs.end());
                 if (addressed_scalar) {
-                    const auto slot = *manual->second.addressed_result;
-                    access_record(frame_record(slot), 0, call.defs[definitions++],
-                                  true, false, call.location, after);
-                    if (is_signed_integer(hir_, callee->result_type))
-                        after.back().opcode = Opcode::LoadSigned;
+                    const auto object = frame_record(*manual->second.addressed_result);
+                    if (call.result_composition == machine::ResultComposition::Pieces) {
+                        for (const auto& word : object_words(type_bits(hir_, callee->result_type)))
+                            access_record(object, static_cast<unsigned>(word.location.stack_offset), call.defs[definitions++],
+                                          true, false, call.location, after);
+                    } else {
+                        access_record(object, 0, call.defs[definitions++], true, false, call.location, after);
+                        if (is_signed_integer(hir_, callee->result_type))
+                            after.back().opcode = Opcode::LoadSigned;
+                    }
                 }
                 if (!results.empty() && !indirect) {
                     const auto& pieces = results.front().pieces;
@@ -5000,15 +5071,17 @@ private:
             call.defs.push_back(reg(value.id));
             return;
         }
-        if (layout.results.size() != 1 ||
-            !direct_wide_pieces(layout.results.front().pieces,
-                                layout.results.front().indirect, location)) {
-            return;
-        }
+        if (layout.results.size() != 1) return;
+        const auto& assignment = layout.results.front();
+        const auto signature = hir::call_signature(hir_, value.callee, value.call_signature);
+        const bool addressed = assignment.indirect && signature && named_endpoint(signature->result_location);
+        const auto memory = addressed ? object_words(type_bits(hir_, value.type)) : std::vector<ValuePiece>{};
+        const auto& transport = addressed ? memory : assignment.pieces;
+        if (!direct_wide_pieces(transport, assignment.indirect && !addressed, location)) return;
         if (call.must_tail) {
             // The tail callee delivers each result piece to our caller.
             // Frame selection checks that our ABI promises the same placement.
-            for (const auto& piece : layout.results.front().pieces) {
+            for (const auto& piece : transport) {
                 if (piece.location.kind == LocationKind::Register) {
                     call.defs.push_back(machine::Register::physical_register(
                         *physical_register_id(piece.location.reg), {piece.value_bits}));
@@ -5017,7 +5090,7 @@ private:
             return;
         }
         std::vector<std::pair<machine::Register, const ValuePiece*>> pieces;
-        for (const auto& piece : layout.results.front().pieces) {
+        for (const auto& piece : transport) {
             const auto target = create_integer_temporary(
                 current_, {piece.value_bits}, location, "call.result.piece");
             call.defs.push_back(target);
@@ -5049,10 +5122,18 @@ private:
             const auto layout = own_interface_layout(current_);
             const auto* assignment = layout && value.parameter_index < layout->call.arguments.size()
                 ? &layout->call.arguments[value.parameter_index] : nullptr;
-            if (!assignment || !direct_wide_pieces(assignment->pieces, assignment->indirect, location))
+            if (!assignment) break;
+            const auto& parameter = hir_.function(current_.source).parameters[value.parameter_index];
+            const bool channel = manual_channels_.contains(value.parameter_index) ||
+                (assignment->indirect && named_endpoint(parameter.physical_location));
+            if (parameter.mode == ParameterMode::Out && hir::manual_interface(hir_.function(current_.source)))
                 break;
+            const auto bits = type_bits(hir_, value.type);
+            const auto memory = channel ? object_words(bits) : std::vector<ValuePiece>{};
+            const auto& transport = channel ? memory : assignment->pieces;
+            if (!direct_wide_pieces(transport, assignment->indirect && !channel, location)) break;
             std::vector<std::pair<machine::Register, const ValuePiece*>> pieces;
-            for (const auto& piece : assignment->pieces) {
+            for (const auto& piece : transport) {
                 const auto target = create_integer_temporary(current_, {piece.value_bits},
                                                                location, "parameter.piece");
                 auto capture = target_instruction(Opcode::Parameter, location);
@@ -5204,35 +5285,8 @@ private:
                                "operation");
         };
         switch (value.kind) {
-        case ValueKind::Parameter: {
-            const auto layout = own_interface_layout(current_);
-            const auto* assignment =
-                layout && value.parameter_index < layout->call.arguments.size()
-                    ? &layout->call.arguments[value.parameter_index]
-                    : nullptr;
-            if (!assignment ||
-                !direct_wide_pieces(assignment->pieces, assignment->indirect,
-                                    location)) {
-                break;
-            }
-            std::vector<std::pair<machine::Register, const ValuePiece*>> pieces;
-            for (const auto& piece : assignment->pieces) {
-                const auto target = create_integer_temporary(
-                    current_, {piece.value_bits}, location, "parameter.piece");
-                auto capture = target_instruction(Opcode::Parameter, location);
-                capture.operands.push_back(immediate_operand(
-                    value.parameter_index, 0, machine::i32));
-                capture.defs.push_back(target);
-                capture.input_projection = machine::ValueProjection{
-                    static_cast<std::uint16_t>(effective_piece_offset(
-                        piece, 128, subtarget_.target().data_layout.byte_order)),
-                    piece.value_bits};
-                code.push_back(std::move(capture));
-                pieces.emplace_back(target, &piece);
-            }
-            compose_wide(halves(value.id), pieces, location, code);
-            break;
-        }
+        case ValueKind::Parameter:
+            return lower_word_boundary(value);
         case ValueKind::ConstantInteger: {
             const auto [low, high] = halves(value.id);
             code.push_back(constant_instruction(low, value.integer, location));
@@ -6517,10 +6571,8 @@ private:
             const auto index = *slot.source_parameter;
             const auto object = frame_record({slot.id.value});
             if (const auto channel = manual_channels_.find(index); channel != manual_channels_.end()) {
-                const auto cell = cell_temporary(slot.type, location);
-                access_record(object, 0, cell, true, false, location, prelude_);
-                access_record({register_operand(channel->second), 1}, 0, cell, false, false,
-                              location, prelude_);
+                copy_record({register_operand(channel->second), record_alignment(slot.type)}, 0,
+                            object, 0, storage_size(hir_, slot.type, subtarget_.target()), location, prelude_);
             } else if (const auto& piece = layout->manual_outputs[index]) {
                 if (piece->indirect_value_bits) {
                     copy_record({register_operand(manual_output_pointers_.at(index)), object.alignment}, 0,
@@ -6564,12 +6616,20 @@ private:
                 wide_integer(source_->values[terminator.value->value].type)) {
                 // One value per ABI piece, from the halves.
                 const auto layout = own_interface_layout(current_);
-                if (!layout || layout->results.size() != 1 ||
-                    !direct_wide_pieces(layout->results.front().pieces,
-                                        layout->results.front().indirect,
-                                        terminator.location)) {
+                if (!layout || layout->results.size() != 1) break;
+                const auto& assignment = layout->results.front();
+                if (assignment.indirect && named_endpoint(hir_.function(current_.source).result_location)) {
+                    const RecordObject object{register_operand(result_pointers_.front()),
+                                              record_alignment(source_->result_type)};
+                    const auto bits = type_bits(hir_, source_->result_type);
+                    for (const auto& word : object_words(bits)) {
+                        const auto part = wide_piece(*terminator.value, word, terminator.location, prelude_);
+                        access_record(object, static_cast<unsigned>(word.location.stack_offset), part, false, false,
+                                      terminator.location, prelude_);
+                    }
                     break;
                 }
+                if (!direct_wide_pieces(assignment.pieces, assignment.indirect, terminator.location)) break;
                 if (source_->values[terminator.value->value].must_tail) {
                     for (const auto& piece : layout->results.front().pieces) {
                         if (piece.location.kind != LocationKind::Register) continue;

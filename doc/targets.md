@@ -901,8 +901,12 @@ An `inout` location can use one endpoint in both directions or name separate
 endpoints with `"A=>B"`. Register outputs must be writable under the ABI or
 an explicit `clobber`. Inputs and simultaneous outputs are checked for
 physical register overlap, including the address registers of indirect
-channels on input. Unfixed scalar output channels keep their ABI pointer
-transport. Indirect calls apply the same rules to the pointed-to function type.
+channels on input. Unfixed output channels use ABI pointers, including cells
+holding records, fixed vectors or integers wider than a register. Automatic
+by-value records can occupy several ABI pieces. A record that fits in a general
+register can name that register explicitly, with its bytes in address order
+starting at the most significant end on big-endian targets. Indirect calls
+apply the same rules to the pointed-to function type.
 
 A managed local declared `register u32 word "t4"` uses that physical
 register. Bound locals can use compatible allocatable GPRs and FPRs.
