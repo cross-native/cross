@@ -13934,6 +13934,13 @@ bool fold_bitwise_constants(ManagedFunction& function,
 }
 
 
+// A vector constant used by an identity must have the same value in every lane.
+const ManagedValue& scalar_or_splat_lane(const ManagedFunction& function,
+                                         const ManagedValue& value) {
+    return value.kind == ValueKind::Splat
+        ? function.values[value.operands.front().value] : value;
+}
+
 void simplify_integer_operations(ManagedFunction& function,
                                  const hir::Module& hir_module,
                                  const TargetInfo& target,
@@ -14003,9 +14010,12 @@ void simplify_integer_operations(ManagedFunction& function,
         const auto& left = function.values[left_id.value];
         const auto& right = function.values[right_id.value];
         if (floating_type(hir_module, left.type) ||
-            floating_type(hir_module, right.type)) {
+            floating_type(hir_module, right.type) ||
+            vector_floating_type(hir_module, left.type) ||
+            vector_floating_type(hir_module, right.type)) {
             continue;
         }
+        const bool packed = vector_integer_type(hir_module, left.type);
         // Addresses at constant offsets from one base are equal when their
         // offsets agree modulo the address width.
         if ((value.binary == BinaryOperation::Equal ||
@@ -14024,7 +14034,7 @@ void simplify_integer_operations(ManagedFunction& function,
                 continue;
             }
         }
-        if (left_id == right_id) {
+        if (!packed && left_id == right_id) {
             std::optional<bool> folded;
             switch (value.binary) {
             case BinaryOperation::Equal:
@@ -14050,46 +14060,61 @@ void simplify_integer_operations(ManagedFunction& function,
             }
         }
 
-        const auto bits = type_bits(hir_module, left.type);
+        const auto element = packed ? *hir_module.type(left.type).element : left.type;
+        const auto bits = type_bits(hir_module, element);
+        const auto& left_constant = scalar_or_splat_lane(function, left);
+        const auto& right_constant = scalar_or_splat_lane(function, right);
         const auto all_ones = mask_to(bit_not(UInt128{}), bits);
         std::optional<ValueId> replacement;
         switch (value.binary) {
         case BinaryOperation::Add:
-            if (constant_integer(left, {})) replacement = right_id;
-            else if (constant_integer(right, {})) replacement = left_id;
+            if (constant_integer(left_constant, {})) replacement = right_id;
+            else if (constant_integer(right_constant, {})) replacement = left_id;
             break;
         case BinaryOperation::Subtract:
-            if (constant_integer(right, {})) replacement = left_id;
+            if (constant_integer(right_constant, {})) replacement = left_id;
             break;
         case BinaryOperation::Multiply:
-            if (constant_integer(left, {1})) replacement = right_id;
-            else if (constant_integer(right, {1})) replacement = left_id;
+            if (constant_integer(left_constant, {1})) replacement = right_id;
+            else if (constant_integer(right_constant, {1})) replacement = left_id;
+            else if (packed && constant_integer(left_constant, {})) replacement = left_id;
+            else if (packed && constant_integer(right_constant, {})) replacement = right_id;
+            break;
+        case BinaryOperation::SignedDivide:
+        case BinaryOperation::UnsignedDivide:
+            if (packed && constant_integer(right_constant, {1})) replacement = left_id;
             break;
         case BinaryOperation::BitAnd:
-            if (constant_integer(left, all_ones)) replacement = right_id;
-            else if (constant_integer(right, all_ones)) replacement = left_id;
+            if (constant_integer(left_constant, all_ones)) replacement = right_id;
+            else if (constant_integer(right_constant, all_ones)) replacement = left_id;
+            else if (packed && constant_integer(left_constant, {})) replacement = left_id;
+            else if (packed && constant_integer(right_constant, {})) replacement = right_id;
             break;
         case BinaryOperation::BitOr:
+            if (packed && constant_integer(left_constant, all_ones)) replacement = left_id;
+            else if (packed && constant_integer(right_constant, all_ones)) replacement = right_id;
+            if (replacement) break;
+            [[fallthrough]];
         case BinaryOperation::BitXor:
-            if (constant_integer(left, {})) replacement = right_id;
-            else if (constant_integer(right, {})) replacement = left_id;
+            if (constant_integer(left_constant, {})) replacement = right_id;
+            else if (constant_integer(right_constant, {})) replacement = left_id;
             break;
         case BinaryOperation::ShiftLeft:
         case BinaryOperation::ShiftRightArithmetic:
         case BinaryOperation::ShiftRightLogical:
         case BinaryOperation::RotateLeft:
         case BinaryOperation::RotateRight:
-            if (constant_integer(right, {})) replacement = left_id;
+            if (constant_integer(right_constant, {})) replacement = left_id;
             break;
         case BinaryOperation::NotEqual:
         case BinaryOperation::Equal: {
             // A `bool` equal to 1 or unequal to 0 is the `bool`; equal to 0
             // or unequal to 1, its negation.
             if (!boolean(left.type) ||
-                (!constant_integer(right, {}) && !constant_integer(right, {1}))) {
+                (!constant_integer(right_constant, {}) && !constant_integer(right_constant, {1}))) {
                 break;
             }
-            if (constant_integer(right, {}) == (value.binary == BinaryOperation::NotEqual)) {
+            if (constant_integer(right_constant, {}) == (value.binary == BinaryOperation::NotEqual)) {
                 replacement = left_id;
                 break;
             }
@@ -16224,16 +16249,17 @@ void simplify_floating_math(ManagedFunction& function,
         const auto right_id = value.operands[1];
         const auto& left = function.values[left_id.value];
         const auto& right = function.values[right_id.value];
+        const bool packed = vector_floating_type(hir_module, left.type);
         // An identity replaces the operation by a value computed without
         // it, which `maytrap` and `strict` do not allow where the
         // environment traps what it may raise.
-        if (!floating_type(hir_module, left.type) ||
+        if ((!packed && !floating_type(hir_module, left.type)) ||
             left.type != right.type ||
             traps_where_speculated(value, function, hir_module,
                                    options.floating_environment)) {
             continue;
         }
-        if (options.finite_math_only && left_id == right_id) {
+        if (!packed && options.finite_math_only && left_id == right_id) {
             std::optional<bool> folded;
             switch (value.binary) {
             case BinaryOperation::Equal:
@@ -16256,36 +16282,40 @@ void simplify_floating_math(ManagedFunction& function,
                 continue;
             }
         }
-        if (!floating_type(hir_module, value.type)) continue;
-        const auto bits = type_bits(hir_module, value.type);
+        if (packed ? !vector_floating_type(hir_module, value.type)
+                   : !floating_type(hir_module, value.type)) continue;
+        const auto element = packed ? *hir_module.type(value.type).element : value.type;
+        const auto bits = type_bits(hir_module, element);
+        const auto& left_constant = scalar_or_splat_lane(function, left);
+        const auto& right_constant = scalar_or_splat_lane(function, right);
         std::optional<ValueId> replacement;
         switch (value.binary) {
         case BinaryOperation::Add:
             if (!options.signed_zeros) {
-                if (floating_zero(left, bits)) replacement = right_id;
-                else if (floating_zero(right, bits)) replacement = left_id;
+                if (floating_zero(left_constant, bits)) replacement = right_id;
+                else if (floating_zero(right_constant, bits)) replacement = left_id;
             }
             break;
         case BinaryOperation::Subtract:
-            if (!options.signed_zeros && floating_zero(right, bits)) {
+            if (!options.signed_zeros && floating_zero(right_constant, bits)) {
                 replacement = left_id;
             }
             break;
         case BinaryOperation::Multiply:
-            if (options.fast_math && floating_one(left, bits)) {
+            if (options.fast_math && floating_one(left_constant, bits)) {
                 replacement = right_id;
-            } else if (options.fast_math && floating_one(right, bits)) {
+            } else if (options.fast_math && floating_one(right_constant, bits)) {
                 replacement = left_id;
             } else if (options.finite_math_only && !options.signed_zeros &&
-                       floating_zero(left, bits)) {
+                       floating_zero(left_constant, bits)) {
                 replacement = left_id;
             } else if (options.finite_math_only && !options.signed_zeros &&
-                       floating_zero(right, bits)) {
+                       floating_zero(right_constant, bits)) {
                 replacement = right_id;
             }
             break;
         case BinaryOperation::SignedDivide:
-            if (options.fast_math && floating_one(right, bits)) {
+            if (options.fast_math && floating_one(right_constant, bits)) {
                 replacement = left_id;
             }
             break;
