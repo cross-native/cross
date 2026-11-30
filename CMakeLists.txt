@@ -3995,7 +3995,7 @@ if(BUILD_TESTING)
                 -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/variadic_n64_start.s
                 -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
                 -DN64_ENDIAN=${endian}
-                "-DEXTRA_FLAGS=-DDOUBLES=1 -${level}"
+                "-DEXTRA_FLAGS=-DDOUBLES=1 -DMANUAL_VARIADIC=1 -${level}"
                 -DGCC_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/variadic_c.c
                 "-DGCC_FLAGS=-G0 -DDOUBLES=1"
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-variadic-n64-c-${endian}-${level}
@@ -4006,12 +4006,12 @@ if(BUILD_TESTING)
             foreach(run eabi32_c eabi32_record)
                 if(run STREQUAL "eabi32_c")
                     set(variadic_cpu vr4300)
-                    set(variadic_cc "-DCC_FLAGS=-mabi=eabi32;-msoft-float;-${level}")
+                    set(variadic_cc "-DCC_FLAGS=-mabi=eabi32;-msoft-float;-DMANUAL_VARIADIC=1;-${level}")
                     set(variadic_gcc "-DGCC_FLAGS=-mabi=eabi;-mgp32;-msoft-float;-G0")
                     set(variadic_as "-DSTARTUP_AS_FLAGS=-mabi=eabi32;-msoft-float")
                 else()
                     set(variadic_cpu r6000)
-                    set(variadic_cc "-DCC_FLAGS=-mabi=eabi32;-DRECORD=1;-DDOUBLES=1;-${level}")
+                    set(variadic_cc "-DCC_FLAGS=-mabi=eabi32;-DRECORD=1;-DDOUBLES=1;-DMANUAL_VARIADIC=1;-${level}")
                     set(variadic_gcc "-DGCC_FLAGS=-mabi=eabi;-mgp32;-G0;-DDOUBLES=1")
                     set(variadic_as "-DSTARTUP_AS_FLAGS=-mabi=eabi32")
                 endif()

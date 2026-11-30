@@ -1603,6 +1603,12 @@ void unpreserve_planned(const hir::Function& entity, const native::RegisterFile&
 std::optional<SignatureLayout> classify_managed_interface(
     const hir::Module& module, const hir::Function& entity,
     const Subtarget& subtarget, const AbiEntry& abi) {
+    if (entity.variadic && hir::manual_interface(entity)) {
+        auto classified = classify_signature_layout(module, subtarget,
+            *hir::call_signature(module, entity.id, std::nullopt), abi);
+        if (!classified) return std::nullopt;
+        return std::move(classified.layout);
+    }
     std::vector<AbiValue> arguments;
     arguments.reserve(entity.parameters.size());
     for (const auto& parameter : entity.parameters) {
@@ -1689,12 +1695,195 @@ std::uint16_t kept_register_bits(const hir::Module& module, const Subtarget& sub
     return kept;
 }
 
+// Overlay named scalar endpoints after automatic variadic classification.
+bool overlay_variadic_locations(const Subtarget& subtarget, const AbiEntry& abi,
+    const hir::FunctionSignature& signature, SignatureLayout& layout,
+    Diagnostics* diagnostics, SourceLocation location) {
+    const auto fail = [&](SourceLocation at, std::string_view message) {
+        if (diagnostics) diagnostics->error(at, std::string(message));
+        return false;
+    };
+    const auto manual = [](const std::optional<std::string>& spelling) {
+        return spelling && *spelling != "auto";
+    };
+    using Units = std::bitset<64>;
+    const auto units = [&](std::string_view name, unsigned bits) {
+        Units result;
+        if (const auto id = physical_register_id(name)) {
+            result.set(id->value);
+            if (id->value >= fpr_physical_base && bits == 64 && paired_fprs(subtarget))
+                result.set(id->value ^ 1U);
+        }
+        return result;
+    };
+    const auto piece_units = [&](const ValuePiece& piece) {
+        return piece.location.kind == LocationKind::Register
+            ? units(piece.location.reg, piece.carrier_bits) : Units{};
+    };
+    using StackRange = std::pair<std::size_t, std::size_t>;
+    std::vector<StackRange> named_stack;
+    const auto stack_end = layout.call.variadic_stack_offset;
+    const auto stack_range = [](const ValuePiece& piece) -> StackRange {
+        const auto offset = piece.location.stack_offset;
+        return {offset, offset + (piece.carrier_bits + 7U) / 8U};
+    };
+    const auto stack_free = [&](StackRange candidate) {
+        return std::ranges::none_of(named_stack, [&](StackRange existing) {
+            return candidate.first < existing.second && existing.first < candidate.second;
+        });
+    };
+    const auto place = [&](std::string_view name, const AbiValue& value, bool input)
+        -> std::optional<ValuePiece> {
+        const auto bits = value.mode.bits;
+        const auto kind = value.mode.kind;
+        const bool floating = kind == ScalarKind::Floating;
+        if (value.transport != ValueTransport::Direct ||
+            (kind != ScalarKind::Integer && kind != ScalarKind::Pointer && !floating) ||
+            bits == 0 || bits > 64 ||
+            (floating && !colorable_floating(subtarget, bits)) ||
+            (!floating && bits > subtarget.selected_integer_bits()))
+            return std::nullopt;
+        if (name == "stack" || name.starts_with("stack+")) {
+            const auto bytes = (bits + 7U) / 8U;
+            const auto alignment = std::min<std::size_t>(bytes, abi.stack_alignment);
+            const auto base = std::size_t{abi.argument_stack_base};
+            auto offset = base;
+            if (name == "stack") {
+                offset = (offset + alignment - 1) / alignment * alignment;
+                while (input && offset < stack_end && !stack_free({offset, offset + bytes}))
+                    offset += alignment;
+            } else {
+                name.remove_prefix(6);
+                std::size_t relative{};
+                const auto parsed = std::from_chars(name.data(), name.data() + name.size(), relative);
+                if (parsed.ec != std::errc{} || parsed.ptr != name.data() + name.size() ||
+                    relative > stack_end || base > stack_end - relative)
+                    return std::nullopt;
+                offset += relative;
+            }
+            if (offset % alignment || offset >= stack_end || bytes > stack_end - offset ||
+                (input && !stack_free({offset, offset + bytes})))
+                return std::nullopt;
+            return ValuePiece{{LocationKind::Stack, {}, offset}, 0, bits, bits};
+        }
+        const auto* reg = find_register(subtarget.target(), name);
+        const auto id = physical_register_id(name);
+        if (!reg || !id || reg->hard_scalar_modes.empty()) return std::nullopt;
+        const bool fp = id->value >= fpr_physical_base;
+        if (fp != floating ||
+            (fp && id->value % 2U && (bits == 64 ? paired_fprs(subtarget)
+                                               : !odd_single_fprs(subtarget))))
+            return std::nullopt;
+        return ValuePiece{{LocationKind::Register, std::string(name), 0}, 0, bits, bits};
+    };
+
+    Units unnamed;
+    for (const auto& bank : abi.banks) {
+        const auto can_use = [&](const AbiRule& rule) {
+            return rule.variadic_arguments && rule.variadic_functions &&
+                (!rule.argument_limit || signature.parameters.size() < rule.argument_limit) &&
+                (rule.bank == bank.canonical_name || rule.padding_bank == bank.canonical_name ||
+                 std::ranges::find(rule.merge_banks, bank.canonical_name) != rule.merge_banks.end()) &&
+                std::ranges::all_of(rule.required_features, [&](const auto& feature) {
+                    return subtarget.has_feature(feature);
+                }) &&
+                std::ranges::none_of(rule.forbidden_features, [&](const auto& feature) {
+                    return subtarget.has_feature(feature);
+                });
+        };
+        if (!std::ranges::any_of(abi.rules, can_use)) continue;
+        const auto first = abi_cursor_count(layout.call.named_cursors, bank.cursor);
+        for (auto index = first; index < bank.arguments.size(); ++index) {
+            unnamed |= units(bank.arguments[index], bank.register_bits);
+            for (const auto& shadow : abi.variadic_shadows) {
+                if (shadow.unnamed_arguments && shadow.source_bank == bank.canonical_name) {
+                    const auto* target = abi_bank(abi, shadow.target_bank);
+                    unnamed |= units(target->arguments[index], target->register_bits);
+                }
+            }
+        }
+    }
+
+    const auto count = units(abi.variadic_count_register, abi.variadic_count_bits);
+    Units occupied;
+    for (const auto& result : layout.results) {
+        if (!result.indirect) continue;
+        for (const auto& piece : result.pieces) {
+            occupied |= piece_units(piece);
+            if (piece.location.kind == LocationKind::Stack) named_stack.push_back(stack_range(piece));
+        }
+    }
+    for (std::size_t index = 0; index < signature.parameters.size(); ++index) {
+        const auto& argument = layout.call.arguments[index];
+        if (manual(signature.parameters[index].physical_location)) continue;
+        for (const auto& piece : argument.pieces) {
+            occupied |= piece_units(piece);
+            if (piece.location.kind == LocationKind::Stack) named_stack.push_back(stack_range(piece));
+        }
+        for (const auto& shadow : argument.shadows) occupied |= piece_units(shadow);
+    }
+    for (std::size_t index = 0; index < signature.parameters.size(); ++index) {
+        const auto& parameter = signature.parameters[index];
+        if (!manual(parameter.physical_location)) continue;
+        auto& argument = layout.call.arguments[index];
+        auto piece = place(*parameter.physical_location, argument.value, true);
+        if (!piece || argument.indirect)
+            return fail(parameter.location, "manual MIPS variadic input requires a scalar register or an available named stack slot");
+        const bool stack = piece->location.kind == LocationKind::Stack;
+        if (stack) named_stack.push_back(stack_range(*piece));
+        const auto used = piece_units(*piece);
+        if ((used & unnamed).any())
+            return fail(parameter.location, "manual endpoint overlaps an unnamed argument register");
+        if ((used & count).any())
+            return fail(parameter.location, "manual endpoint overlaps the variadic count register");
+        if ((used & occupied).any())
+            return fail(parameter.location, "manual endpoint overlaps another fixed argument");
+        occupied |= used;
+        if (stack || argument.pieces.size() != 1 ||
+            argument.pieces.front().location.reg != piece->location.reg) {
+            argument.shadows.clear();
+            argument.pieces = {*piece};
+        }
+        for (const auto& shadow : argument.shadows) {
+            const auto shadow_units = piece_units(shadow);
+            if ((shadow_units & occupied).any())
+                return fail(parameter.location, "manual endpoint overlaps a fixed variadic shadow register");
+            occupied |= shadow_units;
+        }
+        argument.stack_size = stack ? (piece->carrier_bits + 7U) / 8U : 0;
+        argument.stack_alignment = stack ?
+            std::min<std::size_t>(argument.stack_size, abi.stack_alignment) : 0;
+    }
+    if (manual(signature.result_location)) {
+        constexpr auto message = "manual MIPS variadic result requires a scalar register or a named stack slot";
+        if (layout.results.size() != 1) return fail(location, message);
+        auto& result = layout.results.front();
+        auto piece = place(*signature.result_location, result.value, false);
+        if (!piece || result.indirect) return fail(location, message);
+        const bool stack = piece->location.kind == LocationKind::Stack;
+        const auto used = piece_units(*piece);
+        Units clobbers;
+        for (const auto& name : abi.call_clobbers) clobbers |= units(name, 32);
+        for (const auto& name : signature.clobbers) clobbers |= units(name, 32);
+        if ((used & ~clobbers).any())
+            return fail(location, "manual MIPS variadic result requires a call-clobbered register");
+        if (stack || result.pieces.size() != 1 ||
+            result.pieces.front().location.reg != piece->location.reg)
+            result.pieces = {*piece};
+        result.stack_size = stack ? (piece->carrier_bits + 7U) / 8U : 0;
+        result.stack_alignment = stack ?
+            std::min<std::size_t>(result.stack_size, abi.stack_alignment) : 0;
+    }
+    return true;
+}
+
 // The classification of a signature under `abi`, with the call's actual
 // argument types when given (a variadic call classifies its whole list).
 SignatureClassificationResult classify_signature_layout(
     const hir::Module& module, const Subtarget& subtarget,
     const hir::FunctionSignature& entity, const AbiEntry& abi,
-    std::span<const hir::TypeId> actual_types) {
+    std::span<const hir::TypeId> actual_types, Diagnostics* diagnostics,
+    SourceLocation location) {
     std::vector<AbiValue> arguments;
     const auto count = actual_types.empty() ? entity.parameters.size()
                                             : actual_types.size();
@@ -1716,12 +1905,14 @@ SignatureClassificationResult classify_signature_layout(
         results.push_back(abi_value_for(module, entity.result_type,
                                         subtarget.target(), abi));
     }
-    return entity.variadic
-        ? classify_variadic_signature(abi, arguments, results,
-                                      entity.parameters.size(),
-                                      subtarget.enabled_features())
-        : classify_signature(abi, arguments, results,
-                             subtarget.enabled_features());
+    if (!entity.variadic)
+        return classify_signature(abi, arguments, results, subtarget.enabled_features());
+    auto classified = classify_variadic_signature(
+        abi, arguments, results, entity.parameters.size(), subtarget.enabled_features());
+    if (classified && hir::manual_interface(entity) &&
+        !overlay_variadic_locations(subtarget, abi, entity, classified.layout, diagnostics, location))
+        classified.error = ClassificationError::InvalidScalarMode;
+    return classified;
 }
 
 // A naked function's interface: each parameter, which is `in`, and the
@@ -5424,6 +5615,18 @@ private:
                     const auto source = reg(*argument.value);
                     result.operands.push_back(register_operand(source));
                     result.uses.push_back(source);
+                } else if (callee.variadic &&
+                           result.call_argument_types.size() <= callee.parameters.size() &&
+                           callee.parameters[result.call_argument_types.size() - 1].mode == ParameterMode::In) {
+                    const auto source = cell_temporary(argument.type, value.location);
+                    auto load = target_instruction(load_opcode(argument.type, Opcode::LoadSigned,
+                        Opcode::LoadUnsigned, Opcode::Fload), value.location);
+                    load.operands = {stack_operand({argument.cell->value}, source.mode)};
+                    load.defs = {source};
+                    load.may_load = true;
+                    prelude_.push_back(std::move(load));
+                    result.operands.push_back(register_operand(source));
+                    result.uses.push_back(source);
                 } else if (const auto index = result.call_argument_types.size() - 1;
                            value.callee &&
                            planned_output(hir_.function(*value.callee), index)) {
@@ -5572,34 +5775,8 @@ private:
                 } else {
                     append_clobbers(abi->call_clobbers);
                 }
-                std::vector<AbiValue> arguments;
-                arguments.reserve(value.call_arguments.size());
-                for (std::size_t index = 0; index < value.call_arguments.size();
-                     ++index) {
-                    const auto transport =
-                        index < callee.parameters.size() &&
-                                callee.parameters[index].mode !=
-                                    ParameterMode::In
-                            ? ValueTransport::ByReference
-                            : ValueTransport::Direct;
-                    arguments.push_back(abi_value_for(
-                        hir_, value.call_arguments[index].type,
-                        subtarget_.target(), *abi, transport));
-                }
-                std::vector<AbiValue> results;
-                if (!is_void(hir_, callee.result_type)) {
-                    results.push_back(
-                        abi_value_for(hir_, callee.result_type,
-                                      subtarget_.target(), *abi));
-                }
-                auto classified =
-                    callee.variadic
-                        ? classify_variadic_signature(
-                              *abi, arguments, results,
-                              callee.parameters.size(),
-                              subtarget_.enabled_features())
-                        : classify_signature(*abi, arguments, results,
-                                             subtarget_.enabled_features());
+                auto classified = classify_signature_layout(
+                    hir_, subtarget_, callee, *abi, result.call_argument_types);
                 // Placing an argument writes its planned register.
                 if (classified && entity) {
                     apply_dynamic_plan(hir_, *entity, classified.layout);

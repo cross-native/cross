@@ -770,6 +770,7 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
     result.elf_machine = mips::em_mips;
     result.linker = &mips::make_linker_target;
     result.round_overaligned_locals = true;
+    result.supports_manual_variadic_parameters = true;
     return result;
 }
 

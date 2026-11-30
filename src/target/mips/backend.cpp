@@ -11,6 +11,7 @@
 #include "target/backend.hpp"
 #include "target/mips/bit_operations.hpp"
 #include "target/mips/features.hpp"
+#include "target/mips/function_plan.hpp"
 #include "target/mips/instructions.hpp"
 #include "target/mips/machine_description.hpp"
 #include "target/mips/native_backend.hpp"
@@ -337,8 +338,14 @@ public:
                         "compilation ABI; mixed address models are not "
                         "supported");
             }
-            // A naked body writes its result register itself; managed
-            // functions have no manual MIPS endpoints yet.
+            if (function.variadic && !function.naked && hir::manual_interface(function)) {
+                const auto signature = hir::call_signature(hir_module, function.id, std::nullopt);
+                if (const auto* abi = find_abi(subtarget.target(), function.abi)) {
+                    (void)detail::classify_signature_layout(hir_module, subtarget, *signature,
+                        *abi, {}, &diagnostics, function.location);
+                }
+            }
+            // A naked body writes its result register itself.
             if (function.result_location && function.naked) {
                 const auto* view = find_register(subtarget.target(),
                                                  *function.result_location);
@@ -358,7 +365,8 @@ public:
                         "a naked MIPS result location must name one "
                         "register that carries the result type");
                 }
-            } else if (function.result_location) {
+            } else if (function.result_location && *function.result_location != "auto" &&
+                       !function.variadic) {
                 diagnostics.error(
                     function.location,
                     "manual MIPS result endpoints are not implemented yet; use a registered ABI");
@@ -381,7 +389,7 @@ public:
                 }
                 if (parameter.physical_location &&
                     *parameter.physical_location != "auto" &&
-                    !function.naked) {
+                    !function.naked && !function.variadic) {
                     diagnostics.error(
                         parameter.location,
                         "manual MIPS parameter endpoints are not implemented yet; use [[abi(...)]]");
@@ -480,7 +488,13 @@ public:
                 const auto manual = [](const std::optional<std::string>& location) {
                     return location && *location != "auto";
                 };
-                if (signature &&
+                if (signature && signature->variadic && hir::manual_interface(*signature)) {
+                    if (const auto* abi = find_abi(subtarget.target(), signature->abi)) {
+                        (void)detail::classify_signature_layout(hir_module, subtarget, *signature,
+                            *abi, {}, &diagnostics, value.location);
+                    }
+                }
+                if (signature && !signature->variadic &&
                     (manual(signature->result_location) ||
                      std::any_of(signature->parameters.begin(),
                                  signature->parameters.end(),

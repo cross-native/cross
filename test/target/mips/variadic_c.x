@@ -32,7 +32,14 @@ global f64 double_value(in u32 k) {
 }
 #endif
 
-global u32 c_check(in const u8 *format, ...);
+#if MANUAL_VARIADIC
+#define FIXED_ARG "a0"
+#define FIXED_RESULT -> "v0"
+#else
+#define FIXED_ARG
+#define FIXED_RESULT
+#endif
+global u32 c_check(in const u8 *format FIXED_ARG, ...) FIXED_RESULT;
 global u32 c_calls_cross();
 
 #if RECORD
@@ -142,7 +149,7 @@ global u32 walk(in const u8 *format, in void *arguments) {
 
 // One named pointer: the first unnamed argument takes the second register.
 [[runtime_only, noinline, LIST_STATES]]
-global u32 cross_walk(in const u8 *format, ...) {
+global u32 cross_walk(in const u8 *format FIXED_ARG, ...) FIXED_RESULT {
     return walk(format, LIST_ARGUMENT);
 }
 
@@ -196,6 +203,30 @@ global u32 cross_after_double(in f64 first, in const u8 *format, ...) {
 }
 #endif
 
+#if MANUAL_VARIADIC
+// The first integer slot is still consumed. The unnamed values begin in
+// a2 because the automatic second named argument still consumes a1.
+[[runtime_only, noinline, LIST_STATES]]
+global u32 relocated(in const u8 *format "v0", in u32 tag, ...) -> "v1" {
+    if (tag != 59u32) return 1u32;
+    return walk(format, LIST_ARGUMENT);
+}
+
+typedef u32 (*relocated_reader)(in const u8 *format "v0", in u32 tag, ...) -> "v1";
+
+[[runtime_only, noinline]]
+static u32 indirect_relocated(in relocated_reader reader, in i32 a, in i64 b) {
+    return reader("il", 59u32, a, b);
+}
+
+[[runtime_only, noinline, LIST_STATES]]
+global u32 manual_stack(in const u8 *format, u32 a, u32 b, u32 c, u32 d, u32 e,
+                       u32 f, u32 g, u32 tag "stack+0", ...) -> "stack+0" {
+    if (tag != 91u32) return 5u32;
+    return walk(format, LIST_ARGUMENT);
+}
+#endif
+
 // Each check is one line: a macro invocation cannot span lines.
 #define EXPECT(site, call) status = (call); if (status != 0u32) return (site) * 1000u32 + status
 #define STACKED 1i64, 2i64, 3i64, 4i64, 5i64, 6i64, 7i64, -8i64
@@ -218,6 +249,11 @@ global u32 variadic_entry() {
     }
     u32 status = 0u32;
     EXPECT(1u32, c_check(""));
+#if MANUAL_VARIADIC
+    EXPECT(20u32, relocated("il", 59u32, w[1], l[2]));
+    EXPECT(21u32, indirect_relocated(relocated, w[1], l[2]));
+    EXPECT(22u32, manual_stack("i", 1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 91u32, w[1]));
+#endif
     EXPECT(2u32, c_check("iiiiiiiiii", w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10]));
     EXPECT(3u32, c_check("ilblilil", w[1], l[2], (i8)b[3], l[4], w[5], l[6], w[7], l[8]));
     EXPECT(4u32, cross_walk(""));

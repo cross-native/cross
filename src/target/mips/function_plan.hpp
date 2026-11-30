@@ -185,7 +185,8 @@ std::uint16_t kept_register_bits(const hir::Module& module, const Subtarget& sub
 SignatureClassificationResult classify_signature_layout(
     const hir::Module& module, const Subtarget& subtarget,
     const hir::FunctionSignature& entity, const AbiEntry& abi,
-    std::span<const hir::TypeId> actual_types = {});
+    std::span<const hir::TypeId> actual_types = {},
+    Diagnostics* diagnostics = nullptr, SourceLocation location = {});
 std::optional<SignatureLayout> naked_signature_layout(
     const hir::Module& module, const Subtarget& subtarget,
     const AbiEntry& abi, const hir::FunctionSignature& signature);

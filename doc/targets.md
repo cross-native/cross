@@ -769,13 +769,21 @@ Supported: integer and pointer operations, 64-bit integers on 32-bit CPUs,
 under every ABI, function pointers, variable-length arrays, computed goto,
 `$::patch` values, LL/SC atomics, variadic functions, `-mabicalls` code,
 thread-local storage, the machine-instruction built-ins below, and naked
-functions. Not supported: vectors, register locations outside naked
-functions, MIPS16, microMIPS, and the Allegrex VFPU. They are diagnosed when
-used. A `[[musttail]]` call may pass arguments in registers and reuse the
+functions. Register endpoints are available on naked functions and on
+variadic scalar interfaces. Vectors, MIPS16, microMIPS, and the Allegrex
+VFPU are diagnosed. A `[[musttail]]` call may pass arguments in registers and reuse the
 caller’s incoming area for stack arguments. Its result pieces, including
 those of 128-bit integers, must agree at both boundaries. The callee is
 nonvariadic, the caller leaves variadic state unbound, and both functions
 use only `in` parameters.
+
+Manual register and stack locations on named scalar arguments and
+results of a variadic MIPS interface overlay the ABI's automatic
+placement. Named arguments still consume their original ABI slots.
+Manual inputs must leave the unnamed argument registers and count
+register available. Manual stack locations fit within the named argument
+area. A manual result register must be one that the interface permits
+the callee to clobber.
 
 Machine-instruction built-ins. Every instruction of the table
 `model/mips_instructions.xm` is a built-in named after its mnemonic, with `_`
