@@ -4716,7 +4716,8 @@ private:
     mir::ValueId vector_bits(mir::ValueId id) const {
         while (value(id).kind == mir::ValueKind::Cast && value(id).cast == mir::CastOperation::Reinterpret) {
             const auto from = value(id).operands.front();
-            if (!is_vector(hir_, value(from).type) || bits_of(from) != bits_of(id)) break;
+            if (!is_vector(hir_, value(from).type) || bits_of(from) != bits_of(id) ||
+                hir_.type(value(from).type).lanes != hir_.type(value(id).type).lanes) break;
             id = from;
         }
         return id;
@@ -4729,6 +4730,8 @@ private:
         if (!options_.machine_combine ||
             (item.binary != BinaryOperation::BitOr && item.binary != BinaryOperation::BitXor)) return false;
         const auto select = [&](mir::ValueId mask, mir::ValueId truth, mir::ValueId falsity) {
+            for (const auto input : {mask, truth, falsity})
+                if (!held(input) || claimed(input) || reduced_.contains(input.value)) return false;
             define(Opcode::VectorSelect, reg(item.id), {reg(mask), reg(truth), reg(falsity)}, {shape.bytes()});
             return true;
         };

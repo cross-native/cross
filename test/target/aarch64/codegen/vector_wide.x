@@ -17,6 +17,20 @@ typedef i32 int1 [[ext_vector_type(1)]];
 [[noinline]] global double1 double_op(in double1 a, in double1 b) { return a / b; }
 [[abi("aapcs64"), noinline]] global int1 convert_one(in double1 a) { return a; }
 
+// Keep all three sources live past a multi-register blend.
+[[noinline]] global words blend_words(in words m, in words a, in words b, in words *keep) {
+    words result = b ^ ((a ^ b) & m);
+    *keep = (a + b) ^ m;
+    return result;
+}
+[[noinline]] global int1 one_mask(in double1 a, in double1 b) {
+    return a <= b;
+}
+[[noinline]] global int1 one_phi(in int1 v, in int1 scale, in u32 n) {
+    for (u32 i = 0; i < n; ++i) v = v * scale;
+    return v;
+}
+
 typedef u16 halves [[vector_size(32)]];
 typedef f64 doubles [[vector_size(64)]];
 typedef u32 batch [[vector_size(128)]];
@@ -119,6 +133,15 @@ global volatile words saved;
         double1 double_result = double_op((double1)-17.0f64, (double1)2.0f64);
         int1 integral = convert_one(double_result);
         if (byte_result[0] != 25 || double_result[0] != -8.5f64 || integral[0] != -8) return 13;
+        int1 mask = one_mask(double_result, (double1)0.0f64);
+        int1 power = one_phi(integral, (int1)-3, 3);
+        if (mask[0] != -1 || power[0] != 216) return 15;
+        words keep;
+        words blended = blend_words(result, x, y, &keep);
+        for (u32 i = 0; i < 16; ++i) {
+            if (blended[i] != ((x[i] & result[i]) | (y[i] & ~result[i]))) return 16;
+            if (keep[i] != ((x[i] + y[i]) ^ result[i])) return 17;
+        }
         return c_check();
     }
 }

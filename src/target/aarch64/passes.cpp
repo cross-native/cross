@@ -38,12 +38,6 @@ bool virtual_register(const Register& value) {
     return value.kind == machine::RegisterKind::Virtual;
 }
 
-bool reads_flags(const Instruction& instruction) {
-    return std::any_of(instruction.uses.begin(), instruction.uses.end(), [](const Register& use) {
-        return use.kind == machine::RegisterKind::Physical && use.id == flags;
-    });
-}
-
 // A register-to-register copy without memory or other effects.
 bool plain_copy(const Instruction& instruction) {
     return instruction.kind == machine::InstructionKind::Copy && instruction.defs.size() == 1 &&
@@ -323,12 +317,12 @@ bool eliminate_redundant_extensions(machine::Function& function) {
     return changed;
 }
 
-// Pure operations that read no flags: the flags an equal operation reads
-// may differ.
 bool redundant_candidate(const Instruction& instruction) {
     const auto opcode = decode_opcode(instruction.opcode);
+    // A physical input, including a call result or NZCV, can be redefined
+    // between otherwise identical instructions in the same block.
     return opcode != Opcode::Phi && opcode != Opcode::AtomicRmw && instruction.clobbers.empty() &&
-           !reads_flags(instruction);
+           std::ranges::all_of(instruction.uses, virtual_register);
 }
 
 bool plain_load(const Instruction& instruction) {
