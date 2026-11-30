@@ -174,6 +174,9 @@ bool SourceManager::regular_file(const std::filesystem::path& path) {
 
 SourceFile* SourceManager::load(const std::filesystem::path& path,
                                 std::string& error) {
+    const auto& key = identity(path);
+    if (const auto found = loaded_.find(key); found != loaded_.end())
+        return store(std::make_unique<SourceFile>(path, found->second->text));
     std::ifstream input(path, std::ios::binary);
     if (!input) {
         error = "cannot open input file '" + path.string() + "'";
@@ -185,7 +188,9 @@ SourceFile* SourceManager::load(const std::filesystem::path& path,
         error = "cannot read input file '" + path.string() + "'";
         return nullptr;
     }
-    return store(std::make_unique<SourceFile>(path, buffer.str()));
+    auto* file = store(std::make_unique<SourceFile>(path, buffer.str()));
+    loaded_.emplace(key, file);
+    return file;
 }
 
 const SourceFile* SourceManager::line_filename(const std::string& name) {

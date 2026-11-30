@@ -395,6 +395,9 @@ private:
     std::unordered_map<std::string, const SourceFile*> line_filenames_;
     std::unordered_map<std::string, std::string> identities_;
     std::unordered_map<std::string, bool> regular_files_;
+    // The first load of each file by identity: a header included again
+    // gets its own SourceFile without opening the file again.
+    std::unordered_map<std::string, const SourceFile*> loaded_;
     std::uint64_t next_expansion_{};
 };
 
