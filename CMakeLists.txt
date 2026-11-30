@@ -2150,6 +2150,29 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.delay_slots;profile.o32;isa.vr4300;endian.big;opt.O1"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    add_test(NAME cross_mips_late_delay_slot_codegen
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/late_delay_slot.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-late-delay-slot
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/late_delay_slot.cmake")
+    set_tests_properties(cross_mips_late_delay_slot_codegen PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.optimization;feature.delay_slots;profile.o32;isa.vr4300;isa.mips32r6;endian.big;opt.O2")
+    foreach(tune vr4300 mips3)
+        set(name cross_mips_late_delay_slot_runtime_${tune})
+        add_test(NAME ${name}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/late_delay_slot.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-late-delay-slot-${tune}
+                -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=b -DMIPS_SINGLE_CASE=ON
+                -DEXPECTED=P "-DCC_FLAGS=-mtune=${tune};-mfix4300;-fno-reorder-blocks;-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.delay_slots;profile.o32;isa.vr4300;endian.big;opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     # Multiplies, multiply-highs, divisions, and remainders whose HI and LO
     # reads scheduling separates from their starts, at every level on
     # VR4300 (both byte orders), R3000, MIPS32r2, and n64.

@@ -852,6 +852,13 @@ unsigned load_gap(const Subtarget& subtarget, const machine::Instruction& load,
                                  ? 1U : 2U) - 1U;
 }
 
+Instruction multiply_start_word(const Subtarget& subtarget, const machine::Instruction& value) {
+    const bool wide = value.uses.front().mode.bits == 64 &&
+        subtarget.has_feature(Feature::Mips3);
+    if (value.opcode == Opcode::MultuStart) return wide ? Instruction::Dmultu : Instruction::Multu;
+    return wide ? Instruction::Dmult : Instruction::Mult;
+}
+
 
 PhysicalSet register_units(const Subtarget& subtarget, const machine::Function& function,
                            machine::Register value) {
@@ -16886,11 +16893,9 @@ private:
             return sum({wide ? I::Ddiv : I::Div, I::Mflo});
         // A split writer makes HI/LO available to a separate read.
         case Opcode::MulStart:
-            return sum({operands_wide(instruction) ? I::Dmult : I::Mult}) +
-                (split_writer_only ? 0U : sum({I::Mflo}));
         case Opcode::MultuStart:
-            return sum({operands_wide(instruction) ? I::Dmultu : I::Multu}) +
-                (split_writer_only ? 0U : sum({I::Mfhi}));
+            return sum({multiply_start_word(subtarget_, instruction)}) +
+                (split_writer_only ? 0U : sum({opcode == Opcode::MulStart ? I::Mflo : I::Mfhi}));
         case Opcode::DivStart:
             return sum({operands_wide(instruction) ? I::Ddiv : I::Div}) +
                 (split_writer_only ? 0U : sum({I::Mflo}));
@@ -17009,9 +17014,8 @@ private:
             }
             return issue(wide ? I::Dmult : I::Mult);
         case Opcode::MulStart:
-            return issue(operands_wide(instruction) ? I::Dmult : I::Mult);
         case Opcode::MultuStart:
-            return issue(operands_wide(instruction) ? I::Dmultu : I::Multu);
+            return issue(multiply_start_word(subtarget_, instruction));
         case Opcode::DivStart:
             return issue(operands_wide(instruction) ? I::Ddiv : I::Div);
         case Opcode::DivuStart:

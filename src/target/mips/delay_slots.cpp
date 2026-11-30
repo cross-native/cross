@@ -1703,14 +1703,16 @@ bool FunctionPlanner::speculative_delay_instruction(
 }
 
 // A conditional branch whose delay slot nothing else fills runs the
-// first operation of the block it falls through to, when that block
-// has no other predecessor and the operation's result is dead on the
-// taken edge. A branch-likely slot planned for the taken edge yields
-// only when that edge leaves the branch's loop and the fallthrough
-// stays in it.
+// first eligible operation of its uniquely entered fallthrough, or
+// searches past an ineligible head for a profitable independent donor.
+// The result must be dead on the taken edge. Keep a taken-edge slot
+// unless that edge leaves the loop and the fallthrough stays in it.
 void FunctionPlanner::plan_fallthrough_delays(const machine::Function& function, SlotPlanning& slots) {
     slots.fallthrough.clear();
     if (!options_.delayed_branch || plan_.live_in.empty()) return;
+    // An empty Release 6 slot can disappear with a compact branch.
+    const bool extend = options_.schedule_insns2 &&
+        options_.optimize_for == OptimizationGoal::Speed && !release6(subtarget_);
     const auto depths = native::loop_depths(function);
     for (const auto& block : function.blocks) {
         if (block.instructions.empty() ||
@@ -1738,11 +1740,13 @@ void FunctionPlanner::plan_fallthrough_delays(const machine::Function& function,
         const auto taken = *next == yes->target ? no->target
                                                 : yes->target;
         const auto* fallthrough = find_block(function, *next);
+        const bool prologue = function.frame.prologue_block == *next;
         if (!fallthrough || fallthrough->predecessors.size() != 1 ||
             fallthrough->id == function.entry ||
-            function.frame.prologue_block == fallthrough->id ||
             labeled_block(function, fallthrough->id) ||
-            plan_.framed[block.id.value] != plan_.framed[fallthrough->id.value] ||
+            (prologue ? !extend || plan_.pinned_frame ||
+                            function.frame.program->target_stack_effects
+                      : plan_.framed[block.id.value] != plan_.framed[next->value]) ||
             edge_has_phi_copies(function, block.id, *next) ||
             edge_has_phi_copies(function, block.id, taken)) {
             continue;
@@ -1761,20 +1765,54 @@ void FunctionPlanner::plan_fallthrough_delays(const machine::Function& function,
         }
         const auto own = scan_local_slot(function, *fallthrough);
         const auto given = given_delay_instruction(slots, fallthrough->id);
-        const auto live_taken = live_on_edge(function, block.id, taken);
-        // The first operation, or a later one that may run before the
-        // operations ahead of it.
+        auto live_taken = live_on_edge(function, block.id, taken);
+        if (prologue) {
+            // A return that bypasses the frame also bypasses its restores.
+            live_taken.set(29).set(31);
+            for (const auto& op : function.frame.program->prologue) {
+                if (op.opcode != Opcode::FrameSave) continue;
+                for (const auto& transfer : op.frame_effect->transfers) {
+                    live_taken |= physical_registers(function, transfer.reg);
+                }
+            }
+            for (const auto& component : function.frame.components) {
+                live_taken |= physical_registers(function, component.saved);
+            }
+        }
+        const auto issue = [&](LoadTiming& timing, const machine::Instruction& op) {
+            if (no_output_prefix(function, op)) return;
+            timing.issue(&op, true);
+            if (op.kind == machine::InstructionKind::Call) {
+                timing.issue(op.delay_slot.get(), true);
+                timing.enter_callee(op);
+            }
+        };
+        std::optional<LoadTiming> at_branch;
+        unsigned baseline = 0;
+        const auto finish = [&](LoadTiming timing, std::size_t skip) {
+            for (std::size_t i = 0; i < instructions.size(); ++i) {
+                if (i != skip) issue(timing, instructions[i]);
+            }
+            return timing.cycles();
+        };
+        const auto probability = edge_probability(plan_.profile_edges, block, *next);
+        double best = 0;
         for (auto index = first; index + 1 < instructions.size();
              ++index) {
             const auto& candidate = instructions[index];
             if (!speculative_delay_instruction(function, candidate) ||
                 (split_hilo_start(decode_opcode(candidate.opcode)) &&
                  !hilo_writer_fits_slot(function, block.id)) ||
-                (physical_registers(function, candidate.defs.front()) &
-                 live_taken).any() ||
-                (index > first &&
-                 !may_lead(function, instructions, first, index)) ||
-                !profitable_edge_fill(function, block, *next, *fallthrough, index)) {
+                (physical_registers(function, candidate.defs.front()) & live_taken).any()) {
+                continue;
+            }
+            const bool existing = !prologue &&
+                (index == first || may_lead(function, instructions, first, index)) &&
+                profitable_edge_fill(function, block, *next, *fallthrough, index);
+            if (!existing &&
+                (!extend || index == first || no_output_prefix(function, candidate) ||
+                 (register_units(subtarget_, function, candidate.clobbers) & live_taken).any() ||
+                 !may_lead(function, instructions, first, index, true))) {
                 continue;
             }
             // The operation may already fill the fallthrough block's
@@ -1794,9 +1832,28 @@ void FunctionPlanner::plan_fallthrough_delays(const machine::Function& function,
                     index) {
                 continue;
             }
-            slots.fallthrough.emplace(block.id.value,
-                                        FallthroughDelay{*next, index});
-            break;
+            if (existing) {
+                slots.fallthrough.insert_or_assign(block.id.value, FallthroughDelay{*next, index});
+                break;
+            }
+            if (!at_branch) {
+                at_branch.emplace(subtarget_, function);
+                for (const auto& op : block.instructions) issue(*at_branch, op);
+                auto empty = *at_branch;
+                empty.issue();
+                baseline = finish(empty, instructions.size());
+            }
+            auto filled = *at_branch;
+            filled.issue(&candidate, true);
+            const auto donor_cycles = finish(filled, index);
+            if (donor_cycles > baseline) continue;
+            const auto taken_cycles = filled.cycles() - at_branch->cycles() - 1;
+            const auto cost = (1 - probability) * taken_cycles -
+                probability * (baseline - donor_cycles);
+            if (cost < best) {
+                best = cost;
+                slots.fallthrough.insert_or_assign(block.id.value, FallthroughDelay{*next, index});
+            }
         }
     }
 }

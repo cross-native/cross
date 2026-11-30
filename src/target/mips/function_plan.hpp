@@ -219,6 +219,7 @@ std::optional<std::string_view> assigned_gpr(
     machine::Register value);
 bool split_hilo_start(Opcode opcode);
 bool split_hilo_read(Opcode opcode);
+Instruction multiply_start_word(const Subtarget& subtarget, const machine::Instruction& value);
 std::string_view integer_word_mnemonic(Opcode opcode);
 Opcode invert_branch(Opcode opcode);
 const ModelInstruction& registry_entry(const TargetInfo& target, const InstructionEntry& form);
@@ -246,7 +247,7 @@ public:
         return ready - cycle_;
     }
 
-    void issue(const machine::Instruction* value = nullptr) {
+    void issue(const machine::Instruction* value = nullptr, bool price_multiply = false) {
         if (!value) {
             ++cycle_;
             return;
@@ -261,12 +262,24 @@ public:
             if (value->kind != machine::InstructionKind::Call)
                 for (const auto reg : value->clobbers) write(reg, cycle_);
         }
+        unsigned issue_cycles = 1;
+        if (price_multiply) {
+            const auto opcode = decode_opcode(value->opcode);
+            if (opcode == Opcode::MulStart || opcode == Opcode::MultuStart) {
+                const auto cost = subtarget_.instruction_cost(multiply_start_word(subtarget_, *value));
+                issue_cycles = std::max(1U, cost.issue);
+                hilo_ready_ = cycle_ + cost.latency;
+            } else if (split_hilo_read(opcode) && cycle_ < hilo_ready_) {
+                stalls_ += hilo_ready_ - cycle_;
+                cycle_ = hilo_ready_;
+            }
+        }
         const auto gap = value->opcode == Opcode::FloatCondition
             ? condition_latency(subtarget_, *value) - 1
             : load_gap(subtarget_, *value, &function_);
         if (gap || cycle_ < last_ready_)
             for (const auto reg : value->defs) write(reg, cycle_ + gap + 1);
-        ++cycle_;
+        cycle_ += issue_cycles;
     }
 
     void enter_callee(const machine::Instruction& call) {
@@ -297,6 +310,7 @@ private:
     std::array<unsigned, PhysicalSet{}.size()> ready_{};
     unsigned cycle_{};
     unsigned last_ready_{};
+    unsigned hilo_ready_{};
     unsigned stalls_{};
 };
 
@@ -803,7 +817,8 @@ private:
     bool forwardable_arm(const machine::Function& function, machine::BlockId to) const;
     bool may_lead(const machine::Function& function,
                   const std::vector<machine::Instruction>& instructions,
-                  std::size_t first, std::size_t candidate) const;
+                  std::size_t first, std::size_t candidate,
+                  bool speculative = false) const;
     bool profitable_edge_fill(const machine::Function& function,
                               const machine::Block& source, machine::BlockId edge,
                               const machine::Block& target, std::size_t candidate) const;

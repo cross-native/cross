@@ -155,12 +155,11 @@ bool FunctionPlanner::forwardable_arm(const machine::Function& function, machine
 
 // Whether `instructions[candidate]` may run before the operations from
 // `first` up to it: it reads no register they write and writes none
-// they read or write, they neither store nor have side effects, a load
-// passes nothing that may trap, and it neither touches HI/LO nor
-// separates two operations whose NOP it saves.
+// they read or write, a load passes nothing that may trap, and removing
+// it leaves any required hazard separation in place.
 bool FunctionPlanner::may_lead(const machine::Function& function,
               const std::vector<machine::Instruction>& instructions,
-              std::size_t first, std::size_t candidate) const {
+              std::size_t first, std::size_t candidate, bool speculative) const {
     const auto registers = [&](const std::vector<machine::Register>& list) {
         PhysicalSet result;
         for (const auto& value : list) {
@@ -169,27 +168,56 @@ bool FunctionPlanner::may_lead(const machine::Function& function,
         return result;
     };
     const auto& value = instructions[candidate];
-    if (hilo_access(function, value) ||
-        (candidate > first && candidate + 1 < instructions.size() &&
-         separates_hazard(function, instructions[candidate - 1],
-                          instructions[candidate + 1]))) {
+    const auto opcode = decode_opcode(value.opcode);
+    const bool multiply = speculative &&
+        (opcode == Opcode::MulStart || opcode == Opcode::MultuStart);
+    if (hilo_access(function, value) && !multiply) {
         return false;
     }
+    if (candidate > first && candidate + 1 < instructions.size()) {
+        auto before = candidate - 1;
+        auto after = candidate + 1;
+        if (speculative) {
+            while (before > first && no_output_prefix(function, instructions[before])) --before;
+            while (after + 1 < instructions.size() && no_output_prefix(function, instructions[after])) ++after;
+        }
+        // A split writer doesn't open the MFHI/MFLO exclusion window.
+        const bool after_writer = speculative &&
+            split_hilo_start(decode_opcode(instructions[before].opcode)) &&
+            !hilo_access(function, instructions[after]);
+        if (!after_writer && separates_hazard(function, instructions[before], instructions[after])) {
+            return false;
+        }
+    }
     const auto reads = registers(value.uses);
-    const auto writes = registers(value.defs);
+    auto writes = registers(value.defs);
+    if (speculative) writes |= registers(value.clobbers);
     // An expansion can overwrite the low floating temporaries without
     // naming them in Machine IR. A frame result can also write the
     // very slot from which a prospective donor reloads.
-    const PhysicalSet floating_scratches{std::uint64_t{0x3f} << fpr_physical_base};
-    const bool touches_scratch = ((reads | writes) & floating_scratches).any();
+    PhysicalSet scratches{std::uint64_t{0x3f} << fpr_physical_base};
+    if (speculative) scratches.set(1); // $at
+    const bool touches_scratch = ((reads | writes) & scratches).any();
     for (auto passed = first; passed < candidate; ++passed) {
         const auto& other = instructions[passed];
+        if (speculative && no_output_prefix(function, other)) continue;
         const auto other_writes =
             registers(other.defs) | registers(other.clobbers);
+        // The fixed adjustment has explicit register effects. Saves
+        // and multiword frame sequences delimit the search.
+        const bool fixed_adjust = speculative && other.opcode == Opcode::FrameAdjust &&
+            std::in_range<std::int16_t>(other.frame_effect->stack_delta) &&
+            !value.may_load && opcode != Opcode::StackAddress;
+        const bool one_word_store = speculative && !value.may_load &&
+            (other.opcode == Opcode::PointerStore || other.opcode == Opcode::FpointerStore) &&
+            slot_store(function, other);
         if ((other.kind != machine::InstructionKind::Target &&
              other.kind != machine::InstructionKind::Copy) ||
-            other.has_side_effects || other.patch || other.may_store ||
-            (touches_scratch && !single_delay_slot_instruction(function, other)) ||
+            ((other.has_side_effects || other.may_store) && !fixed_adjust && !one_word_store) ||
+            other.patch ||
+            (multiply && hilo_access(function, other)) ||
+            (touches_scratch && !fixed_adjust && !one_word_store &&
+             !single_delay_slot_instruction(function, other)) ||
             (value.may_load && std::ranges::any_of(other.defs, [&](auto def) {
                 return def.kind == machine::RegisterKind::Virtual &&
                     !machine::storage_register(function, def.id);
