@@ -306,6 +306,7 @@ public:
         for (const auto& label : source.labels) {
             function.labels.push_back({label.label, {label.block.value}});
         }
+        expose_indirect_phi_edges();
         expand_atomics(function, subtarget_, options_, *abi_, diagnostics_);
         // Incoming registers are captured before any other entry code can
         // overwrite them.
@@ -5649,6 +5650,86 @@ private:
             return on_bit(left, bits - 1U, holds == Condition::Lt || holds == Condition::Le);
         }
         return false;
+    }
+
+    // A concrete label retains its address. Test the destinations that
+    // need PHI copies and give those edges to ordinary branch allocation.
+    void expose_indirect_phi_edges() {
+        using Id = machine::BlockId;
+        using Kind = machine::InstructionKind;
+        auto& function = result_.function;
+        const auto original = function.blocks.size();
+        const auto has_phi = [&](Id id) {
+            return std::ranges::any_of(function.blocks[id.value].instructions,
+                [](const auto& instruction) { return instruction.opcode == Opcode::Phi; });
+        };
+        for (std::uint32_t index = 0; index < original; ++index) {
+            auto& origin = function.blocks[index];
+            if (origin.instructions.empty() || origin.instructions.back().kind != Kind::IndirectBranch ||
+                std::ranges::none_of(origin.successors, has_phi)) continue;
+            auto jump = std::move(origin.instructions.back());
+            origin.instructions.pop_back();
+            const auto inputs = std::move(origin.successors);
+            const auto target_register = jump.uses.front();
+            const Id from{index};
+            auto predecessor = from;
+            std::vector<Id> leftover;
+            std::vector<Id> inserted;
+            const auto retarget_phi = [&](Id destination, Id replacement) {
+                auto& block = function.blocks[destination.value];
+                std::ranges::replace(block.predecessors, from, replacement);
+                for (auto& phi : block.instructions) {
+                    if (phi.opcode != Opcode::Phi) continue;
+                    for (auto& operand : phi.operands) {
+                        if (auto* edge = std::get_if<machine::BlockOperand>(&operand);
+                            edge && edge->target == from) edge->target = replacement;
+                    }
+                }
+            };
+            location_ = jump.location;
+            site_ = jump.inline_site;
+            for (const auto destination : inputs) {
+                if (!has_phi(destination)) {
+                    leftover.push_back(destination);
+                    continue;
+                }
+                block_ = &function.blocks[predecessor.value];
+                const Id next{static_cast<std::uint32_t>(function.blocks.size())};
+                const auto address = new_register(64);
+                auto label = target(Opcode::Adr);
+                label.defs = {address};
+                label.operands = {block_operand(destination.value)};
+                emit(std::move(label));
+                define(Opcode::Cmp, flags_register(), {target_register, address});
+                auto branch = jump;
+                branch.kind = Kind::ConditionalBranch;
+                branch.operands = {immediate_operand(static_cast<unsigned>(Condition::Eq)),
+                                   block_operand(destination.value), block_operand(next.value)};
+                branch.uses = {flags_register()};
+                emit(std::move(branch));
+                block_->successors = {destination, next};
+                retarget_phi(destination, predecessor);
+                machine::Block fallback;
+                fallback.id = next;
+                fallback.location = jump.location;
+                fallback.reachable = block_->reachable;
+                fallback.origins = block_->origins;
+                fallback.predecessors = {predecessor};
+                function.blocks.push_back(std::move(fallback));
+                inserted.push_back(next);
+                predecessor = next;
+            }
+            auto& fallback = function.blocks[predecessor.value];
+            jump.operands.resize(1);
+            for (const auto destination : leftover) {
+                jump.operands.push_back(block_operand(destination.value));
+                retarget_phi(destination, predecessor);
+            }
+            fallback.successors = std::move(leftover);
+            fallback.instructions.push_back(std::move(jump));
+            const auto at = std::ranges::find(function.layout, from);
+            function.layout.insert(at + 1, inserted.begin(), inserted.end());
+        }
     }
 
     void lower_terminator(const mir::ManagedTerminator& terminator) {
