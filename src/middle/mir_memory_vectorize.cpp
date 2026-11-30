@@ -621,6 +621,9 @@ bool vectorize_memory_loops(ManagedFunction& function, hir::Module& module,
         const auto& bound = function.values[pattern->bound.value];
         if (bound.kind == ValueKind::ConstantInteger && bound.integer_high == 0 &&
             bound.integer < lanes * 2) continue;
+        const auto bound_bits = integer_bits(module, bound.type);
+        if (bound_bits - known_leading_zeros(function, module, pattern->bound) <
+            static_cast<unsigned>(std::bit_width(lanes))) continue;
         const auto scalar_store = subtarget.memory_access_instructions(options, {element_bytes, element_bytes, true, false});
         const auto scalar_load = subtarget.memory_access_instructions(options, {element_bytes, element_bytes, false, false});
         const auto unit_load = subtarget.memory_access_instructions(options, {bytes, bytes, false, false});

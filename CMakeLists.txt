@@ -11159,6 +11159,25 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/selection_diagnostics.cmake")
     set_tests_properties(cross_mips_selection_diagnostics PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;isa.r3000;opt.O0;opt.O3")
+    add_test(NAME cross_aarch64_vector_limits
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
+            -DLD=$<TARGET_FILE:cross_ld>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/vector_limits.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-vector-limits
+            -P "${CMAKE_SOURCE_DIR}/test/middle/vector_limits.cmake")
+    set_tests_properties(cross_aarch64_vector_limits PROPERTIES
+        LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.vector;opt.O2")
+    add_test(NAME cross_x86_64_vector_limits
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/vector_limits.x
+            -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/x86-64-vector-limits
+            -DENTRY=test_main -DEXPECTED=0 "-DCC_FLAGS=-O2;-fno-eval-calls"
+            -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+    set_tests_properties(cross_x86_64_vector_limits PROPERTIES
+        LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.vector;opt.O2")
     # Stores into local unions and records that nothing observes.
     foreach(store_level O0 O1 O2 O3 Os)
         add_test(NAME cross_runtime_dead_local_stores_${store_level}

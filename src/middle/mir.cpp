@@ -13969,6 +13969,16 @@ void simplify_integer_operations(ManagedFunction& function,
     (void)fold_bitwise_constants(function, hir_module);
     for (auto& value : function.values) {
         replacements.rewrite(value);
+        if (value.kind == ValueKind::InsertElement) {
+            const auto& extract = function.values[value.operands[2].value];
+            if (extract.kind == ValueKind::ExtractElement &&
+                extract.operands[0] == value.operands[0] &&
+                extract.operands[1] == value.operands[1]) {
+                replacements.add(value.id, value.operands[0]);
+                removed.insert(value.id.value);
+            }
+            continue;
+        }
         // The negation of a negated `bool` is the `bool`.
         if (value.kind == ValueKind::Unary && value.unary == UnaryOperation::IsZero &&
             value.operands.size() == 1) {
@@ -26895,7 +26905,7 @@ bool vectorize_reduction_loop(
     const std::unordered_set<std::uint32_t>& required,
     const std::unordered_set<std::uint32_t>& narrowed,
     unsigned vector_bits,
-    std::size_t packed_length,
+    std::size_t packed_length, UInt128 trip_limit,
     const CompilerOptions& options) {
     const auto scalar_type =
         function.values[pattern.reduction.value].type;
@@ -26953,14 +26963,9 @@ bool vectorize_reduction_loop(
                    : !pattern.stores.empty() || packed_length > 4
                        ? memory_interleave : 4U)
         : 1U;
-    // A zero-based loop to a constant bound runs no vector step wider than
-    // that bound.
-    if (const auto trip = folded_integer_constant(function, hir_module,
-                                                  pattern.bound)) {
-        if (*trip < UInt128{lanes}) return false;
-        while (interleave > 1U && *trip < UInt128{lanes * interleave}) {
-            interleave /= 2U;
-        }
+    // Do not interleave more streams than one iteration can reach.
+    while (interleave > 1U && trip_limit < UInt128{lanes * interleave}) {
+        interleave /= 2U;
     }
     if (lanes > std::numeric_limits<unsigned>::max() / interleave) {
         return false;
@@ -28683,6 +28688,7 @@ struct ReductionVectorPlan {
     std::unordered_set<std::uint32_t> narrowed;
     unsigned width{};
     std::size_t packed_length{};
+    UInt128 trip_limit;
     [[nodiscard]] unsigned lanes(const ManagedFunction& function,
                                  const hir::Module& hir_module) const {
         return width / type_bits(hir_module,
@@ -28781,19 +28787,20 @@ std::optional<ReductionVectorPlan> plan_reduction_vectorization(
     const auto width =
         preferred_vector_bits(subtarget, options, floating, element_bits);
     if (width == 0) return std::nullopt;
-    // A zero-based loop to a constant bound needs at least one full vector.
-    if (const auto trip = folded_integer_constant(function, hir_module,
-                                                  pattern->bound);
-        trip && *trip < UInt128{width / element_bits}) {
-        return std::nullopt;
-    }
+    // A zero-based loop needs at least one full vector. The known-zero
+    // high bits bound the trip count even when the bound varies at runtime.
+    const auto bound_bits = type_bits(hir_module, function.values[pattern->bound.value].type);
+    const auto trip_limit = folded_integer_constant(function, hir_module, pattern->bound)
+        .value_or(mask_to(bit_not(UInt128{}),
+                         bound_bits - known_leading_zeros(function, hir_module, pattern->bound)));
+    if (trip_limit < UInt128{width / element_bits}) return std::nullopt;
     // Lanes computed one at a time cost more than the scalar loop.
     const auto packed_length = packed_operation_length(
         function, hir_module, *pattern, definitions, required, narrowed,
         width, subtarget);
     if (!packed_length) return std::nullopt;
     return ReductionVectorPlan{std::move(*pattern), std::move(required),
-                               std::move(narrowed), width, *packed_length};
+                               std::move(narrowed), width, *packed_length, trip_limit};
 }
 
 void vectorize_reduction_loops(ManagedFunction& function,
@@ -28809,7 +28816,7 @@ void vectorize_reduction_loops(ManagedFunction& function,
         if (!plan) continue;
         (void)vectorize_reduction_loop(
             function, hir_module, plan->pattern, definitions, plan->required,
-            plan->narrowed, plan->width, plan->packed_length, options);
+            plan->narrowed, plan->width, plan->packed_length, plan->trip_limit, options);
     }
 }
 
