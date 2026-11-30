@@ -4703,14 +4703,40 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
     const bool wide = as.object_.elf64;
     const bool big = as.object_.big_endian;
     StringTable strings;
+    // The embedded MIPS o32 ELF convention splits the symbol table after
+    // its named section symbols and uses separate string tables.
+    const bool mips_o32 = as.object_.machine == 8 && !wide && as.options_.traditional_format;
+    StringTable section_strings;
+    auto& names = mips_o32 ? section_strings : strings;
+    if (mips_o32) {
+        names.add(".symtab");
+        names.add(".strtab");
+        names.add(".shstrtab");
+    }
+    std::vector<std::size_t> sections(as.sections_.size());
+    std::iota(sections.begin(), sections.end(), 0);
+    const auto section_rank = [&](std::size_t i, bool symbols) {
+        const auto& name = as.sections_[i].name;
+        if (name == ".text") return 0;
+        if (name == ".data") return 1;
+        if (name == ".bss") return 2;
+        if (name == ".reginfo") return 4;
+        if (name == ".MIPS.abiflags") return 5;
+        if (name == ".pdr") return 6;
+        if (name == ".gnu.attributes") return 8;
+        return symbols ? 3 : 7;
+    };
+    if (mips_o32) std::stable_sort(sections.begin(), sections.end(), [&](auto a, auto b) {
+        return section_rank(a, false) < section_rank(b, false);
+    });
 
     // Section header indices: null, .strtab, then each section preceded by
     // its group and followed by its relocations, then .symtab.
     std::vector<std::uint32_t> section_index(as.sections_.size());
     std::vector<std::uint32_t> relocation_index(as.sections_.size());
     std::map<std::uint32_t, std::uint32_t> group_index;
-    std::uint32_t next = 2;
-    for (std::size_t index = 0; index < as.sections_.size(); ++index) {
+    std::uint32_t next = mips_o32 ? 1 : 2;
+    for (auto index : sections) {
         const auto& section = as.sections_[index];
         if (section.group && !group_index.contains(section.group->value)) {
             group_index[section.group->value] = next++;
@@ -4719,7 +4745,7 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
         if (!relocations[index].empty()) relocation_index[index] = next++;
     }
     const auto symtab_index = next;
-    if (symtab_index >= 0xff00) {
+    if (symtab_index + (mips_o32 ? 2 : 0) >= 0xff00) {
         as.error({}, "the object would have " + std::to_string(symtab_index + 1) +
                          " sections; ELF section indices beyond 65279 are not supported");
         return {};
@@ -4813,7 +4839,8 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
                 as.error(symbol.location, "size of symbol '" + symbol.name + "' is not absolute");
             }
         }
-        const auto name = symbol.type == elf::stt_section ? 0U : strings.add(symbol.name);
+        const auto name = symbol.type != elf::stt_section ? strings.add(symbol.name) :
+            mips_o32 ? strings.add(as.section(*symbol.section).name) : 0U;
         symbol_index[index] = count++;
         symbol_entry(name, resolved->value, size, static_cast<std::uint8_t>((binding << 4U) | type),
                      static_cast<std::uint8_t>(symbol.visibility | symbol.other), resolved->shndx);
@@ -4830,6 +4857,15 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
                 static_cast<std::uint16_t>(group_index[section.group->value]);
         }
     }
+    std::uint32_t first_global = 0;
+    if (mips_o32) {
+        auto ordered = sections;
+        std::stable_sort(ordered.begin(), ordered.end(), [&](auto a, auto b) {
+            return section_rank(a, true) < section_rank(b, true);
+        });
+        for (auto i : ordered) emit_symbol(as.sections_[i].symbol.value, elf::stb_local);
+        first_global = count;
+    }
     std::size_t file_cursor = 0;
     for (std::size_t index = 0; index < as.symbols_.size(); ++index) {
         const auto& symbol = as.symbols_[index];
@@ -4841,7 +4877,8 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
             continue;
         }
         if (symbol.type == elf::stt_section) {
-            include = symbol.used_in_relocation;
+            include = !mips_o32 && (symbol.used_in_relocation ||
+                (as.object_.machine == 8 && !as.options_.compiler_output));
         } else if (symbol.temporary) {
             include = symbol.used_in_relocation && symbol.defined() && local(symbol);
         } else {
@@ -4851,6 +4888,8 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
                 include = false;
             }
         }
+        if (mips_o32 && symbol.type != elf::stt_section && !local(symbol) && !symbol.temporary &&
+            (symbol.binding != Symbol::Binding::Unset || symbol.used_in_relocation)) include = true;
         if (!include) continue;
         for (; file_cursor < file_symbols.size() && file_symbol_order[file_cursor] <= index;
              ++file_cursor) {
@@ -4858,31 +4897,33 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
                          elf::stt_file, 0, shn_abs);
             ++count;
         }
-        emit_symbol(index, elf::stb_local);
+        emit_symbol(index, local(symbol) ? elf::stb_local :
+                    symbol.binding == Symbol::Binding::Weak ? elf::stb_weak : elf::stb_global);
     }
     for (; file_cursor < file_symbols.size(); ++file_cursor) {
         symbol_entry(strings.add(file_symbols[file_cursor]), 0, 0, elf::stt_file, 0, shn_abs);
         ++count;
     }
-    const auto first_global = count;
+    if (!mips_o32) first_global = count;
     for (std::size_t index = 0; index < as.symbols_.size(); ++index) {
         const auto& symbol = as.symbols_[index];
-        if (symbol.type == elf::stt_section || local(symbol)) continue;
+        if (mips_o32 || symbol.type == elf::stt_section || local(symbol)) continue;
         if (symbol.binding == Symbol::Binding::Unset && !symbol.used_in_relocation) continue;
         if (symbol.temporary) continue;
         emit_symbol(index, symbol.binding == Symbol::Binding::Weak ? elf::stb_weak : elf::stb_global);
     }
 
-    std::vector<ElfSection> output(symtab_index);
-    auto& strtab = output[0];
+    const auto strtab_index = mips_o32 ? symtab_index + 1 : 1;
+    std::vector<ElfSection> output(symtab_index + (mips_o32 ? 2 : 0));
+    auto& strtab = output[strtab_index - 1];
     strtab.type = elf::sht_strtab;
-    for (std::size_t index = 0; index < as.sections_.size(); ++index) {
+    for (auto index : sections) {
         const auto& section = as.sections_[index];
         if (section.group && group_index[section.group->value] != 0) {
             auto& group = output[group_index[section.group->value] - 1];
             if (group.type != elf::sht_group) {
                 group.type = elf::sht_group;
-                group.name = strings.add(".group");
+                group.name = names.add(".group");
                 group.alignment = 4;
                 group.entry_size = 4;
                 group.link = symtab_index;
@@ -4897,7 +4938,7 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
             group.data.insert(group.data.end(), words.data().begin(), words.data().end());
         }
         auto& entry = output[section_index[index] - 1];
-        entry.name = strings.add(section.name);
+        entry.name = names.add(section.name);
         entry.type = section.type;
         entry.flags = section.flags;
         entry.alignment = section.alignment;
@@ -4917,7 +4958,7 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
         if (relocation_index[index] == 0) continue;
         if (!as.object_.rela) as.target_.order_relocations(as, entry.data, relocations[index]);
         auto& rel = output[relocation_index[index] - 1];
-        rel.name = strings.add((as.object_.rela ? ".rela" : ".rel") + section.name);
+        rel.name = names.add((as.object_.rela ? ".rela" : ".rel") + section.name);
         rel.type = as.object_.rela ? elf::sht_rela : elf::sht_rel;
         // LLVM MC marks a group member's relocations SHF_GROUP only.
         rel.flags = section.group ? elf::shf_group : elf::shf_info_link;
@@ -4949,14 +4990,44 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
         rel.data = std::move(entries.data());
     }
     auto& symtab_section = output[symtab_index - 1];
-    symtab_section.name = strings.add(".symtab");
+    symtab_section.name = names.add(".symtab");
     symtab_section.type = elf::sht_symtab;
     symtab_section.alignment = wide ? 8 : 4;
     symtab_section.entry_size = wide ? 24 : 16;
-    symtab_section.link = 1;
+    symtab_section.link = strtab_index;
     symtab_section.info = first_global;
     symtab_section.data = std::move(symtab.data());
-    strtab.name = strings.add(".strtab");
+    strtab.name = names.add(".strtab");
+    if (mips_o32) {
+        const auto offsets = strings.merge_suffixes();
+        auto bytes = std::span(symtab_section.data);
+        for (std::size_t i = 0; i < bytes.size(); i += 16) {
+            auto field = bytes.subspan(i, 4);
+            as.write_integer(field, offsets.at(static_cast<std::uint32_t>(as.read_integer(field))));
+        }
+        auto& shstrtab = output.back();
+        shstrtab.type = elf::sht_strtab;
+        shstrtab.name = names.add(".shstrtab");
+        const auto section_offsets = names.merge_suffixes();
+        for (auto& section : output) section.name = section_offsets.at(section.name);
+        shstrtab.data = names.data();
+        strtab.data = strings.data();
+        // BFD packs input contents first, symbol tables next, relocations
+        // next, and section names last. File alignment is at most a word.
+        std::uint64_t offset = 52;
+        auto place = [&](ElfSection& section) {
+            const auto align = std::min<std::uint64_t>(section.alignment, 4);
+            if (align > 1) offset = (offset + align - 1) & ~(align - 1);
+            section.offset = offset;
+            if (section.type != elf::sht_nobits) offset += section.data.size();
+        };
+        for (auto& section : output) {
+            if (section.type != elf::sht_rel && &section != &shstrtab) place(section);
+        }
+        for (auto& section : output) if (section.type == elf::sht_rel) place(section);
+        place(shstrtab);
+        return write_elf(as.object_, as.target_.elf_flags(), output, symtab_index + 2);
+    }
     strtab.data = strings.data();
     return write_elf(as.object_, as.target_.elf_flags(), output, 1);
 }

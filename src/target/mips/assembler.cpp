@@ -16,6 +16,7 @@
 #include <functional>
 #include <limits>
 #include <list>
+#include <map>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -626,6 +627,7 @@ public:
     MipsTarget(const Model& model, const Subtarget& subtarget, const assembler::Options& options)
         : model_(model), subtarget_(subtarget), optimize_(options.optimize),
           small_data_limit_(options.small_data_limit.value_or(8)), explicit_limit_(options.small_data_limit.has_value()) {
+        trap_ = options.mips_trap;
         file_.architecture = model.architecture;
         file_.gp64 = model.gp64;
         file_.fpr = model.fpr_mode;
@@ -970,6 +972,10 @@ private:
     // GNU as's SVR4 PIC forms of `j` and `jal` to a symbol.
     void pic_jump(Assembler& as, bool call, Statement& statement);
 
+    void divide_macro(Assembler&, Statement&, std::string_view);
+    void address_macro(Assembler&, const Form*, std::vector<OperandValue>, bool pair = false);
+    void gnu_attribute(Assembler&, Statement&);
+    bool small_symbol(const Assembler&, const assembler::Symbol&) const;
     void expand_short_memory(Assembler& as, const Form& form, std::vector<OperandValue>& values);
     void pic_la(Assembler& as, Statement& statement, bool doubleword);
     void pic_address(Assembler& as, unsigned dest, unsigned base, ExpressionId address,
@@ -1029,8 +1035,13 @@ private:
         assembler::SectionId section;
         std::uint32_t short_form;
         std::uint32_t long_form;
+        std::optional<SourceLocation> macro_warning{};
+        bool short_multiple{};
     };
     std::vector<SmallAddress> small_addresses_;
+    bool trap_{};
+    std::map<unsigned, std::vector<std::uint8_t>> attributes_;
+    std::optional<unsigned> attribute_fp_;
     bool nan2008_{};
     // Code or a .set directive appeared, after which .module may not.
     bool started_{};
@@ -1977,6 +1988,13 @@ bool MipsTarget::parse_operand(Assembler& as, Cursor& cursor, const ModelInstruc
             value.value = *parsed;
             return true;
         }
+        if (model_.gnu && cursor.peek() == '%') {
+            const auto offset = immediate(as, cursor);
+            if (!offset) return false;
+            value.expression = offset->expression;
+            value.fixup = PendingFixup{*offset->relocation, offset->expression, offset->location};
+            return true;
+        }
         const auto parsed = as.parse_expression(cursor);
         if (!parsed) return false;
         value.expression = *parsed;
@@ -1984,8 +2002,9 @@ bool MipsTarget::parse_operand(Assembler& as, Cursor& cursor, const ModelInstruc
     }
     case OperandTypeId::Memory: {
         if (cursor.rest().starts_with("($")) {
+            value.expression = as.constant(0, value.location);
             cursor.consume("(");
-        } else if (operand.type.relocated_bits == 0) {
+        } else if (operand.type.relocated_bits == 0 || (model_.gnu && operand.type.relocated_bits == 16)) {
             const auto offset = immediate(as, cursor);
             if (!offset) return false;
             value.expression = offset->expression;
@@ -2008,7 +2027,8 @@ bool MipsTarget::parse_operand(Assembler& as, Cursor& cursor, const ModelInstruc
                     *constant = static_cast<std::int32_t>(*constant);
                 value.value = *constant;
             }
-            value.address_macro = !constant || value.fixup || value.value < operand.type.offset_minimum ||
+            value.address_macro = (!constant || value.fixup) ? (!value.fixup || operand.type.relocated_bits == 0) :
+                                  value.value < operand.type.offset_minimum ||
                                   value.value > operand.type.offset_maximum;
             if (!cursor.consume("(")) return true;
         } else {
@@ -2375,16 +2395,242 @@ void MipsTarget::expand_short_memory(Assembler& as, const Form& form, std::vecto
     (void)emit(as, form, values);
 }
 
+// Materialize a non-PIC address or fold its low part into a memory
+// instruction. A word pair uses consecutive offsets and registers.
+void MipsTarget::address_macro(Assembler& as, const Form* memory,
+                               std::vector<OperandValue> operands, bool pair) {
+    auto& address = operands[1];
+    const auto location = address.location;
+    const auto base = address.base;
+    const auto dest = operands[0].value;
+    const auto expr = address.expression;
+    const auto constant = as.absolute_now(expr);
+    const bool load = memory && !memory->effects.gpr_writes.empty();
+    const auto temp = !pair && (!memory || load) && dest && base != dest ? dest : 1;
+    const auto add = model_.elf64 ? "daddu" : "addu";
+    const auto addi = model_.elf64 ? "daddiu" : "addiu";
+    const auto part = [&](std::uint16_t kind) { return PendingFixup{kind, expr, location}; };
+    const auto plain = [&](std::string_view op, std::initializer_list<std::int64_t> args) {
+        put(as, op, args, std::nullopt, location);
+    };
+    const auto access = [&](std::int64_t reg, std::int64_t low, std::optional<PendingFixup> fix) {
+        const auto word = [&](int index) {
+            operands[0].value = (dest + index) & 31;
+            address.base = reg;
+            address.value = low + index * 4;
+            address.fixup = fix;
+            if (fix && index) {
+                address.value = 0;
+                address.fixup->expression = as.binary(assembler::Operator::Add, fix->expression,
+                                                       as.constant(4, location));
+            }
+            (void)emit(as, *memory, operands);
+        };
+        const bool reverse = pair && load && dest == reg;
+        word(reverse ? 1 : 0);
+        if (pair) word(reverse ? 0 : 1);
+    };
+    const auto start = emitted_;
+    const auto pending = small_addresses_.size();
+    const auto folded = constant ? address.value : 0;
+    if (address.fixup || (constant && is_int16(folded))) {
+        if (!memory) {
+            if (address.fixup) put(as, addi, {dest, base}, address.fixup, location);
+            else plain(addi, {dest, base, folded});
+        } else if (pair && ((!address.fixup && folded > 32763) ||
+                            (address.fixup && address.fixup->kind != fixup_gprel16))) {
+            if (!use_at(as, location)) return;
+            if (address.fixup) put(as, addi, {1, base}, address.fixup, location);
+            else plain(addi, {1, base, folded});
+            access(1, 0, {});
+        } else {
+            access(base, folded, address.fixup);
+        }
+    } else {
+        if (temp == 1 && !options_.at && (memory || dest != 1) && !use_at(as, location)) return;
+        const auto value = as.evaluate(expr, false, true);
+        if (!value || value->subtract || value->specifier) {
+            as.error(location, "expected an address with a constant offset");
+            return;
+        }
+        const auto section = as.current_section();
+        const auto split = [&] {
+            auto& fragments = as.section(section).fragments;
+            const auto subsection = fragments.back().subsection;
+            fragments.emplace_back().subsection = subsection;
+            return static_cast<std::uint32_t>(fragments.size() - 1);
+        };
+        const bool relax = !pic_ && small_data_limit_ && value->add && value->constant >= 0 &&
+                           value->constant <= 0x7ff0 &&
+                           (!as.symbol(*value->add).defined() || small_symbol(as, as.symbol(*value->add)));
+        if (relax) {
+            const auto first = split();
+            if (memory) {
+                if (base) plain(add, {temp, base, gp_register_});
+                access(base ? temp : gp_register_, 0, part(fixup_gprel16));
+            } else {
+                put(as, addi, {temp, gp_register_}, part(fixup_gprel16), location);
+            }
+            small_addresses_.push_back({*value->add, section, first, split(), {},
+                                        emitted_ - start > 1 || (!memory && base != 0)});
+        }
+        bool folded_base = false;
+        auto low = static_cast<std::int16_t>(folded);
+        std::optional<PendingFixup> fix;
+        if (constant) {
+            const auto high = static_cast<std::uint64_t>(folded) - static_cast<std::uint64_t>(low);
+            const bool separate = memory && (!pair || low <= 32763);
+            load_immediate(as, static_cast<unsigned>(temp), separate ? static_cast<std::int64_t>(high) : folded,
+                           model_.elf64, location, false);
+            if (!separate) low = 0;
+        } else if (pic_) {
+            if (is_int16(value->constant) && value->add) {
+                pic_address(as, static_cast<unsigned>(temp), 0,
+                            as.symbol_reference(*value->add, location), false, location);
+                low = static_cast<std::int16_t>(value->constant);
+            } else pic_address(as, static_cast<unsigned>(temp), 0, expr, false, location);
+        } else {
+            if (model_.elf64 && temp != 1 && base != 1 && options_.at) {
+                put(as, "lui", {temp}, part(fixup_highest), location);
+                put(as, "lui", {1}, part(fixup_hi16), location);
+                put(as, addi, {temp, temp}, part(fixup_higher), location);
+                if (!memory) put(as, addi, {1, 1}, part(fixup_lo16), location);
+                else if (base) {
+                    plain(add, {1, 1, base});
+                    folded_base = true;
+                }
+                plain("dsll32", {temp, temp, 0});
+                plain(add, {temp, temp, 1});
+            } else {
+                if (model_.elf64) {
+                    put(as, "lui", {temp}, part(fixup_highest), location);
+                    put(as, addi, {temp, temp}, part(fixup_higher), location);
+                    plain("dsll", {temp, temp, 16});
+                    put(as, addi, {temp, temp}, part(fixup_hi16), location);
+                    plain("dsll", {temp, temp, 16});
+                } else {
+                    put(as, "lui", {temp}, part(fixup_hi16), location);
+                }
+                if (!memory) put(as, addi, {temp, temp}, part(fixup_lo16), location);
+            }
+            if (memory) {
+                const auto offset = static_cast<std::uint64_t>(value->constant);
+                if (pair && high16(offset) != high16(offset + 4))
+                    put(as, addi, {temp, temp}, part(fixup_lo16), location);
+                else fix = part(fixup_lo16);
+            }
+        }
+        if (memory) {
+            if (base && !folded_base) plain(add, {temp, temp, base});
+            access(temp, low, fix);
+        }
+        if (relax) split();
+        if (!memory && base) plain(add, {dest, temp, base});
+    }
+    if (!options_.macro && emitted_ - start > 1) {
+        if (small_addresses_.size() != pending) small_addresses_.back().macro_warning = location;
+        else as.warning(location, "macro instruction expanded into multiple instructions");
+    }
+}
+
+void MipsTarget::divide_macro(Assembler& as, Statement& statement, std::string_view name) {
+    auto& cursor = statement.operands;
+    const auto loc = statement.location;
+    const auto dest = gpr(as, cursor);
+    if (!dest || !comma(as, cursor)) return;
+    auto dividend = *dest;
+    if (split_operands(cursor.rest()).size() == 2) {
+        const auto reg = gpr(as, cursor);
+        if (!reg || !comma(as, cursor)) return;
+        dividend = *reg;
+    }
+    cursor.skip_space();
+    std::optional<unsigned> divisor;
+    std::optional<std::int64_t> constant;
+    if (cursor.peek() == '$') divisor = gpr(as, cursor);
+    else constant = as.parse_absolute(cursor);
+    if (!constant && !divisor) return;
+    if (!cursor.at_end()) {
+        as.error(cursor.location(), "unexpected text after division operands");
+        return;
+    }
+    const bool wide = name.starts_with('d') && (name.starts_with("dd") || name.starts_with("dr"));
+    const bool sign = !name.ends_with('u');
+    const bool quotient = name.find("div") != std::string_view::npos;
+    const auto instruction = wide ? (sign ? "ddiv" : "ddivu") : (sign ? "div" : "divu");
+    const auto result = quotient ? "mflo" : "mfhi";
+    const auto op = [&](std::string_view mnemonic, std::initializer_list<std::int64_t> args) {
+        put(as, mnemonic, args, {}, loc);
+    };
+    const bool traps = trap_ && available(named("teq"));
+    const auto start = emitted_;
+    if (constant == 0 || (sign && divisor == 0)) {
+        as.warning(loc, "divide by zero");
+        if (traps) op("teq", {0, 0, 7});
+        else op("break", {7, 0});
+    } else if (constant == 1 || (sign && constant == -1)) {
+        if (quotient && constant == -1) op(wide ? "dsub" : "sub", {*dest, 0, dividend});
+        else op("or", {*dest, quotient ? dividend : 0, 0});
+    } else if (constant) {
+        if (!use_at(as, loc)) return;
+        load_immediate(as, 1, *constant, wide, loc, false);
+        op(instruction, {0, dividend, 1});
+        op(result, {*dest});
+    } else {
+        if (sign && !use_at(as, loc)) return;
+        const bool restore = !options_.noreorder;
+        if (restore) start_noreorder(as);
+        options_.noreorder = true;
+        noreorder_ = true;
+        if (traps) op("teq", {*divisor, 0, 7});
+        else op("bne", {*divisor, 0, 2});
+        op(instruction, {0, dividend, *divisor});
+        if (!traps) op("break", {7, 0});
+        if (sign) {
+            op("addiu", {1, 0, -1});
+            op("bne", {*divisor, 1, traps ? 2 : 4});
+            if (wide) op("dsll32", {1, 1, 31});
+            else op("lui", {1, 0x8000});
+            if (traps) op("teq", {dividend, 1, 6});
+            else {
+                op("bne", {dividend, 1, 2});
+                op("nop", {});
+                op("break", {6, 0});
+            }
+        }
+        if (restore) {
+            end_noreorder(as);
+            options_.noreorder = false;
+        }
+        op(result, {*dest});
+    }
+    if (!options_.macro && emitted_ - start > 1)
+        as.warning(loc, "macro instruction expanded into multiple instructions");
+}
+
 void MipsTarget::instruction(Assembler& as, Statement& statement) {
     const auto name = lower(statement.name);
     auto& cursor = statement.operands;
     const auto location = statement.location;
     numeric_fpr_ = false;
-    if (pic_ && (name == "la" || name == "dla")) {
+    if ((pic_ || model_.gnu) && (name == "la" || name == "dla")) {
         pic_la(as, statement, name == "dla");
         return;
     }
-    const auto found = forms_.find(name);
+    const bool pair = model_.gnu && !options_.gp64 && (name == "ld" || name == "sd");
+    const auto arithmetic = name.starts_with("dd") || name.starts_with("dr") ?
+                            std::string_view(name).substr(1) : std::string_view(name);
+    if (model_.gnu && (arithmetic == name || has_64bit_registers(options_.architecture.isa)) &&
+        (options_.architecture.isa & isa_r6) == 0 &&
+        (arithmetic == "div" || arithmetic == "rem" || arithmetic == "divu" || arithmetic == "remu")) {
+        const auto args = split_operands(cursor.rest());
+        if (args.size() != 3 || !arithmetic.starts_with("div") || !args.back().starts_with('$') ||
+            (args.front() != "$zero" && args.front() != "$0")) {
+            divide_macro(as, statement, name);
+            return;
+        }
+    }
+    const auto found = forms_.find(pair ? (name == "ld" ? "lw" : "sw") : name);
     if (found == forms_.end()) {
         as.error(location, "unknown instruction '" + std::string(statement.name) + "'");
         return;
@@ -2435,7 +2681,7 @@ void MipsTarget::instruction(Assembler& as, Statement& statement) {
         return;
     }
     // With 32-bit GPRs GNU as expands ld and sd into word pairs.
-    if (!options_.gp64 && (name == "ld" || name == "sd")) {
+    if (!model_.gnu && !options_.gp64 && (name == "ld" || name == "sd")) {
         as.error(location, "'" + name + "' with 32-bit GPRs is a two-word macro that is not "
                                "supported; select 64-bit GPRs with \".set gp=64\" or "
                                "\".set mips3\"");
@@ -2444,6 +2690,11 @@ void MipsTarget::instruction(Assembler& as, Statement& statement) {
     const auto& entry = *chosen->entry;
     auto values = parse_operands(as, cursor, entry, name);
     if (!values) return;
+    if (pair || (values->size() == 2 && (*values)[1].address_macro &&
+                 entry.operands[1].type.relocated_bits == 16)) {
+        address_macro(as, chosen, *values, pair);
+        return;
+    }
     if (values->size() == 2 && (*values)[1].address_macro) {
         expand_short_memory(as, *chosen, *values);
         return;
@@ -2453,6 +2704,10 @@ void MipsTarget::instruction(Assembler& as, Statement& statement) {
         const bool wide = entry.macro == "dli";
         const auto target = static_cast<unsigned>((*values)[0].value);
         const auto& value = (*values)[1];
+        if (value.fixup) {
+            put(as, "addiu", {target, 0}, value.fixup, value.location);
+            return;
+        }
         if (const auto number = as.absolute_now(value.expression)) {
             load_immediate(as, target, *number, wide, value.location);
             return;
@@ -2466,7 +2721,9 @@ void MipsTarget::instruction(Assembler& as, Statement& statement) {
         // as GNU as assumes, whose immediate must then fit.
         std::vector<OperandValue> addiu(3);
         addiu[0].value = target;
-        addiu[2].fixup = PendingFixup{fixup_signed16, value.expression, value.location};
+        const auto symbol = as.evaluate(value.expression, false);
+        const auto kind = model_.gnu && symbol && symbol->add && !symbol->subtract ? fixup_lo16 : fixup_signed16;
+        addiu[2].fixup = PendingFixup{kind, value.expression, value.location};
         (void)emit(as, named("addiu"), addiu);
         return;
     }
@@ -2970,7 +3227,17 @@ bool MipsTarget::directive(Assembler& as, Statement& statement) {
         return true;
     }
     if (model_.gnu) align_data(as, name);
-    if (name == ".insn" || name == ".mips16" || name == ".nomips16" || name == ".micromips" ||
+    if (name == ".insn") {
+        started_ = true;
+        labels_.clear();
+        if (!cursor.at_end()) as.error(cursor.location(), "unexpected operand of .insn");
+        return true;
+    }
+    if (name == ".gnu_attribute") {
+        gnu_attribute(as, statement);
+        return true;
+    }
+    if (name == ".mips16" || name == ".nomips16" || name == ".micromips" ||
         name == ".nomicromips") {
         as.error(statement.location, "unsupported MIPS directive '" + name + "'");
         return true;
@@ -3147,7 +3414,16 @@ void MipsTarget::pic_la(Assembler& as, Statement& statement, bool doubleword) {
             PendingFixup{*offset->relocation, offset->expression, offset->location}, offset->location);
         return;
     }
-    pic_address(as, *dest, base, offset->expression, false, offset->location);
+    if (pic_) pic_address(as, *dest, base, offset->expression, false, offset->location);
+    else {
+        std::vector<OperandValue> values(2);
+        values[0].value = *dest;
+        values[1].base = base;
+        values[1].expression = offset->expression;
+        values[1].value = as.absolute_now(offset->expression).value_or(0);
+        values[1].location = offset->location;
+        address_macro(as, nullptr, std::move(values));
+    }
 }
 
 void MipsTarget::pic_address(Assembler& as, unsigned dest, unsigned base, ExpressionId address,
@@ -3345,6 +3621,48 @@ void MipsTarget::reloc_directive(Assembler& as, Statement& statement) {
                                FixupKind{kind}, *expression, location});
 }
 
+void MipsTarget::gnu_attribute(Assembler& as, Statement& statement) {
+    auto& cursor = statement.operands;
+    auto probe = cursor;
+    const auto name = probe.identifier();
+    std::optional<std::int64_t> tag;
+    if (name && (*name == "Tag_GNU_MIPS_ABI_FP" || *name == "Tag_GNU_MIPS_ABI_MSA")) {
+        tag = *name == "Tag_GNU_MIPS_ABI_FP" ? 4 : 8;
+        cursor = probe;
+    } else tag = absolute(as, cursor, 4, UINT32_MAX, "GNU object attribute tag");
+    if (!tag || !comma(as, cursor)) return;
+    std::vector<std::uint8_t> bytes;
+    if ((*tag & 1) == 0) {
+        const auto number = absolute(as, cursor, 0, UINT32_MAX, "GNU object attribute value");
+        if (!number) return;
+        if (*tag == 4) attribute_fp_ = static_cast<unsigned>(*number);
+        auto value = static_cast<unsigned>(*number);
+        if (value || *tag == 32) do {
+            bytes.push_back((value & 127) | (value >= 128 ? 128 : 0));
+            value >>= 7;
+        } while (value);
+        if (*tag == 32 && !comma(as, cursor)) return;
+    }
+    if ((*tag & 1) || *tag == 32) {
+        const auto text = cursor.string_literal(as.diagnostics());
+        if (!text) return;
+        if (!text->empty() || *tag == 32) {
+            bytes.insert(bytes.end(), text->begin(), text->end());
+            bytes.push_back(0);
+        }
+    }
+    if (!cursor.at_end()) as.error(cursor.location(), "unexpected text after .gnu_attribute");
+    attributes_[static_cast<unsigned>(*tag)] = std::move(bytes);
+}
+
+bool MipsTarget::small_symbol(const Assembler& as, const assembler::Symbol& symbol) const {
+    const auto name = symbol.section ? std::string_view(as.section(*symbol.section).name) : std::string_view{};
+    return (symbol.common && symbol.common_size && symbol.common_size <= small_data_limit_) ||
+                       name == ".sdata" || name == ".sbss" || name.starts_with(".sdata.") ||
+                       name.starts_with(".sbss.") || name.starts_with(".gnu.linkonce.s.") ||
+                       name.starts_with(".gnu.linkonce.sb.");
+}
+
 void MipsTarget::finish(Assembler& as) {
     for (const auto& pending : pending_relocs_) {
         as.error(pending.location, "the .reloc offset '" + as.symbol(pending.label).name +
@@ -3352,11 +3670,9 @@ void MipsTarget::finish(Assembler& as) {
     }
     for (const auto& macro : small_addresses_) {
         const auto& symbol = as.symbol(macro.symbol);
-        const auto name = symbol.section ? std::string_view(as.section(*symbol.section).name) : std::string_view{};
-        const bool small = (symbol.common && symbol.common_size && symbol.common_size <= small_data_limit_) ||
-                           name == ".sdata" || name == ".sbss" || name.starts_with(".sdata.") ||
-                           name.starts_with(".sbss.") || name.starts_with(".gnu.linkonce.s.") ||
-                           name.starts_with(".gnu.linkonce.sb.");
+        const bool small = small_symbol(as, symbol);
+        if (macro.macro_warning && (!small || macro.short_multiple))
+            as.warning(*macro.macro_warning, "macro instruction expanded into multiple instructions");
         auto& unused = as.section(macro.section).fragments[small ? macro.long_form : macro.short_form];
         unused.bytes.clear();
         unused.fixups.clear();
@@ -3433,6 +3749,10 @@ void MipsTarget::finish(Assembler& as) {
         as.emit_integer(0, 4);
         as.pop_section({});
     }
+    if (attribute_fp_ && *attribute_fp_ && *attribute_fp_ != model_.fp_abi && *attribute_fp_ != 8) {
+        as.warning({}, ".gnu_attribute 4," + std::to_string(*attribute_fp_) +
+                          " disagrees with the selected floating-point ABI");
+    }
     const auto& level = isa_level(model_.architecture.isa);
     const auto id = as.section(".MIPS.abiflags", sht_mips_abiflags, elf::shf_alloc, 24);
     as.section(id).alignment = 8;
@@ -3443,7 +3763,7 @@ void MipsTarget::finish(Assembler& as) {
     as.emit_integer(model_.gp64 ? 2 : 1, 1);
     as.emit_integer(model_.cpr1_size, 1);
     as.emit_integer(0, 1);
-    as.emit_integer(model_.fp_abi, 1);
+    as.emit_integer(attribute_fp_.value_or(model_.fp_abi), 1);
     as.emit_integer(0, 4);
     as.emit_integer(0, 4);
     const bool odd_flag = model_.gnu ? (model_.architecture.odd_single ||
@@ -3453,19 +3773,26 @@ void MipsTarget::finish(Assembler& as) {
     as.emit_integer(odd_flag ? 1 : 0, 4);
     as.emit_integer(0, 4);
     as.pop_section({});
-    if (model_.gnu && model_.fp_abi != 0) {
-        // The GNU object attribute that records the FP ABI:
-        // Tag_GNU_MIPS_ABI_FP in the "gnu" vendor subsection.
-        const auto attributes = as.section(".gnu.attributes", elf::sht_gnu_attributes, 0);
-        as.push_section(attributes);
+    if (model_.gnu && !attribute_fp_ && model_.fp_abi) attributes_[4] = {model_.fp_abi};
+    std::vector<std::uint8_t> payload;
+    for (const auto& [tag, bytes] : attributes_) {
+        if (bytes.empty()) continue;
+        auto value = tag;
+        do {
+            payload.push_back((value & 127) | (value >= 128 ? 128 : 0));
+            value >>= 7;
+        } while (value);
+        payload.insert(payload.end(), bytes.begin(), bytes.end());
+    }
+    if (!payload.empty()) {
+        as.push_section(as.section(".gnu.attributes", elf::sht_gnu_attributes, 0));
         as.emit_integer('A', 1);
-        as.emit_integer(15, 4);
+        as.emit_integer(13 + payload.size(), 4);
         static constexpr std::array<std::uint8_t, 4> vendor{'g', 'n', 'u', 0};
         as.emit_bytes(vendor);
-        as.emit_integer(1, 1);  // Tag_File
-        as.emit_integer(7, 4);
-        as.emit_integer(4, 1);  // Tag_GNU_MIPS_ABI_FP
-        as.emit_integer(model_.fp_abi, 1);
+        as.emit_integer(1, 1);
+        as.emit_integer(5 + payload.size(), 4);
+        as.emit_bytes(payload);
         as.pop_section({});
     }
 }

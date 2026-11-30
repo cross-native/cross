@@ -1847,6 +1847,15 @@ bool parse_as_options(int argc, char** argv, CompilerOptions& options,
             command.no_warnings = true;
             continue;
         }
+        if (argument == "--traditional-format") {
+            command.traditional_format = true;
+            continue;
+        }
+        if (argument == "--trap" || argument == "--no-break" || argument == "--break" ||
+            argument == "--no-trap" || argument == "-trap" || argument == "-break") {
+            command.mips_trap = argument == "--trap" || argument == "--no-break" || argument == "-trap";
+            continue;
+        }
         // GNU as spells ISA levels -mips1 ... -mips64r6.
         if (argument.starts_with("-mips") && argument.size() > 5 &&
             argument[5] >= '0' && argument[5] <= '9') {

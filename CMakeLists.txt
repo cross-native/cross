@@ -2844,6 +2844,12 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/tool.cmake")
     set_tests_properties(cross_mips_assembler_tool PROPERTIES
         LABELS "feature.assembler;arch.mips;check.compile;endian.big;endian.little")
+    add_test(NAME cross_mips_assembler_source_macros
+        COMMAND "${CMAKE_COMMAND}" -DAS=$<TARGET_FILE:cross_as>
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-source-macros/case
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/source_macros.cmake")
+    set_tests_properties(cross_mips_assembler_source_macros PROPERTIES
+        LABELS "feature.assembler;arch.mips;check.compile;endian.big;endian.little")
     add_test(NAME cross_mips_assembler_pic
         COMMAND "${CMAKE_COMMAND}"
                 -DAS=$<TARGET_FILE:cross_as>

@@ -42,6 +42,8 @@ class StringTable {
 public:
     StringTable() { data_.push_back(0); }
     std::uint32_t add(std::string_view text);
+    // Coalesce suffixes, retaining insertion order for the full strings.
+    std::unordered_map<std::uint32_t, std::uint32_t> merge_suffixes();
     [[nodiscard]] const std::vector<std::uint8_t>& data() const {
         return data_;
     }

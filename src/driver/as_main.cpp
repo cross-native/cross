@@ -107,6 +107,12 @@ int assemble_main(int argc, char** argv) {
         return 1;
     }
     assembler_options.small_data_limit = command.small_data_limit;
+    // Bare-metal o32 follows the native MIPS BFD convention. The Cross
+    // ABI and hosted ELF keep the System V local/global symbol split.
+    const bool embedded_o32 = options.target.starts_with("mips") && options.target.ends_with("-elf") &&
+                              subtarget->abi() == "o32";
+    assembler_options.traditional_format = command.traditional_format || embedded_o32;
+    assembler_options.mips_trap = command.mips_trap;
     assembler_options.optimize = command.optimize;
     assembler_options.directives = command.directives;
     if (!options.inputs.empty() && options.inputs.front() != "-") {

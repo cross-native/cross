@@ -383,6 +383,8 @@ struct AssemblerCommand {
     std::optional<bool> big_endian;
     std::optional<unsigned> address_bits;
     bool fatal_warnings{};
+    bool traditional_format{};
+    bool mips_trap{};
     bool no_warnings{};
     // The GNU as -O level: 0, 1, or 2 (the default).
     unsigned optimize{2};

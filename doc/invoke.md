@@ -672,6 +672,18 @@ accepts a constant offset and an optional base register. Both the call and
 the address macro use the symbol's final binding, including for forward
 references.
 
+In non-PIC code, `la` and symbolic memory operands use the address halves
+or the small-data base. With 32-bit GPRs, `ld` and `sd` access consecutive
+words in consecutive registers. Before Release 6, `div`, `divu`, `rem`,
+and `remu` accept a destination and a register or immediate divisor.
+Register divisors have a zero check and signed division checks for overflow.
+`--trap` selects trap instructions where available, and `--break` selects
+breakpoints. `.insn` marks an instruction label. `.gnu_attribute` records
+MIPS object attributes. The embedded o32 ABI (`-mabi=32`) uses the native
+GNU section order, string tables, and IRIX symbol-table split. The Cross
+ABI and hosted ELF use the System V symbol split. `--traditional-format`
+also selects the native layout for other MIPS ELF32 assembler targets.
+
 In `.set reorder` code, `as` separates each pair of instructions with the
 `nop`s the CPU needs unless the CPU model has the interlock: after a load or
 a coprocessor 0 move (`load-interlocks`), an FPU move
@@ -732,11 +744,6 @@ as:
   symbol in an o32 object, where GNU as reports a relocation overflow;
 - a `li` value that only layout settles must fit 16 bits, where GNU as keeps
   its low half;
-- `ld` and `sd` with 32-bit general registers, which GNU as expands into word
-  pairs, are errors; select 64-bit registers with `.set gp=64` or `.set mips3`;
-- the `div` and `divu` macros, non-PIC symbolic `la`, memory macros such
-  as `lw REG, symbol`, `.insn`, and `-g` line tables for assembly source are not
-  available: write `div $zero, rs, rt` and `%hi`/`%lo` or GOT operator pairs;
 - `-march` and `.set arch=` accept the CPUs that `cc --print-cpus` lists
   ([targets.md](targets.md#mips)), with the instructions of their ISA level
   and Allegrex's, but not the instructions that other CPUs add, such as the

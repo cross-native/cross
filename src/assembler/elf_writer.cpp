@@ -29,6 +29,33 @@ std::uint32_t StringTable::add(std::string_view text) {
     return entry->second;
 }
 
+std::unordered_map<std::uint32_t, std::uint32_t> StringTable::merge_suffixes() {
+    std::vector<std::string_view> names;
+    for (const auto& [name, offset] : offsets_) names.push_back(name);
+    std::sort(names.begin(), names.end(), [](auto a, auto b) {
+        return std::lexicographical_compare(b.rbegin(), b.rend(), a.rbegin(), a.rend());
+    });
+    std::unordered_map<std::string_view, std::string_view> parent;
+    std::string_view full;
+    for (auto name : names) {
+        if (!full.ends_with(name)) full = name;
+        parent[name] = full;
+    }
+    StringTable merged;
+    for (std::size_t i = 1; i < data_.size();) {
+        std::string_view name(reinterpret_cast<const char*>(data_.data() + i));
+        if (parent.at(name) == name) merged.add(name);
+        i += name.size() + 1;
+    }
+    std::unordered_map<std::uint32_t, std::uint32_t> offsets{{0, 0}};
+    for (auto name : names) {
+        const auto owner = parent.at(name);
+        offsets[add(name)] = merged.add(owner) + static_cast<std::uint32_t>(owner.size() - name.size());
+    }
+    *this = std::move(merged);
+    return offsets;
+}
+
 void MergedStringTable::finalize(std::uint32_t prefix, std::uint32_t alignment) {
     std::vector<std::pair<const std::string, std::uint32_t>*> order;
     order.reserve(strings_.size());

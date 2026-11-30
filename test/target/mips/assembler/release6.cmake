@@ -3,7 +3,8 @@
 #
 # Release 6 in the assembler: the instructions Release 6 removes are
 # rejected under `.set mips32r6` and `.set mips64r6` and kept below them,
-# its own instructions are rejected below them; compact branches reject
+# its own instructions are rejected below them, where destination-register
+# division instead expands to checked macros; compact branches reject
 # the registers their encodings reserve; and in `.set reorder` code a
 # control transfer never takes a conditional compact branch's forbidden
 # slot, which GNU as fills with a nop, also before data, an alignment, and
@@ -23,8 +24,9 @@ endif()
 
 set(checked 0)
 set(cpu -target mips64-unknown-elf -march=mips64r6 -mabi=n64)
-# level(INSTRUCTION ACCEPTED REJECTED): INSTRUCTION assembles under each
-# `.set` level of ACCEPTED and fails under each of REJECTED.
+# level(INSTRUCTION ACCEPTED REJECTED [WORDS]): INSTRUCTION assembles under
+# each `.set` level of ACCEPTED and fails under each of REJECTED. WORDS, if
+# present, gives its expected .text words under each accepted level.
 function(level instruction accepted rejected)
     foreach(kind accepted rejected)
         foreach(isa IN LISTS ${kind})
@@ -34,6 +36,10 @@ function(level instruction accepted rejected)
                             RESULT_VARIABLE status ERROR_VARIABLE stderr)
             if(kind STREQUAL "accepted" AND NOT status EQUAL 0)
                 message(FATAL_ERROR "'${instruction}' is rejected under ${isa}\n${stderr}")
+            endif()
+            if(kind STREQUAL "accepted" AND DEFINED ARGV3)
+                text_words("${OUTPUT}.${checked}.o" big words)
+                expect_lines("'${instruction}' under ${isa}" "${words}" "${ARGV3}")
             endif()
             if(kind STREQUAL "rejected" AND
                (status EQUAL 0 OR NOT stderr MATCHES "is not available in|need"))
@@ -68,7 +74,7 @@ foreach(instruction "dmult $4, $5" "dmultu $4, $5" "ldl $2, 1($4)" "ldr $2, 1($4
 endforeach()
 foreach(instruction
         "muh $2, $3, $4" "mulu $2, $3, $4" "muhu $2, $3, $4"
-        "div $2, $3, $4" "mod $2, $3, $4" "divu $2, $3, $4" "modu $2, $3, $4"
+        "mod $2, $3, $4" "modu $2, $3, $4"
         "seleqz $2, $3, $4" "selnez $2, $3, $4" "sel.d $f0, $f2, $f4"
         "seleqz.s $f0, $f2, $f4" "cmp.lt.s $f0, $f2, $f4" "cmp.sune.d $f0, $f2, $f4"
         "bc1eqz $f2, 1f" "bc1nez $f2, 1f" "maddf.d $f0, $f2, $f4" "rint.s $f0, $f2"
@@ -83,12 +89,24 @@ foreach(instruction
         "bgezalc $4, 1f" "bgtzalc $4, 1f" "bltzalc $4, 1f")
     level("${instruction}" "${release6}" "${before}")
 endforeach()
-foreach(instruction "dmul $2, $3, $4" "dmuh $2, $3, $4" "ddiv $2, $3, $4"
+foreach(instruction "dmul $2, $3, $4" "dmuh $2, $3, $4"
         "dmod $2, $3, $4" "dlsa $2, $3, $4, 1" "daui $2, $3, 1" "dahi $2, $2, 1"
         "dati $2, $2, 1" "dalign $2, $3, $4, 1" "dbitswap $2, $3" "lwupc $2, 1f"
         "ldpc $2, 1f")
     level("${instruction}" "mips64r6" "mips64r2;mips32r6")
 endforeach()
+
+# Before Release 6, GNU as checks for division by zero and signed overflow,
+# uses the HI/LO instruction, and copies the quotient from LO.
+level("div $2, $3, $4" "${before}" ""
+      "14800002;0064001a;0007000d;2401ffff;14810004;3c018000;14610002;00000000;0006000d;00001012")
+level("divu $2, $3, $4" "${before}" "" "14800002;0064001b;0007000d;00001012")
+level("ddiv $2, $3, $4" "mips64r2" "mips32r2"
+      "14800002;0064001e;0007000d;2401ffff;14810004;00010ffc;14610002;00000000;0006000d;00001012")
+level("ddivu $2, $3, $4" "mips64r2" "mips32r2" "14800002;0064001f;0007000d;00001012")
+level("div $2, $3, $4" "${release6}" "")
+level("divu $2, $3, $4" "${release6}" "")
+level("ddiv $2, $3, $4" "mips64r6" "mips32r6")
 
 # Registers that a compact branch's encoding reserves for another one.
 function(rejects label text pattern)

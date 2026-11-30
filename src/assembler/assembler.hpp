@@ -515,6 +515,8 @@ struct Options {
     // Directory of the main source for `.include` and `.incbin` lookups.
     std::filesystem::path source_directory;
     bool fatal_warnings{};
+    bool traditional_format{};
+    bool mips_trap{};
     bool no_warnings{};
     // The input is the compiler's own output, so object metadata may follow
     // the conventions the target's code generator keeps.

@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # `as` rejects invalid assembly with a diagnostic at the offending line and
-# column, warns where GNU as warns, and writes no object after an error; it
-# also reports the GNU forms it does not implement.
+# column, warns where GNU as warns, and writes no object after an error.
+# Check the encodings of valid macros alongside their diagnostics.
 
 cmake_minimum_required(VERSION 3.20)
 
@@ -14,6 +14,7 @@ foreach(required AS OUTPUT)
 endforeach()
 get_filename_component(directory "${OUTPUT}" DIRECTORY)
 file(MAKE_DIRECTORY "${directory}")
+include("${CMAKE_CURRENT_LIST_DIR}/common.cmake")
 
 set(cases 0)
 # expect(NAME STATUS TEXT REGEX [AS-OPTION...]): assemble TEXT, whose lines
@@ -37,6 +38,13 @@ function(expect name status text regex)
     endif()
     math(EXPR count "${cases} + 1")
     set(cases ${count} PARENT_SCOPE)
+endfunction()
+
+function(expect_text name)
+    if(NOT ASSEMBLER_TEST_SKIP)
+        text_words("${OUTPUT}.${name}.o" big words)
+        expect_lines("${name} expansion" "${words}" "${ARGN}")
+    endif()
 endfunction()
 
 set(o32 -target mips-unknown-elf -march=vr4300)
@@ -75,9 +83,12 @@ expect(li error "        li $2, 0x100000000"
        "li.s:1:16: error: li needs a 32-bit immediate; use dli for 64-bit values" ${o32})
 expect(dli error ".set mips2|        dli $2, 5" "dli.s:2:9: error: instruction 'dli' is not available in mips2" ${o32})
 expect(numeric error "        .word 1b" "numeric.s:1:15: error: no previous definition of local label '1'" ${o32})
-expect(div error "        div $2, $3, $4"
-       "div.s:1:9: error: instruction 'div' with these operands is not available in mips3"
-       ${o32})
+expect(div ok "        div $2, $3, $4" "^$" ${o32})
+# GNU's zero and overflow checks, with padding to the VR4300 text alignment.
+expect_text(div 14800002 0064001a 0007000d 2401ffff 14810004 3c018000
+                14610002 00000000 0006000d 00001012 00000000 00000000)
+expect(div-noat error ".set noat|        div $2, $3, $4"
+       "div-noat.s:2:9: error: this macro needs [$]at, which \".set noat\" reserves" ${o32})
 expect(cfi error ".cfi_offset 31, -4"
        "cfi.s:1:1: error: this directive must appear between .cfi_startproc and .cfi_endproc" ${o32})
 expect(frame error ".cfi_startproc|        nop" "frame.s:1:1: error: missing .cfi_endproc" ${o32})
@@ -126,8 +137,11 @@ expect(set-option error ".set frob" "set-option.s:1:1: error: unsupported .set o
 expect(set-cpu error ".set arch=frob" "set-cpu.s:1:1: error: unknown CPU 'frob'" ${o32})
 expect(fpr-number error "        add.s $f0, $2, $f4"
        "fpr-number.s:1:20: error: expected a floating-point register" ${o32})
-expect(gp32-macro error "        ld $2, 0($4)"
-       "gp32-macro.s:1:9: error: 'ld' with 32-bit GPRs is a two-word macro that is not supported" ${o32})
+expect(gp32-macro ok "        ld $2, 0($4)" "^$" ${o32} -mgp32)
+expect_text(gp32-macro 8c820000 8c830004)
+expect(gp32-macro-noat error ".set noat|        ld $2, 0x10000($2)"
+       "gp32-macro-noat.s:2:16: error: this macro needs [$]at, which \".set noat\" reserves"
+       ${o32} -mgp32)
 expect(half-symbol error "        .2byte symbol"
        "half-symbol.s:1:16: error: an o32 object has no relocation for a 2-byte field" ${o32})
 expect(deferred-li error ".set noreorder|a: li $2, b - a|        .space 0x10000|b: nop"
