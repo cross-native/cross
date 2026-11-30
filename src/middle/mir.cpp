@@ -7265,8 +7265,9 @@ private:
         // delivers it; the caller delivers its other outputs before the call.
         const bool forward_outputs =
             &expression == musttail_call_ &&
-            !hir::manual_interface(signature) &&
-            !hir::manual_interface(hir_.function(current_.source));
+            (target_.supports_manual_tail_outputs || (!hir::manual_interface(signature) &&
+             !hir::manual_interface(hir_.function(current_.source))));
+        std::unordered_set<std::uint32_t> forwarded_cells;
         std::vector<bool> forwarded(copy_outs_.size());
         for (std::size_t index = 0; index < signature.parameters.size();
              ++index) {
@@ -7287,6 +7288,20 @@ private:
             if (forward_outputs && parameter.mode != ParameterMode::In) {
                 const auto name = local_name(actual);
                 const auto* local = name ? find_local(*name) : nullptr;
+                if (hir::manual_interface(hir_.function(current_.source))) {
+                    // A manual output has a value cell. Keep its identity
+                    // so target selection can match the two output channels.
+                    const auto param = local ? current_.slots[local->slot.value].source_parameter : std::nullopt;
+                    if (!param || hir_.function(current_.source).parameters[*param].mode == ParameterMode::In ||
+                        local->type != parameter.type || !forwarded_cells.insert(local->slot.value).second) {
+                        diagnostics_.error(actual.location, "musttail requires each output argument to be a "
+                                           "distinct caller output parameter of the same type");
+                        failed_ = true;
+                        co_return std::nullopt;
+                    }
+                    arguments.push_back({std::nullopt, local->slot, parameter.type, false});
+                    continue;
+                }
                 const auto found = std::find_if(
                     copy_outs_.begin(), copy_outs_.end(),
                     [&](const std::pair<LocalBinding, ValueId>& output) {
@@ -8162,7 +8177,7 @@ private:
                         [](const hir::Parameter& parameter) {
                             return parameter.mode != ParameterMode::In;
                         });
-                if ((caller_outputs || callee_outputs) &&
+                if (!target_.supports_manual_tail_outputs && (caller_outputs || callee_outputs) &&
                     (!signature || hir::manual_interface(caller) ||
                      hir::manual_interface(*signature))) {
                     diagnostics_.error(

@@ -55,6 +55,18 @@ unsupported(manual 1 8 "invalid or overlapping AArch64 manual register endpoints
     return a + b;
 }
 ")
+unsupported(overlap_stack 1 8 "invalid or overlapping AArch64 manual register endpoints"
+"global void overlap(in u64 a \"stack+0\", out u32 b \"stack+4\") { b = (u32)a; }")
+unsupported(unaligned_stack 1 8 "invalid or overlapping AArch64 manual register endpoints"
+"global u64 read(in u64 a \"stack+3\") { return a; }")
+unsupported(output_address 1 8 "invalid or overlapping AArch64 manual register endpoints"
+"global void overwrite(in u64 n \"x9\", out u64 b \"*x9\") { b = n; }")
+unsupported(pop_result 1 36 "invalid or overlapping AArch64 manual register endpoints"
+"[[stack_cleanup(\"callee\")]] global u64 read(in u64 n \"push\") -> \"stack\" { return n; }")
+unsupported(unnamed_register 1 27 "invalid or overlapping AArch64 manual register endpoints"
+"[[abi(\"aapcs64\")]] global u64 read(in u64 n \"x1\", ...) { return n; }")
+unsupported(unnamed_stack 1 27 "invalid or overlapping AArch64 manual register endpoints"
+"[[abi(\"aapcs64\")]] global u64 read(in u64 n \"stack\", ...) { return n; }")
 # Vectors need the SIMD and floating-point registers.
 set(FLAGS -mno-simd)
 unsupported(nosimd 3 15 "${prefix} vector values without the simd extension" "typedef f32 f32x4 [[vector_size(16)]];

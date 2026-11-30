@@ -444,6 +444,18 @@ private:
         case Opcode::Br: line("br " + operand(0, 64)); return;
         case Opcode::Blr: line("blr " + operand(0, 64)); return;
         case Opcode::Ret: line("ret"); return;
+        case Opcode::ReleaseArguments: {
+            const auto bytes = immediate_at(instruction, 0);
+            line("add sp, sp, #" + std::to_string(bytes));
+            if (cfi_) {
+                machine::FrameEffect effect;
+                effect.operation = machine::FrameOperation::AdjustStack;
+                effect.base = gpr(stack_pointer, 64);
+                effect.stack_delta = static_cast<std::int32_t>(bytes);
+                cfi_frame_.transition(out_, cfi_state_, cfi_frame_.after(cfi_state_, effect));
+            }
+            return;
+        }
         case Opcode::BCond: {
             const auto code = static_cast<Condition>(immediate_at(instruction, 0));
             const auto& target = instruction.operands[1];

@@ -524,7 +524,7 @@ void check_out_assignment(const ManagedFunction& function,
                                value.call_arguments.begin(),
                                value.call_arguments.end(),
                                [&](const CallArgument& argument) {
-                                   return argument.value == pointer;
+                                   return argument.value == pointer || argument.cell == slot.id;
                                });
                 });
         };
@@ -541,6 +541,14 @@ void check_out_assignment(const ManagedFunction& function,
                     direct_read_ready = value.lane_access && value.lane_access->index
                         ? covers(assigned, slot_range(value))
                         : type_complete(module, target, slot.type, 0, assigned);
+                }
+                if (value.kind == ValueKind::Call && value.must_tail) {
+                    for (std::size_t i = 0; i < value.call_arguments.size(); ++i) {
+                        if (value.call_arguments[i].cell != slot.id) continue;
+                        const auto signature = hir::call_signature(module, value.callee, value.call_signature);
+                        if (signature && signature->parameters[i].mode == ParameterMode::InOut)
+                            direct_read_ready &= type_complete(module, target, slot.type, 0, assigned);
+                    }
                 }
                 const bool pointer_read = !value.partial_update_read &&
                     !value.copy_out_read &&

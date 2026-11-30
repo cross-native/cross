@@ -284,12 +284,13 @@ private:
         word(Opcode::Cmp, {flags_register()}, {x17, x16}, {reg(x17), reg(x16)});
         word(Opcode::BCond, {}, {flags_register()}, {imm(static_cast<unsigned>(Condition::Lo)), trap});
         binary(Opcode::Sub, x16, x17, x16);
-        const auto alignment = std::max<std::uint64_t>(16, imm(instruction, 2));
+        const auto outgoing_alignment = std::max(16U, function_.frame.outgoing_argument_alignment);
+        const auto alignment = std::max<std::uint64_t>(outgoing_alignment, imm(instruction, 2));
         word(Opcode::AndImmediate, {x16}, {x16}, {reg(x16), imm(~(alignment - 1U))});
         const auto outgoing = function_.frame.outgoing_argument_size;
         const auto bottom = outgoing != 0 ? x17 : x16;
         if (outgoing != 0) {
-            materialize(x17, (outgoing + 15U) & ~15U);
+            materialize(x17, (outgoing + outgoing_alignment - 1U) & ~(outgoing_alignment - 1U));
             word(Opcode::Cmp, {flags_register()}, {x16, x17}, {reg(x16), reg(x17)});
             word(Opcode::BCond, {}, {flags_register()}, {imm(static_cast<unsigned>(Condition::Lo)), trap});
             binary(Opcode::Sub, x17, x16, x17);
@@ -576,12 +577,29 @@ private:
                 tail_transfer_ = true;
             } else {
                 instruction.opcode = direct ? Opcode::Bl : Opcode::Blr;
+                if (instruction.operands.size() == 2) {
+                    const auto popped = imm(instruction, 1);
+                    instruction.operands.resize(1);
+                    extra_.push_back(instruction);
+                    const auto sp = gpr(stack_pointer, 64);
+                    add_offset(sp, sp, -static_cast<std::int64_t>(popped));
+                    keep_ = false;
+                }
             }
             return;
         }
         case InstructionKind::Return:
             if (!tail_transfer_) {
                 epilogue(instruction);
+                if (!instruction.operands.empty()) {
+                    const auto sp = gpr(stack_pointer, 64);
+                    for (auto bytes = imm(instruction, 0); bytes;) {
+                        const auto step = arithmetic_immediate_part(bytes);
+                        word(Opcode::ReleaseArguments, {sp}, {sp}, {imm(step)});
+                        bytes -= step;
+                    }
+                    instruction.operands.clear();
+                }
                 instruction.opcode = Opcode::Ret;
             }
             return;

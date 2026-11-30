@@ -6,6 +6,8 @@
 #include "target/aarch64/machine.hpp"
 
 #include <algorithm>
+#include <charconv>
+#include <set>
 #include <limits>
 
 namespace cross::aarch64 {
@@ -195,6 +197,14 @@ std::optional<std::string_view> manual_register(const std::optional<std::string>
     return *location;
 }
 
+std::optional<std::string_view> output_register(const std::optional<std::string>& location) {
+    auto name = manual_register(location);
+    if (!name) return {};
+    const auto separator = name->find("=>");
+    if (separator != name->npos) *name = name->substr(separator + 2);
+    return physical_register(*name) ? name : std::nullopt;
+}
+
 bool planned_unread(const hir::Function& function, std::size_t index) {
     return index < function.dynamic_unread.size() && function.dynamic_unread[index];
 }
@@ -233,20 +243,83 @@ void apply_dynamic_plan(const hir::Module& module, const hir::Function& function
 std::optional<SignatureLayout> classify_function(const hir::Module& module,
                                                  const hir::Function& function,
                                                  const Subtarget& subtarget,
-                                                 const AbiEntry& abi) {
+                                                 const AbiEntry& abi, ParameterOutputs* outputs) {
     auto signature = hir::call_signature(module, function.id, std::nullopt);
     if (!signature) return std::nullopt;
-    auto classified = classify_call(module, subtarget, *signature, abi);
+    auto classified = classify_call(module, subtarget, *signature, abi, {}, outputs);
     if (!classified) return std::nullopt;
     apply_dynamic_plan(module, function, classified.layout);
     return std::move(classified.layout);
 }
 
+namespace {
+
+constexpr auto unallocated_stack_offset = std::numeric_limits<std::size_t>::max();
+
+std::optional<ValuePiece> manual_piece(const hir::Module& module, const Subtarget& subtarget,
+                                      const AbiEntry& abi, hir::TypeId type, std::string_view name,
+                                      const ValuePiece* automatic = nullptr) {
+    const auto base = std::size_t{abi.argument_stack_base};
+    const auto bits = type_bits(module, type);
+    if (!bits || bits > UINT16_MAX) return {};
+    ValuePiece part;
+    part.value_bits = part.carrier_bits = static_cast<std::uint16_t>(bits);
+    if (name == "auto") {
+        if (!automatic) return {};
+        part = *automatic;
+        part.indirect_value_bits = static_cast<std::uint16_t>(bits);
+        return part;
+    }
+    if (name == "stack" || name.starts_with("stack+")) {
+        part.location.kind = LocationKind::Stack;
+        part.location.stack_offset = unallocated_stack_offset;
+        if (name != "stack") {
+            name.remove_prefix(6);
+            unsigned offset;
+            const auto end = name.data() + name.size();
+            const auto parsed = std::from_chars(name.data(), end, offset);
+            if (parsed.ec != std::errc{} || parsed.ptr != end || base + offset > INT32_MAX) return {};
+            part.location.stack_offset = base + offset;
+        }
+        return part;
+    }
+    const bool indirect = name.starts_with('*');
+    if (indirect) name.remove_prefix(1);
+    const auto* view = find_register(subtarget.target(), name);
+    const auto unit = physical_register(name);
+    if (!view || !unit || (*unit >= frame_pointer && *unit < first_vector) || *unit >= flags) return {};
+    if (indirect) {
+        if (*unit >= first_vector || view->bits != abi.address_bits) return {};
+        part.indirect_value_bits = part.value_bits;
+        part.value_bits = part.carrier_bits = static_cast<std::uint16_t>(abi.address_bits);
+    } else if (is_vector(module, type) || is_aggregate(module, type)) {
+        if (*unit >= first_vector) {
+            if (!subtarget.has_feature("simd") || bits != view->bits ||
+                (bits != 32 && bits != 64 && bits != 128)) return {};
+        } else if (!is_aggregate(module, type) || bits > view->bits) return {};
+        part.carrier_bits = static_cast<std::uint16_t>(view->bits);
+    } else {
+        const bool floating = is_floating(module, type);
+        if ((!floating && !is_general_scalar(module, type)) ||
+            (floating && !subtarget.has_feature("fp")) ||
+            !std::ranges::any_of(view->instruction_scalar_modes, [&](const auto& mode) {
+                return mode.bits == bits && mode.floating == floating;
+            })) return {};
+        part.carrier_bits = static_cast<std::uint16_t>(view->bits);
+    }
+    part.location.reg = std::string(name);
+    return part;
+}
+
+} // namespace
+
 SignatureClassificationResult classify_call(const hir::Module& module,
                                             const Subtarget& subtarget,
                                             const hir::FunctionSignature& signature,
                                             const AbiEntry& abi,
-                                            std::span<const hir::TypeId> actual_types) {
+                                            std::span<const hir::TypeId> actual_types,
+                                            ParameterOutputs* outputs) {
+    if (outputs) outputs->clear();
     // ABI pieces use 16-bit bit counts. Reject unrepresentable by-value
     // vectors before scalar_mode can wrap their width onto a different rule.
     const auto fits = [&](hir::TypeId type) {
@@ -278,80 +351,171 @@ SignatureClassificationResult classify_call(const hir::Module& module,
         error.error = ClassificationError::InvalidScalarMode;
         return error;
     };
-    const auto piece = [&](hir::TypeId type, std::string_view name) -> std::optional<ValuePiece> {
-        const auto* view = find_register(subtarget.target(), name);
-        const auto unit = physical_register(name);
-        const auto bits = type_bits(module, type);
-        const bool floating = is_floating(module, type);
-        if (!view || !unit || *unit == stack_pointer || *unit >= flags ||
-            (!floating && !is_general_scalar(module, type)) ||
-            (floating && !subtarget.has_feature("fp")) ||
-            !std::ranges::any_of(view->instruction_scalar_modes, [&](const auto& mode) {
-                return mode.bits == bits && mode.floating == floating;
-            })) return std::nullopt;
-        ValuePiece result;
-        result.location.kind = LocationKind::Register;
-        result.location.reg = std::string(name);
-        result.value_bits = static_cast<std::uint16_t>(bits);
-        result.carrier_bits = static_cast<std::uint16_t>(view->bits);
-        return result;
-    };
+    const bool pops = signature.stack_cleanup == "callee";
+    if (pops && signature.variadic) return invalid();
     auto& layout = classified.layout;
-    std::vector<std::uint32_t> output_units;
-    const auto add_unit = [](std::vector<std::uint32_t>& units, std::string_view name) {
-        const auto unit = physical_register(name);
-        if (!unit) return true;
-        if (std::ranges::find(units, *unit) != units.end()) return false;
-        units.push_back(*unit);
+    auto& call = layout.call;
+    const auto base = call.argument_stack_base_size;
+
+    ParameterOutputs output(signature.parameters.size());
+    if (const auto name = manual_register(signature.result_location)) {
+        const auto part = manual_piece(module, subtarget, abi, signature.result_type, *name);
+        if (!part || layout.results.empty()) return invalid();
+        auto& result = layout.results.front();
+        result.indirect = part->indirect_value_bits != 0;
+        result.indirect_result_reg.clear();
+        result.pieces = {*part};
+    }
+    for (std::size_t i = 0; i < signature.parameters.size(); ++i) {
+        const auto& param = signature.parameters[i];
+        const auto name = manual_register(param.physical_location);
+        if (!name && param.mode == ParameterMode::In) continue;
+        auto input = name.value_or("auto"), out = input;
+        if (input == "push" || input == "push=>pop" || input == "push=>discard" || input == "reserve=>pop") {
+            if ((input == "push=>discard" && param.mode != ParameterMode::In) ||
+                (input == "reserve=>pop" && param.mode != ParameterMode::Out)) return invalid();
+            input = out = "stack";
+        } else if (const auto sep = input.find("=>"); sep != input.npos) {
+            out = input.substr(sep + 2);
+            input = input.substr(0, sep);
+            if (input.empty() || out.empty() || out.find("=>") != out.npos) return invalid();
+        }
+        auto& arg = call.arguments[i];
+        const auto* automatic = arg.pieces.size() == 1 ? &arg.pieces.front() : nullptr;
+        if (param.mode != ParameterMode::In) {
+            output[i] = manual_piece(module, subtarget, abi, param.type, out, automatic);
+            if (!output[i]) return invalid();
+        }
+        if (param.mode == ParameterMode::In && input == "auto") continue;
+        const auto part = manual_piece(module, subtarget, abi, param.type, input, automatic);
+        if (param.mode != ParameterMode::Out && !part) return invalid();
+        if (!part || !automatic || part->location.kind != LocationKind::Register ||
+            physical_register(part->location.reg) != physical_register(automatic->location.reg))
+            arg.shadows.clear();
+        arg.pieces.clear();
+        arg.indirect = false;
+        if (param.mode != ParameterMode::Out) {
+            arg.pieces.push_back(*part);
+            arg.indirect = part->indirect_value_bits != 0;
+        }
+        arg.value = abi_value_for(module, param.type, subtarget.target(), abi);
+    }
+
+    // Reserve fixed cells (including unmodified model placements) first.
+    // An input and output of the same cell can share one pointer or slot.
+    struct Cell {
+        ValuePiece* piece;
+        ValuePiece* shared;
+        std::size_t size, align;
+        bool named, lifo;
+    };
+    std::vector<Cell> slots;
+    std::set<unsigned> inputs, results_used, unnamed;
+    bool unnamed_stack = false;
+    if (signature.variadic) {
+        const auto active = [&](const auto& feature) { return subtarget.has_feature(feature); };
+        const auto reachable = [&](const AbiRule& rule) {
+            return rule.variadic_arguments && rule.variadic_functions &&
+                (!rule.argument_limit || signature.parameters.size() < rule.argument_limit) &&
+                std::ranges::all_of(rule.required_features, active) &&
+                std::ranges::none_of(rule.forbidden_features, active);
+        };
+        unnamed_stack = std::ranges::find(abi.stack_order, AbiStackRegion::ArgumentSpills) != abi.stack_order.end() ||
+            std::ranges::any_of(abi.rules, [&](const AbiRule& r) {
+                const auto fallback = r.failure_override ? r.failure : abi.argument_register_failure;
+                return reachable(r) && r.action != AbiRuleAction::Ignore &&
+                       (r.action == AbiRuleAction::Stack || fallback != AbiRegisterFailure::Error);
+            });
+        for (const auto& bank : abi.banks) {
+            if (!std::ranges::any_of(abi.rules, [&](const AbiRule& rule) {
+                return reachable(rule) && (rule.bank == bank.canonical_name || rule.padding_bank == bank.canonical_name ||
+                    std::ranges::find(rule.merge_banks, bank.canonical_name) != rule.merge_banks.end());
+            })) continue;
+            for (auto i = abi_cursor_count(call.named_cursors, bank.cursor); i < bank.arguments.size(); ++i) {
+                if (const auto unit = physical_register(bank.arguments[i])) unnamed.insert(*unit);
+                for (const auto& shadow : abi.variadic_shadows) {
+                    if (!shadow.unnamed_arguments || shadow.source_bank != bank.canonical_name) continue;
+                    const auto target = std::ranges::find(abi.banks, shadow.target_bank, &AbiRegisterBank::canonical_name);
+                    if (target != abi.banks.end() && i < target->arguments.size())
+                        if (const auto unit = physical_register(target->arguments[i])) unnamed.insert(*unit);
+                }
+            }
+        }
+        if (const auto unit = physical_register(abi.variadic_count_register)) unnamed.insert(*unit);
+    }
+    const auto track = [&](ValuePiece& p, bool incoming, bool named, bool manual,
+                           std::size_t align, ValuePiece* shared = nullptr, bool lifo = false) {
+        if (p.location.kind == LocationKind::Register) {
+            const auto unit = physical_register(p.location.reg);
+            return unit && !(incoming && manual && named && unnamed.contains(*unit)) &&
+                   (incoming ? inputs : results_used).insert(*unit).second;
+        }
+        if (pops && (!incoming || (shared && !shared->indirect_value_bits))) return false;
+        const auto size = (std::max(p.carrier_bits, p.value_bits) + 7U) / 8U;
+        slots.push_back({&p, shared, size, align, named && manual, lifo});
         return true;
     };
-    if (const auto location = manual_register(signature.result_location)) {
-        const auto result = piece(signature.result_type, *location);
-        if (!result || layout.results.empty()) return invalid();
-        auto& assignment = layout.results.front();
-        assignment.indirect = false;
-        assignment.indirect_result_reg.clear();
-        assignment.pieces = {*result};
-    }
-    for (const auto& result : layout.results) {
-        if (result.indirect) continue;
-        for (const auto& part : result.pieces) {
-            if (part.location.kind == LocationKind::Register &&
-                !add_unit(output_units, part.location.reg)) return invalid();
+    for (std::size_t i = 0; i < call.arguments.size(); ++i) {
+        auto& arg = call.arguments[i];
+        const bool fixed = i < signature.parameters.size();
+        const auto spelling = fixed ? manual_register(signature.parameters[i].physical_location) : std::nullopt;
+        const bool manual = spelling.has_value();
+        const bool lifo = spelling && (spelling->starts_with("push") || *spelling == "reserve=>pop");
+        const auto align = std::max<unsigned>(1, arg.value.alignment_bits / 8);
+        auto* out = fixed && output[i] ? &*output[i] : nullptr;
+        for (auto& p : arg.pieces) {
+            const bool shared = out && p.location.kind == out->location.kind &&
+                (p.location.kind == LocationKind::Stack ? p.location.stack_offset == out->location.stack_offset :
+                    p.indirect_value_bits && out->indirect_value_bits &&
+                    physical_register(p.location.reg) == physical_register(out->location.reg)) &&
+                p.indirect_value_bits == out->indirect_value_bits;
+            if (!track(p, true, fixed, manual, p.indirect_value_bits ? 8 : manual ? align : 1,
+                       shared ? out : nullptr, lifo)) return invalid();
+            if (shared) out = nullptr;
         }
+        for (auto& p : arg.shadows) if (!track(p, true, fixed, false, 1)) return invalid();
+        if (out && !track(*out, out->indirect_value_bits != 0, true, manual,
+                          out->indirect_value_bits ? 8 : align, nullptr, lifo)) return invalid();
     }
-    std::vector<std::uint32_t> input_units;
-    for (std::size_t index = 0; index < layout.call.arguments.size(); ++index) {
-        auto& argument = layout.call.arguments[index];
-        if (index < signature.parameters.size()) {
-            const auto& parameter = signature.parameters[index];
-            if (const auto location = manual_register(parameter.physical_location)) {
-                const auto fixed = piece(parameter.type, *location);
-                if (!fixed) return invalid();
-                argument.value = abi_value_for(module, parameter.type, subtarget.target(), abi);
-                argument.pieces = parameter.mode == ParameterMode::Out
-                    ? std::vector<ValuePiece>{} : std::vector<ValuePiece>{*fixed};
-                argument.shadows.clear();
-                argument.indirect = false;
-                argument.stack_size = argument.stack_alignment = 0;
-                if (parameter.mode != ParameterMode::In &&
-                    !add_unit(output_units, *location)) return invalid();
-            } else if (parameter.mode != ParameterMode::In) {
-                return invalid();
-            }
+    for (auto& result : layout.results) for (auto& p : result.pieces)
+        if (!track(p, result.indirect, true, manual_register(signature.result_location).has_value(),
+                   result.indirect ? 8 : std::max<unsigned>(1, result.value.alignment_bits / 8))) return invalid();
+
+    // Replacing an automatic stack value can remove its last stack
+    // slot. Keep model home/spill space and the named variadic prefix.
+    if (!call.register_spill_size)
+        call.used_stack_size = std::max(base, call.variadic_stack_offset);
+    std::stable_partition(slots.begin(), slots.end(), [&](const Cell& cell) {
+        return cell.piece->location.stack_offset != unallocated_stack_offset;
+    });
+    std::vector<std::pair<std::size_t, std::size_t>> occupied;
+    auto lifo_end = base;
+    for (auto& cell : slots) {
+        const auto fixed = cell.piece->location.stack_offset != unallocated_stack_offset;
+        auto offset = fixed ? cell.piece->location.stack_offset : cell.lifo ? lifo_end : base;
+        for (;;) {
+            if (!fixed) offset = (offset + cell.align - 1) & ~(cell.align - 1);
+            if (offset % cell.align != 0 || offset + cell.size > INT32_MAX) return invalid();
+            const auto collision = std::ranges::find_if(occupied, [&](auto range) {
+                return offset < range.second && range.first < offset + cell.size;
+            });
+            if (collision == occupied.end()) break;
+            if (fixed) return invalid();
+            offset = collision->second;
         }
-        for (const auto* pieces : {&argument.pieces, &argument.shadows}) {
-            for (const auto& part : *pieces) {
-                if (part.location.kind == LocationKind::Register &&
-                    !add_unit(input_units, part.location.reg)) return invalid();
-            }
-        }
+        const auto end = offset + cell.size;
+        if (unnamed_stack && cell.named && end > call.variadic_stack_offset) return invalid();
+        if (cell.lifo) lifo_end = end;
+        occupied.emplace_back(offset, end);
+        cell.piece->location.stack_offset = offset;
+        if (cell.shared) cell.shared->location.stack_offset = offset;
+        call.used_stack_size = std::max(call.used_stack_size, end);
+        call.outgoing_area_alignment = std::max(call.outgoing_area_alignment, cell.align);
     }
-    if (!layout.results.empty() && layout.results.front().indirect) {
-        for (const auto& part : layout.results.front().pieces)
-            if (part.location.kind == LocationKind::Register &&
-                !add_unit(input_units, part.location.reg)) return invalid();
-    }
+    const auto alignment = call.outgoing_area_alignment;
+    call.outgoing_area_size = (call.used_stack_size + alignment - 1) & ~(alignment - 1);
+    if (call.outgoing_area_size > INT32_MAX) return invalid();
+    if (outputs) *outputs = std::move(output);
     return classified;
 }
 

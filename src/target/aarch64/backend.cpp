@@ -216,6 +216,14 @@ public:
         for (const auto& function : hir_module.functions) {
             if (function.ownership == hir::BodyOwnership::Discarded) continue;
             const bool defined = function.definition != nullptr;
+            const auto hard_register = [](const auto& location) {
+                return location && physical_register(*location).has_value();
+            };
+            if (function.naked && ((function.result_location && !hard_register(function.result_location)) ||
+                !std::ranges::all_of(function.parameters, [&](const auto& p) { return hard_register(p.physical_location); }))) {
+                diagnostics.error(function.location, "a naked AArch64 interface requires direct register endpoints");
+                continue;
+            }
             if ((function.naked || hir::manual_interface(function)) &&
                 (!abi_model(function.abi) ||
                  !classify_function(hir_module, function, subtarget, *abi_model(function.abi)))) {

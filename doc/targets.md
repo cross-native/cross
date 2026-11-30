@@ -1228,10 +1228,27 @@ and `cc -c` assembles it with `as`. Code generation covers:
 - thread-local objects in ELF executables, through `tpidr_el0`: local exec
   for internal definitions and initial exec for others, which `ld` relaxes
   to local exec;
-- `[[naked]]` functions, manual register locations of scalar parameters and
-  results (also at calls, overlaid on the ABI's own placement), and the
-  machine instruction built-ins (`$::_name`) of the instruction table;
+- `[[naked]]` functions with direct register endpoints, managed manual
+  interfaces, and the machine instruction built-ins (`$::_name`) of the
+  instruction table;
 - `$::patch` values, each in one naturally aligned writable cell.
+
+Manual locations overlay the complete ABI placement on definitions, direct
+calls, and function pointer calls. A fixed-size value can travel on the
+stack or through a channel addressed by a 64-bit general register.
+`stack+0` begins at entry `sp` after any model-defined home area. Fixed
+offsets reserve naturally aligned byte ranges. `stack` and LIFO cells take
+available aligned ranges in declaration order, followed by the ordinary
+result. Each LIFO cell starts above the preceding LIFO cell. A paired location selects the input and output separately.
+Automatic `out` and `inout` locations carry distinct cell pointers.
+Callee cleanup releases the complete rounded area. Variadic calls and
+interfaces with stack outputs require caller cleanup.
+
+On variadic interfaces, named locations overlay their original placements.
+Unnamed registers, hidden state, and the initial overflow offset follow the
+ABI. A manual stack cell must fit in the named area when unnamed arguments
+can spill. A mandatory tail transfer uses the incoming area and forwards
+compatible result and parameter output channels.
 
 A local object may have alignment greater than 16 bytes. When a call or
 record transfer requires an aligned frame slot, the function saves a frame
@@ -1393,9 +1410,6 @@ results. Software floating-point operations do not set FP status flags.
 `f80` values, vectors without the `simd` extension, scalable
 vectors, vectors with integer lanes wider than 64 bits, by-value vector
 arguments and results larger than the ABI model's 65,535-bit width limit,
-manual parameter and result locations other than scalar registers (stack
-and indirect locations, mixed interfaces with automatic `out` or `inout`
-channels, and variadic calls with manual locations),
 and a `[[musttail]]` call
 whose stack arguments exceed the incoming area, whose by-reference record
 copies have no surviving storage, whose register preservation or result

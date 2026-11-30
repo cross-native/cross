@@ -228,6 +228,7 @@ public:
         reported_.clear();
         value_blocks_.clear();
         captures_.clear();
+        incoming_units_.clear();
         hard_slots_.clear();
         wide_.clear();
         vector_parts_.clear();
@@ -259,7 +260,7 @@ public:
                                "the function's ABI has no AArch64 model entry");
             return std::nullopt;
         }
-        layout_ = classify_function(hir_, entity, subtarget_, *abi_);
+        layout_ = classify_function(hir_, entity, subtarget_, *abi_, &parameter_outputs_);
         if (!layout_) {
             diagnostics_.error(source.location,
                                "the AArch64 ABI '" + abi_->canonical_name +
@@ -275,6 +276,8 @@ public:
                 }
             }
         }
+        popped_bytes_ = !parameter_outputs_.empty() && hir::call_signature(hir_, entity.id, std::nullopt)->stack_cleanup == "callee"
+            ? layout_->call.outgoing_area_size : 0;
         count_uses();
         create_slots();
         capture_result_addresses();
@@ -1118,6 +1121,7 @@ private:
             capture.defs = {address};
             capture.uses = {gpr(*physical, 64)};
             captures_.push_back(std::move(capture));
+            incoming_units_.emplace(address.id, *physical);
             result_addresses_.emplace_back(address, &piece);
         }
         if (!result.indirect_result_reg.empty()) {
@@ -1127,7 +1131,7 @@ private:
         }
     }
 
-    machine::StackSlotId outgoing_slot(std::uint32_t size) {
+    machine::StackSlotId outgoing_slot(std::uint32_t size, unsigned alignment) {
         auto& function = result_.function;
         if (!result_.outgoing_arguments) {
             machine::StackSlot slot;
@@ -1142,6 +1146,8 @@ private:
         }
         auto& slot = function.stack_slots[result_.outgoing_arguments->value];
         slot.size = std::max(slot.size, size);
+        slot.alignment = std::max(slot.alignment, alignment);
+        function.frame.outgoing_argument_alignment = slot.alignment;
         function.frame.outgoing_argument_size = slot.size;
         return *result_.outgoing_arguments;
     }
@@ -2545,6 +2551,45 @@ private:
                            "AArch64 selection met an unexpanded 128-bit integer operation");
     }
 
+    void memory_value(mir::ValueId id, const Address& address, bool read) {
+        const auto type = value(id).type;
+        const auto alignment = aggregate_alignment(type);
+        if (const auto found = aggregates_.find(id.value); found != aggregates_.end()) {
+            const auto home = Address::in_slot(found->second);
+            copy_bytes(read ? home : address, read ? address : home, aggregate_bytes(type), alignment);
+        } else if (vector_parts_.contains(id.value)) {
+            vector_memory(id, address, read, alignment);
+        } else {
+            unsigned offset = 0;
+            for (const auto part : chunks(id)) {
+                const auto bytes = std::min<unsigned>((bits_of(id) + 7U) / 8U - offset,
+                                                      (part.mode.bits + 7U) / 8U);
+                const auto at = advanced(address, offset, bytes);
+                if (read) load_bytes(part, at, bytes, is_signed_integer(hir_, type), false);
+                else store(part, at, bytes);
+                offset += bytes;
+            }
+        }
+    }
+
+    Address incoming_endpoint(const ValuePiece& piece) {
+        if (piece.indirect_value_bits) {
+            if (piece.location.kind == LocationKind::Register)
+                return Address::at(*incoming_piece(piece, 64, location_));
+            // A tail call can reuse the stack slot carrying this address.
+            const auto slot = incoming_slot(static_cast<unsigned>(callee_stack_offset(piece, *abi_)), 8, location_);
+            const auto pointer = new_register(64);
+            auto capture = target(Opcode::Load64);
+            capture.defs = {pointer};
+            capture.operands = {machine::StackSlotOperand{slot, 0, machine::i64}};
+            capture.may_load = true;
+            entry_code_.push_back(std::move(capture));
+            return Address::at(pointer);
+        }
+        return Address::in_slot(incoming_slot(static_cast<unsigned>(callee_stack_offset(piece, *abi_)),
+                                             (piece.value_bits + 7U) / 8U, location_));
+    }
+
     void lower_parameter(const mir::ManagedValue& item) {
         const auto& arguments = layout_->call.arguments;
         if (item.parameter_index >= arguments.size()) {
@@ -2568,6 +2613,14 @@ private:
             const auto& piece = assignment.pieces.front();
             const auto physical = transport_register(piece.location.reg, item.location);
             if (physical) capture_into(found->second, *physical);
+            return;
+        }
+        if (!parameter_outputs_.empty() && !item.slot && !item.parameter_address &&
+            !item.parameter_byte_offset && assignment.pieces.size() == 1 &&
+            (assignment.indirect || assignment.pieces.front().location.kind == LocationKind::Stack) &&
+            (entity.parameters[item.parameter_index].mode != ParameterMode::In ||
+             manual_register(entity.parameters[item.parameter_index].physical_location))) {
+            memory_value(item.id, incoming_endpoint(assignment.pieces.front()), true);
             return;
         }
         if (item.slot) {
@@ -2679,6 +2732,7 @@ private:
         capture.defs = {into};
         capture.uses = {gpr(physical, into.mode.bits)};
         captures_.push_back(std::move(capture));
+        if (into == to && !parameter_outputs_.empty()) incoming_units_.emplace(to.id, physical);
         if (into != to) move(to, into);
     }
 
@@ -5424,12 +5478,13 @@ private:
 
     // Each outgoing indirect piece needs writable storage beyond this frame.
     // Reuse a distinct owned incoming piece, or unused incoming stack space.
-    bool tail_record_buffers(const mir::ManagedValue& call, const CallLayout& layout,
+    bool tail_record_buffers(const mir::ManagedValue& call, const CallLayout& layout, const ParameterOutputs& outputs,
                              std::unordered_map<const ValuePiece*, Register>& buffers) {
         struct Buffer { const ValuePiece* piece; unsigned alignment; };
         std::vector<Buffer> incoming;
         for (const auto& arg : layout_->call.arguments) {
-            if (!arg.indirect || arg.value.transport != ValueTransport::Direct) continue;
+            if (!arg.indirect || arg.value.transport != ValueTransport::Direct ||
+                (arg.argument_index < parameter_outputs_.size() && parameter_outputs_[arg.argument_index])) continue;
             for (const auto& piece : arg.pieces) {
                 if (!piece.callee_copies)
                     incoming.push_back({&piece, piece.value_bit_offset == 0 ? arg.value.alignment_bits / 8U :
@@ -5437,9 +5492,15 @@ private:
             }
         }
         auto offset = layout.used_stack_size;
+        for (const auto& out : parameter_outputs_) {
+            if (out && !out->indirect_value_bits && out->location.kind == LocationKind::Stack)
+                offset = std::max(offset, out->location.stack_offset + (out->value_bits + 7U) / 8U);
+        }
         for (const auto& arg : layout.arguments) {
             if (!arg.indirect) continue;
             for (const auto& piece : arg.pieces) {
+                if (arg.argument_index < outputs.size() && outputs[arg.argument_index] &&
+                    same_channel(piece, *outputs[arg.argument_index])) continue;
                 const auto bytes = (piece.indirect_value_bits + 7U) / 8U;
                 const auto alignment = std::max(1U, piece.value_bit_offset == 0 ? arg.value.alignment_bits / 8U :
                     std::min<unsigned>(arg.value.alignment_bits / 8, offset_alignment(piece.value_bit_offset / 8)));
@@ -5566,8 +5627,9 @@ private:
     }
 
     static bool same_channel(const ValuePiece& a, const ValuePiece& b) {
-        return a.location.kind == LocationKind::Register && b.location.kind == LocationKind::Register &&
-               physical_register(a.location.reg) == physical_register(b.location.reg) &&
+        return a.location.kind == b.location.kind &&
+               (a.location.kind == LocationKind::Stack ? a.location.stack_offset == b.location.stack_offset :
+                physical_register(a.location.reg) == physical_register(b.location.reg)) &&
                a.value_bit_offset == b.value_bit_offset && a.value_bits == b.value_bits &&
                a.carrier_bits == b.carrier_bits && a.indirect_value_bits == b.indirect_value_bits &&
                a.promotion == b.promotion && a.extension == b.extension;
@@ -5575,15 +5637,37 @@ private:
 
     bool compatible_tail_layout(const hir::FunctionSignature& signature, const AbiEntry& abi,
                                 const SignatureLayout& layout) const {
-        return abi_->return_address_bytes == abi.return_address_bytes &&
+        const auto popped = hir::manual_interface(signature) && signature.stack_cleanup == "callee"
+            ? layout.call.outgoing_area_size : 0;
+        return popped_bytes_ == popped && abi_->return_address_bytes == abi.return_address_bytes &&
                layout_->call.outgoing_area_alignment % layout.call.outgoing_area_alignment == 0 &&
                layout.call.outgoing_area_size <= layout_->call.outgoing_area_size &&
                hir_.function(source_->source).result_type == signature.result_type &&
                std::ranges::equal(layout_->results, layout.results,
                    [](const ReturnAssignment& own, const ReturnAssignment& called) {
-                       return own.indirect == called.indirect && own.indirect_result_reg == called.indirect_result_reg &&
-                              std::ranges::equal(own.pieces, called.pieces, same_channel);
+                       if (own.indirect != called.indirect || own.indirect_result_reg != called.indirect_result_reg)
+                           return false;
+                       return std::ranges::equal(own.pieces, called.pieces, [&](const auto& a, const auto& b) {
+                           return own.indirect && b.location.kind == LocationKind::Register
+                               ? a.value_bit_offset == b.value_bit_offset && a.indirect_value_bits == b.indirect_value_bits
+                               : same_channel(a, b);
+                       });
                    });
+    }
+
+    const mir::ManagedValue* single_store(mir::SlotId slot, std::optional<mir::ValueId> call = {}) const {
+        const mir::ManagedValue* stored = nullptr;
+        for (const auto& user : source_->values) {
+            if (user.id != call && std::ranges::any_of(user.call_arguments, [&](const auto& arg) { return arg.cell == slot; }))
+                return nullptr;
+            if (user.slot != slot) continue;
+            if (user.kind == mir::ValueKind::SlotAddress) return nullptr;
+            if (user.kind == mir::ValueKind::Store) {
+                if (stored) return nullptr;
+                stored = &value(user.operands.front());
+            }
+        }
+        return stored;
     }
 
     bool forwarded_input(mir::ValueId id, const ValuePiece& destination) const {
@@ -5591,18 +5675,7 @@ private:
         while (input->kind == mir::ValueKind::Cast && input->cast == mir::CastOperation::Reinterpret &&
                bits_of(input->id) == bits_of(input->operands.front())) input = &value(input->operands.front());
         if (input->kind == mir::ValueKind::Load && input->slot && !input->is_volatile_access) {
-            // At O0 an unchanged parameter can have a single private spill.
-            const mir::ManagedValue* stored = nullptr;
-            for (const auto& user : source_->values) {
-                if (std::ranges::any_of(user.call_arguments, [&](const auto& arg) { return arg.cell == input->slot; }))
-                    return false;
-                if (user.slot != input->slot) continue;
-                if (user.kind == mir::ValueKind::SlotAddress) return false;
-                if (user.kind == mir::ValueKind::Store) {
-                    if (stored) return false;
-                    stored = &value(user.operands.front());
-                }
-            }
+            const auto* stored = single_store(*input->slot);
             if (!stored) return false;
             input = stored;
         }
@@ -5681,21 +5754,14 @@ private:
             return;
         }
         const bool manual = hir::manual_interface(*signature);
-        if (manual && signature->variadic) {
-            unsupported(item.location, "calls through manual register endpoints in a variadic interface");
-            return;
-        }
-        if (item.must_tail && (manual || hir::manual_interface(hir_.function(source_->source)))) {
-            unsupported(item.location, "[[musttail]] calls through manual register endpoints");
-            return;
-        }
         if (item.must_tail && !hir_.function(source_->source).variadic_bindings.empty()) {
             unsupported(item.location, "[[musttail]] calls from functions with bound variadic state");
             return;
         }
         std::vector<hir::TypeId> actual;
         for (const auto& argument : item.call_arguments) actual.push_back(argument.type);
-        auto classified = classify_call(hir_, subtarget_, *signature, *abi, actual);
+        ParameterOutputs outputs;
+        auto classified = classify_call(hir_, subtarget_, *signature, *abi, actual, &outputs);
         // A direct call places what its callee's plan takes.
         if (classified && callee) apply_dynamic_plan(hir_, *callee, classified.layout);
         if (!classified ||
@@ -5704,11 +5770,37 @@ private:
                                                   "' cannot place this call's arguments");
             return;
         }
-        const auto& layout = classified.layout;
+        auto& layout = classified.layout;
+        const bool tail_cells = item.must_tail && (manual || !parameter_outputs_.empty());
+        if (tail_cells && !manual) {
+            // An automatic output is a single incoming channel address.
+            outputs.resize(signature->parameters.size());
+            for (std::size_t i = 0; i < outputs.size(); ++i) {
+                const auto& p = signature->parameters[i];
+                if (p.mode == ParameterMode::In) continue;
+                auto& arg = layout.call.arguments[i];
+                if (arg.pieces.size() != 1 || (callee && planned_output(*callee, i))) {
+                    unsupported(item.location, "tail transfers through split output addresses");
+                    return;
+                }
+                arg.pieces.front().indirect_value_bits = static_cast<std::uint16_t>(type_bits(hir_, p.type));
+                outputs[i] = arg.pieces.front();
+                arg.indirect = true;
+                if (p.mode == ParameterMode::Out) arg.pieces.clear();
+            }
+        }
         for (const auto& argument : item.call_arguments) {
             if (argument.value && !held(*argument.value)) return;
         }
-        auto kept = call_preservation(*signature, *abi);
+        auto kept = callee && hir::fully_custom(hir_, *callee)
+            ? function_preservation(allocation_register_file(subtarget_, options_, *abi), subtarget_, options_, hir_, *callee)
+            : call_preservation(*signature, *abi);
+        for (const auto& output : outputs) {
+            if (output && !output->indirect_value_bits && output->location.kind == LocationKind::Register)
+                kept.preserved_bits[*physical_register(output->location.reg)] = 0;
+        }
+        if (const auto name = output_register(signature->result_location))
+            kept.preserved_bits[*physical_register(*name)] = 0;
         native::CallPreservation own;
         if (item.must_tail) {
             if (!compatible_tail_layout(*signature, *abi, layout)) {
@@ -5729,16 +5821,89 @@ private:
         std::optional<machine::StackSlotId> argument_area;
         if (layout.call.outgoing_area_size != 0) {
             const auto size = static_cast<std::uint32_t>(layout.call.outgoing_area_size);
-            argument_area = tail ? incoming_slot(0, size, item.location) : outgoing_slot(size);
+            argument_area = tail ? incoming_slot(0, size, item.location) : outgoing_slot(size, manual ? static_cast<unsigned>(layout.call.outgoing_area_alignment) : 16U);
         }
         // Each argument piece's register, then stack stores before any
         // register placement, which no later instruction may overwrite.
         std::vector<Placement> placements;
         std::unordered_map<const ValuePiece*, Register> buffers;
-        if (item.must_tail && !tail_record_buffers(item, layout.call, buffers)) return;
+        if (item.must_tail && !tail_record_buffers(item, layout.call, outputs, buffers)) return;
+        std::vector<Register> delivered;
+        if (tail_cells) {
+            for (const auto& slot : source_->slots) {
+                if (!slot.live_on_return || !slot.source_parameter || parameter_outputs_.empty()) continue;
+                if (std::ranges::any_of(item.call_arguments, [&](const auto& arg) { return arg.cell == slot.id; }))
+                    continue;
+                const auto& out = *parameter_outputs_[*slot.source_parameter];
+                if (!out.indirect_value_bits) {
+                    const auto unit = physical_register(out.location.reg);
+                    if ((unit && (kept.preserved_bits[*unit] < out.value_bits ||
+                                  layout_uses_register(layout, out.location.reg))) ||
+                        (!unit && out.location.stack_offset < layout.call.outgoing_area_size)) {
+                        unsupported(item.location, "[[musttail]] calls that overwrite a delivered output");
+                        return;
+                    }
+                }
+                deliver_cell(slot, out, delivered);
+            }
+        }
         for (std::size_t index = 0; index < item.call_arguments.size(); ++index) {
             const auto& argument = item.call_arguments[index];
             const auto& assignment = layout.call.arguments[index];
+            const bool forwarded = tail_cells && index < signature->parameters.size() &&
+                                   signature->parameters[index].mode != ParameterMode::In;
+            if (forwarded || (manual && argument.cell && index < signature->parameters.size())) {
+                const auto home = argument.cell ? Address::in_slot({argument.cell->value}) : Address::at(reg(*argument.value));
+                const auto* out = outputs[index] ? &*outputs[index] : nullptr;
+                std::optional<Register> channel;
+                if (forwarded) {
+                    const ValuePiece* incoming = nullptr;
+                    if (argument.cell) {
+                        const auto owner = *source_->slots[argument.cell->value].source_parameter;
+                        incoming = &*parameter_outputs_[owner];
+                    }
+                    if (out->indirect_value_bits && (!incoming || incoming->indirect_value_bits ||
+                                                       incoming->location.kind == LocationKind::Stack)) {
+                        channel = incoming ? address_register(incoming_endpoint(*incoming)) : home.base;
+                    } else if (!incoming || !same_channel(*incoming, *out)) {
+                        unsupported(item.location, "[[musttail]] calls with incompatible parameter output channels");
+                        return;
+                    }
+                }
+                for (const auto* piece : argument_pieces(assignment)) {
+                    if (assignment.indirect) {
+                        auto pointer = address_register(home);
+                        if (channel && out && same_channel(*piece, *out)) {
+                            if (argument.cell) copy_bytes(Address::at(*channel), home, aggregate_bytes(argument.type),
+                                                          aggregate_alignment(argument.type));
+                            pointer = *channel;
+                        } else if (const auto found = buffers.find(piece); found != buffers.end()) {
+                            copy_bytes(Address::at(found->second), advanced(home, piece->value_bit_offset / 8U, 8),
+                                       (piece->indirect_value_bits + 7U) / 8U, aggregate_alignment(argument.type));
+                            pointer = found->second;
+                        }
+                        placements.push_back({pointer, piece});
+                        if (out && same_channel(*piece, *out)) out = nullptr;
+                    } else if (piece->location.kind == LocationKind::Stack) {
+                        copy_bytes(Address::in_slot(*argument_area, static_cast<std::int64_t>(piece->location.stack_offset)),
+                                   advanced(home, piece->value_bit_offset / 8U, 8), (piece->value_bits + 7U) / 8U, aggregate_alignment(argument.type));
+                    } else {
+                        const auto unit = *physical_register(piece->location.reg);
+                        const auto source = advanced(home, piece->value_bit_offset / 8U, 8);
+                        if (item.must_tail && own.preserved_bits[unit] >= piece->value_bits && argument.cell) {
+                            const auto* stored = single_store(*argument.cell, item.id);
+                            if (stored && forwarded_input(stored->id, *piece)) {
+                                placements.push_back({gpr(unit, piece->value_bits), piece});
+                                continue;
+                            }
+                        }
+                        placements.push_back({load_transported(source, *piece, 16), piece});
+                    }
+                }
+                if (out && out->indirect_value_bits)
+                    placements.push_back({channel ? *channel : address_register(home), out});
+                continue;
+            }
             if (argument.value) {
                 const auto id = *argument.value;
                 if (vector_register_pieces(id, assignment)) {
@@ -5783,15 +5948,6 @@ private:
                 if (assignment.pieces.size() != 1 && !is_vector(hir_, argument.type)) {
                     parts.front() = general(parts.front());
                 }
-            } else if (argument.cell && index < signature->parameters.size() &&
-                       manual_register(signature->parameters[index].physical_location)) {
-                if (signature->parameters[index].mode == ParameterMode::Out) continue;
-                const auto bits = type_bits(hir_, argument.type);
-                const auto input = subtarget_.has_feature("fp") && is_floating(hir_, argument.type)
-                    ? new_floating(bits) : new_register(bits);
-                load_bytes(input, Address::in_slot({argument.cell->value}), bits / 8U,
-                           is_signed_integer(hir_, argument.type), false);
-                parts = {input};
             } else if (argument.cell) {
                 const auto address = new_register(64);
                 auto instruction = target(Opcode::StackAddress);
@@ -5834,6 +5990,10 @@ private:
             else if (vector_result && !vector_register_pieces(item.id, layout.results.front()))
                 result_slot = vector_slot(item.id, false);
         }
+        const bool memory_result = manual_register(signature->result_location) && !layout.results.empty() &&
+            (layout.results.front().indirect || layout.results.front().pieces.front().location.kind == LocationKind::Stack);
+        if (memory_result && !tail && layout.results.front().indirect && !result_slot)
+            result_slot = temporary_slot(aggregate_bytes(item.type), aggregate_alignment(item.type), "$result", item.location);
         if (result_slot && layout.results.front().indirect) {
             for (const auto& piece : layout.results.front().pieces) {
                 placements.push_back({slot_address(*result_slot,
@@ -5904,6 +6064,11 @@ private:
             call.uses.push_back(address);
             call.call_signature = item.call_signature;
         }
+        call.uses.insert(call.uses.end(), delivered.begin(), delivered.end());
+        if (!tail && manual && signature->stack_cleanup == "callee" && layout.call.outgoing_area_size) {
+            call.operands.push_back(immediate_operand(layout.call.outgoing_area_size));
+            result_.function.frame.cfa_anchor_register = machine::PhysicalRegisterId{frame_pointer};
+        }
         for (const auto& placement : placements) {
             if (placement.piece->location.kind != LocationKind::Register) continue;
             const auto physical = transport_register(placement.piece->location.reg, item.location);
@@ -5912,6 +6077,12 @@ private:
             // the function's own ABI preserves.
             const auto destination = gpr(*physical, placement.source.mode.bits);
             if (item.must_tail && own.preserved_bits[*physical] && placement.source != destination) {
+                const auto entry = incoming_units_.find(placement.source.id);
+                if (placement.source.kind == machine::RegisterKind::Virtual && entry != incoming_units_.end() &&
+                    entry->second == *physical && own.preserved_bits[*physical] >= placement.piece->value_bits) {
+                    call.uses.push_back(destination);
+                    continue;
+                }
                 unsupported(item.location,
                             "[[musttail]] calls that pass arguments in registers the caller "
                             "preserves");
@@ -5939,7 +6110,7 @@ private:
                 return;
             }
         }
-        if (aggregate_result && !tail && layout.results.front().indirect) {
+        if (memory_result || (aggregate_result && !tail && layout.results.front().indirect)) {
             // The callee writes the result to its slot.
         } else if (has_result(item) && held(item.id) && !tail) {
             const auto bits = aggregate_result ? 64U : chunks(item.id).front().mode.bits;
@@ -5980,30 +6151,36 @@ private:
                 cells.emplace_back(index, view);
             }
         }
-        std::vector<std::pair<machine::StackSlotId, Register>> manual_cells;
-        if (manual) {
-            for (std::size_t index = 0; index < signature->parameters.size(); ++index) {
-                const auto& parameter = signature->parameters[index];
-                if (parameter.mode == ParameterMode::In) continue;
-                const auto location = manual_register(parameter.physical_location);
-                if (!location) continue;
-                const auto unit = *physical_register(*location);
-                const auto view = gpr(unit, type_bits(hir_, parameter.type));
-                call.defs.push_back(view);
-                kept.preserved_bits[unit] = 0;
-                if (const auto cell = item.call_arguments[index].cell)
-                    manual_cells.emplace_back(machine::StackSlotId{cell->value}, view);
-            }
-            if (const auto location = manual_register(signature->result_location))
-                kept.preserved_bits[*physical_register(*location)] = 0;
+        for (const auto& output : outputs) {
+            if (output && !output->indirect_value_bits && output->location.kind == LocationKind::Register)
+                call.defs.push_back(gpr(*physical_register(output->location.reg), output->value_bits));
         }
         for (std::size_t unit = 0; unit < kept.preserved_bits.size(); ++unit) {
             if (kept.preserved_bits[unit]) call.call_preserved_views.push_back(
                 machine::Register::physical_register({static_cast<std::uint32_t>(unit)}, {kept.preserved_bits[unit]}));
         }
         emit(std::move(call));
-        for (const auto& [cell, view] : manual_cells)
-            store(view, Address::in_slot(cell), (view.mode.bits + 7U) / 8U);
+        if (tail) return;
+        for (std::size_t i = 0; i < outputs.size(); ++i) {
+            if (!outputs[i] || outputs[i]->indirect_value_bits || !item.call_arguments[i].cell) continue;
+            const auto& piece = *outputs[i];
+            const auto cell = Address::in_slot({item.call_arguments[i].cell->value});
+            if (piece.location.kind == LocationKind::Stack) {
+                copy_bytes(cell, Address::in_slot(*argument_area, static_cast<std::int64_t>(piece.location.stack_offset)),
+                           (piece.value_bits + 7U) / 8U, aggregate_alignment(signature->parameters[i].type));
+            } else {
+                const auto view = gpr(*physical_register(piece.location.reg), piece.value_bits);
+                if (vector_register(view.id)) store(view, cell, (piece.value_bits + 7U) / 8U);
+                else store_piece(view, cell, piece.value_bits, 16);
+            }
+        }
+        if (memory_result && !tail) {
+            const auto& result = layout.results.front();
+            if (result.indirect && aggregates_.contains(item.id.value)) return;
+            memory_value(item.id, result.indirect ? Address::in_slot(*result_slot)
+                : Address::in_slot(*argument_area, static_cast<std::int64_t>(result.pieces.front().location.stack_offset)), true);
+            return;
+        }
         // The only copy-out of a cell takes its register, which other
         // copy-outs read through a register of their own.
         for (const auto& [index, view] : cells) {
@@ -6060,6 +6237,18 @@ private:
 
     // --- Terminators ---
 
+    void deliver_cell(const mir::ManagedSlot& slot, const ValuePiece& output, std::vector<Register>& uses) {
+        const auto source = Address::in_slot({slot.id.value});
+        if (output.indirect_value_bits || output.location.kind == LocationKind::Stack) {
+            copy_bytes(incoming_endpoint(output), source, aggregate_bytes(slot.type), aggregate_alignment(slot.type));
+        } else {
+            const auto from = load_transported(source, output, 16);
+            const auto to = gpr(*physical_register(output.location.reg), from.mode.bits);
+            move(to, from);
+            uses.push_back(to);
+        }
+    }
+
     // The final cells that the function returns: what the block's copy-out
     // stores, or an `inout` cell's initial value where it stores nothing.
     bool return_cells(const mir::ManagedTerminator& terminator, Instruction& result) {
@@ -6067,14 +6256,9 @@ private:
         if (hir::manual_interface(entity)) {
             for (const auto& slot : source_->slots) {
                 if (!slot.live_on_return || !slot.source_parameter) continue;
-                const auto& parameter = entity.parameters[*slot.source_parameter];
-                const auto location = manual_register(parameter.physical_location);
-                if (!location) continue;
-                const auto bits = type_bits(hir_, parameter.type);
-                const auto destination = gpr(*physical_register(*location), bits);
-                load_bytes(destination, Address::in_slot({slot.id.value}), (bits + 7U) / 8U,
-                           is_signed_integer(hir_, parameter.type), slot.is_volatile);
-                result.uses.push_back(destination);
+                const auto& output = parameter_outputs_[*slot.source_parameter];
+                if (!output) continue;
+                deliver_cell(slot, *output, result.uses);
             }
         }
         if (!returns_cells(entity)) return true;
@@ -6314,7 +6498,13 @@ private:
         switch (terminator.kind) {
         case mir::TerminatorKind::Return:
             result.kind = machine::InstructionKind::Return;
-            if (terminator.value && !tail_call_ &&
+            if (terminator.value && !tail_call_ && manual_register(hir_.function(source_->source).result_location) &&
+                !layout_->results.empty() && (layout_->results.front().indirect ||
+                    layout_->results.front().pieces.front().location.kind == LocationKind::Stack)) {
+                const auto& assignment = layout_->results.front();
+                memory_value(*terminator.value, assignment.indirect ? Address::at(result_addresses_.front().first)
+                    : incoming_endpoint(assignment.pieces.front()), false);
+            } else if (terminator.value && !tail_call_ &&
                 aggregates_.contains(terminator.value->value)) {
                 if (!return_aggregate(terminator, result, aggregates_.at(terminator.value->value))) return;
             } else if (terminator.value && !tail_call_ && vector_parts_.contains(terminator.value->value)) {
@@ -6360,6 +6550,7 @@ private:
                 }
             }
             if (!tail_call_ && !return_cells(terminator, result)) return;
+            if (!tail_call_ && popped_bytes_) result.operands.push_back(immediate_operand(popped_bytes_));
             break;
         case mir::TerminatorKind::Branch:
             result.kind = machine::InstructionKind::Branch;
@@ -6418,6 +6609,9 @@ private:
     const mir::ManagedFunction* source_{};
     const AbiEntry* abi_{};
     std::unordered_map<std::uint32_t, native::CallPreservation> call_preservations_;
+    std::size_t popped_bytes_{};
+    std::unordered_map<std::uint32_t, unsigned> incoming_units_;
+    ParameterOutputs parameter_outputs_;
     std::optional<SignatureLayout> layout_;
     std::optional<machine::StackSlotId> variadic_save_;
     std::vector<std::optional<Register>> registers_;

@@ -79,7 +79,7 @@ public:
         }
         // Without a frame record (-fomit-frame-pointer), a function that
         // calls saves the link register with the registers it preserves.
-        const bool record = realign || function_.frame.dynamic_stack ||
+        const bool record = realign || function_.frame.cfa_anchor_register || function_.frame.dynamic_stack ||
             (!options_.omit_frame_pointer && !function_.frame.elide_incoming_saves &&
              (calls || slots || !saves.empty()));
         if (!record && !function_.frame.elide_incoming_saves && non_tail_calls) {

@@ -56,16 +56,22 @@ bool planned_unread(const hir::Function& function, std::size_t index);
 void apply_dynamic_plan(const hir::Module& module, const hir::Function& function,
                         SignatureLayout& layout);
 
+// Direct outputs are read after the call. Indirect outputs carry a
+// pointer at entry, independently of the initial value's endpoint.
+using ParameterOutputs = std::vector<std::optional<ValuePiece>>;
+
+[[nodiscard]] std::optional<std::string_view> output_register(const std::optional<std::string>& location);
+
 // The interface of a function definition under `abi`, with its plan.
 [[nodiscard]] std::optional<SignatureLayout> classify_function(
     const hir::Module& module, const hir::Function& function, const Subtarget& subtarget,
-    const AbiEntry& abi);
+    const AbiEntry& abi, ParameterOutputs* outputs = nullptr);
 
 // The interface of a call through `signature`, with the call's argument
 // types when given.
 [[nodiscard]] SignatureClassificationResult classify_call(
     const hir::Module& module, const Subtarget& subtarget,
     const hir::FunctionSignature& signature, const AbiEntry& abi,
-    std::span<const hir::TypeId> actual_types = {});
+    std::span<const hir::TypeId> actual_types = {}, ParameterOutputs* outputs = nullptr);
 
 } // namespace cross::aarch64

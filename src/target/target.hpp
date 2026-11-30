@@ -1102,6 +1102,8 @@ struct TargetInfo {
     std::optional<unsigned> max_source_integer_vector_lane_bits{};
     // Whether named variadic arguments may overlay their automatic locations.
     bool supports_manual_variadic_parameters{};
+    // The target can deliver a manual output or pass its cell on at a tail transfer.
+    bool supports_manual_tail_outputs{};
 
     [[nodiscard]] bool matches(std::string_view triple) const;
     // The address width of `triple`'s objects; 0 when no prefix matches.
