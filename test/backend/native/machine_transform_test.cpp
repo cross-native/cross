@@ -50,6 +50,49 @@ machine::Instruction target(std::uint32_t opcode,
     return instruction;
 }
 
+bool loop_constant_pressure_test() {
+    native::LoopConstantPolicy policy;
+    policy.is_constant = [](const auto& i) { return i.opcode.value == 10 || i.opcode.value == 11; };
+    policy.is_phi = [](const auto& i) { return i.opcode.value == 20; };
+    policy.bank = [](auto) { return 0U; };
+    bool ok = true;
+    for (unsigned capacity : {2U, 3U}) {
+        auto f = function_with_registers(5);
+        f.blocks.resize(5);
+        for (std::uint32_t b = 0; b < 5; ++b) f.blocks[b].id = {b};
+        const auto edge = [&](std::uint32_t from, std::uint32_t to) {
+            f.blocks[from].successors.push_back({to});
+            f.blocks[to].predecessors.push_back({from});
+        };
+        edge(0, 1); edge(1, 1); edge(1, 2); edge(2, 3); edge(3, 3); edge(3, 4);
+        machine::Instruction branch, cond;
+        branch.kind = machine::InstructionKind::Branch;
+        cond.kind = machine::InstructionKind::ConditionalBranch;
+        f.blocks[0].instructions = {branch};
+        f.blocks[1].instructions = {target(10, {reg(0)}, {}), target(10, {reg(1)}, {}),
+                                    target(30, {}, {reg(0), reg(1)}), cond};
+        f.blocks[2].instructions = {branch};
+        f.blocks[3].instructions = {target(31, {reg(3)}, {}), target(11, {reg(2)}, {}),
+                                    target(32, {}, {reg(2)}), cond};
+        auto phi = target(20, {reg(4)}, {reg(1)});
+        phi.operands.insert(phi.operands.begin(), machine::BlockOperand{{3}});
+        f.blocks[4].instructions = {phi};
+        if (capacity == 3) f.blocks[4].instructions.push_back(target(33, {}, {reg(0)}));
+
+        policy.capacity = {capacity};
+        ok &= expect(native::hoist_loop_constants(f, policy) &&
+                     f.blocks[0].instructions.size() == 2 &&
+                     f.blocks[1].instructions.front().uses == std::vector{reg(0), reg(0)} &&
+                     f.blocks[4].instructions.front().uses == std::vector{reg(0)},
+                     "merged loop constants must reach local reads and the later PHI edge");
+        // The merged value crosses the second loop. Its later PHI read
+        // needs one color, and the dead definition needs another.
+        ok &= expect(f.blocks[2].instructions.size() == (capacity == 3 ? 2U : 1U),
+                     "the second hoist must count the merged live range exactly once");
+    }
+    return ok;
+}
+
 bool copy_propagation_test() {
     auto function = function_with_registers(4);
     auto source = target(10, {reg(0)}, {});
@@ -788,6 +831,7 @@ bool tail_return_test() {
 
 int main() {
     bool ok = true;
+    ok &= loop_constant_pressure_test();
     ok &= copy_propagation_test();
     ok &= spill_forwarding_test();
     ok &= expression_elimination_test();

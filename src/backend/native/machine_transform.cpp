@@ -1196,105 +1196,211 @@ bool merge_linear_blocks(machine::Function& function,
 
 namespace {
 
-// The live virtual registers of each bank at every point of a function,
-// from a backward liveness solution in which a PHI's uses are live out of
-// the predecessor they arrive from. A block's points are its end, each
-// instruction (whose definitions occupy colors even when dead), and the
-// point before each instruction. For each register of `tracked`, the
-// points where it is live or being defined.
-struct PressurePoints {
-    std::vector<std::vector<unsigned>> counts;
-    std::vector<std::uint32_t> block;
-    // Each block's first point, its end; its terminator's two follow.
-    std::vector<std::size_t> first;
-    std::unordered_map<std::uint32_t, std::vector<bool>> live;
-    // Each call's block and the values of each bank live across it.
-    std::vector<std::pair<std::uint32_t, std::vector<unsigned>>> calls;
+// Points are local to a block and ordered backwards: the end, then the
+// definitions and the inputs of each instruction.
+struct PressurePoint {
+    std::vector<unsigned> counts;
+    LiveSet constants;
 };
 
-PressurePoints pressure_points(const machine::Function& function,
-                               const LoopConstantPolicy& policy,
-                               const std::unordered_set<std::uint32_t>&
-                                   tracked_ids) {
-    const auto count = function.blocks.size();
-    const auto banks = policy.capacity.size();
-    std::vector<std::optional<unsigned>> bank_of(
-        function.virtual_registers.size());
-    for (std::size_t id = 0; id < bank_of.size(); ++id) {
-        bank_of[id] = policy.bank(machine::Register::virtual_register(
-            {static_cast<std::uint32_t>(id)}, function.virtual_registers[id]));
-        if (bank_of[id] && *bank_of[id] >= banks) bank_of[id].reset();
-    }
-    const auto tracked = [&](const machine::Register& value) {
-        return value.kind == machine::RegisterKind::Virtual &&
-               value.id < bank_of.size() && bank_of[value.id].has_value();
-    };
-    using LiveSet = std::unordered_set<std::uint32_t>;
-    const auto liveness = compute_liveness(function, bank_of.size(),
-        [&](machine::Register value) -> std::optional<std::size_t> {
-            return tracked(value) ? std::optional<std::size_t>(value.id)
-                                  : std::nullopt;
-        }, policy.is_phi);
-    PressurePoints points;
-    for (const auto id : tracked_ids) points.live[id];
-    const auto record = [&](std::uint32_t block,
-                            const std::vector<unsigned>& counts,
-                            const LiveSet& live,
-                            const machine::Instruction* defining) {
-        points.counts.push_back(counts);
-        points.block.push_back(block);
-        for (auto& [id, at] : points.live) {
-            bool present = live.contains(id);
-            if (defining) {
-                for (const auto& definition : defining->defs) {
-                    present = present || (definition.kind ==
-                                              machine::RegisterKind::Virtual &&
-                                          definition.id == id);
-                }
-            }
-            at.push_back(present);
+struct BlockPressure {
+    std::vector<PressurePoint> points;
+    std::vector<unsigned> across_calls;
+    LiveSet out;
+};
+
+class LoopPressure {
+public:
+    std::vector<BlockPressure> blocks;
+    std::vector<std::uint32_t> call_blocks;
+
+    LoopPressure(const machine::Function& function, const LoopConstantPolicy& policy,
+                 const MachineInstructionPredicate& constant)
+        : blocks(function.blocks.size()), function_(function), policy_(policy) {
+        banks_.reserve(function.virtual_registers.size());
+        for (std::uint32_t id = 0; id < function.virtual_registers.size(); ++id) {
+            auto bank = policy.bank(machine::Register::virtual_register(
+                {id}, function.virtual_registers[id]));
+            if (bank && *bank >= policy.capacity.size()) bank.reset();
+            banks_.push_back(bank);
         }
-    };
-    for (std::uint32_t block = 0; block < count; ++block) {
-        LiveSet live;
-        liveness.blocks[block].out.each([&](std::size_t id) {
-            live.insert(static_cast<std::uint32_t>(id));
-        });
-        std::vector<unsigned> current(banks);
-        for (const auto id : live) ++current[*bank_of[id]];
-        points.first.push_back(points.counts.size());
-        record(block, current, live, nullptr);
-        const auto& instructions = function.blocks[block].instructions;
-        for (auto instruction = instructions.rbegin();
-             instruction != instructions.rend(); ++instruction) {
-            // Definitions occupy colors at their instruction even when dead.
-            auto at = current;
-            for (const auto& definition : instruction->defs) {
-                if (tracked(definition) && !live.contains(definition.id)) {
-                    ++at[*bank_of[definition.id]];
+        for (const auto& block : function.blocks) {
+            for (const auto& instruction : block.instructions) {
+                if (!constant(instruction)) continue;
+                ranges_[instruction.defs.front().id];
+                for (const auto reg : instruction.clobbers) {
+                    if (banked(reg)) ranges_[reg.id];
                 }
             }
-            record(block, at, live, &*instruction);
-            for (const auto& definition : instruction->defs) {
-                if (tracked(definition) && live.erase(definition.id)) {
-                    --current[*bank_of[definition.id]];
+        }
+        if (ranges_.empty()) return;
+        auto live = compute_liveness(function, banks_.size(),
+            [&](machine::Register reg) -> std::optional<std::size_t> {
+                return banked(reg) ? std::optional<std::size_t>(reg.id) : std::nullopt;
+            }, policy.is_phi);
+        for (const auto& block : function.blocks) {
+            const auto b = block.id.value;
+            blocks[b].out = std::move(live.blocks[b].out);
+            blocks[b].out.each([&](std::size_t id) {
+                if (auto it = ranges_.find(id); it != ranges_.end()) {
+                    it->second.out.push_back(b);
                 }
-            }
-            if (instruction->kind == machine::InstructionKind::Call) {
-                points.calls.emplace_back(block, current);
-            }
-            if (!policy.is_phi(*instruction)) {
-                for (const auto& use : instruction->uses) {
-                    if (tracked(use) && live.insert(use.id).second) {
-                        ++current[*bank_of[use.id]];
+            });
+            for (const auto& instruction : block.instructions) {
+                if (policy.is_phi(instruction)) {
+                    for (std::size_t i = 0; i + 1 < instruction.operands.size(); i += 2) {
+                        const auto from = std::get<machine::BlockOperand>(instruction.operands[i]).target;
+                        const auto reg = std::get<machine::RegisterOperand>(instruction.operands[i + 1]).value;
+                        if (reg.kind == machine::RegisterKind::Virtual && ranges_.contains(reg.id)) {
+                            ranges_.at(reg.id).edges.push_back(from.value);
+                        }
+                    }
+                } else {
+                    for (const auto reg : instruction.uses) {
+                        if (reg.kind != machine::RegisterKind::Virtual || !ranges_.contains(reg.id)) continue;
+                        auto& reads = ranges_.at(reg.id).reads;
+                        if (reads.empty() || reads.back() != b) reads.push_back(b);
                     }
                 }
             }
-            record(block, current, live, nullptr);
+            measure(b);
+            if (!blocks[b].across_calls.empty()) call_blocks.push_back(b);
         }
     }
-    return points;
-}
+
+    bool empty() const { return ranges_.empty(); }
+
+    // Moving a kill or merging two values changes only their own live
+    // ranges. Rebuild those from actual reads so that removing the last
+    // read on a cycle also removes its liveness.
+    void refresh(const std::vector<machine::Register>& writes,
+                 const ReplacementMap& replacements,
+                 std::vector<std::uint32_t> changed) {
+        LiveSet values;
+        for (const auto reg : writes) {
+            if (banked(reg)) values.insert(reg.id);
+        }
+        for (const auto& [from, to] : replacements) {
+            values.insert(from);
+            values.insert(to.id);
+            const auto source = machine::Register::virtual_register({from}, function_.virtual_registers[from]);
+            const auto kept_id = resolve_replacement(source, replacements).id;
+            if (from == kept_id) continue;
+            auto& old = ranges_.at(from);
+            auto& kept = ranges_.at(kept_id);
+            changed.insert(changed.end(), old.reads.begin(), old.reads.end());
+            kept.reads.insert(kept.reads.end(), old.reads.begin(), old.reads.end());
+            kept.edges.insert(kept.edges.end(), old.edges.begin(), old.edges.end());
+            old.reads.clear();
+            old.edges.clear();
+        }
+        values.each([&](std::size_t id) {
+            if (!banks_[id]) return;
+            auto& range = ranges_.at(id);
+            const auto old_out = std::move(range.out);
+            range.out.clear();
+            for (const auto b : old_out) blocks[b].out.erase(id);
+            const auto mark_out = [&](std::uint32_t b) {
+                if (!blocks[b].out.contains(id)) {
+                    blocks[b].out.insert(id);
+                    range.out.push_back(b);
+                }
+            };
+            const auto mark_inputs = [&](std::uint32_t b) {
+                for (const auto pred : function_.blocks[b].predecessors) mark_out(pred.value);
+            };
+            // An ordinary read reaches the incoming edges only if it
+            // precedes the block's first kill. A PHI reads its named edge.
+            for (const auto b : range.reads) {
+                if (live_in(b, id, false)) mark_inputs(b);
+            }
+            for (const auto b : range.edges) mark_out(b);
+            for (std::size_t i = 0; i < range.out.size(); ++i) {
+                const auto b = range.out[i];
+                if (live_in(b, id, true)) mark_inputs(b);
+            }
+            std::sort(range.out.begin(), range.out.end());
+            std::set_symmetric_difference(old_out.begin(), old_out.end(),
+                                          range.out.begin(), range.out.end(),
+                                          std::back_inserter(changed));
+        });
+        std::sort(changed.begin(), changed.end());
+        changed.erase(std::unique(changed.begin(), changed.end()), changed.end());
+        for (const auto b : changed) measure(b);
+    }
+
+private:
+    struct Range {
+        std::vector<std::uint32_t> reads, edges, out;
+    };
+    const machine::Function& function_;
+    const LoopConstantPolicy& policy_;
+    std::vector<std::optional<unsigned>> banks_;
+    std::unordered_map<std::size_t, Range> ranges_;
+
+    bool banked(machine::Register reg) const {
+        return reg.kind == machine::RegisterKind::Virtual && reg.id < banks_.size() && banks_[reg.id];
+    }
+
+    bool live_in(std::uint32_t block, std::size_t id, bool live_out) const {
+        const auto matches = [id](machine::Register r) {
+            return r.kind == machine::RegisterKind::Virtual && r.id == id;
+        };
+        for (const auto& inst : function_.blocks[block].instructions) {
+            if (!policy_.is_phi(inst) && std::any_of(inst.uses.begin(), inst.uses.end(), matches)) return true;
+            if (std::any_of(inst.defs.begin(), inst.defs.end(), matches) ||
+                std::any_of(inst.clobbers.begin(), inst.clobbers.end(), matches)) return false;
+        }
+        return live_out;
+    }
+
+    void measure(std::uint32_t b) {
+        auto& block = blocks[b];
+        auto live = block.out;
+        PressurePoint current{std::vector<unsigned>(policy_.capacity.size()), {}};
+        live.each([&](std::size_t id) {
+            ++current.counts[*banks_[id]];
+            if (ranges_.contains(id)) current.constants.insert(id);
+        });
+        const auto& code = function_.blocks[b].instructions;
+        block.points.clear();
+        block.points.reserve(1 + 2 * code.size());
+        block.points.push_back(current);
+        block.across_calls.clear();
+        for (auto it = code.rbegin(); it != code.rend(); ++it) {
+            auto& at = block.points.emplace_back(current);
+            for (const auto def : it->defs) {
+                if (banked(def) && !live.contains(def.id)) ++at.counts[*banks_[def.id]];
+                if (def.kind == machine::RegisterKind::Virtual && ranges_.contains(def.id)) {
+                    at.constants.insert(def.id);
+                }
+            }
+            for (const auto def : it->defs) {
+                if (banked(def) && live.contains(def.id)) {
+                    live.erase(def.id);
+                    --current.counts[*banks_[def.id]];
+                    current.constants.erase(def.id);
+                }
+            }
+            if (it->kind == machine::InstructionKind::Call) {
+                block.across_calls.resize(current.counts.size());
+                for (std::size_t bank = 0; bank < current.counts.size(); ++bank) {
+                    block.across_calls[bank] = std::max(block.across_calls[bank], current.counts[bank]);
+                }
+            }
+            if (!policy_.is_phi(*it)) {
+                for (const auto use : it->uses) {
+                    if (!banked(use) || live.contains(use.id)) continue;
+                    live.insert(use.id);
+                    ++current.counts[*banks_[use.id]];
+                    if (ranges_.contains(use.id)) current.constants.insert(use.id);
+                }
+            }
+            block.points.push_back(current);
+        }
+    }
+
+};
 
 bool control_transfer(const machine::Instruction& instruction) {
     switch (instruction.kind) {
@@ -1451,25 +1557,20 @@ bool hoist_loop_constants(machine::Function& function,
                operand_use[instruction.defs.front().id] &&
                policy.bank(instruction.defs.front()).has_value();
     };
-    std::unordered_set<std::uint32_t> constant_ids;
-    for (const auto& block : function.blocks) {
-        for (const auto& instruction : block.instructions) {
-            if (constant(instruction)) {
-                constant_ids.insert(instruction.defs.front().id);
-            }
-        }
-    }
     // A hoisted constant is live at every point of the loop it leaves and
     // at the end of the loop's preheader, so it adds a register at each of
     // them where it was not already live. Constants are hoisted while
     // every such point stays within the bank's limit: its capacity, or the
     // function's peak when that is higher but still within the bank's
     // colors, since a point that stays below the peak needs no new color.
-    auto points = pressure_points(function, policy, constant_ids);
+    LoopPressure pressure(function, policy, constant);
+    if (pressure.empty()) return false;
     std::vector<unsigned> limit = policy.capacity;
     for (std::size_t bank = 0; bank < limit.size(); ++bank) {
         unsigned peak = 0;
-        for (const auto& at : points.counts) peak = std::max(peak, at[bank]);
+        for (const auto& block : pressure.blocks) {
+            for (const auto& at : block.points) peak = std::max(peak, at.counts[bank]);
+        }
         if (bank < policy.colors.size() && peak <= policy.colors[bank]) {
             limit[bank] = std::max(limit[bank], peak);
         }
@@ -1511,7 +1612,8 @@ bool hoist_loop_constants(machine::Function& function,
         if (calls) {
             std::vector<unsigned> busiest(limit.size());
             std::vector<unsigned> busiest_in_loop(limit.size());
-            for (const auto& [block, across] : points.calls) {
+            for (const auto block : pressure.call_blocks) {
+                const auto& across = pressure.blocks[block].across_calls;
                 for (std::size_t bank = 0; bank < across.size(); ++bank) {
                     busiest[bank] = std::max(busiest[bank], across[bank]);
                     if (loop.members[block]) {
@@ -1564,19 +1666,26 @@ bool hoist_loop_constants(machine::Function& function,
 
         // The loop's points, and the preheader's end and terminator, before
         // which the constants go.
-        std::vector<std::size_t> region;
-        for (std::size_t point = 0; point < points.block.size(); ++point) {
-            if (loop.members[points.block[point]]) region.push_back(point);
+        std::vector<const PressurePoint*> region;
+        for (std::uint32_t b = 0; b < count; ++b) {
+            if (!loop.members[b]) continue;
+            for (const auto& point : pressure.blocks[b].points) region.push_back(&point);
         }
-        for (std::size_t point = points.first[*preheader];
-             point < points.first[*preheader] + 3; ++point) {
-            region.push_back(point);
+        for (std::size_t i = 0; i < 3; ++i) {
+            region.push_back(&pressure.blocks[*preheader].points[i]);
         }
         std::vector<std::vector<unsigned>> added(
             region.size(), std::vector<unsigned>(limit.size()));
         auto& target = function.blocks[*preheader].instructions;
         ReplacementMap replacements;
         std::vector<machine::Instruction> hoisted;
+        std::vector<std::uint32_t> changed_blocks;
+        std::vector<machine::Register> writes;
+        const auto note_edit = [&](std::uint32_t block, const machine::Instruction& instruction) {
+            changed_blocks.push_back(block);
+            writes.push_back(instruction.defs.front());
+            writes.insert(writes.end(), instruction.clobbers.begin(), instruction.clobbers.end());
+        };
         for (std::uint32_t block = 0; block < count; ++block) {
             if (!loop.members[block]) continue;
             auto& instructions = function.blocks[block].instructions;
@@ -1594,14 +1703,14 @@ bool hoist_loop_constants(machine::Function& function,
                 const auto merged = std::find_if(hoisted.begin(),
                                                  hoisted.end(), equal);
                 if (merged != hoisted.end()) {
+                    note_edit(block, *instruction);
                     replacements[instruction->defs.front().id] =
                         merged->defs.front();
                     instruction = instructions.erase(instruction);
                     continue;
                 }
                 const auto bank = *policy.bank(instruction->defs.front());
-                const auto& live =
-                    points.live.at(instruction->defs.front().id);
+                const auto id = instruction->defs.front().id;
                 const bool preserved = calls && preserved_free[bank] != 0;
                 bool fits = !calls ||
                     (operation_use[instruction->defs.front().id] &&
@@ -1609,17 +1718,18 @@ bool hoist_loop_constants(machine::Function& function,
                 for (std::size_t index = 0; index < region.size() && fits;
                      ++index) {
                     const auto point = region[index];
-                    fits = points.counts[point][bank] + added[index][bank] +
-                            (live[point] ? 0U : 1U) <= limit[bank];
+                    fits = point->counts[bank] + added[index][bank] +
+                           (point->constants.contains(id) ? 0U : 1U) <= limit[bank];
                 }
                 if (!fits) {
                     ++instruction;
                     continue;
                 }
                 for (std::size_t index = 0; index < region.size(); ++index) {
-                    if (!live[region[index]]) ++added[index][bank];
+                    if (!region[index]->constants.contains(id)) ++added[index][bank];
                 }
                 if (preserved) --preserved_free[bank];
+                note_edit(block, *instruction);
                 hoisted.push_back(std::move(*instruction));
                 instruction = instructions.erase(instruction);
             }
@@ -1631,7 +1741,10 @@ bool hoist_loop_constants(machine::Function& function,
         if (!replacements.empty()) apply_replacements(function, replacements);
         changed = true;
         // Outer loops see the constants in this loop's preheader.
-        points = pressure_points(function, policy, constant_ids);
+        if (&loop != &loops.back()) {
+            changed_blocks.push_back(*preheader);
+            pressure.refresh(writes, replacements, std::move(changed_blocks));
+        }
     }
     return changed;
 }
