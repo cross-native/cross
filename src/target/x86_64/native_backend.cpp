@@ -2215,7 +2215,7 @@ private:
         const auto target = value_.defs.front();
         const auto op = value_.opcode;
         if (op == Op::ScalarClearFloat) {
-            float_zero(*color(target), 32);
+            if (const auto reg = color(target)) float_zero(*reg, 32);
             return;
         }
         const auto source = value_.uses.front();
@@ -2239,9 +2239,10 @@ private:
         } else {
             const bool single = target.mode.bits == 32;
             const bool dword = source.mode.bits == 32;
-            if (avx() && !value_.ties.empty()) {
+            if (avx() && value_.uses.size() == 2) {
+                const auto merge = *color(value_.uses[1]);
                 form(single ? (dword ? Op::ScalarVcvtsi2ssl : Op::ScalarVcvtsi2ssq)
-                            : (dword ? Op::ScalarVcvtsi2sdl : Op::ScalarVcvtsi2sdq), {input, r(dest)}, r(dest));
+                            : (dword ? Op::ScalarVcvtsi2sdl : Op::ScalarVcvtsi2sdq), {input, r(merge)}, r(dest));
             } else {
                 form(single ? (dword ? Op::ScalarCvtsi2ssl : Op::SimdCvtsi2ssq)
                             : (dword ? Op::ScalarCvtsi2sdl : Op::SimdCvtsi2sdq), {input}, r(dest));
@@ -6497,16 +6498,14 @@ private:
         return result;
     }
 
-    // A new integer virtual register of `mode`, with its spill home.
-    machine::Register integer_temporary(machine::IntegerMode mode,
-                                        SourceLocation location) {
+    machine::Register scalar_temporary(machine::IntegerMode mode, SourceLocation location,
+                                       machine::VirtualRegisterClass bank) {
         const machine::VirtualRegisterId id{
             static_cast<std::uint32_t>(current_.virtual_registers.size())};
         current_.virtual_registers.push_back(mode);
         current_.virtual_register_assignments.push_back(std::nullopt);
         current_.rematerialized_immediates.push_back(std::nullopt);
-        current_.virtual_register_classes.push_back(
-            machine::VirtualRegisterClass::Integer);
+        current_.virtual_register_classes.push_back(bank);
         machine::StackSlot spill;
         spill.id = {static_cast<std::uint32_t>(current_.stack_slots.size())};
         spill.kind = machine::StackSlotKind::Spill;
@@ -6517,6 +6516,10 @@ private:
         spill.spill_for = id;
         current_.stack_slots.push_back(std::move(spill));
         return machine::Register::virtual_register(id, mode);
+    }
+
+    machine::Register integer_temporary(machine::IntegerMode mode, SourceLocation location) {
+        return scalar_temporary(mode, location, machine::VirtualRegisterClass::Integer);
     }
 
     // The register of MIR value `id` with the carrier bits above it filled
@@ -11301,6 +11304,13 @@ private:
         // inner loop.  Leave it unassigned and recreate it at each real use.
         for (auto& block : current_.blocks) {
             for (auto& instruction : block.instructions) {
+                if (instruction.opcode == Opcode::ScalarClearFloat) {
+                    // The conversion can always form this merge input in its
+                    // destination. It should never buy a preserved SIMD color.
+                    const auto target = instruction.defs.front();
+                    current_.rematerialized_immediates[target.id] = {0, 0, target.mode, false};
+                    continue;
+                }
                 if (instruction.opcode != Opcode::VsplatConstant ||
                     instruction.defs.size() != 1 ||
                     instruction.defs.front().kind !=
@@ -15280,6 +15290,39 @@ private:
             return value.opcode == Opcode::Phi || value.opcode == Opcode::Fphi ||
                    value.opcode == Opcode::Vphi;
         };
+        // AVX conversions copy unused upper lanes from an independent
+        // operand. Give loop motion and coloring a zero it can keep there.
+        const auto conversion = [](const machine::Instruction& op) {
+            if (op.opcode != Opcode::Sitofp && op.opcode != Opcode::Uitofp) return false;
+            const auto bits = op.uses.front().mode.bits;
+            return (bits == 32 || (bits == 64 && op.opcode == Opcode::Sitofp)) &&
+                   (op.defs.front().mode.bits == 32 || op.defs.front().mode.bits == 64);
+        };
+        if (subtarget_.has_feature(Feature::Avx) && options_.optimize_for == OptimizationGoal::Speed &&
+            std::ranges::any_of(current_.blocks, [&](const auto& b) {
+                return std::ranges::any_of(b.instructions, conversion);
+            })) {
+            const auto depths = native::loop_depths(current_);
+            for (auto& block : current_.blocks) {
+                if (!depths[block.id.value] || !std::ranges::any_of(block.instructions, conversion)) continue;
+                std::vector<machine::Instruction> code;
+                for (auto& op : block.instructions) {
+                    if (conversion(op)) {
+                        auto zero = target_instruction(Opcode::ScalarClearFloat, op.location);
+                        zero.debug_state = op.debug_state;
+                        zero.inline_site = op.inline_site;
+                        const auto reg = scalar_temporary(machine::i32, op.location,
+                                                          machine::VirtualRegisterClass::Floating);
+                        zero.defs = {reg};
+                        code.push_back(std::move(zero));
+                        op.uses.push_back(reg);
+                        op.operands.push_back(register_operand(reg));
+                    }
+                    code.push_back(std::move(op));
+                }
+                block.instructions = std::move(code);
+            }
+        }
         std::vector<bool> kept_read(current_.virtual_registers.size());
         for (const auto& block : current_.blocks) {
             for (const auto& value : block.instructions) {
@@ -15298,8 +15341,8 @@ private:
         }
         native::LoopConstantPolicy policy;
         policy.is_constant = [&](const machine::Instruction& value) {
-            return value.opcode == Opcode::Constant && value.defs.size() == 1 &&
-                   value.defs.front().mode.bits <= 64 && value.clobbers.empty() &&
+            return (value.opcode == Opcode::Constant || value.opcode == Opcode::ScalarClearFloat) &&
+                   value.defs.size() == 1 && value.defs.front().mode.bits <= 64 && value.clobbers.empty() &&
                    value.defs.front().kind == machine::RegisterKind::Virtual &&
                    value.defs.front().id < kept_read.size() &&
                    kept_read[value.defs.front().id];
@@ -16868,6 +16911,7 @@ private:
                 }
                 if (opcode == Opcode::Parameter ||
                     opcode == Opcode::Constant ||
+                    opcode == Opcode::ScalarClearFloat ||
                     opcode == Opcode::Patch ||
                     opcode == Opcode::Expect ||
                     opcode == Opcode::Select ||
@@ -16982,6 +17026,7 @@ private:
                     !three_operand_shift(instruction.opcode).empty()) return true;
                 if (instruction.opcode == Opcode::Parameter ||
                     instruction.opcode == Opcode::Constant ||
+                    instruction.opcode == Opcode::ScalarClearFloat ||
                     instruction.opcode == Opcode::Fconstant ||
                     !flags_condition(instruction.opcode).empty() ||
                     instruction.opcode == Opcode::Fphi ||
@@ -19581,6 +19626,9 @@ private:
                     } else {
                         const auto dest = assigned(target).value_or(output);
                         const bool clear = to_fp && source.mode.bits >= 32;
+                        const auto merge = operation.uses.size() == 2
+                            ? assigned(operation.uses[1]) : std::nullopt;
+                        operation.uses.resize(1);
                         if (to_fp && (source.mode.bits < 32 || !sign)) {
                             auto extend = make(sign ? Opcode::Sext : Opcode::Zext);
                             extend.defs = {acc};
@@ -19603,7 +19651,9 @@ private:
                             operation.operands = {slot(source)};
                             operation.may_load = true;
                         }
-                        if (clear) {
+                        if (merge) {
+                            operation.uses.push_back(*merge);
+                        } else if (clear) {
                             auto zero = make(Opcode::ScalarClearFloat);
                             zero.defs = {dest};
                             code.push_back(std::move(zero));
@@ -21447,6 +21497,28 @@ public:
         }
     }
 
+    static bool integer_move_form(machine::TargetOpcodeId op) {
+        return op == Opcode::SimdMovb || op == Opcode::SimdMovw ||
+               op == Opcode::SimdMovl || op == Opcode::SimdMovq;
+    }
+
+    static bool lea_form(machine::TargetOpcodeId op) {
+        return op == Opcode::FrameLea || op == Opcode::ScalarLeal ||
+               op == Opcode::ScalarLealIndexed || op == Opcode::ScalarLeaqIndexed;
+    }
+
+    static bool integer_result_flags(machine::TargetOpcodeId op) {
+        switch (decode_opcode(op)) {
+        case Opcode::SimdSubl: case Opcode::SimdSubq: case Opcode::ScalarFoldedSub:
+        case Opcode::SimdAddl: case Opcode::SimdAddq: case Opcode::ScalarFoldedAdd:
+        case Opcode::SimdAndl: case Opcode::SimdAndq: case Opcode::ScalarFoldedAnd:
+        case Opcode::SimdOrl:  case Opcode::SimdOrq:  case Opcode::ScalarFoldedOr:
+        case Opcode::SimdXorl: case Opcode::SimdXorq: case Opcode::ScalarFoldedXor:
+            return true;
+        default: return false;
+        }
+    }
+
     mir::ManagedAssembly run() {
         mir::ManagedAssembly result;
         if (format_ == ObjectFormat::Unsupported &&
@@ -22599,6 +22671,50 @@ private:
         }
     }
 
+    // At this point the destructive operation, its width, and intervening
+    // LEAs are known. Every consumer of a removed TEST must take ZF or SF.
+    static void fold_result_tests(std::vector<machine::Instruction>& code) {
+        const auto flags = machine::Register::physical_register(flags_storage, machine::i64);
+        for (std::size_t i = 1; i < code.size(); ++i) {
+            const auto& test = code[i];
+            if ((test.opcode != Opcode::SimdTestl && test.opcode != Opcode::SimdTestq) ||
+                test.operands.size() != 2 || test.operands[0] != test.operands[1] ||
+                test.defs.size() != 1 || test.defs.front() != flags || test.uses.empty()) continue;
+            const auto tested = test.uses.front();
+            auto p = i;
+            while (p && (integer_move_form(code[p - 1].opcode) || lea_form(code[p - 1].opcode)) &&
+                   !std::ranges::any_of(code[p - 1].defs, [&](auto reg) {
+                       return reg.kind == tested.kind && reg.id == tested.id;
+                   })) --p;
+            if (!p) continue;
+            const auto& producer = code[p - 1];
+            if (!integer_result_flags(producer.opcode) || producer.defs.empty() ||
+                producer.defs.front() != tested) continue;
+
+            auto end = i + 1;
+            for (; end < code.size(); ++end) {
+                const auto& op = code[end];
+                if (integer_move_form(op.opcode) || lea_form(op.opcode) ||
+                    op.opcode == Opcode::ScalarIndexedStore || op.opcode == Opcode::ScalarPointerStore ||
+                    op.opcode == Opcode::IntrinsicNoop) continue;
+                if (op.opcode != Opcode::ScalarCmovl && op.opcode != Opcode::ScalarCmovq &&
+                    op.opcode != Opcode::ScalarSetcc) break;
+                const auto pred = op.condition_predicate;
+                if (pred != Opcode::FlagsSlt && pred != Opcode::FlagsSge &&
+                    pred != Opcode::FlagsEq && pred != Opcode::FlagsNe) break;
+            }
+            if (end == code.size() || (!integer_result_flags(code[end].opcode) &&
+                code[end].kind != machine::InstructionKind::Return)) continue;
+            for (auto j = i + 1; j < end; ++j) {
+                // TEST cleared OF; the wrapped result's sign depends on SF alone.
+                auto& pred = code[j].condition_predicate;
+                if (pred == Opcode::FlagsSlt) pred = Opcode::FlagsSign;
+                else if (pred == Opcode::FlagsSge) pred = Opcode::FlagsNotSign;
+            }
+            code.erase(code.begin() + static_cast<std::ptrdiff_t>(i--));
+        }
+    }
+
     void select_residual_scalars(machine::Function& function) {
         std::unordered_set<std::uint32_t> zero_extended_dwords;
         const bool inspect_dwords = options_.peephole2 && !has_calls(function);
@@ -22681,6 +22797,7 @@ private:
                             zero_upper.insert(def.id);
                 }
             }
+            if (options_.machine_combine) fold_result_tests(code);
             body = std::move(code);
         };
         for (auto& block : function.blocks) {

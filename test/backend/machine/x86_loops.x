@@ -418,3 +418,15 @@ global bool add_negative64(u64 a, u64 b, u64 *result) {
     *result = v;
     return (i64)v < 0i64;
 }
+
+// Compare the sign of a wrapped difference, including when SUB sets OF.
+global u32 adjust_difference(u32 x, const u32 *subtrahend) {
+    const u32 d = x - *subtrahend;
+    return (i32)d < 0i32 ? d + 37u32 : d;
+}
+
+global f32 sum_converted(const i32 *values, uptr count) {
+    f32 sum = 1.0f32;
+    for (uptr i = 0; i < count; ++i) sum += (f32)values[i];
+    return sum;
+}
