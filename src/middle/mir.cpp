@@ -13941,6 +13941,158 @@ const ManagedValue& scalar_or_splat_lane(const ManagedFunction& function,
         ? function.values[value.operands.front().value] : value;
 }
 
+// A byte dividend divided by a nonzero byte divisor has a byte quotient.
+// Select each quotient bit from the high end. Testing the shifted
+// remainder before shifting the divisor proves that every subtraction
+// selected by the mask fits in a byte.
+bool keep_packed_byte_division(ManagedFunction& function, const hir::Module& module,
+                               const Subtarget& subtarget) {
+    std::optional<UseLists> uses;
+    std::unordered_set<std::uint32_t> debug_observers;
+    std::unordered_set<std::uint32_t> removed;
+    for (auto& block : function.blocks) {
+        std::vector<ValueId> rewritten;
+        for (const auto id : block.values) {
+            if (!rewritten.empty()) rewritten.push_back(id);
+            const auto& root = function.values[id.value];
+            const auto type = root.type;
+            const auto& shape = module.type(type);
+            if (root.kind != ValueKind::Cast || root.cast != CastOperation::Truncate ||
+                shape.kind != hir::Type::Kind::Vector ||
+                module.type(*shape.element).builtin != BuiltinType::U8) continue;
+            const auto& division = function.values[root.operands.front().value];
+            if (division.kind != ValueKind::Binary ||
+                (division.binary != BinaryOperation::SignedDivide &&
+                 division.binary != BinaryOperation::UnsignedDivide)) continue;
+            using Operation = CostedVectorOperation;
+            const auto packed = [&](Operation operation) {
+                const auto sequence = subtarget.vector_operation(
+                    {operation, 8, type_bits(module, type), false, true});
+                return sequence && !sequence->empty();
+            };
+            if (!std::ranges::all_of(std::array{Operation::ShiftLeft, Operation::ShiftRightLogical,
+                                              Operation::Compare, Operation::BitAnd,
+                                              Operation::Add, Operation::Subtract}, packed)) continue;
+            if (!uses) {
+                uses.emplace(function);
+                for (const auto& binding : function.debug_bindings)
+                    if (binding.value) debug_observers.insert(binding.value->value);
+            }
+            const auto only_used_by = [&](ValueId value, ValueId user) {
+                return !debug_observers.contains(value.value) &&
+                    std::ranges::all_of(uses->uses(value), [&](const ValueUse& use) {
+                        return use.user == user;
+                    });
+            };
+            if (!only_used_by(division.id, id)) continue;
+            const auto byte = *shape.element;
+            const auto narrow = [&](ValueId value_id) -> std::optional<ValueId> {
+                const auto& value = function.values[value_id.value];
+                if (value.kind != ValueKind::Cast && value.kind != ValueKind::Splat)
+                    return std::nullopt;
+                const auto operand = value.operands.front();
+                if (value.kind == ValueKind::Cast && value.cast == CastOperation::ZeroExtend &&
+                    unqualified_representation_compatible(module, function.values[operand.value].type, type))
+                    return operand;
+                if (value.kind == ValueKind::Splat &&
+                    integer_type(module, function.values[operand.value].type) &&
+                    type_bits(module, function.values[operand.value].type) -
+                        known_leading_zeros(function, module, operand) <= 8)
+                    return operand;
+                return std::nullopt;
+            };
+            const auto dividend = division.operands[0];
+            const auto divisor = division.operands[1];
+            if (!only_used_by(dividend, division.id) || !only_used_by(divisor, division.id)) continue;
+            const auto left = narrow(dividend);
+            const auto right = narrow(divisor);
+            if (!left || !right) continue;
+            const auto location = root.location;
+            const auto inline_site = root.inline_site;
+            removed.insert(division.id.value);
+            removed.insert(dividend.value);
+            removed.insert(divisor.value);
+
+            if (rewritten.empty()) {
+                const auto position = std::ranges::find(block.values, id);
+                rewritten.insert(rewritten.end(), block.values.begin(), position);
+            } else {
+                rewritten.pop_back();
+            }
+            const auto emit = [&](ManagedValue value) {
+                value.id = {static_cast<std::uint32_t>(function.values.size())};
+                value.location = location;
+                value.inline_site = inline_site;
+                rewritten.push_back(value.id);
+                function.values.push_back(std::move(value));
+                return rewritten.back();
+            };
+            const auto splat = [&](ValueId scalar) {
+                ManagedValue value;
+                value.kind = ValueKind::Splat;
+                value.type = type;
+                value.operands = {scalar};
+                return emit(std::move(value));
+            };
+            const auto byte_image = [&](ValueId operand) {
+                const auto& source = function.values[operand.value];
+                if (vector_type(module, source.type)) return operand;
+                if (source.type == byte) return splat(operand);
+                ManagedValue value;
+                value.type = byte;
+                if (source.kind == ValueKind::ConstantInteger) {
+                    value.integer = source.integer;
+                } else {
+                    value.kind = ValueKind::Cast;
+                    value.cast = type_bits(module, source.type) == 8
+                        ? CastOperation::Reinterpret : CastOperation::Truncate;
+                    value.operands = {operand};
+                }
+                return splat(emit(std::move(value)));
+            };
+            const auto binary = [&](BinaryOperation operation, ValueId a, ValueId b) {
+                ManagedValue value;
+                value.kind = ValueKind::Binary;
+                value.type = type;
+                value.binary = operation;
+                value.operands = {a, b};
+                return emit(std::move(value));
+            };
+            auto remainder = byte_image(*left);
+            const auto denominator = byte_image(*right);
+            ManagedValue zero;
+            zero.type = byte;
+            auto quotient = splat(emit(std::move(zero)));
+            for (unsigned bit = 8; bit-- > 0;) {
+                auto trial = remainder;
+                std::optional<ValueId> shift;
+                if (bit) {
+                    ManagedValue amount;
+                    amount.type = byte;
+                    amount.integer = bit;
+                    shift = splat(emit(std::move(amount)));
+                    trial = binary(BinaryOperation::ShiftRightLogical, remainder, *shift);
+                }
+                const auto mask = binary(BinaryOperation::UnsignedGreaterEqual, trial, denominator);
+                if (bit != 7) quotient = binary(BinaryOperation::Add, quotient, quotient);
+                quotient = binary(BinaryOperation::Subtract, quotient, mask);
+                if (shift) {
+                    const auto product = binary(BinaryOperation::ShiftLeft, denominator, *shift);
+                    const auto selected = binary(BinaryOperation::BitAnd, product, mask);
+                    remainder = binary(BinaryOperation::Subtract, remainder, selected);
+                }
+            }
+            auto& result = function.values[id.value];
+            result.cast = CastOperation::Reinterpret;
+            result.operands = {quotient};
+            rewritten.push_back(id);
+        }
+        if (!rewritten.empty()) block.values = std::move(rewritten);
+    }
+    remove_replaced_values(function, removed);
+    return !removed.empty();
+}
+
 void simplify_integer_operations(ManagedFunction& function,
                                  const hir::Module& hir_module,
                                  const TargetInfo& target,
@@ -31423,6 +31575,11 @@ void optimize(ManagedModule& module, hir::Module& hir_context,
     }
 
     (void)pipeline.run(module, {}, options.jobs);
+    if (preferred_vector_bits(subtarget, options, false, 8) >= 64) {
+        for (auto& function : module.functions) {
+            if (keep_packed_byte_division(function, hir_context, subtarget)) refresh_debug_bindings(function);
+        }
+    }
 }
 
 bool specialize_surviving_calls(ManagedModule& module,

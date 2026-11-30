@@ -1630,6 +1630,9 @@ public:
             sign_mask(shape);
         } else if (value_.opcode == Op::Vmul && !shape.floating && shape.element_bits == 8) {
             byte_multiply();
+        } else if (shape.element_bits == 8 && shape.lanes == 16 &&
+                   (value_.opcode == Op::VshrU || value_.opcode == Op::Vshl)) {
+            packed_byte_shift();
         } else if (integer_lane_fallback(shape)) {
             integer_lanes(shape);
         } else if (value_.opcode == Op::Vselect || value_.opcode == Op::VselectSign) {
@@ -4126,6 +4129,57 @@ private:
             scalar_add(part, acc, bits);
         }
         store_float(target, acc);
+    }
+
+    void packed_byte_shift() {
+        const bool left = value_.opcode == Op::Vshl;
+        auto work = xmm(0);
+        const auto counts = xmm(1);
+        auto shifted = xmm(2);
+        const auto mask = Reg::physical_register({find_register_view("xmm3")->storage_id}, machine::i128);
+        const auto literal = [](unsigned byte) {
+            const auto word = std::uint64_t{0x0101010101010101} * byte;
+            return machine::LiteralPoolOperand{{word, word, machine::i128},
+                                               {}, 0, machine::LiteralPoolKind::Vector};
+        };
+        const auto shift = [&](Reg to, unsigned count) {
+            if (count == 0) return;
+            if (count >= 8) {
+                vector_zero(to);
+                return;
+            }
+            form(left ? Op::SimdPsllw : Op::SimdPsrlw, {imm(count)}, r(to), true);
+            // Clear bits that crossed from the adjacent byte in a word.
+            const auto keep = left ? (255U << count) & 255U : 255U >> count;
+            form(Op::SimdPand, {literal(keep)}, r(to), true);
+        };
+        const auto load = [&](Reg operand, unsigned scratch, Reg to) {
+            const auto from = load_vector(operand, scratch);
+            if (from != to) vector_move(r(from), r(to));
+        };
+        load(value_.uses[0], 0, work);
+        if (value_.uses.size() == 1) {
+            shift(work, static_cast<unsigned>(std::get<machine::ImmediateOperand>(value_.operands[1]).value));
+        } else {
+            load(value_.uses[1], 1, counts);
+            for (unsigned count : {1U, 2U, 4U}) {
+                vector_move(r(work), r(shifted));
+                shift(shifted, count);
+                vector_move(r(counts), r(mask));
+                form(Op::SimdPand, {literal(count)}, r(mask), true);
+                form(Op::SimdPcmpeqb, {literal(count)}, r(mask), true);
+                form(Op::SimdPand, {r(mask)}, r(shifted), true);
+                form(Op::SimdPandn, {r(work)}, r(mask), true);
+                form(Op::SimdPor, {r(mask)}, r(shifted), true);
+                std::swap(work, shifted);
+            }
+            // A count above seven shifts every bit out of its lane.
+            vector_zero(shifted);
+            form(Op::SimdPand, {literal(248)}, r(counts), true);
+            form(Op::SimdPcmpeqb, {r(shifted)}, r(counts), true);
+            form(Op::SimdPand, {r(counts)}, r(work), true);
+        }
+        store_vector(value_.defs.front(), work);
     }
 
     bool integer_lane_fallback(const VectorShape& shape) const {
@@ -11253,6 +11307,12 @@ private:
             auto instruction = target_instruction(
                 vector_binary_opcode(value.binary),
                 value.location);
+            if ((instruction.opcode == Opcode::Vshl || instruction.opcode == Opcode::VshrU) &&
+                type_bits(hir_, source_type) == 128 &&
+                type_bits(hir_, *hir_.type(source_type).element) == 8) {
+                for (const auto name : {"xmm0", "xmm1", "xmm2", "xmm3"})
+                    append_fixed_clobber(instruction, name, machine::i128);
+            }
             for (const auto operand : value.operands) {
                 const auto source = reg(operand);
                 instruction.operands.push_back(register_operand(source));

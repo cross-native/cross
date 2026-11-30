@@ -266,8 +266,10 @@ Disabling a feature also disables the features that depend on it, so
 atomics, thread-local storage, and variadic functions are supported. The
 `cx16` feature enables 16-byte-aligned 128-bit integer atomics through
 `lock cmpxchg16b`. A 128-bit atomic load needs writable memory, including for
-a const-qualified object. Integer vector lanes are at most 64 bits wide. Manual locations on variadic functions
-and function pointers overlay the automatic placement of named values. The
+a const-qualified object. Integer vector lanes are at most 64 bits wide.
+Sixteen-byte unsigned vectors use packed shifts and packed division when
+the operands and quotient fit in byte lanes. Manual locations on variadic
+functions and function pointers overlay the automatic placement of named values. The
 model still places unnamed arguments and the count register and computes the
 variadic state. Manual inputs must leave those incoming locations available.
 A negative variadic home is contiguous with the incoming stack arguments.
@@ -1127,8 +1129,10 @@ and `cc -c` assembles it with `as`. Code generation covers:
   from the function's literal pool (`adrp` and `ldr`), extracts and
   inserts of lanes (`umov`, `dup`, `ins`; a lane that a variable selects
   through the frame), conversions (`uxtl`, `sxtl`, `xtn`, `fcvtl`, `fcvtn`,
-  `scvtf`, `ucvtf`, `fcvtzs`, `fcvtzu`), and a lane at a time the integer
-  divisions and remainders and the multiplication of 64-bit lanes; as
+  `scvtf`, `ucvtf`, `fcvtzs`, `fcvtzu`), and by packed shifts and
+  comparisons for unsigned byte divisions with byte operands and quotient.
+  Other integer divisions, remainders, and multiplication of 64-bit lanes
+  compute one lane at a time. Vectors pass as
   arguments and results in SIMD and floating-point registers, as members of
   homogeneous short-vector aggregates, on the stack, and in general
   registers where an ABI model of your own places them;

@@ -114,6 +114,18 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
         default: return {};
         }
     }
+    if (query.element_bits == 8 && query.vector_bits == 128 &&
+        (query.operation == O::ShiftLeft || query.operation == O::ShiftRightLogical)) {
+        const auto shift = query.operation == O::ShiftLeft ? I::Psllw : I::Psrlw;
+        if (query.uniform_shift) return {shift, I::Pand};
+        std::vector<InstructionCostId> sequence;
+        for (unsigned step = 0; step < 3; ++step) {
+            sequence.insert(sequence.end(), {I::Movdqa, shift, I::Pand, I::Movdqa,
+                                             I::Pand, I::Pcmpeqb, I::Pand, I::Pandn, I::Por});
+        }
+        sequence.insert(sequence.end(), {I::Pxor, I::Pand, I::Pcmpeqb, I::Pand});
+        return sequence;
+    }
     bool packed = false;
     for (const unsigned width : {512U, 256U, 128U}) {
         if (width <= query.vector_bits &&

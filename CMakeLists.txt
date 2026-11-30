@@ -11197,6 +11197,26 @@ if(BUILD_TESTING)
             -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
     set_tests_properties(cross_x86_64_vector_identities PROPERTIES
         LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.vector;opt.O2")
+    add_test(NAME cross_aarch64_packed_bytes
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
+            -DLD=$<TARGET_FILE:cross_ld> -DAARCH64=1
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/packed_bytes.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-packed-bytes
+            -P "${CMAKE_SOURCE_DIR}/test/middle/packed_bytes.cmake")
+    set_tests_properties(cross_aarch64_packed_bytes PROPERTIES
+        LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.vector;opt.O2")
+    add_test(NAME cross_x86_64_packed_bytes
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/packed_bytes.x
+            -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/x86-64-packed-bytes
+            -DENTRY=test_main -DEXPECTED=0
+            "-DCC_FLAGS=-O2;-fno-eval-calls;-fcheck-machine-writes"
+            -P "${CMAKE_SOURCE_DIR}/test/middle/packed_bytes.cmake")
+    set_tests_properties(cross_x86_64_packed_bytes PROPERTIES
+        LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.vector;opt.O2")
     # Stores into local unions and records that nothing observes.
     foreach(store_level O0 O1 O2 O3 Os)
         add_test(NAME cross_runtime_dead_local_stores_${store_level}
