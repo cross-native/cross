@@ -1310,11 +1310,16 @@ allocation checks its bound and size and traps on an invalid bound or overflow.
 
 AAPCS64 passes and returns scalar `f128` in Q registers. Its arithmetic,
 comparisons, and numeric conversions expand inline using integer operations.
-Arithmetic rounds to nearest with ties to even and supports gradual underflow.
+Arithmetic rounds to nearest with ties to even. Results follow the profile's
+denormal-flushing rule. An operation that must reproduce an enabled floating
+trap under strict or maytrap behavior is diagnosed.
+With `-mno-fp`, the same integer operations implement `f32` and `f64`.
+The Cross ABI transfers these values in integer registers or on the stack.
+The shipped AAPCS64 model requires FP registers for floating parameters and
+results. Software floating-point operations do not set FP status flags.
 
 `cc` reports the following with an error at their source location instead:
-`f80` values, `f128` square root, floating-point values without the `fp` extension
-(`-mno-fp`), vectors without the `simd` extension and vectors other than
+`f80` values, `f128` square root, `f128` transport and floating square root without the `fp` extension, vectors without the `simd` extension and vectors other than
 64- and 128-bit ones of two or more lanes of up to 64-bit integers, `f32`,
 or `f64` (binary operators promote more than four 8- or 16-bit lanes to
 such vectors),

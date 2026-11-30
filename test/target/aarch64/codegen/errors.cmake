@@ -74,9 +74,9 @@ global f32 lane(in f32 a) {
 }
 ")
 set(FLAGS -mno-fp)
-unsupported(nofp 1 25 "${prefix} floating-point values without the fp extension"
+unsupported(nofp 2 12 "${prefix} f64 square root without the fp extension"
 "global f64 scale(in f64 x) {
-    return x * 2.0f64;
+    return $::sqrt(x);
 }
 ")
 set(FLAGS "")

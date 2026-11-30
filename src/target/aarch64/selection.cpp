@@ -604,8 +604,8 @@ private:
         if (is_void(hir_, type) || is_general_scalar(hir_, type) || wide_integer(type)) return {};
         if (is_floating(hir_, type)) {
             if (type_bits(hir_, type) == 80) return "f80 values";
-            if (!subtarget_.has_feature("fp")) {
-                return "floating-point values without the fp extension";
+            if (type_bits(hir_, type) == 128 && !subtarget_.has_feature("fp")) {
+                return "f128 transport without the fp extension";
             }
             return {};
         }
@@ -677,7 +677,8 @@ private:
                                                    item.location));
                 continue;
             }
-            registers_[item.id.value] = is_floating(hir_, item.type) || is_vector(hir_, item.type)
+            registers_[item.id.value] = (subtarget_.has_feature("fp") && is_floating(hir_, item.type)) ||
+                                        is_vector(hir_, item.type)
                                             ? new_floating(type_bits(hir_, item.type))
                                             : new_register(type_bits(hir_, item.type));
         }
@@ -1963,7 +1964,8 @@ private:
         case ValueKind::ConstantFloating:
             if (bits_of(item.id) == 128)
                 literal(reg(item.id), {128, 64, 2, false}, {item.integer, item.integer_high});
-            else floating_constant(reg(item.id), item.integer);
+            else if (floating_register(reg(item.id))) floating_constant(reg(item.id), item.integer);
+            else constant(reg(item.id), item.integer);
             return;
         case ValueKind::LabelAddress: lower_label_address(item); return;
         case ValueKind::FunctionAddress:
@@ -3707,8 +3709,9 @@ private:
             return;
         }
         case IntrinsicOperation::Sqrt:
-            if (bits_of(item.id) == 128) {
-                unsupported(item.location, "f128 square root");
+            if (!subtarget_.has_feature("fp") || bits_of(item.id) == 128) {
+                unsupported(item.location, "f" + std::to_string(bits_of(item.id)) +
+                    " square root" + (subtarget_.has_feature("fp") ? "" : " without the fp extension"));
                 return;
             }
             define(Opcode::Fsqrt, reg(item.id), {reg(item.operands.front())});
@@ -5324,7 +5327,8 @@ private:
                        manual_register(signature->parameters[index].physical_location)) {
                 if (signature->parameters[index].mode == ParameterMode::Out) continue;
                 const auto bits = type_bits(hir_, argument.type);
-                const auto input = is_floating(hir_, argument.type) ? new_floating(bits) : new_register(bits);
+                const auto input = subtarget_.has_feature("fp") && is_floating(hir_, argument.type)
+                    ? new_floating(bits) : new_register(bits);
                 load_bytes(input, Address::in_slot({argument.cell->value}), bits / 8U,
                            is_signed_integer(hir_, argument.type), false);
                 parts = {input};

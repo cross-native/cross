@@ -40,9 +40,6 @@
 namespace cross::mir {
 namespace {
 
-bool fold_constants(ManagedFunction& function, const hir::Module& module,
-                    const floating::Environment& environment, floating::NanEncoding encoding);
-
 unsigned type_bits(const hir::Module& module, hir::TypeId id) {
     const auto& type = module.type(id);
     if (type.kind == hir::Type::Kind::Pointer) return module.address_bits;
@@ -29861,6 +29858,8 @@ bool fold_floating_operation(ManagedValue& value,
     }
 }
 
+} // namespace
+
 bool fold_constants(ManagedFunction& function,
                     const hir::Module& hir_module,
                     const floating::Environment& environment,
@@ -29984,6 +29983,8 @@ bool fold_constants(ManagedFunction& function,
     }
     return changed;
 }
+
+namespace {
 
 std::optional<std::uint64_t> constant_u64(
     const ManagedFunction& function, ValueId id) {
@@ -30784,7 +30785,9 @@ void optimize(ManagedModule& module, hir::Module& hir_context,
             refresh_debug_bindings(function);
         }
         if (subtarget.target().architecture == "aarch64")
-            expand_software_floating(function, hir_context);
+            expand_software_floating(function, hir_context, !subtarget.has_feature("fp"),
+                                     options.floating_environment, options.tree_ccp ?
+                                         std::optional(subtarget.nan_encoding()) : std::nullopt, diagnostics);
         (void)expand_wide_integers(function, hir_context, subtarget, diagnostics, options);
         refresh_debug_bindings(function);
     }

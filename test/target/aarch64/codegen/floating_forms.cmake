@@ -129,3 +129,16 @@ foreach(name O2 O0 contract fast traps unwind record_unwind)
         endif()
     endif()
 endforeach()
+
+# Legalization must leave constant binary128 expressions available to the
+# target-aware constant evaluator. The entire fixture returns one constant.
+foreach(level O2 Os)
+    execute_process(COMMAND "${CC}" -target aarch64-none-elf "-${level}" -S
+                            "${CMAKE_CURRENT_LIST_DIR}/../../../backend/native/f128_random.x" -o -
+                    OUTPUT_VARIABLE quad COMMAND_ERROR_IS_FATAL ANY)
+    string(REGEX MATCHALL "\n[ \t]+[a-z][^\n]*" instructions "${quad}")
+    list(LENGTH instructions count)
+    if(count GREATER 3 OR NOT quad MATCHES "[ \t]ret")
+        message(FATAL_ERROR "constant binary128 fixture requires ${count} instructions at ${level}")
+    endif()
+endforeach()

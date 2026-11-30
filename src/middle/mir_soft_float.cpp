@@ -3,6 +3,8 @@
 
 #include "middle/mir_transform.hpp"
 
+#include "common/diagnostic.hpp"
+
 #include <algorithm>
 
 namespace cross::mir {
@@ -35,13 +37,18 @@ std::optional<Format> format(const hir::Module& module, hir::TypeId id) {
 // subnormal boundary. The wide-integer pass then splits these operations.
 class Expansion {
 public:
-    Expansion(ManagedFunction& function, const hir::Module& module)
-        : function_(function), module_(module), wide_(*module.builtin(BuiltinType::U128)),
+    Expansion(ManagedFunction& function, const hir::Module& module, bool soft_scalar,
+              const floating::Environment& environment)
+        : function_(function), module_(module), soft_scalar_(soft_scalar), environment_(environment),
+          wide_(*module.builtin(BuiltinType::U128)),
           word_(*module.builtin(BuiltinType::U64)), count_(*module.builtin(BuiltinType::U32)),
           bool_(*module.builtin(BuiltinType::Bool)) {}
 
-    void run() {
+    void run(std::optional<floating::NanEncoding> folding, Diagnostics& diagnostics) {
         if (std::ranges::none_of(function_.values, [&](const auto& v) { return needs_expansion(v); })) return;
+        // Fold source operations before expansion hides their floating
+        // semantics behind integer sign, exponent and significand fields.
+        if (folding) (void)fold_constants(function_, module_, environment_, *folding);
         for (auto& block : function_.blocks) {
             emitted_.clear();
             for (const auto id : block.values) {
@@ -50,7 +57,10 @@ public:
                     const auto original = node;
                     location_ = original.location;
                     site_ = original.inline_site;
-                    if (const auto replacement = expand(original)) {
+                    if (traps_where_speculated(original, function_, module_, environment_)) {
+                        diagnostics.error(location_, "software floating-point operation cannot implement "
+                                                     "the enabled floating-point traps");
+                    } else if (const auto replacement = expand(original)) {
                         auto& target = function_.values[id.value];
                         target.kind = ValueKind::Cast;
                         target.cast = Cast::Reinterpret;
@@ -70,9 +80,12 @@ private:
         if (v.operands.empty() || (v.kind != ValueKind::Binary && v.kind != ValueKind::Unary &&
             v.kind != ValueKind::Select && v.kind != ValueKind::Intrinsic &&
             (v.kind != ValueKind::Cast || v.cast == Cast::Reinterpret))) return false;
+        if (v.kind == ValueKind::Intrinsic && v.intrinsic != IntrinsicOperation::Fabs &&
+            v.intrinsic != IntrinsicOperation::Copysign && v.intrinsic != IntrinsicOperation::Fmin &&
+            v.intrinsic != IntrinsicOperation::Fmax) return false;
         const auto software = [&](hir::TypeId id) {
             const auto f = format(module_, id);
-            return f && f->bits == 128;
+            return f && (soft_scalar_ || f->bits == 128);
         };
         return software(v.type) || software(type(v.operands.front()));
     }
@@ -188,7 +201,9 @@ private:
         const auto up = bor(lt(c(2), residue), band(eq(residue, c(2)), ne(band(retained, c(1)), c(0))));
         const auto field = shl(cast(Cast::ZeroExtend, wide_, choose(tiny, n(0), sub(biased, n(1)))),
                                n(f.fraction));
-        const auto finite = add(field, add(retained, flag(up)));
+        auto finite = add(field, add(retained, flag(up)));
+        if (environment_.flush_denormal_results)
+            finite = choose(lt(finite, c(shift_left({1}, f.fraction))), c(0), finite);
         const auto overflow = op(Binary::SignedGreater, exponent, n(f.bias));
         return choose(eq(magnitude, c(0)), c(0), choose(overflow, c(f.infinity()), finite));
     }
@@ -337,6 +352,8 @@ private:
 
     ManagedFunction& function_;
     const hir::Module& module_;
+    bool soft_scalar_;
+    const floating::Environment& environment_;
     hir::TypeId wide_, word_, count_, bool_;
     SourceLocation location_;
     std::optional<InlineSiteId> site_;
@@ -345,8 +362,10 @@ private:
 
 } // namespace
 
-void expand_software_floating(ManagedFunction& function, const hir::Module& module) {
-    Expansion(function, module).run();
+void expand_software_floating(ManagedFunction& function, const hir::Module& module, bool soft_scalar,
+                              const floating::Environment& environment, std::optional<floating::NanEncoding> folding,
+                              Diagnostics& diagnostics) {
+    Expansion(function, module, soft_scalar, environment).run(folding, diagnostics);
 }
 
 } // namespace cross::mir

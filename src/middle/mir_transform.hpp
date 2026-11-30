@@ -136,7 +136,11 @@ canonicalize_bitwise_operations(ManagedFunction& function,
                                         const hir::Module& hir_module,
                                         const Subtarget& subtarget);
 
-void expand_software_floating(ManagedFunction& function, const hir::Module& module);
+bool fold_constants(ManagedFunction& function, const hir::Module& module,
+                    const floating::Environment& environment, floating::NanEncoding encoding);
+void expand_software_floating(ManagedFunction& function, const hir::Module& module, bool soft_scalar,
+                              const floating::Environment& environment, std::optional<floating::NanEncoding> folding,
+                              Diagnostics& diagnostics);
 
 // Splits integers wider than the subtarget's selected integer width into
 // operations on halves, in descending rounds, as inline sequences: division and

@@ -7232,6 +7232,14 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.floating;feature.abi;feature.records;endian.little;${floating_labels}")
     endforeach()
     foreach(runtime_level O0 O2)
+        add_test(NAME cross_aarch64_codegen_soft_float_${runtime_level}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld> -DSOURCE=${aarch64_codegen}/soft_float.x
+                    -DOPT_LEVEL=-${runtime_level} -DFLAGS=-mno-fp
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/soft-float-${runtime_level}
+                    -P "${aarch64_codegen}/runtime.cmake")
+        set_tests_properties(cross_aarch64_codegen_soft_float_${runtime_level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.floating;feature.abi;opt.${runtime_level}")
         add_test(NAME cross_aarch64_codegen_floating_interop_${runtime_level}
             COMMAND "${CMAKE_COMMAND}"
                     -DCC=$<TARGET_FILE:cross_cc>
