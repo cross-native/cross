@@ -230,6 +230,7 @@ public:
         captures_.clear();
         hard_slots_.clear();
         wide_.clear();
+        vector_parts_.clear();
         quad_transfer_.reset();
         floating_bits_.clear();
         aggregates_.clear();
@@ -361,6 +362,12 @@ private:
     unsigned bits_of(mir::ValueId id) const { return type_bits(hir_, value(id).type); }
 
     Register reg(mir::ValueId id) {
+        if (vector_part_) {
+            if (const auto padded = padded_inputs_.find(id.value); padded != padded_inputs_.end())
+                return padded->second;
+            if (const auto found = vector_parts_.find(id.value); found != vector_parts_.end())
+                return found->second.at(*vector_part_);
+        }
         if (id.value < registers_.size() && registers_[id.value]) return *registers_[id.value];
         diagnostics_.error(value(id).location,
                            "AArch64 selection met a value without a register");
@@ -551,8 +558,7 @@ private:
         return bits == 32 || bits == 64;
     }
 
-    // A vector that the backend holds in a q or d view: 64 or 128 bits of two
-    // or more lanes of 8- to 64-bit integers, f32, or f64.
+    // A fixed source vector, or the lanes of one packed instruction.
     struct VectorShape {
         unsigned bits{};
         unsigned element_bits{};
@@ -567,7 +573,7 @@ private:
         [[nodiscard]] unsigned bytes() const { return bits == 128 ? 1U : 0U; }
     };
 
-    std::optional<VectorShape> vector_shape(hir::TypeId type) const {
+    std::optional<VectorShape> full_vector_shape(hir::TypeId type) const {
         if (!is_vector(hir_, type)) return std::nullopt;
         const auto& entry = hir_.type(type);
         if (!entry.element || entry.scalable || entry.lanes < 2) return std::nullopt;
@@ -578,9 +584,18 @@ private:
                              element.builtin != BuiltinType::Bool &&
                              element.builtin != BuiltinType::Label &&
                              is_general_scalar(hir_, *entry.element);
-        const auto bits = element_bits * entry.lanes;
-        if ((!floating && !integer) || (bits != 64 && bits != 128)) return std::nullopt;
+        const auto bits = type_bits(hir_, type);
+        if ((!floating && !integer) || bits == 0 || element_bits > 64) return std::nullopt;
         return VectorShape{bits, element_bits, static_cast<unsigned>(entry.lanes), floating};
+    }
+
+    std::optional<VectorShape> vector_shape(hir::TypeId type) const {
+        auto shape = full_vector_shape(type);
+        if (!shape || shape->bits == 64 || shape->bits == 128) return shape;
+        if (!vector_part_) return std::nullopt;
+        shape->bits = 128;
+        shape->lanes = 128 / shape->element_bits;
+        return shape;
     }
 
     std::optional<VectorShape> shape_of(mir::ValueId id) const { return vector_shape(value(id).type); }
@@ -613,9 +628,8 @@ private:
             return {};
         }
         if (is_vector(hir_, type)) {
-            if (!vector_shape(type)) {
-                return "vector values other than 64- and 128-bit vectors of two or more integer, "
-                       "f32, or f64 lanes";
+            if (!full_vector_shape(type)) {
+                return "vectors other than fixed vectors of two or more 8- to 64-bit integer, f32, or f64 lanes";
             }
             if (!subtarget_.has_feature("simd")) return "vector values without the simd extension";
             return {};
@@ -664,6 +678,12 @@ private:
                 unsupported(item.location, why);
                 continue;
             }
+            if (const auto shape = full_vector_shape(item.type); shape && !vector_shape(item.type)) {
+                auto& parts = vector_parts_[item.id.value];
+                for (unsigned part = 0; part <= (shape->bits - 1) / 128; ++part)
+                    parts.push_back(new_floating(128));
+                continue;
+            }
             if (wide_integer(item.type) || soft_quad(item.type)) {
                 const auto low = new_register(64);
                 wide_.emplace(item.id.value, std::pair{low, new_register(64)});
@@ -688,7 +708,7 @@ private:
     }
 
     bool held(mir::ValueId id) const {
-        return registers_[id.value].has_value() || wide_.contains(id.value) ||
+        return registers_[id.value].has_value() || wide_.contains(id.value) || vector_parts_.contains(id.value) ||
                aggregates_.contains(id.value);
     }
 
@@ -941,10 +961,24 @@ private:
     // The registers of a value: its own, or the low and high halves of a
     // 128-bit value carried in general registers.
     std::vector<Register> chunks(mir::ValueId id) {
+        if (const auto found = vector_parts_.find(id.value); found != vector_parts_.end()) return found->second;
         if (const auto found = wide_.find(id.value); found != wide_.end()) {
             return {found->second.first, found->second.second};
         }
         return {reg(id)};
+    }
+
+    bool vector_register_pieces(mir::ValueId id, const auto& assignment) const {
+        if (assignment.indirect || !vector_parts_.contains(id.value)) return false;
+        if constexpr (requires { assignment.shadows; })
+            if (!assignment.shadows.empty()) return false;
+        const auto bits = bits_of(id);
+        return !assignment.pieces.empty() && std::ranges::all_of(assignment.pieces, [&](const ValuePiece& piece) {
+            const auto offset = piece.value_bit_offset;
+            const auto unit = physical_register(piece.location.reg);
+            return piece.location.kind == LocationKind::Register && unit && vector_register(*unit) &&
+                   offset < bits && offset % 128 == 0 && piece.value_bits == std::min(128U, bits - offset);
+        });
     }
 
     // The register that holds ABI piece `piece` of a value with `parts`:
@@ -1926,6 +1960,12 @@ private:
             return;
         }
         if (item.kind != ValueKind::Call && item.kind != ValueKind::Parameter &&
+            (vector_parts_.contains(item.id.value) ||
+             std::ranges::any_of(item.operands, [&](auto id) { return vector_parts_.contains(id.value); }))) {
+            lower_vector_parts(item);
+            return;
+        }
+        if (item.kind != ValueKind::Call && item.kind != ValueKind::Parameter &&
             (aggregates_.contains(item.id.value) ||
              std::any_of(item.operands.begin(), item.operands.end(),
                          [&](mir::ValueId operand) { return aggregates_.contains(operand.value); }) ||
@@ -2572,6 +2612,21 @@ private:
 
         if (const auto found = aggregates_.find(item.id.value); found != aggregates_.end()) {
             lower_aggregate_parameter(item, assignment, found->second);
+            return;
+        }
+        if (const auto parts = vector_parts_.find(item.id.value); parts != vector_parts_.end()) {
+            if (assignment.indirect && assignment.pieces.size() == 1 &&
+                assignment.pieces.front().indirect_value_bits == bits_of(item.id)) {
+                const auto address = incoming_piece(assignment.pieces.front(), 64, item.location);
+                if (address) vector_memory(item.id, Address::at(*address), true, aggregate_alignment(item.type));
+            } else if (vector_register_pieces(item.id, assignment)) {
+                for (const auto& piece : assignment.pieces)
+                    capture_into(parts->second[piece.value_bit_offset / 128], *physical_register(piece.location.reg));
+            } else {
+                const auto slot = vector_slot(item.id, false);
+                lower_aggregate_parameter(item, assignment, slot);
+                vector_memory(item.id, Address::in_slot(slot), true, 16);
+            }
             return;
         }
         if (assignment.indirect) {
@@ -3668,16 +3723,22 @@ private:
         const auto to = reg(item.id);
         const auto from_bits = bits_of(operand);
         const auto to_bits = bits_of(item.id);
-        switch (item.cast) {
+        if ((item.cast == CastOperation::SignExtend || item.cast == CastOperation::ZeroExtend) &&
+            fused_.contains(operand.value)) {
+            const auto holds = emit_comparison(value(operand));
+            define(Opcode::Cset, to, {}, {static_cast<std::uint64_t>(holds)})
+                .uses.push_back(flags_register());
+            return;
+        }
+        scalar_cast(item.cast, to, from, to_bits, from_bits);
+    }
+
+    void scalar_cast(mir::CastOperation cast, Register to, Register from, unsigned to_bits, unsigned from_bits) {
+        using mir::CastOperation;
+        switch (cast) {
         case CastOperation::SignExtend:
         case CastOperation::ZeroExtend: {
-            if (fused_.contains(operand.value)) {
-                const auto holds = emit_comparison(value(operand));
-                define(Opcode::Cset, to, {}, {static_cast<std::uint64_t>(holds)})
-                    .uses.push_back(flags_register());
-                return;
-            }
-            const bool is_signed = item.cast == CastOperation::SignExtend;
+            const bool is_signed = cast == CastOperation::SignExtend;
             if (from_bits >= to_bits) {
                 copy(to, from);
                 return;
@@ -3999,6 +4060,226 @@ private:
         case ValueKind::Select: lower_vector_select(item); return;
         default: unsupported(item.location, "this vector operation"); return;
         }
+    }
+
+    // Transfer exactly the object's bytes. A partial last register can contain
+    // padding, but neither a load nor a store may touch an adjacent object.
+    void vector_memory(mir::ValueId id, Address base, bool read, unsigned alignment,
+                       bool is_volatile = false) {
+        const auto& parts = vector_parts_.at(id.value);
+        const auto size = bits_of(id) / 8U;
+        const bool strict = resolved_bool(options_, "m.strict-align");
+        base = advanced(base, 0, 16);
+        for (unsigned offset = 0; offset < size; offset += 16) {
+            const auto part = parts[offset / 16];
+            const auto bytes = std::min(16U, size - offset);
+            if (bytes == 16) {
+                const auto address = advanced(base, offset, 16);
+                const VectorShape shape{128, 8, 16, false};
+                if (!read) store_vector(part, address, shape, alignment, is_volatile);
+                else if (strict && alignment < 16) load_vector_split(part, address, shape, is_volatile);
+                else load_bytes(part, address, 16, false, is_volatile);
+                continue;
+            }
+            Register accumulated{};
+            for (unsigned inner = 0; inner < bytes;) {
+                const auto unit = chunk_bytes(bytes - inner, strict ? alignment : 8U);
+                const auto bits = unit * 8;
+                const auto lane = inner / unit;
+                const auto address = advanced(base, offset + inner, unit);
+                if (read) {
+                    const auto word = new_register(operation_bits(bits));
+                    load_bytes(word, address, unit, false, is_volatile);
+                    const auto next = inner + unit == bytes ? part : new_floating(128);
+                    if (inner == 0) define(Opcode::VectorDup, next, {word}, {VectorShape{128, bits}.arrangement()});
+                    else define(Opcode::VectorInsert, next, {accumulated, word}, {lane, bits});
+                    accumulated = next;
+                } else {
+                    const auto word = compute(Opcode::VectorExtract, operation_bits(bits), {part}, {lane, bits});
+                    store(word, address, unit, alignment, is_volatile);
+                }
+                inner += unit;
+            }
+        }
+    }
+
+    machine::StackSlotId vector_slot(mir::ValueId id, bool spill) {
+        const auto slot = temporary_slot(bits_of(id) / 8, 16, "$vector", location_);
+        if (spill) vector_memory(id, Address::in_slot(slot), false, 16);
+        return slot;
+    }
+
+    void vector_lane(const mir::ManagedValue& item, bool insert) {
+        const auto input = item.operands[0];
+        const auto shape = *full_vector_shape(value(input).type);
+        const auto bits = shape.element_bits;
+        const auto& parts = vector_parts_.at(input.value);
+        const auto known = constant_of(item.operands[1]);
+        if (known && *known < shape.lanes) {
+            const auto index = *known / (128 / bits);
+            const auto lane = *known % (128 / bits);
+            if (!insert) {
+                define(shape.floating ? Opcode::VectorExtractLane : Opcode::VectorExtract,
+                       reg(item.id), {parts[index]}, {lane, bits});
+                return;
+            }
+            const auto& targets = vector_parts_.at(item.id.value);
+            for (unsigned i = 0; i < parts.size(); ++i) {
+                if (i != index) copy(targets[i], parts[i]);
+                else if (shape.floating)
+                    define(Opcode::VectorInsertLane, targets[i], {parts[i], reg(item.operands[2])}, {lane, 0, bits});
+                else define(Opcode::VectorInsert, targets[i], {parts[i], reg(item.operands[2])}, {lane, bits});
+            }
+            return;
+        }
+        const auto slot = vector_slot(input, true);
+        const auto bytes = bits / 8;
+        const auto address = Address::indexed(slot_address(slot, 0), lane_index(item.operands[1]),
+                                              static_cast<unsigned>(std::countr_zero(bytes)));
+        if (insert) {
+            store(reg(item.operands[2]), address, bytes);
+            vector_memory(item.id, Address::in_slot(slot), true, 16);
+        } else {
+            load_bytes(reg(item.id), address, bytes, false, false);
+        }
+    }
+
+    // Each doubling consumes one D half. Each halving produces a D half.
+    // Repeat for conversions spanning more than one element width.
+    void resize_vector_parts(const mir::ManagedValue& item, VectorShape from, const VectorShape& to) {
+        using mir::CastOperation;
+        auto inputs = chunks(item.operands.front());
+        const bool widens = from.element_bits < to.element_bits;
+        const auto opcode = widens ? from.floating ? Opcode::VectorFcvtl :
+                                     item.cast == CastOperation::SignExtend ? Opcode::VectorSxtl : Opcode::VectorUxtl
+                                   : from.floating ? Opcode::VectorFcvtn : Opcode::VectorXtn;
+        while (from.element_bits != to.element_bits) {
+            const auto bits = widens ? from.element_bits * 2 : from.element_bits / 2;
+            const auto count = (from.lanes - 1) / (128 / bits) + 1;
+            std::vector<Register> outputs;
+            if (bits == to.element_bits) outputs = chunks(item.id);
+            else {
+                for (unsigned i = 0; i < count; ++i) outputs.push_back(new_floating(128));
+            }
+            const auto arrangement = VectorShape{widens ? 128U : 64U, bits}.arrangement();
+            for (unsigned i = 0; i < count; ++i) {
+                if (widens) {
+                    auto input = inputs[i / 2];
+                    if (i % 2) input = compute_floating(Opcode::VectorDupLane, 128, {input}, {1, 7});
+                    define(opcode, outputs[i], {input}, {arrangement});
+                } else if (2 * i + 1 == inputs.size()) {
+                    define(opcode, outputs[i], {inputs[2 * i]}, {arrangement});
+                } else {
+                    const auto low = compute_floating(opcode, 128, {inputs[2 * i]}, {arrangement});
+                    const auto high = compute_floating(opcode, 64, {inputs[2 * i + 1]}, {arrangement});
+                    define(Opcode::VectorInsertLane, outputs[i], {low, high}, {1, 0, 64});
+                }
+            }
+            inputs = std::move(outputs);
+            from.element_bits = bits;
+        }
+    }
+
+    // Lane-width changes regroup elements across physical register boundaries.
+    void convert_vector_parts(const mir::ManagedValue& item, const VectorShape& from, const VectorShape& to) {
+        const auto inputs = chunks(item.operands.front());
+        const auto outputs = chunks(item.id);
+        Register accumulated{};
+        for (unsigned lane = 0; lane < to.lanes; ++lane) {
+            const auto source = inputs[lane * from.element_bits / 128];
+            const auto destination = outputs[lane * to.element_bits / 128];
+            const auto i = lane % (128 / from.element_bits);
+            const auto j = lane % (128 / to.element_bits);
+            const auto a = from.floating ? new_floating(from.element_bits) : new_register(operation_bits(from.element_bits));
+            const auto b = to.floating ? new_floating(to.element_bits) : new_register(operation_bits(to.element_bits));
+            define(from.floating ? Opcode::VectorExtractLane : Opcode::VectorExtract, a, {source}, {i, from.element_bits});
+            scalar_cast(item.cast, b, a, to.element_bits, from.element_bits);
+            const auto last = j + 1 == 128 / to.element_bits || lane + 1 == to.lanes;
+            const auto next = last ? destination : new_floating(destination.mode.bits);
+            if (j == 0) {
+                const VectorShape piece{destination.mode.bits, to.element_bits};
+                if (to.floating) define(Opcode::VectorDupLane, next, {b}, {0, piece.arrangement()});
+                else define(Opcode::VectorDup, next, {b}, {piece.arrangement()});
+            } else if (to.floating) {
+                define(Opcode::VectorInsertLane, next, {accumulated, b}, {j, 0, to.element_bits});
+            } else {
+                define(Opcode::VectorInsert, next, {accumulated, b}, {j, to.element_bits});
+            }
+            accumulated = next;
+        }
+    }
+
+    void lower_vector_parts(const mir::ManagedValue& item) {
+        using mir::ValueKind;
+        const auto transfer = [&](mir::ValueId id, const Address& address, bool read) {
+            vector_memory(id, address, read, vector_alignment(item), item.is_volatile_access);
+        };
+        switch (item.kind) {
+        case ValueKind::Load: transfer(item.id, Address::in_slot({item.slot->value}), true); return;
+        case ValueKind::Store: transfer(item.operands.front(), Address::in_slot({item.slot->value}), false); return;
+        case ValueKind::PointerLoad: transfer(item.id, address_of(item.operands[0], 16), true); return;
+        case ValueKind::PointerStore: transfer(item.operands[1], address_of(item.operands[0], 16), false); return;
+        case ValueKind::GlobalLoad: transfer(item.id, object_address(*item.object, 0, 16), true); return;
+        case ValueKind::GlobalStore: transfer(item.operands.front(), object_address(*item.object, 0, 16), false); return;
+        case ValueKind::IndexedLoad:
+            transfer(item.id, indexed_address(item.operands[0], item.operands[1],
+                                               element_size(value(item.operands[0])), 16), true);
+            return;
+        case ValueKind::ExtractElement: vector_lane(item, false); return;
+        case ValueKind::InsertElement: vector_lane(item, true); return;
+        case ValueKind::Cast: {
+            const auto from = full_vector_shape(value(item.operands[0]).type);
+            const auto to = full_vector_shape(item.type);
+            if (!from || !to || from->lanes != to->lanes) {
+                unsupported(item.location, "conversions between vectors and other types");
+                return;
+            }
+            if (from->element_bits != to->element_bits) {
+                // Partial FP groups use only their active lanes.
+                if (from->floating == to->floating &&
+                    (!from->floating || std::min(from->bits, to->bits) % 64 == 0))
+                    resize_vector_parts(item, *from, *to);
+                else convert_vector_parts(item, *from, *to);
+                return;
+            }
+            break;
+        }
+        case ValueKind::Phi: case ValueKind::Select: case ValueKind::Splat:
+        case ValueKind::Unary: case ValueKind::Binary: break;
+        default: unsupported(item.location, "this multi-register vector operation"); return;
+        }
+        const auto& parts = vector_parts_.at(item.id.value);
+        for (unsigned part = 0; part < parts.size(); ++part) {
+            vector_part_ = part;
+            if (item.kind == ValueKind::Phi) {
+                auto phi = target(Opcode::Phi);
+                for (const auto& incoming : item.incoming) {
+                    const auto source = reg(incoming.value);
+                    phi.operands.push_back(block_operand(incoming.predecessor.value));
+                    phi.operands.push_back(register_operand(source));
+                    phi.uses.push_back(source);
+                }
+                phi.defs.push_back(parts[part]);
+                emit(std::move(phi));
+            } else {
+                // Replicate an active lane for FP arithmetic on a partial
+                // register so inactive lanes cannot raise extra exceptions.
+                for (const auto operand : item.operands) {
+                    const auto shape = full_vector_shape(value(operand).type);
+                    if (!shape || (!shape->floating && item.cast != mir::CastOperation::SignedIntegerToFloat &&
+                                   item.cast != mir::CastOperation::UnsignedIntegerToFloat) || shape->bits % 128 == 0 ||
+                        part != shape->bits / 128 || padded_inputs_.contains(operand.value)) continue;
+                    const auto bits = shape->element_bits;
+                    auto padded = reg(operand);
+                    for (unsigned i = (shape->bits % 128) / bits; i < 128 / bits; ++i)
+                        padded = compute_floating(Opcode::VectorInsertLane, 128, {padded, padded}, {i, 0, bits});
+                    padded_inputs_.emplace(operand.value, padded);
+                }
+                lower_vector(item);
+                padded_inputs_.clear();
+            }
+        }
+        vector_part_.reset();
     }
 
     void lower_splat(const mir::ManagedValue& item) {
@@ -5195,12 +5476,11 @@ private:
 
     // The pieces of a record or array argument: loads from its slot, or the
     // addresses of a copy that the callee owns.
-    bool aggregate_argument(const mir::ManagedValue& call, const mir::CallArgument& argument,
+    bool aggregate_argument(const mir::ManagedValue& call, const mir::CallArgument& argument, machine::StackSlotId slot,
                             const ArgumentAssignment& assignment,
                             std::optional<machine::StackSlotId> argument_area,
                             const std::unordered_map<const ValuePiece*, Register>& buffers,
                             std::vector<Placement>& placements) {
-        const auto slot = aggregates_.at(argument.value->value);
         const auto size = aggregate_bytes(argument.type);
         std::optional<machine::StackSlotId> copy_slot;
         if (assignment.indirect && !call.must_tail) {
@@ -5462,9 +5742,26 @@ private:
         for (std::size_t index = 0; index < item.call_arguments.size(); ++index) {
             const auto& argument = item.call_arguments[index];
             const auto& assignment = layout.call.arguments[index];
-            if (argument.value && aggregates_.contains(argument.value->value)) {
-                if (!aggregate_argument(item, argument, assignment, argument_area, buffers, placements)) return;
-                continue;
+            if (argument.value) {
+                const auto id = *argument.value;
+                if (vector_register_pieces(id, assignment)) {
+                    for (const auto& piece : assignment.pieces)
+                        placements.push_back({vector_parts_.at(id.value)[piece.value_bit_offset / 128], &piece});
+                    continue;
+                }
+                if (vector_parts_.contains(id.value) && assignment.indirect && !item.must_tail) {
+                    const auto slot = vector_slot(id, true);
+                    for (const auto* piece : argument_pieces(assignment))
+                        placements.push_back({slot_address(slot, piece->value_bit_offset / 8), piece});
+                    continue;
+                }
+                std::optional<machine::StackSlotId> slot;
+                if (vector_parts_.contains(id.value)) slot = vector_slot(id, true);
+                else if (const auto found = aggregates_.find(id.value); found != aggregates_.end()) slot = found->second;
+                if (slot) {
+                    if (!aggregate_argument(item, argument, *slot, assignment, argument_area, buffers, placements)) return;
+                    continue;
+                }
             }
             if (assignment.indirect) {
                 unsupported(item.location, "arguments that the ABI passes by reference");
@@ -5533,10 +5830,16 @@ private:
         }
         // A result in memory goes to its slot, whose addresses the call
         // passes.
-        if (has_result(item) && aggregates_.contains(item.id.value) && !tail &&
-            layout.results.size() == 1 && layout.results.front().indirect) {
+        std::optional<machine::StackSlotId> result_slot;
+        const bool vector_result = vector_parts_.contains(item.id.value);
+        if (has_result(item) && !tail && layout.results.size() == 1) {
+            if (const auto found = aggregates_.find(item.id.value); found != aggregates_.end()) result_slot = found->second;
+            else if (vector_result && !vector_register_pieces(item.id, layout.results.front()))
+                result_slot = vector_slot(item.id, false);
+        }
+        if (result_slot && layout.results.front().indirect) {
             for (const auto& piece : layout.results.front().pieces) {
-                placements.push_back({slot_address(aggregates_.at(item.id.value),
+                placements.push_back({slot_address(*result_slot,
                                                    piece.value_bit_offset / 8U),
                                       &piece});
             }
@@ -5628,7 +5931,7 @@ private:
         append_clobbers(call, signature->clobbers);
         // The result pieces' registers, which copies take after the call.
         std::vector<std::pair<Register, const ValuePiece*>> results;
-        const bool aggregate_result = has_result(item) && aggregates_.contains(item.id.value);
+        const bool aggregate_result = result_slot.has_value();
         if (has_result(item) && held(item.id) && !tail) {
             if (layout.results.size() != 1) {
                 unsupported(item.location, "results that the ABI returns in memory");
@@ -5653,7 +5956,7 @@ private:
                 // A q view keeps a whole vector or a record's vector member.
                 const bool quad = vector_register(*physical) &&
                                   ((!aggregate_result && bits == 128 && piece.value_bits == 128) ||
-                                   (aggregate_result && piece.value_bits == 128));
+                                   (aggregate_result && piece.value_bits == 128) || (vector_result && !aggregate_result));
                 const auto view = gpr(*physical, quad ? 128U : std::min<unsigned>(bits, 64));
                 call.defs.push_back(view);
                 results.emplace_back(view, &piece);
@@ -5716,9 +6019,17 @@ private:
                 cell_outputs_.insert_or_assign(key, output);
             }
         }
-        if (results.empty()) return;
-        if (aggregate_result) {
-            const auto slot = aggregates_.at(item.id.value);
+        if (results.empty()) {
+            if (vector_result && result_slot) vector_memory(item.id, Address::in_slot(*result_slot), true, 16);
+            return;
+        }
+        if (vector_result && !result_slot) {
+            for (const auto& [physical, piece] : results)
+                copy(vector_parts_.at(item.id.value)[piece->value_bit_offset / 128], physical);
+            return;
+        }
+        if (result_slot) {
+            const auto slot = *result_slot;
             for (const auto& [physical, piece] : results) {
                 const auto offset = piece->value_bit_offset / 8U;
                 if (floating_piece(*piece, offset_alignment(offset))) {
@@ -5732,6 +6043,7 @@ private:
                 store_piece(part, Address::in_slot(slot, offset), piece->value_bits,
                             offset_alignment(offset));
             }
+            if (vector_result) vector_memory(item.id, Address::in_slot(slot), true, 16);
             return;
         }
         const auto targets = chunks(item.id);
@@ -5794,10 +6106,9 @@ private:
     // Returns a record or array value: its pieces in the result registers,
     // or a copy at the addresses the caller passed, which an ABI that
     // returns the address takes back.
-    bool return_aggregate(const mir::ManagedTerminator& terminator, Instruction& result) {
+    bool return_aggregate(const mir::ManagedTerminator& terminator, Instruction& result, machine::StackSlotId slot) {
         if (layout_->results.size() != 1) return false;
         const auto& assignment = layout_->results.front();
-        const auto slot = aggregates_.at(terminator.value->value);
         const auto type = value(*terminator.value).type;
         if (assignment.indirect) {
             for (const auto& [address, piece] : result_addresses_) {
@@ -6008,7 +6319,16 @@ private:
             result.kind = machine::InstructionKind::Return;
             if (terminator.value && !tail_call_ &&
                 aggregates_.contains(terminator.value->value)) {
-                if (!return_aggregate(terminator, result)) return;
+                if (!return_aggregate(terminator, result, aggregates_.at(terminator.value->value))) return;
+            } else if (terminator.value && !tail_call_ && vector_parts_.contains(terminator.value->value)) {
+                const auto id = *terminator.value;
+                if (layout_->results.size() == 1 && vector_register_pieces(id, layout_->results.front())) {
+                    for (const auto& piece : layout_->results.front().pieces) {
+                        const auto physical = gpr(*physical_register(piece.location.reg), 128);
+                        copy(physical, vector_parts_.at(id.value)[piece.value_bit_offset / 128]);
+                        result.uses.push_back(physical);
+                    }
+                } else if (!return_aggregate(terminator, result, vector_slot(id, true))) return;
             } else if (terminator.value && !tail_call_) {
                 if (!held(*terminator.value)) return;
                 if (layout_->results.size() != 1 || layout_->results.front().indirect) {
@@ -6150,6 +6470,11 @@ private:
     // insertions.
     std::unordered_set<std::uint32_t> carried_;
     std::unordered_set<std::uint32_t> pooled_;
+    // Multi-register vectors and the piece currently passed to the packed
+    // instruction selector. Single-register folds inspect whole values only.
+    std::unordered_map<std::uint32_t, std::vector<Register>> vector_parts_;
+    std::optional<unsigned> vector_part_;
+    std::unordered_map<std::uint32_t, Register> padded_inputs_;
     // The low and high halves of each 128-bit integer.
     std::unordered_map<std::uint32_t, std::pair<Register, Register>> wide_;
     // General registers that hold the bits of a floating register, by id.

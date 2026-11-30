@@ -43,7 +43,9 @@ std::optional<std::uint64_t> builtin_storage_size(BuiltinType type, unsigned add
 std::uint64_t natural_storage_alignment(std::uint64_t size, bool f80,
                                         unsigned alignment_limit, unsigned f80_alignment) {
     if (f80) return std::max(1U, f80_alignment);
-    return std::max<std::uint64_t>(1, std::min<std::uint64_t>(size, alignment_limit));
+    // Consecutive objects have this stride, including non-power-of-two vectors.
+    const auto stride_alignment = size & -size;
+    return std::max<std::uint64_t>(1, std::min<std::uint64_t>(stride_alignment, alignment_limit));
 }
 
 } // namespace cross

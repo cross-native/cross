@@ -284,9 +284,16 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                         const bool split_reload = instruction.kind == machine::InstructionKind::Copy && instruction.may_load &&
                             !instruction.operands.empty() && std::holds_alternative<machine::StackSlotOperand>(instruction.operands.front()) &&
                             function.stack_slots[std::get<machine::StackSlotOperand>(instruction.operands.front()).slot.value].spill_for == machine::VirtualRegisterId{static_cast<std::uint32_t>(id)};
-                        if (!copied_source && !split_reload && overlap(def, value)) {
-                            fail(instruction.location, "definition overwrites a live value");
-                        }
+                        if (copied_source || split_reload || !overlap(def, value)) return;
+                        // A saved value may use an unobserved physical call
+                        // result's unit. The call-split check below verifies
+                        // its spill and reload; a live result still conflicts.
+                        if (instruction.kind == machine::InstructionKind::Call &&
+                            def.kind == RegisterKind::Physical &&
+                            !file.candidate_units(*assigned(def)).intersects(physical_after[index]) &&
+                            std::ranges::find(instruction.live_across_call, value) != instruction.live_across_call.end())
+                            return;
+                        fail(instruction.location, "definition overwrites a live value");
                     });
                 }
                 if (!is_phi(instruction) && instruction.kind != machine::InstructionKind::Copy) {

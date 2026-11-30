@@ -7517,6 +7517,26 @@ if(BUILD_TESTING)
                     -P "${aarch64_codegen}/runtime.cmake")
         set_tests_properties(cross_aarch64_codegen_vector_interop_${runtime_level} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.vector;feature.abi;feature.interop;feature.records;endian.little;opt.${runtime_level}")
+        foreach(wide_variant default strict)
+            set(wide_flags "")
+            if(wide_variant STREQUAL "strict")
+                set(wide_flags "-mstrict-align")
+            endif()
+            add_test(NAME cross_aarch64_codegen_vector_wide_${wide_variant}_${runtime_level}
+                COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc>
+                        -DAS=$<TARGET_FILE:cross_as>
+                        -DLD=$<TARGET_FILE:cross_ld>
+                        -DSOURCE=${aarch64_codegen}/vector_wide.x
+                        -DC_SOURCE=${aarch64_codegen}/vector_wide.c
+                        "-DFLAGS=${wide_flags} -fno-eval-calls -fcheck-machine-writes"
+                        -DCLANG=${CROSS_TEST_CLANG}
+                        -DOPT_LEVEL=-${runtime_level}
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/vector-wide-${wide_variant}-${runtime_level}
+                        -P "${aarch64_codegen}/runtime.cmake")
+            set_tests_properties(cross_aarch64_codegen_vector_wide_${wide_variant}_${runtime_level} PROPERTIES
+                LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.vector;feature.abi;feature.interop;feature.records;endian.little;opt.${runtime_level}")
+        endforeach()
     endforeach()
     add_test(NAME cross_aarch64_codegen_vector_forms
         COMMAND "${CMAKE_COMMAND}"

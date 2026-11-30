@@ -42,17 +42,11 @@ unsupported(f80 2 16 "${prefix} f80 values" "global f64 round(in f64 x) {
     return wide;
 }
 ")
-set(vector_shapes "${prefix} vector values other than 64- and 128-bit vectors of two or more integer, f32, or f64 lanes")
-unsupported(wide_vector 3 15 "${vector_shapes}" "typedef u32 u32x8 [[vector_size(32)]];
-global u32 lane(in u32 a) {
-    u32x8 v = (u32x8)a;
-    return v[1];
-}
-")
-unsupported(short_vector 3 14 "${vector_shapes}" "typedef u8 u8x4 [[vector_size(4)]];
+set(vector_shapes "${prefix} vectors other than fixed vectors of two or more 8- to 64-bit integer, f32, or f64 lanes")
+unsupported(single_lane 3 19 "${vector_shapes}" "typedef u8 byte_lane [[vector_size(1)]];
 global u8 lane(in u8 a) {
-    u8x4 v = (u8x4)a;
-    return v[1];
+    byte_lane v = (byte_lane)a;
+    return v[0];
 }
 ")
 unsupported(naked 1 18 "reachable end of naked function requires an explicit target control transfer"

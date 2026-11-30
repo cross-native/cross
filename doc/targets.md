@@ -1141,9 +1141,8 @@ and `cc -c` assembles it with `as`. Code generation covers:
 - constants, with `movz`, `movn`, `movk`, or one `orr` of a logical
   immediate; floating constants with `fmov` of an 8-bit immediate, of the
   zero register for +0.0, or of their bits from a general register;
-- with the `simd` extension, 64- and 128-bit vectors of two or more
-  integer, `f32`, or `f64` lanes in the `d` and `q` views of the SIMD and
-  floating-point registers: lane-wise arithmetic, logic (with `bic` and
+- with the `simd` extension, fixed vectors of two or more 8- to 64-bit
+  integer, `f32`, or `f64` lanes in SIMD and floating-point registers: lane-wise arithmetic, logic (with `bic` and
   `orn` for a complement), shifts by constants and by lanes (`ushl` and
   `sshl`, by negated lanes for right shifts), comparisons into masks
   (`cmeq`, `cmgt`, `cmge`, `cmhi`, `cmhs`, `fcmeq`, `fcmgt`, `fcmge`, and
@@ -1159,7 +1158,11 @@ and `cc -c` assembles it with `as`. Code generation covers:
   left shifts. Comparisons of equally extended lanes can produce narrow
   masks directly.
   Other integer divisions, remainders, and multiplication of 64-bit lanes
-  compute one lane at a time. Vectors pass as
+  compute one lane at a time. Vectors wider than 128 bits occupy successive
+  128-bit pieces. Memory accesses to a partial final piece touch only its
+  active bytes. The Cross ABI splits vectors of 129 to 512 bits into
+  128-bit pieces, and AAPCS64 passes and returns these vectors indirectly.
+  Vectors pass as
   arguments and results in SIMD and floating-point registers, as members of
   homogeneous short-vector aggregates, on the stack, and in general
   registers where an ABI model of your own places them;
@@ -1365,10 +1368,9 @@ The shipped AAPCS64 model requires FP registers for floating parameters and
 results. Software floating-point operations do not set FP status flags.
 
 `cc` reports the following with an error at their source location instead:
-`f80` values, vectors without the `simd` extension and vectors other than
-64- and 128-bit ones of two or more lanes of up to 64-bit integers, `f32`,
-or `f64` (binary operators promote more than four 8- or 16-bit lanes to
-such vectors),
+`f80` values, vectors without the `simd` extension, scalable or one-lane
+vectors, vectors with integer lanes wider than 64 bits, by-value vector
+arguments and results larger than the ABI model's 65,535-bit width limit,
 manual parameter and result locations other than scalar registers (stack
 and indirect locations, mixed interfaces with automatic `out` or `inout`
 channels, and variadic calls with manual locations),

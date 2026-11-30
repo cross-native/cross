@@ -247,6 +247,21 @@ SignatureClassificationResult classify_call(const hir::Module& module,
                                             const hir::FunctionSignature& signature,
                                             const AbiEntry& abi,
                                             std::span<const hir::TypeId> actual_types) {
+    // ABI pieces use 16-bit bit counts. Reject unrepresentable by-value
+    // vectors before scalar_mode can wrap their width onto a different rule.
+    const auto fits = [&](hir::TypeId type) {
+        return !is_vector(module, type) ||
+               hir::natural_size(module, type, subtarget.target()).value_or(0) <=
+                   std::numeric_limits<std::uint16_t>::max() / 8U;
+    };
+    if (!fits(signature.result_type) || std::ranges::any_of(signature.parameters, [&](const auto& parameter) {
+            return parameter.mode == ParameterMode::In && !fits(parameter.type);
+        }) || (actual_types.size() > signature.parameters.size() &&
+               !std::ranges::all_of(actual_types.subspan(signature.parameters.size()), fits))) {
+        SignatureClassificationResult result;
+        result.error = ClassificationError::InvalidScalarMode;
+        return result;
+    }
     const auto arguments = parameter_values(module, subtarget.target(), abi,
                                             signature.parameters, actual_types);
     std::vector<AbiValue> results;
