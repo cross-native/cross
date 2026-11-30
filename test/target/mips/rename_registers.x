@@ -41,6 +41,17 @@ global u32 fold_words(in const u32 *a, in const u32 *b, in u32 x, in u32 y) {
     return sum;
 }
 
+// The fence ends a scheduling region while the second load still has
+// a reader in the next region.
+[[noinline, runtime_only]]
+global u32 read_across_fence(in const u32 *a, in u32 *dest, in u32 seed) {
+    u32 first = a[0];
+    u32 held = a[1];
+    *dest = (first + seed) ^ (held << 1);
+    $::atomic_signal_fence($::memory::acq_rel);
+    return held + *dest;
+}
+
 global void (*translate_entry)(in f32 *m, in f32 x, in f32 y, in f32 z) =
     translate_rows;
 global void (*weighted_entry)(in f32 *p, in f32 x, in f32 y, in f32 z) =
@@ -77,5 +88,8 @@ global i32 test_entry() {
     for (u32 i = 0u32; i < 6u32; ++i) b[i] = 3u32 * i;
     // sum over i of ((a[i] ^ 5) + (a[i + 6] >> 3)) * (b[i] | 1).
     if (fold_words(&a[0], &b[0], 5u32, 1u32) != 0x1b7b7b08u32) return 5;
+    u32 result;
+    if (read_across_fence(&a[0], &result, 7) != 0x0707070eu32 ||
+        result != 0x0505050cu32) return 6;
     return 0;
 }

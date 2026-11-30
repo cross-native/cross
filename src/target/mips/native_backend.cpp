@@ -18894,7 +18894,10 @@ private:
         bool changed = false;
         for (auto& block : function.blocks) {
             auto& code = block.instructions;
-            if (renaming) renaming->block.reset();
+            if (renaming) {
+                renaming->block.reset();
+                renaming->last_reads.reset();
+            }
             const auto barrier = [&](std::size_t at) {
                 return (bound && bound->pinned[block.id.value][at]) ||
                     allocated_barrier(function, code[at], ordered_stores, bound != nullptr);
@@ -19208,6 +19211,7 @@ private:
         native::MachineLiveness units;
         native::MachineLiveness registers;
         std::optional<machine::BlockId> block;
+        std::optional<std::unordered_map<std::uint64_t, std::size_t>> last_reads;
         std::vector<native::DenseSet> live;
         std::vector<native::DenseSet> held;
         std::vector<native::DenseSet> touched;
@@ -19437,6 +19441,10 @@ private:
         };
         const auto& live_out =
             state.values.blocks[state.values.index(block.id)].out;
+        const auto stop = std::min(end + 1, code.size());
+        const auto read_key = [](machine::Register value) {
+            return (std::uint64_t{value.mode.bits} << 32) | value.id;
+        };
         struct Candidate {
             std::size_t definition{};
             std::size_t last{};
@@ -19466,9 +19474,27 @@ private:
                 issue) {
                 continue;
             }
+            if (stop < code.size()) {
+                if (!state.last_reads) {
+                    state.last_reads.emplace();
+                    for (auto at = stop; at < code.size(); ++at) {
+                        for (const auto use : code[at].uses) {
+                            if (use.kind == machine::RegisterKind::Virtual) {
+                                (*state.last_reads)[read_key(use)] = at;
+                            }
+                        }
+                    }
+                }
+                // Earlier regions can rewrite or reorder reads, but only
+                // the untouched suffix can rule out this candidate here.
+                const auto last_read = state.last_reads->find(read_key(value));
+                if (last_read != state.last_reads->end() && last_read->second >= stop) {
+                    continue;
+                }
+            }
             std::optional<std::size_t> last;
             bool readable = true;
-            for (std::size_t at = index + 1; at < code.size() && readable;
+            for (std::size_t at = index + 1; at < stop && readable;
                  ++at) {
                 const auto& reader = code[at];
                 if (std::find(reader.uses.begin(), reader.uses.end(), value) ==
@@ -19545,7 +19571,6 @@ private:
              ++position) {
             rank[optimistic->order[position]] = position;
         }
-        const auto stop = std::min(end + 1, code.size());
         const std::vector<native::DenseSet> live(
             state.live.begin() + static_cast<std::ptrdiff_t>(begin),
             state.live.begin() + static_cast<std::ptrdiff_t>(stop));
