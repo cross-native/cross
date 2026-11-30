@@ -592,6 +592,9 @@ private:
                              element.builtin != BuiltinType::Label &&
                              is_general_scalar(hir_, *entry.element);
         const auto bits = type_bits(hir_, type);
+        // Wide integer lanes reach selection as opaque pairs of words.
+        if (wide_integer(*entry.element) && bits != 0)
+            return VectorShape{bits, 64, bits / 64, false};
         if ((!floating && !integer) || bits == 0 || element_bits > 64) return std::nullopt;
         return VectorShape{bits, element_bits, static_cast<unsigned>(entry.lanes), floating};
     }
@@ -636,7 +639,7 @@ private:
         }
         if (is_vector(hir_, type)) {
             if (!full_vector_shape(type)) {
-                return "vectors other than fixed vectors of 8- to 64-bit integer, f32, or f64 lanes";
+                return "vectors other than fixed vectors of 8- to 128-bit integer, f32, or f64 lanes";
             }
             if (!subtarget_.has_feature("simd")) return "vector values without the simd extension";
             return {};

@@ -247,7 +247,7 @@ TargetInfo make_target() {
     result.lock_free_atomic_widths = {{8, {}}, {16, {}}, {32, {}}, {64, {}}, {128, {}, true, 16, true}};
     // Advanced SIMD: vectors in the d and q views.
     result.native_vector_widths = {{64, "simd", "simd"}, {128, "simd", "simd"}};
-    result.max_source_integer_vector_lane_bits = 64;
+    result.max_source_integer_vector_lane_bits = 128;
     result.integrated_assembler = &aarch64::assemble;
     result.elf_machine = aarch64::em_aarch64;
     result.linker = &aarch64::make_linker_target;

@@ -6335,12 +6335,15 @@ private:
     machine::Operand vector_metadata(hir::TypeId type) const {
         const auto& vector = hir_.type(type);
         const auto element = vector.element.value_or(type);
-        const auto flags = static_cast<std::uint64_t>(vector.lanes) |
+        const auto lane = hir_.type(element).builtin;
+        const bool wide_integer = lane == BuiltinType::U128 || lane == BuiltinType::I128;
+        const auto lanes = wide_integer ? 2U * vector.lanes : vector.lanes;
+        const auto flags = static_cast<std::uint64_t>(lanes) |
                            (vector_is_floating(hir_, type) ? (1ULL << 32U)
                                                            : 0ULL);
         return immediate_operand(
-            type_bits(hir_, element), flags, machine::i128,
-            is_signed_integer(hir_, element));
+            wide_integer ? 64U : type_bits(hir_, element), flags, machine::i128,
+            !wide_integer && is_signed_integer(hir_, element));
     }
 
     // The lanes of a vector each lane of which is a constant: a splat or a

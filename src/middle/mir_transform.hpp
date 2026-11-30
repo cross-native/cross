@@ -15,6 +15,9 @@ namespace cross::sample { struct BlockCount; }
 
 namespace cross::mir {
 
+void expand_wide_vector_lanes(ManagedFunction& function, hir::Module& module,
+                              ByteOrder byte_order);
+
 // Target-independent canonical forms consumed by every native target and by
 // the optional debug serializers. These entry points are intentionally small:
 // pass ordering and policy remain owned by optimize().

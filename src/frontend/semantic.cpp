@@ -5204,6 +5204,7 @@ TypePtr infer_generic_actual_step(const Expr& expression,
             : bits == 16 ? BuiltinType::I16
             : bits == 32 ? BuiltinType::I32
             : bits == 64 ? BuiltinType::I64
+            : bits == 128 ? BuiltinType::I128
             : BuiltinType::Void;
         return mask == BuiltinType::Void ? TypePtr{}
             : vector_result_type(builtin_type(mask), type);

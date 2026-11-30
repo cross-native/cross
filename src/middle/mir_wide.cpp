@@ -24,6 +24,219 @@ struct Pair {
     ValueId high;
 };
 
+// Keep the source vector type at storage and ABI boundaries. Ordinary
+// vector pieces carry its representation as pairs of 64-bit words, while
+// arithmetic and conversions continue to use the scalar lane types.
+class WideVectorExpansion {
+public:
+    WideVectorExpansion(ManagedFunction& function, hir::Module& module, ByteOrder byte_order)
+        : function_(function), module_(module),
+          word_(*module.builtin(BuiltinType::U64)), index_(*module.builtin(BuiltinType::Uptr)),
+          boolean_(*module.builtin(BuiltinType::Bool)), big_endian_(byte_order == ByteOrder::Big) {}
+
+    void run() {
+        if (std::ranges::none_of(function_.values,
+                                [&](const auto& value) { return wide_vector(value.type); })) return;
+        for (auto& block : function_.blocks) {
+            auto original = std::move(block.values);
+            values_ = &block.values;
+            for (const auto id : original) {
+                const auto& item = function_.values[id.value];
+                if (!needs_expansion(item)) {
+                    values_->push_back(id);
+                    continue;
+                }
+                const auto operation = item;
+                location_ = operation.location;
+                site_ = operation.inline_site;
+                replacements_.add(id, expand(operation));
+            }
+        }
+        if (replacements_.empty()) return;
+        replacements_.apply(function_);
+        compact_managed_values(function_);
+    }
+
+private:
+    bool wide_vector(hir::TypeId id) const {
+        const auto& type = module_.type(id);
+        if (type.kind != hir::Type::Kind::Vector || type.scalable || !type.element) return false;
+        const auto& element = module_.type(*type.element);
+        return element.kind == hir::Type::Kind::Builtin && integer128(element.builtin);
+    }
+
+    static bool integer128(BuiltinType type) {
+        return type == BuiltinType::U128 || type == BuiltinType::I128;
+    }
+
+    bool needs_expansion(const ManagedValue& item) const {
+        switch (item.kind) {
+        case ValueKind::Cast:
+            if (item.cast == CastOperation::Reinterpret) return false;
+            [[fallthrough]];
+        case ValueKind::Binary:
+        case ValueKind::Unary:
+        case ValueKind::Splat:
+        case ValueKind::ExtractElement:
+        case ValueKind::InsertElement:
+            return wide_vector(item.type) || std::ranges::any_of(item.operands,
+                [&](ValueId id) { return wide_vector(type_of(id)); });
+        default:
+            // Phi, scalar-controlled Select, memory and calls already move
+            // opaque vector pieces on both targets.
+            return false;
+        }
+    }
+
+    hir::TypeId type_of(ValueId id) const { return function_.values[id.value].type; }
+
+    hir::TypeId words(hir::TypeId type) {
+        return module_.vector_of(word_, module_.type(type).lanes * 2);
+    }
+
+    ValueId add(ManagedValue value) {
+        value.id = ValueId{static_cast<std::uint32_t>(function_.values.size())};
+        value.location = location_;
+        value.inline_site = site_;
+        values_->push_back(value.id);
+        function_.values.push_back(std::move(value));
+        return values_->back();
+    }
+
+    ValueId make(ValueKind kind, hir::TypeId type, std::initializer_list<ValueId> operands) {
+        ManagedValue value;
+        value.kind = kind;
+        value.type = type;
+        value.operands = operands;
+        return add(std::move(value));
+    }
+
+    ValueId constant(hir::TypeId type, std::uint64_t number) {
+        ManagedValue value;
+        value.type = type;
+        value.integer = number;
+        return add(std::move(value));
+    }
+
+    ValueId cast(CastOperation operation, hir::TypeId type, ValueId input) {
+        ManagedValue value;
+        value.kind = ValueKind::Cast;
+        value.type = type;
+        value.cast = operation;
+        value.operands = {input};
+        return add(std::move(value));
+    }
+
+    ValueId binary(BinaryOperation operation, hir::TypeId type, ValueId left, ValueId right) {
+        ManagedValue value;
+        value.kind = ValueKind::Binary;
+        value.type = type;
+        value.binary = operation;
+        value.operands = {left, right};
+        return add(std::move(value));
+    }
+
+    Pair word_indices(ValueId lane) {
+        const auto& value = function_.values[lane.value];
+        ValueId first, second;
+        if (value.kind == ValueKind::ConstantInteger) {
+            const auto index = value.integer * 2;
+            first = constant(index_, index);
+            second = constant(index_, index + 1);
+        } else {
+            if (integer128(module_.type(value.type).builtin))
+                lane = cast(CastOperation::Truncate, index_, lane);
+            const auto type = type_of(lane);
+            first = binary(BinaryOperation::Add, type, lane, lane);
+            second = binary(BinaryOperation::Add, type, first, constant(type, 1));
+        }
+        return big_endian_ ? Pair{second, first} : Pair{first, second};
+    }
+
+    ValueId extract(ValueId vector, ValueId index, hir::TypeId element) {
+        if (!wide_vector(type_of(vector))) return make(ValueKind::ExtractElement, element, {vector, index});
+        const auto repr = cast(CastOperation::Reinterpret, words(type_of(vector)), vector);
+        const auto lane = word_indices(index);
+        const auto low = make(ValueKind::ExtractElement, word_, {repr, lane.low});
+        const auto high = make(ValueKind::ExtractElement, word_, {repr, lane.high});
+        const auto ext_low = cast(CastOperation::ZeroExtend, element, low);
+        const auto ext_high = cast(CastOperation::ZeroExtend, element, high);
+        const auto top = binary(BinaryOperation::ShiftLeft, element, ext_high, constant(element, 64));
+        return binary(BinaryOperation::BitOr, element, ext_low, top);
+    }
+
+    ValueId insert(std::optional<ValueId> vector, hir::TypeId type, ValueId index, ValueId scalar) {
+        if (!wide_vector(type)) {
+            if (!vector) return make(ValueKind::Splat, type, {scalar});
+            return make(ValueKind::InsertElement, type, {*vector, index, scalar});
+        }
+        const auto representation = words(type);
+        const auto lane = word_indices(index);
+        const auto low = cast(CastOperation::Truncate, word_, scalar);
+        const auto shifted = binary(BinaryOperation::ShiftRightLogical, type_of(scalar),
+                                    scalar, constant(type_of(scalar), 64));
+        const auto high = cast(CastOperation::Truncate, word_, shifted);
+        // The initial splat already puts the low half in its lane.
+        const auto with_low = vector
+            ? make(ValueKind::InsertElement, representation, {*vector, lane.low, low})
+            : make(ValueKind::Splat, representation, {low});
+        return make(ValueKind::InsertElement, representation, {with_low, lane.high, high});
+    }
+
+    ValueId from_words(ValueId value, hir::TypeId type) {
+        return wide_vector(type) ? cast(CastOperation::Reinterpret, type, value) : value;
+    }
+
+    ValueId scalar_operation(const ManagedValue& operation, ValueId index, hir::TypeId element) {
+        ManagedValue scalar;
+        scalar.kind = operation.kind;
+        scalar.type = element;
+        scalar.cast = operation.cast;
+        scalar.unary = operation.unary;
+        scalar.binary = operation.binary;
+        for (const auto operand : operation.operands)
+            scalar.operands.push_back(extract(operand, index, *module_.type(type_of(operand)).element));
+        const bool comparison = (operation.kind == ValueKind::Binary && operation.binary >= BinaryOperation::Equal) ||
+                                (operation.kind == ValueKind::Unary && operation.unary == UnaryOperation::IsZero);
+        if (comparison) scalar.type = boolean_;
+        const auto result = add(std::move(scalar));
+        if (!comparison) return result;
+        const auto bit = cast(CastOperation::ZeroExtend, element, result);
+        return binary(BinaryOperation::Subtract, element, constant(element, 0), bit);
+    }
+
+    ValueId expand(const ManagedValue& operation) {
+        const auto& operands = operation.operands;
+        const auto type = operation.type;
+        if (operation.kind == ValueKind::ExtractElement) return extract(operands[0], operands[1], type);
+        if (operation.kind == ValueKind::InsertElement) {
+            const auto repr = cast(CastOperation::Reinterpret, words(type), operands[0]);
+            return from_words(insert(repr, type, operands[1], operands[2]), type);
+        }
+        const auto lanes = module_.type(type).lanes;
+        const auto element = *module_.type(type).element;
+        std::optional<ValueId> output;
+        for (std::uint32_t lane = 0; lane < lanes; ++lane) {
+            const auto index = constant(index_, lane);
+            const auto scalar = operation.kind == ValueKind::Splat ? operands[0]
+                : scalar_operation(operation, index, element);
+            output = insert(output, type, index, scalar);
+        }
+        return from_words(*output, type);
+    }
+
+    ManagedFunction& function_;
+    hir::Module& module_;
+    hir::TypeId word_;
+    hir::TypeId index_;
+    hir::TypeId boolean_;
+    bool big_endian_;
+    std::vector<ValueId>* values_{};
+    SourceLocation location_;
+    std::optional<InlineSiteId> site_;
+    ValueReplacements replacements_;
+};
+
 void replace_effect_uses(ManagedFunction& function, EffectId from, EffectId to) {
     for (auto& value : function.values)
         if (value.effect_input == from) value.effect_input = to;
@@ -1923,6 +2136,11 @@ private:
 };
 
 } // namespace
+
+void expand_wide_vector_lanes(ManagedFunction& function, hir::Module& module,
+                              ByteOrder byte_order) {
+    WideVectorExpansion(function, module, byte_order).run();
+}
 
 bool expand_wide_integers(ManagedFunction& function, hir::Module& hir_module,
                           const Subtarget& subtarget, Diagnostics& diagnostics,

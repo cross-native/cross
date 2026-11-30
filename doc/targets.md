@@ -266,7 +266,10 @@ Disabling a feature also disables the features that depend on it, so
 atomics, thread-local storage, and variadic functions are supported. The
 `cx16` feature enables 16-byte-aligned 128-bit integer atomics through
 `lock cmpxchg16b`. A 128-bit atomic load needs writable memory, including for
-a const-qualified object. Integer vector lanes are at most 64 bits wide.
+a const-qualified object. Fixed vectors also accept `i128` and `u128` lanes.
+Operations on these lanes use the scalar 128-bit integer sequences, and the
+ABI carries their vector representation like any fixed vector of the same
+size.
 Sixteen-byte unsigned vectors use packed shifts and packed division when
 the operands and quotient fit in byte lanes. Manual locations on variadic
 functions and function pointers overlay the automatic placement of named values. The
@@ -1181,6 +1184,8 @@ and `cc -c` assembles it with `as`. Code generation covers:
   128-bit pieces. Memory accesses to a partial final piece touch only its
   active bytes. The Cross ABI splits vectors of 129 to 512 bits into
   128-bit pieces, and AAPCS64 passes and returns these vectors indirectly.
+  Fixed vectors of `i128` and `u128` also use these carriers. Their lane
+  operations use the scalar 128-bit integer sequences;
   Vectors pass as
   arguments and results in SIMD and floating-point registers, as members of
   homogeneous short-vector aggregates, on the stack, and in general
@@ -1412,7 +1417,7 @@ results. Software floating-point operations do not set FP status flags.
 
 `cc` reports the following with an error at their source location instead:
 `f80` values, vectors without the `simd` extension, scalable
-vectors, vectors with integer lanes wider than 64 bits, by-value vector
+vectors, by-value vector
 arguments and results larger than the ABI model's 65,535-bit width limit,
 and a `[[musttail]]` call
 whose stack arguments exceed the incoming area, whose by-reference record

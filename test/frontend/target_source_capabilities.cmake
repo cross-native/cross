@@ -26,10 +26,8 @@ function(check_source target source expected)
     endif()
 endfunction()
 
-check_source(x86_64-unknown-linux-gnu "${LANES}"
-    "x86-64 does not support 128-bit integer vector lanes")
-check_source(aarch64-none-elf "${LANES}"
-    "aarch64 does not support 128-bit integer vector lanes")
+check_source(x86_64-unknown-linux-gnu "${LANES}" "")
+check_source(aarch64-none-elf "${LANES}" "")
 check_source(mips64-unknown-elf "${LANES}"
     "this operation on a 128-bit integer has no runtime-free lowering for the target")
 

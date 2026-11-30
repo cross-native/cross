@@ -753,46 +753,57 @@ void collect_address_taken_names(const Statement& statement,
     if (statement.second) collect_address_taken_names(*statement.second, names);
 }
 
-void collect_modified_names(const Expr& expression, NameSet& names) {
+void collect_modified_names(const Expr& expression, NameSet& names,
+                            const NameSet& vector_parameters) {
     const bool modifying = expression.kind == Expr::Kind::Assign ||
         (expression.kind == Expr::Kind::Unary &&
          (expression.text == "++" || expression.text == "--" ||
           expression.text == "post++" || expression.text == "post--"));
-    if (modifying && expression.left) {
+    const bool addressing = expression.kind == Expr::Kind::Unary && expression.text == "&";
+    if ((modifying || addressing) && expression.left) {
         const Expr* target = expression.left.get();
         while (target->kind == Expr::Kind::Parenthesized && target->left)
             target = target->left.get();
-        if (target->kind == Expr::Kind::Name)
+        if (modifying && target->kind == Expr::Kind::Name)
             names.insert(name_key(*target));
+        if (target->kind == Expr::Kind::Binary && target->text == "index" && target->left) {
+            const auto* vector = target->left.get();
+            while (vector->kind == Expr::Kind::Parenthesized && vector->left)
+                vector = vector->left.get();
+            if (vector->kind == Expr::Kind::Name) {
+                const auto name = name_key(*vector);
+                if (vector_parameters.contains(name)) names.insert(name);
+            }
+        }
     }
-    if (expression.left) collect_modified_names(*expression.left, names);
-    if (expression.right) collect_modified_names(*expression.right, names);
-    if (expression.third) collect_modified_names(*expression.third, names);
+    if (expression.left) collect_modified_names(*expression.left, names, vector_parameters);
+    if (expression.right) collect_modified_names(*expression.right, names, vector_parameters);
+    if (expression.third) collect_modified_names(*expression.third, names, vector_parameters);
     for (const auto& argument : expression.arguments)
-        collect_modified_names(*argument, names);
+        collect_modified_names(*argument, names, vector_parameters);
     for (const auto& entry : expression.initializer_entries) {
-        if (entry.value) collect_modified_names(*entry.value, names);
+        if (entry.value) collect_modified_names(*entry.value, names, vector_parameters);
         for (const auto& designator : entry.designators)
             if (designator.index)
-                collect_modified_names(*designator.index, names);
+                collect_modified_names(*designator.index, names, vector_parameters);
     }
 }
 
-void collect_modified_names(const Statement& statement, NameSet& names) {
+void collect_modified_names(const Statement& statement, NameSet& names,
+                            const NameSet& vector_parameters) {
+    const auto collect = [&](const auto& node) {
+        if (node) collect_modified_names(*node, names, vector_parameters);
+    };
     if (statement.declaration) {
-        if (statement.declaration->dynamic_array_bound)
-            collect_modified_names(
-                *statement.declaration->dynamic_array_bound, names);
-        if (statement.declaration->initializer)
-            collect_modified_names(*statement.declaration->initializer, names);
+        collect(statement.declaration->dynamic_array_bound);
+        collect(statement.declaration->initializer);
     }
-    if (statement.expression) collect_modified_names(*statement.expression, names);
-    if (statement.condition) collect_modified_names(*statement.condition, names);
-    for (const auto& increment : statement.increments) collect_modified_names(*increment, names);
-    for (const auto& child : statement.statements)
-        collect_modified_names(*child, names);
-    if (statement.first) collect_modified_names(*statement.first, names);
-    if (statement.second) collect_modified_names(*statement.second, names);
+    collect(statement.expression);
+    collect(statement.condition);
+    for (const auto& increment : statement.increments) collect(increment);
+    for (const auto& child : statement.statements) collect(child);
+    collect(statement.first);
+    collect(statement.second);
 }
 
 void collect_local_names(const Statement& statement, NameSet& names) {
@@ -1240,7 +1251,11 @@ private:
         collect_address_taken_names(*function.definition->body,
                                     address_taken_names_);
         modified_names_.clear();
-        collect_modified_names(*function.definition->body, modified_names_);
+        NameSet vector_parameters;
+        for (const auto& parameter : function.parameters) {
+            if (vector_type(hir_, parameter.type)) vector_parameters.insert(name_key(parameter));
+        }
+        collect_modified_names(*function.definition->body, modified_names_, vector_parameters);
         local_names_.clear();
         for (const auto& parameter : function.parameters)
             local_names_.insert(name_key(parameter));
@@ -4339,6 +4354,7 @@ private:
         case 16: mask = BuiltinType::I16; break;
         case 32: mask = BuiltinType::I32; break;
         case 64: mask = BuiltinType::I64; break;
+        case 128: mask = BuiltinType::I128; break;
         default: return std::nullopt;
         }
         return hir_.vector_of(*hir_.builtin(mask), type.lanes,
@@ -31168,8 +31184,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     }
     // The optional x86 text serializers retain typed floating operations.
     const bool aarch64 = subtarget.target().architecture == "aarch64";
-    const bool native_x86 = subtarget.target().architecture == "x86-64" &&
-        (options.emit == EmitKind::Assembly || options.emit == EmitKind::Object || options.emit == EmitKind::Link);
+    const bool native = options.emit == EmitKind::Assembly || options.emit == EmitKind::Object ||
+                        options.emit == EmitKind::Link;
+    const bool native_x86 = native && subtarget.target().architecture == "x86-64";
     // Integers wider than the target selects become pairs of halves at
     // every level, before the passes that optimize the halves.
     for (auto& function : module.functions) {
@@ -31180,6 +31197,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                                              subtarget.selected_integer_bits() + 1);
             refresh_debug_bindings(function);
         }
+        if (native && (aarch64 || native_x86))
+            expand_wide_vector_lanes(function, hir_context, subtarget.target().data_layout.byte_order);
         const bool software_float = (aarch64 || native_x86) &&
             expand_software_floating(function, hir_context, aarch64 && !subtarget.has_feature("fp"),
                                      options.floating_environment, subtarget.nan_encoding(),

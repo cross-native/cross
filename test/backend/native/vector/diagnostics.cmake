@@ -61,11 +61,3 @@ foreach(level IN ITEMS O0 O2)
         endif()
     endif()
 endforeach()
-
-foreach(level IN ITEMS O0 O2)
-    foreach(sign IN ITEMS -USIGNED_LANES -DSIGNED_LANES)
-        expect_vector_error(wide_integer_lanes
-            "error: x86-64 does not support 128-bit integer vector lanes"
-            -target x86_64-unknown-linux-gnu "-${level}" "${sign}")
-    endforeach()
-endforeach()

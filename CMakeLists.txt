@@ -7119,6 +7119,17 @@ if(BUILD_TESTING)
         set_tests_properties(cross_aarch64_codegen_model_${model_variant} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.linker;feature.model;opt.O2")
     endforeach()
+    foreach(runtime_level O0 O2)
+        add_test(NAME cross_aarch64_wide_integer_lanes_${runtime_level}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld> -DOPT_LEVEL=-${runtime_level}
+                    "-DFLAGS=-DTEST_AAPCS64 -mstrict-align"
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/vector/wide_integer_runtime.x
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/wide-integer-lanes-${runtime_level}
+                    -P "${aarch64_codegen}/runtime.cmake")
+        set_tests_properties(cross_aarch64_wide_integer_lanes_${runtime_level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.vector;feature.abi;opt.${runtime_level}")
+    endforeach()
     foreach(runtime_case calls memory control bits noreturn records vla quad tail_frames aligned_channels manual_channels)
         foreach(runtime_level O0 O2)
             add_test(NAME cross_aarch64_codegen_${runtime_case}_${runtime_level}
@@ -14986,6 +14997,27 @@ if(BUILD_TESTING)
                         -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
             set_tests_properties(${record_test} PROPERTIES
                 LABELS "check.runtime;arch.x86_64;backend.native;feature.records;feature.abi;opt.${record_level}")
+        endforeach()
+    endforeach()
+    foreach(vector_abi cross sysv ms)
+        foreach(vector_level O0 O2)
+            set(vector_flags "-${vector_level}")
+            if(vector_abi STREQUAL "sysv")
+                list(APPEND vector_flags -DTEST_SYSV)
+            elseif(vector_abi STREQUAL "ms")
+                list(APPEND vector_flags -DTEST_WIN64)
+            endif()
+            set(vector_test cross_x86_64_wide_integer_lanes_${vector_abi}_${vector_level})
+            add_test(NAME ${vector_test}
+                COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                        -DHOST_CXX=${CMAKE_CXX_COMPILER} "-DCC_FLAGS=${vector_flags}"
+                        -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/vector/wide_integer_runtime.x
+                        -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${vector_test}
+                        -DENTRY=test_main -DEXPECTED=0
+                        -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+            set_tests_properties(${vector_test} PROPERTIES
+                LABELS "check.runtime;arch.x86_64;backend.native;feature.vector;feature.abi;opt.${vector_level}")
         endforeach()
     endforeach()
     add_test(NAME cross_runtime_native_vectors

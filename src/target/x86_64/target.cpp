@@ -1026,7 +1026,7 @@ TargetInfo with_instruction_costs(TargetInfo info) {
     info.elf_machine = x86_64::em_x86_64;
     info.linker = &x86_64::make_linker_target;
     info.integrated_assembler = &x86_64::assemble;
-    info.max_source_integer_vector_lane_bits = 64;
+    info.max_source_integer_vector_lane_bits = 128;
     info.supports_manual_variadic_parameters = true;
     info.cost_model.register_pressure = register_pressure;
     info.cost_model.memory_access = memory_access_instructions;
