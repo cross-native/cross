@@ -232,6 +232,7 @@ private:
         ++emitted_instructions_;
         if (audit_writes_ && check) check_writes(text);
         out_ << '\t' << text << '\n';
+        if (debug_) debug_->instruction_end(out_);
     }
 
     // Prints a load or store whose address starts at operand `first`.
@@ -1178,7 +1179,18 @@ private:
                     cfi_body_ = cfi_frame_.after(cfi_body_, *instruction.frame_effect);
             }
         }
-        if (debug_) debug_->begin_function(function.source);
+        if (debug_) {
+            debug_->begin_function(function.source);
+            debug_->parameter_layouts([&](const hir::Function& callee) -> std::optional<CallLayout> {
+                const auto* abi = abi_model(callee.abi);
+                auto layout = abi ? classify_function(hir_, callee, subtarget_, *abi) : std::nullopt;
+                if (!layout) return {};
+                return std::move(layout->call);
+            }, [](const std::string& name) -> std::optional<unsigned> {
+                if (const auto reg = physical_register(name)) return dwarf_register(*reg);
+                return {};
+            });
+        }
         if (cfi_) out_ << ".cfi_startproc\n";
         if (function.frame.program && !function.frame.prologue_block) {
             for (const auto& instruction : function.frame.program->prologue) {
@@ -1306,8 +1318,14 @@ private:
                         cfi_frame_.transition(out_, cfi_state_, island_return);
                     }
                 }
+                if (debug_ && instruction.kind == machine::InstructionKind::Call &&
+                    (instruction.opcode == Opcode::B || instruction.opcode == Opcode::Br))
+                    debug_->call_site(out_, instruction.debug_call, true);
                 if (instruction.frame_effect) emit_frame(instruction);
                 else emit_target(instruction);
+                if (debug_ && (instruction.opcode == Opcode::Bl || instruction.opcode == Opcode::Blr))
+                    debug_->call_site(out_, instruction.debug_call, false,
+                        locations_ ? locations_->writing(id, at) : native::DebugInfo::LocationState{});
             }
         }
         locations_.reset();

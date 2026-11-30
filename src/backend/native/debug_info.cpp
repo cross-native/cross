@@ -38,6 +38,14 @@ constexpr unsigned tag_restrict_type = 0x37;
 constexpr unsigned tag_namespace = 0x39;
 constexpr unsigned tag_atomic_type = 0x47;
 
+constexpr unsigned tag_call_site = 0x48;
+constexpr unsigned tag_call_site_parameter = 0x49;
+constexpr unsigned at_call_all_calls = 0x7a;
+constexpr unsigned at_call_pc = 0x81;
+constexpr unsigned at_call_tail_call = 0x82;
+constexpr unsigned at_call_return_pc = 0x7d;
+constexpr unsigned at_call_value = 0x7e;
+constexpr unsigned at_call_origin = 0x7f;
 constexpr unsigned at_location = 0x02;
 constexpr unsigned at_name = 0x03;
 constexpr unsigned at_byte_size = 0x0b;
@@ -99,6 +107,7 @@ constexpr unsigned op_consts = 0x11;
 constexpr unsigned op_and = 0x1a;
 constexpr unsigned op_reg0 = 0x50;
 constexpr unsigned op_breg0 = 0x70;
+constexpr unsigned op_deref_size = 0x94;
 constexpr unsigned op_piece = 0x93;
 constexpr unsigned op_entry_value = 0xa3;
 constexpr unsigned op_regx = 0x90;
@@ -206,7 +215,21 @@ void append_sleb(std::vector<std::uint8_t>& bytes, std::int64_t value) {
     }
 }
 
-// An exprloc value: the length, then the bytes.
+std::vector<std::uint8_t> register_bytes(unsigned reg) {
+    if (reg < 32) return {static_cast<std::uint8_t>(dw::op_reg0 + reg)};
+    std::vector<std::uint8_t> bytes{dw::op_regx};
+    append_uleb(bytes, reg);
+    return bytes;
+}
+
+std::vector<std::uint8_t> entry_bytes(unsigned reg) {
+    const auto code = register_bytes(reg);
+    std::vector<std::uint8_t> bytes{dw::op_entry_value};
+    append_uleb(bytes, code.size());
+    bytes.insert(bytes.end(), code.begin(), code.end());
+    return bytes;
+}
+
 std::string expression(const std::vector<std::uint8_t>& bytes) {
     std::string result = udata(bytes.size()) + "\t.byte ";
     for (std::size_t index = 0; index < bytes.size(); ++index) {
@@ -775,6 +798,8 @@ void DebugInfo::begin_function(hir::FunctionId function) {
     stem_ = hir::label_stem(module_.function(function));
     next_label_ = 0;
     instruction_ = 0;
+    entry_end_ = {};
+    at_entry_ = false;
     body_ = managed_.find(function);
     has_fragments_ = body_ && std::any_of(body_->debug_variables.begin(), body_->debug_variables.end(),
         [](const mir::DebugVariable& variable) { return variable.fragment.has_value(); });
@@ -783,6 +808,111 @@ void DebugInfo::begin_function(hir::FunctionId function) {
     parameters_.clear();
     for (const auto& parameter : module_.function(function).parameters) {
         if (const auto place = position(parameter.location)) parameters_.push_back(*place);
+    }
+}
+
+void DebugInfo::parameter_layouts(
+    const std::function<std::optional<CallLayout>(const hir::Function&)>& classify,
+    const std::function<std::optional<unsigned>(const std::string&)>& dwarf_reg) {
+    if (!variables() || !body_ || format_ == ObjectFormat::MachO) return;
+    const auto record = [&](hir::FunctionId id) {
+        const auto [it, inserted] = interfaces_.try_emplace(id.value);
+        if (!inserted) return;
+        const auto& entity = module_.function(id);
+        if (entity.naked) return;
+        const auto layout = classify(entity);
+        if (!layout) return;
+        auto& parameters = it->second;
+        parameters.resize(entity.parameters.size());
+        for (const auto& arg : layout->arguments) {
+            const auto index = arg.argument_index;
+            if (index >= parameters.size() || entity.parameters[index].mode != ParameterMode::In ||
+                arg.indirect) continue;
+            for (std::size_t part = 0; part < arg.pieces.size(); ++part) {
+                const auto& piece = arg.pieces[part];
+                if (piece.location.kind != LocationKind::Register || piece.indirect_value_bits ||
+                    piece.value_bit_offset % 8 || piece.value_bits % 8) continue;
+                if (const auto reg = dwarf_reg(piece.location.reg))
+                    parameters[index].push_back({piece.value_bit_offset / 8, piece.value_bits / 8, *reg, part});
+            }
+        }
+    };
+    record(body_->source);
+    at_entry_ = std::ranges::any_of(interfaces_.at(body_->source.value),
+                                   [](const auto& pieces) { return !pieces.empty(); });
+    for (const auto& value : body_->values)
+        if (value.kind == mir::ValueKind::Call && value.callee) record(*value.callee);
+    single_values_.assign(body_->debug_variables.size(), {});
+    std::vector<bool> seen(single_values_.size());
+    for (const auto& binding : body_->debug_bindings) {
+        const auto variable = binding.variable.value;
+        if (!seen[variable]) single_values_[variable] = binding.value;
+        else if (single_values_[variable] != binding.value) single_values_[variable].reset();
+        seen[variable] = true;
+    }
+}
+
+void DebugInfo::call_site(std::ostream& out, std::optional<mir::ValueId> id, bool tail,
+                          const LocationState& surviving) {
+    if (!variables() || !body_ || format_ == ObjectFormat::MachO) return;
+    auto& site = calls_.emplace_back(CallSite{{}, place_label(out).label, tail, {}});
+    if (!id || id->value >= body_->values.size()) return;
+    const auto& call = body_->values[id->value];
+    if (call.kind != mir::ValueKind::Call || !call.callee) return;
+    site.callee = call.callee;
+    if (!interfaces_.contains(call.callee->value)) return;
+    const auto& parameters = interfaces_.at(call.callee->value);
+    std::size_t operand = call.call_signature ? 1 : 0;
+    for (std::size_t i = 0; i < std::min(parameters.size(), call.call_arguments.size()); ++i) {
+        const auto& arg = call.call_arguments[i];
+        if (!arg.value) continue;
+        const auto first = operand;
+        operand += std::max(1U, arg.native_piece_count);
+        if (arg.in_memory) continue;
+        for (const auto& piece : parameters[i]) {
+            auto actual = *arg.value;
+            auto offset = piece.offset;
+            if (arg.native_piece_count) {
+                if (piece.index >= arg.native_piece_count || first + piece.index >= call.operands.size()) continue;
+                actual = call.operands[first + piece.index];
+                offset = 0;
+            }
+            const auto& source = body_->values[actual.value];
+            const auto bytes = hir::natural_size(module_, source.type, subtarget_.target()).value_or(0);
+            if (!piece.bytes || piece.bytes > 8 || offset + piece.bytes > bytes ||
+                (arg.native_piece_count && piece.bytes != bytes)) continue;
+            DebugLocation value;
+            if (!offset && piece.bytes == bytes && bytes <= (module_.address_bits + 7U) / 8U) {
+                for (const auto& [var, place] : surviving) {
+                    if (single_values_[var] == actual && body_->debug_variables[var].type == source.type &&
+                        (place.kind == DebugLocation::Kind::Register || place.kind == DebugLocation::Kind::Memory)) {
+                        value = place;
+                        break;
+                    }
+                }
+            }
+            if (source.kind == mir::ValueKind::ConstantInteger || source.kind == mir::ValueKind::ConstantFloating) {
+                const auto shift = 8 * (subtarget_.target().data_layout.byte_order == ByteOrder::Big
+                    ? bytes - offset - piece.bytes : offset);
+                if (shift >= 128 || (shift % 64) + 8 * piece.bytes > 64) continue;
+                auto bits = (shift >= 64 ? source.integer_high : source.integer) >> (shift % 64);
+                if (piece.bytes < 8) bits &= (std::uint64_t{1} << (8 * piece.bytes)) - 1;
+                value = {DebugLocation::Kind::Constant, 0, static_cast<std::int64_t>(bits)};
+            } else if (value.kind == DebugLocation::Kind::None && source.kind == mir::ValueKind::Parameter &&
+                       !source.parameter_address &&
+                       !source.parameter_memory && !source.parameter_byte_offset && !source.parameter_fields) {
+                const auto& incoming = interfaces_.at(body_->source.value);
+                if (source.parameter_index >= incoming.size()) continue;
+                for (const auto& from : incoming[source.parameter_index]) {
+                    if (from.offset == offset && from.bytes == piece.bytes)
+                        value = {DebugLocation::Kind::EntryRegister, from.reg};
+                }
+            }
+            if (value.kind != DebugLocation::Kind::None) {
+                value.bytes = piece.bytes;
+                site.arguments.emplace_back(piece.reg, std::move(value));
+            }
+        }
     }
 }
 
@@ -1044,8 +1174,8 @@ std::string DebugInfo::end_function(hir::FunctionId function, std::string symbol
     functions_.push_back({function, std::move(symbol), end, std::move(hot_end_.label),
                           std::move(cold_symbol_), frame,
                           std::move(homes_), std::move(parameter_homes_),
-                          frame ? base_ : std::nullopt, std::move(scopes_), hot_end_.instruction,
-                          std::move(placements_)});
+                          frame ? base_ : std::nullopt, std::move(scopes_), hot_end_.instruction, instruction_,
+                          std::move(placements_), std::exchange(calls_, {}), std::move(entry_end_)});
     hot_end_ = {};
     cold_symbol_.clear();
     homes_.clear();
@@ -1120,9 +1250,10 @@ std::string DebugInfo::finish(std::string assembly) {
     // A split function's code is its hot part and its cold part.
     const auto code_ranges = [](const Function& function) {
         if (function.cold_symbol.empty())
-            return std::vector<Range>{{{function.symbol}, {function.end_label}}};
-        return std::vector<Range>{{{function.symbol}, {function.hot_end}},
-                                  {{function.cold_symbol}, {function.end_label}}};
+            return std::vector<Range>{{{function.symbol}, {function.end_label, function.end_instruction}}};
+        return std::vector<Range>{{{function.symbol}, {function.hot_end, function.split_instruction}},
+                                  {{function.cold_symbol, function.split_instruction},
+                                   {function.end_label, function.end_instruction}}};
     };
 
     Die unit{dw::tag_compile_unit, {}, {}};
@@ -1199,21 +1330,12 @@ std::string DebugInfo::finish(std::string assembly) {
             }
             break;
         case DebugLocation::Kind::EntryRegister: {
-            const auto code = self(self, function, DebugLocation{DebugLocation::Kind::Register, location.reg}, value_size);
-            bytes.push_back(static_cast<std::uint8_t>(dw::op_entry_value));
-            append_uleb(bytes, code.size());
-            bytes.insert(bytes.end(), code.begin(), code.end());
-            bytes.push_back(static_cast<std::uint8_t>(dw::op_stack_value));
+            bytes = entry_bytes(location.reg);
+            bytes.push_back(dw::op_stack_value);
             break;
         }
         case DebugLocation::Kind::Register:
-            if (location.reg < 32) {
-                bytes.push_back(static_cast<std::uint8_t>(dw::op_reg0 + location.reg));
-            } else {
-                bytes.push_back(static_cast<std::uint8_t>(dw::op_regx));
-                append_uleb(bytes, location.reg);
-            }
-            break;
+            return register_bytes(location.reg);
         case DebugLocation::Kind::LocalSlot: {
             const auto found = function.homes.find(location.reg);
             const auto* body = managed_.find(function.source);
@@ -1256,13 +1378,13 @@ std::string DebugInfo::finish(std::string assembly) {
     std::vector<std::pair<std::string, std::vector<std::pair<Range, std::vector<std::uint8_t>>>>>
         location_lists;
     const auto add_placements = [&](Die& die, const Function& function, std::uint32_t variable,
-                                    const std::vector<Range>* scope = nullptr) {
+                                    const std::vector<Range>* scope = nullptr,
+                                    const DebugLocation* fallback = nullptr, bool physical_entry = false) {
         const auto found = function.placements.find(variable);
-        if (found == function.placements.end()) return false;
         std::vector<std::pair<Range, std::vector<std::uint8_t>>> entries;
         const auto type = managed_.find(function.source)->debug_variables[variable].type;
         const auto size = hir::natural_size(module_, type, subtarget_.target()).value_or(0);
-        for (const auto& placement : found->second) {
+        if (found != function.placements.end()) for (const auto& placement : found->second) {
             auto bytes = location_bytes(location_bytes, function, placement.location, size);
             if (bytes.empty()) continue;
             if (!scope) {
@@ -1279,12 +1401,63 @@ std::string DebugInfo::finish(std::string assembly) {
                     entries.emplace_back(Range{begin, end}, bytes);
             }
         }
+        if (fallback) {
+            const auto bytes = location_bytes(location_bytes, function, *fallback, size);
+            if (entries.empty() && !physical_entry) {
+                die.attributes.push_back({dw::at_location, dw::form_exprloc, expression(bytes)});
+                return true;
+            }
+            // Fill gaps independently in each section and lexical range.
+            std::vector<std::pair<Range, std::vector<std::uint8_t>>> complete;
+            auto at = entries.begin();
+            for (const auto& range : *scope) {
+                auto cursor = range.begin;
+                while (at != entries.end() && at->first.begin.instruction < range.end.instruction) {
+                    if (cursor.instruction < at->first.begin.instruction)
+                        complete.emplace_back(Range{cursor, at->first.begin}, bytes);
+                    cursor = at->first.end;
+                    complete.push_back(std::move(*at++));
+                }
+                if (cursor.instruction < range.end.instruction)
+                    complete.emplace_back(Range{cursor, range.end}, bytes);
+            }
+            if (physical_entry) {
+                auto direct = *fallback;
+                if (direct.kind == DebugLocation::Kind::Composite) {
+                    for (auto& piece : direct.pieces) piece.kind = DebugLocation::Kind::Register;
+                } else direct.kind = DebugLocation::Kind::Register;
+                complete.insert(complete.begin(), {Range{{function.symbol}, function.entry_end},
+                    location_bytes(location_bytes, function, direct, size)});
+            }
+            entries = std::move(complete);
+        }
         if (entries.empty()) return false;
         auto label = writer.label("loc." + std::to_string(location_lists.size()));
         die.attributes.push_back({dw::at_location, dw::form_sec_offset,
                                   writer.offset(label, writer.label("loclists"))});
         location_lists.emplace_back(std::move(label), std::move(entries));
         return true;
+    };
+    // An unmodified by-value parameter can always use its incoming
+    // register pieces, including where no selected instruction reads it.
+    const auto parameter_entry = [&](hir::FunctionId function, unsigned index) -> std::optional<DebugLocation> {
+        const auto it = interfaces_.find(function.value);
+        if (it == interfaces_.end() || index >= it->second.size()) return {};
+        const auto& pieces = it->second[index];
+        const auto type = module_.function(function).parameters[index].type;
+        const auto size = hir::natural_size(module_, type, subtarget_.target()).value_or(0);
+        if (pieces.empty() || !size) return {};
+        DebugLocation composite{DebugLocation::Kind::Composite};
+        std::uint64_t cursor = 0;
+        for (const auto& part : pieces) {
+            if (part.offset != cursor || !part.bytes || cursor + part.bytes > size) return {};
+            DebugLocation piece{DebugLocation::Kind::EntryRegister, part.reg};
+            if (part.bytes == size) return piece;
+            piece.bytes = part.bytes;
+            composite.pieces.push_back(std::move(piece));
+            cursor += part.bytes;
+        }
+        return cursor == size ? std::optional{std::move(composite)} : std::nullopt;
     };
     const auto add_home = [&](Die& die, const Function& function, const mir::ManagedSlot& slot,
                               std::optional<std::uint32_t> variable = {}, const std::vector<Range>* scope = nullptr) {
@@ -1466,9 +1639,9 @@ std::string DebugInfo::finish(std::string assembly) {
                     }
                 } else {
                     if (const auto at = block_origins.find(&node); at != block_origins.end()) {
-                        const auto [callee, id] = at->second;
+                        const auto [callee, block] = at->second;
                         if (inline_locals.contains(callee.value))
-                            add_origin(item, abstract_block(callee, id));
+                            add_origin(item, abstract_block(callee, block));
                     } else if (abstracts.contains(function.source.value) && inline_locals.contains(function.source.value)) {
                         const auto& layout = abstract_scopes.at(function.source.value);
                         const auto block = layout.at.find({node.begin.file, node.begin.offset});
@@ -1499,7 +1672,30 @@ std::string DebugInfo::finish(std::string assembly) {
                 const auto* ranges = node ? &parts[node] : nullptr;
                 if (var.slot && used[var.slot->value])
                     add_home(child, function, body.slots[var.slot->value], index, ranges);
-                else (void)add_placements(child, function, index, ranges);
+                else if (var.argument) {
+                    auto variable = index;
+                    std::optional<DebugLocation> fallback;
+                    if (var.argument->kind == mir::DebugArgument::Kind::Constant) {
+                        const auto bytes = hir::natural_size(module_, var.type, subtarget_.target()).value_or(0);
+                        if (bytes && bytes <= 8)
+                            fallback = DebugLocation{DebugLocation::Kind::Constant, 0,
+                                static_cast<std::int64_t>(var.argument->value)};
+                    } else {
+                        const auto parameter = static_cast<unsigned>(var.argument->value);
+                        fallback = parameter_entry(function.source, parameter);
+                        // Reuse the caller's direct locations when it still
+                        // holds the actual argument throughout this copy.
+                        for (std::uint32_t id = 0; id < body.debug_variables.size(); ++id) {
+                            const auto& owner = body.debug_variables[id];
+                            if (!owner.inline_site && owner.parameter == parameter && !owner.slot &&
+                                function.placements.contains(id)) {
+                                variable = id;
+                                break;
+                            }
+                        }
+                    }
+                    (void)add_placements(child, function, variable, ranges, fallback ? &*fallback : nullptr);
+                } else (void)add_placements(child, function, index, ranges);
                 (node ? *nodes[node] : die).children.push_back(std::move(child));
             }
             for (auto id = nodes.size(); id-- > 1;) {
@@ -1510,12 +1706,32 @@ std::string DebugInfo::finish(std::string assembly) {
         }
     };
 
+    std::set<std::uint32_t> call_origins;
+    for (const auto& function : functions_)
+        for (const auto& site : function.calls) if (site.callee) call_origins.insert(site.callee->value);
+    const auto subprogram_label = [&](hir::FunctionId id) {
+        return writer.label("subprogram." + std::to_string(id.value));
+    };
+    auto external_declarations = call_origins;
+    for (const auto& function : functions_) external_declarations.erase(function.source.value);
+    for (const auto id : external_declarations) {
+        const auto& callee = module_.function(hir::FunctionId{id});
+        auto path = name_components(source_name(callee));
+        const auto name = path.back();
+        path.pop_back();
+        Die declaration{dw::tag_subprogram, {}, {}, subprogram_label(callee.id)};
+        add_identity(declaration, callee, name);
+        declaration.attributes.push_back({dw::at_declaration, dw::form_flag_present, {}});
+        scopes.add(path, std::move(declaration));
+    }
+
     for (const auto& function : functions_) {
         const auto& entity = module_.function(function.source);
         auto path = name_components(source_name(entity));
         const auto name = path.back();
         path.pop_back();
         Die die{dw::tag_subprogram, {}, {}};
+        if (call_origins.contains(function.source.value)) die.label = subprogram_label(function.source);
         add_ranges(die, code_ranges(function));
         if (function.frame) {
             die.attributes.push_back({dw::at_frame_base, dw::form_exprloc,
@@ -1563,16 +1779,22 @@ std::string DebugInfo::finish(std::string assembly) {
                 }
                 const bool captured = body && index < body->parameters.size() &&
                     body->values[body->parameters[index].value].parameter_fields;
-                if (captured) {
-                    if (variable) (void)add_placements(item, function, *variable);
-                } else if (cell) {
+                if (cell && !captured) {
                     add_home(item, function, *cell, variable);
                 } else if (const auto found = function.parameter_homes.find(index);
-                           parameter.mode == ParameterMode::In &&
+                           !captured && parameter.mode == ParameterMode::In &&
                            found != function.parameter_homes.end()) {
                     add_location(item, function, found->second);
                 } else if (variable) {
-                    (void)add_placements(item, function, *variable);
+                    const auto& var = (*variables)[*variable];
+                    // A scalarized record only has reads of its original value.
+                    const auto fallback = captured || !var.slot
+                        ? parameter_entry(function.source, static_cast<unsigned>(index)) : std::nullopt;
+                    auto ranges = code_ranges(function);
+                    const bool physical_entry = fallback && !function.entry_end.label.empty();
+                    if (physical_entry) ranges.front().begin = function.entry_end;
+                    (void)add_placements(item, function, *variable, &ranges, fallback ? &*fallback : nullptr,
+                                         physical_entry);
                 }
                 die.children.push_back(std::move(item));
             }
@@ -1596,6 +1818,36 @@ std::string DebugInfo::finish(std::string assembly) {
             for (const auto* alias : function.scopes.nodes[0].aliases)
                 die.children.push_back(alias_die(*alias, alias->name));
             add_scopes(die, function, *body);
+        }
+        if (!function.calls.empty()) die.attributes.push_back({dw::at_call_all_calls, dw::form_flag_present, {}});
+        for (const auto& site : function.calls) {
+            Die call{dw::tag_call_site, {}, {}};
+            if (site.callee)
+                call.attributes.push_back({dw::at_call_origin, dw::form_ref4, writer.reference(subprogram_label(*site.callee))});
+            if (site.tail) call.attributes.push_back({dw::at_call_tail_call, dw::form_flag_present, {}});
+            call.attributes.push_back({site.tail ? dw::at_call_pc : dw::at_call_return_pc, dw::form_addr, writer.address(site.pc)});
+            for (const auto& [reg, value] : site.arguments) {
+                Die arg{dw::tag_call_site_parameter, {}, {}};
+                arg.attributes.push_back({dw::at_location, dw::form_exprloc, expression(register_bytes(reg))});
+                std::vector<std::uint8_t> bytes;
+                if (value.kind == DebugLocation::Kind::Register) {
+                    bytes.push_back(dw::op_bregx);
+                    append_uleb(bytes, value.reg);
+                    append_sleb(bytes, 0);
+                } else {
+                    bytes = location_bytes(location_bytes, function, value, value.bytes);
+                    if (value.kind == DebugLocation::Kind::Memory) {
+                        bytes.push_back(dw::op_deref_size);
+                        bytes.push_back(static_cast<std::uint8_t>(value.bytes));
+                    } else {
+                        // DW_AT_call_value is a value expression.
+                        bytes.pop_back();
+                    }
+                }
+                arg.attributes.push_back({dw::at_call_value, dw::form_exprloc, expression(bytes)});
+                call.children.push_back(std::move(arg));
+            }
+            die.children.push_back(std::move(call));
         }
         scopes.add(path, std::move(die));
     }

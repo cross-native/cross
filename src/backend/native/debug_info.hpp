@@ -7,6 +7,9 @@
 #include "middle/hir.hpp"
 #include "middle/mir.hpp"
 #include "target/subtarget.hpp"
+#include "target/abi_lowering.hpp"
+
+#include <functional>
 
 #include <cstdint>
 #include <optional>
@@ -77,6 +80,21 @@ public:
     // Starts `function`: its first row is printed even if it repeats the
     // last row of the previous function.
     void begin_function(hir::FunctionId function);
+    // Record the actual ABI of this function and of its direct callees.
+    void parameter_layouts(const std::function<std::optional<CallLayout>(const hir::Function&)>& classify,
+                           const std::function<std::optional<unsigned>(const std::string&)>& dwarf_reg);
+    using LocationState = std::vector<std::pair<std::uint32_t, DebugLocation>>;
+    // A tail transfer's PC, or a call's return PC after its delay slot.
+    void call_site(std::ostream& output, std::optional<mir::ValueId> call, bool tail,
+                   const LocationState& surviving = {});
+    // The incoming registers are directly readable at the first instruction.
+    void instruction_end(std::ostream& out) {
+        if (at_entry_) {
+            at_entry_ = false;
+            ++instruction_;
+            entry_end_ = place_label(out);
+        }
+    }
     // The next row that does not copy a parameter is the first after the
     // prologue.
     void end_prologue() { prologue_end_ = true; }
@@ -100,7 +118,6 @@ public:
     // every instruction, and in its body the CFA is DWARF register `reg`
     // plus `offset`: homes based on `reg` are described from the CFA.
     void frame_base(unsigned reg, std::int64_t offset) { base_ = {reg, offset}; }
-    using LocationState = std::vector<std::pair<std::uint32_t, DebugLocation>>;
     // From here on, the variables of the function being emitted that
     // `state` names (by their index in its MIR debug table, in increasing
     // order) are where it says, and the others nowhere; with `writing`,
@@ -182,6 +199,21 @@ private:
         std::vector<std::size_t> variables;
         std::size_t at(std::size_t instance, SourceLocation location) const;
     };
+    struct EntryPiece {
+        unsigned offset, bytes, reg;
+        std::size_t index;
+    };
+    using Parameters = std::vector<std::vector<EntryPiece>>;
+    std::unordered_map<std::uint32_t, Parameters> interfaces_;
+    struct CallSite {
+        std::optional<hir::FunctionId> callee;
+        std::string pc;
+        bool tail;
+        std::vector<std::pair<unsigned, DebugLocation>> arguments;
+    };
+    std::vector<CallSite> calls_;
+    // Variables bound to one SSA value, usable as a witness at a call.
+    std::vector<std::optional<mir::ValueId>> single_values_;
     struct Function {
         hir::FunctionId source;
         std::string symbol;
@@ -196,9 +228,11 @@ private:
         std::optional<std::pair<unsigned, std::int64_t>> base;
         // The code of each inline site of the MIR function.
         ScopeTree scopes;
-        std::size_t split_instruction{};
+        std::size_t split_instruction{}, end_instruction{};
         // Where each tracked variable is, by its index in the debug table.
         std::unordered_map<std::uint32_t, std::vector<Placement>> placements;
+        std::vector<CallSite> calls;
+        CodePosition entry_end;
     };
 
     [[nodiscard]] std::optional<Position> position(SourceLocation location);
@@ -232,7 +266,8 @@ private:
     std::optional<Position> last_row_;
     // Where the hot part of the function being emitted ends and its cold
     // part starts, if it is split.
-    CodePosition hot_end_;
+    CodePosition hot_end_, entry_end_;
+    bool at_entry_{};
     std::string cold_symbol_;
     // The written positions of the parameters of the function being emitted.
     std::vector<Position> parameters_;

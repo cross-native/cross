@@ -441,22 +441,28 @@ level, has one frame location. A variable whose value the optimizer keeps in
 registers is, at each instruction, in the register that still holds its
 value, in the frame home of a value without a register or
 of one that a call saves around itself, or a known constant; such a variable
-has a location list in `.debug_loclists`. On AArch64 a spill home describes
-the value after its store, until another value takes the same frame storage.
-On MIPS a call-save cell can still describe a value after a reload into
-either register bank.
-Where no place holds its value,
-the compiler may describe a scalar parameter by the initial contents of its
-incoming register when the parameter still holds its entry value. Debuggers
-can recover this value when the caller supplies call-site information. Elsewhere,
-the variable has no location and debuggers report it as optimized out.
-An out-of-line definition and the calls that inline it refer to the same
-abstract function and source declarations. Each inlined call has its own
-parameter and local entries, scoped to the
-instructions attributed to that call. These entries use the caller's frame
-and the locations of the values computed at that call site. Split integers
-and scalarized records may have composite locations made up of pieces,
-ordered by their offsets in the object.
+has a location list in `.debug_loclists`. A register or frame home can
+remain valid past the last use and across a block boundary when all incoming
+paths preserve the same value there. A spill or call-save cell is valid once
+a store establishes its contents and until another write invalidates it.
+On MIPS the cell can remain valid after a reload into either register bank.
+
+On ELF and COFF, an unmodified by-value parameter passed entirely in
+registers can use its incoming register contents when its current location
+is unavailable. This also applies to unread parameters and parameters split
+across registers. The compiler describes the values of register arguments
+at direct calls where it can reconstruct them from constants, incoming
+arguments or preserved storage. A debugger can use that call-site
+information to recover incoming values. Where recovery is unavailable,
+the debugger may report a variable as optimized out.
+
+An out-of-line definition and its inlined calls refer to the same abstract
+function and source declarations. Each inlined call has its own parameter
+and local entries within its concrete scope. They use the caller's frame
+and track values across instructions that preserve them. An unchanged
+inline parameter supplied by a known constant or an incoming argument can
+have a location throughout the inline scope. Split integers and scalarized
+records can use composite locations with pieces in object-offset order.
 In a copied loop iteration or a threaded branch, assignments describe the
 values computed on that path. A packed iteration can leave a scalar local
 unavailable when its lanes hold different values. A local name or typedef is

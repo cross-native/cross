@@ -201,6 +201,9 @@ struct ManagedSignatureClassification {
     explicit operator bool() const { return error == ClassificationError::None; }
 };
 
+std::optional<ManagedSignatureLayout> classify_managed_interface(
+    const hir::Module& module, const hir::Function& entity,
+    const Subtarget& subtarget, const AbiEntry& abi);
 ManagedSignatureClassification classify_signature_layout(
     const hir::Module& module, const Subtarget& subtarget,
     const hir::FunctionSignature& entity, const AbiEntry& abi,

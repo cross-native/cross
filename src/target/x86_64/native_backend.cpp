@@ -9556,6 +9556,7 @@ private:
             const auto callee =
                 *hir::call_signature(hir_, value.callee, value.call_signature);
             instruction.direct_callee = value.callee;
+            if (options_.debug_info && options_.debug_info->variables) instruction.debug_call = value.id;
             instruction.call_signature = value.call_signature;
             instruction.must_tail = value.must_tail;
             if (value.callee) {
@@ -22598,6 +22599,16 @@ private:
         return early_test_before;
     }
 
+    // Final selection replaces virtual operands with storage views. Keep
+    // the result identity at the end of its expansion for debug tracking.
+    static void debug_result(const machine::Function& function, const machine::Instruction& op,
+                             std::span<machine::Instruction> selected) {
+        if (function.debug_states.empty() || selected.empty() || op.defs.empty()) return;
+        const auto result = op.defs.front();
+        if (result.kind == machine::RegisterKind::Virtual && function.virtual_register_assignments[result.id])
+            selected.back().debug_definition = machine::VirtualRegisterId{result.id};
+    }
+
     void select_integer_arithmetic(machine::Function& function) {
         plan_fused_integer_address_adds(function);
         const auto homes = spill_slots(function);
@@ -22617,12 +22628,15 @@ private:
                     hoisted.debug_state = operation.debug_state;
                 }
                 if (moved[index] || fused_integer_add_outputs_.contains(&operation)) continue;
+                const auto first = code.size();
                 SimdSelection selection(function, subtarget_, options_, homes, operation, code);
                 if (const auto fused = fused_integer_adds_.find(&operation); fused != fused_integer_adds_.end()) {
                     elided[operation.defs.front().id] = true;
                     selection.fused_address_add(*fused->second);
                 } else if (!selection.integer_arithmetic()) {
                     code.push_back(operation);
+                } else {
+                    debug_result(function, operation, std::span(code).subspan(first));
                 }
             }
             block.instructions = std::move(code);
@@ -22694,6 +22708,8 @@ private:
                     code.resize(count);
                     diagnostics_.error(op.location,
                         "global symbol cannot be represented by the selected assembler");
+                } else {
+                    debug_result(function, op, std::span(code).subspan(count));
                 }
             }
             block.instructions = std::move(code);
@@ -22803,6 +22819,7 @@ private:
                 if (!SimdSelection(function, subtarget_, options_, homes, op, code)
                         .residual_scalar(proven, !absolute_data_model(), diagnostics_))
                     code.push_back(std::move(op));
+                else debug_result(function, op, std::span(code).subspan(first));
                 if (!options_.peephole2) continue;
                 for (const auto& selected : std::span(code).subspan(first)) {
                     if (selected.opcode == Opcode::IntrinsicNoop) continue;
@@ -23338,6 +23355,7 @@ private:
             if (const auto vex = vex_spelling(opcode, operands)) {
                 verify_preserved_vector_encoding(vex->first, vex->second);
                 output_ << '\t' << vex->first << '\t' << vex->second << '\n';
+                if (debug_) debug_->instruction_end(output_);
                 return;
             }
         }
@@ -23345,6 +23363,7 @@ private:
         output_ << '\t' << opcode;
         if (!operands.empty()) output_ << '\t' << operands;
         output_ << '\n';
+        if (debug_) debug_->instruction_end(output_);
     }
 
     void emit_integer_load(unsigned bits, const std::string& address,
@@ -23692,14 +23711,12 @@ private:
             return;
         std::vector<bool> fused(function.virtual_registers.size());
         std::vector<std::optional<native::DebugLocation>> homes(function.virtual_registers.size());
-        std::vector<bool> shared(function.virtual_registers.size());
         for (std::size_t value = 0; value < spill_homes_.size() && value < homes.size(); ++value) {
             if (spill_homes_[value] == std::numeric_limits<std::size_t>::max()) continue;
             const auto& home = function.stack_slots[spill_homes_[value]];
             if (home.elided || !home.frame_offset) continue;
             const auto [reg, offset] = frame_home(*home.frame_offset);
             homes[value] = native::DebugLocation{native::DebugLocation::Kind::Memory, reg, offset, false};
-            shared[value] = home.frame_color.has_value();
         }
         native::VariableLocations::Target target;
         target.is_phi = [](const machine::Instruction& instruction) {
@@ -23723,10 +23740,6 @@ private:
                 fused[value.id])
                 return std::nullopt;
             return homes[value.id];
-        };
-        target.shared_home = [shared = std::move(shared)](machine::Register value) {
-            return value.kind == machine::RegisterKind::Virtual && value.id < shared.size() &&
-                   shared[value.id];
         };
         target.splits = [](const machine::Instruction& call) { return call.live_across_call; };
         locations_.emplace(function, std::move(target));
@@ -25516,8 +25529,17 @@ private:
                     if (op != Opcode::LayoutVzeroupper && op != Opcode::LayoutFrameExit &&
                         !(op >= Opcode::CallDirect && op <= Opcode::TailIndirect)) break;
                     ++index;
+                    if (debug_ && instruction_value.tail_transfer &&
+                        op >= Opcode::CallDirect && op <= Opcode::TailIndirect)
+                        debug_->call_site(output_, instruction_value.debug_call, true);
                     emit_target(function, selected);
-                    if (op >= Opcode::CallDirect && op <= Opcode::TailIndirect) break;
+                    if (op >= Opcode::CallDirect && op <= Opcode::TailIndirect) {
+                        if (debug_ && !instruction_value.tail_transfer)
+                            debug_->call_site(output_, instruction_value.debug_call, false,
+                                locations_ ? locations_->during_call(value.id, emitting_index_)
+                                           : native::DebugInfo::LocationState{});
+                        break;
+                    }
                 }
                 if (instruction_value.tail_transfer) return;
                 break;
@@ -25683,7 +25705,19 @@ private:
             for (const auto& record : inst.frame_unwind)
                 native::FrameCfi::apply(cfi_body_, record);
 
-        if (debug_) debug_->begin_function(function.source);
+        if (debug_) {
+            debug_->begin_function(function.source);
+            debug_->parameter_layouts([&](const hir::Function& callee) -> std::optional<CallLayout> {
+                if (const auto* plan = dynamic_plans_.find(callee.id)) return plan->call;
+                if (manual_plans_.find(callee.id)) return {};
+                auto layout = stable_function_layout(hir_, callee, subtarget_);
+                if (!layout) return {};
+                return std::move(layout->call);
+            }, [](const std::string& name) -> std::optional<unsigned> {
+                if (const auto* view = find_register_view(name)) return dwarf_register(view->storage_name);
+                return {};
+            });
+        }
         pending_location_ = function.location;
         pending_site_.reset();
         if (cfi_) output_ << ".cfi_startproc\n";

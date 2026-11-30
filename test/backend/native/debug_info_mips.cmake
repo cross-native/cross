@@ -175,7 +175,7 @@ else()
 endif()
 string(REGEX MATCH "\nrelay:\n.*\n[.]end relay\n" relay "${assembly}")
 expect("sibling call" "${relay}"
-    "\n[.]cfi_remember_state\n([.]Lcross[.]debug[^\n]*\n)*(.loc[^\n]*\n)?\tlw\t[$]ra,[0-9]+[(][$]sp[)]\n[.]cfi_restore 31\n\tj\tsink\n\taddiu\t[$]sp,[$]sp,[0-9]+\n[.]cfi_restore_state\n")
+    "\n[.]cfi_remember_state\n([.]Lcross[.]debug[^\n]*\n)*(.loc[^\n]*\n)?\tlw\t[$]ra,[0-9]+[(][$]sp[)]\n[.]cfi_restore 31\n([.]Lcross[.]debug[^\n]*\n)*\tj\tsink\n\taddiu\t[$]sp,[$]sp,[0-9]+\n[.]cfi_restore_state\n")
 string(REGEX MATCH "\ndynamic:\n.*\n[.]end dynamic\n" dynamic "${assembly}")
 expect("dynamic frame" "${dynamic}"
     "\n\tmove\t[$]fp,[$]sp\n[.]cfi_def_cfa_register 30\n"

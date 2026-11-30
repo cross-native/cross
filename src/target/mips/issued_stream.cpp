@@ -75,6 +75,7 @@ void FunctionPlanner::append_word(IssuedInstruction word) {
     for (auto& record : plan_.hazards.append(std::move(word))) {
         if (debug_) debug_->row(plan_.directives, plan_.pending_location, plan_.pending_site);
         std::get<IssuedInstruction>(record).directive_offset = plan_.directives.tellp();
+        if (debug_) debug_->instruction_end(plan_.directives);
     }
 }
 
@@ -913,7 +914,6 @@ void FunctionPlanner::prepare_variable_locations(const machine::Function& functi
     // the frame register, which a shrink-wrapped frame moves.
     const unsigned base = plan_.frame_pointer_active ? 30 : 29;
     std::vector<std::optional<native::DebugLocation>> homes(function.virtual_registers.size());
-    std::vector<bool> shared(function.virtual_registers.size());
     native::VariableLocations::Target target;
     target.spill_location = [&function, base](machine::StackSlotId id) -> std::optional<native::DebugLocation> {
         const auto& slot = function.stack_slots[id.value];
@@ -928,7 +928,6 @@ void FunctionPlanner::prepare_variable_locations(const machine::Function& functi
                 !slot.frame_offset)
                 continue;
             homes[slot.spill_for->value] = target.spill_location(slot.id);
-            shared[slot.spill_for->value] = slot.frame_color.has_value();
         }
     }
     // A value kept in either register bank can have an explicit call-save
@@ -960,10 +959,6 @@ void FunctionPlanner::prepare_variable_locations(const machine::Function& functi
         if (value.kind != machine::RegisterKind::Virtual || value.id >= homes.size())
             return std::nullopt;
         return homes[value.id];
-    };
-    target.shared_home = [shared = std::move(shared)](machine::Register value) {
-        return value.kind == machine::RegisterKind::Virtual && value.id < shared.size() &&
-               shared[value.id];
     };
     target.splits = [](const machine::Instruction& call) { return call.live_across_call; };
     plan_.locations.emplace(function, std::move(target));
@@ -1078,6 +1073,7 @@ void FunctionPlanner::emit_selected_call(const machine::Function& function, cons
             if (plan_.locations) debug_->variable_locations(plan_.directives, {});
             remembers = true;
         }
+        if (debug_ && transfer && call.tail_transfer) debug_->call_site(plan_.directives, call.debug_call, true);
         issue_target(function, word);
         if (!transfer) continue;
 
@@ -1088,6 +1084,18 @@ void FunctionPlanner::emit_selected_call(const machine::Function& function, cons
             emit_delay_slot(function, slot, &call);
         } else {
             issue_target(function, slot);
+        }
+        if (debug_ && !call.tail_transfer) {
+            native::DebugInfo::LocationState surviving;
+            if (plan_.locations) {
+                surviving = plan_.locations->during_call({plan_.emitting_block}, plan_.emitting_index);
+                // The slot executes before the callee sees its arguments.
+                const auto writes = plan_.locations->written(slot);
+                std::erase_if(surviving, [&](const auto& item) {
+                    return std::ranges::find(writes, item.second) != writes.end();
+                });
+            }
+            debug_->call_site(plan_.directives, call.debug_call, false, surviving);
         }
     }
     if (remembers && plan_.cfi) {
@@ -1771,7 +1779,18 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
             }
         }
     }
-    if (debug_) debug_->begin_function(function.source);
+    if (debug_) {
+        debug_->begin_function(function.source);
+        debug_->parameter_layouts([&](const hir::Function& entity) -> std::optional<CallLayout> {
+            const auto* abi = managed_abi_model(hir_, entity, subtarget_, options_);
+            auto layout = abi ? classify_managed_interface(hir_, entity, subtarget_, *abi) : std::nullopt;
+            if (!layout) return {};
+            return std::move(layout->call);
+        }, [](const std::string& name) -> std::optional<unsigned> {
+            if (const auto reg = physical_register_id(name); reg && reg->value < 64) return reg->value;
+            return {};
+        });
+    }
     plan_.pending_location = function.location;
     plan_.pending_site.reset();
     plan_.epilogue_location = function.location;

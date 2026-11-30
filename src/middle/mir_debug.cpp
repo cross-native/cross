@@ -57,6 +57,28 @@ void describe_debug_variables(ManagedFunction& function, const hir::Module& modu
     }
 }
 
+std::optional<DebugArgument> inline_debug_argument(const ManagedFunction& caller,
+    const ManagedValue& call, const DebugVariable& variable) {
+    if (!variable.parameter || variable.slot) return {};
+    auto index = *variable.parameter;
+    if (variable.inline_site) {
+        if (!variable.argument || variable.argument->kind == DebugArgument::Kind::Constant)
+            return variable.argument;
+        index = static_cast<unsigned>(variable.argument->value);
+    }
+    if (index >= call.call_arguments.size()) return {};
+    const auto& actual = call.call_arguments[index];
+    if (!actual.value || actual.cell) return {};
+    const auto& value = caller.values[actual.value->value];
+    if (value.type != variable.type) return {};
+    if (value.kind == ValueKind::ConstantInteger || value.kind == ValueKind::ConstantFloating)
+        return DebugArgument{DebugArgument::Kind::Constant, value.integer};
+    if (value.kind == ValueKind::Parameter && !value.parameter_address && !value.parameter_memory &&
+        !value.parameter_byte_offset && !value.parameter_fields)
+        return DebugArgument{DebugArgument::Kind::Parameter, value.parameter_index};
+    return {};
+}
+
 void refresh_debug_bindings(ManagedFunction& function) {
     if (function.debug_bindings.empty()) return;
     constexpr auto none = std::numeric_limits<std::uint32_t>::max();

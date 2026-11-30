@@ -6234,6 +6234,7 @@ private:
         }
         Instruction call;
         call.kind = machine::InstructionKind::Call;
+        if (options_.debug_info && options_.debug_info->variables) call.debug_call = item.id;
         call.must_tail = item.must_tail;
         call.tail_transfer = sibling;
         call.has_side_effects = true;

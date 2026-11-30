@@ -73,6 +73,12 @@ struct DebugFragment {
     std::uint64_t bytes;
 };
 
+// An immutable inline argument known independently of instruction placement.
+struct DebugArgument {
+    enum class Kind { Constant, Parameter } kind;
+    std::uint64_t value;
+};
+
 // A named local or parameter, or a fragment of one that is tracked separately.
 struct DebugVariable {
     std::string name;
@@ -85,6 +91,7 @@ struct DebugVariable {
     // Index in the original function's debug variables.
     std::uint32_t origin{};
     std::optional<DebugFragment> fragment{};
+    std::optional<DebugArgument> argument{};
 };
 
 // From its position on, `variable` holds `value`, or no value that remains.
@@ -488,6 +495,8 @@ bool verify(const ManagedModule& module, const hir::Module& hir_module,
 // Lists the variables of a lowered function for -g and binds the `in`
 // parameters that have no cell to their values.
 void describe_debug_variables(ManagedFunction& function, const hir::Module& module);
+std::optional<DebugArgument> inline_debug_argument(const ManagedFunction& caller,
+    const ManagedValue& call, const DebugVariable& variable);
 std::uint64_t estimated_body_bytes(const ManagedFunction& function, const hir::Module& module,
                                    const Subtarget& subtarget, const CompilerOptions& options);
 // Moves each debug binding after the nearest value before it that its block

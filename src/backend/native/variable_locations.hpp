@@ -81,10 +81,8 @@ public:
         // The DWARF register that holds a virtual register, or a physical
         // register.
         std::function<std::optional<unsigned>(machine::Register)> reg;
-        // The home of a virtual register, and whether other values share it
-        // where the register is dead.
+        // The frame home of a virtual register.
         std::function<std::optional<DebugLocation>(machine::Register)> home;
-        std::function<bool(machine::Register)> shared_home;
         // Whether an unassigned virtual register is stored to its home where
         // it is defined; otherwise only the values a call splits are.
         bool homes_at_definition{true};

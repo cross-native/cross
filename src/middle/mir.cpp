@@ -11154,6 +11154,7 @@ std::vector<BlockId> inline_call(ManagedFunction& caller, BlockId site,
     const auto variable_base = static_cast<std::uint32_t>(caller.debug_variables.size());
     for (std::uint32_t index = 0; index < callee.debug_variables.size(); ++index) {
         auto variable = callee.debug_variables[index];
+        variable.argument = inline_debug_argument(caller, call, variable);
         if (!variable.inline_site) variable.origin = index;
         variable.inline_site = inlined_site(variable.inline_site);
         if (variable.slot) variable.slot = SlotId{slot_base + variable.slot->value};

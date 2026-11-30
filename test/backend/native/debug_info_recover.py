@@ -26,9 +26,9 @@ info = subprocess.check_output([dump, "--debug-info", obj], text=True)
 param = re.search(r'DW_AT_name\s+\("incoming"\)(.*?)(?=\n0x|\Z)', info, re.S)
 assert param and f"DW_OP_entry_value(DW_OP_reg{incoming} " in param[1], arch
 
-# An unread parameter can be elided at callers and has no ABI entry value.
+# This externally callable function still has an ABI register for its unread input.
 ignored = re.search(r'DW_AT_name\s+\("ignored"\)(.*?)(?=\n0x|\Z)', info, re.S)
-assert ignored and "DW_OP_entry_value" not in ignored[1], arch
+assert ignored and f"DW_OP_entry_value(DW_OP_reg{incoming} " in ignored[1], arch
 
 if arch == "aarch64":
     # At -O0 the allocator recycles these two homes for arithmetic results.
@@ -86,3 +86,22 @@ if arch == "mips":
                    if re.search(r'DW_AT_name\s+\("a\d+"\)', die)
                    for offset in re.findall(r"DW_OP_fbreg (-?\d+)", die)]
         assert offsets and all(offset % 4 == low for offset in offsets), (target, offsets)
+
+# A dead register on a branch, an invariant inline actual, and an unread
+# wide parameter reconstructed from its caller's register pieces.
+source = Path(__file__).with_name("debug_info_tracking.x")
+subprocess.run([cc, "-c", "-g", "-O2", "-fno-eval-calls", *flags, source, "-o", obj], check=True)
+subprocess.run([dump, "--verify", obj], check=True)
+info = subprocess.check_output([dump, "--debug-info", obj], text=True)
+lines = subprocess.check_output([dump, "--debug-line", obj], text=True)
+line = next(i for i, text in enumerate(source.read_text().splitlines(), 1) if "trace = 11u32" in text)
+pc = int(re.search(r"^(0x[\da-f]+)\s+" + str(line) + r"\s+", lines, re.M)[1], 16)
+saved = info.split('("saved")', 1)[1].split("\n0x", 1)[0]
+assert any(int(a, 16) <= pc < int(b, 16) for a, b in
+           re.findall(r"\[(0x[\da-f]+), (0x[\da-f]+)\): DW_OP_reg", saved)), arch
+assert re.search(r'DW_AT_abstract_origin\s+\(0x\w+ "bias"\)\s+DW_AT_location[^\n]*DW_OP_constu 0x11', info), arch
+assert re.search(r'DW_AT_call_value\s+\(DW_OP_constu 0x29\)', info), arch
+if arch == "mips":
+    assert "DW_OP_constu 0x11223344)" in info and "DW_OP_constu 0x55667788)" in info
+else:
+    assert "DW_OP_constu 0x1122334455667788)" in info

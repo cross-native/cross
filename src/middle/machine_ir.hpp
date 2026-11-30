@@ -491,6 +491,10 @@ struct Instruction {
     // the variables hold before the instruction; zero for an instruction
     // that a pass adds. Nothing else reads it.
     std::uint32_t debug_state{};
+    // The source call whose arguments describe this transfer's return PC.
+    std::optional<mir::ValueId> debug_call;
+    // End of a selected sequence delivering a virtual result in its color.
+    std::optional<VirtualRegisterId> debug_definition;
     // This word continues the previous source instruction's debug row.
     bool debug_continuation{};
     // The upper member when two frame stores become one instruction.

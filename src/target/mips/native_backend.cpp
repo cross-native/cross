@@ -5916,6 +5916,7 @@ private:
             const auto* entity =
                 value.callee ? &hir_.function(*value.callee) : nullptr;
             result.direct_callee = value.callee;
+            if (options_.debug_info && options_.debug_info->variables) result.debug_call = value.id;
             result.call_signature = value.call_signature;
             result.must_tail = value.must_tail;
             if (value.callee) {
