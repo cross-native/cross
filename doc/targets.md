@@ -1328,9 +1328,11 @@ an object aligned to more than 16 bytes that an `out` or `inout` argument or
 a record parameter passes in its cell (other locals take rounded addresses
 of their own), floating atomics, thread-local objects, `$::patch`
 values, machine instruction built-ins (`$::_name`), and a `[[musttail]]` call
-that needs stack arguments, passes an argument in a register that the
-caller's ABI preserves, passes or returns a record in memory, or leaves a
-function with bound variadic state. Variadic state that saves SIMD registers
+whose stack arguments exceed the incoming area, whose by-reference record
+copies have no surviving storage, whose register preservation or result
+channels are incompatible, or that leaves bound variadic state. A tail
+transfer can forward an unchanged input in a caller-preserved register.
+An indirect return forwards the incoming result address. Variadic state that saves SIMD registers
 requires the `fp` target feature. Mach-O and
 COFF triples (`aarch64-apple-darwin`, Windows) have no code generator.
 

@@ -5066,21 +5066,65 @@ private:
         return address;
     }
 
+    // Each outgoing indirect piece needs writable storage beyond this frame.
+    // Reuse a distinct owned incoming piece, or unused incoming stack space.
+    bool tail_record_buffers(const mir::ManagedValue& call, const CallLayout& layout,
+                             std::unordered_map<const ValuePiece*, Register>& buffers) {
+        struct Buffer { const ValuePiece* piece; unsigned alignment; };
+        std::vector<Buffer> incoming;
+        for (const auto& arg : layout_->call.arguments) {
+            if (!arg.indirect || arg.value.transport != ValueTransport::Direct) continue;
+            for (const auto& piece : arg.pieces) {
+                if (!piece.callee_copies)
+                    incoming.push_back({&piece, std::min<unsigned>(arg.value.alignment_bits / 8,
+                                                                  offset_alignment(piece.value_bit_offset / 8))});
+            }
+        }
+        auto offset = layout.used_stack_size;
+        for (const auto& arg : layout.arguments) {
+            if (!arg.indirect) continue;
+            for (const auto& piece : arg.pieces) {
+                const auto bytes = (piece.indirect_value_bits + 7U) / 8U;
+                const auto alignment = std::max(1U, std::min<unsigned>(arg.value.alignment_bits / 8,
+                                                               offset_alignment(piece.value_bit_offset / 8)));
+                auto best = incoming.end();
+                for (auto it = incoming.begin(); it != incoming.end(); ++it) {
+                    if (it->piece->indirect_value_bits >= piece.indirect_value_bits &&
+                        it->alignment >= alignment && (best == incoming.end() ||
+                        it->piece->indirect_value_bits < best->piece->indirect_value_bits)) best = it;
+                }
+                if (best != incoming.end()) {
+                    const auto address = incoming_piece(*best->piece, 64, call.location);
+                    if (!address) return false;
+                    buffers.emplace(&piece, *address);
+                    incoming.erase(best);
+                } else {
+                    offset = (offset + alignment - 1) / alignment * alignment;
+                    if (offset + bytes > layout_->call.outgoing_area_size ||
+                        alignment > layout_->call.outgoing_area_alignment) {
+                        unsupported(call.location, "[[musttail]] record copies without surviving caller storage");
+                        return false;
+                    }
+                    buffers.emplace(&piece, slot_address(incoming_slot(static_cast<std::uint32_t>(offset),
+                                                                      bytes, call.location), 0));
+                    offset += bytes;
+                }
+            }
+        }
+        return true;
+    }
+
     // The pieces of a record or array argument: loads from its slot, or the
     // addresses of a copy that the callee owns.
     bool aggregate_argument(const mir::ManagedValue& call, const mir::CallArgument& argument,
                             const ArgumentAssignment& assignment,
                             std::optional<machine::StackSlotId> argument_area,
+                            const std::unordered_map<const ValuePiece*, Register>& buffers,
                             std::vector<Placement>& placements) {
         const auto slot = aggregates_.at(argument.value->value);
         const auto size = aggregate_bytes(argument.type);
         std::optional<machine::StackSlotId> copy_slot;
-        // The copy would leave with the caller's frame.
-        if (assignment.indirect && call.must_tail) {
-            unsupported(call.location, "[[musttail]] calls that pass records by reference");
-            return false;
-        }
-        if (assignment.indirect) {
+        if (assignment.indirect && !call.must_tail) {
             copy_slot = temporary_slot(size, 16, "$argument.copy", call.location);
             copy_bytes(Address::in_slot(*copy_slot), Address::in_slot(slot), size, 16);
         }
@@ -5091,16 +5135,19 @@ private:
                 return false;
             }
             const auto offset = piece.value_bit_offset / 8U;
+            if (const auto found = buffers.find(part); found != buffers.end()) {
+                copy_bytes(Address::at(found->second), Address::in_slot(slot, offset),
+                           (piece.indirect_value_bits + 7U) / 8U,
+                           std::min(aggregate_alignment(argument.type), offset_alignment(offset)));
+                placements.push_back({found->second, part});
+                continue;
+            }
             if (copy_slot) {
                 placements.push_back({slot_address(*copy_slot, static_cast<std::int32_t>(offset)),
                                       &piece});
                 continue;
             }
             if (piece.location.kind == LocationKind::Stack) {
-                if (call.must_tail) {
-                    unsupported(call.location, "[[musttail]] calls with stack arguments");
-                    return false;
-                }
                 copy_bytes(Address::in_slot(*argument_area,
                                             static_cast<std::int64_t>(piece.location.stack_offset)),
                            Address::in_slot(slot, offset), (piece.value_bits + 7U) / 8U,
@@ -5162,6 +5209,54 @@ private:
         return kept;
     }
 
+    static bool same_channel(const ValuePiece& a, const ValuePiece& b) {
+        return a.location.kind == LocationKind::Register && b.location.kind == LocationKind::Register &&
+               physical_register(a.location.reg) == physical_register(b.location.reg) &&
+               a.value_bit_offset == b.value_bit_offset && a.value_bits == b.value_bits &&
+               a.carrier_bits == b.carrier_bits && a.indirect_value_bits == b.indirect_value_bits &&
+               a.promotion == b.promotion && a.extension == b.extension;
+    }
+
+    bool compatible_tail_layout(const hir::FunctionSignature& signature, const AbiEntry& abi,
+                                const SignatureLayout& layout) const {
+        return abi_->return_address_bytes == abi.return_address_bytes &&
+               layout_->call.outgoing_area_alignment % layout.call.outgoing_area_alignment == 0 &&
+               layout.call.outgoing_area_size <= layout_->call.outgoing_area_size &&
+               hir_.function(source_->source).result_type == signature.result_type &&
+               std::ranges::equal(layout_->results, layout.results,
+                   [](const ReturnAssignment& own, const ReturnAssignment& called) {
+                       return own.indirect == called.indirect && own.indirect_result_reg == called.indirect_result_reg &&
+                              std::ranges::equal(own.pieces, called.pieces, same_channel);
+                   });
+    }
+
+    bool forwarded_input(mir::ValueId id, const ValuePiece& destination) const {
+        const auto* input = &value(id);
+        while (input->kind == mir::ValueKind::Cast && input->cast == mir::CastOperation::Reinterpret &&
+               bits_of(input->id) == bits_of(input->operands.front())) input = &value(input->operands.front());
+        if (input->kind == mir::ValueKind::Load && input->slot && !input->is_volatile_access) {
+            // At O0 an unchanged parameter can have a single private spill.
+            const mir::ManagedValue* stored = nullptr;
+            for (const auto& user : source_->values) {
+                if (std::ranges::any_of(user.call_arguments, [&](const auto& arg) { return arg.cell == input->slot; }))
+                    return false;
+                if (user.slot != input->slot) continue;
+                if (user.kind == mir::ValueKind::SlotAddress) return false;
+                if (user.kind == mir::ValueKind::Store) {
+                    if (stored) return false;
+                    stored = &value(user.operands.front());
+                }
+            }
+            if (!stored) return false;
+            input = stored;
+        }
+        if (input->kind != mir::ValueKind::Parameter || input->parameter_address || input->parameter_byte_offset)
+            return false;
+        const auto& source = layout_->call.arguments[input->parameter_index];
+        return !source.indirect && std::ranges::any_of(source.pieces,
+            [&](const ValuePiece& piece) { return same_channel(piece, destination); });
+    }
+
     bool can_sibling_call(const mir::ManagedValue& item, const hir::FunctionSignature& signature,
                           const AbiEntry& abi, const SignatureLayout& layout,
                           const native::CallPreservation& kept) {
@@ -5185,27 +5280,8 @@ private:
         }
         // The two ABIs must agree on the return address and the callee's
         // argument area must fit at the caller's entry SP.
-        if (abi_->return_address_bytes != abi.return_address_bytes ||
-            layout_->call.outgoing_area_alignment % layout.call.outgoing_area_alignment != 0 ||
-            layout.call.outgoing_area_size > layout_->call.outgoing_area_size ||
-            caller.result_type != signature.result_type ||
-            layout_->results.size() != layout.results.size()) {
-            return false;
-        }
-        for (std::size_t index = 0; index < layout.results.size(); ++index) {
-            const auto& own = layout_->results[index];
-            const auto& called = layout.results[index];
-            if (own.indirect || called.indirect ||
-                !std::ranges::equal(own.pieces, called.pieces,
-                    [](const ValuePiece& a, const ValuePiece& b) {
-                        return a.location.kind == LocationKind::Register &&
-                               b.location.kind == LocationKind::Register &&
-                               physical_register(a.location.reg) == physical_register(b.location.reg) &&
-                               a.value_bit_offset == b.value_bit_offset &&
-                               a.value_bits == b.value_bits && a.carrier_bits == b.carrier_bits &&
-                               a.promotion == b.promotion && a.extension == b.extension;
-                    })) return false;
-        }
+        if (!compatible_tail_layout(signature, abi, layout) ||
+            std::ranges::any_of(layout.results, [](const auto& result) { return result.indirect; })) return false;
         const auto clobbered = [&](std::string_view reg) {
             const auto unit = physical_register(reg);
             return unit && *unit != link_register && std::ranges::any_of(abi_->call_clobbers, [&](const std::string& name) {
@@ -5276,28 +5352,39 @@ private:
         for (const auto& argument : item.call_arguments) {
             if (argument.value && !held(*argument.value)) return;
         }
-        if (item.must_tail && has_result(item) && aggregates_.contains(item.id.value) &&
-            (layout.results.size() != 1 || layout.results.front().indirect)) {
-            unsupported(item.location, "[[musttail]] calls that return records in memory");
-            return;
-        }
         auto kept = call_preservation(*signature, *abi);
+        native::CallPreservation own;
+        if (item.must_tail) {
+            if (!compatible_tail_layout(*signature, *abi, layout)) {
+                unsupported(item.location, "[[musttail]] calls with incompatible result channels or incoming stack space");
+                return;
+            }
+            const auto file = allocation_register_file(subtarget_, options_, *abi_);
+            own = function_preservation(file, subtarget_, options_, hir_, hir_.function(source_->source));
+            if (!std::ranges::equal(own.preserved_bits, kept.preserved_bits,
+                    [](auto required, auto preserved) { return required <= preserved; })) {
+                unsupported(item.location, "[[musttail]] calls whose callee preserves fewer register bits");
+                return;
+            }
+        }
         const bool sibling = !manual && !(callee && callee->naked) && !item.must_tail && sibling_candidate_ == item.id &&
             can_sibling_call(item, *signature, *abi, layout, kept);
         const bool tail = item.must_tail || sibling;
         std::optional<machine::StackSlotId> argument_area;
         if (layout.call.outgoing_area_size != 0) {
             const auto size = static_cast<std::uint32_t>(layout.call.outgoing_area_size);
-            argument_area = sibling ? incoming_slot(0, size, item.location) : outgoing_slot(size);
+            argument_area = tail ? incoming_slot(0, size, item.location) : outgoing_slot(size);
         }
         // Each argument piece's register, then stack stores before any
         // register placement, which no later instruction may overwrite.
         std::vector<Placement> placements;
+        std::unordered_map<const ValuePiece*, Register> buffers;
+        if (item.must_tail && !tail_record_buffers(item, layout.call, buffers)) return;
         for (std::size_t index = 0; index < item.call_arguments.size(); ++index) {
             const auto& argument = item.call_arguments[index];
             const auto& assignment = layout.call.arguments[index];
             if (argument.value && aggregates_.contains(argument.value->value)) {
-                if (!aggregate_argument(item, argument, assignment, argument_area, placements)) return;
+                if (!aggregate_argument(item, argument, assignment, argument_area, buffers, placements)) return;
                 continue;
             }
             if (assignment.indirect) {
@@ -5354,6 +5441,14 @@ private:
                 source = piece.location.kind == LocationKind::Register
                              ? extend_for_piece(*source, piece)
                              : promote(*source, piece);
+                if (item.must_tail && piece.location.kind == LocationKind::Register) {
+                    const auto physical = physical_register(piece.location.reg);
+                    if (physical && own.preserved_bits[*physical] && argument.value &&
+                        piece.value_bits <= own.preserved_bits[*physical] && forwarded_input(*argument.value, piece)) {
+                        placements.push_back({gpr(*physical, source->mode.bits), &piece});
+                        continue;
+                    }
+                }
                 placements.push_back({*source, &piece});
             }
         }
@@ -5367,6 +5462,10 @@ private:
                                       &piece});
             }
         }
+        if (item.must_tail && !result_addresses_.empty()) {
+            for (std::size_t index = 0; index < result_addresses_.size(); ++index)
+                placements.push_back({result_addresses_[index].first, &layout.results.front().pieces[index]});
+        }
         Instruction call;
         call.kind = machine::InstructionKind::Call;
         call.must_tail = item.must_tail;
@@ -5379,8 +5478,7 @@ private:
                 unsupported(item.location, "this variadic hidden register value");
                 return;
             }
-            if (item.must_tail && std::none_of(abi_->call_clobbers.begin(), abi_->call_clobbers.end(),
-                [&](const std::string& name) { return physical_register(name) == *physical; })) {
+            if (item.must_tail && own.preserved_bits[*physical]) {
                 unsupported(item.location,
                     "[[musttail]] calls that pass arguments in registers the caller preserves");
                 return;
@@ -5389,10 +5487,6 @@ private:
         }
         for (const auto& placement : placements) {
             if (placement.piece->location.kind != LocationKind::Stack) continue;
-            if (item.must_tail) {
-                unsupported(item.location, "[[musttail]] calls with stack arguments");
-                return;
-            }
             // A promoted piece fills its carrier.
             const auto bits = placement.piece->promotion != AbiExtensionKind::None
                                   ? placement.piece->carrier_bits
@@ -5436,18 +5530,14 @@ private:
             if (!physical) return;
             // The epilogue before a tail transfer restores the registers
             // the function's own ABI preserves.
-            if (item.must_tail &&
-                std::none_of(abi_->call_clobbers.begin(), abi_->call_clobbers.end(),
-                             [&](const std::string& name) {
-                                 return physical_register(name) == *physical;
-                             })) {
+            const auto destination = gpr(*physical, placement.source.mode.bits);
+            if (item.must_tail && own.preserved_bits[*physical] && placement.source != destination) {
                 unsupported(item.location,
                             "[[musttail]] calls that pass arguments in registers the caller "
                             "preserves");
                 return;
             }
-            const auto destination = gpr(*physical, placement.source.mode.bits);
-            move(destination, placement.source);
+            if (placement.source != destination) move(destination, placement.source);
             call.uses.push_back(destination);
         }
         for (const auto& [destination, source] : implicit) {

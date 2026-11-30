@@ -86,7 +86,7 @@ global u32 read() {
     return slot;
 }
 ")
-unsupported(tail_stack 6 25 "${prefix} \\[\\[musttail\\]\\] calls with stack arguments"
+unsupported(tail_stack 6 25 "${prefix} \\[\\[musttail\\]\\] calls with incompatible result channels or incoming stack space"
 "[[abi(\"aapcs64\"), noinline]] static u32 nine(in u32 a1, in u32 a2, in u32 a3, in u32 a4,
         in u32 a5, in u32 a6, in u32 a7, in u32 a8, in u32 a9) {
     return a1 + a9;
@@ -108,30 +108,15 @@ global u32 forward(in u32 x) {
     [[musttail]] return eighteen(x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x);
 }
 ")
-unsupported(tail_reference 8 25 "${prefix} \\[\\[musttail\\]\\] calls that pass records by reference"
-"struct big {
-    u64 words[3];
-};
+unsupported(tail_reference 8 25 "${prefix} \\[\\[musttail\\]\\] record copies without surviving caller storage"
+"struct big { u64 words[3]; };
 [[abi(\"aapcs64\"), noinline]] static u64 first(in struct big b) {
     return b.words[0];
 }
-[[abi(\"aapcs64\")]] global u64 forward(in struct big b) {
-    [[musttail]] return first(b);
-}
-")
-unsupported(tail_memory 12 25 "${prefix} \\[\\[musttail\\]\\] calls that return records in memory"
-"struct big {
-    u64 words[3];
-};
-[[abi(\"aapcs64\"), noinline]] static struct big make(in u64 x) {
+[[abi(\"aapcs64\")]] global u64 forward(in u64 x) {
     struct big b;
-    b.words[0] = x;
-    b.words[1] = x + 1u64;
-    b.words[2] = x + 2u64;
-    return b;
-}
-[[abi(\"aapcs64\")]] global struct big forward(in u64 x) {
-    [[musttail]] return make(x);
+    b.words[0] = x; b.words[1] = x; b.words[2] = x;
+    [[musttail]] return first(b);
 }
 ")
 
