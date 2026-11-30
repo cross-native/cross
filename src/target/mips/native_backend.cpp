@@ -9129,55 +9129,121 @@ private:
                              std::vector<std::optional<machine::StackSlotId>>& homes,
                              const auto& split_name,
                              std::span<const std::optional<machine::StackSlotId>> eviction_slots = {}) const {
+        if (versions.empty()) return;
         using Reg = machine::Register;
+        using Name = std::optional<Reg>;
+        struct Site {
+            std::size_t instruction;
+            Name definition;
+        };
+        struct BlockSites {
+            std::size_t block;
+            bool live_in = false;
+            Name last;
+            std::vector<Site> instructions;
+        };
+        struct Range {
+            std::uint32_t owner;
+            std::vector<BlockSites> blocks;
+        };
+        std::vector<Range> ranges;
+        ranges.reserve(versions.size());
+        std::vector<Range*> by_name(function.virtual_registers.size());
+        for (const auto& [owner, reloads] : versions) {
+            auto& range = ranges.emplace_back(Range{owner, {}});
+            by_name[owner] = &range;
+            for (auto reload : reloads) by_name[reload] = &range;
+        }
+        std::vector<machine::Instruction*> phis;
+        for (std::size_t b = 0; b < function.blocks.size(); ++b) {
+            auto& block = function.blocks[b];
+            const auto block_sites = [&](Range& range) -> BlockSites& {
+                if (range.blocks.empty() || range.blocks.back().block != b)
+                    range.blocks.push_back({b, false, {}, {}});
+                return range.blocks.back();
+            };
+            live.blocks[block.id.value].in.each([&](std::size_t id) {
+                if (auto* range = by_name[id]; range && range->owner == id)
+                    block_sites(*range).live_in = true;
+            });
+            for (std::size_t i = 0; i < block.instructions.size(); ++i) {
+                auto& insn = block.instructions[i];
+                const auto site = [&](BlockSites& sites) -> Site& {
+                    if (sites.instructions.empty() || sites.instructions.back().instruction != i)
+                        sites.instructions.push_back({i, {}});
+                    return sites.instructions.back();
+                };
+                const auto use = [&](Reg reg) {
+                    if (reg.kind != machine::RegisterKind::Virtual) return;
+                    if (auto* range = by_name[reg.id]; range && range->owner == reg.id)
+                        site(block_sites(*range));
+                };
+                if (phi_instruction(insn)) {
+                    phis.push_back(&insn);
+                } else {
+                    for (auto reg : insn.uses) use(reg);
+                    if (!eviction_slots.empty())
+                        for (auto reg : insn.live_across_call) use(reg);
+                }
+                for (const auto& operand : insn.operands)
+                    if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand))
+                        use(reg->value);
+                for (auto reg : insn.defs) {
+                    if (reg.kind != machine::RegisterKind::Virtual) continue;
+                    if (auto* range = by_name[reg.id]) {
+                        auto& sites = block_sites(*range);
+                        site(sites).definition = sites.last = reg;
+                    }
+                }
+            }
+        }
+
         // Each reload starts a new SSA range in the victim's original
         // register. At a join, merge only distinct reaching names. All
         // these names have the same location, so the PHI needs no move.
-        for (const auto& [owner, reloads] : versions) {
+        struct ReachingNames {
+            Name entry, out, merge;
+        };
+        std::vector<ReachingNames> reaching(function.blocks.size());
+        std::vector<std::vector<machine::Instruction>> joins(function.blocks.size());
+        for (const auto& [owner, blocks] : ranges) {
             const auto original_reg = Reg::virtual_register({owner}, function.virtual_registers[owner]);
-            using Name = std::optional<Reg>;
-            const auto blocks = function.blocks.size();
-            std::vector<Name> last(blocks), entry(blocks), out(blocks), merge(blocks);
-            const auto defines = [&](Reg r) {
-                return r.kind == machine::RegisterKind::Virtual &&
-                    (r.id == owner || reloads.contains(r.id));
-            };
-            for (const auto& block : function.blocks)
-                for (const auto& insn : block.instructions)
-                    for (const auto r : insn.defs)
-                        if (defines(r)) last[block.id.value] = r;
+            // Keep block order within each sweep. Blocks with neither a
+            // definition nor a live-in name always have empty output.
             bool progress;
             do {
                 progress = false;
-                for (const auto& block : function.blocks) {
-                    const auto b = block.id.value;
-                    Name in = merge[b];
-                    if (!in && live.blocks[b].in.contains(owner)) {
+                for (const auto& sites : blocks) {
+                    const auto& block = function.blocks[sites.block];
+                    auto& [entry, out, merge] = reaching[block.id.value];
+                    Name in = merge;
+                    if (!in && sites.live_in) {
                         for (const auto pred : block.predecessors) {
-                            const auto edge = out[pred.value];
+                            const auto edge = reaching[pred.value].out;
                             if (!edge) continue;
                             if (!in) in = edge;
-                            else if (edge != in) { in = merge[b] = split_name(original_reg); break; }
+                            else if (edge != in) { in = merge = split_name(original_reg); break; }
                         }
                     }
-                    entry[b] = in;
-                    const auto next = last[b] ? last[b] : in;
-                    if (out[b] != next) { out[b] = next; progress = true; }
+                    entry = in;
+                    const auto next = sites.last ? sites.last : in;
+                    if (out != next) { out = next; progress = true; }
                 }
             } while (progress);
-            for (auto& block : function.blocks) {
-                const auto b = block.id.value;
-                auto current = entry[b];
-                for (auto& insn : block.instructions) {
+            for (const auto& sites : blocks) {
+                auto& block = function.blocks[sites.block];
+                const auto& names = reaching[block.id.value];
+                auto current = names.entry;
+                for (const auto& site : sites.instructions) {
+                    auto& insn = block.instructions[site.instruction];
                     if (phi_instruction(insn)) {
-                        insn.uses.clear();
                         for (std::size_t j = 0; j + 1 < insn.operands.size(); j += 2) {
                             const auto from = std::get<machine::BlockOperand>(insn.operands[j]).target;
                             auto& value = std::get<machine::RegisterOperand>(insn.operands[j+1]).value;
-                            if (value == original_reg && out[from.value]) value = *out[from.value];
-                            if (std::ranges::find(insn.uses, value) == insn.uses.end()) insn.uses.push_back(value);
+                            if (value == original_reg && reaching[from.value].out)
+                                value = *reaching[from.value].out;
                         }
-                    } else if (current) {
+                    } else if (current && current != original_reg) {
                         std::ranges::replace(insn.uses, original_reg, *current);
                         for (auto& operand : insn.operands)
                             if (auto* item = std::get_if<machine::RegisterOperand>(&operand);
@@ -9200,19 +9266,37 @@ private:
                             function.stack_slots.push_back(std::move(slot));
                         }
                     }
-                    for (const auto def : insn.defs) if (defines(def)) current = def;
+                    if (site.definition) current = site.definition;
                 }
-                if (!merge[b]) continue;
+                if (!names.merge) continue;
                 auto phi = target_instruction(Opcode::Phi, block.location);
-                phi.defs = {*merge[b]};
+                phi.defs = {*names.merge};
                 for (const auto pred : block.predecessors) {
-                    const auto value = out[pred.value].value_or(original_reg);
+                    const auto value = reaching[pred.value].out.value_or(original_reg);
                     phi.operands.push_back(machine::BlockOperand{pred});
                     phi.operands.push_back(machine::RegisterOperand{value});
                     if (std::ranges::find(phi.uses, value) == phi.uses.end()) phi.uses.push_back(value);
                 }
-                block.instructions.insert(block.instructions.begin(), std::move(phi));
+                joins[sites.block].push_back(std::move(phi));
             }
+            for (const auto& sites : blocks)
+                reaching[function.blocks[sites.block].id.value] = {};
+        }
+        for (auto* phi : phis) {
+            phi->uses.clear();
+            for (std::size_t j = 1; j < phi->operands.size(); j += 2) {
+                const auto value = std::get<machine::RegisterOperand>(phi->operands[j]).value;
+                if (std::ranges::find(phi->uses, value) == phi->uses.end()) phi->uses.push_back(value);
+            }
+        }
+        // Each join mentions only its own range. Insert them together in
+        // reverse creation order, as with repeated insertion at the front.
+        for (std::size_t b = 0; b < joins.size(); ++b) {
+            auto& prefix = joins[b];
+            if (prefix.empty()) continue;
+            auto& code = function.blocks[b].instructions;
+            code.insert(code.begin(), std::make_move_iterator(prefix.rbegin()),
+                        std::make_move_iterator(prefix.rend()));
         }
     }
 
