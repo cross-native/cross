@@ -1179,7 +1179,7 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
                              const NaturalLoop& loop,
                              const DominatorTree& dominators,
                              const UseLists& uses, bool size_goal,
-                             const floating::Environment* load_scheduling) {
+                             const floating::Environment* load_scheduling, DominatingEdgeIndex& edges) {
     if (!loop.preheader || loop.latches.size() != 1 ||
         loop.header.value >= function.blocks.size()) {
         return false;
@@ -1365,23 +1365,23 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
     }
     if (states.empty() && !reload) return false;
 
-    std::vector<std::int8_t> dependency(function.values.size(), -1);
+    std::unordered_map<std::uint32_t, bool> dependency;
     const auto needs_clone = [&](auto&& self, ValueId id) -> bool {
         if (id.value >= function.values.size()) return true;
         if (id == reload || state_index.contains(id.value)) return true;
         const auto definition = uses.definition_block(id);
         if (!definition || *definition != header_id) return false;
-        auto& cached = dependency[id.value];
-        if (cached >= 0) return cached != 0;
-        cached = 0;
+        auto [it, inserted] = dependency.try_emplace(id.value, false);
+        if (!inserted) return it->second;
+        auto& cached = it->second;
         const auto& value = function.values[id.value];
         for (const auto operand : value.operands) {
             if (self(self, operand)) {
-                cached = 1;
+                cached = true;
                 break;
             }
         }
-        return cached != 0;
+        return cached;
     };
     // Advancing an address for the next load cannot fill that load's delay.
     // Keep pointer-walk tests in their existing loop and layout.
@@ -1468,7 +1468,7 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
         loop.blocks.contains(header_snapshot.terminator.successors[0].value);
     const bool entered = !reload && !first_test &&
         first_test_continues(function, hir_module, dominators, preheader_id, header_id,
-                             condition_id, !continue_on_true);
+                             condition_id, !continue_on_true, &edges);
     if (entered) {
         first_test = continue_on_true ? UInt128{1} : UInt128{};
         specializes = true;
@@ -2284,28 +2284,48 @@ bool factor_common_phi_tails(ManagedFunction& function,
 bool rotate_guarded_loops(ManagedFunction& function,
                           const hir::Module& hir_module, bool size_goal,
                           const floating::Environment* load_scheduling) {
-    bool changed = false;
-    // Each rotation rewires the latch and invalidates every CFG-derived
-    // analysis. Rebuild before considering another loop; the original block
-    // count is also a conservative progress bound for one invocation.
+    // A rotation preserves dominance: every entry still goes through the
+    // old header, and the new latch edges shortcut paths through it. Its
+    // new loop has a conditional latch and cannot itself rotate again.
     const auto budget = function.blocks.size();
-    for (std::size_t round = 0; round < budget; ++round) {
+    std::size_t rotations = 0;
+    while (rotations < budget) {
         const DominatorTree dominators(function);
         const LoopForest loops(function, dominators);
         const UseLists uses(function);
-        bool rotated = false;
+        DominatingEdgeIndex edges;
+        const auto before = rotations;
+        // Unreachable predecessors can carry reads without SSA dominance.
+        const bool reachable = std::all_of(function.blocks.begin(), function.blocks.end(),
+            [&](const auto& block) { return dominators.reachable(block.id); });
+        bool rejected = false;
+        std::optional<BlockId> previous_header, previous_exit;
         for (const auto& loop : loops.loops()) {
+            // Continue through independent loops in dominance order. An
+            // earlier loop cannot gain a use of a later header's values.
+            // Any new operands reaching the later loop are defined outside
+            // it. Both kinds of use-list query thus retain their answers.
+            const bool isolated = !loop.parent && loop.children.empty();
+            if (previous_header && (!isolated || !loop.preheader ||
+                !dominators.dominates(*previous_header, *loop.preheader) ||
+                !dominators.dominates(*previous_exit, *loop.preheader))) break;
             if (!rotate_one_guarded_loop(function, hir_module, loop, dominators, uses,
-                                         size_goal, load_scheduling)) {
+                                         size_goal, load_scheduling, edges)) {
+                if (previous_header) break;
+                rejected = true;
                 continue;
             }
-            changed = true;
-            rotated = true;
-            break;
+            ++rotations;
+            // Revisit earlier rejections and overlapping loops in their
+            // original priority order after an edit.
+            if (rejected || !isolated || !reachable || rotations == budget) break;
+            previous_header = loop.header;
+            for (const auto next : function.blocks[loop.header.value].terminator.successors)
+                if (!loop.blocks.contains(next.value)) previous_exit = next;
         }
-        if (!rotated) break;
+        if (before == rotations) break;
     }
-    return changed;
+    return rotations != 0;
 }
 
 bool eliminate_forwarding_blocks(ManagedFunction& function) {

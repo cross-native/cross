@@ -699,21 +699,21 @@ bool reducible_control_flow(const ManagedFunction& function,
 }
 
 LoopForest::LoopForest(const ManagedFunction& function,
-                       const DominatorTree& dominators) {
+                       const DominatorTree& dominators)
+    : innermost_(function.blocks.size()) {
+    std::vector<std::optional<std::size_t>> by_header(function.blocks.size());
     for (const auto& tail : function.blocks) {
         for (const auto header : tail.terminator.successors) {
             if (!dominators.dominates(header, tail.id)) continue;
-            auto found = std::find_if(
-                loops_.begin(), loops_.end(), [&](const NaturalLoop& loop) {
-                    return loop.header == header;
-                });
-            if (found == loops_.end()) {
+            auto& index = by_header[header.value];
+            if (!index) {
+                index = loops_.size();
                 NaturalLoop loop;
                 loop.header = header;
                 loops_.push_back(std::move(loop));
-                found = std::prev(loops_.end());
             }
-            found->latches.push_back(tail.id);
+            auto& loop = loops_[*index];
+            loop.latches.push_back(tail.id);
             std::unordered_set<std::uint32_t> members{
                 header.value, tail.id.value};
             std::vector<BlockId> work;
@@ -731,7 +731,7 @@ LoopForest::LoopForest(const ManagedFunction& function,
                     }
                 }
             }
-            found->blocks.insert(members.begin(), members.end());
+            loop.blocks.insert(members.begin(), members.end());
         }
     }
 
@@ -768,29 +768,27 @@ LoopForest::LoopForest(const ManagedFunction& function,
         }
     }
 
-    for (std::size_t child = 0; child < loops_.size(); ++child) {
-        std::optional<std::size_t> parent;
-        for (std::size_t candidate = 0; candidate < loops_.size();
-             ++candidate) {
-            if (!strict_subset(loops_[child].blocks,
-                               loops_[candidate].blocks)) {
-                continue;
-            }
-            if (!parent || loops_[candidate].blocks.size() <
-                               loops_[*parent].blocks.size()) {
-                parent = candidate;
-            }
+    for (std::size_t index = 0; index < loops_.size(); ++index)
+        by_header[loops_[index].header.value] = index;
+    // Parents are strict supersets, so visit possible parents smallest
+    // first and only consider children whose headers they contain.
+    for (std::size_t parent = 0; parent < loops_.size(); ++parent) {
+        for (const auto block : loops_[parent].blocks) {
+            if (!innermost_[block]) innermost_[block] = parent;
+            const auto child = by_header[block];
+            if (child && !loops_[*child].parent &&
+                strict_subset(loops_[*child].blocks, loops_[parent].blocks))
+                loops_[*child].parent = parent;
         }
-        loops_[child].parent = parent;
-        if (parent) loops_[*parent].children.push_back(child);
+    }
+    for (std::size_t child = 0; child < loops_.size(); ++child) {
+        if (const auto parent = loops_[child].parent)
+            loops_[*parent].children.push_back(child);
     }
 }
 
 std::optional<std::size_t> LoopForest::innermost_loop(BlockId block) const {
-    for (std::size_t index = 0; index < loops_.size(); ++index) {
-        if (loops_[index].blocks.contains(block.value)) return index;
-    }
-    return std::nullopt;
+    return block.value < innermost_.size() ? innermost_[block.value] : std::nullopt;
 }
 
 const UseLists& FunctionAnalysisManager::uses() {

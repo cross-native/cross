@@ -81,7 +81,34 @@ static u32 below_bound(in const u32 *words, in uptr bound) {
     return result;
 }
 
+// Each loop passes live values to the next, including across a zero-trip loop.
+[[runtime_only, noinline]]
+static u32 sequential(in u32 n, in u32 m) {
+    u32 sum = 3u32;
+    for (u32 i = 0; i < n; ++i) sum += i + m;
+    u32 middle = sum;
+    for (u32 i = 0; i < m; ++i) middle += i ^ sum;
+    u32 last = middle;
+    for (u32 i = 0; i < n; ++i) last += i + middle;
+    return last ^ sum;
+}
+
+[[runtime_only, noinline]]
+static u32 bounded_pair(in u32 first, in u32 second) {
+    u32 left = 1u32;
+    for (u32 i = 0; i < (first & 3u32); ++i) left += i + first;
+    u32 right = left;
+    for (u32 i = 0; i < (second & 3u32); ++i) right += left ^ i;
+    return right;
+}
+
 global i32 loop_rotation_entry() {
+    if (bounded_pair(3u32, 2u32) != 38u32 ||
+        bounded_pair(4u32, 3u32) != 5u32) return 7;
+    if (sequential(0u32, 0u32) != 0u32 ||
+        sequential(3u32, 0u32) != 29u32 ||
+        sequential(0u32, 2u32) != 11u32 ||
+        sequential(3u32, 2u32) != 155u32) return 6;
     u32 words[6];
     words[0] = 0u32;
     words[1] = 1u32;

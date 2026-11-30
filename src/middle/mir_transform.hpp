@@ -107,6 +107,11 @@ canonicalize_bitwise_operations(ManagedFunction& function,
 [[nodiscard]] bool thread_loop_latches(ManagedFunction& function,
                                        const hir::Module& module, unsigned limit);
 
+// Skips runs of dominators without a single conditional incoming edge.
+// Reuse while the idom paths used by the queries stay valid and edits
+// can only remove qualifying edges along those paths.
+using DominatingEdgeIndex = std::unordered_map<std::uint32_t, std::optional<BlockId>>;
+
 // The most passes through HEADER that a loop entered from PREHEADER makes,
 // when the bounds of its header phis decide its exit TEST (which leaves on
 // EXIT_ON_TRUE, in a block that every pass runs before LATCH) within
@@ -118,7 +123,8 @@ canonicalize_bitwise_operations(ManagedFunction& function,
 [[nodiscard]] std::optional<unsigned> range_bounded_passes(
     const ManagedFunction& function, const hir::Module& hir_module,
     const DominatorTree& dominators, BlockId preheader, BlockId header,
-    BlockId latch, ValueId test, bool exit_on_true, unsigned limit);
+    BlockId latch, ValueId test, bool exit_on_true, unsigned limit,
+    DominatingEdgeIndex& edges);
 
 // Whether a loop entered from PREHEADER passes its first exit TEST (which
 // leaves on EXIT_ON_TRUE): the branch edges that dominate PREHEADER, with
@@ -127,7 +133,8 @@ canonicalize_bitwise_operations(ManagedFunction& function,
                                         const hir::Module& hir_module,
                                         const DominatorTree& dominators,
                                         BlockId preheader, BlockId header,
-                                        ValueId test, bool exit_on_true);
+                                        ValueId test, bool exit_on_true,
+                                        DominatingEdgeIndex* edges = nullptr);
 
 // Lowers each bit intrinsic and rotation to the target's instructions or to
 // an inline sequence, whichever the subtarget's costs favor; afterwards the

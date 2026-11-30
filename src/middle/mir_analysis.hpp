@@ -424,6 +424,7 @@ public:
         BlockId block) const;
 
 private:
+    std::vector<std::optional<std::size_t>> innermost_;
     std::vector<NaturalLoop> loops_;
     std::vector<CanonicalLoop> canonical_loops_;
 };

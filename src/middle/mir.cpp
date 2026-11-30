@@ -12321,7 +12321,31 @@ private:
         }
         std::vector<BlockId> region;
         if (multiple) {
-            for (const auto& block : function_.blocks) region.push_back(block.id);
+            // An assignment can reach only successors of a store, up to
+            // the next lifetime boundary. Other blocks enter unassigned.
+            std::unordered_set<std::uint32_t> kills;
+            const auto add = [&](BlockId block) {
+                auto& index = region_index_[block.value];
+                if (index < region.size() && region[index] == block) return;
+                index = region.size();
+                region.push_back(block);
+            };
+            for (const auto& [block, values] : groups) {
+                for (auto it = values.rbegin(); it != values.rend(); ++it) {
+                    const auto kind = function_.values[it->value].kind;
+                    if (kind == ValueKind::Load) continue;
+                    if (kind == ValueKind::Store) add(BlockId{block});
+                    else kills.insert(block);
+                    break;
+                }
+            }
+            for (std::size_t i = 0; i < region.size(); ++i) {
+                if (kills.contains(region[i].value)) continue;
+                for (const auto next : function_.blocks[region[i].value].terminator.successors)
+                    add(next);
+            }
+            for (const auto& group : groups) add(BlockId{group.first});
+            std::sort(region.begin(), region.end(), [](BlockId a, BlockId b) { return a.value < b.value; });
         } else {
             if (store) {
                 if (!dominance_) dominance_.emplace(function_);
@@ -20061,6 +20085,7 @@ bool move_loop_invariants(ManagedFunction& function,
     std::optional<AccessAnalysis> analysis;
     std::optional<UseLists> uses;
     std::optional<BlockLiveness> liveness;
+    std::unordered_set<std::uint32_t> stale_liveness;
     std::optional<RegisterBudget> budget;
     // A guard costs a test where its loop is entered.
     const bool guards = options.optimize_for == OptimizationGoal::Speed;
@@ -20180,7 +20205,11 @@ bool move_loop_invariants(ManagedFunction& function,
             required = close(roots);
         } else if (!optional_roots.empty()) {
             if (!uses) uses.emplace(function);
-            if (!liveness) liveness = block_liveness(function);
+            if (!liveness || std::any_of(loop.blocks.begin(), loop.blocks.end(),
+                    [&](auto block) { return stale_liveness.contains(block); })) {
+                liveness = block_liveness(function);
+                stale_liveness.clear();
+            }
             const auto calls = loop_call_abis(function, hir_module, target, loop.blocks);
             // Toward CISC a spilled value is a memory operand, about as
             // cheap to use as a register: tolerate up to twice the colors.
@@ -20264,7 +20293,12 @@ bool move_loop_invariants(ManagedFunction& function,
         take(early);
         append_to_preheader(function, loop.preheader, loop.header, early);
         for (const auto id : early) definition_block[id.value] = loop.preheader;
-        liveness.reset();
+        // Moving definitions and their reads to the unique preheader only
+        // changes live-out sets between that preheader and their old sites.
+        if (liveness && !early.empty()) {
+            stale_liveness.insert(loop.preheader.value);
+            stale_liveness.insert(loop.blocks.begin(), loop.blocks.end());
+        }
         if (late.empty()) continue;
         const auto entry = guard_loop_entry(function, hir_module, environment, loop,
                                             *dominators);
@@ -21133,6 +21167,7 @@ bool count_passes_down(ManagedFunction& function,
         return id;
     };
     bool changed = false;
+    std::optional<UseLists> uses;
     for (const auto& loop : loops) {
         if (loop.header.value >= function.blocks.size() ||
             loop.preheader.value >= function.blocks.size()) {
@@ -21195,7 +21230,7 @@ bool count_passes_down(ManagedFunction& function,
         // Nothing but the test and the update reads the induction, nothing
         // but the induction reads the update, and only the header's branch
         // reads the test; values that nothing reads do not count.
-        const UseLists uses(function);
+        if (!uses) uses.emplace(function);
         const auto dead = [&](ValueId id) {
             std::vector<ValueId> pending{id};
             std::unordered_set<std::uint32_t> seen{id.value};
@@ -21206,7 +21241,7 @@ bool count_passes_down(ManagedFunction& function,
                 if (is_effectful_value(value) || value.kind == ValueKind::Phi) {
                     return false;
                 }
-                for (const auto& use : uses.uses(current)) {
+                for (const auto& use : uses->uses(current)) {
                     if (!use.user) return false;
                     if (seen.insert(use.user->value).second) {
                         pending.push_back(*use.user);
@@ -21219,7 +21254,7 @@ bool count_passes_down(ManagedFunction& function,
                                       std::initializer_list<ValueId> readers,
                                       bool branch) {
             std::size_t live = 0;
-            for (const auto& use : uses.uses(id)) {
+            for (const auto& use : uses->uses(id)) {
                 if (!use.user ? branch && use.kind == UseKind::Terminator
                               : std::find(readers.begin(), readers.end(),
                                           *use.user) != readers.end()) {
@@ -21292,6 +21327,7 @@ bool count_passes_down(ManagedFunction& function,
             counts_up ? BinaryOperation::Subtract : BinaryOperation::Add;
         step.operands = {induction_id, step_id};
         function.values[condition_id.value].operands = {induction_id, zero_id};
+        uses.reset();
         changed = true;
     }
     return changed;
@@ -21310,6 +21346,20 @@ void coalesce_equivalent_inductions(ManagedFunction& function,
         hir::TypeId type;
     };
     std::unordered_set<std::uint32_t> removed;
+    std::vector<unsigned> update_uses;
+    // Count the same operand, phi and branch reads in the sparse value table.
+    const auto count_reads = [&] {
+        update_uses.assign(function.values.size(), 0);
+        for (const auto& value : function.values) {
+            for (const auto operand : value.operands)
+                if (operand.value < update_uses.size()) ++update_uses[operand.value];
+            for (const auto& incoming : value.incoming)
+                if (incoming.value.value < update_uses.size()) ++update_uses[incoming.value.value];
+        }
+        for (const auto& block : function.blocks) {
+            if (block.terminator.value) ++update_uses[block.terminator.value->value];
+        }
+    };
     const auto definition_blocks = value_definition_blocks(function);
     for (const auto& loop : loops) {
         auto& header = function.blocks[loop.header.value];
@@ -21358,21 +21408,8 @@ void coalesce_equivalent_inductions(ManagedFunction& function,
             const auto& step = function.values[step_id->value];
             if (step.kind != ValueKind::ConstantInteger) continue;
 
-            unsigned update_uses{};
-            for (const auto& value : function.values) {
-                update_uses += static_cast<unsigned>(std::count(
-                    value.operands.begin(), value.operands.end(),
-                    *update_id));
-                update_uses += static_cast<unsigned>(std::count_if(
-                    value.incoming.begin(), value.incoming.end(),
-                    [&](const PhiIncoming& incoming) {
-                        return incoming.value == *update_id;
-                    }));
-            }
-            for (const auto& block : function.blocks) {
-                if (block.terminator.value == *update_id) ++update_uses;
-            }
-            if (update_uses != 1) continue;
+            if (update_uses.empty()) count_reads();
+            if (update_uses[update_id->value] != 1) continue;
 
             const Recurrence candidate{
                 id, *update_id,
@@ -21500,6 +21537,7 @@ void coalesce_equivalent_inductions(ManagedFunction& function,
                         values.insert(insertion, offset->update);
                         replace_value_uses(function, candidate.phi,
                                            offset->update);
+                        update_uses.clear();
                         removed.insert(candidate.phi.value);
                         removed.insert(candidate.update.value);
                         converted = true;
@@ -21537,6 +21575,7 @@ void coalesce_equivalent_inductions(ManagedFunction& function,
                     scaled.binary = BinaryOperation::Multiply;
                     scaled.operands = {unit->phi, factor_id};
                     scaled.incoming.clear();
+                    update_uses.clear();
                     removed.insert(candidate.update.value);
                     converted = true;
                     continue;
@@ -21552,6 +21591,7 @@ void coalesce_equivalent_inductions(ManagedFunction& function,
             phi.cast = CastOperation::Reinterpret;
             phi.operands = {equivalent->phi};
             phi.incoming.clear();
+            update_uses.clear();
             removed.insert(candidate.update.value);
             converted = true;
         }
@@ -22797,6 +22837,7 @@ bool reduce_affine_address_inductions(
                 selected[index] = weight > 100U ||
                     (weight == 100U && !target.cost_model.indexed_address);
             }
+            if (std::none_of(selected.begin(), selected.end(), [](bool take) { return take; })) continue;
             // Price setup once per entry and savings once per pass. Bounds
             // on the distance, including a masked distance, cap how much a
             // short loop can repay even if every possible pass runs.
@@ -23358,7 +23399,7 @@ std::vector<SharedMaskedInduction> find_shared_masked_inductions(
 
 std::optional<UnrollLoopPattern> find_unrollable_loop(
     const ManagedFunction& function, const hir::Module& hir_module,
-    const CanonicalLoop& loop) {
+    const CanonicalLoop& loop, const std::vector<std::optional<BlockId>>& definitions) {
     if (loop.blocks.size() < 2 ||
         std::any_of(function.labels.begin(), function.labels.end(),
                     [&](const ManagedLabel& label) {
@@ -23428,7 +23469,6 @@ std::optional<UnrollLoopPattern> find_unrollable_loop(
     if (!backedge || body_blocks.size() + 1U != loop.blocks.size()) {
         return std::nullopt;
     }
-    const auto definitions = value_definition_blocks(function);
     if (!definitions[bound.value] ||
         loop.blocks.contains(definitions[bound.value]->value)) {
         return std::nullopt;
@@ -24263,10 +24303,11 @@ void unroll_loops(ManagedFunction& function,
                   const CompilerOptions& options,
                   const Subtarget& subtarget,
                   std::span<const CanonicalLoop> loops) {
-    if (options.unroll_factor < 2) return;
+    if (options.unroll_factor < 2 || loops.empty()) return;
+    auto definitions = value_definition_blocks(function);
     for (const auto& loop : loops) {
         const auto pattern =
-            find_unrollable_loop(function, hir_module, loop);
+            find_unrollable_loop(function, hir_module, loop, definitions);
         if (!pattern) continue;
         const auto body_cost = pattern->body_values.size();
         if (body_cost == 0 || body_cost > 48) continue;
@@ -24320,8 +24361,9 @@ void unroll_loops(ManagedFunction& function,
                 : 2U;
         unsigned factor = std::min(preferred, options.unroll_factor);
         if (!options.unroll_register_pressure) {
-            (void)unroll_loop(function, *pattern, hir_module, factor,
-                              options.ivopts);
+            (void)unroll_loop(function, *pattern, hir_module, factor, options.ivopts);
+            // An abandoned in-place clone can already have appended values.
+            definitions = value_definition_blocks(function);
             continue;
         }
         // Cost the actual clones, including hoisted invariants and the
@@ -24337,6 +24379,7 @@ void unroll_loops(ManagedFunction& function,
             if (loop_pressure_fits(candidate, hir_module, subtarget, options,
                                    blocks, 0, false)) {
                 function = std::move(candidate);
+                definitions = value_definition_blocks(function);
                 break;
             }
         }
@@ -24847,7 +24890,7 @@ std::optional<CompletePeel> plan_complete_peel(
     const DominatorTree& dominators,
     const std::vector<std::optional<BlockId>>& definitions,
     const CanonicalLoop& loop, unsigned limit, unsigned times,
-    bool extent_bounds) {
+    bool extent_bounds, DominatingEdgeIndex& edges) {
     if (std::any_of(function.labels.begin(), function.labels.end(),
                     [&](const ManagedLabel& label) {
                         return loop.blocks.contains(label.block.value);
@@ -24866,9 +24909,11 @@ std::optional<CompletePeel> plan_complete_peel(
     bool calls = false;
     CompletePeel peel{loop.header, loop.preheader, latch, {}, {}, {}, 0, false, false, {}};
     bool floating_work = false;
-    for (const auto& block : function.blocks) {
-        if (!loop.blocks.contains(block.id.value)) continue;
-        peel.blocks.push_back(block.id);
+    for (const auto member : loop.blocks) peel.blocks.push_back(BlockId{member});
+    std::sort(peel.blocks.begin(), peel.blocks.end(),
+              [](BlockId a, BlockId b) { return a.value < b.value; });
+    for (const auto member : peel.blocks) {
+        const auto& block = function.blocks[member.value];
         if (block.terminator.kind != TerminatorKind::Branch &&
             block.terminator.kind != TerminatorKind::ConditionalBranch) {
             return std::nullopt;
@@ -24937,7 +24982,7 @@ std::optional<CompletePeel> plan_complete_peel(
         if (const auto ranged = range_bounded_passes(
                 function, hir_module, dominators, loop.preheader, loop.header,
                 latch, *terminator.value, exit_on_true,
-                passes ? *passes : most)) {
+                passes ? *passes : most, edges)) {
             passes = ranged;
         }
         if (!passes || (calls && *passes > 1U)) return std::nullopt;
@@ -25009,7 +25054,7 @@ template <typename MapBlock, typename MapEffect, typename MapValue,
           typename InLoop>
 void leave_bounded_peel(ManagedFunction& function,
                         const hir::Module& hir_module, const CompletePeel& peel,
-                        std::uint32_t block_base, unsigned copies,
+                        std::span<const BlockId> outside, unsigned copies,
                         MapBlock map_block, MapEffect map_effect,
                         MapValue map_value, InLoop in_loop) {
     const auto exiting_effect =
@@ -25092,12 +25137,8 @@ void leave_bounded_peel(ManagedFunction& function,
         left.emplace(id.value, result);
         return result;
     };
-    for (std::uint32_t index = 0; index < block_base; ++index) {
-        if (std::find(peel.blocks.begin(), peel.blocks.end(),
-                      BlockId{index}) != peel.blocks.end()) {
-            continue;
-        }
-        auto& block = function.blocks[index];
+    for (const auto id_block : outside) {
+        auto& block = function.blocks[id_block.value];
         const auto values = block.values;
         for (const auto id : values) {
             if (function.values[id.value].kind == ValueKind::Phi &&
@@ -25150,23 +25191,39 @@ void leave_bounded_peel(ManagedFunction& function,
     exit_values.insert(position, computed.begin(), computed.end());
 }
 
+// The new copies occupy their old header's position. Original block IDs
+// stay valid until all the disjoint replacements have been laid out.
+struct PeelLayout {
+    explicit PeelLayout(std::size_t blocks) : copies(blocks), removed(blocks) {}
+    std::vector<std::vector<BlockId>> copies;
+    std::vector<bool> removed;
+
+    std::vector<BlockId> order() const {
+        std::vector<BlockId> result;
+        for (std::uint32_t i = 0; i < copies.size(); ++i) {
+            result.insert(result.end(), copies[i].begin(), copies[i].end());
+            if (!removed[i]) result.push_back(BlockId{i});
+        }
+        for (std::uint32_t i = 0; i < removed.size(); ++i)
+            if (removed[i]) result.push_back(BlockId{i});
+        return result;
+    }
+};
+
 // Replaces the loop with one copy per pass through its header, in order.
 // Each copy starts with the values its header phis take in that pass; the
 // exit test leaves only in the last copy, whose values the code after the
 // loop reads. A bounded loop's copies keep their exit tests, and its last
 // copy leaves without one.
 std::pair<unsigned, unsigned> peel_completely(ManagedFunction& function,
-                     const hir::Module& hir_module, const CompletePeel& peel) {
+                     const hir::Module& hir_module, const CompletePeel& peel,
+                     PeelLayout* batch = nullptr, const UseLists* uses = nullptr) {
     const unsigned copies = peel.backedges + 1U;
     const unsigned last = peel.backedges;
     const auto block_base = static_cast<std::uint32_t>(function.blocks.size());
     const auto value_base = static_cast<std::uint32_t>(function.values.size());
     const auto effect_base = static_cast<std::uint32_t>(function.effects.size());
-    constexpr std::uint32_t none = std::numeric_limits<std::uint32_t>::max();
-    std::vector<std::uint32_t> block_index(block_base, none);
-    std::vector<std::uint32_t> member_index(value_base, none);
-    std::vector<std::uint32_t> phi_index(value_base, none);
-    std::vector<std::uint32_t> effect_index(effect_base, none);
+    std::unordered_map<std::uint32_t, std::uint32_t> block_index, member_index, phi_index, effect_index;
     std::vector<ValueId> members;
     std::vector<ValueId> header_phis;
     std::vector<EffectId> effects;
@@ -25200,10 +25257,10 @@ std::pair<unsigned, unsigned> peel_completely(ManagedFunction& function,
     const auto effect_count = static_cast<std::uint32_t>(effects.size());
     std::vector<std::vector<ValueId>> starts(copies);
     const auto map_value = [&](ValueId id, unsigned copy) {
-        if (id.value < value_base && phi_index[id.value] != none) {
+        if (phi_index.contains(id.value)) {
             return starts[copy][phi_index[id.value]];
         }
-        if (id.value < value_base && member_index[id.value] != none) {
+        if (member_index.contains(id.value)) {
             return ValueId{value_base + copy * member_count +
                            member_index[id.value]};
         }
@@ -25213,7 +25270,7 @@ std::pair<unsigned, unsigned> peel_completely(ManagedFunction& function,
         return BlockId{block_base + copy * block_count + block_index[id.value]};
     };
     const auto map_effect = [&](EffectId id, unsigned copy) {
-        if (id.value < effect_base && effect_index[id.value] != none) {
+        if (effect_index.contains(id.value)) {
             return EffectId{effect_base + copy * effect_count +
                             effect_index[id.value]};
         }
@@ -25236,8 +25293,6 @@ std::pair<unsigned, unsigned> peel_completely(ManagedFunction& function,
     const auto header_effect = function.blocks[peel.header.value].effect;
     const auto exiting_effect =
         function.blocks[peel.exiting.value].terminator.effect;
-    function.values.reserve(value_base + copies * member_count);
-    function.effects.reserve(effect_base + copies * effect_count);
     for (unsigned copy = 0; copy < copies; ++copy) {
         for (const auto member : members) {
             auto clone = function.values[member.value];
@@ -25294,7 +25349,7 @@ std::pair<unsigned, unsigned> peel_completely(ManagedFunction& function,
             block.id = map_block(source_id, copy);
             block.location = source.location;
             for (const auto id : source.values) {
-                if (phi_index[id.value] == none) {
+                if (!phi_index.contains(id.value)) {
                     block.values.push_back(map_value(id, copy));
                 }
             }
@@ -25318,7 +25373,7 @@ std::pair<unsigned, unsigned> peel_completely(ManagedFunction& function,
             }
             // The successor of a pass is the next pass's header.
             const auto successor = [&](BlockId id) {
-                if (block_index[id.value] == none) return id;
+                if (!block_index.contains(id.value)) return id;
                 return id == peel.header ? map_block(id, copy + 1U)
                                          : map_block(id, copy);
             };
@@ -25367,19 +25422,36 @@ std::pair<unsigned, unsigned> peel_completely(ManagedFunction& function,
     }
     if (!peel.bounded && !peel.early) {
         for (auto& binding : function.debug_bindings) {
-            if (binding.block.value < block_base && block_index[binding.block.value] == none && binding.value)
+            if (binding.block.value < block_base && !block_index.contains(binding.block.value) && binding.value)
                 binding.value = map_value(*binding.value, last);
         }
     }
     const auto last_exiting = map_block(peel.exiting, last);
     auto& exit = function.blocks[peel.exit.value];
+    // Visit external readers in block order, including the exit's edge
+    // phis even if they only carry values defined outside the loop.
+    std::vector<BlockId> outside{peel.exit};
+    if (uses) {
+        const auto readers = [&](ValueId id) {
+            for (const auto& use : uses->uses(id)) {
+                const auto owner = use.user ? *uses->definition_block(*use.user) : use.block;
+                if (!block_index.contains(owner.value)) outside.push_back(owner);
+            }
+        };
+        for (const auto id : members) readers(id);
+        for (const auto id : header_phis) readers(id);
+        std::sort(outside.begin(), outside.end(), [](BlockId a, BlockId b) { return a.value < b.value; });
+        outside.erase(std::unique(outside.begin(), outside.end()), outside.end());
+    } else {
+        outside.clear();
+        for (std::uint32_t i = 0; i < block_base; ++i)
+            if (!block_index.contains(i)) outside.push_back(BlockId{i});
+    }
     if (peel.bounded) {
         leave_bounded_peel(
-            function, hir_module, peel, block_base, copies, map_block,
+            function, hir_module, peel, outside, copies, map_block,
             map_effect, map_value, [&](ValueId id) {
-                return id.value < value_base &&
-                       (phi_index[id.value] != none ||
-                        member_index[id.value] != none);
+                return phi_index.contains(id.value) || member_index.contains(id.value);
             });
     }
     std::replace(exit.predecessors.begin(), exit.predecessors.end(),
@@ -25390,10 +25462,9 @@ std::pair<unsigned, unsigned> peel_completely(ManagedFunction& function,
         incoming.effect = map_effect(exiting_effect, last);
     }
     // Code after the loop reads the values of the last pass.
-    for (std::uint32_t index = 0; index < block_base && !peel.bounded;
-         ++index) {
-        if (block_index[index] != none) continue;
-        auto& block = function.blocks[index];
+    for (const auto owner : outside) {
+        if (peel.bounded) break;
+        auto& block = function.blocks[owner.value];
         for (const auto id : block.values) {
             auto& value = function.values[id.value];
             for (auto& operand : value.operands) operand = map_value(operand, last);
@@ -25440,16 +25511,16 @@ std::pair<unsigned, unsigned> peel_completely(ManagedFunction& function,
     }
 
     // Lay the passes out where the loop was; the loop itself is unreachable.
-    std::vector<BlockId> order;
-    order.reserve(block_base + blocks.size());
-    for (std::uint32_t index = 0; index < block_base; ++index) {
-        if (BlockId{index} == peel.header) {
-            for (const auto& block : blocks) order.push_back(block.id);
-        }
-        if (block_index[index] == none) order.push_back(BlockId{index});
+    std::optional<PeelLayout> single;
+    if (!batch) single.emplace(block_base);
+    auto& layout = batch ? *batch : *single;
+    for (const auto id : peel.blocks) layout.removed[id.value] = true;
+    for (auto& block : blocks) {
+        layout.copies[peel.header.value].push_back(block.id);
+        function.blocks.push_back(std::move(block));
     }
-    for (const auto id : peel.blocks) order.push_back(id);
-    for (auto& block : blocks) function.blocks.push_back(std::move(block));
+    if (batch) return {};
+    const auto order = layout.order();
     std::pair<unsigned, unsigned> region{};
     if (peel.early) {
         const auto live = reachable_blocks(function, {}, {}, true);
@@ -25560,8 +25631,7 @@ bool try_early_peel(ManagedFunction& function, const hir::Module& module,
     return true;
 }
 
-// Completely peels loops, innermost first, while one qualifies. Peeling
-// replaces a loop's blocks, so every peel starts from a fresh loop forest.
+// Completely peels loops in the loop forest's innermost-first order.
 bool peel_loops_completely(ManagedFunction& function,
                            const hir::Module& hir_module,
                            const Subtarget& subtarget,
@@ -25572,27 +25642,80 @@ bool peel_loops_completely(ManagedFunction& function,
     while (true) {
         const DominatorTree dominators(function);
         const LoopForest forest(function, dominators);
-        const auto definitions = value_definition_blocks(function);
-        std::optional<CompletePeel> peel;
-        for (const auto& loop : forest.canonical_loops()) {
-            peel = plan_complete_peel(
+        auto definitions = value_definition_blocks(function);
+        const auto& loops = forest.canonical_loops();
+        DominatingEdgeIndex edges;
+        std::optional<PeelLayout> batch;
+        std::optional<UseLists> uses;
+        std::optional<BlockId> previous_header, previous_exit;
+        bool edited = false;
+        for (const auto& loop : loops) {
+            if (batch && (!dominators.dominates(*previous_header, loop.preheader) ||
+                          !dominators.dominates(*previous_exit, loop.preheader))) break;
+            auto peel = plan_complete_peel(
                 function, hir_module, subtarget.target(), options.floating_environment,
                 objects, options.tree_ccp, dominators, definitions, loop,
                 options.peel_limit, options.peel_times,
-                options.loop_bounds_from_extents);
-            if (peel && peel->early &&
-                !try_early_peel(function, hir_module, subtarget, options, loop, dominators, *peel, byte_pointers))
-                peel.reset();
-            if (peel) break;
+                options.loop_bounds_from_extents, edges);
+            if (!peel) {
+                if (batch) break;
+                continue;
+            }
+            // A top-tested, single-exit chain leaves no cycle in its copies.
+            // On paths to later loops, its exit's dominator is now the first
+            // copy of the old header (or its last straight-line copy). None
+            // of the intervening edges supplies a conditional range fact.
+            // The original idom chain gives exactly those facts: the exit
+            // has its new predecessors and the detached header only its
+            // unconditional latch. No copied phi has a backedge.
+            const auto inner = forest.innermost_loop(loop.header);
+            const bool linear = !peel->early && !peel->dedicate_exit &&
+                peel->exiting == loop.header && peel->latch != loop.header && inner && !forest.loops()[*inner].parent &&
+                function.blocks[peel->exit.value].predecessors.size() == 1 &&
+                std::all_of(peel->blocks.begin(), peel->blocks.end(), [&](BlockId id) {
+                    return id == loop.header ||
+                        (function.blocks[id.value].terminator.kind == TerminatorKind::Branch &&
+                         function.blocks[id.value].predecessors.size() == 1);
+                });
+            if (!batch && linear && &loop == &loops.front() && loops.size() > 1 &&
+                function.debug_bindings.empty() &&
+                std::all_of(function.blocks.begin(), function.blocks.end(),
+                            [&](const auto& block) { return dominators.reachable(block.id); })) {
+                batch.emplace(function.blocks.size());
+                uses.emplace(function);
+            }
+            if (batch) {
+                if (!linear) break;
+                peel_completely(function, hir_module, *peel, &*batch, &*uses);
+                definitions.resize(function.values.size());
+                const auto define = [&](BlockId block) {
+                    for (const auto id : function.blocks[block.value].values)
+                        definitions[id.value] = block;
+                };
+                define(peel->exit);
+                for (const auto block : batch->copies[loop.header.value]) define(block);
+                previous_header = loop.header;
+                previous_exit = peel->exit;
+                edited = true;
+                continue;
+            }
+            if (peel->early) {
+                if (!try_early_peel(function, hir_module, subtarget, options, loop,
+                                    dominators, *peel, byte_pointers)) continue;
+            } else if (peel->dedicate_exit) {
+                split_edge(function, peel->exiting, peel->exit);
+            } else {
+                peel_completely(function, hir_module, *peel);
+            }
+            edited = true;
+            break;
         }
-        if (!peel) return changed;
+        if (!edited) return changed;
+        if (batch) {
+            reorder_blocks(function, batch->order());
+            eliminate_unreachable_blocks(function);
+        }
         changed = true;
-        if (peel->early) continue;
-        if (peel->dedicate_exit) {
-            split_edge(function, peel->exiting, peel->exit);
-            continue;
-        }
-        peel_completely(function, hir_module, *peel);
     }
 }
 
@@ -26235,6 +26358,7 @@ bool rebalance_recurrence_expressions(
     const auto balance = std::min(options.risc_cisc_balance, 100U);
     if ((100U - balance) + 3U * balance <=
         3U * (100U - balance) + balance) return false;
+    std::optional<UseLists> use_lists;
     bool changed = false;
     for (const auto& loop : loops) {
         const auto header_values = function.blocks[loop.header.value].values;
@@ -26248,16 +26372,15 @@ bool rebalance_recurrence_expressions(
             for (std::size_t edge = 0; edge < phi.incoming.size(); ++edge) {
                 const auto incoming = phi.incoming[edge];
                 if (!loop.blocks.contains(incoming.predecessor.value)) continue;
-                const UseLists initial_uses(function);
+                if (!use_lists) use_lists.emplace(function);
                 const auto initial_path = recurrence_path_values(
-                    function, loop, phi_id, incoming.value, initial_uses);
+                    function, loop, phi_id, incoming.value, *use_lists);
+                std::vector<std::uint32_t> members(loop.blocks.begin(), loop.blocks.end());
+                std::sort(members.begin(), members.end());
                 std::vector<ValueId> roots;
-                for (const auto& block : function.blocks) {
-                    if (loop.blocks.contains(block.id.value)) {
-                        for (const auto id : block.values) {
-                            if (initial_path.contains(id.value)) roots.push_back(id);
-                        }
-                    }
+                for (const auto block : members) {
+                    for (const auto id : function.blocks[block].values)
+                        if (initial_path.contains(id.value)) roots.push_back(id);
                 }
                 for (const auto root : roots) {
                     const auto source = function.values[root.value];
@@ -26267,7 +26390,8 @@ bool rebalance_recurrence_expressions(
                         type_bits(hir_module, source.type) != bits ||
                         (!unsigned_integer_type(hir_module, source.type) &&
                          !options.wrapv)) continue;
-                    const UseLists uses(function);
+                    if (!use_lists) use_lists.emplace(function);
+                    const auto& uses = *use_lists;
                     const auto root_block = *uses.definition_block(root);
                     const auto path = recurrence_path_values(
                         function, loop, phi_id, incoming.value, uses);
@@ -26446,6 +26570,7 @@ bool rebalance_recurrence_expressions(
                     auto& values = function.blocks[root_block.value].values;
                     const auto position = std::find(values.begin(), values.end(), root);
                     values.insert(position, added.begin(), added.end());
+                    use_lists.reset();
                     changed = true;
                 }
             }

@@ -1086,16 +1086,29 @@ std::optional<std::pair<ValueId, bool>> edge_fact(
 // nearest eight count, so that a chain of tests costs linear time.
 void assume_dominating_edges(RangeContext& context,
                              const ManagedFunction& function,
-                             const DominatorTree& dominators, BlockId block) {
+                             const DominatorTree& dominators, BlockId block,
+                             DominatingEdgeIndex* edges = nullptr) {
     std::vector<std::pair<ValueId, bool>> facts;
-    for (std::optional<BlockId> at = block; at && facts.size() < 8;
-         at = dominators.immediate_dominator(*at)) {
+    std::vector<BlockId> skipped;
+    std::optional<BlockId> at = block;
+    while (at && facts.size() < 8) {
         const auto& predecessors = function.blocks[at->value].predecessors;
-        if (predecessors.size() != 1) continue;
-        if (const auto fact = edge_fact(function, predecessors.front(), *at)) {
+        const auto fact = predecessors.size() == 1
+            ? edge_fact(function, predecessors.front(), *at) : std::nullopt;
+        if (fact) {
             facts.push_back(*fact);
+            for (const auto id : skipped) (*edges)[id.value] = at;
+            skipped.clear();
+        } else if (edges) {
+            skipped.push_back(*at);
+            if (const auto next = edges->find(at->value); next != edges->end()) {
+                at = next->second;
+                continue;
+            }
         }
+        at = dominators.immediate_dominator(*at);
     }
+    for (const auto id : skipped) (*edges)[id.value] = std::nullopt;
     for (auto fact = facts.rbegin(); fact != facts.rend(); ++fact) {
         context.assume(fact->first, fact->second);
     }
@@ -1907,7 +1920,8 @@ bool thread_loop_latches(ManagedFunction& function, const hir::Module& module,
 std::optional<unsigned> range_bounded_passes(
     const ManagedFunction& function, const hir::Module& hir_module,
     const DominatorTree& dominators, BlockId preheader, BlockId header,
-    BlockId latch, ValueId test, bool exit_on_true, unsigned limit) {
+    BlockId latch, ValueId test, bool exit_on_true, unsigned limit,
+    DominatingEdgeIndex& edges) {
     // Each header phi with the value it enters with and the one the latch
     // passes back.
     struct Recurrence {
@@ -1932,7 +1946,7 @@ std::optional<unsigned> range_bounded_passes(
     std::vector<std::pair<ValueId, Bounds>> bounds;
     {
         RangeContext context(function, hir_module, dominators);
-        assume_dominating_edges(context, function, dominators, preheader);
+        assume_dominating_edges(context, function, dominators, preheader, &edges);
         for (const auto& recurrence : recurrences) {
             if (const auto entered = context.bounds(recurrence.entry)) {
                 bounds.emplace_back(recurrence.phi, *entered);
@@ -1962,9 +1976,10 @@ std::optional<unsigned> range_bounded_passes(
 bool first_test_continues(const ManagedFunction& function,
                           const hir::Module& hir_module,
                           const DominatorTree& dominators, BlockId preheader,
-                          BlockId header, ValueId test, bool exit_on_true) {
+                          BlockId header, ValueId test, bool exit_on_true,
+                          DominatingEdgeIndex* edges) {
     RangeContext context(function, hir_module, dominators);
-    assume_dominating_edges(context, function, dominators, preheader);
+    assume_dominating_edges(context, function, dominators, preheader, edges);
     for (const auto id : function.blocks[header.value].values) {
         const auto& value = function.values[id.value];
         if (value.kind != ValueKind::Phi) continue;
