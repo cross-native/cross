@@ -10,7 +10,7 @@ global f64 bad(in f64 x) { return $::copysign(x); }
 #elif defined(EVALUATED)
 $::static_assert($::fmax(1.0f32, 2.0) == 2.0, "mixed operand types");
 #elif defined(BINARY128)
-global f128 bad(in f128 x, in f128 y) { return $::fmax(x, y); }
+global f128 bad(in f128 x) { return $::sqrt(x); }
 #else
 global f64 bad(in f64 x) { return $::sqrt(x); }
 #endif
