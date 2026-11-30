@@ -1468,7 +1468,7 @@ std::optional<std::string_view> manual_endpoint(const hir::Parameter& parameter,
 // parameter `index` instead of storing it through the channel.
 std::optional<std::string_view> planned_output(const hir::Function& entity,
                                                std::size_t index) {
-    if (index < entity.parameters.size()) {
+    if (entity.naked && index < entity.parameters.size()) {
         if (const auto endpoint = manual_endpoint(entity.parameters[index], true))
             return endpoint;
     }
@@ -1477,13 +1477,6 @@ std::optional<std::string_view> planned_output(const hir::Function& entity,
         return std::nullopt;
     }
     return std::string_view{entity.dynamic_outputs[index]};
-}
-
-std::optional<std::string_view> call_output(const hir::FunctionSignature& signature,
-    const hir::Function* callee, std::size_t index) {
-    if (callee) return planned_output(*callee, index);
-    return index < signature.parameters.size() ? manual_endpoint(signature.parameters[index], true)
-                                                : std::nullopt;
 }
 
 // Whether a planned function does not read its parameter `index`, which
@@ -1618,7 +1611,7 @@ void unpreserve_planned(const hir::Function& entity, const native::RegisterFile&
     }
 }
 
-std::optional<SignatureLayout> classify_managed_interface(
+std::optional<ManagedSignatureLayout> classify_managed_interface(
     const hir::Module& module, const hir::Function& entity,
     const Subtarget& subtarget, const AbiEntry& abi) {
     if (!entity.naked && hir::manual_interface(entity)) {
@@ -1646,7 +1639,7 @@ std::optional<SignatureLayout> classify_managed_interface(
         : classify_signature(abi, arguments, results, subtarget.enabled_features());
     if (!classified) return std::nullopt;
     apply_dynamic_plan(module, entity, classified.layout);
-    return std::move(classified.layout);
+    return ManagedSignatureLayout{std::move(classified.layout), {}};
 }
 
 bool managed_fully_custom(const hir::Module& module, const hir::Function& entity) {
@@ -1758,71 +1751,206 @@ RegisterUnits manual_writes(const Subtarget& subtarget, const hir::Module& modul
     return writable;
 }
 
-// Classify all parameters first, including the channels replaced by direct
-// outputs. A fixed endpoint leaves later automatic positions unchanged.
-bool overlay_register_locations(const hir::Module& module, const Subtarget& subtarget,
-    const AbiEntry& abi, const hir::FunctionSignature& signature, SignatureLayout& layout,
+bool named_endpoint(const std::optional<std::string>& spelling) {
+    return spelling && *spelling != "auto";
+}
+
+bool stack_endpoint(std::string_view name) {
+    return name == "stack" || name.starts_with("stack+");
+}
+
+std::optional<ValuePiece> addressed_endpoint(const Subtarget& subtarget, const AbiEntry& abi,
+                                            const AbiValue& value, std::string_view name) {
+    auto piece = scalar_endpoint(subtarget, AbiValue{ScalarMode::pointer(
+        static_cast<std::uint16_t>(abi.address_bits))}, name);
+    if (piece) piece->indirect_value_bits = value.mode.bits;
+    return piece;
+}
+
+// Overlay after classification so fixed placements never compact the model's
+// argument cursors. Memory slots reserve bytes, register channels reserve
+// physical units, and each register phase has its own occupancy.
+bool overlay_manual_locations(const hir::Module& module, const Subtarget& subtarget,
+    const AbiEntry& abi, const hir::FunctionSignature& signature, ManagedSignatureLayout& layout,
     Diagnostics* diagnostics, SourceLocation location) {
     const auto fail = [&](SourceLocation at, std::string_view message) {
         if (diagnostics) diagnostics->error(at, std::string(message));
         return false;
     };
+
+    using Range = std::pair<std::size_t, std::size_t>;
+    std::vector<Range> stack;
+    auto& call = layout.call;
+    const auto base = call.argument_stack_base_size;
+    const auto reserve_automatic = [&](const auto& assignment) {
+        for (const auto& piece : assignment.pieces) {
+            if (piece.location.kind != LocationKind::Stack) continue;
+            const auto begin = piece.location.stack_offset;
+            stack.emplace_back(begin, begin + (piece.carrier_bits + 7U) / 8U);
+        }
+    };
+    struct Slot {
+        std::string_view name;
+        std::size_t size;
+        std::size_t alignment;
+        SourceLocation location;
+        std::size_t offset{};
+    };
+    std::vector<Slot> slots;
+    const auto add_stack = [&](std::string_view name, const AbiValue& value, SourceLocation at) {
+        if (stack_endpoint(name))
+            slots.push_back({name, (value.mode.bits + 7U) / 8U,
+                             std::max(1U, (value.alignment_bits + 7U) / 8U), at});
+    };
+    for (std::size_t index = 0; index < signature.parameters.size(); ++index) {
+        const auto& parameter = signature.parameters[index];
+        if (!named_endpoint(parameter.physical_location)) {
+            reserve_automatic(call.arguments[index]);
+            if (parameter.mode != ParameterMode::In &&
+                (is_aggregate(module, parameter.type) ||
+                 (!is_floating(module, parameter.type) &&
+                  type_bits(module, parameter.type) > subtarget.selected_integer_bits())))
+                return fail(parameter.location, "automatic MIPS output channel in a manual interface requires a native scalar");
+            continue;
+        }
+        const auto value = abi_value_for(module, parameter.type, subtarget.target(), abi);
+        const auto input = manual_endpoint(parameter, false);
+        const auto output = manual_endpoint(parameter, true);
+        if (input) add_stack(*input, value, parameter.location);
+        const bool shared = input && output && *input == *output &&
+            (input->starts_with("stack+") || parameter.physical_location->find("=>") == std::string::npos);
+        if (output && !shared) add_stack(*output, value, parameter.location);
+    }
+    for (const auto& result : layout.results) {
+        if (named_endpoint(signature.result_location))
+            add_stack(*signature.result_location, result.value, location);
+        else
+            reserve_automatic(result);
+    }
+    if (!slots.empty() && signature.stack_cleanup == "callee")
+        return fail(location, "MIPS manual stack endpoints require caller stack cleanup");
+
+    const auto align = [](std::size_t value, std::size_t alignment) {
+        return (value + alignment - 1) / alignment * alignment;
+    };
+    for (const bool fixed : {true, false}) {
+        for (auto& slot : slots) {
+            if ((slot.name != "stack") != fixed) continue;
+            auto offset = align(base, slot.alignment);
+            if (fixed) {
+                const auto digits = slot.name.substr(6);
+                std::size_t relative{};
+                const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), relative);
+                if (parsed.ec != std::errc{} || parsed.ptr != digits.data() + digits.size() ||
+                    relative > std::numeric_limits<std::int32_t>::max() - base)
+                    return fail(slot.location, "invalid MIPS manual stack endpoint offset");
+                offset = base + relative;
+                if (offset % slot.alignment)
+                    return fail(slot.location, "MIPS manual stack endpoint offset is not naturally aligned");
+            }
+            for (;;) {
+                if (!slot.size || offset > std::numeric_limits<std::int32_t>::max() - slot.size ||
+                    align(offset + slot.size, std::max(call.outgoing_area_alignment, slot.alignment)) >
+                        std::numeric_limits<std::int32_t>::max())
+                    return fail(slot.location, "MIPS manual stack endpoint range overflows");
+                const auto end = offset + slot.size;
+                const auto collision = std::ranges::find_if(stack, [&](Range range) {
+                    return offset < range.second && range.first < end;
+                });
+                if (collision == stack.end()) {
+                    stack.emplace_back(offset, end);
+                    slot.offset = offset;
+                    call.used_stack_size = std::max(call.used_stack_size, end);
+                    call.outgoing_area_alignment = std::max(call.outgoing_area_alignment, slot.alignment);
+                    break;
+                }
+                if (fixed) return fail(slot.location, "overlapping MIPS manual stack endpoints");
+                offset = align(collision->second, slot.alignment);
+            }
+        }
+    }
+    if (!slots.empty())
+        call.outgoing_area_size = align(call.used_stack_size, call.outgoing_area_alignment);
+
+    std::size_t next_slot = 0;
+    const auto place = [&](std::string_view name, const AbiValue& value) -> std::optional<ValuePiece> {
+        if (stack_endpoint(name)) {
+            return ValuePiece{{LocationKind::Stack, {}, slots[next_slot++].offset}, 0,
+                              value.mode.bits, value.mode.bits};
+        }
+        if (name.starts_with('*')) return addressed_endpoint(subtarget, abi, value, name.substr(1));
+        return scalar_endpoint(subtarget, value, name);
+    };
     RegisterUnits inputs, outputs, writable;
     for (const auto& name : abi.call_clobbers) writable |= endpoint_units(subtarget, name, 32);
     for (const auto& name : abi.call_preserved_views) writable &= ~endpoint_units(subtarget, name, 32);
     for (const auto& name : signature.clobbers) writable |= endpoint_units(subtarget, name, 32);
-    const auto occupy = [&](const ValuePiece& piece, RegisterUnits& occupied) {
+    const auto occupy = [&](const ValuePiece& piece, bool input, bool manual, SourceLocation at) {
         const auto units = endpoint_units(subtarget, piece.location.reg, piece.carrier_bits);
-        const bool available = (occupied & units).none();
-        occupied |= units;
-        return available;
-    };
-    const auto output = [&](const ValuePiece& piece, SourceLocation at) {
-        if ((endpoint_units(subtarget, piece.location.reg, piece.carrier_bits) & ~writable).any())
+        auto& occupied = input ? inputs : outputs;
+        if ((occupied & units).any())
+            return fail(at, input ? "overlapping MIPS input registers" : "overlapping MIPS output registers");
+        if (!input && manual && (units & ~writable).any())
             return fail(at, "manual MIPS output register is preserved by the selected ABI");
+        occupied |= units;
         return true;
     };
+
+    layout.manual_outputs.resize(signature.parameters.size());
+    for (std::size_t index = 0; index < signature.parameters.size(); ++index) {
+        const auto& parameter = signature.parameters[index];
+        auto& argument = call.arguments[index];
+        if (named_endpoint(parameter.physical_location)) {
+            argument.value = abi_value_for(module, parameter.type, subtarget.target(), abi);
+            argument.indirect = false;
+            argument.pieces.clear();
+            argument.shadows.clear();
+            argument.stack_size = argument.stack_alignment = 0;
+            const auto input = manual_endpoint(parameter, false);
+            const auto output = manual_endpoint(parameter, true);
+            if (input) {
+                const auto piece = place(*input, argument.value);
+                if (!piece) return fail(parameter.location, "manual MIPS input requires a compatible location");
+                argument.pieces = {*piece};
+                argument.indirect = piece->indirect_value_bits != 0;
+                if (piece->location.kind == LocationKind::Stack) {
+                    argument.stack_size = (piece->carrier_bits + 7U) / 8U;
+                    argument.stack_alignment = slots[next_slot - 1].alignment;
+                }
+            }
+            if (output) {
+                const bool shared = input && *input == *output &&
+                    (input->starts_with('*') || input->starts_with("stack+") ||
+                     parameter.physical_location->find("=>") == std::string::npos);
+                auto piece = shared ? std::optional{argument.pieces.front()} : place(*output, argument.value);
+                if (!piece) return fail(parameter.location, "manual MIPS output requires a compatible location");
+                const bool address = piece->indirect_value_bits != 0;
+                if (!(shared && address) && !occupy(*piece, address, true, parameter.location)) return false;
+                layout.manual_outputs[index] = std::move(piece);
+            }
+        }
+        for (const auto* pieces : {&argument.pieces, &argument.shadows})
+            for (const auto& piece : *pieces)
+                if (!occupy(piece, true, false, parameter.location)) return false;
+    }
     for (auto& result : layout.results) {
-        if (signature.result_location && *signature.result_location != "auto") {
-            const auto piece = scalar_endpoint(subtarget, result.value, *signature.result_location);
-            if (!piece) return fail(location, "manual MIPS result requires a compatible scalar register");
-            if (!output(*piece, location)) return false;
-            result.indirect = false;
+        const bool manual = named_endpoint(signature.result_location);
+        if (manual) {
+            const auto piece = place(*signature.result_location, result.value);
+            if (!piece) return fail(location, "manual MIPS result requires a compatible location");
+            result.indirect = piece->indirect_value_bits != 0;
             result.indirect_result_reg.clear();
             result.pieces = {*piece};
             result.stack_size = result.stack_alignment = 0;
         }
-        for (const auto& piece : result.pieces) occupy(piece, result.indirect ? inputs : outputs);
-        if (result.indirect) outputs |= endpoint_units(subtarget, result.indirect_result_reg, abi.address_bits);
-    }
-    for (std::size_t i = 0; i < signature.parameters.size(); ++i) {
-        const auto& p = signature.parameters[i];
-        auto& argument = layout.call.arguments[i];
-        if (p.physical_location && *p.physical_location != "auto") {
-            argument.value = abi_value_for(module, p.type, subtarget.target(), abi);
-            argument.indirect = false;
-            argument.shadows.clear();
-            argument.pieces.clear();
-            argument.stack_size = argument.stack_alignment = 0;
-            if (const auto name = manual_endpoint(p, false)) {
-                const auto piece = scalar_endpoint(subtarget, argument.value, *name);
-                if (!piece) return fail(p.location, "manual MIPS input requires a compatible scalar register");
-                argument.pieces = {*piece};
-            }
-            if (const auto name = manual_endpoint(p, true)) {
-                const auto piece = scalar_endpoint(subtarget, argument.value, *name);
-                if (!piece) return fail(p.location, "manual MIPS output requires a compatible scalar register");
-                if (!output(*piece, p.location)) return false;
-                if (!occupy(*piece, outputs)) return fail(p.location, "overlapping MIPS output registers");
-            }
-        } else if (p.mode != ParameterMode::In &&
-                 (is_aggregate(module, p.type) || is_vector(module, p.type) ||
-                  (!is_floating(module, p.type) && type_bits(module, p.type) > subtarget.selected_integer_bits()))) {
-            return fail(p.location, "automatic MIPS output channel in a manual interface requires a native scalar");
+        for (const auto& piece : result.pieces)
+            if (!occupy(piece, result.indirect, manual, location)) return false;
+        if (result.indirect && !result.indirect_result_reg.empty()) {
+            const ValuePiece echo{{LocationKind::Register, result.indirect_result_reg}, 0,
+                                  static_cast<std::uint16_t>(abi.address_bits),
+                                  static_cast<std::uint16_t>(abi.address_bits)};
+            if (!occupy(echo, false, false, location)) return false;
         }
-        for (const auto* pieces : {&argument.pieces, &argument.shadows})
-            for (const auto& piece : *pieces)
-                if (!occupy(piece, inputs)) return fail(p.location, "overlapping MIPS input registers");
     }
     return true;
 }
@@ -1997,7 +2125,7 @@ bool overlay_variadic_locations(const Subtarget& subtarget, const AbiEntry& abi,
 
 // The classification of a signature under `abi`, with the call's actual
 // argument types when given (a variadic call classifies its whole list).
-SignatureClassificationResult classify_signature_layout(
+ManagedSignatureClassification classify_signature_layout(
     const hir::Module& module, const Subtarget& subtarget,
     const hir::FunctionSignature& entity, const AbiEntry& abi,
     std::span<const hir::TypeId> actual_types, Diagnostics* diagnostics,
@@ -2023,18 +2151,18 @@ SignatureClassificationResult classify_signature_layout(
         results.push_back(abi_value_for(module, entity.result_type,
                                         subtarget.target(), abi));
     }
-    if (!entity.variadic) {
-        auto classified = classify_signature(abi, arguments, results, subtarget.enabled_features());
-        if (classified && hir::manual_interface(entity) &&
-            !overlay_register_locations(module, subtarget, abi, entity, classified.layout, diagnostics, location))
-            classified.error = ClassificationError::InvalidScalarMode;
-        return classified;
+    auto automatic = entity.variadic
+        ? classify_variadic_signature(abi, arguments, results, entity.parameters.size(),
+                                      subtarget.enabled_features())
+        : classify_signature(abi, arguments, results, subtarget.enabled_features());
+    ManagedSignatureClassification classified{{std::move(automatic.layout), {}},
+        automatic.error, automatic.error_value, automatic.error_in_results};
+    if (classified && hir::manual_interface(entity)) {
+        const bool valid = entity.variadic
+            ? overlay_variadic_locations(subtarget, abi, entity, classified.layout, diagnostics, location)
+            : overlay_manual_locations(module, subtarget, abi, entity, classified.layout, diagnostics, location);
+        if (!valid) classified.error = ClassificationError::InvalidScalarMode;
     }
-    auto classified = classify_variadic_signature(
-        abi, arguments, results, entity.parameters.size(), subtarget.enabled_features());
-    if (classified && hir::manual_interface(entity) &&
-        !overlay_variadic_locations(subtarget, abi, entity, classified.layout, diagnostics, location))
-        classified.error = ClassificationError::InvalidScalarMode;
     return classified;
 }
 
@@ -2122,7 +2250,7 @@ bool compatible_result_pieces(const std::vector<ValuePiece>& caller, const std::
 
 // The ABI and layout a call site uses: the callee's managed ABI for a direct
 // call, the registered ABI of the pointer type otherwise.
-std::optional<std::pair<const AbiEntry*, SignatureLayout>>
+std::optional<std::pair<const AbiEntry*, ManagedSignatureLayout>>
 classify_call_site(const hir::Module& module, const Subtarget& subtarget,
                    const CompilerOptions& options,
                    const machine::Instruction& call) {
@@ -2136,7 +2264,7 @@ classify_call_site(const hir::Module& module, const Subtarget& subtarget,
             auto layout =
                 naked_signature_layout(module, subtarget, *abi, *signature);
             if (!layout) return std::nullopt;
-            return std::pair{abi, std::move(*layout)};
+            return std::pair{abi, ManagedSignatureLayout{std::move(*layout), {}}};
         }
     } else {
         signature =
@@ -3941,6 +4069,8 @@ private:
         select_variadic_saves(entity, abi, *layout, captures);
         for (const auto& [index, pointer] : manual_channels_)
             receive_scalar(pointer, layout->call.arguments[index].pieces, true, &abi, entity.location, hidden);
+        for (const auto& [index, pointer] : manual_output_pointers_)
+            receive_piece(pointer, *layout->manual_outputs[index], true, &abi, entity.location, hidden);
         for (std::size_t i = 0; i < result_pointers_.size(); ++i) {
             receive_piece(result_pointers_[i], layout->results.front().pieces[i], true, &abi, entity.location, hidden);
         }
@@ -3958,6 +4088,8 @@ private:
                 const auto& parameter = entity.parameters[index];
                 const auto& assignment = layout->call.arguments[index];
                 std::vector<machine::Instruction> selected;
+                if (parameter.mode == ParameterMode::Out && named_endpoint(parameter.physical_location))
+                    continue;
                 if (const auto channel = manual_channels_.find(index); channel != manual_channels_.end()) {
                     if (parameter.mode == ParameterMode::InOut)
                         access_record({register_operand(channel->second), 1}, 0, value.defs.front(),
@@ -3975,7 +4107,8 @@ private:
                 } else if (value.parameter_address) {
                     receive_piece(value.defs.front(), assignment.pieces.front(), true, &abi, value.location, selected);
                     selected.back().parameter_address = true;
-                } else if (parameter.mode == ParameterMode::In && is_aggregate(hir_, parameter.type)) {
+                } else if ((parameter.mode == ParameterMode::In || named_endpoint(parameter.physical_location)) &&
+                           is_aggregate(hir_, parameter.type)) {
                     const auto slot = value.parameter_slot ? *value.parameter_slot : aggregate_homes_.at(value.defs.front().id);
                     const auto object = frame_record(slot);
                     for (const auto& piece : assignment.pieces) {
@@ -3990,6 +4123,14 @@ private:
                         }
                     }
                     if (!value.parameter_slot && !selected.empty()) selected.back().defs = value.defs;
+                } else if (assignment.indirect && named_endpoint(parameter.physical_location)) {
+                    const auto& piece = assignment.pieces.front();
+                    auto pointer = abi_temporary(hir_.address_bits, false, value.location);
+                    receive_piece(pointer, piece, true, &abi, value.location, selected);
+                    access_record({register_operand(pointer), record_alignment(parameter.type)},
+                                  0, value.defs.front(), true, false, value.location, selected);
+                    if (is_signed_integer(hir_, parameter.type))
+                        selected.back().opcode = Opcode::PointerLoadSigned;
                 } else {
                     const auto to = value.defs.front();
                     const bool pointer = parameter.mode != ParameterMode::In && !manual_endpoint(parameter, false);
@@ -4104,17 +4245,24 @@ private:
         }
     }
 
+    struct ManualCallCells {
+        std::vector<std::pair<machine::StackSlotId, ValuePiece>> outputs;
+        std::optional<machine::StackSlotId> addressed_result;
+    };
+    using ManualCallSites = std::map<std::pair<unsigned, std::size_t>, ManualCallCells>;
+
     // Calls define their ABI result registers. Read all of them before any
     // conversion, including the extra result channels of a planned function.
-    void select_call_results() {
+    void select_call_results(const ManualCallSites& cells) {
         const auto& caller = hir_.function(current_.source);
         const auto own = own_interface_layout(current_);
         for (auto& block : current_.blocks) {
             std::vector<machine::Instruction> code;
             for (std::size_t i = 0; i < block.instructions.size(); ++i) {
                 auto& call = block.instructions[i];
+                const auto manual = cells.find({block.id.value, i});
                 if (call.kind != machine::InstructionKind::Call ||
-                    (!call.result_slot && (call.defs.empty() ||
+                    (manual == cells.end() && !call.result_slot && (call.defs.empty() ||
                      call.defs.front().kind != machine::RegisterKind::Virtual))) {
                     code.push_back(std::move(call));
                     continue;
@@ -4127,9 +4275,8 @@ private:
                 }
                 const auto& results = site->second.results;
                 const bool indirect = !results.empty() && results.front().indirect;
-                const auto cell_count = indirect ? static_cast<std::size_t>(std::ranges::count_if(
-                    callee->parameters, [](const auto& p) { return manual_endpoint(p, true).has_value(); })) : 0U;
-                if (!results.empty() && (results.size() != 1 || (indirect && !cell_count) ||
+                if (!results.empty() && (results.size() != 1 ||
+                    (indirect && manual == cells.end()) ||
                     results.front().pieces.empty() ||
                     std::any_of(results.front().pieces.begin(), results.front().pieces.end(),
                         [](const ValuePiece& piece) {
@@ -4140,15 +4287,17 @@ private:
                     continue;
                 }
                 std::vector<machine::Instruction> after;
-                // Argument setup already passed the hidden pointer. Only
-                // the returned cells following its memory result need copies.
-                if (cell_count > call.defs.size()) {
-                    diagnostics_.error(call.location, "MIPS returned cell has no call definition");
-                    return;
-                }
-                std::size_t definitions = indirect ? call.defs.size() - cell_count : 0;
+                const bool addressed_scalar = manual != cells.end() && manual->second.addressed_result;
+                std::size_t definitions = indirect && !addressed_scalar ? call.defs.size() : 0;
                 const auto memory_defs = std::span(call.defs).first(definitions);
                 std::vector<machine::Register> fixed(memory_defs.begin(), memory_defs.end());
+                if (addressed_scalar) {
+                    const auto slot = *manual->second.addressed_result;
+                    access_record(frame_record(slot), 0, call.defs[definitions++],
+                                  true, false, call.location, after);
+                    if (is_signed_integer(hir_, callee->result_type))
+                        after.back().opcode = Opcode::LoadSigned;
+                }
                 if (!results.empty() && !indirect) {
                     const auto& pieces = results.front().pieces;
                     if (is_aggregate(hir_, callee->result_type)) {
@@ -4175,7 +4324,7 @@ private:
                 {
                     const auto* entity = call.direct_callee ? &hir_.function(*call.direct_callee) : nullptr;
                     for (std::size_t index = 0; index < callee->parameters.size(); ++index) {
-                        const auto channel = call_output(*callee, entity, index);
+                        const auto channel = entity ? planned_output(*entity, index) : std::nullopt;
                         if (!channel) continue;
                         const auto reg = physical_register_id(*channel);
                         if (!reg || definitions >= call.defs.size()) {
@@ -4189,6 +4338,11 @@ private:
                         copy.uses = {machine::Register::physical_register(*reg, copy.defs.front().mode)};
                         after.push_back(std::move(copy));
                     }
+                }
+                if (manual != cells.end()) {
+                    for (const auto& [slot, piece] : manual->second.outputs)
+                        transfer_record(frame_record(slot), piece, false, true, nullptr,
+                                        call.location, after, after);
                 }
                 if (definitions != call.defs.size()) {
                     diagnostics_.error(call.location, "MIPS scalar call result has no ABI channel");
@@ -4311,7 +4465,7 @@ private:
 
     // Select the register reads and memory writes of a classified call together.
     // Preparations and stack stores precede every write of a fixed register.
-    void select_call_arguments() {
+    void select_call_arguments(ManualCallSites& cells) {
         std::unordered_map<std::uint32_t, machine::StackSlotOperand> frames;
         for (const auto& block : current_.blocks) for (const auto& value : block.instructions) {
             if (value.opcode == Opcode::StackAddress && value.defs.size() == 1)
@@ -4335,9 +4489,14 @@ private:
                 }
                 const auto& arguments = site->second.call.arguments;
                 const auto* callee = call.direct_callee ? &hir_.function(*call.direct_callee) : nullptr;
+                const auto manual_cell = [&](std::size_t index) {
+                    return !site->second.manual_outputs.empty() && index < signature->parameters.size() &&
+                        named_endpoint(signature->parameters[index].physical_location);
+                };
                 const auto skip = [&](std::size_t index) {
                     return (callee && planned_unread(*callee, index)) ||
-                        (call_output(*signature, callee, index) && signature->parameters[index].mode == ParameterMode::Out);
+                        ((manual_cell(index) || (callee && planned_output(*callee, index))) &&
+                         signature->parameters[index].mode == ParameterMode::Out);
                 };
                 bool supported = arguments.size() == call.call_argument_types.size();
                 for (std::size_t i = 0; supported && i < arguments.size(); ++i) {
@@ -4346,7 +4505,8 @@ private:
                     const auto range = machine::call_argument_operands(call, i);
                     const bool by_reference = i < signature->parameters.size() &&
                         signature->parameters[i].mode != ParameterMode::In;
-                    const bool from_record = (!call.call_memory_alignments.empty() && call.call_memory_alignments[i]) ||
+                    const bool from_record = manual_cell(i) ||
+                        (!call.call_memory_alignments.empty() && call.call_memory_alignments[i]) ||
                         register_record_argument(hir_, current_, call, i, assignment);
                     const auto* input = std::get_if<machine::RegisterOperand>(&call.operands[range.first]);
                     const bool home = input && input->value.kind == machine::RegisterKind::Virtual &&
@@ -4377,8 +4537,16 @@ private:
                 std::vector<std::uint16_t> counts;
                 std::vector<machine::Register> extra_inputs;
                 unsigned snapshot_size = 0;
+                ManualCallCells returned;
                 if (!site->second.results.empty() && site->second.results.front().indirect) {
-                    const auto object = call.result_slot ? result_object(*call.result_slot, signature->result_type)
+                    if (!is_aggregate(hir_, signature->result_type)) {
+                        const auto bytes = storage_size(hir_, signature->result_type, subtarget_.target());
+                        const auto alignment = record_alignment(signature->result_type);
+                        const auto home = transfer_area(scalar_result_home_, "$abi.result", 0, bytes, alignment, location);
+                        returned.addressed_result = std::get<machine::StackSlotOperand>(home.base).slot;
+                    }
+                    const auto object = returned.addressed_result ? frame_record(*returned.addressed_result)
+                        : call.result_slot ? result_object(*call.result_slot, signature->result_type)
                         : frame_record(aggregate_homes_.at(call.defs.front().id));
                     for (const auto& piece : site->second.results.front().pieces) {
                         auto op = send_pointer(object, piece.value_bit_offset / 8U, piece, location, stores, copies);
@@ -4390,13 +4558,26 @@ private:
                 for (std::size_t i = 0; i < arguments.size(); ++i) {
                     const auto range = machine::call_argument_operands(call, i);
                     const auto& pieces = arguments[i].pieces;
+                    std::optional<RecordObject> record;
+                    if (manual_cell(i)) {
+                        const auto slot = std::get<machine::StackSlotOperand>(call.operands[range.first]).slot;
+                        record = frame_record(slot);
+                        if (const auto& output = site->second.manual_outputs[i]) {
+                            if (!output->indirect_value_bits) {
+                                returned.outputs.emplace_back(slot, *output);
+                            } else if (pieces.empty() || !pieces.front().indirect_value_bits ||
+                                       pieces.front().location.reg != output->location.reg) {
+                                const auto op = send_pointer(*record, 0, *output, location, stores, copies);
+                                extra_inputs.push_back(std::get<machine::RegisterOperand>(op).value);
+                            }
+                        }
+                    }
                     if (skip(i)) {
                         operands.push_back(immediate_operand(0, 0, machine::i32));
                         counts.push_back(1);
                         continue;
                     }
-                    std::optional<RecordObject> record;
-                    if (!call.call_memory_alignments.empty() && call.call_memory_alignments[i]) {
+                    if (!record && !call.call_memory_alignments.empty() && call.call_memory_alignments[i]) {
                         const auto source = std::get<machine::RegisterOperand>(call.operands[range.first]).value;
                         record = RecordObject{register_operand(source), call.call_memory_alignments[i]};
                         if (const auto it = frames.find(source.id); it != frames.end()) {
@@ -4421,7 +4602,7 @@ private:
                         if (record && piece.indirect_value_bits) {
                             auto object = *record;
                             unsigned at = piece.value_bit_offset / 8U;
-                            if (!piece.callee_copies) {
+                            if (!piece.callee_copies && !manual_cell(i)) {
                                 const auto alignment = record_alignment(call.call_argument_types[i]);
                                 snapshot_size = ((snapshot_size + alignment - 1U) / alignment) * alignment;
                                 const auto bytes = piece.indirect_value_bits / 8U;
@@ -4508,6 +4689,8 @@ private:
                 call.uses = std::move(extra_inputs);
                 for (const auto& op : call.operands)
                     if (const auto* reg = std::get_if<machine::RegisterOperand>(&op)) call.uses.push_back(reg->value);
+                if (returned.addressed_result || !returned.outputs.empty())
+                    cells.emplace(std::pair{block.id.value, code.size()}, std::move(returned));
                 code.push_back(std::move(call));
             }
             block.instructions = std::move(code);
@@ -5766,6 +5949,9 @@ private:
                     const auto source = reg(*argument.value);
                     result.operands.push_back(register_operand(source));
                     result.uses.push_back(source);
+                } else if (!(entity && entity->naked) && !callee.variadic &&
+                           named_endpoint(callee.parameters[result.call_argument_types.size() - 1].physical_location)) {
+                    result.operands.push_back(stack_operand({argument.cell->value}, machine::i8));
                 } else if ((callee.variadic || hir::manual_interface(callee)) &&
                            result.call_argument_types.size() <= callee.parameters.size() &&
                            callee.parameters[result.call_argument_types.size() - 1].mode == ParameterMode::In) {
@@ -5779,7 +5965,7 @@ private:
                     result.operands.push_back(register_operand(source));
                     result.uses.push_back(source);
                 } else if (const auto index = result.call_argument_types.size() - 1;
-                           call_output(callee, entity, index)) {
+                           (entity && planned_output(*entity, index))) {
                     // A returned cell passes no channel: an `out` one
                     // nothing, an `inout` one its initial word.
                     const auto input = cell_inputs_.find({value.id.value, index});
@@ -5821,7 +6007,7 @@ private:
             }
             // The cells it returns follow the result, in parameter order.
             for (std::size_t index = 0; index < value.call_arguments.size(); ++index) {
-                if (!call_output(callee, entity, index)) continue;
+                if (!(entity && planned_output(*entity, index))) continue;
                 const auto copy = cell_definitions_.find({value.id.value, index});
                 const auto type = value.call_arguments[index].type;
                 const auto cell = copy != cell_definitions_.end() ? reg(copy->second) :
@@ -5929,6 +6115,10 @@ private:
                     apply_dynamic_plan(hir_, *entity, classified.layout);
                 }
                 if (classified) {
+                    for (const auto& piece : classified.layout.manual_outputs) {
+                        if (piece && piece->location.kind == LocationKind::Register)
+                            append_clobbers({piece->location.reg});
+                    }
                     const auto append_pieces = [&](const auto& pieces) {
                         for (const auto& piece : pieces) {
                             if (piece.location.kind == LocationKind::Register) {
@@ -6319,27 +6509,31 @@ private:
     }
 
     void copy_manual_outputs(machine::Instruction& result, SourceLocation location) {
+        const auto layout = own_interface_layout(current_);
+        if (!layout) return;
+        Instructions copies;
         for (const auto& slot : source_->slots) {
             if (!slot.live_on_return || !slot.source_parameter) continue;
             const auto index = *slot.source_parameter;
-            const auto cell = cell_temporary(slot.type, location);
-            access_record(frame_record({slot.id.value}), 0, cell, true, false,
-                          location, prelude_);
+            const auto object = frame_record({slot.id.value});
             if (const auto channel = manual_channels_.find(index); channel != manual_channels_.end()) {
+                const auto cell = cell_temporary(slot.type, location);
+                access_record(object, 0, cell, true, false, location, prelude_);
                 access_record({register_operand(channel->second), 1}, 0, cell, false, false,
                               location, prelude_);
-            } else {
-                const auto name = planned_output(hir_.function(current_.source), index);
-                const auto dest = machine::Register::physical_register(*physical_register_id(*name), cell.mode);
-                machine::Instruction copy;
-                copy.kind = machine::InstructionKind::Copy;
-                copy.location = location;
-                copy.defs = {dest};
-                copy.uses = {cell};
-                prelude_.push_back(std::move(copy));
-                result.uses.push_back(dest);
+            } else if (const auto& piece = layout->manual_outputs[index]) {
+                if (piece->indirect_value_bits) {
+                    copy_record({register_operand(manual_output_pointers_.at(index)), object.alignment}, 0,
+                                object, 0, piece->indirect_value_bits / 8U, location, prelude_);
+                } else {
+                    const auto endpoint = transfer_record(object, *piece, true, true, nullptr,
+                                                          location, prelude_, copies);
+                    if (const auto* reg = std::get_if<machine::RegisterOperand>(&endpoint))
+                        result.uses.push_back(reg->value);
+                }
             }
         }
+        for (auto& copy : copies) prelude_.push_back(std::move(copy));
     }
 
     machine::Instruction lower_terminator(
@@ -6702,12 +6896,17 @@ private:
         std::unordered_map<std::uint32_t, mir::BlockId> naked_cells;
         const auto& entity = hir_.function(source.source);
         manual_channels_.clear();
-        if (!entity.naked && hir::manual_interface(entity)) {
+        manual_output_pointers_.clear();
+        if (const auto layout = !entity.naked && hir::manual_interface(entity)
+                ? own_interface_layout(current_) : std::nullopt) {
             for (const auto& slot : source.slots) {
-                if (slot.live_on_return && slot.source_parameter &&
-                    !manual_endpoint(entity.parameters[*slot.source_parameter], true))
-                    manual_channels_.emplace(*slot.source_parameter,
-                        abi_temporary(hir_.address_bits, false, slot.location));
+                if (!slot.live_on_return || !slot.source_parameter) continue;
+                const auto index = *slot.source_parameter;
+                const auto& output = layout->manual_outputs[index];
+                if (!output)
+                    manual_channels_.emplace(index, abi_temporary(hir_.address_bits, false, slot.location));
+                else if (output->indirect_value_bits)
+                    manual_output_pointers_.emplace(index, abi_temporary(hir_.address_bits, false, slot.location));
             }
         }
         for (const auto& block : source.blocks) {
@@ -6731,7 +6930,7 @@ private:
                     const auto& channel = value.call_arguments[index].cell;
                     if (planned_output(callee, index) && channel) {
                         vanishing_slots_.insert(channel->value);
-                        if (!callee.dynamic_registers) {
+                        if (callee.naked) {
                             const auto [first, inserted] = naked_cells.emplace(channel->value, block.id);
                             if (!inserted && first->second != block.id)
                                 vanishing_slots_.erase(channel->value);
@@ -7040,7 +7239,7 @@ private:
         }
     }
 
-    std::optional<SignatureLayout> classify_function_interface(
+    std::optional<ManagedSignatureLayout> classify_function_interface(
         const hir::Function& entity, const AbiEntry& abi) const {
         return classify_managed_interface(hir_, entity, subtarget_, abi);
     }
@@ -7819,7 +8018,7 @@ private:
     using LiveSet = std::unordered_set<std::uint32_t>;
     struct HomeAllocation {
         native::AllocationProblem problem;
-        std::optional<SignatureLayout> layout;
+        std::optional<ManagedSignatureLayout> layout;
         // The values that reads may form again (formation_instructions).
         std::vector<bool> formable;
     };
@@ -7841,7 +8040,7 @@ private:
             hir_, entity, subtarget_, options_);
         const auto& function_layout = prepared.layout = function_abi
             ? classify_function_interface(entity, *function_abi)
-            : std::optional<SignatureLayout>{};
+            : std::optional<ManagedSignatureLayout>{};
         native::AllocationPolicy selection;
         selection.priority = native::AllocationPriority::Degree;
         selection.is_phi = phi_instruction;
@@ -12959,13 +13158,13 @@ private:
     }
 
     // The function's own ABI interface, when its model classifies it.
-    std::optional<SignatureLayout> own_interface_layout(
+    std::optional<ManagedSignatureLayout> own_interface_layout(
         const machine::Function& function) const {
         const auto& entity = hir_.function(function.source);
         const auto* abi =
             managed_abi_model(hir_, entity, subtarget_, options_);
         return abi ? classify_function_interface(entity, *abi)
-                   : std::optional<SignatureLayout>{};
+                   : std::optional<ManagedSignatureLayout>{};
     }
 
     // A scalar integer result that its ABI carries in several register
@@ -13269,8 +13468,7 @@ private:
             auto& ret = block.instructions.back();
             if (ret.kind != machine::InstructionKind::Return || ret.uses.empty() ||
                 ret.uses.front().kind != machine::RegisterKind::Virtual) continue;
-            if (layout->results.size() != 1 || layout->results.front().indirect ||
-                layout->results.front().pieces.empty()) {
+            if (layout->results.size() != 1 || layout->results.front().pieces.empty()) {
                 diagnostics_.error(ret.location, "MIPS scalar return needs a direct ABI result");
                 continue;
             }
@@ -13283,7 +13481,10 @@ private:
             }
             const auto& pieces = layout->results.front().pieces;
             std::vector<machine::Register> fixed;
-            for (const auto& piece : pieces) {
+            if (layout->results.front().indirect) {
+                access_record({register_operand(result_pointers_.front()), record_alignment(entity.result_type)},
+                              0, source, false, false, ret.location, code);
+            } else for (const auto& piece : pieces) {
                 const auto carrier = argument_piece(register_operand(source), piece, bits,
                     pieces.size() > 1 || piece.value_bits < bits, ret.location, code);
                 const auto endpoint = send_piece(carrier, piece, true, ret.location, code, copies);
@@ -14727,7 +14928,7 @@ private:
                             hir_, entity, subtarget_, options_);
                         const auto layout = abi
                             ? classify_function_interface(entity, *abi)
-                            : std::optional<SignatureLayout>{};
+                            : std::optional<ManagedSignatureLayout>{};
                         register_result = layout &&
                             layout->results.size() == 1 &&
                             !layout->results.front().indirect &&
@@ -18314,7 +18515,7 @@ private:
     // argument or return value in separate pieces.
     std::vector<std::pair<machine::Register, std::uint64_t>> piece_reads(
         const machine::Instruction& instruction,
-        const std::optional<SignatureLayout>& function_layout) const {
+        const std::optional<ManagedSignatureLayout>& function_layout) const {
         std::vector<std::pair<machine::Register, std::uint64_t>> reads;
         const auto add = [&](const machine::Register& value,
                              std::size_t pieces) {
@@ -23900,6 +24101,7 @@ private:
         aggregate_homes_.clear();
         argument_copies_.reset();
         record_carrier_.reset();
+        scalar_result_home_.reset();
         for (const auto& slot : current_.stack_slots) {
             if (slot.spill_for && current_.virtual_register_classes[slot.spill_for->value] ==
                                   machine::VirtualRegisterClass::Memory)
@@ -23921,8 +24123,9 @@ private:
         expose_indirect_phi_edges(current_);
         call_result_types_.clear();
         select_record_returns(entity);
-        select_call_arguments();
-        select_call_results();
+        ManualCallSites manual_calls;
+        select_call_arguments(manual_calls);
+        select_call_results(manual_calls);
         const auto entry_copies = abi ? select_parameter_copies(entity, *abi) : 0;
         debug_selection_ = nullptr;
         const auto debug_layout = debug.active() ? own_interface_layout(current_) : std::nullopt;
@@ -24094,7 +24297,8 @@ private:
     // each call defines for a cell.
     RegisterUnits hard_units_;
     std::map<std::uint32_t, unsigned> hard_widths_;
-    std::map<std::size_t, machine::Register> manual_channels_;
+    std::map<std::size_t, machine::Register> manual_channels_, manual_output_pointers_;
+    std::optional<machine::StackSlotId> scalar_result_home_;
     std::unordered_map<std::uint32_t, std::uint32_t> returned_channels_;
     std::unordered_map<std::uint32_t, mir::ValueId> block_cells_;
     std::unordered_set<std::uint32_t> vanishing_values_;
@@ -24145,7 +24349,7 @@ bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module&
     const auto& entity = module.function(function.source);
     const auto* abi = managed_abi_model(module, entity, subtarget, options);
     const auto layout = abi ? classify_managed_interface(module, entity, subtarget, *abi)
-                            : std::optional<SignatureLayout>{};
+                            : std::optional<ManagedSignatureLayout>{};
     return layout && mir::lower_record_parameters(function, module, subtarget, options,
                                                    layout->call.arguments);
 }
@@ -24572,8 +24776,8 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
         return kept;
     };
     // A signature is shared by its direct calls until its plan changes.
-    std::unordered_map<std::uint32_t, std::optional<SignatureLayout>> interfaces;
-    const auto interface = [&](hir::FunctionId id) -> const std::optional<SignatureLayout>& {
+    std::unordered_map<std::uint32_t, std::optional<ManagedSignatureLayout>> interfaces;
+    const auto interface = [&](hir::FunctionId id) -> const std::optional<ManagedSignatureLayout>& {
         const auto [entry, inserted] = interfaces.try_emplace(id.value);
         if (inserted) {
             const auto& entity = module.function(id);

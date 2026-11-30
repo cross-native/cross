@@ -186,7 +186,22 @@ std::uint16_t kept_register_bits(const hir::Module& module, const Subtarget& sub
                                  const CompilerOptions& options,
                                  const machine::Function& function,
                                  machine::PhysicalRegisterId reg);
-SignatureClassificationResult classify_signature_layout(
+struct ManagedSignatureLayout : SignatureLayout {
+    // Addressed outputs are incoming pointer channels. Direct outputs are
+    // captured by the caller after the call. Automatic cells use ABI pointers.
+    std::vector<std::optional<ValuePiece>> manual_outputs;
+};
+
+struct ManagedSignatureClassification {
+    ManagedSignatureLayout layout;
+    ClassificationError error;
+    std::size_t error_value;
+    bool error_in_results;
+
+    explicit operator bool() const { return error == ClassificationError::None; }
+};
+
+ManagedSignatureClassification classify_signature_layout(
     const hir::Module& module, const Subtarget& subtarget,
     const hir::FunctionSignature& entity, const AbiEntry& abi,
     std::span<const hir::TypeId> actual_types = {},
@@ -195,7 +210,7 @@ std::optional<SignatureLayout> naked_signature_layout(
     const hir::Module& module, const Subtarget& subtarget,
     const AbiEntry& abi, const hir::FunctionSignature& signature);
 bool compatible_result_pieces(const std::vector<ValuePiece>& caller, const std::vector<ValuePiece>& callee);
-std::optional<std::pair<const AbiEntry*, SignatureLayout>>
+std::optional<std::pair<const AbiEntry*, ManagedSignatureLayout>>
 classify_call_site(const hir::Module& module, const Subtarget& subtarget,
                    const CompilerOptions& options,
                    const machine::Instruction& call);

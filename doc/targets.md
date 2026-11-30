@@ -886,15 +886,23 @@ operations. MIPS I `mfc0` results have a load delay. Instruction-fetch
 hazards are not tracked: code is assumed to run unmapped or through an
 unchanged mapping.
 
-Managed MIPS functions can place scalar parameters and the ordinary result
-in general or floating-point registers. The value must fit the selected
-CPU's register mode. The base ABI classifies the whole signature before
-fixed registers replace its placements. An `inout` location can name one
-register or separate input and output registers with `"A=>B"`. A register
-output must be writable under the ABI or an explicit `clobber`. Overlapping
-inputs or simultaneous outputs are errors. Unfixed scalar output channels
-keep their ABI pointer transport. Indirect calls apply the same rules to the fixed
-endpoints of the pointed-to function type.
+Managed MIPS functions can place a scalar in a general or floating-point
+register. A scalar or record can also use `"stack"`, `"stack+N"`, or
+`"*reg"` as a parameter or ordinary result. The base ABI classifies the
+whole signature before manual locations replace individual endpoints.
+Stack offsets start after the selected ABI's mandatory argument area.
+Fixed ranges are reserved first, then implicit slots take the first aligned
+available range in declaration order. The caller releases the stack area
+after collecting outputs. An indirect endpoint uses an incoming general
+register to address a separate caller-owned cell. An indirect ordinary
+result writes into the addressed object and returns no address.
+
+An `inout` location can use one endpoint in both directions or name separate
+endpoints with `"A=>B"`. Register outputs must be writable under the ABI or
+an explicit `clobber`. Inputs and simultaneous outputs are checked for
+physical register overlap, including the address registers of indirect
+channels on input. Unfixed scalar output channels keep their ABI pointer
+transport. Indirect calls apply the same rules to the pointed-to function type.
 
 A managed local declared `register u32 word "t4"` uses that physical
 register. Bound locals can use compatible allocatable GPRs and FPRs.

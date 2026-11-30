@@ -37,3 +37,20 @@ global u32 f(in u32 x "t4") -> "t5" { return inner(x) + 1u32; }
 #elif defined(SPECIAL)
 global u32 f(in u32 x "t7", in u32 y "t6") -> "v0" { return x * y; }
 #endif
+
+#if defined(STACK_OVERLAP)
+global void stack_overlap(in u32 a "stack+0", out u16 b "stack+2") {
+    b = (u16)a;
+}
+#endif
+
+#if defined(STACK_ALIGNMENT)
+global u32 stack_alignment(in u32 a "stack+2") { return a; }
+#endif
+
+#if defined(ADDRESS_OVERLAP)
+global u32 address_overlap(in u32 a "*t4", out u32 b "*t4") {
+    b = a;
+    return a;
+}
+#endif
