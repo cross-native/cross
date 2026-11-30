@@ -263,8 +263,10 @@ VP2INTERSECT subsets, are not modeled, so no CPU enables them.
 
 Disabling a feature also disables the features that depend on it, so
 `-mno-avx` disables AVX2 and AVX-512 too. 128-bit integers, `f80`, vectors,
-atomics, thread-local storage, and variadic functions are supported. Integer
-vector lanes are at most 64 bits wide. Manual locations on variadic functions
+atomics, thread-local storage, and variadic functions are supported. The
+`cx16` feature enables 16-byte-aligned 128-bit integer atomics through
+`lock cmpxchg16b`. A 128-bit atomic load needs writable memory, including for
+a const-qualified object. Integer vector lanes are at most 64 bits wide. Manual locations on variadic functions
 and function pointers overlay the automatic placement of named values. The
 model still places unnamed arguments and the count register and computes the
 variadic state. Manual inputs must leave those incoming locations available.
@@ -1163,7 +1165,10 @@ and `cc -c` assembles it with `as`. Code generation covers:
   exchange, compare-exchange, and fetch add, subtract, and, or, and
   exclusive or use `swp`, `cas`, `ldadd`, `ldclr`, `ldset`, and `ldeor`
   with the requested ordering, and only compound updates that compute their
-  replacement keep exclusive loops.
+  replacement keep exclusive loops. Aligned 128-bit integer atomics use
+  `casp` with LSE and paired exclusive loads and stores on base A64. A
+  128-bit atomic load needs writable memory, including for a const-qualified
+  object.
 
 With `-fmachine-combine`, an operation and an operand of its block that only
 it reads, with no call between them, become one instruction: a multiply
@@ -1308,7 +1313,7 @@ such vectors),
 `[[naked]]` functions, manual register locations of parameters and results,
 an object aligned to more than 16 bytes that an `out` or `inout` argument or
 a record parameter passes in its cell (other locals take rounded addresses
-of their own), atomics wider than 64 bits, thread-local objects, `$::patch`
+of their own), floating atomics, thread-local objects, `$::patch`
 values, machine instruction built-ins (`$::_name`), and a `[[musttail]]` call
 that needs stack arguments, passes an argument in a register that the
 caller's ABI preserves, passes or returns a record in memory, or leaves a

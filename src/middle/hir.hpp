@@ -598,6 +598,8 @@ natural_alignment(const Module& module, TypeId type, const TargetInfo& target);
 embedded_member_offset(const Module& module, RecordId outer, RecordId inner);
 // Naturally aligned scalar capability shared by required evaluation and MIR.
 // Concrete access alignment/address-space checks remain in target lowering.
+[[nodiscard]] const AtomicWidthEntry* lock_free_atomic_width(
+    const Module& module, TypeId type, const TargetInfo& target, const Subtarget& subtarget);
 [[nodiscard]] bool lock_free_atomic_type(const Module& module, TypeId type,
                                         const TargetInfo& target,
                                         const Subtarget& subtarget);

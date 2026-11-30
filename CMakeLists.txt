@@ -7110,6 +7110,20 @@ if(BUILD_TESTING)
                 LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.atomic;endian.little;opt.${runtime_level}")
         endforeach()
     endforeach()
+    foreach(level O0 O2)
+        foreach(lse 0 1)
+            add_test(NAME cross_aarch64_codegen_atomic_wide_${level}_lse${lse}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/atomic/wide.x
+                    -DOPT_LEVEL=-${level} -DLSE=${lse}
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/atomic-wide-${level}-lse${lse}
+                    -P "${aarch64_codegen}/atomic_wide.cmake")
+            set_tests_properties(cross_aarch64_codegen_atomic_wide_${level}_lse${lse} PROPERTIES
+                LABELS "check.runtime;arch.aarch64;backend.native;feature.atomic;endian.little;opt.${level}")
+        endforeach()
+    endforeach()
     foreach(runtime_level O0 O2)
         add_test(NAME cross_aarch64_codegen_variadic_model_${runtime_level}
             COMMAND "${CMAKE_COMMAND}"
@@ -15522,6 +15536,19 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
     set_tests_properties(cross_runtime_native_atomics PROPERTIES
         LABELS "check.runtime;arch.x86_64;backend.native;feature.atomics;opt.O2")
+    foreach(level O0 O2)
+        add_test(NAME cross_runtime_wide_atomics_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/atomic/wide.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-wide-atomics-${level}
+                -DENTRY=test_main -DEXPECTED=0
+                "-DCC_FLAGS=-${level};-mcx16;-fcheck-machine-writes"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_wide_atomics_${level} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;feature.atomics;opt.${level}")
+    endforeach()
     foreach(level O0 O2)
         add_test(NAME cross_runtime_atomic_compound_threads_${level}
             COMMAND "${CMAKE_COMMAND}"

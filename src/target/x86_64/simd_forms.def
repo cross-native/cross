@@ -303,6 +303,7 @@ SIMD_FORM(ScalarLockCmpxchgb, "x86.scalar.lock.cmpxchgb", "lock cmpxchgb", Plain
 SIMD_FORM(ScalarLockCmpxchgw, "x86.scalar.lock.cmpxchgw", "lock cmpxchgw", Plain)
 SIMD_FORM(ScalarLockCmpxchgl, "x86.scalar.lock.cmpxchgl", "lock cmpxchgl", Plain)
 SIMD_FORM(ScalarLockCmpxchgq, "x86.scalar.lock.cmpxchgq", "lock cmpxchgq", Plain)
+SIMD_FORM(ScalarLockCmpxchg16b, "x86.scalar.lock.cmpxchg16b", "lock cmpxchg16b", Plain)
 SIMD_FORM(SimdMulss, "x86.scalar.mulss", "mulss", FloatBinary)
 SIMD_FORM(SimdMulsd, "x86.scalar.mulsd", "mulsd", FloatBinary)
 SIMD_FORM(SimdDivss, "x86.scalar.divss", "divss", FloatBinary)

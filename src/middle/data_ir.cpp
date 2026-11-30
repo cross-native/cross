@@ -1972,6 +1972,19 @@ Module lower(hir::Module& hir_module, const Subtarget& subtarget,
         if (function.definition) scopes.emplace(function.definition->function_scope.get(), function.id);
     }
     result.objects.reserve(hir_module.objects.size());
+    const auto atomic_load_writes = [&](auto&& self, hir::TypeId id) -> bool {
+        const auto& type = hir_module.type(id);
+        if (type.is_atomic) {
+            const auto* width = hir::lock_free_atomic_width(hir_module, id, subtarget.target(), subtarget);
+            return width && width->load_requires_writable;
+        }
+        if (type.kind == hir::Type::Kind::Array && type.element)
+            return self(self, *type.element);
+        if (type.kind == hir::Type::Kind::Record && type.record)
+            return std::ranges::any_of(hir_module.record(*type.record).members,
+                [&](const hir::RecordMember& member) { return self(self, member.type); });
+        return false;
+    };
     for (const auto& entity : hir_module.objects) {
         const auto* declaration =
             entity.definition ? entity.definition : entity.declarations.back();
@@ -2034,7 +2047,7 @@ Module lower(hir::Module& hir_module, const Subtarget& subtarget,
         };
         object.read_only = !object.is_thread_local &&
                            recursively_const(recursively_const, entity.type) &&
-                           !noinit;
+                           !noinit && !atomic_load_writes(atomic_load_writes, entity.type);
         if (!entity.definition) {
             object.initializer = InitializerKind::Declaration;
             if (noinit) {

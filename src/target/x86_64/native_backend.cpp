@@ -5118,6 +5118,58 @@ private:
         wide_form(binary, {r(rhs)}, r(next), true);
     }
 
+    void atomic_pair() {
+        const auto op = value_.opcode;
+        const auto address = gpr("r11", 64);
+        const auto expected = gpr("r10", 64);
+        const auto lo = gpr("rax", 64);
+        const auto hi = gpr("rdx", 64);
+        const auto next_lo = gpr("rbx", 64);
+        const auto next_hi = gpr("rcx", 64);
+        const auto cell = machine::FrameAddressOperand{address, 0};
+        const auto expected_lo = machine::FrameAddressOperand{expected, 0};
+        const auto expected_hi = machine::FrameAddressOperand{expected, 8};
+        load_integer(value_.uses[0], address);
+        if (op == Op::AtomicCompareExchange) {
+            load_integer(value_.uses[1], expected);
+            load_halves(value_.uses[2], next_lo, next_hi);
+            form(Op::SimdMovq, {expected_lo}, r(lo)).may_trap = true;
+            form(Op::SimdMovq, {expected_hi}, r(hi)).may_trap = true;
+        } else {
+            form(Op::SimdMovl, {imm(0)}, r(view(lo, 32)));
+            form(Op::SimdMovl, {imm(0)}, r(view(hi, 32)));
+            if (op == Op::AtomicLoad) {
+                move(Op::SimdMovl, view(lo, 32), view(next_lo, 32));
+                move(Op::SimdMovl, view(hi, 32), view(next_hi, 32));
+            } else {
+                load_halves(value_.uses[1], next_lo, next_hi);
+            }
+        }
+        const auto retry = new_label();
+        if (op == Op::AtomicStore || op == Op::AtomicExchange) place_label(retry);
+        auto& cas = form(Op::ScalarLockCmpxchg16b, {}, cell);
+        cas.uses.insert(cas.uses.end(), {lo, hi, next_lo, next_hi});
+        cas.defs = {lo, hi, flags()};
+        cas.may_load = cas.may_store = cas.may_trap = cas.has_side_effects = true;
+        if (op == Op::AtomicStore || op == Op::AtomicExchange) branch(Op::FlagsNe, retry);
+        if (op == Op::AtomicStore) return;
+        if (op != Op::AtomicCompareExchange) {
+            store_halves(value_.defs.front(), lo, hi);
+            return;
+        }
+        const auto failed = new_label();
+        const auto done = new_label();
+        branch(Op::FlagsNe, failed);
+        form(Op::SimdMovl, {imm(1)}, r(view(lo, 32)));
+        jump(done);
+        place_label(failed);
+        form(Op::SimdMovq, {r(lo)}, expected_lo).may_trap = true;
+        form(Op::SimdMovq, {r(hi)}, expected_hi).may_trap = true;
+        form(Op::SimdMovl, {imm(0)}, r(view(lo, 32)));
+        place_label(done);
+        atomic_bits(value_.defs.front(), lo, false);
+    }
+
     void atomic(Diagnostics& diagnostics) {
         const auto op = value_.opcode;
         const auto metadata = std::get<machine::ImmediateOperand>(value_.operands.back());
@@ -5130,6 +5182,10 @@ private:
             return;
         }
         const auto bits = static_cast<unsigned>(metadata.value);
+        if (bits == 128 && subtarget_.has_feature("cx16")) {
+            atomic_pair();
+            return;
+        }
         if (bits != 8 && bits != 16 && bits != 32 && bits != 64) {
             diagnostics.error(value_.location,
                 "x86-64 runtime-free atomics require an 8-, 16-, 32-, or 64-bit scalar");
@@ -10657,6 +10713,10 @@ private:
                     signed_integer =
                         is_signed_integer(hir_, *pointer.pointee);
                 }
+            }
+            if (bits == 128) {
+                for (const auto name : {"rax", "rdx", "rbx", "rcx", "r10", "r11"})
+                    append_fixed_clobber(instruction, name, machine::i64);
             }
             const auto flags =
                 static_cast<std::uint64_t>(value.memory_order) |

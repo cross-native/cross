@@ -229,7 +229,7 @@ TargetInfo make_target() {
     result.naked_lowering = NakedLowering::Constrained;
     // MIR splits 128-bit integers into 64-bit halves.
     result.selected_integer_bits = [](const Subtarget&) { return 64U; };
-    result.lock_free_atomic_widths = {{8, {}}, {16, {}}, {32, {}}, {64, {}}};
+    result.lock_free_atomic_widths = {{8, {}}, {16, {}}, {32, {}}, {64, {}}, {128, {}, true, 16, true}};
     // Advanced SIMD: vectors in the d and q views.
     result.native_vector_widths = {{64, "simd", "simd"}, {128, "simd", "simd"}};
     result.max_source_integer_vector_lane_bits = 64;

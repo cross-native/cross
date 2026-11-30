@@ -666,6 +666,9 @@ struct PatchValueMaterializerEntry {
 struct AtomicWidthEntry {
     unsigned bits{};
     std::string_view feature;
+    bool integer_only{};
+    unsigned required_alignment{};
+    bool load_requires_writable{};
 };
 
 // Native fixed-vector widths exposed to target-independent vectorization.

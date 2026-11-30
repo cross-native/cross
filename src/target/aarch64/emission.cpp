@@ -175,7 +175,7 @@ private:
             "sxtb", "sxth", "sxtw", "uxtb", "uxth", "cset", "csetm", "csel", "csinc", "cinc", "csneg", "csinv", "ldr",
             "ldrb", "ldrsb", "ldrh", "ldrsh", "ldrsw", "ldur", "ldurb", "ldursb", "ldurh", "ldursh",
             "ldursw", "ldar", "ldarb", "ldarh", "ldxr", "ldxrb", "ldxrh", "ldaxr", "ldaxrb", "ldaxrh",
-            "stxr", "stxrb", "stxrh", "stlxr", "stlxrb", "stlxrh"};
+            "stxr", "stxrb", "stxrh", "stlxr", "stlxrb", "stlxrh", "stxp", "stlxp"};
         constexpr std::string_view no_def[] = {"str", "strb", "strh", "stur", "sturb", "sturh", "stp", "ret", "b", "br", "brk", "nop", "stlr", "stlrb", "stlrh", "clrex", "dmb", "cbz", "cbnz", "tbz", "tbnz"};
         constexpr std::string_view vector_first_def[] = {
             "dup", "movi", "ins", "umov", "not", "cmeq", "cmgt", "cmge", "cmhi", "cmhs", "cmle", "cmlt",
@@ -188,6 +188,9 @@ private:
             if (auto unit = reg_at(end + 1 + (text.substr(end + 1).starts_with('{') ? 1U : 0U))) {
                 actual.insert(*unit);
             }
+        } else if (mnemonic.starts_with("casp") || mnemonic == "ldxp" || mnemonic == "ldaxp") {
+            if (auto unit = reg_at(end + 1)) actual.insert(*unit);
+            if (auto unit = reg_at(text.find(',') + 1)) actual.insert(*unit);
         } else if (mnemonic.starts_with("cas")) {
             if (auto unit = reg_at(end + 1)) actual.insert(*unit);
         } else if (mnemonic.starts_with("swp") || mnemonic.starts_with("ldadd") ||
@@ -682,6 +685,22 @@ private:
                  ", [" + operand(1, 64) + "]");
             return;
         }
+        case Opcode::LoadExclusivePair:
+            line(std::string(immediate_at(instruction, 1) ? "ldaxp " : "ldxp ") +
+                 def(64) + ", " + name(instruction.defs[1], 64) +
+                 ", [" + operand(0, 64) + "]");
+            return;
+        case Opcode::StoreExclusivePair:
+            line(std::string(immediate_at(instruction, 3) ? "stlxp " : "stxp ") +
+                 def(32) + ", " + operand(0, 64) + ", " + operand(1, 64) +
+                 ", [" + operand(2, 64) + "]");
+            return;
+        case Opcode::CasPair:
+            line(std::string("casp") + (immediate_at(instruction, 3) ? "a" : "") +
+                 (immediate_at(instruction, 4) ? "l " : " ") + def(64) + ", " +
+                 name(instruction.defs[1], 64) + ", " + operand(0, 64) +
+                 ", " + operand(1, 64) + ", [" + operand(2, 64) + "]");
+            return;
         case Opcode::Cas:
         case Opcode::Swp:
         case Opcode::Ldadd:

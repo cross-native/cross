@@ -210,7 +210,10 @@ private:
                     }
                     break;
                 case ValueKind::Atomic:
-                    reject(value, "an atomic operation");
+                    if (!hir::lock_free_atomic_type(
+                            module_, *module_.type(function_.values[value.operands.front().value].type).pointee,
+                            subtarget_.target(), subtarget_))
+                        reject(value, "an atomic operation");
                     break;
                 case ValueKind::PatchValue:
                     if (half_bits_ == 64) reject(value, "a patch value");
@@ -1640,7 +1643,7 @@ private:
         const auto larger = [&](hir::TypeId type) {
             return integer_bits(type) > 2 * half_bits_;
         };
-        if (larger(value.type) ||
+        if (value.kind == ValueKind::Atomic || larger(value.type) ||
             std::any_of(value.operands.begin(), value.operands.end(),
                         [&](ValueId source) { return larger(function_.values[source.value].type); }) ||
             (value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret &&

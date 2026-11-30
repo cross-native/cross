@@ -4254,23 +4254,35 @@ unsigned requested_alignment(const Module& module, TypeId id) {
     }
 }
 
-bool lock_free_atomic_type(const Module& module, TypeId id,
-                           const TargetInfo& target, const Subtarget& subtarget) {
+const AtomicWidthEntry* lock_free_atomic_width(const Module& module, TypeId id,
+                                              const TargetInfo& target, const Subtarget& subtarget) {
     const auto& type = module.type(id);
-    if (type.kind != Type::Kind::Builtin && type.kind != Type::Kind::Pointer) return false;
+    if (type.kind != Type::Kind::Builtin && type.kind != Type::Kind::Pointer) return nullptr;
     if (type.kind == Type::Kind::Builtin &&
-        (type.builtin == BuiltinType::Void || type.builtin == BuiltinType::Label)) return false;
+        (type.builtin == BuiltinType::Void || type.builtin == BuiltinType::Label)) return nullptr;
     const auto size = natural_size(module, id, target);
-    if (!size) return false;
+    if (!size) return nullptr;
     // Extended floating storage may include target padding; capability entries
     // describe the scalar representation width, as they do in MIR selection.
     const auto bits = type.kind == Type::Kind::Builtin && type.builtin == BuiltinType::F80
         ? 80U : *size * 8U;
-    return std::any_of(target.lock_free_atomic_widths.begin(), target.lock_free_atomic_widths.end(),
+    const auto found = std::ranges::find_if(target.lock_free_atomic_widths,
         [&](const AtomicWidthEntry& entry) {
-            return entry.bits == bits && (entry.feature.empty() || entry.feature == "base" ||
-                entry.feature == target.architecture || subtarget.has_feature(entry.feature));
+            if (entry.bits != bits) return false;
+            if (entry.integer_only &&
+                (type.kind != Type::Kind::Builtin ||
+                 type.builtin < BuiltinType::Bool || type.builtin > BuiltinType::Uptr)) return false;
+            if (entry.required_alignment &&
+                layout_alignment(module, id, target).value_or(0) < entry.required_alignment) return false;
+            return entry.feature.empty() || entry.feature == "base" ||
+                   entry.feature == target.architecture || subtarget.has_feature(entry.feature);
         });
+    return found == target.lock_free_atomic_widths.end() ? nullptr : &*found;
+}
+
+bool lock_free_atomic_type(const Module& module, TypeId id,
+                           const TargetInfo& target, const Subtarget& subtarget) {
+    return lock_free_atomic_width(module, id, target, subtarget) != nullptr;
 }
 
 } // namespace cross::hir

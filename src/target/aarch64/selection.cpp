@@ -1912,6 +1912,10 @@ private:
             if (!held(operand)) return;
         }
         if (has_result(item) && !held(item.id)) return;
+        if (item.kind == ValueKind::Atomic) {
+            lower_atomic(item);
+            return;
+        }
         if (item.kind != ValueKind::Call && item.kind != ValueKind::Parameter &&
             (aggregates_.contains(item.id.value) ||
              std::any_of(item.operands.begin(), item.operands.end(),
@@ -2095,7 +2099,7 @@ private:
             emit(std::move(instruction));
             return;
         }
-        case ValueKind::Atomic: lower_atomic(item); return;
+        case ValueKind::Atomic: return;
         case ValueKind::PatchValue: unsupported(item.location, "$::patch values"); return;
         case ValueKind::MachineInstruction: lower_builtin(item); return;
         }
@@ -2173,6 +2177,28 @@ private:
         const auto& pointer = hir_.type(value(item.operands.front()).type);
         const auto type = *pointer.pointee;
         const auto bits = std::max(8U, type_bits(hir_, type));
+        if (wide_integer(type)) {
+            auto instruction = target(Opcode::AtomicRmw);
+            for (const auto operand : item.operands) {
+                if (const auto pair = wide_.find(operand.value); pair != wide_.end()) {
+                    instruction.uses.insert(instruction.uses.end(),
+                                            {pair->second.first, pair->second.second});
+                } else {
+                    instruction.uses.push_back(reg(operand));
+                }
+            }
+            if (const auto pair = wide_.find(item.id.value); pair != wide_.end()) {
+                instruction.defs = {pair->second.first, pair->second.second};
+            } else if (has_result(item)) {
+                instruction.defs = {reg(item.id)};
+            }
+            instruction.operands = {immediate_operand(static_cast<unsigned>(item.atomic)),
+                immediate_operand(bits), immediate_operand(static_cast<unsigned>(order)),
+                immediate_operand(static_cast<unsigned>(item.failure_order))};
+            instruction.may_load = instruction.may_store = instruction.has_side_effects = true;
+            emit(std::move(instruction));
+            return;
+        }
         const bool floating = floating_scalar(type) && subtarget_.has_feature("fp");
         if (!floating && (!is_general_scalar(hir_, type) ||
                           (bits != 8 && bits != 16 && bits != 32 && bits != 64))) {

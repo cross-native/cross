@@ -5720,6 +5720,39 @@ private:
         return indexed_address(base, index, *pointer.pointee, location);
     }
 
+    template<class Compute>
+    std::optional<ValueId> atomic_cas_update(const AtomicLvalue& lvalue, hir::TypeId type,
+                                             MemoryOrder order, SourceLocation location,
+                                             bool return_old, Compute compute) {
+        const SlotId slot{static_cast<std::uint32_t>(current_.slots.size())};
+        current_.slots.push_back({slot, location, type,
+            "$atomic.expected." + std::to_string(slot.value), std::nullopt,
+            false, true, false, storage_alignment(hir_, type, target_), std::nullopt});
+        const LocalBinding expected{slot, type, std::nullopt, std::nullopt};
+        (void)lifetime(ValueKind::LifetimeStart, slot, location);
+        const auto failure = order == MemoryOrder::SeqCst ? order : MemoryOrder::Relaxed;
+        const auto initial = atomic_operation(
+            AtomicOperation::Load, type, {lvalue.address}, failure, location,
+            MemoryOrder::SeqCst, lvalue.is_volatile);
+        (void)store_slot(expected, initial, location);
+        const auto expected_address = slot_address(expected, location);
+        const auto loop = new_block(location);
+        const auto end = new_block(location);
+        terminate(TerminatorKind::Branch, location, std::nullopt, {loop});
+        enter(loop);
+        const auto old = load_slot(expected, location);
+        const auto updated = compute(old);
+        if (!updated) return std::nullopt;
+        const auto success = atomic_operation(
+            AtomicOperation::CompareExchange, *hir_.builtin(BuiltinType::Bool),
+            {lvalue.address, expected_address, *updated}, order,
+            location, failure, lvalue.is_volatile);
+        terminate(TerminatorKind::ConditionalBranch, location, success, {end, loop});
+        enter(end);
+        (void)lifetime(ValueKind::LifetimeEnd, slot, location);
+        return return_old ? old : *updated;
+    }
+
     std::optional<ValueId> atomic_update(
         const AtomicLvalue& lvalue, ValueId right, std::string_view spelling,
         SourceLocation location, bool return_old = false) {
@@ -5740,36 +5773,14 @@ private:
         const auto operation = compound_operation(spelling, *common, location);
         if (!operation) return std::nullopt;
         if (floating_type(hir_, type) ||
+            type_bits(hir_, type) > subtarget_.integer_register_bits() ||
             !representation_compatible(hir_, type, *common)) {
-            // A target FetchUpdate operates in the object's representation.
-            // Wider/mixed arithmetic instead runs in a shared CAS loop. The
-            // captured address and RHS dominate the loop and execute once.
-            const SlotId slot{static_cast<std::uint32_t>(current_.slots.size())};
-            current_.slots.push_back({slot, location, type,
-                "$atomic.expected." + std::to_string(slot.value), std::nullopt,
-                false, true, false, storage_alignment(hir_, type, target_), std::nullopt});
-            const LocalBinding expected{slot, type, std::nullopt, std::nullopt};
-            (void)lifetime(ValueKind::LifetimeStart, slot, location);
-            const auto initial = atomic_operation(
-                AtomicOperation::Load, type, {lvalue.address}, MemoryOrder::SeqCst,
-                location, MemoryOrder::SeqCst, lvalue.is_volatile);
-            (void)store_slot(expected, initial, location);
-            const auto expected_address = slot_address(expected, location);
-            const auto loop = new_block(location);
-            const auto end = new_block(location);
-            terminate(TerminatorKind::Branch, location, std::nullopt, {loop});
-            enter(loop);
-            const auto old = load_slot(expected, location);
-            const auto updated = compound_value(spelling, old, right, type, location);
-            if (!updated) return std::nullopt;
-            const auto success = atomic_operation(
-                AtomicOperation::CompareExchange, *hir_.builtin(BuiltinType::Bool),
-                {lvalue.address, expected_address, *updated}, MemoryOrder::SeqCst,
-                location, MemoryOrder::SeqCst, lvalue.is_volatile);
-            terminate(TerminatorKind::ConditionalBranch, location, success, {end, loop});
-            enter(end);
-            (void)lifetime(ValueKind::LifetimeEnd, slot, location);
-            return return_old ? old : *updated;
+            // Arithmetic that the target cannot do in a primitive update runs
+            // in a CAS loop. The address and RHS are captured once.
+            return atomic_cas_update(lvalue, type, MemoryOrder::SeqCst, location,
+                                     return_old, [&](ValueId old) {
+                return compound_value(spelling, old, right, type, location);
+            });
         }
 
         right = assignment_cast(right, type, location);
@@ -6425,6 +6436,22 @@ private:
                 expression.arguments[0]->location,
                 "atomic fetch arithmetic and bitwise operations require an integer object");
             co_return std::nullopt;
+        }
+        if (operation != AtomicOperation::Exchange &&
+            type_bits(hir_, value_type) > subtarget_.integer_register_bits()) {
+            const auto binary = operation == AtomicOperation::FetchAdd ? BinaryOperation::Add :
+                                operation == AtomicOperation::FetchSub ? BinaryOperation::Subtract :
+                                operation == AtomicOperation::FetchAnd ? BinaryOperation::BitAnd :
+                                operation == AtomicOperation::FetchXor ? BinaryOperation::BitXor :
+                                                                        BinaryOperation::BitOr;
+            co_return atomic_cas_update({*address, atomic_type, is_volatile}, value_type,
+                                       *order, expression.location, true,
+                                       [&](ValueId old) -> std::optional<ValueId> {
+                const auto updated = add_value(ValueKind::Binary, value_type, expression.location);
+                current_.values[updated.value].binary = binary;
+                current_.values[updated.value].operands = {old, *source};
+                return updated;
+            });
         }
         co_return atomic_operation(operation, value_type,
                                 {*address, *source}, *order,

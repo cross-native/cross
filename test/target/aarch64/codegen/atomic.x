@@ -174,6 +174,6 @@ global u32 test_main() {
     $::atomic_thread_fence($::memory::seq_cst);
     if (!$::atomic_is_lock_free(u8) || !$::atomic_is_lock_free(u16) ||
         !$::atomic_is_lock_free(u32) || !$::atomic_is_lock_free(u64) ||
-        $::atomic_is_lock_free(u128)) return 9u32;
+        !$::atomic_is_lock_free(u128)) return 9u32;
     return 0u32;
 }

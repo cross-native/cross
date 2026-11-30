@@ -2706,7 +2706,7 @@ const TargetInfo target = with_instruction_costs({
          {local_label_operand()},
          {"flags"}, {}, 0, InstructionControlEffect::ConditionalBranch},
     },
-    {{8, "base"}, {16, "base"}, {32, "base"}, {64, "base"}},
+    {{8, "base"}, {16, "base"}, {32, "base"}, {64, "base"}, {128, "cx16", true, 16, true}},
     {{128, {}, {}}, {256, "avx2", "avx"},
      {512, "avx512f", "avx512f"}},
     {
