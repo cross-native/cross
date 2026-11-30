@@ -293,10 +293,21 @@ public:
         for (auto& function : managed.functions) {
             const auto& entity = module.function(function.source);
             const auto* abi = abi_model(entity.abi);
-            const auto layout = abi ? classify_function(module, entity, subtarget, *abi)
-                                    : std::optional<SignatureLayout>{};
-            if (layout) changed = mir::lower_record_parameters(function, module, subtarget, options,
-                                                              layout->call.arguments) || changed;
+            auto layout = abi ? classify_function(module, entity, subtarget, *abi)
+                              : std::optional<SignatureLayout>{};
+            if (!layout) continue;
+            // AAPCS64 callers can provide an indirect argument copy with
+            // only 16-byte alignment. Materialize the parameter's own home
+            // if its address escapes and its type requires more.
+            for (std::size_t index = 0; index < entity.parameters.size(); ++index) {
+                auto& arg = layout->call.arguments[index];
+                if (arg.indirect && hir::natural_alignment(module, entity.parameters[index].type,
+                                                           subtarget.target()).value_or(1) > 16) {
+                    for (auto& piece : arg.pieces) piece.callee_copies = true;
+                }
+            }
+            changed = mir::lower_record_parameters(function, module, subtarget, options,
+                                                   layout->call.arguments) || changed;
         }
         if (changed && !mir::verify(managed, module, diagnostics)) return false;
         (void)plan_dynamic_interfaces(managed, module, subtarget, options);

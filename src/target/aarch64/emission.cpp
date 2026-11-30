@@ -90,7 +90,8 @@ public:
             if (!emit_function(function)) continue;
             result.functions.push_back(
                 {function.source, out_.str(),
-                 {function.frame.program ? function.frame.program->stack_size : 0U, function.frame.dynamic_stack}});
+                 {function.frame.program ? function.frame.program->stack_size + function.frame.program->body_alignment -
+                                           function.frame.program->entry_alignment : 0U, function.frame.dynamic_stack}});
         }
         return result;
     }
@@ -1192,11 +1193,10 @@ private:
                 return dwarf_register(function.virtual_register_assignments[value.id]->value);
             };
             target.spill_location = [&function](machine::StackSlotId id) {
-                const bool fp = function.frame.dynamic_stack;
-                const auto displacement = static_cast<std::int64_t>(*function.stack_slots[id.value].frame_offset)
-                    - (fp ? function.frame.local_size : 0U);
+                const auto at = frame_address(function, function.stack_slots[id.value]);
+                if (at.mask_base) return native::DebugLocation{};
                 return native::DebugLocation{native::DebugLocation::Kind::Memory,
-                    dwarf_register(fp ? frame_pointer : stack_pointer), displacement, false};
+                    dwarf_register(at.base), at.offset, false};
             };
             locations_.emplace(function, std::move(target));
         }
@@ -1389,14 +1389,16 @@ private:
     // Frame slots that hold source objects for all of the body.
     void describe_homes(const machine::Function& function) {
         if (!debug_->variables() || !function.frame.program) return;
-        const auto base = dwarf_register(function.frame.dynamic_stack ? frame_pointer : stack_pointer);
-        const auto offset = function.frame.dynamic_stack ? function.frame.local_size : 0U;
-        if (cfi_) debug_->frame_base(base, function.frame.program->stack_size - offset);
+        const bool fp = function.frame.dynamic_stack || function.frame.program->body_alignment > 16;
+        if (cfi_) debug_->frame_base(dwarf_register(fp ? frame_pointer : stack_pointer),
+            function.frame.program->stack_size - (fp ? function.frame.local_size : 0U));
         for (std::uint32_t index = 0; index < function.stack_slots.size(); ++index) {
             const auto& slot = function.stack_slots[index];
             // A shared local holds others outside its lifetime.
             if (slot.kind == machine::StackSlotKind::Local && !slot.elided && slot.frame_offset) {
-                debug_->slot_home(index, slot.name, base, *slot.frame_offset - static_cast<std::int64_t>(offset), false, false, slot.frame_color.has_value());
+                const auto at = frame_address(function, slot);
+                if (!at.mask_base) debug_->slot_home(index, slot.name, dwarf_register(at.base), at.offset,
+                                                     false, false, slot.frame_color.has_value());
             }
         }
     }

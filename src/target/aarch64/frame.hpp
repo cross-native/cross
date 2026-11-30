@@ -19,6 +19,16 @@ inline constexpr std::uint32_t stack_probe_caller_allowance = 1024;
 // StackSlot and FrameAddressOperand use signed 32-bit byte displacements.
 inline constexpr std::uint32_t max_frame_offset = INT32_MAX;
 
+// Fixed locals use the aligned body SP. With a VLA, reconstruct that
+// base from the frame record. Incoming arguments always use the entry SP.
+struct FrameAddress {
+    unsigned base;
+    std::int64_t offset;
+    bool mask_base;
+};
+[[nodiscard]] FrameAddress frame_address(const machine::Function& function,
+                                         const machine::StackSlot& slot);
+
 enum class Opcode : std::uint16_t;
 [[nodiscard]] unsigned memory_access_bytes(Opcode opcode);
 

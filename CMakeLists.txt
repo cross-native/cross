@@ -7071,7 +7071,7 @@ if(BUILD_TESTING)
         set_tests_properties(cross_aarch64_codegen_model_${model_variant} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.linker;feature.model;opt.O2")
     endforeach()
-    foreach(runtime_case calls memory control bits noreturn records vla quad tail_frames)
+    foreach(runtime_case calls memory control bits noreturn records vla quad tail_frames aligned_channels)
         foreach(runtime_level O0 O2)
             add_test(NAME cross_aarch64_codegen_${runtime_case}_${runtime_level}
                 COMMAND "${CMAKE_COMMAND}"
@@ -7086,6 +7086,8 @@ if(BUILD_TESTING)
                 LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;endian.little;opt.${runtime_level}")
         endforeach()
     endforeach()
+    set_property(TEST cross_aarch64_codegen_aligned_channels_O0 cross_aarch64_codegen_aligned_channels_O2
+                 APPEND PROPERTY LABELS "feature.frame;feature.abi")
     set_property(TEST cross_aarch64_codegen_calls_O0 cross_aarch64_codegen_calls_O2
                  APPEND PROPERTY LABELS "feature.abi;feature.calls;feature.musttail")
     set_property(TEST cross_aarch64_codegen_memory_O0 cross_aarch64_codegen_memory_O2

@@ -183,20 +183,23 @@ private:
         std::int64_t offset;
     };
 
-    StackAddress address(const machine::StackSlotOperand& stack) const {
+    StackAddress address(const machine::StackSlotOperand& stack, Register scratch) {
         const auto& slot = function_.stack_slots[stack.slot.value];
-        const bool stable = function_.frame.dynamic_stack &&
-                            slot.kind != machine::StackSlotKind::OutgoingArgument;
-        const auto offset = static_cast<std::int64_t>(slot.frame_offset.value_or(0)) +
-                            stack.offset - (stable ? function_.frame.local_size : 0U);
-        return {gpr(stable ? frame_pointer : stack_pointer, 64), offset};
+        const auto at = frame_address(function_, slot);
+        auto base = gpr(at.base, 64);
+        if (at.mask_base) {
+            word(Opcode::AndImmediate, {scratch}, {base}, {reg(base),
+                 imm(0ULL - function_.frame.program->body_alignment)});
+            base = scratch;
+        }
+        return {base, at.offset + stack.offset};
     }
 
     void frame_access(Instruction& instruction, unsigned bytes) {
         for (auto& operand : instruction.operands) {
             const auto* stack = std::get_if<machine::StackSlotOperand>(&operand);
             if (!stack) continue;
-            auto at = address(*stack);
+            auto at = address(*stack, gpr(frame_scratch, 64));
             if (bytes && !encodable_memory_offset(at.offset, bytes)) {
                 const auto scratch = gpr(frame_scratch, 64);
                 const auto clobber = std::ranges::find(instruction.clobbers, scratch);
@@ -413,7 +416,7 @@ private:
             return;
         case Opcode::StackAddress: {
             debug_anchor();
-            const auto at = address(std::get<machine::StackSlotOperand>(instruction.operands[0]));
+            const auto at = address(std::get<machine::StackSlotOperand>(instruction.operands[0]), instruction.defs.front());
             add_offset(instruction.defs.front(), at.base, at.offset);
             keep_ = false;
             return;

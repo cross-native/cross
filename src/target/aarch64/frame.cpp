@@ -50,6 +50,11 @@ public:
           options_(options), diagnostics_(diagnostics), own_(own) {}
 
     bool run() {
+        for (const auto& slot : function_.stack_slots) {
+            if (!slot.elided && slot.kind != machine::StackSlotKind::IncomingArgument)
+                alignment_ = std::max(alignment_, slot.alignment);
+        }
+        const bool realign = alignment_ > 16;
         auto saves = saved_registers();
         const bool calls = makes_calls(function_, true);
         const bool non_tail_calls = makes_calls(function_, false);
@@ -60,7 +65,7 @@ public:
                                                   slot.kind != machine::StackSlotKind::IncomingArgument;
                                        });
         function_.frame.elide_incoming_saves =
-            !function_.frame.dynamic_stack && options_.elide_noreturn_saves && options_.unwind_model == UnwindModel::None &&
+            !realign && !function_.frame.dynamic_stack && options_.elide_noreturn_saves && options_.unwind_model == UnwindModel::None &&
             !options_.unwind_tables && !options_.asynchronous_unwind_tables &&
             !returns_twice_or_interrupt(entity_) && !selected_.returns &&
             !machine::may_return(function_);
@@ -74,7 +79,7 @@ public:
         }
         // Without a frame record (-fomit-frame-pointer), a function that
         // calls saves the link register with the registers it preserves.
-        const bool record = function_.frame.dynamic_stack ||
+        const bool record = realign || function_.frame.dynamic_stack ||
             (!options_.omit_frame_pointer && !function_.frame.elide_incoming_saves &&
              (calls || slots || !saves.empty()));
         if (!record && !function_.frame.elide_incoming_saves && non_tail_calls) {
@@ -95,7 +100,7 @@ public:
                    (*slot.frame_offset < 0 ||
                     static_cast<std::uint64_t>(*slot.frame_offset) + slot.size > max_frame_offset);
         };
-        if (total > max_frame_offset || std::ranges::any_of(function_.stack_slots, slot_out_of_range) ||
+        if (total + alignment_ - 16U > max_frame_offset || std::ranges::any_of(function_.stack_slots, slot_out_of_range) ||
             std::ranges::any_of(selected_.incoming_arguments, [&](const auto& incoming) {
                 return total + incoming.second > max_frame_offset;
             })) {
@@ -109,7 +114,7 @@ public:
         program.stack_pointer = gpr(stack_pointer, 64);
         program.stack_size = size;
         program.entry_alignment = 16;
-        program.body_alignment = 16;
+        program.body_alignment = alignment_;
         const auto sp = program.stack_pointer;
         if (record) {
             const auto fp = gpr(frame_pointer, 64);
@@ -137,8 +142,30 @@ public:
             for (const auto& group : pairs(pieces)) {
                 program.prologue.push_back(transfer(FrameOperation::Save, 0, FrameUpdate::None, group));
             }
-            allocate_locals(program, locals, save_area != 0, extends_stack);
-            if (function_.frame.dynamic_stack) program.epilogue.push_back(copy(sp, fp));
+            if (realign) {
+                // Touch every page the alignment mask could cross. The
+                // frame record anchors the CFA throughout the adjustment.
+                if (alignment_ > stack_probe_interval)
+                    allocate_locals(program, locals + alignment_ - 16U, true, extends_stack);
+                program.target_stack_effects = true;
+                auto& mask = program.prologue.emplace_back();
+                mask.opcode = Opcode::AndImmediate;
+                mask.defs = {sp};
+                mask.uses = {fp};
+                mask.operands = {machine::RegisterOperand{fp},
+                    machine::ImmediateOperand{0ULL - alignment_, 0, machine::i64, false}};
+                mask.has_side_effects = true;
+                auto& touch = program.prologue.emplace_back();
+                touch.opcode = Opcode::Load64;
+                touch.defs = {gpr(zero_register, 64)};
+                touch.uses = {sp};
+                touch.operands = {machine::RegisterOperand{sp},
+                                  machine::ImmediateOperand{0, 0, machine::i64, false}};
+                touch.may_load = touch.has_side_effects = true;
+            }
+            if (alignment_ > stack_probe_interval) adjust(program.prologue, -static_cast<std::int64_t>(locals));
+            else allocate_locals(program, locals, save_area != 0, extends_stack);
+            if (realign || function_.frame.dynamic_stack) program.epilogue.push_back(copy(sp, fp));
             else adjust(program.epilogue, locals);
             for (const auto& group : pairs(pieces)) {
                 program.epilogue.push_back(
@@ -211,7 +238,7 @@ private:
     // among them only without a frame record, which saves it otherwise.
     std::vector<Register> saved_registers() const {
         std::vector<Register> result;
-        const auto last = options_.omit_frame_pointer && !function_.frame.dynamic_stack
+        const auto last = options_.omit_frame_pointer && alignment_ == 16 && !function_.frame.dynamic_stack
             ? frame_pointer : frame_pointer - 1U;
         for (const auto& slot : function_.stack_slots) {
             if (slot.kind == machine::StackSlotKind::CalleeSave && slot.saved_register &&
@@ -249,7 +276,7 @@ private:
                                             : left.value < right.value;
         });
         offset = machine::place_frame_slots(function_, order, offset);
-        return align_up(offset, 16);
+        return align_up(offset, alignment_);
     }
 
     machine::StackSlotId save_slot(const Register& reg, std::uint32_t offset) {
@@ -424,6 +451,7 @@ private:
     }
 
 
+    unsigned alignment_{16};
     SelectedFunction& selected_;
     machine::Function& function_;
     const hir::Function& entity_;
@@ -434,6 +462,17 @@ private:
 };
 
 } // namespace
+
+FrameAddress frame_address(const machine::Function& function, const machine::StackSlot& slot) {
+    const auto& frame = function.frame;
+    const bool realign = frame.program->body_alignment > 16;
+    const bool incoming = slot.kind == machine::StackSlotKind::IncomingArgument;
+    const bool fixed = slot.kind != machine::StackSlotKind::OutgoingArgument;
+    const bool fp = fixed && (frame.dynamic_stack || (realign && incoming));
+    return {fp ? frame_pointer : stack_pointer,
+            static_cast<std::int64_t>(slot.frame_offset.value_or(0)) - (fp ? frame.local_size : 0U),
+            fp && realign && !incoming};
+}
 
 // The bytes a frame-slot access of `opcode` transfers; zero for an address.
 unsigned memory_access_bytes(Opcode opcode) {
@@ -465,10 +504,8 @@ bool mark_frame_accesses(machine::Function& function, const AbiEntry& abi,
     for (auto& block : function.blocks) for (auto& instruction : block.instructions) {
         const auto check = [&](const machine::StackSlotOperand& stack, unsigned bytes, bool predicted = false) {
             const auto& slot = function.stack_slots[stack.slot.value];
-            const auto offset = static_cast<std::int64_t>(*slot.frame_offset) + stack.offset -
-                (function.frame.dynamic_stack && slot.kind != machine::StackSlotKind::OutgoingArgument
-                    ? function.frame.local_size : 0U);
-            if (encodable_memory_offset(offset, bytes)) return;
+            const auto at = frame_address(function, slot);
+            if (!at.mask_base && encodable_memory_offset(at.offset + stack.offset, bytes)) return;
             far = true;
             if (std::find(instruction.clobbers.begin(), instruction.clobbers.end(), scratch) != instruction.clobbers.end()) return;
             if (!predicted && register_reserved(*target_for_triple(options.target), options, abi, "x16")) {

@@ -695,7 +695,7 @@ private:
             }
             if (is_aggregate(hir_, item.type)) {
                 aggregates_.emplace(item.id.value,
-                                    temporary_slot(aggregate_bytes(item.type), 16,
+                                    temporary_slot(aggregate_bytes(item.type), std::max(16U, aggregate_alignment(item.type)),
                                                    "$aggregate." + std::to_string(item.id.value),
                                                    item.location));
                 continue;
@@ -1084,10 +1084,6 @@ private:
             if (target.size == 0) {
                 unsupported(slot.location, "stack objects without a fixed size");
                 target.size = 1;
-            }
-            if (target.alignment > 16) {
-                unsupported(slot.location, "stack objects aligned to more than 16 bytes");
-                target.alignment = 16;
             }
             if (const auto location = manual_register(slot.physical_location)) {
                 const auto unit = physical_register(*location);
@@ -5436,8 +5432,8 @@ private:
             if (!arg.indirect || arg.value.transport != ValueTransport::Direct) continue;
             for (const auto& piece : arg.pieces) {
                 if (!piece.callee_copies)
-                    incoming.push_back({&piece, std::min<unsigned>(arg.value.alignment_bits / 8,
-                                                                  offset_alignment(piece.value_bit_offset / 8))});
+                    incoming.push_back({&piece, piece.value_bit_offset == 0 ? arg.value.alignment_bits / 8U :
+                        std::min<unsigned>(arg.value.alignment_bits / 8, offset_alignment(piece.value_bit_offset / 8))});
             }
         }
         auto offset = layout.used_stack_size;
@@ -5445,8 +5441,8 @@ private:
             if (!arg.indirect) continue;
             for (const auto& piece : arg.pieces) {
                 const auto bytes = (piece.indirect_value_bits + 7U) / 8U;
-                const auto alignment = std::max(1U, std::min<unsigned>(arg.value.alignment_bits / 8,
-                                                               offset_alignment(piece.value_bit_offset / 8)));
+                const auto alignment = std::max(1U, piece.value_bit_offset == 0 ? arg.value.alignment_bits / 8U :
+                    std::min<unsigned>(arg.value.alignment_bits / 8, offset_alignment(piece.value_bit_offset / 8)));
                 auto best = incoming.end();
                 for (auto it = incoming.begin(); it != incoming.end(); ++it) {
                     if (it->piece->indirect_value_bits >= piece.indirect_value_bits &&
@@ -5484,7 +5480,8 @@ private:
         const auto size = aggregate_bytes(argument.type);
         std::optional<machine::StackSlotId> copy_slot;
         if (assignment.indirect && !call.must_tail) {
-            copy_slot = temporary_slot(size, 16, "$argument.copy", call.location);
+            copy_slot = temporary_slot(size, std::max(16U, aggregate_alignment(argument.type)),
+                                       "$argument.copy", call.location);
             copy_bytes(Address::in_slot(*copy_slot), Address::in_slot(slot), size, 16);
         }
         for (const auto* part : argument_pieces(assignment)) {

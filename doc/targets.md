@@ -1233,6 +1233,11 @@ and `cc -c` assembles it with `as`. Code generation covers:
   machine instruction built-ins (`$::_name`) of the instruction table;
 - `$::patch` values, each in one naturally aligned writable cell.
 
+A local object may have alignment greater than 16 bytes. When a call or
+record transfer requires an aligned frame slot, the function saves a frame
+record and aligns the stack pointer. Other locals can use rounded addresses
+within their slots.
+
 With `-fmachine-combine`, an operation and an operand of its block that only
 it reads, with no call between them, become one instruction: a multiply
 added or subtracted (`madd`, `msub`); a shift by a constant as the second
@@ -1391,9 +1396,7 @@ arguments and results larger than the ABI model's 65,535-bit width limit,
 manual parameter and result locations other than scalar registers (stack
 and indirect locations, mixed interfaces with automatic `out` or `inout`
 channels, and variadic calls with manual locations),
-an object aligned to more than 16 bytes that an `out` or `inout` argument or
-a record parameter passes in its cell (other locals take rounded addresses
-of their own), and a `[[musttail]]` call
+and a `[[musttail]]` call
 whose stack arguments exceed the incoming area, whose by-reference record
 copies have no surviving storage, whose register preservation or result
 channels are incompatible, or that leaves bound variadic state. A tail
