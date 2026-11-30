@@ -1,0 +1,23 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+function(check case pattern)
+    execute_process(COMMAND "${CC}" -mprofile=vr4300-o32 -mfp32 -O0
+        --model=${MODEL} -D${case} -S "${SOURCE}" -o "${OUTPUT}-${case}.s"
+        RESULT_VARIABLE status ERROR_VARIABLE err)
+    if(status EQUAL 0 OR NOT err MATCHES "manual_register_errors.x:[0-9]+:[0-9]+: error: ${pattern}")
+        message(FATAL_ERROR "${case}: ${err}")
+    endif()
+endfunction()
+check(INPUT "overlapping MIPS input")
+check(OUTPUT "overlapping MIPS output")
+check(PAIR "(overlapping MIPS input|manual MIPS input requires)")
+check(PRESERVED "manual MIPS output register is preserved")
+check(WRONG_CLASS "manual MIPS input requires")
+check(OWNED "manual MIPS input requires")
+check(CUSTOM "manual MIPS output register is preserved")
+check(SPECIAL "manual MIPS function writes .* outside its clobber contract")
+check(HIDDEN_INPUT "overlapping MIPS input")
+check(HIDDEN_OUTPUT "overlapping MIPS output")
+check(SPECIAL_CALL "manual MIPS function calls .* outside its clobber contract")
+check(FLAGS_CALL "manual MIPS function calls an interface that clobbers 'flags'")

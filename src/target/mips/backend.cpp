@@ -338,7 +338,7 @@ public:
                         "compilation ABI; mixed address models are not "
                         "supported");
             }
-            if (function.variadic && !function.naked && hir::manual_interface(function)) {
+            if (!function.naked && hir::manual_interface(function)) {
                 const auto signature = hir::call_signature(hir_module, function.id, std::nullopt);
                 if (const auto* abi = find_abi(subtarget.target(), function.abi)) {
                     (void)detail::classify_signature_layout(hir_module, subtarget, *signature,
@@ -365,11 +365,6 @@ public:
                         "a naked MIPS result location must name one "
                         "register that carries the result type");
                 }
-            } else if (function.result_location && *function.result_location != "auto" &&
-                       !function.variadic) {
-                diagnostics.error(
-                    function.location,
-                    "manual MIPS result endpoints are not implemented yet; use a registered ABI");
             }
             if (unsupported_interface_type(hir_module,
                                            function.result_type)) {
@@ -386,13 +381,6 @@ public:
                         "MIPS native parameters require integers through 128 "
                         "bits, other scalars through 64 bits, or fixed "
                         "aggregates through 8191 bytes");
-                }
-                if (parameter.physical_location &&
-                    *parameter.physical_location != "auto" &&
-                    !function.naked && !function.variadic) {
-                    diagnostics.error(
-                        parameter.location,
-                        "manual MIPS parameter endpoints are not implemented yet; use [[abi(...)]]");
                 }
             }
         }

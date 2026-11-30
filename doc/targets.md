@@ -886,6 +886,15 @@ operations. MIPS I `mfc0` results have a load delay. Instruction-fetch
 hazards are not tracked: code is assumed to run unmapped or through an
 unchanged mapping.
 
+Managed MIPS functions can place scalar parameters and the ordinary result
+in general or floating-point registers. The value must fit the selected
+CPU's register mode. The base ABI classifies the whole signature before
+fixed registers replace its placements. An `inout` location can name one
+register or separate input and output registers with `"A=>B"`. A register
+output must be writable under the ABI or an explicit `clobber`. Overlapping
+inputs or simultaneous outputs are errors. Unfixed scalar output channels
+keep their ABI pointer transport.
+
 A `[[naked]]` function names a register for each parameter and its result,
 binds every local object to a register, and leaves through `$::_jr`,
 `$::_eret`, or `$::_rfe`:

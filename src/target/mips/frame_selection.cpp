@@ -547,7 +547,7 @@ std::optional<ActiveSignature> FunctionPlanner::classify_entity(
     std::span<const hir::TypeId> actual_types,
     bool definition) {
     const auto* abi = managed_abi_model(hir_, entity, subtarget_, options_);
-    const auto signature =
+    auto signature =
         *hir::call_signature(hir_, entity.id, std::nullopt);
     // A call to a naked function uses its register interface, which a
     // naked body reaches through its bound registers instead.
@@ -561,6 +561,10 @@ std::optional<ActiveSignature> FunctionPlanner::classify_entity(
             return std::nullopt;
         }
         return ActiveSignature{abi, std::move(*layout)};
+    }
+    if (entity.naked) {
+        signature.result_location.reset();
+        for (auto& p : signature.parameters) p.physical_location.reset();
     }
     auto active = classify_interface(signature, abi, location, actual_types,
                                      definition);
@@ -1116,7 +1120,10 @@ bool FunctionPlanner::can_emit_tail_call(const machine::Function& function,
                 return id && id->value == physical;
             });
     };
+    const bool custom = fully_custom(hir_, caller);
+    const auto writable = custom ? manual_writes(subtarget_, hir_, caller) : std::bitset<64>{};
     const auto caller_changes = [&](std::uint32_t physical) {
+        if (custom) return writable.test(physical);
         const auto name = physical < fpr_physical_base
             ? gpr_name({physical}) : fpr_name({physical});
         return (caller.dynamic_registers && !planned_preserves(caller, name)) ||
@@ -1130,7 +1137,7 @@ bool FunctionPlanner::can_emit_tail_call(const machine::Function& function,
     // Nor may a callee that keeps a register only in part, as an o32
     // callee keeps words, leave in place of a caller that keeps more.
     const unsigned register_bits = subtarget_.has_feature(Feature::Mips3) ? 64U : 32U;
-    const unsigned promised = caller.dynamic_registers
+    const unsigned promised = (caller.dynamic_registers || custom)
         ? register_bits
         : preserved_integer_bits(*plan_.active_signature->abi, register_bits);
     for (const auto& view : call.call_preserved_views) {

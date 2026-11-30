@@ -3131,6 +3131,14 @@ if(BUILD_TESTING)
         -P "${CMAKE_SOURCE_DIR}/test/target/mips/naked_forms.cmake")
     set_tests_properties(cross_mips_naked_forms PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.raw;diagnostics;isa.r3000;isa.mips32;isa.vr4300;opt.O0;opt.O2")
+    add_test(NAME cross_mips_manual_register_errors COMMAND "${CMAKE_COMMAND}"
+        -DCC=$<TARGET_FILE:cross_cc>
+        -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/manual_register_errors.x
+        -DMODEL=${CMAKE_SOURCE_DIR}/test/target/mips/variadic_count.xm
+        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-manual-register-errors
+        -P "${CMAKE_SOURCE_DIR}/test/target/mips/manual_register_errors.cmake")
+    set_tests_properties(cross_mips_manual_register_errors PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.abi;diagnostics")
     foreach(level O0 O2)
         foreach(cpu vr4300 r3000)
             set(name cross_mips_naked_calls_${cpu}_${level})
@@ -3157,6 +3165,35 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
             set_tests_properties(${name} PROPERTIES
                 LABELS "check.runtime;arch.mips;backend.native;feature.raw;feature.calls;profile.n64;isa.mips64;endian.${endian};opt.${level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
+    foreach(level O0 O2)
+        foreach(cpu vr4300 r3000)
+            set(name cross_mips_manual_registers_${cpu}_${level})
+            add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/manual_registers.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-manual-registers-${cpu}-${level}
+                -DMIPS_CPUS=${cpu} -DEXPECTED=P "-DCC_FLAGS=-${level};-fno-eval-calls;-DCUSTOM_MODEL;--model=${CMAKE_SOURCE_DIR}/test/target/mips/variadic_count.xm"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.calls;profile.o32;isa.${cpu};endian.big;endian.little;opt.${level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+        foreach(endian big little)
+            set(name cross_mips_manual_registers_n64_${endian}_${level})
+            add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/manual_registers.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                -DN64_ENDIAN=${endian} "-DEXTRA_FLAGS=-${level} -fno-eval-calls"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-manual-registers-n64-${endian}-${level}
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.calls;profile.n64;isa.mips64;endian.${endian};opt.${level}"
                 SKIP_REGULAR_EXPRESSION "skipping MIPS")
         endforeach()
     endforeach()

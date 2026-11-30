@@ -113,6 +113,58 @@ std::optional<mir::FunctionAssembly> FunctionPlanner::emit_function(
         ? &unit_literals_[entity.unit_index] : nullptr;
     plan_.stack_usage = {};
     if (!plan_function_code(function, scheduler)) return std::nullopt;
+    if (fully_custom(hir_, entity)) {
+        auto allowed = manual_writes(subtarget_, hir_, entity);
+        for (const auto& slot : function.stack_slots) {
+            if (!slot.saved_register) continue;
+            const auto reg = *slot.saved_register;
+            allocated_register_units(subtarget_, function, reg, false, [&](auto unit) { allowed.set(unit); });
+        }
+        // Frame lowering maintains these registers and writes to zero vanish.
+        for (const auto id : {0U, 29U, 30U, 31U}) allowed.set(id);
+        const auto special = [&](std::string_view name) {
+            return std::ranges::find(entity.clobbers, name) != entity.clobbers.end();
+        };
+        // Calls can modify architectural state without a corresponding
+        // register write in the caller's instruction stream.
+        for (const auto& block : function.blocks) {
+            for (const auto& call : block.instructions) {
+                if (call.kind != machine::InstructionKind::Call) continue;
+                const auto signature = hir::call_signature(hir_, call.direct_callee, call.call_signature);
+                const auto* callee = call.direct_callee ? &hir_.function(*call.direct_callee) : nullptr;
+                const auto* abi = !callee || (!callee->naked && !fully_custom(hir_, *callee))
+                    ? abi_model(signature->abi) : nullptr;
+                for (const std::string_view name : {"hi", "lo", "flags"}) {
+                    if (special(name) || (name != "flags" && release6(subtarget_))) continue;
+                    const auto changes = [&](const auto& names) {
+                        return std::ranges::find(names, name) != names.end();
+                    };
+                    if (changes(signature->clobbers) || (abi && changes(abi->call_clobbers))) {
+                        diagnostics_.error(call.location, "manual MIPS function calls an interface that clobbers '" +
+                            std::string(name) + "' outside its clobber contract");
+                        return std::nullopt;
+                    }
+                }
+            }
+        }
+        for (const auto& item : plan_.hazards.code()) {
+            const auto* word = std::get_if<IssuedInstruction>(&item);
+            if (!word) continue;
+            const auto& effects = word->effects;
+            std::string_view missing;
+            for (unsigned id = 0; id < 64; ++id)
+                if (effects.writes.test(id) && !allowed.test(id))
+                    missing = id < fpr_physical_base ? gpr_name({id}) : fpr_name({id});
+            if (effects.writes.test(hi_storage.value) && !special("hi")) missing = "hi";
+            if (effects.writes.test(lo_storage.value) && !special("lo")) missing = "lo";
+            if ((effects.writes_fcc || effects.writes_fcsr) && !special("flags")) missing = "flags";
+            if (!missing.empty()) {
+                diagnostics_.error(entity.location, "manual MIPS function writes '" +
+                    std::string(missing) + "' outside its clobber contract");
+                return std::nullopt;
+            }
+        }
+    }
     std::ostringstream out;
     print_function_code(out, std::move(plan_.directives).str(), plan_.hazards.code(), numeric_gprs_);
     plan_.directives.str({});
