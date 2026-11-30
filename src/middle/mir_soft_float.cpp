@@ -132,7 +132,8 @@ private:
         if (v.operands.empty() || (v.kind != ValueKind::Binary && v.kind != ValueKind::Unary &&
             v.kind != ValueKind::Select && v.kind != ValueKind::Intrinsic &&
             (v.kind != ValueKind::Cast || v.cast == Cast::Reinterpret))) return false;
-        if (v.kind == ValueKind::Intrinsic && v.intrinsic != IntrinsicOperation::Fabs &&
+        if (v.kind == ValueKind::Intrinsic && v.intrinsic != IntrinsicOperation::Sqrt &&
+            v.intrinsic != IntrinsicOperation::Fabs &&
             v.intrinsic != IntrinsicOperation::Copysign && v.intrinsic != IntrinsicOperation::Fmin &&
             v.intrinsic != IntrinsicOperation::Fmax) return false;
         const auto software = [&](hir::TypeId id) {
@@ -540,6 +541,79 @@ private:
         return eq(band(x.raw, c(f.infinity())), c(f.infinity()));
     }
 
+    ValueId square_root(const Number& a, Format f) {
+        const auto special = bor(bor(is_zero(a), has_max_exponent(a, f)), ne(a.sign, c(0)));
+        const auto exceptional = new_block();
+        const auto finite = new_block();
+        const auto done = new_block();
+        branch(special, {exceptional, finite});
+
+        enter(exceptional);
+        const auto nan = c(floating::nan(ieee_format(f), encoding_).bits);
+        const auto quiet = c(shift_left({1}, f.fraction - 1));
+        const auto selected = choose(is_nan(a), bor(a.raw, quiet),
+            choose(bor(is_zero(a), eq(a.sign, c(0))), a.raw, nan));
+        branch({}, {done});
+
+        enter(finite);
+        const auto input_field = exponent_field(a, f);
+        const auto tail = fraction(a.magnitude, f.fraction);
+        const auto x = uncommon_normal(eq(input_field, n(0)),
+            {bor(tail, c(shift_left({1}, f.fraction))), sub(input_field, n(f.bias))},
+            [&] { return normalize({tail, n(1 - f.bias)}, f); });
+        const auto integer = storage(f);
+        const auto odd = ne(band(x.exponent, n(1)), n(0));
+        const auto significand = cast(Cast::Truncate, integer, x.significand);
+        const auto mantissa = choose(odd, shl(significand, n(1)), significand);
+        const auto one = literal(integer, 1);
+        // The radicand is mantissa * 2^fraction. Its first pair gives
+        // a root digit of one. Stream the remaining pairs, then zero bits.
+        const auto leading = cast(Cast::Truncate, count_, shr(mantissa, n(f.fraction)));
+        const auto initial = cast(Cast::ZeroExtend, integer, sub(leading, n(1)));
+        const auto stream = shl(mantissa, n(f.bits - f.fraction));
+        const auto digits = n(f.fraction);
+        const auto head = block_;
+        const auto loop = new_block();
+        const auto finish = new_block();
+        branch({}, {loop});
+        enter(loop);
+        const auto root = phi(integer, {{head, one}});
+        const auto remainder = phi(integer, {{head, initial}});
+        const auto input = phi(integer, {{head, stream}});
+        const auto count = phi(count_, {{head, digits}});
+        const auto partial = bor(shl(remainder, n(2)), shr(input, n(f.bits - 2)));
+        const auto trial = bor(shl(root, n(2)), one);
+        const auto residual = sub(partial, trial);
+        // The residual fits in the signed loop type. Read its sign bit
+        // directly even when the loop type is split into two registers.
+        const auto sign = cast(Cast::Truncate, count_, shr(residual, n(f.bits - 1)));
+        const auto keep = eq(sign, n(0));
+        const auto rest = choose(keep, residual, partial);
+        const auto digit = cast(Cast::ZeroExtend, integer, keep);
+        const auto next = bor(shl(root, n(1)), digit);
+        const auto shifted = shl(input, n(2));
+        const auto left = sub(count, n(1));
+        function_.values[root.value].incoming.push_back({loop, next});
+        function_.values[remainder.value].incoming.push_back({loop, rest});
+        function_.values[input.value].incoming.push_back({loop, shifted});
+        function_.values[count.value].incoming.push_back({loop, left});
+        branch(ne(left, n(0)), {loop, finish});
+
+        enter(finish);
+        // (root + 1/2)^2 = root^2 + root + 1/4, so an integer
+        // remainder rounds up exactly when it exceeds root. Every
+        // nonzero finite square root in these formats is normal.
+        const auto rounded = add(next, cast(Cast::ZeroExtend, integer, lt(next, rest)));
+        const auto exponent = op(Binary::ShiftRightArithmetic, x.exponent, n(1));
+        const auto field = add(exponent, n(f.bias - 1));
+        const auto packed = add(rounded, shl(cast(Cast::ZeroExtend, integer, field), n(f.fraction)));
+        const auto result = cast(Cast::ZeroExtend, wide_, packed);
+        branch({}, {done});
+
+        enter(done);
+        return phi(wide_, {{exceptional, selected}, {finish, result}});
+    }
+
     std::optional<ValueId> expand(const ManagedValue& v) {
         const auto input = v.operands.front();
         const auto from = format(module_, type(input)), to = format(module_, v.type);
@@ -623,6 +697,8 @@ private:
         }
         if (v.kind == ValueKind::Intrinsic && v.intrinsic == IntrinsicOperation::Fabs)
             return cast(Cast::Truncate, storage(*from), a.magnitude);
+        if (v.kind == ValueKind::Intrinsic && v.intrinsic == IntrinsicOperation::Sqrt)
+            return cast(Cast::Truncate, storage(*from), square_root(a, *from));
         if (v.operands.size() != 2) return {};
         const auto b = decode(raw(v.operands[1], *from), *from);
         if (v.kind == ValueKind::Binary) {

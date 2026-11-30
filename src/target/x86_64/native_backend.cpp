@@ -9644,8 +9644,6 @@ private:
             }
             const auto target = reg(value.id);
             instruction.defs.push_back(target);
-            if (target.mode.bits == 128)
-                diagnostics_.error(value.location, "$::sqrt has no inline x86-64 form for f128");
             // Scalar forms build masks in RAX and compute in XMM0-XMM2.
             if (target.mode.bits <= 64) {
                 append_fixed_clobber(instruction, "rax", machine::i64);

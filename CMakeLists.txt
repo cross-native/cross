@@ -7328,6 +7328,23 @@ if(BUILD_TESTING)
                     -P "${aarch64_codegen}/runtime.cmake")
         set_tests_properties(cross_aarch64_codegen_soft_float_${runtime_level} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;feature.floating;feature.abi;opt.${runtime_level}")
+        foreach(root_variant fp nofp)
+            set(root_flags "")
+            if(root_variant STREQUAL "nofp")
+                set(root_flags "-mno-fp -DSOFT_SCALARS")
+            endif()
+            add_test(NAME cross_aarch64_software_sqrt_${root_variant}_${runtime_level}
+                COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc>
+                        -DAS=$<TARGET_FILE:cross_as>
+                        -DLD=$<TARGET_FILE:cross_ld>
+                        "-DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/floating_environment/soft_sqrt.x;${aarch64_codegen}/entry_unsigned.x"
+                        -DOPT_LEVEL=-${runtime_level} "-DFLAGS=${root_flags}"
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/soft-sqrt-${root_variant}-${runtime_level}
+                        -P "${aarch64_codegen}/runtime.cmake")
+            set_tests_properties(cross_aarch64_software_sqrt_${root_variant}_${runtime_level} PROPERTIES
+                LABELS "check.runtime;arch.aarch64;backend.native;feature.floating;feature.intrinsics;feature.evaluation;opt.${runtime_level}")
+        endforeach()
         add_test(NAME cross_aarch64_codegen_floating_interop_${runtime_level}
             COMMAND "${CMAKE_COMMAND}"
                     -DCC=$<TARGET_FILE:cross_cc>
@@ -14592,6 +14609,19 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
     set_tests_properties(cross_runtime_native_f128 PROPERTIES
         LABELS "check.runtime;arch.x86_64;backend.native;feature.floating;opt.O2")
+    foreach(level O0 O2)
+        add_test(NAME cross_x86_64_software_sqrt_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/floating_environment/soft_sqrt.x
+                    -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/x86-64-soft-sqrt-${level}
+                    -DENTRY=test_entry -DEXPECTED=0 -DCC_FLAGS=-${level}
+                    -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_x86_64_software_sqrt_${level} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;feature.floating;feature.intrinsics;feature.evaluation;opt.${level}")
+    endforeach()
     add_test(NAME cross_runtime_native_f128_differential
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

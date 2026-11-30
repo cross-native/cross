@@ -64,8 +64,7 @@ unsupported(manual 1 8 "invalid or overlapping AArch64 manual register endpoints
     return a + b;
 }
 ")
-# Vectors need the SIMD and floating-point registers, and Cross calls no
-# software floating-point routines.
+# Vectors need the SIMD and floating-point registers.
 set(FLAGS -mno-simd)
 unsupported(nosimd 3 15 "${prefix} vector values without the simd extension" "typedef f32 f32x4 [[vector_size(16)]];
 global f32 lane(in f32 a) {
@@ -74,11 +73,8 @@ global f32 lane(in f32 a) {
 }
 ")
 set(FLAGS -mno-fp)
-unsupported(nofp 2 12 "${prefix} f64 square root without the fp extension"
-"global f64 scale(in f64 x) {
-    return $::sqrt(x);
-}
-")
+unsupported(nofp_aapcs 1 27 "the AArch64 ABI 'aapcs64' cannot place this function's parameters and result"
+"[[abi(\"aapcs64\")]] global f128 root(in f128 x) { return x; }")
 set(FLAGS "")
 unsupported(tls 1 54 "TLS model 'global-dynamic' requires a hidden resolver call"
 "[[thread_local, tls_model(\"global-dynamic\")]] static u32 slot = 1u32;

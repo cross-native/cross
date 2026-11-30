@@ -312,8 +312,8 @@ ordered compare that substitutes the second operand for a NaN first one.
 Because those instructions raise the invalid-operation exception for a quiet
 NaN, under a profile that traps that exception the two intrinsics compare with
 `ucomiss` or `ucomisd` and branch instead. The integer expansion implements
-`$::fabs`, `$::copysign`, `$::fmin`, and `$::fmax` on `f128`. Square root on
-`f128` is diagnosed. The `f80` hardware forms round as the x87 precision
+`$::sqrt`, `$::fabs`, `$::copysign`, `$::fmin`, and `$::fmax` on `f128`.
+The `f80` hardware forms round as the x87 precision
 control selects, which must be the 64-bit significand.
 
 Within an x86-64 naked body, the scalar bit intrinsics on integers through
@@ -1296,7 +1296,8 @@ payload; of two NaN operands, the first signaling one, otherwise the first
 one, so `+` and `*`, whose operands the compiler may swap, give either one.
 Compile-time evaluation produces the same NaNs. Unary `-`, `$::fabs`, and
 `$::copysign` change only the sign bit (`fneg`, `fabs`, and for
-`$::copysign` a `tst` of the sign and `fcsel`), and `$::sqrt` is `fsqrt`.
+`$::copysign` a `tst` of the sign and `fcsel`), and `$::sqrt` on hardware
+`f32` and `f64` is `fsqrt`.
 `$::fmin` and `$::fmax` are `fcmp`, `fccmp`, and `fcsel`, which keep the
 chosen operand's bits; under a profile that traps the invalid-operation
 exception, two `fcmp` and two `fcsel`; with `-ffinite-math-only` and
@@ -1349,17 +1350,18 @@ same cell. An optional sink receives its address, and an address-width
 initializer can contain a symbol plus an addend.
 
 AAPCS64 passes and returns scalar `f128` in Q registers. Its arithmetic,
-comparisons, and numeric conversions expand inline using integer operations.
+including `$::sqrt`, comparisons, and numeric conversions expand inline using
+integer operations.
 Arithmetic rounds to nearest with ties to even. Results follow the profile's
 denormal-flushing rule. An operation that must reproduce an enabled floating
 trap under strict or maytrap behavior is diagnosed.
-With `-mno-fp`, the same integer operations implement `f32` and `f64`.
-The Cross ABI transfers these values in integer registers or on the stack.
+With `-mno-fp`, the same integer operations implement `f32` and `f64`, and
+the Cross ABI transfers all three formats in integer registers or on the stack.
 The shipped AAPCS64 model requires FP registers for floating parameters and
 results. Software floating-point operations do not set FP status flags.
 
 `cc` reports the following with an error at their source location instead:
-`f80` values, `f128` square root, `f128` transport and floating square root without the `fp` extension, vectors without the `simd` extension and vectors other than
+`f80` values, vectors without the `simd` extension and vectors other than
 64- and 128-bit ones of two or more lanes of up to 64-bit integers, `f32`,
 or `f64` (binary operators promote more than four 8- or 16-bit lanes to
 such vectors),
