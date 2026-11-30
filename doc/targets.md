@@ -1154,6 +1154,10 @@ and `cc -c` assembles it with `as`. Code generation covers:
   through the frame), conversions (`uxtl`, `sxtl`, `xtn`, `fcvtl`, `fcvtn`,
   `scvtf`, `ucvtf`, `fcvtzs`, `fcvtzu`), and by packed shifts and
   comparisons for unsigned byte divisions with byte operands and quotient.
+  A truncated expression on promoted byte or halfword lanes can use packed
+  narrow addition, subtraction, multiplication, bitwise operations, and
+  left shifts. Comparisons of equally extended lanes can produce narrow
+  masks directly.
   Other integer divisions, remainders, and multiplication of 64-bit lanes
   compute one lane at a time. Vectors pass as
   arguments and results in SIMD and floating-point registers, as members of

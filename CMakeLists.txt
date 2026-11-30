@@ -7459,6 +7459,7 @@ if(BUILD_TESTING)
     # Cross.
     foreach(vector_case
             "vectors|O0|O0|" "vectors|O2|O2|" "vectors|O3|O3|" "vectors|strict|O2|-mstrict-align"
+            "vector_narrow|O2|O2|-DARM_ENTRY -fno-eval-calls"
             "vector_lanes|O0|O0|" "vector_lanes|O2|O2|" "vector_lanes|O3|O3|"
             "vector_lanes|strict|O2|-mstrict-align -DSTRICT"
             "vector_lanes|contract|O2|-ffp-contract=fast"
@@ -11307,6 +11308,16 @@ if(BUILD_TESTING)
             -P "${CMAKE_SOURCE_DIR}/test/middle/vector_limits.cmake")
     set_tests_properties(cross_aarch64_vector_limits PROPERTIES
         LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.vector;opt.O2")
+    add_test(NAME cross_x86_64_vector_narrow
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/vector_narrow.x
+            -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/x86-64-vector-narrow
+            -DENTRY=test_main -DEXPECTED=0 "-DCC_FLAGS=-O2;-fno-eval-calls"
+            -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+    set_tests_properties(cross_x86_64_vector_narrow PROPERTIES
+        LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.vector;opt.O2")
     add_test(NAME cross_x86_64_vector_limits
         COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}

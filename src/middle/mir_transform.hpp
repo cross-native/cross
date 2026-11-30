@@ -21,6 +21,9 @@ namespace cross::mir {
 [[nodiscard]] bool
 canonicalize_bitwise_operations(ManagedFunction& function,
                                 const hir::Module& hir_module);
+// For native selection, compute just the observed low bits of integer lanes.
+[[nodiscard]] std::optional<ManagedFunction> narrow_vector_expressions(
+    const ManagedFunction& source, const hir::Module& module, unsigned minimum_vector_bits);
 [[nodiscard]] bool narrow_bitwise_values(
     ManagedFunction& function, hir::Module& hir_module,
     const TargetInfo& target);

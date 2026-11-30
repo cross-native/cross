@@ -6,6 +6,7 @@
 #include "backend/native/machine_transform.hpp"
 #include "backend/native/variable_locations.hpp"
 #include "middle/mir_analysis.hpp"
+#include "middle/mir_transform.hpp"
 #include "middle/mir_profile.hpp"
 #include "target/aarch64/abi.hpp"
 #include "target/aarch64/atomic.hpp"
@@ -6202,7 +6203,9 @@ std::vector<SelectedFunction> select_module(const mir::ManagedModule& managed,
     native::run_function_jobs(selected.size(), options.jobs, diagnostics,
         [&](std::size_t index, Diagnostics& local) {
             const auto& function = managed.functions[index];
-            auto body = Selector(hir_module, subtarget, options, local).select(function);
+            auto narrowed = options.machine_combine && subtarget.has_feature("simd")
+                ? mir::narrow_vector_expressions(function, hir_module, 64) : std::nullopt;
+            auto body = Selector(hir_module, subtarget, options, local).select(narrowed ? *narrowed : function);
             if (!body) return;
             const auto counts = mir::sample_block_counts(managed, function, hir_module);
             for (auto& block : body->function.blocks) {

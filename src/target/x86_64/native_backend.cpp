@@ -20129,97 +20129,9 @@ private:
         return valid;
     }
 
-    // Truncation commutes with arithmetic in the low lane bits. Keep the
-    // promotions in MIR for wider users and use packed narrow lanes when a
-    // truncation is the only observer of the expression.
-    std::optional<mir::ManagedFunction> narrow_vector_expressions(
-        const mir::ManagedFunction& source) const {
-        using mir::BinaryOperation;
-        using mir::CastOperation;
-        using mir::ValueKind;
-        if (!options_.machine_combine) return std::nullopt;
-        std::optional<mir::ManagedFunction> rewritten;
-        std::optional<mir::UseLists> uses;
-        std::unordered_set<std::uint32_t> debug_values;
-        for (const auto& binding : source.debug_bindings)
-            if (binding.value) debug_values.insert(binding.value->value);
-
-        for (const auto& root : source.values) {
-            if (root.kind != ValueKind::Cast || root.cast != CastOperation::Truncate ||
-                !is_vector(hir_, root.type) || vector_is_floating(hir_, root.type) ||
-                type_bits(hir_, root.type) != 128) {
-                continue;
-            }
-            const auto& type = hir_.type(root.type);
-            const auto bits = type_bits(hir_, *type.element);
-            if (bits != 8 && bits != 16) continue;
-            const auto input = root.operands.front();
-            if (source.values[input.value].kind != ValueKind::Binary) continue;
-            if (!uses) uses.emplace(source);
-            std::vector<mir::ValueId> narrow;
-            const auto plan = [&](auto&& self, mir::ValueId id, unsigned depth) -> bool {
-                if (depth == 256 || uses->uses(id).size() != 1 ||
-                    debug_values.contains(id.value)) return false;
-                const auto& value = source.values[id.value];
-                if (!is_vector(hir_, value.type) || vector_is_floating(hir_, value.type) ||
-                    hir_.type(value.type).lanes != type.lanes) return false;
-                if (value.kind == ValueKind::Binary) {
-                    switch (value.binary) {
-                    case BinaryOperation::Add: case BinaryOperation::Subtract:
-                    case BinaryOperation::Multiply: case BinaryOperation::BitAnd:
-                    case BinaryOperation::BitOr: case BinaryOperation::BitXor:
-                        if (!self(self, value.operands[0], depth + 1) ||
-                            !self(self, value.operands[1], depth + 1)) return false;
-                        break;
-                    default:
-                        return false;
-                    }
-                } else if (value.kind == ValueKind::Cast &&
-                           (value.cast == CastOperation::ZeroExtend ||
-                            value.cast == CastOperation::SignExtend)) {
-                    const auto from = source.values[value.operands.front().value].type;
-                    if (!is_vector(hir_, from) || hir_.type(from).lanes != type.lanes ||
-                        type_bits(hir_, from) != 128) return false;
-                } else if (value.kind != ValueKind::Splat) {
-                    return false;
-                }
-                narrow.push_back(id);
-                return true;
-            };
-            if (!plan(plan, input, 0)) continue;
-            if (!rewritten) rewritten = source;
-            for (const auto id : narrow) {
-                auto& value = rewritten->values[id.value];
-                value.type = root.type;
-                if (value.kind == ValueKind::Cast) value.cast = CastOperation::Reinterpret;
-                if (value.kind != ValueKind::Splat) continue;
-                const auto scalar_id = value.operands.front();
-                const auto& scalar = source.values[scalar_id.value];
-                mir::ManagedValue narrowed;
-                narrowed.id = {static_cast<std::uint32_t>(rewritten->values.size())};
-                narrowed.type = *type.element;
-                narrowed.location = value.location;
-                narrowed.inline_site = value.inline_site;
-                if (scalar.kind == ValueKind::ConstantInteger) {
-                    narrowed.kind = ValueKind::ConstantInteger;
-                    narrowed.integer = scalar.integer & ((std::uint64_t{1} << bits) - 1U);
-                } else {
-                    narrowed.kind = ValueKind::Cast;
-                    narrowed.cast = CastOperation::Truncate;
-                    narrowed.operands = {scalar_id};
-                }
-                value.operands[0] = narrowed.id;
-                auto& block = rewritten->blocks[uses->definition_block(id)->value];
-                block.values.insert(std::ranges::find(block.values, id), narrowed.id);
-                rewritten->values.push_back(std::move(narrowed));
-            }
-            rewritten->values[root.id.value].cast = CastOperation::Reinterpret;
-        }
-        return rewritten;
-    }
-
     std::optional<machine::Function> lower_function(const mir::ManagedFunction& original) {
-        auto narrowed = narrow_vector_expressions(original);
+        auto narrowed = options_.machine_combine
+            ? mir::narrow_vector_expressions(original, hir_, 128) : std::nullopt;
         const auto& source = narrowed ? *narrowed : original;
         current_ = {};
         shared_gpr_ranges_.clear();

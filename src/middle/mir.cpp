@@ -30524,6 +30524,131 @@ bool reassociate_unit_recurrence_adds(
         function, hir_module, loops, use_lists);
 }
 
+std::optional<ManagedFunction> narrow_vector_expressions(
+    const ManagedFunction& source, const hir::Module& module, unsigned minimum_vector_bits) {
+    std::optional<ManagedFunction> rewritten;
+    std::optional<UseLists> uses;
+    std::unordered_set<std::uint32_t> debug_values;
+    for (const auto& binding : source.debug_bindings)
+        if (binding.value) debug_values.insert(binding.value->value);
+
+    for (const auto& root : source.values) {
+        if (root.kind != ValueKind::Cast || root.cast != CastOperation::Truncate ||
+            !vector_integer_type(module, root.type)) continue;
+        const auto& type = module.type(root.type);
+        const auto width = type_bits(module, root.type);
+        const auto bits = type_bits(module, *type.element);
+        if (width < minimum_vector_bits || (bits != 8 && bits != 16)) continue;
+        const auto input = root.operands.front();
+        if (source.values[input.value].kind != ValueKind::Binary &&
+            source.values[input.value].kind != ValueKind::Unary) continue;
+        if (!uses) uses.emplace(source);
+
+        // Every intermediate must be observed only through this truncation.
+        // Repeated operands within that expression may share their extension.
+        std::vector<ValueId> pending{input};
+        std::unordered_set<std::uint32_t> members;
+        std::vector<ValueId> plan;
+        std::optional<BinaryOperation> comparison;
+        bool valid = true;
+        while (!pending.empty() && valid) {
+            const auto id = pending.back();
+            pending.pop_back();
+            if (!members.insert(id.value).second) continue;
+            const auto& value = source.values[id.value];
+            if (debug_values.contains(id.value) || !vector_integer_type(module, value.type) ||
+                module.type(value.type).lanes != type.lanes) {
+                valid = false;
+                break;
+            }
+            plan.push_back(id);
+            switch (value.kind) {
+            case ValueKind::Binary:
+                switch (value.binary) {
+                case BinaryOperation::Add: case BinaryOperation::Subtract:
+                case BinaryOperation::Multiply: case BinaryOperation::BitAnd:
+                case BinaryOperation::BitOr: case BinaryOperation::BitXor:
+                // For a defined promoted shift the count fits in a byte.
+                // Native lane shifts discard every bit for counts >= bits.
+                case BinaryOperation::ShiftLeft: break;
+                default: {
+                    // Equal extensions preserve the order of narrow lanes.
+                    // A signed comparison of two zero extensions is unsigned.
+                    const auto& a = source.values[value.operands[0].value];
+                    const auto& b = source.values[value.operands[1].value];
+                    if (value.binary < BinaryOperation::Equal || a.kind != ValueKind::Cast ||
+                        b.kind != ValueKind::Cast || a.cast != b.cast ||
+                        (a.cast != CastOperation::SignExtend && a.cast != CastOperation::ZeroExtend) ||
+                        id != input) {
+                        valid = false;
+                        break;
+                    }
+                    comparison = value.binary;
+                    if (a.cast == CastOperation::ZeroExtend) {
+                        switch (value.binary) {
+                        case BinaryOperation::SignedLess: comparison = BinaryOperation::UnsignedLess; break;
+                        case BinaryOperation::SignedLessEqual: comparison = BinaryOperation::UnsignedLessEqual; break;
+                        case BinaryOperation::SignedGreater: comparison = BinaryOperation::UnsignedGreater; break;
+                        case BinaryOperation::SignedGreaterEqual: comparison = BinaryOperation::UnsignedGreaterEqual; break;
+                        default: break;
+                        }
+                    }
+                    break;
+                }
+                }
+                pending.insert(pending.end(), value.operands.begin(), value.operands.end());
+                break;
+            case ValueKind::Unary:
+                valid = value.unary == UnaryOperation::BitNot || value.unary == UnaryOperation::Negate;
+                pending.push_back(value.operands.front());
+                break;
+            case ValueKind::Cast: {
+                const auto from = source.values[value.operands.front().value].type;
+                valid = (value.cast == CastOperation::ZeroExtend || value.cast == CastOperation::SignExtend) &&
+                        vector_integer_type(module, from) && module.type(from).lanes == type.lanes &&
+                        type_bits(module, from) == width;
+                break;
+            }
+            case ValueKind::Splat: break;
+            default: valid = false; break;
+            }
+        }
+        if (!valid || !std::ranges::all_of(plan, [&](ValueId id) {
+                return std::ranges::all_of(uses->uses(id), [&](const ValueUse& use) {
+                    return use.user && (*use.user == root.id || members.contains(use.user->value));
+                });
+            })) continue;
+        if (!rewritten) rewritten = source;
+        if (comparison) rewritten->values[input.value].binary = *comparison;
+        for (const auto id : plan) {
+            auto& value = rewritten->values[id.value];
+            value.type = root.type;
+            if (value.kind == ValueKind::Cast) value.cast = CastOperation::Reinterpret;
+            if (value.kind != ValueKind::Splat) continue;
+            const auto scalar_id = value.operands.front();
+            const auto& scalar = source.values[scalar_id.value];
+            ManagedValue lane;
+            lane.id = {static_cast<std::uint32_t>(rewritten->values.size())};
+            lane.type = *type.element;
+            lane.location = value.location;
+            lane.inline_site = value.inline_site;
+            if (scalar.kind == ValueKind::ConstantInteger) {
+                lane.integer = scalar.integer & ((std::uint64_t{1} << bits) - 1);
+            } else {
+                lane.kind = ValueKind::Cast;
+                lane.cast = CastOperation::Truncate;
+                lane.operands = {scalar_id};
+            }
+            value.operands[0] = lane.id;
+            auto& block = rewritten->blocks[uses->definition_block(id)->value];
+            block.values.insert(std::ranges::find(block.values, id), lane.id);
+            rewritten->values.push_back(std::move(lane));
+        }
+        rewritten->values[root.id.value].cast = CastOperation::Reinterpret;
+    }
+    return rewritten;
+}
+
 void prune_unreachable_blocks(ManagedFunction& function) {
     eliminate_unreachable_blocks(function);
 }
