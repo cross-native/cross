@@ -437,43 +437,78 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
         return machine::Register::virtual_register({value}, function.virtual_registers[value]);
     };
 
-    // The values whose homes hold them on every path: an unassigned value
-    // from its definition, an assigned one once a call has split it.
-    const auto store_homes = [&](const machine::Instruction& instruction, std::vector<bool>& homed) {
-        if (target.homes_at_definition) {
-            for (const auto& def : instruction.defs) {
-                if (const auto index = dense(def); index && !assigned(def.id)) homed[*index] = true;
+    // For each allocated register and frame cell, meet its last known
+    // occupant over all incoming edges. Unvisited backedges impose no
+    // constraint until reached. An untracked write still kills a location.
+    constexpr int empty = -1, unseen = -2;
+    using Contents = std::vector<int>;
+    std::unordered_map<unsigned, std::size_t> register_cells;
+    std::unordered_map<std::int32_t, std::size_t> frame_cells;
+    std::vector<std::optional<std::size_t>> reg_cell(value_count), home_cell(value_count);
+    for (std::uint32_t id = 0; id < value_count; ++id) {
+        if (const auto reg = target.reg(virtual_register(id)))
+            reg_cell[id] = register_cells.try_emplace(*reg, register_cells.size()).first->second;
+    }
+    for (const auto& slot : function.stack_slots) {
+        if (!slot.spill_for || !slot.frame_offset || slot.elided) continue;
+        home_cell[slot.spill_for->value] = frame_cells.try_emplace(
+            *slot.frame_offset, register_cells.size() + frame_cells.size()).first->second;
+    }
+    const auto write = [&](Contents& state, const machine::Instruction& inst) {
+        // A machine use witnesses the value in its assigned storage. Phi
+        // operands are edge uses and do not witness it inside this block.
+        if (!target.is_phi(inst)) for (const auto use : inst.uses) {
+            if (use.kind == machine::RegisterKind::Virtual && reg_cell[use.id])
+                state[*reg_cell[use.id]] = static_cast<int>(use.id);
+        }
+        for (const auto* list : {&inst.defs, &inst.clobbers}) for (const auto def : *list) {
+            if (const auto reg = target.reg(def)) {
+                if (const auto at = register_cells.find(*reg); at != register_cells.end()) state[at->second] = empty;
             }
         }
-        if (instruction.kind == machine::InstructionKind::Call && target.splits) {
-            for (const auto& value : target.splits(instruction)) {
-                if (const auto index = dense(value)) homed[*index] = true;
+        if (target.homes_at_definition) for (const auto def : inst.defs) {
+            if (def.kind == machine::RegisterKind::Virtual && !assigned(def.id) && home_cell[def.id])
+                state[*home_cell[def.id]] = static_cast<int>(def.id);
+        }
+        if (inst.kind == machine::InstructionKind::Call && target.splits) {
+            for (const auto split : target.splits(inst)) {
+                if (home_cell[split.id]) state[*home_cell[split.id]] = static_cast<int>(split.id);
             }
+        }
+        if (inst.may_store) for (const auto& operand : inst.operands) {
+            const auto* stack = std::get_if<machine::StackSlotOperand>(&operand);
+            if (!stack) continue;
+            const auto& slot = function.stack_slots[stack->slot.value];
+            if (slot.spill_for && home_cell[slot.spill_for->value])
+                state[*home_cell[slot.spill_for->value]] = static_cast<int>(slot.spill_for->value);
         }
     };
-    const auto entry_index = blocks_.at(function.entry.value);
-    std::vector<std::vector<bool>> homed_in(block_count, std::vector<bool>(tracked_count, true));
-    std::vector<std::vector<bool>> homed_out(block_count, std::vector<bool>(tracked_count, true));
+    const auto cells = register_cells.size() + frame_cells.size();
+    std::vector<Contents> incoming(block_count, Contents(cells, unseen));
+    auto outgoing = incoming;
+    auto transfer = incoming;
+    for (std::size_t b = 0; b < block_count; ++b)
+        for (const auto& inst : function.blocks[b].instructions) write(transfer[b], inst);
     for (bool changed = true; changed;) {
         changed = false;
-        for (std::size_t block = 0; block < block_count; ++block) {
-            std::vector<bool> state(tracked_count, true);
-            if (block == entry_index || function.blocks[block].predecessors.empty()) {
-                state.assign(tracked_count, false);
-            } else {
-                for (const auto predecessor : function.blocks[block].predecessors) {
-                    const auto& out = homed_out[blocks_.at(predecessor.value)];
-                    for (std::size_t value = 0; value < tracked_count; ++value)
-                        state[value] = state[value] && out[value];
+        for (std::size_t b = 0; b < block_count; ++b) {
+            const auto& block = function.blocks[b];
+            auto& entry = incoming[b];
+            if (block.id == function.entry || block.predecessors.empty())
+                std::fill(entry.begin(), entry.end(), empty);
+            for (const auto pred : block.predecessors) {
+                const auto& from = outgoing[blocks_.at(pred.value)];
+                for (std::size_t c = 0; c < cells; ++c) {
+                    if (entry[c] == unseen) entry[c] = from[c];
+                    else if (from[c] != unseen && from[c] != entry[c]) entry[c] = empty;
                 }
             }
-            auto out = state;
-            for (const auto& instruction : function.blocks[block].instructions)
-                store_homes(instruction, out);
-            if (state != homed_in[block] || out != homed_out[block]) {
-                homed_in[block] = std::move(state);
-                homed_out[block] = std::move(out);
-                changed = true;
+            for (std::size_t c = 0; c < cells; ++c) {
+                const int result = transfer[b][c] == unseen ? entry[c] : transfer[b][c];
+                if (outgoing[b][c] != result) {
+                    outgoing[b][c] = result;
+                    changed = true;
+                }
             }
         }
     }
@@ -483,7 +518,7 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
     std::optional<SpillContents> saves;
     if (!target.saved_slots.empty()) saves.emplace(function);
     SpillContents::State contents;
-    const auto place = [&](std::uint32_t value, bool in_home, bool live, bool kept,
+    const auto place = [&](std::uint32_t value, bool in_home, bool kept,
                            const std::vector<unsigned>& writes) -> std::optional<DebugLocation> {
         if (value < function.rematerialized_immediates.size() &&
             function.rematerialized_immediates[value] && !assigned(value))
@@ -492,7 +527,7 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
         const auto saved = saves ? target.saved_slots[value] : std::nullopt;
         if (saved) {
             if (saves->holds(contents, *saved)) return target.spill_location(*saved);
-        } else if (in_home && (live || !(target.shared_home && target.shared_home(virtual_register(value))))) {
+        } else if (in_home) {
             if (const auto home = target.home(virtual_register(value))) return home;
         }
         if (!kept) return std::nullopt;
@@ -501,8 +536,8 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
             return std::nullopt;
         return DebugLocation{DebugLocation::Kind::Register, *reg, 0, false};
     };
-    const auto locate = [&](const std::vector<machine::DebugValue>& values, const std::vector<bool>& live,
-                            const std::vector<bool>& kept, const std::vector<bool>& homed,
+    const auto locate = [&](const std::vector<machine::DebugValue>& values,
+                            const std::vector<bool>& kept, const Contents& occupants,
                             const std::vector<unsigned>& writes) {
         State state;
         for (const auto& value : values) {
@@ -512,7 +547,9 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
             } else if (value.constant) {
                 location = constant_location(*value.constant);
             } else if (const auto index = value.value ? dense(*value.value) : std::nullopt) {
-                location = place(value.value->id, homed[*index], live[*index], kept[*index], writes);
+                const auto id = value.value->id;
+                const bool homed = home_cell[id] && occupants[*home_cell[id]] == static_cast<int>(id);
+                location = place(id, homed, kept[*index], writes);
             }
             if (!location) location = entry_location(value);
             if (location) state.emplace_back(value.variable, *location);
@@ -549,9 +586,13 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
                       });
         const auto held = held_states(source);
         held_[block] = held;
-        auto homed = homed_in[block];
+        auto occupants = incoming[block];
         if (saves) contents = saves->entry(source.id);
         std::vector<bool> kept(tracked_count);
+        for (std::uint32_t id = 0; id < value_count; ++id) {
+            if (tracked[id] != untracked && reg_cell[id])
+                kept[tracked[id]] = occupants[*reg_cell[id]] == static_cast<int>(id);
+        }
         auto& states = states_[block];
         states.resize(count);
         for (std::size_t index = 0; index < count; ++index) {
@@ -567,19 +608,24 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
             }
             // A live value occupies its assigned register. The value stays
             // available after its last use until an instruction writes that
-            // storage, including call clobbers. Block entry starts with
-            // liveness, since incoming edges can have different histories.
+            // storage, including call clobbers.
             for (std::size_t id = 0; id < tracked_count; ++id)
                 kept[id] = kept[id] || live[index][id];
-            states[index] = locate(values, live[index], kept, homed, {});
-            auto reduced = locate(values, live[index], kept, homed, writes);
+            states[index] = locate(values, kept, occupants, {});
+            auto after = occupants;
+            write(after, instruction);
+            // Only keep a previously established home during the expansion
+            // if the instruction leaves that same value there.
+            for (const auto& [offset, cell] : frame_cells)
+                if (after[cell] != occupants[cell]) occupants[cell] = empty;
+            auto reduced = locate(values, kept, occupants, writes);
             if (reduced != states[index]) writing_[block].emplace(index, std::move(reduced));
             // A call that splits values holds them in their homes while it
             // runs.
             if (instruction.kind == machine::InstructionKind::Call && target.splits) {
                 const auto split = target.splits(instruction);
                 if (!split.empty()) {
-                    auto during = locate(values, live[index], kept, homed, writes);
+                    auto during = locate(values, kept, occupants, writes);
                     for (const auto& value : values) {
                         if (!value.value || std::find(split.begin(), split.end(), *value.value) == split.end())
                             continue;
@@ -599,7 +645,7 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
                 if (!storage[id] || std::find(writes.begin(), writes.end(), *storage[id]) != writes.end())
                     kept[id] = false;
             }
-            store_homes(instruction, homed);
+            occupants = std::move(after);
             if (saves) saves->store(contents, instruction);
         }
     }
