@@ -7153,6 +7153,26 @@ if(BUILD_TESTING)
                  APPEND PROPERTY LABELS "feature.abi;feature.calls;feature.musttail")
     set_property(TEST cross_aarch64_codegen_quad_O0 cross_aarch64_codegen_quad_O2
                  APPEND PROPERTY LABELS "feature.floating;feature.abi")
+    foreach(record_profile vr4300-o32 n64)
+        add_test(NAME cross_mips_large_indirect_record_${record_profile}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DPROFILE=${record_profile}
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/large-record-${record_profile}
+                    -P "${CMAKE_SOURCE_DIR}/test/backend/abi/large_record_limit.cmake")
+        set_tests_properties(cross_mips_large_indirect_record_${record_profile} PROPERTIES
+            LABELS "check.compile;arch.mips;backend.native;feature.records;feature.abi;profile.${record_profile};opt.O2;diagnostics")
+    endforeach()
+    foreach(runtime_level O0 O2)
+        add_test(NAME cross_aarch64_large_record_${runtime_level}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld> -DOPT_LEVEL=-${runtime_level}
+                    "-DFLAGS=-DTEST_AAPCS64 -mstrict-align -mlse" -DQEMU_CPU=max
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/abi/large_record_runtime.x
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/large-record-${runtime_level}
+                    -P "${aarch64_codegen}/runtime.cmake")
+        set_tests_properties(cross_aarch64_large_record_${runtime_level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.records;feature.abi;opt.${runtime_level}")
+    endforeach()
     set_property(TEST cross_aarch64_codegen_records_O0 cross_aarch64_codegen_records_O2
                  APPEND PROPERTY LABELS "feature.abi;feature.calls;feature.records;feature.array")
     foreach(variant pic linux unwind record)
@@ -14949,6 +14969,25 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/support/run_ir.cmake")
     set_tests_properties(cross_runtime_vectors_llvm_debug PROPERTIES
         LABELS "check.runtime;arch.x86_64;backend.llvm;feature.vector;opt.O2")
+    foreach(record_abi sysv_abi ms_abi)
+        foreach(record_level O0 O2)
+            set(record_flags "-${record_level}")
+            if(record_abi STREQUAL "ms_abi")
+                list(APPEND record_flags -DTEST_WIN64)
+            endif()
+            set(record_test cross_x86_64_large_record_${record_abi}_${record_level})
+            add_test(NAME ${record_test}
+                COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                        -DHOST_CXX=${CMAKE_CXX_COMPILER} "-DCC_FLAGS=${record_flags}"
+                        -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/abi/large_record_runtime.x
+                        -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${record_test}
+                        -DENTRY=test_main -DEXPECTED=0
+                        -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+            set_tests_properties(${record_test} PROPERTIES
+                LABELS "check.runtime;arch.x86_64;backend.native;feature.records;feature.abi;opt.${record_level}")
+        endforeach()
+    endforeach()
     add_test(NAME cross_runtime_native_vectors
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

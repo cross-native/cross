@@ -15,7 +15,7 @@ namespace {
 
 ScalarMode scalar_mode(const hir::Module& module, hir::TypeId id, const AbiEntry& abi) {
     const auto& type = module.type(id);
-    const auto bits = static_cast<std::uint16_t>(type_bits(module, id));
+    const auto bits = type_bits(module, id);
     if (type.kind == hir::Type::Kind::Pointer ||
         (type.kind == hir::Type::Kind::Builtin && type.builtin == BuiltinType::Label)) {
         return ScalarMode::pointer(static_cast<std::uint16_t>(abi.address_bits));
@@ -152,9 +152,9 @@ AbiValue abi_value_for(const hir::Module& module, hir::TypeId id, const TargetIn
     result.transport = transport;
     result.signed_integer = is_signed_integer(module, id);
     // A value is transported as its type without the type's own request.
-    result.alignment_bits = static_cast<std::uint16_t>(std::min<std::uint64_t>(
-        hir::natural_alignment(module, id, target).value_or(1) * 8U,
-        std::numeric_limits<std::uint16_t>::max()));
+    result.alignment_bits = static_cast<std::uint32_t>(
+        std::min<std::uint64_t>(hir::natural_alignment(module, id, target).value_or(1),
+                                max_record_transfer_bytes) * 8U);
     const auto& type = module.type(id);
     if (type.kind == hir::Type::Kind::Record && type.record) {
         const auto& record = module.record(*type.record);
@@ -181,8 +181,8 @@ AbiValue abi_value_for(const hir::Module& module, hir::TypeId id, const TargetIn
             return result;
         }
         // Padded elements are placed explicitly at their storage stride.
-        result.mode = ScalarMode::array(static_cast<std::uint16_t>(std::min<std::uint64_t>(
-            std::uint64_t{stride} * type.lanes, std::numeric_limits<std::uint16_t>::max())));
+        result.mode = ScalarMode::array(static_cast<std::uint32_t>(std::min<std::uint64_t>(
+            std::uint64_t{stride} * type.lanes, max_record_transfer_bytes * 8U)));
         for (std::uint32_t index = 0; index < type.lanes; ++index) {
             result.elements.push_back(element);
             result.element_offsets_bits.push_back(index * stride);
@@ -235,7 +235,7 @@ void apply_dynamic_plan(const hir::Module& module, const hir::Function& function
             assignment.stack_size = 0;
         } else if (returned && assignment.pieces.size() == 1) {
             assignment.pieces.front().value_bits =
-                static_cast<std::uint16_t>(type_bits(module, function.parameters[index].type));
+                type_bits(module, function.parameters[index].type);
         }
     }
 }
@@ -263,11 +263,12 @@ std::optional<ValuePiece> manual_piece(const hir::Module& module, const Subtarge
     const auto bits = type_bits(module, type);
     if (!bits || bits > UINT16_MAX) return {};
     ValuePiece part;
-    part.value_bits = part.carrier_bits = static_cast<std::uint16_t>(bits);
+    part.value_bits = bits;
+    part.carrier_bits = static_cast<std::uint16_t>(bits);
     if (name == "auto") {
         if (!automatic) return {};
         part = *automatic;
-        part.indirect_value_bits = static_cast<std::uint16_t>(bits);
+        part.indirect_value_bits = bits;
         return part;
     }
     if (name == "stack" || name.starts_with("stack+")) {
@@ -451,7 +452,7 @@ SignatureClassificationResult classify_call(const hir::Module& module,
                    (incoming ? inputs : results_used).insert(*unit).second;
         }
         if (pops && (!incoming || (shared && !shared->indirect_value_bits))) return false;
-        const auto size = (std::max(p.carrier_bits, p.value_bits) + 7U) / 8U;
+        const auto size = (std::max<unsigned>(p.carrier_bits, p.value_bits) + 7U) / 8U;
         slots.push_back({&p, shared, size, align, named && manual, lifo});
         return true;
     };

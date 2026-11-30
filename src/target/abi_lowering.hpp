@@ -15,6 +15,10 @@
 
 namespace cross {
 
+// Record extent and offsets in ABI layouts are measured in bits.
+inline constexpr std::uint32_t max_record_transfer_bytes = (std::uint32_t{1} << 29) - 1;
+inline constexpr unsigned large_record_copy_threshold = 8191;
+
 enum class ScalarKind {
     Integer,
     Floating,
@@ -30,27 +34,27 @@ enum class ScalarKind {
 // one-bit SysV parameter has a 32-bit carrier, while its mode remains i1.
 struct ScalarMode {
     ScalarKind kind{ScalarKind::Integer};
-    std::uint16_t bits{};
+    std::uint32_t bits{};
 
-    static constexpr ScalarMode integer(std::uint16_t width) {
+    static constexpr ScalarMode integer(std::uint32_t width) {
         return {ScalarKind::Integer, width};
     }
-    static constexpr ScalarMode pointer(std::uint16_t width = 64) {
+    static constexpr ScalarMode pointer(std::uint32_t width = 64) {
         return {ScalarKind::Pointer, width};
     }
-    static constexpr ScalarMode floating(std::uint16_t width) {
+    static constexpr ScalarMode floating(std::uint32_t width) {
         return {ScalarKind::Floating, width};
     }
-    static constexpr ScalarMode pair(std::uint16_t width) {
+    static constexpr ScalarMode pair(std::uint32_t width) {
         return {ScalarKind::Pair, width};
     }
-    static constexpr ScalarMode aggregate(std::uint16_t width) {
+    static constexpr ScalarMode aggregate(std::uint32_t width) {
         return {ScalarKind::Aggregate, width};
     }
-    static constexpr ScalarMode array(std::uint16_t width) {
+    static constexpr ScalarMode array(std::uint32_t width) {
         return {ScalarKind::Array, width};
     }
-    static constexpr ScalarMode vector(std::uint16_t width) {
+    static constexpr ScalarMode vector(std::uint32_t width) {
         return {ScalarKind::Vector, width};
     }
     static constexpr ScalarMode zero() {
@@ -68,7 +72,7 @@ enum class ValueTransport {
 struct AbiValue {
     ScalarMode mode;
     ValueTransport transport{ValueTransport::Direct};
-    std::uint16_t alignment_bits{};
+    std::uint32_t alignment_bits{};
     std::uint32_t element_count{};
     std::vector<AbiValue> elements;
     std::vector<std::uint32_t> element_offsets_bits;
@@ -101,12 +105,12 @@ struct Location {
 
 struct ValuePiece {
     Location location;
-    std::uint16_t value_bit_offset{};
-    std::uint16_t value_bits{};
-    std::uint16_t carrier_bits{};
+    std::uint32_t value_bit_offset{};
+    std::uint32_t value_bits{};
+    std::uint32_t carrier_bits{};
     // Nonzero only for an indirect piece. It is the number of source-value
     // bits addressed by this pointer channel.
-    std::uint16_t indirect_value_bits{};
+    std::uint32_t indirect_value_bits{};
     // Defined physical-register bits above carrier_bits. Stack pieces always
     // use None because memory stores only the carrier itself.
     AbiExtensionKind extension{AbiExtensionKind::None};

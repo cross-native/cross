@@ -220,9 +220,9 @@ std::optional<AbiValue> abi_value(const hir::Module& module,
                                       ValueTransport::Direct) {
     const auto& item = module.type(type);
     const auto bits = type_bits(module, type);
-    if (bits == 0 || bits > std::numeric_limits<std::uint16_t>::max()) {
-        return std::nullopt;
-    }
+    const auto limit = item.kind == hir::Type::Kind::Record || item.kind == hir::Type::Kind::Array
+        ? max_record_transfer_bytes * 8U : std::numeric_limits<std::uint16_t>::max();
+    if (bits == 0 || bits > limit) return std::nullopt;
 
     AbiValue result;
     result.transport = transport;
@@ -232,8 +232,7 @@ std::optional<AbiValue> abi_value(const hir::Module& module,
             std::numeric_limits<std::uint16_t>::max()));
     if (item.kind == hir::Type::Kind::Record && item.record) {
         const auto& record = module.record(*item.record);
-        result.mode = ScalarMode::aggregate(
-            static_cast<std::uint16_t>(bits));
+        result.mode = ScalarMode::aggregate(bits);
         result.union_value = record.is_union;
         result.elements.reserve(record.members.size());
         result.element_offsets_bits.reserve(record.members.size());
@@ -268,14 +267,13 @@ std::optional<AbiValue> abi_value(const hir::Module& module,
         const auto stride =
             hir::layout_size(module, *item.element, x86_64_target()).value_or(0) * 8U;
         if (stride == element->mode.bits) {
-            result.mode = ScalarMode::array(static_cast<std::uint16_t>(bits));
+            result.mode = ScalarMode::array(bits);
             result.elements.push_back(std::move(*element));
             return result;
         }
         // Padded elements are placed explicitly at their storage stride.
-        result.mode = ScalarMode::array(static_cast<std::uint16_t>(
-            std::min<std::uint64_t>(stride * item.lanes,
-                                    std::numeric_limits<std::uint16_t>::max())));
+        result.mode = ScalarMode::array(static_cast<std::uint32_t>(
+            std::min<std::uint64_t>(stride * item.lanes, max_record_transfer_bytes * 8U)));
         for (std::uint32_t index = 0; index < item.lanes; ++index) {
             result.elements.push_back(*element);
             result.element_offsets_bits.push_back(

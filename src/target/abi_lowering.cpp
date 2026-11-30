@@ -34,9 +34,9 @@ namespace {
 struct PieceRequest {
     const AbiRegisterBank* bank{};
     std::uint32_t value_bit_offset{};
-    std::uint16_t value_bits{};
-    std::uint16_t carrier_bits{};
-    std::uint16_t indirect_value_bits{};
+    std::uint32_t value_bits{};
+    std::uint32_t carrier_bits{};
+    std::uint32_t indirect_value_bits{};
     AbiExtensionKind extension{AbiExtensionKind::None};
     // The kind of the value that the piece carries part of.
     ScalarKind kind{ScalarKind::Integer};
@@ -306,12 +306,11 @@ std::optional<LoweredValue> lower_value(const AbiEntry& abi,
                 rule->unit_bits != 0
                     ? rule->unit_bits
                     : bank ? bank->register_bits : 0U;
-            const auto carrier = [&](std::uint16_t bits) {
-                return static_cast<std::uint16_t>(
-                    std::max<unsigned>(bits, rule->carrier_bits));
+            const auto carrier = [&](unsigned bits) {
+                return std::max<unsigned>(bits, rule->carrier_bits);
             };
             // The carrier bits above a narrower integer piece.
-            const auto promotion = [&](std::uint16_t bits) {
+            const auto promotion = [&](unsigned bits) {
                 if (bits >= carrier(bits) || (kind != ScalarKind::Integer &&
                                               kind != ScalarKind::Pointer)) {
                     return AbiExtensionKind::None;
@@ -535,16 +534,14 @@ std::optional<LoweredValue> lower_value(const AbiEntry& abi,
         if (indirect_unit == 0 || indirect_unit > effective_bits) {
             return std::nullopt;
         }
-        for (std::uint32_t offset = 0; offset < effective_bits;
-             offset += indirect_unit) {
-            const auto chunk = static_cast<std::uint16_t>(
-                std::min<std::uint32_t>(
-                    indirect_unit, effective_bits - offset));
+        for (std::uint32_t offset = 0; offset < effective_bits;) {
+            const auto chunk = std::min<std::uint32_t>(indirect_unit, effective_bits - offset);
             result.pieces.push_back(
                 {bank, offset,
                  static_cast<std::uint16_t>(abi.address_bits),
                  static_cast<std::uint16_t>(bank->register_bits), chunk,
                  AbiExtensionKind::None, ScalarKind::Pointer, rule->callee_copies});
+            offset += chunk;
         }
         break;
     }
@@ -569,8 +566,7 @@ std::optional<LoweredValue> lower_value(const AbiEntry& abi,
 ValuePiece register_piece(std::string reg,
                           const PieceRequest& request) {
     return {{LocationKind::Register, std::move(reg), 0},
-            static_cast<std::uint16_t>(request.value_bit_offset),
-            request.value_bits, request.carrier_bits,
+            request.value_bit_offset, request.value_bits, request.carrier_bits,
             request.indirect_value_bits, request.extension,
             request.callee_copies, request.promotion};
 }
@@ -578,8 +574,7 @@ ValuePiece register_piece(std::string reg,
 ValuePiece stack_piece(std::size_t offset,
                        const PieceRequest& request) {
     return {{LocationKind::Stack, {}, offset},
-            static_cast<std::uint16_t>(request.value_bit_offset),
-            request.value_bits, request.carrier_bits,
+            request.value_bit_offset, request.value_bits, request.carrier_bits,
             request.indirect_value_bits, AbiExtensionKind::None,
             request.callee_copies, request.promotion};
 }

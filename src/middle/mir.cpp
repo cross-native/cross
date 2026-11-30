@@ -184,7 +184,7 @@ bool record_value_type(const hir::Module& module, hir::TypeId id) {
     }
     const auto& record = module.record(*type.record);
     return record.complete && record.size != 0 &&
-           record.size <= std::numeric_limits<std::uint16_t>::max() / 8U;
+           record.size <= max_record_transfer_bytes;
 }
 
 bool managed_value_type(const hir::Module& module, hir::TypeId id) {
@@ -918,7 +918,11 @@ public:
 
     ManagedModule run() {
         for (auto& function : hir_.functions) {
-            if (function.ownership != hir::BodyOwnership::ManagedAst ||
+            if (function.ownership != hir::BodyOwnership::ManagedAst) continue;
+            if (!check_record_transfer(function.result_type, function.location) ||
+                !std::ranges::all_of(function.parameters, [&](const auto& parameter) {
+                    return check_record_transfer(parameter.type, parameter.location);
+                }) ||
                 !eligible_function(hir_, function, target_)) continue;
             auto lowered = lower_function(function);
             if (!lowered) continue;
@@ -930,6 +934,20 @@ public:
     }
 
 private:
+    bool check_record_transfer(hir::TypeId type, SourceLocation location) const {
+        const auto& item = hir_.type(type);
+        if (item.kind != hir::Type::Kind::Record || !item.record) return true;
+        // MIPS native classification still stores aggregate widths in 16 bits.
+        const auto limit = target_.architecture == "mips"
+            ? std::numeric_limits<std::uint16_t>::max() / 8U : max_record_transfer_bytes;
+        const auto size = hir_.record(*item.record).size;
+        if (size <= limit) return true;
+        diagnostics_.error(location, "record transfer of " + std::to_string(size) +
+            " bytes exceeds the " + std::to_string(limit) + "-byte limit for " +
+            std::string(target_.architecture));
+        return false;
+    }
+
     struct LocalBinding {
         SlotId slot;
         hir::TypeId type;
@@ -7249,6 +7267,10 @@ private:
             failed_ = true;
             co_return std::nullopt;
         }
+        if (!check_record_transfer(signature.result_type, expression.location)) {
+            failed_ = true;
+            co_return std::nullopt;
+        }
         struct PendingCopyOut {
             SlotId cell;
             std::optional<LocalBinding> local;
@@ -7273,6 +7295,10 @@ private:
              ++index) {
             const auto& parameter = signature.parameters[index];
             const auto& actual = *expression.arguments[index];
+            if (!check_record_transfer(parameter.type, actual.location)) {
+                failed_ = true;
+                co_return std::nullopt;
+            }
             const bool naked_register = callee && callee->naked &&
                 target_.naked_lowering == NakedLowering::Constrained;
             const bool manual_cell = parameter.mode == ParameterMode::In && !naked_register &&
@@ -7431,6 +7457,10 @@ private:
             auto type = infer_type(actual);
             // A variadic actual is a value: lvalue conversion drops qualifiers.
             if (type) type = hir_.unqualified(*type);
+            if (type && !check_record_transfer(*type, actual.location)) {
+                failed_ = true;
+                co_return std::nullopt;
+            }
             if (!type || !supported_call_type(hir_, *type, CallTypeUse::Variadic)) {
                 diagnostics_.error(actual.location,
                                    "unsupported variadic argument type");

@@ -496,7 +496,7 @@ ScalarMode abi_scalar_mode(const hir::Module& module, hir::TypeId id,
 }
 
 machine::IntegerMode mode_for(const hir::Module& module, hir::TypeId id) {
-    return {static_cast<std::uint16_t>(type_bits(module, id))};
+    return {type_bits(module, id)};
 }
 
 // The displacement of a scalar pointer access, after its register operands.
@@ -509,7 +509,7 @@ std::int64_t pointer_displacement(const machine::Instruction& value,
 }
 
 unsigned representation_bytes(machine::IntegerMode mode) {
-    return static_cast<unsigned>((mode.bits + 7U) / 8U);
+    return (mode.representation_bits() + 7U) / 8U;
 }
 
 unsigned mode_bytes(machine::IntegerMode mode) {
@@ -561,8 +561,7 @@ AbiValue abi_value_for(const hir::Module& module, hir::TypeId id,
             std::numeric_limits<std::uint16_t>::max()));
     if (type.kind == hir::Type::Kind::Record && type.record) {
         const auto& record = module.record(*type.record);
-        result.mode = ScalarMode::aggregate(
-            static_cast<std::uint16_t>(record.size * 8U));
+        result.mode = ScalarMode::aggregate(type_bits(module, id));
         result.union_value = record.is_union;
         result.elements.reserve(record.members.size());
         result.element_offsets_bits.reserve(record.members.size());
@@ -594,15 +593,14 @@ AbiValue abi_value_for(const hir::Module& module, hir::TypeId id,
         result.element_count = type.lanes;
         const auto stride = storage_size(module, *type.element) * 8U;
         if (stride == element.mode.bits) {
-            result.mode = ScalarMode::array(
-                static_cast<std::uint16_t>(type_bits(module, id)));
+            result.mode = ScalarMode::array(type_bits(module, id));
             result.elements.push_back(std::move(element));
             return result;
         }
         // Padded elements are placed explicitly at their storage stride.
-        result.mode = ScalarMode::array(static_cast<std::uint16_t>(
+        result.mode = ScalarMode::array(static_cast<std::uint32_t>(
             std::min<std::uint64_t>(std::uint64_t{stride} * type.lanes,
-                                    std::numeric_limits<std::uint16_t>::max())));
+                                    max_record_transfer_bytes * 8U)));
         for (std::uint32_t index = 0; index < type.lanes; ++index) {
             result.elements.push_back(element);
             result.element_offsets_bits.push_back(index * stride);
@@ -2870,7 +2868,46 @@ private:
     }
 
     void copy_storage(Operand from, Operand to, unsigned bytes) {
-        for (unsigned offset = 0; offset < bytes;) {
+        unsigned offset = 0;
+        if (bytes > large_record_copy_threshold) {
+            const auto source = gpr("r8", 64);
+            const auto target = gpr("r9", 64);
+            const auto count = gpr("rax", 64);
+            const auto depends_on = [](const Operand& address, Reg reg) {
+                const auto* based = std::get_if<machine::FrameAddressOperand>(&address);
+                return based && based->base.id == reg.id;
+            };
+            // Compute both addresses before using their scratch registers as
+            // cursors, including when the incoming bases are already in them.
+            if (depends_on(to, source)) {
+                if (depends_on(from, target)) {
+                    const auto saved = gpr("rdx", 64);
+                    form(Op::FrameLea, {from}, r(saved));
+                    form(Op::FrameLea, {to}, r(target));
+                    form(Op::SimdMovq, {r(saved)}, r(source));
+                } else {
+                    form(Op::FrameLea, {to}, r(target));
+                    form(Op::FrameLea, {from}, r(source));
+                }
+            } else {
+                form(Op::FrameLea, {from}, r(source));
+                form(Op::FrameLea, {to}, r(target));
+            }
+            form(Op::SimdMovl, {imm(bytes / 16U)}, r(view(count, 32)));
+            const auto loop = new_label();
+            place_label(loop);
+            const auto data = xmm(0);
+            form(Op::ScalarMovdqu, {machine::FrameAddressOperand{source, 0}}, r(data));
+            form(Op::ScalarMovdqu, {r(data)}, machine::FrameAddressOperand{target, 0});
+            wide_form(Op::SimdAddq, {imm(16)}, r(source), true);
+            wide_form(Op::SimdAddq, {imm(16)}, r(target), true);
+            wide_form(Op::SimdDecl, {}, r(view(count, 32)), true);
+            branch(Op::FlagsNe, loop);
+            from = machine::FrameAddressOperand{source, 0};
+            to = machine::FrameAddressOperand{target, 0};
+            bytes %= 16U;
+        }
+        for (; offset < bytes;) {
             const auto chunk = std::min(16U, std::bit_floor(bytes - offset));
             const auto bits = chunk * 8U;
             const auto temp = chunk == 16 ? xmm(0) : gpr("rax", bits);
@@ -6896,6 +6933,15 @@ private:
         return target;
     }
 
+    void declare_record_copy_loop(machine::Instruction& instruction, unsigned bytes) {
+        if (bytes <= large_record_copy_threshold) return;
+        for (const auto* name : {"r8", "r9", "rax", "rdx"})
+            append_fixed_clobber(instruction, name, machine::i64);
+        append_fixed_clobber(instruction, "xmm0", machine::i128);
+        instruction.clobbers.push_back(
+            machine::Register::physical_register(flags_storage, machine::i64));
+    }
+
     machine::Instruction boundary_memory_copy(
         const machine::Instruction& boundary, BoundaryAddress source,
         BoundaryAddress target, unsigned bits, bool extended_float = false) {
@@ -6905,6 +6951,7 @@ private:
         add_boundary_address(copy, std::move(source), "r11");
         add_boundary_address(copy, std::move(target), "r10", false);
         const auto bytes = (bits + 7U) / 8U;
+        declare_record_copy_loop(copy, bytes);
         copy.operands.push_back(immediate_operand(bytes, 0, machine::i32));
         if (x87) {
             copy.operands.push_back(immediate_operand(1, 0, machine::i8));
@@ -7633,8 +7680,7 @@ private:
         const auto append = [&](const RegisterView& view, unsigned offset, unsigned width,
                                 unsigned carrier, AbiExtensionKind extension, AbiExtensionKind promotion) {
             pieces.push_back({{LocationKind::Register, std::string(view.name)},
-                static_cast<std::uint16_t>(offset), static_cast<std::uint16_t>(width),
-                static_cast<std::uint16_t>(carrier), 0, extension, false, promotion});
+                offset, width, carrier, 0, extension, false, promotion});
         };
         if (boundary.kind == ManualBoundaryKind::RegisterPieces) {
             for (const auto& piece : boundary.register_pieces)
@@ -9240,6 +9286,8 @@ private:
             instruction.defs.push_back(reg(value.id));
             instruction.may_load = !slot.physical_location;
             instruction.has_side_effects = value.is_volatile_access;
+            if (instruction.opcode == Opcode::AggregateLoad)
+                declare_record_copy_loop(instruction, value_size(hir_, value.type));
             if (instruction.opcode == Opcode::Load) {
                 append_fixed_clobber(instruction, "rax", machine::i64);
                 if (reg(value.id).mode.bits > 64)
@@ -9270,6 +9318,8 @@ private:
             instruction.uses.push_back(source);
             instruction.may_store = !slot.physical_location;
             instruction.has_side_effects = true;
+            if (instruction.opcode == Opcode::AggregateStore)
+                declare_record_copy_loop(instruction, value_size(hir_, source_->values[data.value].type));
             if (instruction.opcode == Opcode::Store) {
                 append_fixed_clobber(instruction, "rax", machine::i64);
                 if (source.mode.bits > 64)
@@ -9296,6 +9346,7 @@ private:
             if (instruction.opcode == Opcode::AggregatePointerLoad) {
                 append_fixed_clobber(instruction, "r10", machine::i64);
                 const auto bytes = value_size(hir_, value.type);
+                declare_record_copy_loop(instruction, bytes);
                 if (bytes % 16U != 0) append_fixed_clobber(instruction, "rax", machine::i64);
                 if (bytes >= 16U) append_fixed_clobber(instruction, "xmm0", machine::i128);
             } else {
@@ -9333,6 +9384,8 @@ private:
             instruction.has_side_effects = true;
             // A scalar store stages a home-resident address through RAX and
             // a home-resident value through RCX.
+            if (instruction.opcode == Opcode::AggregatePointerStore)
+                declare_record_copy_loop(instruction, value_size(hir_, source_->values[value.operands[1].value].type));
             if (instruction.opcode == Opcode::PointerStore ||
                 instruction.opcode == Opcode::FpointerStore) {
                 declare_home_staging(instruction, {"rax", "rcx"});
@@ -9389,6 +9442,8 @@ private:
             // A scalar value in a register is loaded there directly; the
             // emitter stages a home-resident or 128-bit one through fixed
             // scratch.
+            if (instruction.opcode == Opcode::AggregateGlobalLoad)
+                declare_record_copy_loop(instruction, value_size(hir_, value.type));
             if (instruction.opcode == Opcode::GlobalLoad) {
                 if (reg(value.id).mode.bits > 64) {
                     append_fixed_clobber(instruction, "rax", machine::i64);
@@ -9425,6 +9480,8 @@ private:
             declare_symbol_access_scratch(
                 instruction,
                 std::get<machine::SymbolOperand>(instruction.operands.front()));
+            if (instruction.opcode == Opcode::AggregateGlobalStore)
+                declare_record_copy_loop(instruction, value_size(hir_, source_->values[value.operands.front().value].type));
             if (instruction.opcode == Opcode::GlobalStore) {
                 if (source.mode.bits > 64) {
                     append_fixed_clobber(instruction, "rax", machine::i64);
@@ -9770,6 +9827,7 @@ private:
             if (value.cast == mir::CastOperation::Reinterpret &&
                 is_aggregate(hir_, source_type) && is_aggregate(hir_, value.type)) {
                 auto instruction = target_instruction(Opcode::AggregateLoad, value.location);
+                declare_record_copy_loop(instruction, value_size(hir_, value.type));
                 const auto source = reg(value.operands.front());
                 instruction.operands.push_back(register_operand(source));
                 instruction.uses.push_back(source);
@@ -22500,6 +22558,15 @@ private:
     void select_storage(machine::Function& function) {
         const auto homes = spill_slots(function);
         unsigned next_anchor = 0;
+        unsigned next_local_label = 0;
+        for (const auto& block : function.blocks) {
+            for (const auto& op : block.instructions) {
+                if (op.opcode == Opcode::LateLabel) {
+                    const auto label = std::get<machine::ImmediateOperand>(op.operands.front()).value;
+                    next_local_label = std::max(next_local_label, static_cast<unsigned>(label) + 1);
+                }
+            }
+        }
         for (const auto id : function.layout) {
             auto& block = *std::ranges::find(function.blocks, id, &machine::Block::id);
             std::vector<machine::Instruction> code;
@@ -22515,7 +22582,7 @@ private:
                 const auto kind = symbol ? select_symbol_address(*symbol, op.opcode == Opcode::PrepareCall)
                                          : SymbolAddress::Rip;
                 const auto count = code.size();
-                if (!SimdSelection(function, subtarget_, options_, homes, op, code)
+                if (!SimdSelection(function, subtarget_, options_, homes, op, code, &next_local_label)
                         .storage_access(kind, symbol, elf_large_pic_model(), next_anchor, diagnostics_)) {
                     code.push_back(op);
                 } else if (symbol && !safe_assembly_text(symbol->name)) {

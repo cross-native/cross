@@ -226,6 +226,7 @@ public:
         source_ = &source;
         sibling_frame_safe_.reset();
         reported_.clear();
+        large_copies_ = false;
         value_blocks_.clear();
         captures_.clear();
         incoming_units_.clear();
@@ -327,6 +328,7 @@ public:
             block_ = &block;
             save_variadic_registers(entity);
         }
+        if (large_copies_) expand_record_copy_loops();
         if (diagnostics_.errors() != errors) return std::nullopt;
         return std::move(result_);
     }
@@ -806,7 +808,19 @@ private:
         }
         const bool strict = resolved_bool(options_, "m.strict-align");
         const unsigned limit = subtarget_.has_feature("simd") ? 16U : 8U;
-        for (std::uint64_t offset = 0; offset < size;) {
+        std::uint64_t offset = 0;
+        if (size > large_record_copy_threshold) {
+            const auto bytes = chunk_bytes(size, strict ? alignment : limit, limit);
+            const auto count = size / bytes;
+            auto loop = target(Opcode::RecordCopyLoop);
+            loop.uses = {address_register(destination), address_register(source)};
+            loop.operands = {immediate_operand(bytes), immediate_operand(count)};
+            loop.may_load = loop.may_store = loop.has_side_effects = true;
+            emit(std::move(loop));
+            large_copies_ = true;
+            offset = count * bytes;
+        }
+        for (; offset < size;) {
             const auto bytes = chunk_bytes(size - offset, strict ? alignment : limit, limit);
             const auto data = bytes == 16 ? new_floating(128) : new_register(bytes * 8U > 32 ? 64 : 32);
             load_bytes(data, advanced(source, static_cast<std::int64_t>(offset), bytes), bytes,
@@ -814,6 +828,94 @@ private:
             store(data, advanced(destination, static_cast<std::int64_t>(offset), bytes), bytes);
             offset += bytes;
         }
+    }
+
+    // The copy can occur during entry capture as well as in a selected
+    // MIR block. Split the complete machine CFG after both are placed.
+    void expand_record_copy_loops() {
+        using Id = machine::BlockId;
+        using Kind = machine::InstructionKind;
+        auto& function = result_.function;
+        unsigned next_block = 0;
+        for (const auto& block : function.blocks) next_block = std::max(next_block, block.id.value + 1U);
+        for (std::size_t index = 0; index < function.blocks.size(); ++index) {
+            auto& before = function.blocks[index];
+            const auto copy = std::ranges::find_if(before.instructions,
+                [](const auto& instruction) { return instruction.opcode == Opcode::RecordCopyLoop; });
+            if (copy == before.instructions.end()) continue;
+            const auto item = *copy;
+            const auto before_id = before.id;
+            const Id loop_id{next_block++};
+            const Id done_id{next_block++};
+            machine::Block loop, done;
+            loop.id = loop_id;
+            done.id = done_id;
+            for (auto* block : {&loop, &done}) {
+                block->location = item.location;
+                block->reachable = before.reachable;
+                block->origins = before.origins;
+            }
+            done.successors = std::move(before.successors);
+            done.instructions.assign(std::make_move_iterator(copy + 1),
+                                     std::make_move_iterator(before.instructions.end()));
+            before.instructions.erase(copy, before.instructions.end());
+
+            // The continuation inherits all old outgoing edges, including
+            // any backedge into the block that contains the copy.
+            for (const auto successor : done.successors) {
+                auto& target = *std::ranges::find(function.blocks, successor, &machine::Block::id);
+                std::ranges::replace(target.predecessors, before_id, done_id);
+                for (auto& instruction : target.instructions) {
+                    if (instruction.opcode != Opcode::Phi) continue;
+                    for (auto& operand : instruction.operands) {
+                        if (auto* edge = std::get_if<machine::BlockOperand>(&operand);
+                            edge && edge->target == before_id) edge->target = done_id;
+                    }
+                }
+            }
+            done.predecessors = {loop_id};
+            loop.predecessors = {before_id, loop_id};
+            loop.successors = {loop_id, done_id};
+            before.successors = {loop_id};
+            location_ = item.location;
+            site_ = item.inline_site;
+            const auto bytes = static_cast<unsigned>(
+                std::get<machine::ImmediateOperand>(item.operands[0]).value);
+            const auto count = std::get<machine::ImmediateOperand>(item.operands[1]).value;
+            const auto current = new_register(64);
+            const auto next = new_register(64);
+            block_ = &before;
+            const auto first = constant(64, 0);
+            const auto end = constant(64, count);
+            Instruction enter;
+            enter.kind = Kind::Branch;
+            enter.operands = {block_operand(loop_id.value)};
+            emit(std::move(enter));
+            block_ = &loop;
+            auto phi = target(Opcode::Phi);
+            phi.defs = {current};
+            phi.uses = {first, next};
+            phi.operands = {block_operand(before_id.value), register_operand(first),
+                            block_operand(loop_id.value), register_operand(next)};
+            emit(std::move(phi));
+            const auto shift = static_cast<unsigned>(std::countr_zero(bytes));
+            const auto data = bytes == 16 ? new_floating(128) : new_register(bytes > 4 ? 64 : 32);
+            load_bytes(data, Address::indexed(item.uses[1], current, shift), bytes, false, false);
+            store(data, Address::indexed(item.uses[0], current, shift), bytes);
+            define(Opcode::AddImmediate, next, {current}, {1});
+            define(Opcode::Cmp, flags_register(), {next, end});
+            Instruction repeat;
+            repeat.kind = Kind::ConditionalBranch;
+            repeat.uses = {flags_register()};
+            repeat.operands = {immediate_operand(static_cast<unsigned>(Condition::Ne)),
+                               block_operand(loop_id.value), block_operand(done_id.value)};
+            emit(std::move(repeat));
+            const auto position = std::ranges::find(function.layout, before_id);
+            function.layout.insert(position + 1, {loop_id, done_id});
+            function.blocks.push_back(std::move(loop));
+            function.blocks.push_back(std::move(done));
+        }
+        block_ = nullptr;
     }
 
     // The low `bits` of the bytes at `address`, which is `alignment`
@@ -5905,7 +6007,7 @@ private:
                     unsupported(item.location, "tail transfers through split output addresses");
                     return;
                 }
-                arg.pieces.front().indirect_value_bits = static_cast<std::uint16_t>(type_bits(hir_, p.type));
+                arg.pieces.front().indirect_value_bits = type_bits(hir_, p.type);
                 outputs[i] = arg.pieces.front();
                 arg.indirect = true;
                 if (p.mode == ParameterMode::Out) arg.pieces.clear();
@@ -6820,6 +6922,7 @@ private:
     // A tail transfer leaves no work for this block's return.
     bool tail_call_{};
     std::vector<machine::BlockId> forwarded_returns_;
+    bool large_copies_{};
 };
 
 } // namespace

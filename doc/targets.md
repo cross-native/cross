@@ -347,6 +347,8 @@ a spill, or a stack object is an error.
 
 ## MIPS
 
+Native MIPS by-value record interfaces support records through 8,191 bytes.
+
 | Triple | Byte order | Address size | Default ABI |
 | --- | --- | --- | --- |
 | `mips-unknown-elf` | Big | 32-bit | `x32` |
@@ -1198,7 +1200,9 @@ and `cc -c` assembles it with `as`. Code generation covers:
 - records and arrays as values: whole copies, 16 bytes at a time in a `q`
   register and the rest in 8, 4, 2, and 1 bytes, at any alignment, and
   arguments and results in general registers, on the stack, by reference,
-  and to a result address, as the ABI places them;
+  and to a result address, as the ABI places them. Transfers of 8 KiB or more
+  use inline loops. x86-64 also uses inline loops for these record transfers
+  through its stack and indirect ABI channels;
 - branches and loops, computed `goto`, and `global label`s; conditional
   branches beyond their instruction range use nearby trampolines and
   unconditional branches; a dense `switch` may dispatch through a jump

@@ -105,8 +105,20 @@ struct TargetOpcodeId {
 struct IntegerMode {
     std::uint16_t bits{};
 
+    constexpr IntegerMode() = default;
+    constexpr IntegerMode(unsigned width)
+        : bits(static_cast<std::uint16_t>(width > 65535U ? 65535U : width)),
+          wide_bits_(width > 65535U ? width : 0U) {}
+
+    [[nodiscard]] constexpr unsigned representation_bits() const {
+        return wide_bits_ ? wide_bits_ : bits;
+    }
     [[nodiscard]] constexpr bool valid() const { return bits != 0; }
     friend constexpr bool operator==(IntegerMode, IntegerMode) = default;
+
+private:
+    // A memory value can exceed the width of every register mode.
+    std::uint32_t wide_bits_{};
 };
 
 inline constexpr IntegerMode i1{1};
@@ -343,8 +355,8 @@ enum class ResultComposition : std::uint8_t { None, Pieces };
 // exactly `bit_width` bits beginning at `bit_offset`, where offset zero names
 // the least-significant bit independently of target byte order.
 struct ValueProjection {
-    std::uint16_t bit_offset{};
-    std::uint16_t bit_width{};
+    std::uint32_t bit_offset{};
+    std::uint32_t bit_width{};
     friend bool operator==(ValueProjection, ValueProjection) = default;
 };
 

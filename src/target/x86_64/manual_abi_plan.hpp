@@ -43,9 +43,9 @@ enum class ManualBoundaryKind : std::uint8_t {
 // of a mixed interface.
 struct ManualRegisterPiece {
     const RegisterView* register_view{};
-    std::uint16_t value_bit_offset{};
-    std::uint16_t value_bits{};
-    std::uint16_t carrier_bits{};
+    std::uint32_t value_bit_offset{};
+    std::uint32_t value_bits{};
+    std::uint32_t carrier_bits{};
     AbiExtensionKind extension{AbiExtensionKind::None};
     AbiExtensionKind promotion{AbiExtensionKind::None};
 };
@@ -64,7 +64,7 @@ struct ManualBoundary {
     // How the ABI model promotes a value it places in one piece, and the
     // carrier it extends that value to.
     AbiExtensionKind promotion{AbiExtensionKind::None};
-    std::uint16_t carrier_bits{};
+    std::uint32_t carrier_bits{};
 
     [[nodiscard]] bool is_register() const {
         return kind == ManualBoundaryKind::DirectRegister ||
