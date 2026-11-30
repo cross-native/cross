@@ -845,6 +845,9 @@ void DebugInfo::parameter_layouts(
     single_values_.assign(body_->debug_variables.size(), {});
     std::vector<bool> seen(single_values_.size());
     for (const auto& binding : body_->debug_bindings) {
+        // Missing bindings cannot witness an argument. A single value
+        // remains unique across gaps before or after its lifetime.
+        if (!binding.value) continue;
         const auto variable = binding.variable.value;
         if (!seen[variable]) single_values_[variable] = binding.value;
         else if (single_values_[variable] != binding.value) single_values_[variable].reset();

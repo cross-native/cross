@@ -516,11 +516,15 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
     constexpr auto untracked = std::numeric_limits<std::uint32_t>::max();
     std::vector<std::uint32_t> tracked(value_count, untracked);
     std::size_t tracked_count = 0;
+    std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> assignments;
     for (const auto& state : function.debug_states) {
         for (const auto& value : state) {
-            if (value.value && value.value->kind == machine::RegisterKind::Virtual &&
-                value.value->id < value_count && tracked[value.value->id] == untracked)
-                tracked[value.value->id] = static_cast<std::uint32_t>(tracked_count++);
+            if (!value.value || value.value->kind != machine::RegisterKind::Virtual ||
+                value.value->id >= value_count) continue;
+            auto& index = tracked[value.value->id];
+            if (index == untracked) index = static_cast<std::uint32_t>(tracked_count++);
+            auto& choices = assignments[value.variable];
+            if (std::ranges::find(choices, index) == choices.end()) choices.push_back(index);
         }
     }
     const auto dense = [&](const machine::Register& reg) -> std::optional<std::uint32_t> {
@@ -573,6 +577,12 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
                 location = constant_location(*value.constant);
             } else if (const auto index = value.value ? dense(*value.value) : std::nullopt) {
                 const auto id = value.value->id;
+                // A later assignment can be scheduled before the source
+                // marker that changes the binding. Do not extend the old
+                // value from storage alone if another assignment is live.
+                if (!live[*index] && std::ranges::any_of(assignments.at(value.variable),
+                        [&](std::uint32_t other) { return live[other]; }))
+                    continue;
                 const bool homed = available.in_home(occupants, id) && available.in_home(after, id);
                 location = place(id, homed, live[*index] || available.in_register(occupants, id), writes);
             }

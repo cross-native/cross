@@ -37,3 +37,9 @@ global u32 entry(in u32 flag) {
     u32 c = inspect(41u32, b, 0x1122334455667788u64);
     return a + b + c;
 }
+
+global u32 caller(in u32 flag) {
+    u32 saved_argument = sample + flag;
+    u32 result = inspect(saved_argument, flag, 0u64);
+    return result + saved_argument;
+}

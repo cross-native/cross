@@ -90,7 +90,8 @@ if arch == "mips":
 # A dead register on a branch, an invariant inline actual, and an unread
 # wide parameter reconstructed from its caller's register pieces.
 source = Path(__file__).with_name("debug_info_tracking.x")
-subprocess.run([cc, "-c", "-g", "-O2", "-fno-eval-calls", *flags, source, "-o", obj], check=True)
+subprocess.run([cc, "-c", "-g", "-O2", "-fno-eval-calls", "-fno-ipa-ra",
+                *flags, source, "-o", obj], check=True)
 subprocess.run([dump, "--verify", obj], check=True)
 info = subprocess.check_output([dump, "--debug-info", obj], text=True)
 lines = subprocess.check_output([dump, "--debug-line", obj], text=True)
@@ -105,3 +106,6 @@ if arch == "mips":
     assert "DW_OP_constu 0x11223344)" in info and "DW_OP_constu 0x55667788)" in info
 else:
     assert "DW_OP_constu 0x1122334455667788)" in info
+
+# An argument computed at runtime can be recovered from the caller.
+assert re.search(r"DW_AT_call_value\s+\(DW_OP_bregx ", info), arch
