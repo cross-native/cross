@@ -1131,6 +1131,7 @@ abi "eabi32" {
     }
 
     rule "small-aggregate-argument" {
+        stack_low_bytes = true;
         match = ["pair", "aggregate", "array"];
         action = "coerce";
         bank = "integer";

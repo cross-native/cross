@@ -207,6 +207,7 @@ struct AbiRule {
     std::vector<std::string> requires_unused_banks;
     unsigned stack_alignment{};
     unsigned stack_size{};
+    bool stack_low_bytes{};
     // Nonzero: the largest alignment of a value the rule places on the
     // stack.
     unsigned max_stack_alignment{};

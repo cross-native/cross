@@ -535,6 +535,7 @@ A `rule` block places values:
 | `cursor_advance` | integer | `0` | no |
 | `stack_alignment` | integer | `0` | no |
 | `stack_size` | integer | `0` | no |
+| `stack_low_bytes` | boolean | `false` | no |
 | `max_stack_alignment` | integer | `0` (no limit) | no |
 | `merge_banks` | list | `[]` | no |
 | `member_banks` | list | `[]` | no |
@@ -674,6 +675,11 @@ alignment, as AAPCS64 starts an argument aligned above 16 bytes at a
 16-byte boundary. The outgoing argument area is aligned to the largest of the
 entry's `stack_alignment` and the alignments of the values on the stack,
 and its size is rounded up to that alignment.
+
+When `stack_low_bytes` is true, a record argument smaller than a stack
+slot and passed entirely in that slot occupies its least significant
+bytes. This advances its address by the unused bytes on big-endian
+targets. The slot size and subsequent offsets stay the same.
 
 A `"flatten"` rule may set `require_natural_alignment`, `member_banks`,
 `merge_banks`, `padding_bank`, `uniform_members`, and `max_members`. With

@@ -144,6 +144,7 @@ const AbiEntry* abi_model(AbiId id) {
 AbiValue abi_value_for(const hir::Module& module, hir::TypeId id, const TargetInfo& target,
                        const AbiEntry& abi, ValueTransport transport) {
     AbiValue result;
+    result.byte_order = target.data_layout.byte_order;
     result.mode = scalar_mode(module, id, abi);
     result.transport = transport;
     result.signed_integer = is_signed_integer(module, id);

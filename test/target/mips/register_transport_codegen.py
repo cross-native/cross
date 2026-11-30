@@ -164,3 +164,18 @@ for endian, arch in [('big', 'mips'), ('little', 'mipsel')]:
         for name in ['send_words', 'send_bytes', 'send_short', 'send_nested']:
             no_memory(function(assembly, name))
 print('register transport codegen passed')
+
+# A custom ABI puts a three-byte stack argument in the low bytes of its
+# word. It has six integer argument registers, so the seventh value spills.
+short_stack = output / 'short_stack.x'
+short_stack.write_text('struct three { u8 first; u8 middle; u8 last; };\n'
+                       '[[abi("word_carriers")]]\n'
+                       'global u8 last_byte(u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, struct three r) {\n'
+                       '    return r.last;\n'
+                       '}\n')
+for arch, offset in [('mips', 3), ('mipsel', 2)]:
+    assembly = compile_source(arch + '-short-stack', short_stack,
+                              ['-target', arch + '-unknown-elf', '-march=vr4300',
+                               '--model=' + model])
+    body = function(assembly, 'last_byte')
+    assert re.search(r'\tlbu\t[^,]+,' + str(offset) + r'\(\$sp\)', body), body

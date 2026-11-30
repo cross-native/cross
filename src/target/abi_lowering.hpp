@@ -74,6 +74,7 @@ struct AbiValue {
     std::vector<std::uint32_t> element_offsets_bits;
     // An aggregate that is a union rather than a structure.
     bool union_value{};
+    ByteOrder byte_order{ByteOrder::Little};
     // A signed integer, which a Type promotion sign-extends.
     bool signed_integer{};
 

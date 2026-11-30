@@ -1094,6 +1094,17 @@ SignatureClassificationResult classify_signature_values(
                         alignment = 1;
                     }
                 }
+                // Place a sub-slot record in the low bytes of its stack word.
+                const auto& value = arguments[index];
+                const auto bytes = value_bytes(value, abi);
+                if (work.lowered.rule && work.lowered.rule->stack_low_bytes &&
+                    value.byte_order == ByteOrder::Big && bytes < abi.stack_slot_bytes &&
+                    assignment.stack_size == abi.stack_slot_bytes && !assignment.indirect &&
+                    std::all_of(assignment.pieces.begin(), assignment.pieces.end(),
+                        [](const ValuePiece& p) { return p.location.kind == LocationKind::Stack; })) {
+                    for (auto& piece : assignment.pieces)
+                        piece.location.stack_offset += abi.stack_slot_bytes - bytes;
+                }
                 if (fixed_argument_count &&
                     index + 1 == *fixed_argument_count) {
                     layout.call.variadic_stack_offset = stack.stack_cursor;

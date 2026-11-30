@@ -2029,7 +2029,7 @@ private:
                      "max_elements",
                      "cursor_alignment", "cursor_advance",
                      "argument_limit", "requires_unused_banks",
-                     "stack_alignment", "stack_size",
+                     "stack_alignment", "stack_size", "stack_low_bytes",
                      "max_stack_alignment", "applies_to",
                      "register_failure", "requires_features",
                      "forbids_features", "merge_banks", "member_banks",
@@ -2135,6 +2135,8 @@ private:
                     unsigned_property(block.properties, "stack_size")) {
                 rule.stack_size = *value;
             }
+            rule.stack_low_bytes =
+                bool_property(block.properties, "stack_low_bytes").value_or(false);
             if (const auto value = unsigned_property(
                     block.properties, "max_stack_alignment")) {
                 rule.max_stack_alignment = *value;
@@ -2829,6 +2831,16 @@ private:
                 (bank == abi.banks.end() || bank->register_bits == 0)) {
                 fail(rule_line, rule_model + " requires a nonzero unit_bits "
                                              "or bank register_bits");
+                return false;
+            }
+            if (rule.stack_low_bytes &&
+                (rule.results || std::any_of(rule.matches.begin(), rule.matches.end(),
+                    [](AbiValueKind kind) {
+                        return kind != AbiValueKind::Aggregate && kind != AbiValueKind::Structure &&
+                               kind != AbiValueKind::Union && kind != AbiValueKind::Array &&
+                               kind != AbiValueKind::Pair;
+                    }))) {
+                fail(rule_line, rule_model + " uses stack_low_bytes outside record arguments");
                 return false;
             }
             if ((!rule.merge_banks.empty() || !rule.member_banks.empty() ||

@@ -40,6 +40,7 @@ abi "word_carriers" {
         extension = "sign";
     }
     rule "records" {
+        stack_low_bytes = true;
         match = ["pair", "aggregate", "array"];
         action = "coerce";
         bank = "integer";
