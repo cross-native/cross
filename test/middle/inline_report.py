@@ -34,6 +34,10 @@ assert len([r for r in calls if r[1:3] == ["earlier", "expand"]]) == 1
 assert all(r[2] != "required_expand" for r in calls)
 budget = int(chosen[4])
 obj, report = compile("-c", budget)
+# The fit publishes the records of its selected trial. A verbose compile
+# emits the selected allowance again and reports the same records.
+_, verbose = compile("-c", budget, options=[*flags, "-v"])
+assert [r for r in verbose if not r[0].startswith("cc: ")] == report
 chosen, = [r for r in report if r[1:3] == ["later", "expand"]]
 assert chosen[6] == "taken"
 rows = {r[1]: (int(r[2]), int(r[3])) for r in report if r[0] == "inline-function"}

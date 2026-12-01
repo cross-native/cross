@@ -11905,19 +11905,20 @@ void inline_managed_calls(ManagedModule& module,
     const auto decision = [&](const ManagedFunction& caller, const ManagedValue& call,
                               const Candidate* candidate, std::string_view reason) {
         const auto location = written_location(call.location);
-        std::cerr << "inline-call\t" << hir_module.function(caller.source).link_symbol
-                  << '\t' << hir_module.function(*call.callee).link_symbol
-                  << '\t' << location.line;
+        auto& out = options.listing ? *options.listing : std::cerr;
+        out << "inline-call\t" << hir_module.function(caller.source).link_symbol
+            << '\t' << hir_module.function(*call.callee).link_symbol
+            << '\t' << location.line;
         if (candidate) {
-            std::cerr << '\t' << candidate->bytes << '\t' << candidate->benefit
-                      << '\t' << reason << '\t' << (candidate->hot ? "hot" : "ordinary")
-                      << '\t' << candidate->cost * instruction_bytes
-                      << '\t' << candidate->own * instruction_bytes
-                      << '\t' << candidate->credit * instruction_bytes;
+            out << '\t' << candidate->bytes << '\t' << candidate->benefit
+                << '\t' << reason << '\t' << (candidate->hot ? "hot" : "ordinary")
+                << '\t' << candidate->cost * instruction_bytes
+                << '\t' << candidate->own * instruction_bytes
+                << '\t' << candidate->credit * instruction_bytes;
         } else {
-            std::cerr << "\t-\t-\t" << reason << "\t-\t-\t-\t-";
+            out << "\t-\t-\t" << reason << "\t-\t-\t-\t-";
         }
-        std::cerr << '\n';
+        out << '\n';
     };
     const auto budget = data_module ? options.inline_group_growth : std::nullopt;
     auto remaining = budget.value_or(0);

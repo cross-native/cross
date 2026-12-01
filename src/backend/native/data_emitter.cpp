@@ -97,7 +97,8 @@ public:
         std::vector<std::pair<std::uint32_t, std::string>> parts;
         for (auto& function : functions) {
             if (options_.call_interfaces)
-                options_.call_interfaces->print(std::cerr, hir.function(function.function), options_.private_abi);
+                options_.call_interfaces->print(options_.listing ? *options_.listing : std::cerr,
+                                                hir.function(function.function), options_.private_abi);
             parts.emplace_back(hir.function(function.function).unit_index,
                                std::move(function.text));
         }

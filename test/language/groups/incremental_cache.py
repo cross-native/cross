@@ -63,6 +63,11 @@ with tempfile.TemporaryDirectory(dir=work) as tmp:
     assert "call-interface\t" in listed[3]
     actual, counts = build(8, True, extra=["--print-call-interfaces", "--print-inlining"])
     assert actual == listed and counts == [(3, 0)], counts
+    # The fit publishes its chosen trial's listings without another pass.
+    fit = ["-finline-group-growth=120"]
+    _, counts = build(8, True, extra=fit)
+    listed, listed_counts = build(8, True, extra=[*fit, "--print-call-interfaces", "--print-inlining"])
+    assert listed_counts == counts and "inline-function\t" in listed[3], listed_counts
 
     # A different allocated clobber set invalidates the direct caller even
     # when its MIR, source coordinates and private interface stay the same.

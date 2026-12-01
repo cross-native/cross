@@ -2032,7 +2032,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     };
     const auto generate = [&](CompilationGroup& group, const Program& program, GroupAssembly& output,
                               Diagnostics& messages, std::vector<assembler::SymbolExtent>& sizes,
-                              mir::InlineBudgetUsage* usage = nullptr) {
+                              std::vector<InlineBody>& bodies, mir::InlineBudgetUsage* usage = nullptr) {
         auto& hir_module = *group.hir;
         const auto& group_options = group.options;
         const auto* backend = target_backend_for(*target);
@@ -2154,7 +2154,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 const auto [estimate, optimized] = estimates.at(f.function.value);
                 const auto first = sizes.size();
                 append_extent(hir_module.function(f.function), f, sizes);
-                inline_bodies.push_back({name, estimate, optimized, first, sizes.size()});
+                bodies.push_back({name, estimate, optimized, first, sizes.size()});
             }
         } else if (group_options.measure_inline_sizes) {
             for (const auto& f : functions) append_extent(hir_module.function(f.function), f, sizes);
@@ -2216,28 +2216,33 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     const auto emit_group = [&](CompilationGroup& group, GroupAssembly& output) {
         auto& opt = group.options;
         const auto emit = [&] {
-            return generate(group, group.program, output, diagnostics, extents);
+            return generate(group, group.program, output, diagnostics, extents, inline_bodies);
         };
         if (!opt.inline_group_growth || !*opt.inline_group_growth || !opt.inline_functions ||
             !target->integrated_assembler) return emit();
+        // A full trial also records the listings the chosen one publishes.
         struct Observation {
             GroupAssembly assembly;
             DiagnosticBuffer messages;
+            std::string listing;
+            std::vector<assembler::SymbolExtent> sizes;
+            std::vector<InlineBody> bodies;
             std::shared_ptr<GroupSections> sections;
             mir::InlineBudgetUsage usage;
             std::uint64_t bytes{};
         };
-        const auto trial_options = [&](std::uint64_t budget) {
+        const auto trial_options = [&](std::uint64_t budget, bool listed = false) {
             auto options = opt;
             if (opt.group_sections)
                 options.group_sections = std::make_shared<GroupSections>(*opt.group_sections);
             options.inline_group_growth = budget;
             options.emit = EmitKind::Assembly;
             options.measure_inline_sizes = true;
-            options.print_inlining = false;
+            options.print_inlining = listed && opt.print_inlining;
             options.verbose = false;
             options.print_machine_after.clear();
-            options.call_interfaces.reset();
+            options.call_interfaces = listed && opt.call_interfaces
+                ? std::make_shared<native::CallInterfaces>() : nullptr;
             return options;
         };
         const auto assembled_bytes = [&](std::string text, std::span<assembler::SymbolExtent> sizes)
@@ -2260,16 +2265,19 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             CompilationGroup trial;
             trial.hir = group.hir;
             trial.lowered = group.lowered;
-            trial.options = trial_options(budget);
+            trial.options = trial_options(budget, true);
+            std::ostringstream listing;
+            trial.options.listing = &listing;
             Diagnostics pending(diagnostics, result.messages);
-            std::vector<assembler::SymbolExtent> sizes;
-            if (!generate(trial, group.program, result.assembly, pending, sizes, &result.usage))
+            if (!generate(trial, group.program, result.assembly, pending, result.sizes, result.bodies,
+                          &result.usage))
                 return std::nullopt;
+            result.listing = std::move(listing).str();
             result.sections = trial.options.group_sections;
             std::string text = result.assembly.header;
             if (result.sections) text += group_preamble(*result.sections);
             text += result.assembly.body;
-            const auto bytes = assembled_bytes(std::move(text), sizes);
+            const auto bytes = assembled_bytes(std::move(text), result.sizes);
             if (!bytes) return std::nullopt;
             result.bytes = *bytes;
             return result;
@@ -2405,11 +2413,21 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         }
         if (!sample) return emit();
         const auto publish = [&](Observation& best) {
-            if (opt.print_inlining || opt.call_interfaces || !opt.print_machine_after.empty() ||
-                opt.verbose || serializer(opt.emit)) return emit();
+            if (!opt.print_machine_after.empty() || opt.verbose || serializer(opt.emit)) return emit();
             output = std::move(best.assembly);
             opt.group_sections = std::move(best.sections);
             best.messages.replay(diagnostics);
+            std::cerr << best.listing;
+            if (opt.print_inlining) {
+                // The output's assembly measures the published bodies again.
+                const auto base = extents.size();
+                for (const auto& extent : best.sizes) extents.push_back({extent.symbol, extent.end_label});
+                for (auto body : best.bodies) {
+                    body.first_extent += base;
+                    body.end_extent += base;
+                    inline_bodies.push_back(std::move(body));
+                }
+            }
             group.lowered.reset();
             return !diagnostics.errors();
         };

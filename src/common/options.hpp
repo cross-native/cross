@@ -362,6 +362,9 @@ struct CompilerOptions {
     bool measure_inline_sizes{};
     // The listing of this compilation group, shared with its target passes.
     std::shared_ptr<native::CallInterfaces> call_interfaces;
+    // Receives the inlining and call-interface records instead of standard
+    // error, as for a fit trial whose records may be published.
+    std::ostream* listing{};
 
     // Profiles supply defaults only. These markers preserve explicit routing
     // choices independently of argument order. Registered -f/-m settings are
