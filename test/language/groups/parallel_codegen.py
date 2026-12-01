@@ -66,6 +66,8 @@ first = write("first", "global i32 first() { return 0; }\n")
 write("types", "struct Box { i32 item; };\ntypedef struct { i32 item; } Parcel;\n")
 left = write("left", '#include "types.x"\nglobal Parcel left(in struct Box box) {\n'
                      '    Parcel p = { box.item }; return p;\n}\n')
+named = write("named", "struct Box { i32 item; };\n"
+                       "global i32 named(in struct Box box) { return box.item; }\n")
 right = write("right", '#include "types.x"\nglobal i32 right(in Parcel p) { return p.item; }\n')
 conflict = write("conflict", "struct Box { i64 item; };\n")
 error = write("error", "#error broken input\n")
@@ -87,7 +89,7 @@ def group(inputs, jobs):
 
 
 for inputs, expected in [
-    ([first, left, right], None),
+    ([first, left, named, right], None),
     ([first, left, conflict, right], b"defined differently"),
     ([first, error, later], b"broken input"),
 ]:
