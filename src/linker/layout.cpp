@@ -1223,6 +1223,14 @@ std::uint64_t Link::assigned_value(const script::Assignment& assignment) const {
     return target ? target->value : 0;
 }
 
+std::optional<Link::Value> Link::evaluate_outside_section(const script::Expression& expression) {
+    const auto saved = current_;
+    current_ = nullptr;
+    const auto value = evaluate(expression);
+    current_ = saved;
+    return value;
+}
+
 std::optional<std::vector<std::uint8_t>> Link::fill_pattern(const script::Fill& fill) {
     // A bare hexadecimal literal gives its digits as the pattern (GNU ld
     // takes it whole); any other value its low four bytes, big-endian.
@@ -1244,10 +1252,7 @@ std::optional<std::vector<std::uint8_t>> Link::fill_pattern(const script::Fill& 
         }
         return pattern;
     }
-    const auto saved = current_;
-    current_ = nullptr;
-    const auto value = evaluate(expression);
-    current_ = saved;
+    const auto value = evaluate_outside_section(expression);
     if (!value) return std::nullopt;
     for (const unsigned shift : {24U, 16U, 8U, 0U}) pattern.push_back(static_cast<std::uint8_t>(value->value >> shift));
     return pattern;
@@ -1406,7 +1411,10 @@ void Link::lay_out_section(Placement& placement, bool final) {
                     for (const auto& operand : expression.operands) self(self, *operand);
                 };
                 capture(capture, *data->value);
-            } else if (const auto value = evaluate(*data->value)) item.value = value->value;
+            } else if (const auto value = evaluate_outside_section(*data->value)) {
+                // GNU data operands use the absolute section, with `.` at the field.
+                item.value = value->value;
+            }
             dot_ += data->size;
         } else if (const auto* assignment = std::get_if<script::Assignment>(item.item)) {
             const auto from = dot_;

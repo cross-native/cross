@@ -1545,7 +1545,9 @@ number), `AT(...)`, `ALIGN(...)`, `ALIGN_WITH_INPUT`, `SUBALIGN(...)`,
 its contents are input section descriptions, `BYTE`, `SHORT`, `LONG`, `QUAD`,
 `SQUAD`, `FILL(...)`, `CONSTRUCTORS` and `LINKER_VERSION` (which place
 nothing), assignments to
-symbols and to `.`, and `ASSERT`. For an explicit section address, the ELF
+symbols and to `.`, and `ASSERT`. A data command's operand uses the
+expression rules for outside an output section, with `.` set to the
+address of the field. For an explicit section address, the ELF
 header alignment is the largest power of two that divides the address,
 capped at the section's required alignment. Input placement and `ALIGNOF` use the
 required alignment. `OVERLAY` gives its sections one address

@@ -239,6 +239,7 @@ private:
         OutputSection* section{};
     };
     std::optional<Value> evaluate(const script::Expression& expression);
+    std::optional<Value> evaluate_outside_section(const script::Expression& expression);
     std::optional<Value> image_symbol(const script::Expression& expression);
     std::optional<Value> evaluate_assignment(const script::Assignment& assignment);
     // GNU ld's number for a value: a relative one is an offset in its

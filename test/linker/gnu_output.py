@@ -120,9 +120,98 @@ def binary(ld):
     assert (root / "raw").read_bytes() == b""
 
 
+def data_expressions(ld):
+    assemble("input", '''.section .record,"a"
+.globl begin, obj_abs
+begin: .byte 0x7b
+obj_abs = 0x2337
+''')
+    # An unaligned section base makes the expression context visible even in BYTE.
+    fields = [
+        ("BYTE", "tail - mark", 0x11),
+        ("SHORT", "tail - mark", 0x11),
+        ("LONG", "tail - mark", 0x11),
+        ("QUAD", "tail - mark", 0x11),
+        ("QUAD", "tail + mark", 0x3155),
+        ("QUAD", "mark + tail", 0x3155),
+        ("QUAD", "mark - tail", -0x11),
+        ("QUAD", "obj_abs - mark", 0x0a95),
+        ("QUAD", "mark + obj_abs", 0x3bd9),
+        ("QUAD", "ABSOLUTE(mark) - mark", 0),
+        ("QUAD", ". - mark", -0x20),
+        ("QUAD", "begin + mark", 0xbe),
+        ("QUAD", "other - mark", 0x195e),
+        ("LONG", "serial", 0x55),
+        ("LONG", "late_number", 0x12345678),
+    ]
+    # Assignments inside and outside use their own section contexts.
+    assignments = [
+        ("tail - mark", 0x3097, 0x11),
+        ("tail + mark", 0x3155, 0x3155),
+        ("mark + tail", 0x3155, 0x3155),
+        ("mark - tail", -0x11, -0x11),
+        ("obj_abs - mark", 0x3b1b, 0x0a95),
+        ("mark + obj_abs", 0x3bd9, 0x3bd9),
+        ("ABSOLUTE(mark) - mark", 0x1843, 0),
+        ("other - mark", 0x31a1, 0x195e),
+    ]
+    data = "\n".join(f"{op}({expr});" for op, expr, _ in fields)
+    inside = "\n".join(f"in_{i} = {expr};" for i, (expr, _, _) in enumerate(assignments))
+    outside = "\n".join(f"out_{i} = {expr};" for i, (expr, _, _) in enumerate(assignments))
+    script(f"""
+serial = 0x55;
+.payload 0x1843 : {{
+    {data}
+    mark = .;
+    *(.record)
+    . += 16;
+    {inside}
+}}
+tail = .;
+serial = 0xaa;
+late_number = 0x12345678;
+.other 0x3200 : {{ other = .; LONG(tail - mark); SQUAD(obj_abs - mark); }}
+{outside}
+""")
+    run(ld, "-T", "layout.ld", "input.o", "-o", "result")
+    headers = run(readelf, "-WSs", "result")
+    elf = (root / "result").read_bytes()
+
+    def section(name):
+        match = re.search(rf"^\s*\[\s*(\d+)\]\s+\.{name}\s+PROGBITS\s+"
+                          r"[a-f0-9]+\s+([a-f0-9]+)\s+([a-f0-9]+)", headers, re.M)
+        assert match, headers
+        index, offset, size = match.groups()
+        offset = int(offset, 16)
+        return index, elf[offset:offset + int(size, 16)]
+
+    order = "big" if arch == "mips" else "little"
+    widths = {"BYTE": 1, "SHORT": 2, "LONG": 4, "QUAD": 8}
+    expected = b"".join(value.to_bytes(widths[op], order, signed=value < 0) for op, _, value in fields)
+    payload_index, payload = section("payload")
+    other_index, other = section("other")
+    assert payload == expected + b"\x7b" + bytes(16), (ld, payload.hex())
+    assert other == (0x11).to_bytes(4, order) + (0x0a95).to_bytes(8, order), (ld, other.hex())
+    mask = (1 << (32 if arch == "mips" else 64)) - 1
+    symbols = {name: (int(value, 16), ndx) for value, ndx, name in re.findall(
+        r"^\s*\d+:\s+([a-f0-9]+)\s+\d+ NOTYPE\s+GLOBAL\s+DEFAULT\s+(\w+)\s+(\w+)$",
+        headers, re.M)}
+    assert symbols["tail"] == (0x18b3, payload_index), (ld, symbols)
+    assert symbols["other"] == (0x3200, other_index), (ld, symbols)
+    for i, (_, in_value, out_value) in enumerate(assignments):
+        assert symbols[f"in_{i}"] == (in_value & mask, payload_index), (ld, symbols)
+        assert symbols[f"out_{i}"] == (out_value & mask, "ABS"), (ld, symbols)
+    return payload, other
+
+
 # GNU's AArch64 emulation only links to ELF. Check Cross against the
 # specified bytes here, and use GNU ld's binary backend on MIPS and x86.
 reference = None if arch == "aarch64" and case == "binary" else shutil.which(gnu)
-for tool in (linker, reference):
-    if tool:
-        {"provide": provide, "imports": imports, "alignment": alignment, "binary": binary}[case](tool)
+if case == "data_expressions":
+    actual = data_expressions(linker)
+    if reference:
+        assert actual == data_expressions(reference)
+else:
+    for tool in (linker, reference):
+        if tool:
+            {"provide": provide, "imports": imports, "alignment": alignment, "binary": binary}[case](tool)
