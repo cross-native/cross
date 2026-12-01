@@ -182,3 +182,29 @@ if ar := shutil.which('ar'):
     write('archive.ld', '_gp = 0x80008000; EXTERN(source("orbit::compute")) SECTIONS { .text 0x80000400 : { *(.text*) } }\n')
     run(linker, '-e', 'probe_start', '-T', 'archive.ld', 'liborbit.a', '-o', 'archive.elf')
     assert read_elf('archive.elf')['.text'][5] > 0
+
+# Distinct local symbols can have the same link name after a partial link.
+# The symbol index must keep their source identities distinct.
+for file, byte in [('left', 1), ('right', 2)]:
+    write(file + '.s', f'''\
+.section .unique.{file},"a",@progbits
+same_local:
+.byte {byte}
+.cross_source_name "same_local", "{file}::slot"
+''')
+    run(assembler, '-target', target, *as_flags, file + '.s', '-o', file + '.o')
+write('distinct.ld', '''
+SECTIONS {
+    .left : { *(.unique.left) }
+    .right : { *(.unique.right) }
+}
+''')
+run(linker, '-r', '-T', 'distinct.ld', 'left.o', 'right.o', '-o', 'combined.o')
+write('distinct-image.ld', '''
+image left (.v = 0x80000400, .p = 0) { data { *(source("left::slot")) }; }
+image right (.v = 0x80000401, .p = 1) { data { *(source("right::slot")) }; }
+''')
+run(linker, '-T', 'distinct-image.ld', 'combined.o', '-o', 'left=left.bin',
+    '-o', 'right=right.bin')
+assert (root / 'left.bin').read_bytes() == b'\x01'
+assert (root / 'right.bin').read_bytes() == b'\x02'
