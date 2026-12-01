@@ -3210,11 +3210,14 @@ private:
         }
         if (value.object) {
             const auto& object = hir_.object(*value.object);
-            return std::max(natural(object.type), object.minimum_alignment);
+            const auto alignment = value.is_volatile_access
+                ? storage_alignment(hir_, object.type, layout) : natural(object.type);
+            return std::max(alignment, object.minimum_alignment);
         }
         if (value.kind == mir::ValueKind::Cast)
             return storage_size(hir_, type, layout) >= 8 ? 8U : 4U;
-        return value.memory_alignment != 0 ? value.memory_alignment : natural(type);
+        if (value.memory_alignment != 0) return value.memory_alignment;
+        return value.is_volatile_access ? storage_alignment(hir_, type, layout) : natural(type);
     }
 
     // A scalar pointer access below its natural alignment, which goes
@@ -5585,10 +5588,8 @@ private:
                 result.operands.push_back(register_operand(source));
                 result.uses.push_back(source);
             }
-            // The alignment of the memory side, which the copy's units keep;
-            // a volatile record keeps its byte accesses.
-            result.operands.push_back(immediate_operand(
-                value.is_volatile_access ? 1U : aggregate_alignment(value), 0, machine::i32));
+            // The copy units respect the alignment of the memory side.
+            result.operands.push_back(immediate_operand(aggregate_alignment(value), 0, machine::i32));
             if (value.kind == ValueKind::IndexedLoad) {
                 result.operands.push_back(immediate_operand(
                     storage_size(hir_, value.type, subtarget_.target()),
@@ -22870,7 +22871,7 @@ private:
 
     // The named value cell and the source-language object have disjoint
     // storage. Interleave loads with earlier stores when two registers are
-    // available. Volatile objects supply alignment one and keep byte accesses.
+    // available. Each side is accessed in ascending address order.
     bool split_aggregate_copy(const machine::Function& function, const machine::Instruction& op,
                               std::vector<machine::Instruction>& words) const {
         const bool indexed = op.opcode == Opcode::AggregateIndexedLoad;

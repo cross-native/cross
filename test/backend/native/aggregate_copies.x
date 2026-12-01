@@ -122,6 +122,22 @@ static struct big get_big(in const struct big *from) { return *from; }
 // A copy onto the same object keeps it. A record that a call returns, or
 // that a temporary or a literal holds, is an object of its own, which may
 // be copied over storage it overlaps.
+// The destination starts one word below the source. Copying surviving
+// regions in address order is safe even though the objects overlap.
+[[noinline]] static void literal_forward(in u32 *storage) {
+    *(struct big *)storage = (struct big){ *(const struct big *)(storage + 1), .v[5] = 123 };
+}
+
+[[noinline]] static void literal_backward(in u32 *storage) {
+    *(struct big *)(storage + 1) = (struct big){ *(const struct big *)storage, .v[5] = 123 };
+}
+
+static struct big distinct_src, distinct_dst;
+
+[[noinline]] static void literal_distinct() {
+    distinct_dst = (struct big){ distinct_src, .v[5] = 123 };
+}
+
 static i32 overlap() {
     for (u32 i = 0u32; i < 16u32; ++i) words[i] = i + 1u32;
     self24((struct b24 *)&words[5]);
@@ -145,10 +161,37 @@ static i32 overlap() {
     literal_big((struct big *)&words[3], (const struct big *)&words[0]);
     for (u32 i = 0u32; i < 64u32; ++i)
         if (words[3u32 + i] != i * 5u32) return 45;
+    for (u32 i = 0u32; i < 80u32; ++i) words[i] = i * 7u32;
+    literal_forward(&words[0]);
+    for (u32 i = 0u32; i < 64u32; ++i)
+        if (words[i] != (i == 5u32 ? 123u32 : (i + 1u32) * 7u32)) return 46;
+    for (u32 i = 0u32; i < 80u32; ++i) words[i] = i * 9u32;
+    literal_backward(&words[0]);
+    for (u32 i = 0u32; i < 64u32; ++i)
+        if (words[i + 1u32] != (i == 5u32 ? 123u32 : i * 9u32)) return 48;
+    for (u32 i = 0u32; i < 64u32; ++i) distinct_src.v[i] = i * 11u32;
+    literal_distinct();
+    for (u32 i = 0u32; i < 64u32; ++i)
+        if (distinct_dst.v[i] != (i == 5u32 ? 123u32 : i * 11u32) ||
+            distinct_src.v[i] != i * 11u32) return 47;
     return 0;
 }
 
 global volatile struct b8 device;
+struct half_record { u16 a; u16 b; u16 c; };
+struct packed_record [[packed]] { u8 a; u32 b; };
+struct wide_device { u64 a; u64 b; };
+global volatile struct half_record half_device;
+global volatile struct packed_record packed_device;
+global volatile struct wide_device wide_device;
+
+[[noinline]] static void store_devices(in const struct half_record *h,
+                                      in const struct packed_record *p,
+                                      in const struct wide_device *w) {
+    half_device = *h;
+    packed_device = *p;
+    wide_device = *w;
+}
 
 [[noinline]] static void store_device(in const struct b8 *from) { device = *from; }
 [[noinline]] static void load_device(in struct b8 *to) { *to = device; }
@@ -158,7 +201,16 @@ static i32 volatiles() {
     store_device(&value);
     struct b8 back = { 0u32, 0u32 };
     load_device(&back);
-    return back.a == 0x11223344u32 && back.b == 0x55667788u32 ? 0 : 50;
+    struct half_record h = { 0x1234, 0x5678, 0x9abc };
+    struct packed_record p = { 0xa5, 0x76543210 };
+    struct wide_device w = { 0x0123456789abcdefu64, 0xfedcba9876543210u64 };
+    store_devices(&h, &p, &w);
+    struct half_record h_back = half_device;
+    struct packed_record p_back = packed_device;
+    struct wide_device w_back = wide_device;
+    return back.a == 0x11223344u32 && back.b == 0x55667788u32 &&
+        h_back.a == h.a && h_back.b == h.b && h_back.c == h.c &&
+        p_back.a == p.a && p_back.b == p.b && w_back.a == w.a && w_back.b == w.b ? 0 : 50;
 }
 
 [[noinline]] static void swap_halves(in struct b8 *p) { *p = (struct b8){ .a = p->b, .b = p->a }; }

@@ -8,7 +8,7 @@
 # derived literal reads its base and stores the destination, a literal whose
 # base is its destination stores only what it changes, and an initializer
 # whose entries cover the object stores only them. A volatile record keeps
-# its byte accesses, and -fno-tree-sra keeps the copy through a home, in
+# its aligned accesses, and -fno-tree-sra keeps the copy through a home, in
 # words.
 
 cmake_minimum_required(VERSION 3.20)
@@ -57,7 +57,7 @@ endfunction()
 
 foreach(profile vr4300-o32 n64)
     compile(${profile} -mprofile=${profile})
-    foreach(name copy_row with_dash update_harm literal_row)
+    foreach(name copy_row with_dash update_harm literal_row literal_distinct literal_forward literal_backward)
         expect_count(${name} "(lbu|sb|addiu[\t ]+[$]sp)[\t ]" 0)
     endforeach()
     expect_count(copy_row "lw[\t ]" 8)
@@ -73,14 +73,27 @@ foreach(profile vr4300-o32 n64)
     expect_count(update_harm "lw[\t ]" 0)
     expect_count(update_harm "sw[\t ]" 1)
     expect_count(pair_entries "(sb|sw[\t ]+[$]zero)[\t ,]" 0)
-    expect_count(store_device "sb[\t ]" 8)
+    expect_count(store_device "sb[\t ]" 0)
+    expect_count(store_device "sw[\t ][^\n]*[(][$]t0[)]" 2)
+    expect_count(store_port16 "sh[\t ][^\n]*[(][$]t0[)]" 3)
+    expect_count(store_port64 "sd[\t ][^\n]*[(][$]t0[)]" 2)
+    expect_count(read_port64 "ld[\t ][^\n]*[(][$]t0[)]" 2)
+    expect_count(store_packed_port "sb[\t ][^\n]*[(][$]t0[)]" 5)
+    function_body(store_device)
+    if(NOT body MATCHES "sw[\t ]+[^\n]*,0[(][$]t0[)][^~]*sw[\t ]+[^\n]*,4[(][$]t0[)]")
+        message(FATAL_ERROR "volatile words are written out of order\n${body}")
+    endif()
+    function_body(literal_overlap)
+    if(NOT body MATCHES "(addiu|daddiu)[\t ]+[$]sp,[$]sp,-")
+        message(FATAL_ERROR "possibly overlapping literal lost its temporary\n${body}")
+    endif()
     compile(${profile}-no-tree-sra -mprofile=${profile} -fno-tree-sra)
     expect_count(copy_row "addiu[\t ]+[$]sp,[$]sp,-" 1)
     expect_count(copy_row "lbu[\t ]" 0)
 endforeach()
 
 compile(x86_64 -target x86_64-unknown-linux-gnu)
-foreach(name copy_row literal_row with_dash update_harm)
+foreach(name copy_row literal_row with_dash update_harm literal_distinct literal_forward literal_backward)
     expect_count(${name} "[a-z]+[\t ][^\n]*%rsp" 0)
 endforeach()
 expect_count(copy_row "movdqu[\t ]" 4)
@@ -90,6 +103,11 @@ expect_count(literal_row "(movb|jb|jne)[\t ]" 0)
 expect_count(literal_row "movdqu[\t ]" 2)
 expect_count(update_harm "mov[lq][\t ][^\n]*[(]" 1)
 expect_count(pair_entries "movb[\t ]" 0)
+compile(aarch64-literals -target aarch64-none-elf)
+foreach(name literal_distinct literal_forward literal_backward)
+    expect_count(${name} "(sub sp|[a-z]+ [^
+]*[[]sp)" 0)
+endforeach()
 
 # A cleared unit supplies the first field read. The intervening write may
 # alias the field, so its second read must still go to memory.

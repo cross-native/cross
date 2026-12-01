@@ -40,6 +40,10 @@
 namespace cross::mir {
 namespace {
 
+std::optional<std::pair<ValueId, UInt128>> constant_address_offset(
+    const ManagedFunction& function, const hir::Module& module,
+    const TargetInfo& target, ValueId id);
+
 unsigned type_bits(const hir::Module& module, hir::TypeId id) {
     const auto& type = module.type(id);
     if (type.kind == hir::Type::Kind::Pointer) return hir::pointer_bits(module, type.address_space);
@@ -1912,6 +1916,16 @@ private:
         return hir_.add_qualifiers(type, false, is_volatile);
     }
 
+    LocalBinding compound_storage(hir::TypeId type, SourceLocation location, bool is_volatile) {
+        const SlotId slot{static_cast<std::uint32_t>(current_.slots.size())};
+        current_.slots.push_back({slot, location, type,
+            "$compound." + std::to_string(slot.value), std::nullopt, is_volatile, true, false,
+            is_volatile ? 1U : unit_slot_alignment(type), std::nullopt});
+        add_scope_slot(slot);
+        (void)lifetime(ValueKind::LifetimeStart, slot, location);
+        return {slot, type, std::nullopt, std::nullopt};
+    }
+
     ContinuationTask<std::optional<DesignatorAddress>> lower_designator_address_async(
         const Expr& expression, ObjectAccess access = ObjectAccess::Designator) {
         if (expression.kind == Expr::Kind::Parenthesized &&
@@ -1923,14 +1937,7 @@ private:
             // each evaluation.
             const auto type = hir_.intern_type(expression.type);
             if (!managed_object_type(hir_, type)) co_return std::nullopt;
-            const SlotId slot{static_cast<std::uint32_t>(current_.slots.size())};
-            current_.slots.push_back({slot, expression.location, type,
-                "$compound." + std::to_string(slot.value), std::nullopt,
-                expression.type->is_volatile, true, false,
-                expression.type->is_volatile ? 1U : unit_slot_alignment(type), std::nullopt});
-            add_scope_slot(slot);
-            (void)lifetime(ValueKind::LifetimeStart, slot, expression.location);
-            const LocalBinding binding{slot, type, std::nullopt, std::nullopt};
+            const auto binding = compound_storage(type, expression.location, expression.type->is_volatile);
             // Braces may enclose a scalar's value or a u8 array's string.
             const auto* value = initializer::unbrace(*expression.left, hir_, type).value;
             if (!value || value == expression.left.get()) {
@@ -3215,7 +3222,8 @@ private:
     // the object at `base`, before the entries that replace its other parts.
     bool copy_initializer_value(ValueId base, bool object_volatile,
                                 const initializer::Item& item,
-                                std::optional<DesignatorAddress> prepared = {}) {
+                                std::optional<DesignatorAddress> prepared = {},
+                                bool backwards = false) {
         const auto location = item.expression->location;
         const auto source = prepared ? prepared
             : lower_designator_address(*item.expression, ObjectAccess::Value);
@@ -3310,14 +3318,15 @@ private:
             }
             if (!source_volatile && !object_volatile) {
                 // Runs of equal units, each in a loop unless short.
-                const auto units = plan_memory_units(
+                auto units = plan_memory_units(
                     region.size, aligned(source_alignment, region.offset),
                     aligned(alignment, region.offset), subtarget_, options_);
+                if (backwards) std::ranges::reverse(units);
                 for (std::size_t first = 0; first < units.size();) {
                     auto last = first;
                     while (last + 1 < units.size() && units[last + 1].bytes == units[first].bytes &&
                            units[last + 1].vector == units[first].vector) ++last;
-                    const auto offset = region.offset + units[first].offset;
+                    const auto offset = region.offset + units[backwards ? last : first].offset;
                     const auto type = memory_unit_type(hir_, units[first]);
                     const auto unit = units[first].bytes;
                     const auto load_alignment = std::min(unit, aligned(source_alignment, offset));
@@ -3337,12 +3346,16 @@ private:
                     };
                     if (count <= straight_unit_limit(options_)) {
                         for (std::uint64_t index = 0; index < count; ++index) {
-                            const auto from = at(source->address, offset + index * unit);
-                            const auto to = at(base, item.offset + offset + index * unit);
+                            const auto displacement = (backwards ? count - 1 - index : index) * unit;
+                            const auto from = at(source->address, offset + displacement);
+                            const auto to = at(base, item.offset + offset + displacement);
                             move(from, to);
                         }
                     } else {
                         repeat(count, 0, [&](ValueId index) {
+                            if (backwards)
+                                index = integer_binary(BinaryOperation::Subtract, uptr,
+                                    constant(count - 1, uptr, location), index, location);
                             const auto from = address(source->address, offset, extra, index, type);
                             const auto to = address(base, item.offset + offset, extra, index, type);
                             move(from, to);
@@ -3375,7 +3388,8 @@ private:
                 done += count * size;
             }
         };
-        for (const auto& region : item.regions) {
+        for (std::size_t index = 0; index < item.regions.size(); ++index) {
+            const auto& region = item.regions[backwards ? item.regions.size() - 1 - index : index];
             if (region.count == 1) {
                 copy(region, std::nullopt, source->alignment, item.alignment);
                 continue;
@@ -3460,8 +3474,9 @@ private:
     std::vector<bool> store_initializer_image(ValueId base, std::uint64_t size,
                                               unsigned alignment,
                                               const initializer::Plan& plan,
-                                              SourceLocation location) {
-        enum class Kind : std::uint8_t { Zero, Constant, Runtime };
+                                              SourceLocation location,
+                                              bool copied = false) {
+        enum class Kind : std::uint8_t { Zero, Constant, Runtime, Copied };
         std::vector<Kind> kinds(size, Kind::Zero);
         std::vector<std::uint8_t> image(size);
         // The bytes an entry stores, a bit-field's within its carrier.
@@ -3491,7 +3506,7 @@ private:
                     if (region.mask) continue;
                     for (std::uint64_t copy = 0; copy < region.count; ++copy)
                         mark(item.offset + region.offset + copy * region.stride, region.size,
-                             Kind::Runtime);
+                             copied ? Kind::Copied : Kind::Runtime);
                 }
                 continue;
             }
@@ -3544,8 +3559,22 @@ private:
         }
 
         const bool little = target_.data_layout.byte_order == ByteOrder::Little;
-        const auto units = plan_memory_units(size, std::nullopt, alignment, subtarget_, options_,
-                                             MemoryUnitUse::Initializer);
+        std::vector<MemoryUnit> units;
+        for (auto at = kinds.begin(); at != kinds.end();) {
+            const auto first = std::find_if_not(at, kinds.end(),
+                                               [](Kind kind) { return kind == Kind::Copied; });
+            const auto last = std::find(first, kinds.end(), Kind::Copied);
+            const auto offset = static_cast<std::uint64_t>(first - kinds.begin());
+            auto aligned = alignment;
+            while (aligned > 1 && offset % aligned) aligned /= 2;
+            for (auto unit : plan_memory_units(static_cast<std::uint64_t>(last - first),
+                                               std::nullopt, aligned, subtarget_, options_,
+                                               MemoryUnitUse::Initializer)) {
+                unit.offset += offset;
+                units.push_back(unit);
+            }
+            at = last;
+        }
         std::vector<bool> stored(units.size());
         const auto overlapping = [&](std::uint64_t from, std::uint64_t length) {
             std::vector<std::size_t> result;
@@ -3794,7 +3823,8 @@ private:
 
     bool initialize_aggregate_items(
         ValueId base, hir::TypeId byte, bool object_volatile,
-        const initializer::Plan& plan, const std::vector<bool>& folded = {}) {
+        const initializer::Plan& plan, const std::vector<bool>& folded = {},
+        std::optional<DesignatorAddress> first_source = {}) {
         std::unordered_map<const Expr*, unsigned> uses;
         for (const auto& item : plan.items) ++uses[item.expression];
         std::unordered_map<const Expr*, ValueId> values;
@@ -3808,7 +3838,8 @@ private:
             if (index < folded.size() && folded[index]) continue;
             if (item.whole) {
                 if (uses[item.expression] == 1) {
-                    (void)copy_initializer_value(base, object_volatile, item);
+                    (void)copy_initializer_value(base, object_volatile, item,
+                                                 index == 0 ? first_source : std::nullopt);
                     continue;
                 }
                 auto found = aggregates.find(item.expression);
@@ -3871,7 +3902,9 @@ private:
     // image and the stores, so that no entry sees a store of the literal.
     bool initialize_after_entries(ValueId base, hir::TypeId byte, std::uint64_t size,
                                   unsigned alignment, const initializer::Plan& plan,
-                                  SourceLocation location) {
+                                  SourceLocation location,
+                                  std::optional<DesignatorAddress> first_source = {},
+                                  bool backwards = false) {
         std::vector<std::optional<std::pair<EntryDestination, ValueId>>> entries(
             plan.items.size());
         for (std::size_t index = 0; index < plan.items.size(); ++index) {
@@ -3880,7 +3913,7 @@ private:
                 failed_ = true;
                 continue;
             }
-            if (string_entry(item)) continue;
+            if (item.whole || string_entry(item)) continue;
             if (const auto destination = entry_destination(base, byte, false, item))
                 entries[index] = std::pair{*destination, ValueId{}};
         }
@@ -3896,7 +3929,10 @@ private:
             }
             entries[index]->second = found->second;
         }
-        const auto folded = store_initializer_image(base, size, alignment, plan, location);
+        if (first_source && !copy_initializer_value(base, false, plan.items.front(), first_source, backwards))
+            return false;
+        const auto folded = store_initializer_image(base, size, alignment, plan, location,
+                                                    first_source.has_value());
         for (std::size_t index = 0; index < plan.items.size(); ++index) {
             const auto& item = plan.items[index];
             if (!item.expression || item.replaced || (index < folded.size() && folded[index])) continue;
@@ -6204,10 +6240,19 @@ private:
         const bool reads = local ? accesses_memory(*initializer, local)
                                  : accesses_memory(*initializer, std::nullopt);
         auto plan = initializer::build(*initializer, *type, hir_, target_, diagnostics_);
-        if (reads && plan.valid &&
-            std::any_of(plan.items.begin(), plan.items.end(),
-                        [](const initializer::Item& item) { return item.whole; }))
-            return std::nullopt;
+        const auto whole = std::ranges::find_if(plan.items, &initializer::Item::whole);
+        const bool copies = reads && plan.valid && whole != plan.items.end();
+        // A single leading value can be streamed after the other entries
+        // have been evaluated, provided those entries cannot change it.
+        // Copy regions must be ordered and must not need to merge bits.
+        if (copies && (whole != plan.items.begin() || whole->replaced ||
+            std::ranges::any_of(whole->regions, [](const auto& region) {
+                return region.mask || region.count != 1;
+            }) ||
+            std::ranges::any_of(std::span(plan.items).subspan(1), [&](const auto& item) {
+                return item.whole || item.bit_width || !item.expression ||
+                    accesses_memory(*item.expression, local);
+            }))) return std::nullopt;
         const auto designator = lower_designator_address(*target);
         if (!designator || designator->bit_field) return std::nullopt;
         if (!plan.valid) {
@@ -6220,8 +6265,48 @@ private:
         const auto base = cast(designator->address, hir_.pointer_to(byte), expression.location);
         const auto alignment =
             designator->alignment ? designator->alignment : storage_alignment(hir_, *type, target_);
+        std::optional<DesignatorAddress> source;
+        bool backwards = false;
+        if (copies) {
+            source = lower_designator_address(*whole->expression, ObjectAccess::Value);
+            if (!source) return std::optional<ValueId>{};
+            const AccessAnalysis analysis(current_, hir_, target_);
+            const auto from = analysis.decompose(source->address);
+            const auto to = analysis.decompose(designator->address);
+            const bool distinct = to.base != MemoryAddress::Base::Value &&
+                                  from.base != MemoryAddress::Base::Value &&
+                                  (to.base != from.base || to.id != from.id);
+            const auto from_offset = constant_address_offset(current_, hir_, target_, source->address);
+            const auto to_offset = constant_address_offset(current_, hir_, target_, designator->address);
+            const auto source_size = hir::layout_size(hir_, whole->type, target_).value_or(*size);
+            // An ascending copy only overlaps harmfully when its destination
+            // starts inside the source, after its first byte.
+            const auto order = from_offset && to_offset
+                ? mask_to(subtract(add(to_offset->second, UInt128{whole->offset}), from_offset->second),
+                          hir_.address_bits) : UInt128{};
+            const bool same_base = from_offset && to_offset && from_offset->first == to_offset->first;
+            backwards = same_base && order != UInt128{} && order < UInt128{source_size};
+            if ((!distinct && !same_base) || hir_.type(source->type).is_volatile) {
+                const auto literal_type = hir_.unqualified(*type);
+                const auto temporary = compound_storage(literal_type, expression.right->location, false);
+                const auto address = slot_address(temporary, initializer->location);
+                const auto bytes = cast(address, hir_.pointer_to(byte), initializer->location);
+                const auto folded = store_initializer_image(bytes, *size, slot_alignment(temporary),
+                                                            plan, initializer->location);
+                if (!initialize_aggregate_items(bytes, byte, false, plan, folded, source))
+                    return std::optional<ValueId>{};
+                const auto value = load_pointer(slot_address(temporary, expression.right->location),
+                                                expression.right->location,
+                                                storage_alignment(hir_, literal_type, target_));
+                if (!value || !store_pointer(designator->address, *value, expression.location, alignment,
+                                             accessed_record(*designator)))
+                    return std::optional<ValueId>{};
+                return value;
+            }
+        }
         if (reads) {
-            if (!initialize_after_entries(base, byte, *size, alignment, plan, expression.location))
+            if (!initialize_after_entries(base, byte, *size, alignment, plan, expression.location,
+                                          source, backwards))
                 return std::optional<ValueId>{};
         } else {
             const auto folded = store_initializer_image(base, *size, alignment, plan,
