@@ -5232,7 +5232,12 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
         merged.reserve(records.size() + directives.size());
         auto ordinary = records.begin();
         for (const auto& [record, location] : directives) {
-            if (!as.object_.rela && !as.target_.explicit_rel_addend(as, data, record)) {
+            const auto available = std::min<std::uint64_t>(8, as.sections_[index].size - record.offset);
+            std::array<std::uint8_t, 8> uninitialized{};
+            const auto field = as.sections_[index].type == elf::sht_nobits
+                                   ? std::span(uninitialized).first(available)
+                                   : std::span(data).subspan(record.offset, available);
+            if (!as.target_.explicit_addend(as, field, record)) {
                 as.error(location, "explicit relocation field or addend out of range");
                 return {};
             }

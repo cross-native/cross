@@ -397,13 +397,17 @@ def reloc(triple, assembler, flags, gnu_flags, kind, pc):
         ".reloc .," + pc,
     ]
     lines += [".data", ".reloc later," + kind + ",external", ".text", "later: .long 0", ".p2align 4,0"]
+    if triple.startswith("aarch64"):
+        lines += [".data", ".reloc .,R_AARCH64_GLOB_DAT,external+19", ".quad 0x1122334455667788"]
+    if "-64" in gnu_flags:
+        lines += [".data", ".reloc .,R_MIPS_PC32,external-9", ".long 0x12345678", ".p2align 4,0"]
     if "-32" in gnu_flags:
         for rt, addend in [
             ("HI16", 0x8000),
             ("LO16", 0x12345),
             ("PC16", 12),
             ("26", 8),
-            ("SHIFT5", 7),
+            ("SHIFT5", -12),
             ("SHIFT6", 32),
             ("32", -1),
             ("64", 0x87654321),

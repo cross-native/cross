@@ -775,8 +775,8 @@ public:
     std::optional<assembler::RelocationChoice> relocation(
         Assembler& as, const assembler::Fixup& fixup, const assembler::Value& value,
         const assembler::Symbol& symbol, const assembler::Section* symbol_section) const override;
-    bool explicit_rel_addend(const Assembler& as, std::span<std::uint8_t> contents,
-                             const assembler::Relocation& record) const override;
+    bool explicit_addend(const Assembler& as, std::span<std::uint8_t> contents,
+                         const assembler::Relocation& record) const override;
     void order_relocations(const Assembler& as, std::span<std::uint8_t> contents,
                    std::vector<assembler::Relocation>& relocations) const override;
     // GNU as keeps relocations in the order of their fixups and moves each
@@ -3963,8 +3963,10 @@ std::optional<assembler::RelocationChoice> MipsTarget::relocation(
     return std::nullopt;
 }
 
-bool MipsTarget::explicit_rel_addend(const Assembler& as, std::span<std::uint8_t> contents,
-                                     const assembler::Relocation& record) const {
+bool MipsTarget::explicit_addend(const Assembler& as, std::span<std::uint8_t> contents,
+                                 const assembler::Relocation& record) const {
+    // PC32 and EH include the addend at the site even in n64 RELA objects.
+    if (as.object().rela && record.type != r_mips_pc32 && record.type != r_mips_eh) return true;
     unsigned bytes = 4;
     unsigned bits = 16;
     unsigned shift = 0;
@@ -3972,15 +3974,14 @@ bool MipsTarget::explicit_rel_addend(const Assembler& as, std::span<std::uint8_t
     bool signed_field = false;
     auto addend = static_cast<std::uint64_t>(record.addend);
     switch (record.type) {
-    case r_mips_none: case r_mips_jalr: case 51: case 126: case 127:
+    case r_mips_none: case r_mips_jalr: case r_mips_glob_dat: case r_mips_copy: case r_mips_jump_slot:
         // Dynamic GLOB_DAT, COPY and JUMP_SLOT records have no in-place addend.
         return true;
     case r_mips_64: case r_mips_sub: bytes = 8; bits = 64; break;
-    case r_mips_32: case 3: case r_mips_gprel32: case 32: case r_mips_tls_dtpmod32:
-    case r_mips_tls_dtprel32: case r_mips_tls_tprel32: case r_mips_pc32: case 249: bits = 32; break;
-    case 16: case 17: // SHIFT5 and SHIFT6 add into the shamt field.
-        if (record.addend < 0 || record.addend >= (record.type == 16 ? 32 : 64)) return false;
-        bits = 5; position = 6; break;
+    case r_mips_32: case r_mips_rel32: case r_mips_gprel32: case r_mips_scn_disp: case r_mips_tls_dtpmod32:
+    case r_mips_tls_dtprel32: case r_mips_tls_tprel32: bits = 32; break;
+    case r_mips_pc32: case r_mips_eh: bits = 32; signed_field = as.object().rela; break;
+    case r_mips_shift5: case r_mips_shift6: bits = 5; position = 6; break;
     case r_mips_26: bits = 26; shift = 2; break;
     case r_mips_pc16: shift = 2; signed_field = true; break;
     case r_mips_pc26_s2: bits = 26; shift = 2; signed_field = true; break;
@@ -3998,11 +3999,17 @@ bool MipsTarget::explicit_rel_addend(const Assembler& as, std::span<std::uint8_t
     case r_mips_tls_dtprel_lo16: case r_mips_tls_tprel_lo16: break;
     default: return false;
     }
-    if (record.offset > contents.size() || bytes > contents.size() - record.offset) return false;
-    auto field = contents.subspan(record.offset, bytes);
+    if (contents.size() < bytes) return false;
+    auto field = contents.first(bytes);
     const auto old = as.read_integer(field);
     const auto mask = UINT64_MAX >> (64 - bits);
     const auto base = (old >> position) & mask;
+    if (position) {
+        const auto limit = record.type == r_mips_shift5 ? 32 : 64;
+        const auto old_shift = static_cast<int>(base) - (base & 16U ? 32 : 0);
+        if (record.addend < -limit || record.addend >= limit ||
+            record.addend < -limit - old_shift || record.addend >= limit - old_shift) return false;
+    }
     if (signed_field) {
         const auto limit = std::int64_t{1} << (bits - 1);
         const auto signed_base = base < static_cast<std::uint64_t>(limit) ? static_cast<std::int64_t>(base)

@@ -490,9 +490,10 @@ public:
     virtual std::optional<RelocationChoice> relocation(
         Assembler& assembler, const Fixup& fixup, const Value& value,
         const Symbol& symbol, const Section* symbol_section) const = 0;
-    // Adds a .reloc addend to the field of an ELF REL object.
-    virtual bool explicit_rel_addend(const Assembler&, std::span<std::uint8_t>,
-                                     const Relocation&) const { return false; }
+    // Apply any in-place portion of an explicit relocation's addend. The
+    // span starts at the relocation site and is at most eight bytes long.
+    virtual bool explicit_addend(const Assembler&, std::span<std::uint8_t>,
+                                 const Relocation&) const { return true; }
     // Orders one section's REL relocations, which arrive in the order their
     // fixups were created; by default by offset.
     virtual void order_relocations(const Assembler&, std::span<std::uint8_t>,

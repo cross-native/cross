@@ -938,6 +938,14 @@ public:
     void finish(Assembler& as) override;
     bool apply_fixup(Assembler& as, const assembler::Fixup& fixup, std::int64_t value,
                      std::span<std::uint8_t> bytes, bool relocated) const override;
+    bool explicit_addend(const Assembler& as, std::span<std::uint8_t> field,
+                         const assembler::Relocation& record) const override {
+        // BFD also writes the low word of a nonzero dynamic addend at the site.
+        if (!record.addend || record.type < r_aarch64_copy || record.type > r_aarch64_relative) return true;
+        if (field.size() < 4) return false;
+        as.write_integer(field.first(4), static_cast<std::uint64_t>(record.addend));
+        return true;
+    }
     std::optional<assembler::RelocationChoice> relocation(
         Assembler& as, const assembler::Fixup& fixup, const assembler::Value& value,
         const assembler::Symbol& symbol, const assembler::Section* symbol_section) const override;

@@ -15,6 +15,7 @@ inline constexpr std::uint16_t em_mips = 8;
 inline constexpr std::uint32_t r_mips_none = 0;
 inline constexpr std::uint32_t r_mips_16 = 1;
 inline constexpr std::uint32_t r_mips_32 = 2;
+inline constexpr std::uint32_t r_mips_rel32 = 3;
 inline constexpr std::uint32_t r_mips_26 = 4;
 inline constexpr std::uint32_t r_mips_hi16 = 5;
 inline constexpr std::uint32_t r_mips_lo16 = 6;
@@ -24,6 +25,8 @@ inline constexpr std::uint32_t r_mips_got16 = 9;
 inline constexpr std::uint32_t r_mips_pc16 = 10;
 inline constexpr std::uint32_t r_mips_call16 = 11;
 inline constexpr std::uint32_t r_mips_gprel32 = 12;
+inline constexpr std::uint32_t r_mips_shift5 = 16;
+inline constexpr std::uint32_t r_mips_shift6 = 17;
 inline constexpr std::uint32_t r_mips_64 = 18;
 inline constexpr std::uint32_t r_mips_got_disp = 19;
 inline constexpr std::uint32_t r_mips_got_page = 20;
@@ -35,6 +38,7 @@ inline constexpr std::uint32_t r_mips_higher = 28;
 inline constexpr std::uint32_t r_mips_highest = 29;
 inline constexpr std::uint32_t r_mips_call_hi16 = 30;
 inline constexpr std::uint32_t r_mips_call_lo16 = 31;
+inline constexpr std::uint32_t r_mips_scn_disp = 32;
 inline constexpr std::uint32_t r_mips_rel16 = 33;
 inline constexpr std::uint32_t r_mips_jalr = 37;
 inline constexpr std::uint32_t r_mips_tls_dtpmod32 = 38;
@@ -50,6 +54,7 @@ inline constexpr std::uint32_t r_mips_tls_tprel32 = 47;
 inline constexpr std::uint32_t r_mips_tls_tprel64 = 48;
 inline constexpr std::uint32_t r_mips_tls_tprel_hi16 = 49;
 inline constexpr std::uint32_t r_mips_tls_tprel_lo16 = 50;
+inline constexpr std::uint32_t r_mips_glob_dat = 51;
 // Release 6 PC-relative fields.
 inline constexpr std::uint32_t r_mips_pc21_s2 = 60;
 inline constexpr std::uint32_t r_mips_pc26_s2 = 61;
@@ -57,7 +62,10 @@ inline constexpr std::uint32_t r_mips_pc18_s3 = 62;
 inline constexpr std::uint32_t r_mips_pc19_s2 = 63;
 inline constexpr std::uint32_t r_mips_pchi16 = 64;
 inline constexpr std::uint32_t r_mips_pclo16 = 65;
+inline constexpr std::uint32_t r_mips_copy = 126;
+inline constexpr std::uint32_t r_mips_jump_slot = 127;
 inline constexpr std::uint32_t r_mips_pc32 = 248;
+inline constexpr std::uint32_t r_mips_eh = 249;
 
 // The thread pointer (UserLocal, which `rdhwr $3, $29` reads) points 0x7000
 // past the start of the static TLS block, and DTP-relative offsets count
