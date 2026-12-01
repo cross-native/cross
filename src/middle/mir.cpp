@@ -976,7 +976,7 @@ public:
                             .lower_if_eligible(*bodies[first + offset]);
                     } catch (const hir::Module::NewType&) {
                         result.retry = true;
-                    } catch (const PatchSite&) {
+                    } catch (const OrderedChange&) {
                         result.retry = true;
                     }
                 });
@@ -996,7 +996,7 @@ public:
     }
 
 private:
-    struct PatchSite {};
+    struct OrderedChange {};
 
     std::optional<ManagedFunction> lower_if_eligible(const hir::Function& function) {
         if (!check_record_transfer(function.result_type, function.location) ||
@@ -1723,6 +1723,7 @@ private:
 
     ValueId label_address(const hir::Label& label,
                           SourceLocation location) {
+        if (speculative_) throw OrderedChange{};
         (void)hir::stabilize_label_address(hir_, label.id, location, diagnostics_);
         const auto value = add_value(
             ValueKind::LabelAddress, *hir_.builtin(BuiltinType::Label),
@@ -1768,6 +1769,7 @@ private:
                                             SourceLocation location) {
         if (function.fixed_address)
             return constant(UInt128{*function.fixed_address}, function_pointer_type(function), location);
+        if (speculative_) throw OrderedChange{};
         hir::stabilize_function_address(hir_, function.id);
         const auto id = function.id;
         const auto type = function_pointer_type(function);
@@ -7947,7 +7949,7 @@ private:
     }
 
     std::optional<ValueId> lower_patch(const Expr& expression) {
-        if (speculative_) throw PatchSite{};
+        if (speculative_) throw OrderedChange{};
         if (expression.arguments.empty() || expression.arguments.size() > 2) {
             diagnostics_.error(
                 expression.location,

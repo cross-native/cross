@@ -69,6 +69,10 @@ left = write("left", '#include "types.x"\nglobal Parcel left(in struct Box box) 
 named = write("named", "struct Box { i32 item; };\n"
                        "global i32 named(in struct Box box) { return box.item; }\n")
 right = write("right", '#include "types.x"\nglobal i32 right(in Parcel p) { return p.item; }\n')
+callbacks = write("callbacks", "typedef i32 (*handler)(in i32);\n"
+                               "static i32 local_handler(in i32 value) { return value; }\n"
+                               "global handler first_handler() { return &local_handler; }\n"
+                               "global handler second_handler() { return &local_handler; }\n")
 conflict = write("conflict", "struct Box { i64 item; };\n")
 error = write("error", "#error broken input\n")
 later = write("later", "#define F(a, b) a + b\nglobal i32 later() { return F(1); }\n")
@@ -89,7 +93,7 @@ def group(inputs, jobs):
 
 
 for inputs, expected in [
-    ([first, left, named, right], None),
+    ([first, left, named, right, callbacks], None),
     ([first, left, conflict, right], b"defined differently"),
     ([first, error, later], b"broken input"),
 ]:
