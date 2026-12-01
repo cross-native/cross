@@ -2930,7 +2930,7 @@ private:
                              location);
         if (vector_type(hir_, element)) {
             const auto lanes = zero;
-            zero = add_value(ValueKind::Splat, hir_.unqualified(element), location);
+            zero = add_value(ValueKind::Splat, element, location);
             current_.values[zero.value].operands.push_back(lanes);
         }
         if (!store_pointer(address, zero, location, alignment)) {
@@ -3454,7 +3454,7 @@ private:
         const auto unit_value = [&](const MemoryUnit& unit, hir::TypeId type) {
             if (unit.vector) {
                 const auto lanes = constant(0, *hir_.builtin(BuiltinType::U64), location);
-                const auto splat = add_value(ValueKind::Splat, hir_.unqualified(type), location);
+                const auto splat = add_value(ValueKind::Splat, type, location);
                 current_.values[splat.value].operands.push_back(lanes);
                 return splat;
             }
@@ -3463,7 +3463,7 @@ private:
                 const auto byte = image[unit.offset + (little ? index : unit.bytes - 1U - index)];
                 value = bit_or(value, shift_left(UInt128{byte}, index * 8U));
             }
-            return constant(value, hir_.unqualified(type), location);
+            return constant(value, type, location);
         };
         const auto unit_pointer = [&](std::uint64_t offset, hir::TypeId type) {
             auto at = base;
