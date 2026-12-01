@@ -3258,14 +3258,15 @@ private:
         current_.values[in_bounds.value].binary = one_past
             ? BinaryOperation::UnsignedLessEqual : BinaryOperation::UnsignedLess;
         current_.values[in_bounds.value].operands = {wide, limit};
-        require_bounds_condition(in_bounds, location);
+        require_bounds_condition(in_bounds, location, true);
     }
 
     void require_output_channel(ValueId pointer, SourceLocation location) {
         if (bounds_checks_) require_bounds_condition(booleanize(pointer, location), location);
     }
 
-    void require_bounds_condition(ValueId valid, SourceLocation location) {
+    void require_bounds_condition(ValueId valid, SourceLocation location,
+                                  bool array_subscript = false) {
         const auto ready = new_block(location);
         const auto trap = new_block(location);
         terminate(TerminatorKind::ConditionalBranch, location, valid, {ready, trap});
@@ -3273,6 +3274,7 @@ private:
         const auto operation = add_effectful(
             ValueKind::Intrinsic, *hir_.builtin(BuiltinType::Void), location);
         current_.values[operation.value].intrinsic = IntrinsicOperation::Trap;
+        current_.values[operation.value].array_bounds_trap = array_subscript;
         terminate(TerminatorKind::Trap, location, std::nullopt, {});
         enter(ready);
     }
@@ -31993,6 +31995,17 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                            analyses.loops().canonical_loops(), group_effects)
                     ? PassResult::changed_cfg()
                     : PassResult::changed_values();
+            });
+    }
+    if (options.bounds_trap && (options.tree_copy_prop || options.tree_ccp)) {
+        pipeline.add(
+            PassId::ArrayBounds,
+            [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                if (!optimize_array_bounds(function, hir_module, options))
+                    return PassResult::unchanged();
+                (void)merge_block_chains(function);
+                if (options.tree_copy_prop) propagate_trivial_copies(function);
+                return PassResult::changed_cfg();
             });
     }
     if (options.tree_loop_vectorize && options.if_conversion) {

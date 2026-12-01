@@ -328,6 +328,8 @@ struct ManagedValue {
     // have separate SSA values/control paths but must agree on cell metadata.
     std::uint32_t patch_id{};
     bool is_volatile_access{};
+    // An inline trap introduced by a checked array subscript.
+    bool array_bounds_trap{};
     // A source [[musttail]] return owns this call. Optimizers and targets must
     // preserve the call boundary and either emit a tail transfer or diagnose.
     bool must_tail{};

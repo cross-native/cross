@@ -113,6 +113,10 @@ canonicalize_bitwise_operations(ManagedFunction& function,
 [[nodiscard]] bool thread_loop_latches(ManagedFunction& function,
                                        const hir::Module& module, unsigned limit);
 
+[[nodiscard]] bool optimize_array_bounds(ManagedFunction& function,
+                                         const hir::Module& module,
+                                         const CompilerOptions& options);
+
 // Skips runs of dominators without a single conditional incoming edge.
 // Reuse while the idom paths used by the queries stay valid and edits
 // can only remove qualifying edges along those paths.

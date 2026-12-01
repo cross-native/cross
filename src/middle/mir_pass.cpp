@@ -43,6 +43,7 @@ std::string_view pass_name(PassId pass) {
         return "native-induction-view-promotion";
     case PassId::AddressInductionStrengthReduction:
         return "address-induction-strength-reduction";
+    case PassId::ArrayBounds: return "array-bounds";
     case PassId::LoopInvariantMotion: return "loop-invariant-motion";
     case PassId::MemoryVectorization: return "memory-vectorization";
     case PassId::ReductionVectorization: return "reduction-vectorization";

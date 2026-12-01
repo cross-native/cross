@@ -327,6 +327,26 @@ std::optional<bool> compare(BinaryOperation operation, const Bounds& left,
     }
 }
 
+unsigned range_integer_bits(const hir::Module& module, hir::TypeId id) {
+    const auto& type = module.type(id);
+    if (type.kind != hir::Type::Kind::Builtin) return 0;
+    switch (type.builtin) {
+    case BuiltinType::Bool:
+    case BuiltinType::I8:
+    case BuiltinType::U8: return 8;
+    case BuiltinType::I16:
+    case BuiltinType::U16: return 16;
+    case BuiltinType::I32:
+    case BuiltinType::U32: return 32;
+    case BuiltinType::I64:
+    case BuiltinType::U64: return 64;
+    case BuiltinType::Iptr:
+    case BuiltinType::Uptr:
+        return module.address_bits <= 64 ? module.address_bits : 0;
+    default: return 0;
+    }
+}
+
 // The bounds of integer values, at a point that facts about branch outcomes
 // and the incoming values of phis on one path describe.
 class RangeContext {
@@ -385,6 +405,29 @@ public:
         return decide_at(condition, 0);
     }
 
+    // A subscript and its guard may compare the same values in different
+    // integer types. Strip conversions that preserve their unsigned value,
+    // then query the relation in its original width.
+    bool proves_order(ValueId condition) {
+        if (decide(condition) == true) return true;
+        const auto& value = function_.values[condition.value];
+        using B = BinaryOperation;
+        if (infeasible_ || !integer_comparison(value) ||
+            (value.binary != B::UnsignedLess && value.binary != B::UnsignedLessEqual)) {
+            return false;
+        }
+        const auto left = unsigned_origin(value.operands[0]);
+        const auto right = unsigned_origin(value.operands[1]);
+        if (left == right) return value.binary == B::UnsignedLessEqual;
+        const auto l = bounds(left);
+        const auto r = bounds(right);
+        if (!l || !r || l->bits != r->bits) return false;
+        if (related(value.binary, left, right) == true) return true;
+        return l->smin >= 0 && r->smin >= 0 &&
+               related(value.binary == B::UnsignedLess ? B::SignedLess : B::SignedLessEqual,
+                       left, right) == true;
+    }
+
     // CONDITION is TRUTH from here on.
     void assume(ValueId condition, bool truth) {
         memo_.clear();
@@ -409,31 +452,32 @@ public:
 private:
     static constexpr unsigned depth_limit = 16;
 
+    ValueId unsigned_origin(ValueId id) {
+        for (unsigned depth = 0; depth < depth_limit; ++depth) {
+            const auto& value = function_.values[id.value];
+            if (value.kind != ValueKind::Cast || value.operands.size() != 1) break;
+            const auto source = value.operands.front();
+            const auto from = bounds(source);
+            if (!from) break;
+            if (value.cast == CastOperation::ZeroExtend ||
+                (value.cast == CastOperation::SignExtend && from->smin >= 0) ||
+                (value.cast == CastOperation::Reinterpret &&
+                 from->bits == integer_bits(value.type))) {
+                id = source;
+            } else {
+                break;
+            }
+        }
+        return id;
+    }
+
     struct Relation {
         ValueId left;
         BinaryOperation operation;
         ValueId right;
     };
 
-    unsigned integer_bits(hir::TypeId id) const {
-        const auto& type = module_.type(id);
-        if (type.kind != hir::Type::Kind::Builtin) return 0;
-        switch (type.builtin) {
-        case BuiltinType::Bool:
-        case BuiltinType::I8:
-        case BuiltinType::U8: return 8;
-        case BuiltinType::I16:
-        case BuiltinType::U16: return 16;
-        case BuiltinType::I32:
-        case BuiltinType::U32: return 32;
-        case BuiltinType::I64:
-        case BuiltinType::U64: return 64;
-        case BuiltinType::Iptr:
-        case BuiltinType::Uptr:
-            return module_.address_bits <= 64 ? module_.address_bits : 0;
-        default: return 0;
-        }
-    }
+    unsigned integer_bits(hir::TypeId id) const { return range_integer_bits(module_, id); }
 
     Bounds type_bounds(hir::TypeId type, unsigned bits) const {
         return bool_type_ && type == *bool_type_ ? unsigned_bounds(bits, 0, 1)
@@ -1112,6 +1156,633 @@ void assume_dominating_edges(RangeContext& context,
     for (auto fact = facts.rbegin(); fact != facts.rend(); ++fact) {
         context.assume(fact->first, fact->second);
     }
+}
+
+// Subscript lowering puts the failing branch in a dedicated block. The
+// marker belongs to the trap, since value numbering can share its comparison
+// with ordinary code and CFG cleanup can move the branch.
+std::optional<ValueId> array_check(const ManagedFunction& function, BlockId id) {
+    const auto& term = function.blocks[id.value].terminator;
+    if (term.kind != TerminatorKind::ConditionalBranch || !term.value ||
+        term.successors.size() != 2) return std::nullopt;
+    const auto& trap = function.blocks[term.successors[1].value];
+    if (trap.terminator.kind != TerminatorKind::Trap || trap.values.size() != 1 ||
+        !function.values[trap.values.front().value].array_bounds_trap) {
+        return std::nullopt;
+    }
+    return term.value;
+}
+
+void remove_array_check(ManagedFunction& function, BlockId id) {
+    auto& term = function.blocks[id.value].terminator;
+    auto& trap = function.blocks[term.successors[1].value];
+    std::erase(trap.predecessors, id);
+    std::erase_if(function.effects[trap.effect.value].incoming,
+                  [&](const EffectIncoming& incoming) { return incoming.predecessor == id; });
+    term.kind = TerminatorKind::Branch;
+    term.value.reset();
+    term.successors.resize(1);
+}
+
+ValueId append_value(ManagedFunction& function, ManagedValue value) {
+    value.id = {static_cast<std::uint32_t>(function.values.size())};
+    const auto id = value.id;
+    function.values.push_back(std::move(value));
+    return id;
+}
+
+struct BoundsLoop {
+    BlockId preheader;
+    BlockId header;
+    BlockId body;
+    ValueId index;
+    ValueId initial;
+    ValueId bound;
+    unsigned bits;
+    std::uint64_t step;
+    bool signed_order;
+    bool descending;
+    bool inclusive;
+};
+
+std::optional<BoundsLoop> bounds_loop(const ManagedFunction& function,
+                                     const hir::Module& module,
+                                     const NaturalLoop& natural) {
+    if (!natural.preheader || natural.latches.size() != 1) return std::nullopt;
+    const auto& term = function.blocks[natural.header.value].terminator;
+    if (term.kind != TerminatorKind::ConditionalBranch || !term.value) return std::nullopt;
+    const bool continues = natural.blocks.contains(term.successors[0].value);
+    if (natural.blocks.contains(term.successors[1].value) == continues) return std::nullopt;
+
+    const auto& test = function.values[term.value->value];
+    if (test.kind != ValueKind::Binary || test.operands.size() != 2) return std::nullopt;
+    auto order = continues ? test.binary : negated(test.binary);
+    auto index = test.operands[0];
+    auto bound = test.operands[1];
+    const auto& header_values = function.blocks[natural.header.value].values;
+    auto is_phi = [&](ValueId id) {
+        return function.values[id.value].kind == ValueKind::Phi &&
+               std::ranges::find(header_values, id) != header_values.end();
+    };
+    if (!is_phi(index)) {
+        std::swap(index, bound);
+        order = swapped(order);
+        if (!is_phi(index)) return std::nullopt;
+    }
+    using B = BinaryOperation;
+    const bool descending = order == B::SignedGreater || order == B::SignedGreaterEqual ||
+                            order == B::UnsignedGreater || order == B::UnsignedGreaterEqual;
+    if (!descending && order != B::SignedLess && order != B::SignedLessEqual &&
+        order != B::UnsignedLess && order != B::UnsignedLessEqual) return std::nullopt;
+    const bool signed_order = order == B::SignedLess || order == B::SignedLessEqual ||
+                              order == B::SignedGreater || order == B::SignedGreaterEqual;
+    const bool inclusive = order == B::SignedLessEqual || order == B::UnsignedLessEqual ||
+                           order == B::SignedGreaterEqual || order == B::UnsignedGreaterEqual;
+
+    const auto& phi = function.values[index.value];
+    const auto bits = range_integer_bits(module, phi.type);
+    if (bits == 0 || bits > 64 ||
+        range_integer_bits(module, function.values[bound.value].type) != bits ||
+        phi.incoming.size() != 2) return std::nullopt;
+    const auto initial = std::ranges::find(phi.incoming, *natural.preheader, &PhiIncoming::predecessor);
+    const auto carried = std::ranges::find(phi.incoming, natural.latches.front(),
+                                           &PhiIncoming::predecessor);
+    if (initial == phi.incoming.end() || carried == phi.incoming.end()) return std::nullopt;
+    const auto& next = function.values[carried->value.value];
+    if (next.kind != ValueKind::Binary || next.operands.size() != 2 ||
+        (next.binary != B::Add && next.binary != B::Subtract) ||
+        range_integer_bits(module, next.type) != bits) return std::nullopt;
+    auto offset = next.operands[1];
+    if (next.operands[0] != index) {
+        if (next.binary != B::Add || next.operands[1] != index) return std::nullopt;
+        offset = next.operands[0];
+    }
+    const auto& amount = function.values[offset.value];
+    if (amount.kind != ValueKind::ConstantInteger) return std::nullopt;
+    auto step = amount.integer & unsigned_max(bits);
+    if (descending != (next.binary == B::Subtract)) step = -step & unsigned_max(bits);
+    if (step == 0 || step > static_cast<std::uint64_t>(signed_max(bits))) return std::nullopt;
+    const auto body = term.successors[continues ? 0 : 1];
+    if (function.blocks[body.value].predecessors != std::vector{natural.header}) return std::nullopt;
+    return BoundsLoop{*natural.preheader, natural.header, body, index, initial->value,
+                      bound, bits, step, signed_order, descending, inclusive};
+}
+
+// Build a guard with only constants, casts and integer comparisons. Temps
+// live in the value table until committed, so the existing range evaluator
+// can price and prove the same expression that would run at the preheader.
+class BoundsGuard {
+public:
+    BoundsGuard(ManagedFunction& function, const hir::Module& module, const UseLists& uses,
+                const DominatorTree& dom, const BoundsLoop& loop)
+        : function_(function), module_(module), uses_(uses), dom_(dom), loop_(loop),
+          context_(function, module, dom), start_(function.values.size()),
+          location_(function.blocks[loop.preheader.value].location),
+          bool_type_(*module.builtin(BuiltinType::Bool)) {
+        assume_dominating_edges(context_, function, dom, loop.preheader);
+    }
+
+    ~BoundsGuard() { if (!committed_) function_.values.resize(start_); }
+
+    bool add_check(ValueId id) {
+        using B = BinaryOperation;
+        const auto check = function_.values[id.value];
+        if (check.kind != ValueKind::Binary ||
+            (check.binary != B::UnsignedLess && check.binary != B::UnsignedLessEqual) ||
+            check.operands.size() != 2) return false;
+        const auto index = check.operands[0];
+        const auto type = function_.values[index.value].type;
+        const auto width = range_integer_bits(module_, type);
+        auto base = index;
+        while (base != loop_.index) {
+            const auto& cast = function_.values[base.value];
+            if (cast.kind != ValueKind::Cast || cast.operands.size() != 1) return false;
+            const auto from = range_integer_bits(module_, function_.values[cast.operands[0].value].type);
+            const auto to = range_integer_bits(module_, cast.type);
+            if (!(cast.cast == CastOperation::Reinterpret && from == to) &&
+                !(cast.cast == CastOperation::ZeroExtend && from < to) &&
+                !(cast.cast == CastOperation::SignExtend && from < to && loop_.signed_order)) {
+                return false;
+            }
+            base = cast.operands[0];
+        }
+        if (width < loop_.bits || width > 64) return false;
+        const auto initial = available(loop_.initial);
+        const auto bound = available(loop_.bound);
+        const auto limit = available(check.operands[1]);
+        if (!initial || !bound || !limit) return false;
+        const auto iv_type = function_.values[loop_.index.value].type;
+
+        // The initial value starts on the safe side of the range. The
+        // continuing test keeps the other endpoint on the safe side.
+        if (loop_.signed_order) {
+            if (loop_.descending) {
+                require(B::SignedGreaterEqual, *bound,
+                        constant(iv_type, loop_.inclusive ? 0 : unsigned_max(loop_.bits)));
+            } else {
+                require(B::SignedGreaterEqual, *initial, constant(iv_type, 0));
+            }
+        }
+
+        const auto upper = loop_.descending ? *initial : *bound;
+        const auto upper_wide = widen(upper, type);
+        const bool strict = check.binary == B::UnsignedLess &&
+                            (loop_.descending || loop_.inclusive);
+        require(strict ? B::UnsignedLess : B::UnsignedLessEqual, upper_wide, *limit);
+
+        // Comparing the endpoints is insufficient if the update can wrap
+        // and re-enter the range on the opposite side of the machine limit.
+        const auto margin = loop_.step - (loop_.inclusive ? 0 : 1);
+        if (margin == 0) return true;
+        if (loop_.descending) {
+            // The signed lower endpoint is at least zero on every entered
+            // iteration, and a step of at most signed_max cannot underflow.
+            if (!loop_.signed_order)
+                require(B::UnsignedGreaterEqual, *bound, constant(iv_type, margin));
+        } else {
+            const auto max = loop_.signed_order
+                ? static_cast<std::uint64_t>(signed_max(loop_.bits))
+                : unsigned_max(loop_.bits);
+            const auto extent = context_.bounds(*limit);
+            if (!extent || extent->umax > max - margin)
+                require(loop_.signed_order ? B::SignedLessEqual : B::UnsignedLessEqual,
+                        *bound, constant(iv_type, max - margin));
+        }
+        return true;
+    }
+
+    [[nodiscard]] std::size_t tests() const { return pending_.size(); }
+    [[nodiscard]] bool impossible() const { return impossible_; }
+
+    ValueId commit() {
+        // Only materialize expressions of the predicates that remain.
+        auto& values = function_.blocks[loop_.preheader.value].values;
+        std::unordered_set<std::uint32_t> kept;
+        const auto keep = [&](auto&& self, ValueId id) -> void {
+            if (id.value < start_ || !kept.insert(id.value).second) return;
+            for (const auto operand : function_.values[id.value].operands) self(self, operand);
+            values.push_back(id);
+        };
+        for (const auto test : pending_) keep(keep, test);
+        auto guard = pending_.front();
+        for (const auto test : std::span(pending_).subspan(1)) {
+            guard = binary(BinaryOperation::BitAnd, guard, test);
+            values.push_back(guard);
+        }
+        committed_ = true;
+        return guard;
+    }
+
+private:
+    std::optional<ValueId> available(ValueId id, unsigned depth = 0) {
+        if (depth == 16) return std::nullopt;
+        const auto owner = uses_.definition_block(id);
+        if (owner && dom_.dominates(*owner, loop_.preheader)) return id;
+        const auto value = function_.values[id.value];
+        if (value.kind == ValueKind::ConstantInteger) return constant(value.type, value.integer);
+        if (value.kind != ValueKind::Cast || value.operands.size() != 1) return std::nullopt;
+        switch (value.cast) {
+        case CastOperation::ZeroExtend: case CastOperation::SignExtend:
+        case CastOperation::Reinterpret: case CastOperation::Truncate: break;
+        default: return std::nullopt;
+        }
+        if (range_integer_bits(module_, value.type) > 64 || value.effect_output) return std::nullopt;
+        const auto operand = available(value.operands.front(), depth + 1);
+        if (!operand) return std::nullopt;
+        return convert(value.cast, *operand, value.type);
+    }
+
+    ValueId constant(hir::TypeId type, std::uint64_t integer) {
+        for (const auto id : generated_) {
+            const auto& value = function_.values[id.value];
+            if (value.kind == ValueKind::ConstantInteger && value.type == type &&
+                value.integer == integer) return id;
+        }
+        ManagedValue value;
+        value.location = location_;
+        value.type = type;
+        value.integer = integer;
+        const auto id = append_value(function_, std::move(value));
+        generated_.push_back(id);
+        return id;
+    }
+
+    ValueId widen(ValueId id, hir::TypeId type) {
+        const auto source = function_.values[id.value].type;
+        if (source == type) return id;
+        // On an entered, accepted iteration the relevant endpoints are
+        // nonnegative in the loop's order. Sign extension also keeps a
+        // negative signed endpoint from passing a small unsigned extent.
+        const auto cast = range_integer_bits(module_, source) == range_integer_bits(module_, type) ? CastOperation::Reinterpret
+                        : loop_.signed_order ? CastOperation::SignExtend : CastOperation::ZeroExtend;
+        return convert(cast, id, type);
+    }
+
+    ValueId convert(CastOperation cast, ValueId id, hir::TypeId type) {
+        for (const auto existing : generated_) {
+            const auto& value = function_.values[existing.value];
+            if (value.kind == ValueKind::Cast && value.type == type &&
+                value.cast == cast && value.operands.front() == id) return existing;
+        }
+        ManagedValue conversion;
+        conversion.location = location_;
+        conversion.type = type;
+        conversion.kind = ValueKind::Cast;
+        conversion.cast = cast;
+        conversion.operands = {id};
+        const auto result = append_value(function_, std::move(conversion));
+        generated_.push_back(result);
+        return result;
+    }
+
+    ValueId binary(BinaryOperation operation, ValueId left, ValueId right) {
+        ManagedValue result;
+        result.location = location_;
+        result.type = bool_type_;
+        result.kind = ValueKind::Binary;
+        result.binary = operation;
+        result.operands = {left, right};
+        return append_value(function_, std::move(result));
+    }
+
+    void require(BinaryOperation operation, ValueId left, ValueId right) {
+        for (const auto id : pending_) {
+            const auto& test = function_.values[id.value];
+            if (test.binary == operation && test.operands[0] == left &&
+                test.operands[1] == right) return;
+        }
+        const auto id = binary(operation, left, right);
+        if (context_.proves_order(id)) return;
+        impossible_ |= context_.decide(id) == false;
+        pending_.push_back(id);
+    }
+
+    ManagedFunction& function_;
+    const hir::Module& module_;
+    const UseLists& uses_;
+    const DominatorTree& dom_;
+    const BoundsLoop& loop_;
+    RangeContext context_;
+    std::size_t start_;
+    SourceLocation location_;
+    hir::TypeId bool_type_;
+    std::vector<ValueId> generated_;
+    std::vector<ValueId> pending_;
+    bool impossible_{};
+    bool committed_{};
+};
+
+struct BoundsVersion {
+    std::vector<BlockId> blocks;
+    std::vector<BlockId> checks;
+    BlockId exit;
+    std::vector<BlockId> exiting;
+    std::vector<ValueId> live_outs;
+};
+
+std::optional<BoundsVersion> plan_bounds_version(const ManagedFunction& function,
+                                                 const NaturalLoop& natural,
+                                                 const BoundsLoop& loop,
+                                                 const UseLists& uses,
+                                                 const DominatorTree& dom,
+                                                 unsigned budget) {
+    BoundsVersion plan;
+    if (std::ranges::any_of(function.labels, [&](const ManagedLabel& label) {
+            return natural.blocks.contains(label.block.value);
+        })) return std::nullopt;
+    std::optional<BlockId> exit;
+    for (const auto& block : function.blocks) {
+        if (!natural.blocks.contains(block.id.value)) continue;
+        plan.blocks.push_back(block.id);
+        const bool check = array_check(function, block.id).has_value();
+        if (check) plan.checks.push_back(block.id);
+        if (block.terminator.kind != TerminatorKind::Branch &&
+            block.terminator.kind != TerminatorKind::ConditionalBranch) return std::nullopt;
+        if (block.terminator.kind == TerminatorKind::ConditionalBranch && !check) {
+            if (budget == 0) return std::nullopt;
+            --budget;
+        }
+        for (std::size_t i = 0; i < block.terminator.successors.size(); ++i) {
+            const auto target = block.terminator.successors[i];
+            if (natural.blocks.contains(target.value)) continue;
+            if (check && i == 1) continue;
+            if (exit && *exit != target) return std::nullopt;
+            exit = target;
+            if (std::ranges::find(plan.exiting, block.id) == plan.exiting.end())
+                plan.exiting.push_back(block.id);
+        }
+        for (const auto id : block.values) {
+            switch (function.values[id.value].kind) {
+            case ValueKind::ConstantInteger: case ValueKind::ConstantFloating: case ValueKind::Phi:
+                continue;
+            case ValueKind::PatchValue: case ValueKind::VariadicState: case ValueKind::MachineInstruction:
+            case ValueKind::DynamicStackSave: case ValueKind::DynamicAlloca: case ValueKind::DynamicStackRestore:
+            case ValueKind::ReturnAddress: case ValueKind::StackAddress:
+                return std::nullopt;
+            default:
+                if (budget == 0) return std::nullopt;
+                --budget;
+                break;
+            }
+        }
+    }
+    if (!exit || plan.checks.empty()) return std::nullopt;
+    plan.exit = *exit;
+    const auto all_loop_predecessors =
+        function.blocks[exit->value].predecessors.size() == plan.exiting.size();
+    for (const auto block : plan.blocks) {
+        for (const auto id : function.blocks[block.value].values) {
+            for (const auto& use : uses.uses(id)) {
+                if (natural.blocks.contains(use.block.value)) continue;
+                // UseLists places a phi read on its predecessor edge.
+                // Reads on the copied exit edges are added with those edges.
+                if (!all_loop_predecessors || !dom.dominates(*exit, use.block) ||
+                    std::ranges::any_of(plan.exiting, [&](BlockId from) {
+                        return !dom.dominates(block, from);
+                    })) return std::nullopt;
+                plan.live_outs.push_back(id);
+                break;
+            }
+        }
+    }
+    // A top-tested loop can have a break to its normal exit, but never
+    // enter its body except through the successful header test.
+    if (std::ranges::any_of(plan.checks, [&](BlockId check) {
+            return !dom.dominates(loop.body, check);
+        })) return std::nullopt;
+    return plan;
+}
+
+BlockId append_edge_block(ManagedFunction& function, BlockId from, BlockId to) {
+    const auto& predecessor = function.blocks[from.value];
+    const BlockId id{static_cast<std::uint32_t>(function.blocks.size())};
+    const EffectId effect{static_cast<std::uint32_t>(function.effects.size())};
+    const auto location = predecessor.terminator.location;
+    function.effects.push_back({effect, location, EffectKind::Phi, {}, {},
+                                {{from, predecessor.terminator.effect}}});
+    function.blocks.push_back({id, location, {}, {from},
+                               {TerminatorKind::Branch, location, {}, {to}, effect}, effect});
+    return id;
+}
+
+void version_bounds_loop(ManagedFunction& function, const BoundsLoop& loop,
+                         const BoundsVersion& plan, const UseLists& uses, ValueId guard) {
+    const auto slow = append_edge_block(function, loop.preheader, loop.header);
+    const auto fast = append_edge_block(function, loop.preheader, loop.header);
+    const auto entry_effect = function.blocks[loop.preheader.value].terminator.effect;
+    const auto slow_effect = function.blocks[slow.value].effect;
+    const auto fast_effect = function.blocks[fast.value].effect;
+
+    // Allocate IDs before copying any backedges or phi arguments.
+    std::unordered_map<std::uint32_t, BlockId> blocks{{loop.preheader.value, fast}};
+    std::unordered_map<std::uint32_t, ValueId> values;
+    std::unordered_map<std::uint32_t, EffectId> effects{{entry_effect.value, fast_effect}};
+    auto next_block = static_cast<std::uint32_t>(function.blocks.size());
+    auto next_value = static_cast<std::uint32_t>(function.values.size());
+    auto next_effect = static_cast<std::uint32_t>(function.effects.size());
+    std::vector<EffectId> copied_effects;
+    const auto reserve_effect = [&](EffectId id) {
+        effects.emplace(id.value, EffectId{next_effect++});
+        copied_effects.push_back(id);
+    };
+    for (const auto id : plan.blocks) {
+        blocks.emplace(id.value, BlockId{next_block++});
+        const auto& block = function.blocks[id.value];
+        reserve_effect(block.effect);
+        for (const auto value_id : block.values) {
+            values.emplace(value_id.value, ValueId{next_value++});
+            if (const auto effect = function.values[value_id.value].effect_output)
+                reserve_effect(*effect);
+        }
+    }
+    const auto map_block = [&](BlockId id) {
+        const auto found = blocks.find(id.value);
+        return found == blocks.end() ? id : found->second;
+    };
+    const auto map_value = [&](ValueId id) {
+        const auto found = values.find(id.value);
+        return found == values.end() ? id : found->second;
+    };
+    const auto map_effect = [&](EffectId id) {
+        const auto found = effects.find(id.value);
+        return found == effects.end() ? id : found->second;
+    };
+    for (const auto id : copied_effects) {
+        auto effect = function.effects[id.value];
+        effect.id = map_effect(id);
+        if (effect.input) effect.input = map_effect(*effect.input);
+        if (effect.operation) effect.operation = map_value(*effect.operation);
+        for (auto& incoming : effect.incoming) {
+            incoming.predecessor = map_block(incoming.predecessor);
+            incoming.effect = map_effect(incoming.effect);
+        }
+        function.effects.push_back(std::move(effect));
+    }
+    for (const auto id : plan.blocks) {
+        auto block = function.blocks[id.value];
+        block.id = map_block(id);
+        block.effect = map_effect(block.effect);
+        for (auto& value_id : block.values) {
+            auto value = function.values[value_id.value];
+            value.id = value_id = map_value(value.id);
+            for (auto& operand : value.operands) operand = map_value(operand);
+            for (auto& argument : value.call_arguments)
+                if (argument.value) argument.value = map_value(*argument.value);
+            for (auto& incoming : value.incoming) {
+                incoming.predecessor = map_block(incoming.predecessor);
+                incoming.value = map_value(incoming.value);
+            }
+            if (value.effect_input) value.effect_input = map_effect(*value.effect_input);
+            if (value.effect_output) value.effect_output = map_effect(*value.effect_output);
+            function.values.push_back(std::move(value));
+        }
+        for (auto& predecessor : block.predecessors) predecessor = map_block(predecessor);
+        auto& term = block.terminator;
+        if (term.value) term.value = map_value(*term.value);
+        term.effect = map_effect(term.effect);
+        for (auto& successor : term.successors) successor = map_block(successor);
+        if (std::ranges::find(plan.checks, id) != plan.checks.end()) {
+            term.kind = TerminatorKind::Branch;
+            term.value.reset();
+            term.successors.resize(1);
+        }
+        copy_debug_bindings(function, id, block, 0, map_value);
+        function.blocks.push_back(std::move(block));
+    }
+
+    auto& preheader = function.blocks[loop.preheader.value].terminator;
+    preheader.kind = TerminatorKind::ConditionalBranch;
+    preheader.value = guard;
+    preheader.successors = {fast, slow};
+    function.blocks[fast.value].terminator.successors = {map_block(loop.header)};
+    auto& header = function.blocks[loop.header.value];
+    std::ranges::replace(header.predecessors, loop.preheader, slow);
+    for (auto& incoming : function.effects[header.effect.value].incoming)
+        if (incoming.predecessor == loop.preheader) incoming = {slow, slow_effect};
+    for (const auto id : header.values)
+        for (auto& incoming : function.values[id.value].incoming)
+            if (incoming.predecessor == loop.preheader) incoming.predecessor = slow;
+
+    // Dedicated exit edges keep the hot loop in the form consumed by the
+    // vectorizer. The original exit joins the values and effects of both.
+    std::unordered_map<std::uint32_t, BlockId> exits;
+    for (const auto from : plan.exiting) {
+        const auto copy = map_block(from);
+        const auto edge = append_edge_block(function, copy, plan.exit);
+        auto& successors = function.blocks[copy.value].terminator.successors;
+        std::ranges::replace(successors, plan.exit, edge);
+        exits.emplace(from.value, edge);
+        auto& exit = function.blocks[plan.exit.value];
+        exit.predecessors.push_back(edge);
+        function.effects[exit.effect.value].incoming.push_back(
+            {edge, function.blocks[edge.value].terminator.effect});
+        for (const auto id : exit.values) {
+            auto& incoming = function.values[id.value].incoming;
+            const auto original = std::ranges::find(incoming, from, &PhiIncoming::predecessor);
+            if (original != incoming.end()) incoming.push_back({edge, map_value(original->value)});
+        }
+    }
+    auto& exit = function.blocks[plan.exit.value];
+    for (const auto id : plan.live_outs) {
+        ManagedValue phi;
+        phi.kind = ValueKind::Phi;
+        phi.location = exit.location;
+        phi.type = function.values[id.value].type;
+        for (const auto from : plan.exiting) {
+            phi.incoming.push_back({from, id});
+            phi.incoming.push_back({exits.at(from.value), map_value(id)});
+        }
+        const auto merged = append_value(function, std::move(phi));
+        exit.values.insert(exit.values.begin(), merged);
+        for (const auto& use : uses.uses(id)) {
+            if (use.block != loop.preheader && blocks.contains(use.block.value)) continue;
+            if (use.kind == UseKind::Terminator) {
+                function.blocks[use.block.value].terminator.value = merged;
+                continue;
+            }
+            auto& user = function.values[use.user->value];
+            switch (use.kind) {
+            case UseKind::Operand: user.operands[use.index] = merged; break;
+            case UseKind::CallArgument: user.call_arguments[use.index].value = merged; break;
+            case UseKind::PhiIncoming: user.incoming[use.index].value = merged; break;
+            case UseKind::Terminator: break;
+            }
+        }
+    }
+    // A source value defined in the old loop is unavailable after a fast
+    // exit. Bindings inside either loop have already been projected.
+    for (auto& binding : function.debug_bindings) {
+        if (binding.value && values.contains(binding.value->value) &&
+            !blocks.contains(binding.block.value)) binding.value.reset();
+    }
+}
+
+bool prove_array_checks(ManagedFunction& function, const hir::Module& module) {
+    const DominatorTree dom(function);
+    DominatingEdgeIndex edges;
+    std::vector<BlockId> proved;
+    std::vector<BlockId> unresolved;
+    for (const auto& block : function.blocks) {
+        const auto check = array_check(function, block.id);
+        if (!check || !dom.reachable(block.id)) continue;
+        RangeContext context(function, module, dom);
+        assume_dominating_edges(context, function, dom, block.id, &edges);
+        (context.proves_order(*check) ? proved : unresolved).push_back(block.id);
+    }
+    if (!unresolved.empty()) {
+        const LoopForest forest(function, dom);
+        const UseLists uses(function);
+        for (const auto block : unresolved) {
+            auto innermost = forest.innermost_loop(block);
+            while (innermost) {
+                const auto& natural = forest.loops()[*innermost];
+                innermost = natural.parent;
+                const auto loop = bounds_loop(function, module, natural);
+                if (!loop || !dom.dominates(loop->body, block)) continue;
+                BoundsGuard guard(function, module, uses, dom, *loop);
+                if (!guard.add_check(*array_check(function, block)) || guard.tests() != 0) continue;
+                proved.push_back(block);
+                break;
+            }
+        }
+    }
+    for (const auto block : proved) remove_array_check(function, block);
+    if (!proved.empty()) prune_unreachable_blocks(function);
+    return !proved.empty();
+}
+
+bool version_array_checks(ManagedFunction& function, const hir::Module& module,
+                          const CompilerOptions& options) {
+    if (options.optimize_for != OptimizationGoal::Speed || options.peel_limit == 0)
+        return false;
+    bool changed = false;
+    std::unordered_set<std::uint32_t> tried;
+    for (bool retry = true; retry;) {
+        retry = false;
+        const DominatorTree dom(function);
+        const LoopForest forest(function, dom);
+        const UseLists uses(function);
+        for (const auto& natural : forest.loops()) {
+            if (!natural.children.empty() || !tried.insert(natural.header.value).second) continue;
+            const auto loop = bounds_loop(function, module, natural);
+            if (!loop) continue;
+            // Reuse the complete-peel copy budget. The guard must amortize
+            // within the first few iterations through the check sites.
+            const auto plan = plan_bounds_version(function, natural, *loop, uses, dom,
+                                                  options.peel_limit);
+            if (!plan) continue;
+            BoundsGuard guard(function, module, uses, dom, *loop);
+            if (!std::ranges::all_of(plan->checks, [&](BlockId check) {
+                    return guard.add_check(*array_check(function, check));
+                }) || guard.impossible() || guard.tests() == 0 ||
+                guard.tests() > 2 * plan->checks.size()) continue;
+            const auto condition = guard.commit();
+            version_bounds_loop(function, *loop, *plan, uses, condition);
+            changed = retry = true;
+            break;
+        }
+    }
+    return changed;
 }
 
 // A jump-threading path: the edge from SOURCE's successor SUCCESSOR runs
@@ -1906,6 +2577,14 @@ std::optional<std::uint64_t> unsigned_difference_upper_bound(
     RangeContext context(function, module, dominators);
     for (const auto& [value, equal] : equalities) context.choose(value, equal);
     return context.difference(left, right);
+}
+
+bool optimize_array_bounds(ManagedFunction& function, const hir::Module& module,
+                           const CompilerOptions& options) {
+    if (std::ranges::none_of(function.values, &ManagedValue::array_bounds_trap)) return false;
+    const bool proved = prove_array_checks(function, module);
+    const bool versioned = version_array_checks(function, module, options);
+    return proved || versioned;
 }
 
 bool thread_decided_branches(ManagedFunction& function,
