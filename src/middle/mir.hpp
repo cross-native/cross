@@ -502,7 +502,7 @@ ManagedModule lower_managed(hir::Module& hir_module,
                             const CompilerOptions& options,
                             Diagnostics& diagnostics);
 bool verify(const ManagedModule& module, const hir::Module& hir_module,
-            Diagnostics& diagnostics);
+            Diagnostics& diagnostics, unsigned jobs = 1);
 // Lists the variables of a lowered function for -g and binds the `in`
 // parameters that have no cell to their values.
 void describe_debug_variables(ManagedFunction& function, const hir::Module& module);
@@ -565,8 +565,8 @@ void round_overaligned_slots(ManagedModule& module, hir::Module& hir_module,
 // pipeline, avoiding a repeated extension at every wide use while preserving
 // the source recurrence's modular semantics.
 bool promote_native_induction_views(ManagedModule& module,
-                                    hir::Module& hir_module,
-                                    unsigned native_integer_bits);
+                                    const hir::Module& hir_module,
+                                    unsigned native_integer_bits, unsigned jobs = 1);
 
 // Specializes only calls that survived the inline phase. The driver invokes
 // this after its first whole-program ABI analysis; newly created private

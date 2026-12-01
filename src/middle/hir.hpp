@@ -394,6 +394,19 @@ struct EntityReads {
 
 class Module {
 public:
+    // Index the settled types for workers. A body asking for a new type
+    // can be retried in order to give it the same ID as serial lowering.
+    struct NewType {};
+    class ExistingTypes {
+    public:
+        explicit ExistingTypes(Module& module);
+        ~ExistingTypes() { module_.existing_types_only_ = false; }
+        ExistingTypes(const ExistingTypes&) = delete;
+        ExistingTypes& operator=(const ExistingTypes&) = delete;
+
+    private:
+        Module& module_;
+    };
     [[nodiscard]] const Type& type(TypeId id) const { return types.at(id.value); }
     [[nodiscard]] std::optional<TypeId> builtin(BuiltinType kind) const;
     [[nodiscard]] TypeId intern_type(const TypePtr& source);
@@ -500,6 +513,11 @@ public:
     // record_placement's and defined_records' results, by record and type.
     mutable std::vector<std::shared_ptr<const RecordPlacement>> record_placements;
     mutable std::unordered_map<std::uint32_t, std::optional<DefinedRecords>> defined_types;
+
+private:
+    void require_type_insertion() const;
+    TypeId append_type(Type&& type);
+    bool existing_types_only_{};
 };
 
 unsigned pointer_bits(const Module& module, std::uint32_t address_space);

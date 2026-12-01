@@ -30,7 +30,7 @@ void validate_sample_probes(const ManagedModule& module, Diagnostics& diagnostic
 // The line table writes them (-g) and sample_block_counts reads a profile by
 // them, so both number the same MIR alike.
 void assign_discriminators(ManagedFunction& function);
-void assign_discriminators(ManagedModule& module);
+void assign_discriminators(ManagedModule& module, unsigned jobs = 1);
 
 // The execution count of each block of `function`, by position, from the
 // module's sample profile: a block counts the largest count among the keys

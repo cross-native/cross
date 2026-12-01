@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "common/workers.hpp"
 #include "middle/mir_transform.hpp"
 #include "middle/raw_mir.hpp"
 
@@ -234,23 +235,26 @@ std::optional<hir::DefinedRecords> defined_object(const hir::Module& module,
     return module.defined_records(entity.type, target);
 }
 
-// Adds to `effects` what the body of `function` does to its caller's memory,
-// given what the group knows of its callees.
-void summarize_body(const ManagedFunction& function, const hir::Module& hir_module,
-                    const TargetInfo& target, const GroupEffects& group,
-                    FunctionEffects& effects) {
+struct EffectOrigins {
+    std::vector<std::optional<std::uint32_t>> argument;
+    std::vector<bool> own;
+};
+
+bool pointer_arithmetic(const ManagedValue& value, const hir::Module& hir_module) {
+    return (value.kind == ValueKind::IndexedAddress ||
+            (value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret &&
+             hir_module.type(value.type).kind == hir::Type::Kind::Pointer)) &&
+           !value.operands.empty();
+}
+
+EffectOrigins effect_origins(const ManagedFunction& function, const hir::Module& hir_module) {
     const auto count = function.values.size();
     // The argument position or own slot each pointer derives from by
     // address arithmetic, pointer reinterpretation, and merges.
-    std::vector<std::optional<std::uint32_t>> argument(count);
-    std::vector<bool> own(count);
-    const auto arithmetic = [&](const ManagedValue& value) {
-        return (value.kind == ValueKind::IndexedAddress ||
-                (value.kind == ValueKind::Cast &&
-                 value.cast == CastOperation::Reinterpret &&
-                 hir_module.type(value.type).kind == hir::Type::Kind::Pointer)) &&
-               !value.operands.empty();
-    };
+    EffectOrigins result;
+    auto& [argument, own] = result;
+    argument.resize(count);
+    own.resize(count);
     for (bool changed = true; changed;) {
         changed = false;
         for (const auto& value : function.values) {
@@ -266,7 +270,7 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
                 bool other = false;
                 for (const auto& incoming : value.incoming) {
                     auto root = incoming.value.value;
-                    while (root != id && arithmetic(function.values[root])) {
+                    while (root != id && pointer_arithmetic(function.values[root], hir_module)) {
                         root = function.values[root].operands[0].value;
                     }
                     if (root == id) continue;
@@ -293,13 +297,24 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
                 argument[id] = value.parameter_index;
             } else if (value.kind == ValueKind::SlotAddress) {
                 own[id] = true;
-            } else if (arithmetic(value)) {
+            } else if (pointer_arithmetic(value, hir_module)) {
                 argument[id] = argument[value.operands[0].value];
                 own[id] = own[value.operands[0].value];
             }
             changed = changed || argument[id] || own[id];
         }
     }
+    return result;
+}
+
+// Adds to `effects` what the body of `function` does to its caller's memory,
+// given what the group knows of its callees.
+template<class CalleeEffects>
+void summarize_body(const ManagedFunction& function, const hir::Module& hir_module,
+                    const TargetInfo& target, const GroupEffects& group,
+                    const EffectOrigins& origins, FunctionEffects& effects,
+                    CalleeEffects callee_effects) {
+    const auto& [argument, own] = origins;
     const auto keep = [&](ValueId id) {
         if (argument[id.value]) set(effects.captures, *argument[id.value]);
     };
@@ -321,7 +336,7 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
         }
         if (own[address.value]) return;
         auto root = address.value;
-        while (arithmetic(function.values[root])) root = function.values[root].operands[0].value;
+        while (pointer_arithmetic(function.values[root], hir_module)) root = function.values[root].operands[0].value;
         const auto& base = function.values[root];
         const auto object = base.kind == ValueKind::GlobalAddress ? base.object : std::nullopt;
         if (direct_store && object) kind.defined = defined_object(hir_module, target, *object);
@@ -360,7 +375,7 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
             case ValueKind::Call: {
                 const auto* callee = value.callee && value.callee->value < group.functions.size() &&
                                              group.functions[value.callee->value].known
-                                         ? &group.functions[value.callee->value]
+                                         ? &callee_effects(value.callee->value)
                                          : nullptr;
                 if (!callee) write_other(effects, {});
                 else if (callee->writes_other) merge_other_writes(effects, *callee);
@@ -464,21 +479,81 @@ GroupEffects infer_group_effects(const ManagedModule& module,
         effects.writes_through.assign(arity, false);
         effects.captures.assign(arity, false);
     }
-    // Effects only grow, from none, until every body agrees with its
-    // callees' summaries.
-    for (bool changed = true; changed;) {
-        changed = false;
-        for (const auto& function : module.functions) {
-            auto& effects = group.functions[function.source.value];
-            if (!effects.known) continue;
-            auto next = effects;
-            summarize_body(function, hir_module, target, group, next);
-            if (next != effects) {
-                effects = std::move(next);
-                changed = true;
+    // Pointer origins depend only on each body. Reuse them as the call
+    // summaries grow.
+    const auto count = module.functions.size();
+    const auto jobs = hir_module.alias_cache_mutex ? options.jobs : 1;
+    std::vector<EffectOrigins> origins(count);
+    run_jobs(count, jobs, [&](std::size_t index) {
+        const auto& function = module.functions[index];
+        if (group.functions[function.source.value].known)
+            origins[index] = effect_origins(function, hir_module);
+    });
+    if (worker_count(count, jobs) < 2) {
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (std::size_t index = 0; index < count; ++index) {
+                const auto& function = module.functions[index];
+                auto& effects = group.functions[function.source.value];
+                if (!effects.known) continue;
+                auto next = effects;
+                summarize_body(function, hir_module, target, group, origins[index], next,
+                    [&](std::uint32_t callee) -> const FunctionEffects& {
+                        return group.functions[callee];
+                    });
+                if (next != effects) {
+                    effects = std::move(next);
+                    changed = true;
+                }
             }
         }
+        return group;
     }
+
+    // Preserve the serial round's read order. Earlier callees must finish
+    // this round before their callers. Self and later calls read last round.
+    std::vector<std::size_t> positions(group.functions.size(), count);
+    std::vector<std::size_t> depths(count);
+    std::vector<std::vector<std::size_t>> layers;
+    for (std::size_t index = 0; index < count; ++index) {
+        const auto& function = module.functions[index];
+        if (!group.functions[function.source.value].known) continue;
+        const auto depth = [&] {
+            std::size_t result = 0;
+            for (const auto& block : function.blocks)
+                for (const auto id : block.values) {
+                    const auto& value = function.values[id.value];
+                    if (value.kind != ValueKind::Call || !value.callee ||
+                        value.callee->value >= positions.size()) continue;
+                    const auto position = positions[value.callee->value];
+                    if (position < index) result = std::max(result, depths[position] + 1);
+                }
+            return result;
+        }();
+        positions[function.source.value] = index;
+        depths[index] = depth;
+        if (layers.size() <= depth) layers.resize(depth + 1);
+        layers[depth].push_back(index);
+    }
+    auto next = group.functions;
+    std::vector<unsigned char> changed(count);
+    do {
+        for (const auto& layer : layers) {
+            run_jobs(layer.size(), jobs, [&](std::size_t offset) {
+                const auto index = layer[offset];
+                const auto& function = module.functions[index];
+                const auto id = function.source.value;
+                const auto& previous = group.functions[id];
+                next[id] = previous;
+                summarize_body(function, hir_module, target, group, origins[index], next[id],
+                    [&](std::uint32_t callee) -> const FunctionEffects& {
+                        return positions[callee] < index ? next[callee] : group.functions[callee];
+                    });
+                changed[index] = next[id] != previous;
+            });
+        }
+        group.functions.swap(next);
+    } while (std::ranges::any_of(changed, [](auto value) { return value != 0; }));
     return group;
 }
 

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "common/workers.hpp"
 
+#include "common/continuation_task.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <exception>
@@ -117,8 +119,10 @@ void run_jobs(std::size_t count, unsigned jobs,
             if (!failure) failure = std::current_exception();
         }
     };
-    Work work{[](void* data) { (*static_cast<decltype(drain)*>(data))(); },
-              &drain};
+    Work work{[](void* data) {
+        (*static_cast<decltype(drain)*>(data))();
+        continuation_frames::clear_cache();
+    }, &drain};
     std::vector<Thread> threads;
     const auto extra = workers - 1;
     threads.reserve(extra);

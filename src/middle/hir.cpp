@@ -2995,9 +2995,7 @@ std::size_t type_hash(const Type& type) {
     return hash;
 }
 
-// The lowest ID whose type satisfies `same`, which must imply equal hashes.
-template<class Same>
-std::optional<TypeId> find_type(const Module& module, const Type& candidate, Same same) {
+void index_types(const Module& module) {
     if (module.indexed_types > module.types.size()) {
         module.type_index.clear();
         module.indexed_types = 0;
@@ -3005,11 +3003,18 @@ std::optional<TypeId> find_type(const Module& module, const Type& candidate, Sam
     for (; module.indexed_types < module.types.size(); ++module.indexed_types)
         module.type_index[type_hash(module.types[module.indexed_types])].push_back(
             static_cast<std::uint32_t>(module.indexed_types));
+}
+
+// The lowest ID whose type satisfies `same`, which must imply equal hashes.
+template<class Same>
+std::optional<TypeId> find_type(const Module& module, const Type& candidate, Same same) {
+    index_types(module);
     if (const auto found = module.type_index.find(type_hash(candidate)); found != module.type_index.end())
         for (const auto index : found->second)
             if (same(module.types[index])) return TypeId{index};
     return std::nullopt;
 }
+
 
 bool identical(const Type& type, const Type& candidate) {
     return type.kind == candidate.kind && type.builtin == candidate.builtin &&
@@ -3032,6 +3037,22 @@ bool identical(const Type& type, const Type& candidate) {
 
 } // namespace
 
+Module::ExistingTypes::ExistingTypes(Module& module) : module_(module) {
+    index_types(module_);
+    module_.existing_types_only_ = true;
+}
+
+void Module::require_type_insertion() const {
+    if (existing_types_only_) throw NewType{};
+}
+
+TypeId Module::append_type(Type&& type) {
+    require_type_insertion();
+    const TypeId id{static_cast<std::uint32_t>(types.size())};
+    types.push_back(std::move(type));
+    return id;
+}
+
 const Function* Module::function(const FunctionDecl& declaration) const {
     const auto found = function_ids.find(&declaration);
     return found == function_ids.end() ? nullptr : &functions[found->second.value];
@@ -3047,7 +3068,7 @@ std::optional<TypeId> Module::builtin(BuiltinType kind) const {
     // Code generation can read types on several threads. Plain builtins
     // precede source types, so this search also avoids updating the lazy
     // interning index after a serial pass appends new types.
-    if (alias_cache_mutex) {
+    if (alias_cache_mutex && !existing_types_only_) {
         const auto found = std::ranges::find_if(types, matches);
         if (found != types.end())
             return TypeId{static_cast<std::uint32_t>(found - types.begin())};
@@ -3111,6 +3132,7 @@ TypeId Module::intern_type(const TypePtr& source) {
         } else if (source->kind == cross::Type::Kind::Record) {
             auto found = record_ids.find(source->nominal_key());
             if (found == record_ids.end()) {
+                require_type_insertion();
                 const RecordId id{static_cast<std::uint32_t>(records.size())};
                 record_ids.emplace(source->nominal_key(), id);
                 Record record;
@@ -3129,9 +3151,11 @@ TypeId Module::intern_type(const TypePtr& source) {
                 candidate.byte_order.reset();
             } else if (source->byte_order) {
                 auto& views = ordered_record_ids[static_cast<unsigned>(*source->byte_order)];
-                const RecordId id{static_cast<std::uint32_t>(records.size())};
-                const auto [view, added] = views.try_emplace(source->nominal_key(), id);
-                if (added) {
+                auto view = views.find(source->nominal_key());
+                if (view == views.end()) {
+                    require_type_insertion();
+                    const RecordId id{static_cast<std::uint32_t>(records.size())};
+                    view = views.emplace(source->nominal_key(), id).first;
                     Record ordered;
                     ordered.id = id;
                     ordered.source_key = nominal.source_key;
@@ -3150,9 +3174,7 @@ TypeId Module::intern_type(const TypePtr& source) {
     if (const auto found = find_type(*this, candidate,
             [&](const Type& type) { return identical(type, candidate); }))
         return *found;
-    const TypeId id{static_cast<std::uint32_t>(types.size())};
-    types.push_back(std::move(candidate));
-    return id;
+    return append_type(std::move(candidate));
 }
 
 TypeId Module::function_type(FunctionSignature signature) {
@@ -3169,9 +3191,7 @@ TypeId Module::function_type(FunctionSignature signature) {
             return candidate.kind == Type::Kind::Function && candidate.function == type.function;
         }))
         return *found;
-    const TypeId id{static_cast<std::uint32_t>(types.size())};
-    types.push_back(std::move(type));
-    return id;
+    return append_type(std::move(type));
 }
 
 std::optional<TypeId> Module::common_pointer_type(TypeId left, TypeId right, const AddressSpaceJoin& spaces) {
@@ -3222,9 +3242,7 @@ std::optional<TypeId> Module::common_pointer_type(TypeId left, TypeId right, con
             if (const auto found = find_type(module, result,
                     [&](const hir::Type& existing) { return identical(existing, result); }))
                 return *found;
-            const Type id{static_cast<std::uint32_t>(module.types.size())};
-            module.types.push_back(std::move(result));
-            return id;
+            return module.append_type(std::move(result));
         }
     } traits{*this};
     return join_pointer_types(traits, left, right,
@@ -3249,9 +3267,7 @@ TypeId Module::pointer_to(TypeId pointee, std::uint32_t address_space) {
                 !candidate.alignment && candidate.nominal_key().empty();
         }))
         return *found;
-    const TypeId id{static_cast<std::uint32_t>(types.size())};
-    types.push_back(std::move(type));
-    return id;
+    return append_type(std::move(type));
 }
 
 TypeId Module::without_top_level_const(TypeId id) {
@@ -3262,9 +3278,7 @@ TypeId Module::without_top_level_const(TypeId id) {
     if (const auto found = find_type(*this, candidate,
             [&](const Type& existing) { return identical(existing, candidate); }))
         return *found;
-    const TypeId result{static_cast<std::uint32_t>(types.size())};
-    types.push_back(std::move(candidate));
-    return result;
+    return append_type(std::move(candidate));
 }
 
 TypeId Module::without_alignment(TypeId id) {
@@ -3275,9 +3289,7 @@ TypeId Module::without_alignment(TypeId id) {
     if (const auto found = find_type(*this, candidate,
             [&](const Type& existing) { return identical(existing, candidate); }))
         return *found;
-    const TypeId result{static_cast<std::uint32_t>(types.size())};
-    types.push_back(std::move(candidate));
-    return result;
+    return append_type(std::move(candidate));
 }
 
 TypeId Module::without_may_alias(TypeId id) {
@@ -3290,9 +3302,7 @@ TypeId Module::without_may_alias(TypeId id) {
     if (const auto found = find_type(*this, candidate,
             [&](const Type& existing) { return identical(existing, candidate); }))
         return *found;
-    const TypeId result{static_cast<std::uint32_t>(types.size())};
-    types.push_back(std::move(candidate));
-    return result;
+    return append_type(std::move(candidate));
 }
 
 TypeId Module::with_byte_order(TypeId id, std::optional<ByteOrder> order) {
@@ -3302,9 +3312,7 @@ TypeId Module::with_byte_order(TypeId id, std::optional<ByteOrder> order) {
     if (const auto found = find_type(*this, candidate,
             [&](const Type& existing) { return identical(existing, candidate); }))
         return *found;
-    const TypeId result{static_cast<std::uint32_t>(types.size())};
-    types.push_back(std::move(candidate));
-    return result;
+    return append_type(std::move(candidate));
 }
 
 TypeId Module::unqualified(TypeId id) {
@@ -3322,9 +3330,7 @@ TypeId Module::unqualified(TypeId id) {
     if (const auto found = find_type(*this, candidate,
             [&](const Type& existing) { return identical(existing, candidate); }))
         return *found;
-    const TypeId result{static_cast<std::uint32_t>(types.size())};
-    types.push_back(std::move(candidate));
-    return result;
+    return append_type(std::move(candidate));
 }
 
 TypeId Module::add_qualifiers(TypeId id, bool is_const,
@@ -3342,9 +3348,7 @@ TypeId Module::add_qualifiers(TypeId id, bool is_const,
     if (const auto found = find_type(*this, candidate,
             [&](const Type& existing) { return identical(existing, candidate); }))
         return *found;
-    const TypeId result{static_cast<std::uint32_t>(types.size())};
-    types.push_back(std::move(candidate));
-    return result;
+    return append_type(std::move(candidate));
 }
 
 TypeId Module::vector_of(TypeId element, std::uint32_t lanes,
@@ -3362,9 +3366,7 @@ TypeId Module::vector_of(TypeId element, std::uint32_t lanes,
                 !candidate.is_restrict && !candidate.may_alias && !candidate.alignment;
         }))
         return *found;
-    const TypeId id{static_cast<std::uint32_t>(types.size())};
-    types.push_back(std::move(type));
-    return id;
+    return append_type(std::move(type));
 }
 
 TypeId Module::array_of(TypeId element, std::uint32_t elements) {
@@ -3380,9 +3382,7 @@ TypeId Module::array_of(TypeId element, std::uint32_t elements) {
                 !candidate.alignment;
         }))
         return *found;
-    const TypeId id{static_cast<std::uint32_t>(types.size())};
-    types.push_back(std::move(type));
-    return id;
+    return append_type(std::move(type));
 }
 
 const Record* Module::record(const NominalTypeKey& key) const {

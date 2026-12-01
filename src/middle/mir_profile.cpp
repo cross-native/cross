@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "common/workers.hpp"
 #include "middle/mir_profile.hpp"
 
 #include "common/control_flow.hpp"
@@ -332,8 +333,10 @@ void assign_discriminators(ManagedFunction& function) {
     }
 }
 
-void assign_discriminators(ManagedModule& module) {
-    for (auto& function : module.functions) assign_discriminators(function);
+void assign_discriminators(ManagedModule& module, unsigned jobs) {
+    run_jobs(module.functions.size(), jobs, [&](std::size_t index) {
+        assign_discriminators(module.functions[index]);
+    });
 }
 
 namespace {

@@ -14,8 +14,8 @@ namespace cross {
 // Continuation frames come and go in nearly LIFO order, and evaluator frames
 // are tens of kilobytes. A per-thread cache of freed frames by size, up to
 // `capacity` bytes, keeps the general allocator from trimming and refaulting
-// its heap at every evaluation step. Frames cached when a thread ends stay
-// allocated.
+// its heap at every evaluation step. Short-lived compiler workers release
+// their free frames before exiting.
 namespace continuation_frames {
 inline constexpr std::size_t granule = 64;
 inline constexpr std::size_t classes = 1024;
@@ -25,6 +25,18 @@ struct Cache {
     std::size_t bytes;
 };
 inline thread_local Cache cache{};
+
+inline void clear_cache() noexcept {
+    if (!cache.bytes) return;
+    for (auto& head : cache.free) {
+        while (head) {
+            auto* frame = head;
+            head = *static_cast<void**>(frame);
+            ::operator delete(frame);
+        }
+    }
+    cache.bytes = 0;
+}
 
 inline void* allocate(std::size_t size) {
     const auto index = (size + granule - 1) / granule;

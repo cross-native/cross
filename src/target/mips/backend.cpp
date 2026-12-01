@@ -506,10 +506,10 @@ public:
             cleanup_options.inline_unit_limit = 0;
             cleanup_options.ipa_cp_clone = false;
             mir::optimize(managed_module, hir_module, subtarget, cleanup_options, diagnostics);
-            if (!mir::verify(managed_module, hir_module, diagnostics)) return false;
+            if (!mir::verify(managed_module, hir_module, diagnostics, options.jobs)) return false;
         }
         if (mir::schedule_loop_test_loads(managed_module, hir_module, subtarget, options) &&
-            !mir::verify(managed_module, hir_module, diagnostics)) {
+            !mir::verify(managed_module, hir_module, diagnostics, options.jobs)) {
             return false;
         }
         // MIPS registered ABIs, including Cross's internal convention, are
@@ -523,8 +523,8 @@ public:
         if (options.ivopts && hir_module.address_bits < 64 &&
             subtarget.has_feature(Feature::Mips3)) {
             (void)mir::promote_native_induction_views(
-                managed_module, hir_module, 64);
-            if (!mir::verify(managed_module, hir_module, diagnostics)) {
+                managed_module, hir_module, 64, options.jobs);
+            if (!mir::verify(managed_module, hir_module, diagnostics, options.jobs)) {
                 return false;
             }
         }
@@ -549,7 +549,7 @@ public:
             }
             (void)plan_dynamic_interfaces(managed_module, hir_module, subtarget, options);
         }
-        if (boundaries && !mir::verify(managed_module, hir_module, diagnostics)) return false;
+        if (boundaries && !mir::verify(managed_module, hir_module, diagnostics, options.jobs)) return false;
         return diagnostics.errors() == 0;
     }
 

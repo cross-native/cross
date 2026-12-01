@@ -8,6 +8,7 @@
 #include "common/integer_semantics.hpp"
 #include "common/sample_profile.hpp"
 #include "common/uint128.hpp"
+#include "common/workers.hpp"
 #include "frontend/intrinsic_constraints.hpp"
 #include "middle/data_ir.hpp"
 #include "middle/initializer.hpp"
@@ -927,29 +928,85 @@ bool eligible_function(const hir::Module& module, const hir::Function& function,
 class ManagedLowerer {
 public:
     ManagedLowerer(hir::Module& module, const Subtarget& subtarget,
-                   const CompilerOptions& options, Diagnostics& diagnostics)
+                   const CompilerOptions& options, Diagnostics& diagnostics, bool speculative = false)
         : hir_(module), subtarget_(subtarget), target_(subtarget.target()),
           options_(options), diagnostics_(diagnostics),
-          bounds_trap_(options.bounds_trap), next_patch_id_(module.first_patch_identity) {}
+          bounds_trap_(options.bounds_trap), next_patch_id_(module.first_patch_identity),
+          speculative_(speculative) {}
 
     ManagedModule run() {
-        for (auto& function : hir_.functions) {
-            if (function.ownership != hir::BodyOwnership::ManagedAst) continue;
-            if (!check_record_transfer(function.result_type, function.location) ||
-                !std::ranges::all_of(function.parameters, [&](const auto& parameter) {
-                    return check_record_transfer(parameter.type, parameter.location);
-                }) ||
-                !eligible_function(hir_, function, target_)) continue;
-            auto lowered = lower_function(function);
-            if (!lowered) continue;
+        const auto publish = [&](hir::Function& function, std::optional<ManagedFunction> lowered) {
+            if (!lowered) return;
             result_.definitions.insert(function.id.value);
             result_.functions.push_back(std::move(*lowered));
             function.ownership = hir::BodyOwnership::ManagedMir;
+        };
+        if (options_.jobs == 1) {
+            for (auto& function : hir_.functions)
+                if (function.ownership == hir::BodyOwnership::ManagedAst)
+                    publish(function, lower_if_eligible(function));
+            return std::move(result_);
+        }
+        std::vector<hir::Function*> bodies;
+        for (auto& function : hir_.functions)
+            if (function.ownership == hir::BodyOwnership::ManagedAst)
+                bodies.push_back(&function);
+        const auto workers = worker_count(bodies.size(), options_.jobs);
+        if (workers < 2) {
+            for (auto* function : bodies) publish(*function, lower_if_eligible(*function));
+            return std::move(result_);
+        }
+        if (!hir_.alias_cache_mutex)
+            hir_.alias_cache_mutex = std::make_shared<std::recursive_mutex>();
+        struct PendingBody {
+            std::optional<ManagedFunction> body;
+            DiagnosticBuffer messages;
+            bool retry{};
+        };
+        for (std::size_t first = 0; first < bodies.size();) {
+            const auto count = std::min(8 * workers, bodies.size() - first);
+            std::vector<PendingBody> pending(count);
+            {
+                const hir::Module::ExistingTypes types(hir_);
+                run_jobs(count, options_.jobs, [&](std::size_t offset) {
+                    auto& result = pending[offset];
+                    Diagnostics messages(diagnostics_, result.messages);
+                    try {
+                        result.body = ManagedLowerer(hir_, subtarget_, options_, messages, true)
+                            .lower_if_eligible(*bodies[first + offset]);
+                    } catch (const hir::Module::NewType&) {
+                        result.retry = true;
+                    } catch (const PatchSite&) {
+                        result.retry = true;
+                    }
+                });
+            }
+            for (std::size_t offset = 0; offset < count; ++offset) {
+                auto& function = *bodies[first + offset];
+                auto& result = pending[offset];
+                if (result.retry) publish(function, lower_if_eligible(function));
+                else {
+                    result.messages.replay(diagnostics_);
+                    publish(function, std::move(result.body));
+                }
+            }
+            first += count;
         }
         return std::move(result_);
     }
 
 private:
+    struct PatchSite {};
+
+    std::optional<ManagedFunction> lower_if_eligible(const hir::Function& function) {
+        if (!check_record_transfer(function.result_type, function.location) ||
+            !std::ranges::all_of(function.parameters, [&](const auto& parameter) {
+                return check_record_transfer(parameter.type, parameter.location);
+            }) ||
+            !eligible_function(hir_, function, target_)) return std::nullopt;
+        return lower_function(function);
+    }
+
     bool check_record_transfer(hir::TypeId type, SourceLocation location) const {
         const auto& item = hir_.type(type);
         if (item.kind != hir::Type::Kind::Record || !item.record) return true;
@@ -7890,6 +7947,7 @@ private:
     }
 
     std::optional<ValueId> lower_patch(const Expr& expression) {
+        if (speculative_) throw PatchSite{};
         if (expression.arguments.empty() || expression.arguments.size() > 2) {
             diagnostics_.error(
                 expression.location,
@@ -8989,6 +9047,7 @@ private:
     std::set<std::pair<std::uint32_t, std::uint64_t>> current_patch_sinks_;
     std::unordered_map<TokenIdentity, ValueId, TokenIdentityHash> current_patch_origins_;
     std::uint32_t next_patch_id_{};
+    bool speculative_{};
     bool has_dynamic_arrays_{};
     // A naked body: hard-bound registers only, raw exits, no frame.
     bool naked_{};
@@ -10404,46 +10463,76 @@ ManagedModule lower_managed(hir::Module& hir_module,
                             Diagnostics& diagnostics) {
     auto module = ManagedLowerer(
         hir_module, subtarget, options, diagnostics).run();
-    for (auto& function : module.functions) {
+    run_jobs(module.functions.size(), options.jobs, [&](std::size_t index) {
+        auto& function = module.functions[index];
         if (has_memory_intrinsics(function))
             (void)fold_constants(function, hir_module, options.floating_environment,
                                  subtarget.nan_encoding());
         narrow_indirect_branches(function, hir_module);
-    }
-    if (options.debug_info && options.debug_info->variables) {
-        for (auto& function : module.functions) describe_debug_variables(function, hir_module);
-    }
-    (void)verify(module, hir_module, diagnostics);
-    const auto check_assignment = [&](const ManagedFunction& function) {
-        check_out_assignment(function, hir_module, subtarget.target(), diagnostics);
-        check_automatic_assignment(function, hir_module, subtarget.target(), diagnostics);
+        if (options.debug_info && options.debug_info->variables)
+            describe_debug_variables(function, hir_module);
+    });
+    (void)verify(module, hir_module, diagnostics, options.jobs);
+    const auto check_assignment = [&](const ManagedFunction& function, Diagnostics& messages) {
+        check_out_assignment(function, hir_module, subtarget.target(), messages);
+        check_automatic_assignment(function, hir_module, subtarget.target(), messages);
     };
-    for (const auto& function : module.functions) {
-        if (has_memory_intrinsics(function) &&
+    const auto expand_for_assignment = [](const ManagedFunction& function) {
+        return has_memory_intrinsics(function) &&
             std::ranges::any_of(function.values, [](const ManagedValue& value) {
                 return value.kind == ValueKind::SlotAddress;
-            })) {
+            });
+    };
+    std::vector<DiagnosticBuffer> assignments;
+    if (worker_count(module.functions.size(), options.jobs) > 1) {
+        assignments.resize(module.functions.size());
+        run_jobs(assignments.size(), options.jobs, [&](std::size_t index) {
+            const auto& function = module.functions[index];
+            if (expand_for_assignment(function)) return;
+            Diagnostics messages(diagnostics, assignments[index]);
+            check_assignment(function, messages);
+        });
+    }
+    for (std::size_t index = 0; index < module.functions.size(); ++index) {
+        const auto& function = module.functions[index];
+        if (expand_for_assignment(function)) {
             // The source checks use the individual reads and writes to
             // cells. Keep their view independent of the codegen pipeline.
             auto assignment = function;
             (void)expand_memory_intrinsics(assignment, hir_module, subtarget, options,
                                            MemoryExpansion::Assignment);
-            check_assignment(assignment);
-        } else {
-            check_assignment(function);
-        }
+            check_assignment(assignment, diagnostics);
+        } else if (assignments.empty()) {
+            check_assignment(function, diagnostics);
+        } else assignments[index].replay(diagnostics);
     }
     return module;
 }
 
 bool verify(const ManagedModule& module, const hir::Module& hir_module,
-            Diagnostics& diagnostics) {
+            Diagnostics& diagnostics, unsigned jobs) {
+    struct BodyVerification {
+        DiagnosticBuffer messages;
+        bool valid{true};
+    };
+    std::vector<BodyVerification> bodies;
+    if (worker_count(module.functions.size(), jobs) > 1) {
+        bodies.resize(module.functions.size());
+        run_jobs(bodies.size(), jobs, [&](std::size_t index) {
+            const auto& function = module.functions[index];
+            if (function.source.value >= hir_module.functions.size()) return;
+            auto& result = bodies[index];
+            Diagnostics messages(diagnostics, result.messages);
+            result.valid = verify_function(function, hir_module, messages);
+        });
+    }
     bool valid = true;
     std::unordered_set<std::uint32_t> seen;
     std::map<std::pair<std::uint32_t, std::uint64_t>, std::uint32_t> seen_patch_sinks;
     std::unordered_map<std::uint32_t, hir::FunctionId> patch_owners;
     std::unordered_set<std::uint32_t> seen_patch_sink_objects;
-    for (const auto& function : module.functions) {
+    for (std::size_t index = 0; index < module.functions.size(); ++index) {
+        const auto& function = module.functions[index];
         if (function.source.value >= hir_module.functions.size()) {
             diagnostics.error(function.location,
                               "invalid managed MIR: source function is out of range");
@@ -10466,7 +10555,11 @@ bool verify(const ManagedModule& module, const hir::Module& hir_module,
                               "invalid managed MIR: HIR body owner disagrees");
             valid = false;
         }
-        valid = verify_function(function, hir_module, diagnostics) && valid;
+        if (bodies.empty()) valid = verify_function(function, hir_module, diagnostics) && valid;
+        else {
+            bodies[index].messages.replay(diagnostics);
+            valid = bodies[index].valid && valid;
+        }
         for (const auto& value : function.values) {
             if (value.kind != ValueKind::PatchValue) continue;
             // A function's own expression owns its identity; the copies
@@ -11939,7 +12032,8 @@ void inline_managed_calls(ManagedModule& module,
         return index == no_body ? nullptr : &module.functions[index];
     };
     const auto initialize = [&](ManagedFunction& caller) {
-        Caller state{caller, static_cast<std::ptrdiff_t>(body_cost(caller))};
+        Caller state{caller, options.inline_functions
+            ? static_cast<std::ptrdiff_t>(body_cost(caller)) : 0};
         if (!budget) {
             state.frames.push_back({caller.source});
             state.frame_of.resize(caller.values.size());
@@ -13273,15 +13367,24 @@ bool locally_removable_function(const ManagedFunction& function,
 
 std::unordered_set<std::uint32_t> infer_removable_functions(
     const ManagedModule& module, const hir::Module& hir_module,
-    const floating::Environment& environment) {
+    const floating::Environment& environment, unsigned jobs) {
+    std::vector<unsigned char> candidates;
+    if (worker_count(module.functions.size(), jobs) > 1) {
+        candidates.resize(module.functions.size());
+        run_jobs(candidates.size(), jobs, [&](std::size_t index) {
+            candidates[index] = locally_removable_function(module.functions[index], hir_module,
+                                                           environment);
+        });
+    }
     std::unordered_set<std::uint32_t> removable;
     bool changed = true;
     while (changed) {
         changed = false;
-        for (const auto& function : module.functions) {
+        for (std::size_t index = 0; index < module.functions.size(); ++index) {
+            const auto& function = module.functions[index];
             if (removable.contains(function.source.value) ||
-                !locally_removable_function(function, hir_module,
-                                            environment)) {
+                (candidates.empty() ? !locally_removable_function(function, hir_module, environment)
+                                    : !candidates[index])) {
                 continue;
             }
             bool calls_are_removable = true;
@@ -31120,8 +31223,8 @@ void remove_dead_values(ManagedFunction& function,
 }
 
 bool promote_native_induction_views(ManagedModule& module,
-                                    hir::Module& hir_module,
-                                    unsigned native_integer_bits) {
+                                    const hir::Module& hir_module,
+                                    unsigned native_integer_bits, unsigned jobs) {
     FunctionPassManager pipeline;
     pipeline.add(
         PassId::NativeInductionViewPromotion,
@@ -31132,7 +31235,7 @@ bool promote_native_induction_views(ManagedModule& module,
             return changed ? PassResult::changed_values()
                            : PassResult::unchanged();
         });
-    return pipeline.run(module);
+    return pipeline.run(module, {}, jobs);
 }
 
 namespace {
@@ -31455,8 +31558,10 @@ void inline_calls(ManagedModule& module, hir::Module& hir_context,
     inline_managed_calls(module, hir_context, subtarget, options, diagnostics, data_module,
                          call_transport, usage);
     if (options.print_inlining && data_module) {
-        for (auto& function : module.functions)
+        run_jobs(module.functions.size(), options.jobs, [&](std::size_t index) {
+            auto& function = module.functions[index];
             function.estimated_inline_bytes = estimated_body_bytes(function, hir_context, subtarget, options);
+        });
     }
     // Called-once inlining limits a caller's growth by the bodies that
     // ordinary and required inlining left, as GCC measures its growth from
@@ -31464,8 +31569,10 @@ void inline_calls(ManagedModule& module, hir::Module& hir_context,
     std::vector<InlineSize> original;
     if (options.inline_functions_called_once && data_module) {
         original.resize(hir_context.functions.size());
-        for (const auto& function : module.functions)
+        run_jobs(module.functions.size(), options.jobs, [&](std::size_t index) {
+            const auto& function = module.functions[index];
             original[function.source.value] = inline_size(function, hir_context, subtarget, options);
+        });
     }
     // Specialization cleanup has no complete data-reference graph and must
     // leave the function set intact until its ABI plans have been rebuilt.
@@ -31491,7 +31598,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 promote_scalar_slots(function, hir_context);
                 return PassResult::changed_values();
             });
-        (void)promotion.run(module);
+        (void)promotion.run(module, {}, options.jobs);
     }
     std::optional<ConstantObjects> constant_objects;
     if (options.tree_ccp && data_module)
@@ -31588,8 +31695,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
 
     // A naked function has no frame: the scalar cells of its inlined
     // helpers and its dead temporaries disappear at every level.
-    for (auto& function : module.functions) {
-        if (!hir_context.function(function.source).naked) continue;
+    run_jobs(module.functions.size(), options.jobs, [&](std::size_t index) {
+        auto& function = module.functions[index];
+        if (!hir_context.function(function.source).naked) return;
         if (!options.tree_copy_prop) {
             promote_scalar_slots(function, hir_context);
             propagate_trivial_copies(function);
@@ -31605,18 +31713,19 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             eliminate_dead_values(function, hir_context,
                                   options.floating_environment);
         }
-    }
+    });
 
     // This is the one module pass in the early scalar pipeline: it reaches a
     // fixed point over the call graph and therefore intentionally brackets
     // the per-function pass managers.
     if (options.ipa_pure_const) {
         const auto removable = infer_removable_functions(
-            module, hir_context, options.floating_environment);
-        for (auto& function : module.functions) {
+            module, hir_context, options.floating_environment, options.jobs);
+        run_jobs(module.functions.size(), options.jobs, [&](std::size_t index) {
+            auto& function = module.functions[index];
             eliminate_dead_removable_calls(function, removable);
             refresh_debug_bindings(function);
-        }
+        });
     }
 
     // What the calls of the group's functions may write and which pointers
@@ -32375,9 +32484,10 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
 
     (void)pipeline.run(module, {}, options.jobs);
     if (preferred_vector_bits(subtarget, options, false, 8) >= 64) {
-        for (auto& function : module.functions) {
+        run_jobs(module.functions.size(), options.jobs, [&](std::size_t index) {
+            auto& function = module.functions[index];
             if (keep_packed_byte_division(function, hir_context, subtarget)) refresh_debug_bindings(function);
-        }
+        });
     }
 }
 

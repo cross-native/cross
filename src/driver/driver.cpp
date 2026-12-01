@@ -2174,11 +2174,11 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             &data_module, [&](const hir::Function& callee) {
                 return backend->call_transport(hir_module, *subtarget, group_options, callee);
             }, usage);
-        if (!mir::verify(managed_mir, hir_module, messages)) return false;
+        if (!mir::verify(managed_mir, hir_module, messages, group_options.jobs)) return false;
         // Line tables and sample profiles tell blocks on one line apart by
         // the discriminators of the optimized MIR.
         if ((group_options.debug_info && group_options.debug_info->lines) || sample_profile)
-            mir::assign_discriminators(managed_mir);
+            mir::assign_discriminators(managed_mir, group_options.jobs);
         if (group_options.verbose) {
             std::cerr << "cc: validating target ABI plans and managed legality\n";
         }
@@ -2487,7 +2487,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 options.debug_info.reset();
                 if (options.jobs != 1) hir.alias_cache_mutex = std::make_shared<std::recursive_mutex>();
                 mir::optimize_after_inlining(module, hir, *subtarget, options, quiet, &lowered.data);
-                if (sample_profile) mir::assign_discriminators(module);
+                if (sample_profile) mir::assign_discriminators(module, options.jobs);
                 if (quiet.errors() ||
                     !backend->prepare_managed(module, hir, *subtarget, options, quiet))
                     return std::nullopt;
