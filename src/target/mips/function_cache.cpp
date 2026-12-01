@@ -1,0 +1,528 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "target/mips/function_cache.hpp"
+
+#include "model/model.hpp"
+
+#include <atomic>
+#include <cstdlib>
+#include <fstream>
+#include <set>
+
+namespace cross::mips::detail {
+namespace {
+
+using Path = std::filesystem::path;
+
+// The hash locates a candidate. A hit compares the complete framed key.
+std::uint64_t checksum(std::string_view bytes) {
+    std::uint64_t hash = 14695981039346656037ULL;
+    for (char c : bytes) hash = (hash ^ static_cast<unsigned char>(c)) * 1099511628211ULL;
+    return hash;
+}
+
+std::optional<std::string> load(const Path& path) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    const auto size = in.tellg();
+    if (size < 0 || size > (128 << 20)) return {};
+    std::string bytes(static_cast<std::size_t>(size), '\0');
+    in.seekg(0);
+    if (!in.read(bytes.data(), size)) return {};
+    return bytes;
+}
+
+// Claim a private staging directory with mkdir. A crashed writer leaves
+// only its private name. Readers open records only after rename.
+struct Staging {
+    Path path;
+    explicit Staging(const Path& parent) {
+        static std::atomic<std::uint64_t> next{};
+        std::error_code error;
+        for (unsigned attempt = 0; attempt < 64; ++attempt) {
+            auto candidate = parent / (".tmp-" + std::to_string(next++));
+            if (std::filesystem::create_directory(candidate, error)) {
+                path = std::move(candidate);
+                break;
+            }
+            if (error && error != std::errc::file_exists) break;
+        }
+    }
+    ~Staging() {
+        if (!path.empty()) {
+            std::error_code ignored;
+            std::filesystem::remove_all(path, ignored);
+        }
+    }
+};
+
+bool write(const Path& path, std::string_view bytes) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    out.close();
+    return out.good();
+}
+
+// Intern shared inputs once. A collision or failed publication disables
+// reuse in this context. Never replace an existing namespace's manifest.
+Path intern(const Path& parent, std::string_view key) {
+    auto path = parent / std::to_string(checksum(key));
+    const auto manifest = path / "inputs";
+    if (auto existing = load(manifest)) return *existing == key ? path : Path{};
+    Staging stage(parent);
+    if (stage.path.empty() || !write(stage.path / "inputs", key)) return {};
+    std::error_code error;
+    std::filesystem::rename(stage.path, path, error);
+    if (!error) {
+        stage.path.clear();
+        return path;
+    }
+    auto existing = load(manifest);
+    return existing && *existing == key ? path : Path{};
+}
+
+class Encoder {
+public:
+    std::string bytes;
+    void number(std::uint64_t value) {
+        while (value >= 128) {
+            bytes.push_back(static_cast<char>(0x80 | (value & 127)));
+            value >>= 7;
+        }
+        bytes.push_back(static_cast<char>(value));
+    }
+    void put(std::string_view value) { number(value.size()); bytes += value; }
+    void put(const std::string& value) { put(std::string_view(value)); }
+    template<class... T> void fields(const T&... value) { (put(value), ...); }
+    template<class T> requires (std::is_enum_v<T> || std::is_integral_v<T>)
+    void put(T value) { number(static_cast<std::uint64_t>(value)); }
+    template<class T> requires requires (T id) { id.value; }
+    void put(T id) { put(id.value); }
+    template<class A, class B> void put(const std::pair<A,B>& p) { fields(p.first, p.second); }
+    template<class T> void put(const std::optional<T>& value) {
+        put(value.has_value());
+        if (value) put(*value);
+    }
+    template<class T> void put(const std::vector<T>& values) {
+        number(values.size());
+        for (const auto& value : values) put(value);
+    }
+    void put(const SourceLocation& loc) {
+        auto position = [&](const SourceLocation& p) {
+            put(p.valid());
+            if (!p.valid()) return;
+            auto [it, inserted] = files.try_emplace(p.file, files.size());
+            number(it->second);
+            if (inserted) put(p.file->filename());
+            fields(p.offset, p.line, p.column, p.discriminator);
+        };
+        position(loc);
+        if (loc.valid()) {
+            put(loc.file->source_unit_at(loc.line));
+            position(written_location(loc));
+        }
+    }
+    void put(const mir::InterfaceRegisters& fn) { put(fn != nullptr); }
+    void put(const UInt128& value) { fields(value.low, value.high); }
+    void put(const PrivateCallSummary& s) { fields(s.clobbers, s.kept_bits); }
+    void put(const hir::DefinedRecords& r) {
+        // The shared record layout table determines the placement for this ID.
+        put(r.element != nullptr);
+        if (r.element) put(r.element->record);
+        fields(r.count, r.stride);
+    }
+    void put(const hir::Parameter& p) {
+        fields(p.name, p.type, p.mode, p.physical_location);
+    }
+    void put(const hir::FunctionSignature& s) {
+        fields(s.result_type, s.parameters, s.abi, s.variadic, s.result_location,
+               s.clobbers, s.stack_cleanup);
+    }
+    void put(const hir::VariadicBinding& b) {
+        fields(b.name, b.type, b.state, b.fields, b.record_bytes, b.record_alignment);
+    }
+    void put(const mir::ManagedFunction& node) {
+        const auto& [interface_registers, inline_listing_estimate, source, location, result_type,
+            entry, parameters, slots, values, effects, blocks, body_labels, inline_sites,
+            debug_variables, debug_bindings] = node;
+        // The inliner estimates body bytes for the driver's listing. Native
+        // selection and its side outputs never read that observation.
+        (void)inline_listing_estimate;
+        fields(interface_registers, source, location, result_type, entry,
+            parameters, slots, values, effects, blocks, body_labels, inline_sites, debug_variables,
+            debug_bindings);
+    }
+    void put(const mir::ManagedSlot& node) {
+        const auto& [id, location, type, name, physical_location, is_volatile, address_taken,
+            live_on_return, minimum_alignment, source_parameter, declared, provides_storage,
+            distinct, result, rounded_alignment] = node;
+        fields(id, location, type, name, physical_location, is_volatile, address_taken,
+            live_on_return, minimum_alignment, source_parameter, declared, provides_storage,
+            distinct, result, rounded_alignment);
+    }
+    void put(const mir::ManagedValue& node) {
+        const auto& [id, location, inline_site, type, kind, unary, binary, cast, intrinsic,
+            atomic, memory_order, failure_order, integer, integer_high, parameter_index,
+            parameter_byte_offset, parameter_address, parameter_memory, parameter_unused,
+            parameter_fields, variadic_state, slot, bit_field_region, partial_update_read,
+            lane_access, copy_out_read, callee, call_signature, label, object, patch_sink,
+            patch_initial_address, patch_id, is_volatile_access, must_tail, memory_alignment,
+            type_classes, access_record, access_offset, effect_input, effect_output,
+            instruction_form, operands, call_arguments, incoming, call_probe] = node;
+        fields(id, location, inline_site, type, kind, unary, binary, cast, intrinsic, atomic,
+            memory_order, failure_order, integer, integer_high, parameter_index,
+            parameter_byte_offset, parameter_address, parameter_memory, parameter_unused,
+            parameter_fields, variadic_state, slot, bit_field_region, partial_update_read,
+            lane_access, copy_out_read, callee, call_signature, label, object, patch_sink,
+            patch_initial_address, patch_id, is_volatile_access, must_tail, memory_alignment,
+            type_classes, access_record, access_offset, effect_input, effect_output,
+            instruction_form, operands, call_arguments, incoming, call_probe);
+    }
+    void put(const mir::ManagedEffect& node) {
+        const auto& [id, location, kind, input, operation, incoming] = node;
+        fields(id, location, kind, input, operation, incoming);
+    }
+    void put(const mir::ManagedBlock& node) {
+        const auto& [id, location, values, predecessors, terminator, effect, probes] = node;
+        fields(id, location, values, predecessors, terminator, effect, probes);
+    }
+    void put(const mir::ProbeOrigin& node) {
+        const auto& [id, site, kind] = node;
+        fields(id, site, kind);
+    }
+    void put(const mir::ManagedTerminator& node) {
+        const auto& [kind, location, value, successors, effect, inline_site, in_memory,
+            memory_alignment] = node;
+        fields(kind, location, value, successors, effect, inline_site, in_memory,
+            memory_alignment);
+    }
+    void put(const mir::ManagedLabel& node) {
+        const auto& [label, block] = node;
+        fields(label, block);
+    }
+    void put(const mir::InlineSite& node) {
+        const auto& [callee, location, parent, call_probe] = node;
+        // Inline ancestry needs the stable entity identity. Target selection
+        // sees the already resolved block counts; actual calls add HIR facts.
+        fields(callee.value, location, parent, call_probe);
+    }
+    void put(const mir::DebugArgument& node) {
+        const auto& [kind, value] = node;
+        fields(kind, value);
+    }
+    void put(const mir::DebugVariable& node) {
+        const auto& [name, type, location, parameter, slot, inline_site, origin, fragment,
+            argument] = node;
+        fields(name, type, location, parameter, slot, inline_site, origin, fragment, argument);
+    }
+    void put(const mir::DebugBinding& node) {
+        const auto& [variable, value, block, after, before] = node;
+        fields(variable, value, block, after, before);
+    }
+    void put(const mir::DebugFragment& node) {
+        const auto& [variable, offset, extent] = node;
+        fields(variable, offset, extent);
+    }
+    void put(const mir::ManagedValue::BitFieldRegion& node) {
+        const auto& [width, offset] = node;
+        fields(width, offset);
+    }
+    void put(const mir::ManagedValue::LaneAccess& node) {
+        const auto& [index] = node;
+        fields(index);
+    }
+    void put(const mir::PhiIncoming& node) {
+        const auto& [predecessor, value] = node;
+        fields(predecessor, value);
+    }
+    void put(const mir::CallArgument& node) {
+        const auto& [value, cell, type, unnamed, in_memory, memory_alignment, native_piece_count]
+            = node;
+        fields(value, cell, type, unnamed, in_memory, memory_alignment, native_piece_count);
+    }
+    void put(const mir::EffectIncoming& node) {
+        const auto& [predecessor, effect] = node;
+        fields(predecessor, effect);
+    }
+    void put(const mir::PatchSink& node) {
+        const auto& [object, offset, representation, storage_bytes] = node;
+        fields(object, offset, representation, storage_bytes);
+    }
+    void put(const data::AddressConstant& node) {
+        const auto& [kind, object, function, label, addend] = node;
+        fields(kind, object, function, label, addend);
+    }
+    void put(const hir::VariadicBinding::Field& node) {
+        const auto& [state, type, offset] = node;
+        fields(state, type, offset);
+    }
+    void put(const sample::BlockCount& node) {
+        const auto& [executions, observed] = node;
+        fields(executions, observed);
+    }
+    void put(const mir::FunctionEffects& node) {
+        const auto& [known, writes_other, other_kinds, other_objects, writes_through, captures] =
+            node;
+        fields(known, writes_other, other_kinds, other_objects, writes_through, captures);
+    }
+    void put(const mir::WrittenKind& node) {
+        const auto& [type_classes, record, range, defined] = node;
+        fields(type_classes, record, range, defined);
+    }
+    void put(const AddressSpaceEntry& node) {
+        const auto& [number, pointer_bits, null_low, null_high, generic, readable, writable,
+            executable, volatile_by_default, abi_transport, native_lowering, canonical_name,
+            base, base_object, byte_order, source] = node;
+        // The model's origin is diagnostic text.
+        (void)source;
+        fields(number, pointer_bits, null_low, null_high, generic, readable, writable,
+               executable, volatile_by_default, abi_transport, native_lowering, canonical_name,
+               base, base_object, byte_order);
+    }
+    void put(const DataBaseOptions& node) {
+        const auto& [name, base, sections, max_size, writable, readonly, literal, external] =
+            node;
+        fields(name, base, sections, max_size, writable, readonly, literal, external);
+    }
+    void put(hir::FunctionId id) { number(id.value); functions.insert(id.value); }
+    void put(hir::ObjectId id) { number(id.value); objects.insert(id.value); }
+    void put(hir::LabelId id) { number(id.value); labels.insert(id.value); }
+    std::set<std::uint32_t> functions, objects, labels;
+private:
+    std::unordered_map<const SourceFile*, std::size_t> files;
+};
+
+void parameter_locations(Encoder& out, const std::vector<hir::Parameter>& parameters) {
+    for (const auto& p : parameters) out.put(p.location);
+}
+
+void function_facts(Encoder& out, const hir::Function& f) {
+    // Keep native symbol and location facts. The driver owns source spellings.
+    out.fields(f.id, f.location, f.source_unit, f.unit_index, f.unit_ordinal,
+               f.clone_of, f.link_symbol, f.linkage, f.result_type, f.parameters, f.result_location,
+               f.abi, f.abi_contract, f.abi_explicit, f.address_taken, f.section, f.minimum_alignment,
+               f.visibility, f.weak, f.mergeable, f.alias_target, f.weakref_target, f.fixed_address,
+               f.temperature, f.used, f.retain, f.no_stack_protector, f.no_sanitize, f.clobbers,
+               f.dynamic_registered_abi, f.dynamic_registers, f.dynamic_free, f.dynamic_outputs,
+               f.dynamic_unread, f.variadic, f.variadic_bindings, f.naked, f.exception_behavior,
+               f.ownership, f.labels);
+    parameter_locations(out, f.parameters);
+    for (const auto& b : f.variadic_bindings) out.put(b.location);
+    const auto declaration = [&](const FunctionDecl* decl) {
+        out.put(decl != nullptr);
+        if (!decl) return;
+        out.number(decl->attributes.size());
+        for (const auto& a : decl->attributes) out.fields(a.name, a.arguments);
+    };
+    declaration(f.definition);
+    out.number(f.declarations.size());
+    for (const auto* decl : f.declarations) declaration(decl);
+}
+
+class Reader {
+public:
+    explicit Reader(std::string_view bytes) : bytes_(bytes) {}
+    std::optional<std::uint64_t> number() {
+        std::uint64_t value = 0;
+        for (unsigned shift = 0; shift < 64 && !bytes_.empty(); shift += 7) {
+            const auto c = static_cast<unsigned char>(bytes_.front());
+            bytes_.remove_prefix(1);
+            if (shift == 63 && c > 1) return {};
+            value |= static_cast<std::uint64_t>(c & 127) << shift;
+            if (c < 128) return value;
+        }
+        return {};
+    }
+    std::optional<std::string_view> string() {
+        const auto length = number();
+        if (!length || *length > bytes_.size()) return {};
+        auto result = bytes_.substr(0, *length);
+        bytes_.remove_prefix(*length);
+        return result;
+    }
+    bool empty() const { return bytes_.empty(); }
+private:
+    std::string_view bytes_;
+};
+
+} // namespace
+
+FunctionCache::FunctionCache(const hir::Module& hir, const Subtarget& target,
+                             const CompilerOptions& options) {
+    Path root = Path(resolved_text(options, "f.incremental-cache")) / "cross-native-v4";
+    std::error_code error;
+    std::filesystem::create_directories(root, error);
+    if (error) return;
+    // Shipped model sources and target tables are embedded in the compiler.
+    // Hosts without an identity for the running image take the normal path.
+    static const auto executable = load("/proc/self/exe");
+    if (!executable || executable->empty()) return;
+    root = intern(root, *executable);
+    if (root.empty()) return;
+    Encoder out;
+    out.fields(options.target, target.abi(), target.cpu(), target.tune(), target.enabled_features(),
+               options.cpu_facts, options.profile, options.fixed_registers, options.reserved_registers,
+               options.file_prefix_maps, options.data_bases, options.floating_environment.traps,
+               options.floating_environment.behavior, options.floating_environment.flush_denormal_results,
+               options.if_conversion_limit_explicit, options.if_conversion_memory_limit_explicit,
+               options.inhibit_warnings, options.warning_severities.size());
+    // Sparse fit probes override the materialized controls after options
+    // have been resolved. These are the values the native passes consume.
+    out.fields(options.optimize_for, options.risc_cisc_balance, options.function_alignment,
+               options.loop_alignment, options.function_sections, options.data_sections,
+               options.merge_constants, options.position_independent, options.pie, options.use_plt,
+               options.semantic_interposition, options.direct_external_data, options.unwind_tables,
+               options.asynchronous_unwind_tables, options.elide_noreturn_saves, options.shrink_wrap,
+               options.shrink_wrap_separate, options.stack_reuse, options.unwind_model, options.code_model,
+               options.fast_math, options.fp_contract, options.finite_math_only, options.signed_zeros,
+               options.stack_usage, options.omit_frame_pointer, options.ipa_ra, options.private_abi,
+               options.ipa_cp_clone, options.inline_functions_called_once, options.ipa_modref);
+    for (const auto& w : options.warning_severities) out.fields(w.name, w.error);
+    std::map<std::string, ResolvedOption> settings(options.resolved_options.begin(), options.resolved_options.end());
+    settings.erase("f.incremental-cache");
+    settings.erase("f.inline-group-growth");
+    // The driver builds the source-name table from current HIR after native emission.
+    settings.erase("f.emit-source-names");
+    out.number(settings.size());
+    for (const auto& [name, setting] : settings) {
+        out.fields(name, setting.origin, setting.value.index());
+        std::visit([&](const auto& value) { out.put(value); }, setting.value);
+    }
+    const auto& registry = model_registry();
+    out.number(registry.abis().size());
+    for (const auto& abi : registry.abis()) out.fields(abi.id, abi.canonical_name);
+    out.fields(target.target().address_spaces, registry.address_spaces());
+    out.fields(hir.address_bits, hir.natural_alignment_limit, hir.default_abi, hir.first_patch_identity);
+    out.number(hir.retained_code_sections.size());
+    for (const auto& section : hir.retained_code_sections) out.put(section);
+    // Whole-group layout is needed for record containment, including records
+    // absent from the MIR. IDs in a job are relative to these ordered tables.
+    std::unordered_map<NominalTypeKey, std::size_t, NominalTypeKeyHash> identities;
+    const auto nominal = [&](const NominalTypeKey& key) {
+        out.fields(identities.try_emplace(key, identities.size()).first->second,
+                   key.canonical_name(TypeSpelling::Identity), key.canonical_name(TypeSpelling::Mangling));
+    };
+    out.number(hir.types.size());
+    for (const auto& t : hir.types) {
+        nominal(t.nominal_key());
+        out.fields(t.kind, t.builtin, t.pointee, t.is_const, t.is_volatile, t.nominal_name,
+                   t.element, t.lanes, t.scalable, t.is_atomic, t.record, t.function,
+                   t.is_restrict, t.may_alias, t.address_space, t.byte_order, t.alignment);
+    }
+    // Type::record selects the effective view. The record table includes the
+    // ordered views with their own IDs, byte order and member layouts.
+    out.number(hir.records.size());
+    for (const auto& r : hir.records) {
+        nominal(r.source_key);
+        out.fields(r.id, r.byte_order, r.source_name, r.is_union, r.complete, r.packed,
+                   r.alignment_complete,
+                   r.explicit_alignment, r.size, r.alignment, r.members.size());
+        for (const auto& m : r.members)
+            out.fields(m.name, m.type, m.offset, m.alignment, m.bit_width, m.bit_offset, m.packed, m.embedded);
+    }
+    // The standalone audit also consults the group's declarations by name.
+    out.number(hir.functions.size());
+    for (const auto& f : hir.functions)
+        out.fields(f.link_symbol, f.source_unit, f.unit_index, f.unit_ordinal);
+    out.number(hir.objects.size());
+    for (const auto& o : hir.objects) out.put(o.link_symbol);
+    out.number(hir.labels.size());
+    for (const auto& l : hir.labels)
+        out.fields(l.id, l.owner, l.link_symbol, l.is_global, l.address_taken, l.definition != nullptr);
+    directory_ = intern(root, out.bytes);
+    const auto* verify = std::getenv("CROSS_VERIFY_INCREMENTAL_CACHE");
+    verify_ = verify && std::string_view(verify) == "1";
+}
+
+FunctionKey FunctionCache::key(const FunctionInputs& inputs) const {
+    const auto& hir = inputs.hir;
+    const auto* effects = inputs.effects;
+    Encoder out;
+    out.fields(inputs.body, inputs.called, inputs.counts, effects != nullptr, inputs.callees.size());
+    for (const auto& [id, summary] : inputs.callees) {
+        out.fields(id, summary);
+        if (effects) out.put(effects->functions.at(id));
+    }
+    std::set<std::uint32_t> signatures;
+    for (const auto& value : inputs.body.values)
+        if (value.call_signature) signatures.insert(value.call_signature->value);
+    out.number(signatures.size());
+    for (auto id : signatures) {
+        const auto& signature = hir.type({id}).function;
+        out.fields(id, signature.has_value());
+        if (signature) parameter_locations(out, signature->parameters);
+    }
+    // A label contributes its owner's identity and position in the label
+    // table. Address constants also carry typed entity IDs.
+    std::set<std::uint32_t> functions, labels;
+    while (functions.size() != out.functions.size() || labels.size() != out.labels.size()) {
+        for (auto id : out.functions)
+            if (functions.insert(id).second) function_facts(out, hir.function({id}));
+        for (auto id : out.labels) {
+            if (!labels.insert(id).second) continue;
+            const auto& l = hir.labels.at(id);
+            out.fields(l.id, l.owner, l.link_symbol, l.is_global, l.address_taken, l.definition != nullptr);
+        }
+    }
+    for (auto id : out.objects) {
+        const auto& o = hir.object({id});
+        out.fields(o.id, o.source_unit, o.unit_index, o.link_symbol, o.linkage,
+                   o.type, o.section, o.table_entry, o.minimum_alignment, o.visibility, o.weak,
+                   o.alias_target, o.weakref_target, o.fixed_address, o.is_thread_local, o.tls_model,
+                   o.literal, o.data_base, o.discarded, o.provides_storage, o.definition != nullptr);
+        if (effects) out.put(static_cast<bool>(effects->named_objects.at(id)));
+    }
+    return {std::move(out.bytes), std::move(out.functions), std::move(out.objects)};
+}
+
+std::optional<FunctionResult> FunctionCache::read(std::string_view key, hir::FunctionId id) const {
+    auto bytes = load(directory_ / std::to_string(checksum(key)));
+    if (!bytes) return {};
+    Reader file(*bytes);
+    if (file.string() != key) return {};
+    const auto payload = file.string();
+    const auto hash = file.number();
+    if (!payload || !hash || !file.empty() || checksum(*payload) != *hash) return {};
+    Reader in(*payload);
+    const auto text = in.string();
+    const auto stack = in.number(), dynamic = in.number(), summarized = in.number();
+    if (!text || !stack || !dynamic || *dynamic > 1 || !summarized || *summarized > 1) return {};
+    FunctionResult result{{id, std::string(*text), {*stack, *dynamic != 0}}, {}, {}};
+    if (*summarized) {
+        const auto count = in.number();
+        if (!count || *count > 256) return {};
+        auto& summary = result.summary.emplace();
+        for (std::uint64_t i = 0; i < *count; ++i) {
+            const auto reg = in.number();
+            if (!reg || *reg > UINT32_MAX) return {};
+            summary.clobbers.push_back({static_cast<std::uint32_t>(*reg)});
+        }
+        const auto kept = in.number();
+        if (!kept || *kept > UINT16_MAX) return {};
+        summary.kept_bits = static_cast<std::uint16_t>(*kept);
+    }
+    const auto private_layout = in.number(), kept_count = in.number();
+    if (!private_layout || *private_layout > 1 || !kept_count || *kept_count > 256) return {};
+    result.interface.private_layout = *private_layout != 0;
+    for (std::uint64_t i = 0; i < *kept_count; ++i) {
+        auto name = in.string();
+        if (!name) return {};
+        result.interface.kept.emplace_back(*name);
+    }
+    if (!in.empty()) return {};
+    return result;
+}
+
+void FunctionCache::store(std::string_view key, const FunctionResult& result) const {
+    Encoder payload;
+    payload.fields(result.assembly.text, result.assembly.stack.bytes,
+                   result.assembly.stack.dynamic, result.summary,
+                   result.interface.private_layout, result.interface.kept);
+    Encoder record;
+    record.fields(key, payload.bytes, checksum(payload.bytes));
+    Staging staging(directory_);
+    if (staging.path.empty() || !write(staging.path / "record", record.bytes)) return;
+    std::error_code error;
+    std::filesystem::rename(staging.path / "record", directory_ / std::to_string(checksum(key)), error);
+}
+
+} // namespace cross::mips::detail

@@ -15,6 +15,7 @@
 #include <optional>
 #include <string>
 
+namespace cross { class TargetBackend; }
 namespace cross::native {
 class DebugInfo;
 }
@@ -71,6 +72,10 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
                                                      const hir::Function& callee,
                                                      const Subtarget& subtarget,
                                                      const CompilerOptions& options);
+
+[[nodiscard]] std::optional<mir::ManagedAssembly> incremental_managed_assembly(
+    const TargetBackend&, mir::ManagedModule&, hir::Module&, const Subtarget&,
+    const CompilerOptions&, native::DebugInfo&, Diagnostics&);
 
 [[nodiscard]] machine::Module lower_managed_machine(
     const mir::ManagedModule& managed, const hir::Module& hir_module,

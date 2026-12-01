@@ -10,15 +10,12 @@
 
 namespace cross::native {
 
-namespace {
-
-mir::ManagedAssembly select_and_emit(
-    const TargetBackend& backend, mir::ManagedModule& managed_module,
-    hir::Module& hir_module, const Subtarget& subtarget,
+mir::ManagedAssembly finish_machine_pipeline(
+    machine::Module module,
+    const TargetBackend& backend, const mir::ManagedModule& managed_module,
+    const hir::Module& hir_module, const Subtarget& subtarget,
     const CompilerOptions& options, DebugInfo& debug,
     Diagnostics& diagnostics) {
-    auto module = backend.lower_machine(
-        managed_module, hir_module, subtarget, options, diagnostics);
     if (diagnostics.errors() != 0 || !machine::verify(module, diagnostics)) {
         return {};
     }
@@ -40,7 +37,6 @@ mir::ManagedAssembly select_and_emit(
         diagnostics);
 }
 
-} // namespace
 
 mir::ManagedAssembly run_machine_pipeline(
     const TargetBackend& backend, mir::ManagedModule& managed_module,
@@ -48,8 +44,17 @@ mir::ManagedAssembly run_machine_pipeline(
     const CompilerOptions& options, DebugInfo& debug, Diagnostics& diagnostics) {
     DiagnosticBuffer buffer;
     Diagnostics selection(diagnostics, buffer);
-    auto assembly = select_and_emit(backend, managed_module, hir_module, subtarget,
-                                    options, debug, selection);
+    if (options.whole_program && options.function_sections &&
+        !resolved_text(options, "f.incremental-cache").empty()) {
+        if (auto result = backend.incremental_assembly(managed_module, hir_module, subtarget,
+                                                       options, debug, selection)) {
+            buffer.replay(diagnostics, DiagnosticBuffer::Errors::OncePerLocation);
+            return std::move(*result);
+        }
+    }
+    auto module = backend.lower_machine(managed_module, hir_module, subtarget, options, selection);
+    auto assembly = finish_machine_pipeline(std::move(module), backend, managed_module, hir_module,
+                                            subtarget, options, debug, selection);
     buffer.replay(diagnostics, DiagnosticBuffer::Errors::OncePerLocation);
     return assembly;
 }

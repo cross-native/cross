@@ -10,6 +10,7 @@ class Subtarget;
 class TargetBackend;
 struct CompilerOptions;
 
+namespace machine { struct Module; }
 namespace hir {
 class Module;
 }
@@ -20,6 +21,14 @@ struct ManagedModule;
 namespace native {
 
 class DebugInfo;
+
+// Verification failures are fatal even in a speculative size observation.
+struct CacheVerificationFailure { std::string function; };
+
+mir::ManagedAssembly finish_machine_pipeline(
+    machine::Module module, const TargetBackend& backend, const mir::ManagedModule& managed_module,
+    const hir::Module& hir_module, const Subtarget& subtarget, const CompilerOptions& options,
+    DebugInfo& debug, Diagnostics& diagnostics);
 
 // Architecture-independent production path. A target supplies selection,
 // legality, allocation policy, and assembly printing through TargetBackend;

@@ -553,6 +553,12 @@ public:
         return diagnostics.errors() == 0;
     }
 
+    std::optional<mir::ManagedAssembly> incremental_assembly(
+        mir::ManagedModule& managed, hir::Module& hir, const Subtarget& subtarget,
+        const CompilerOptions& options, native::DebugInfo& debug, Diagnostics& diagnostics) const override {
+        return incremental_managed_assembly(*this, managed, hir, subtarget, options, debug, diagnostics);
+    }
+
     machine::Module lower_machine(
         const mir::ManagedModule& managed_module,
         const hir::Module& hir_module, const Subtarget& subtarget,

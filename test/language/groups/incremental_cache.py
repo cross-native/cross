@@ -1,0 +1,157 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Exercise persistent MIPS function fragments, job order, fit and invalidation."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+cc, output = sys.argv[1:]
+if not Path("/proc/self/exe").is_file():
+    sys.exit(77)
+work = Path(output)
+work.mkdir(parents=True, exist_ok=True)
+with tempfile.TemporaryDirectory(dir=work) as tmp:
+    path = Path(tmp)
+    source = path / "unit.x"
+    cache = path / "cache"
+    original = """[[noinline]] static u32 adjust(in u32 x) { return x + 3u32; }
+[[export]] global u32 first(in u32 x) { return adjust(x) + 5u32; }
+[[export]] global u32 second(in u32 x) { return x ^ 7u32; }
+"""
+    source.write_text(original)
+    flags = ["-mprofile=vr4300-o32", "-O2", "-fwhole-program", "-ffunction-sections",
+             "-fno-eval-calls", "-fstack-usage"]
+
+    def build(jobs, enabled, verify=True, extra=(), *, assembly=False):
+        output = "unit.s" if assembly else "unit.o"
+        args = [cc, *flags, "-S" if assembly else "-c", f"-j{jobs}", *extra]
+        if enabled:
+            args.append(f"-fincremental-cache={cache}")
+        stats = path / "stats"
+        stats.write_text("")
+        produced = subprocess.run(
+            [*args, source.name, "-o", output], cwd=path, capture_output=True,
+            text=True, env={**os.environ, "CROSS_INCREMENTAL_CACHE_STATS": str(stats),
+                           "CROSS_VERIFY_INCREMENTAL_CACHE": str(int(verify))})
+        assert produced.returncode == 0, produced.stderr
+        counts = [tuple(map(int, line.split())) for line in stats.read_text().splitlines()]
+        assert all(checked == (hits if verify else 0) for hits, _, checked in counts)
+        return ((path / output).read_bytes(), (path / "unit.su").read_bytes(),
+                produced.stdout, produced.stderr), [
+            (hits, misses) for hits, misses, _ in counts]
+
+    clean, _ = build(1, False)
+    cold, counts = build(1, True)
+    assert cold == clean and counts == [(0, 3)], counts
+    verify_modes = (True,) if os.environ.get("CROSS_VERIFY_INCREMENTAL_CACHE") == "1" else (True, False)
+    for verify in verify_modes:
+        warm, counts = build(8, True, verify)
+        assert warm == clean and counts == [(3, 0)], counts
+    source.write_text(original.replace("3u32", "4u32"))
+    clean, _ = build(8, False)
+    edited, counts = build(8, True)
+    assert edited == clean and counts == [(2, 1)], counts
+    for extra in (["-finline-group-growth=120"], ["-fno-delayed-branch"], ["-g"]):
+        clean, _ = build(1, False, extra=extra)
+        actual, _ = build(8, True, extra=extra)
+        assert actual == clean, extra
+    # A warm entry from ordinary emission also supplies the allocator's part
+    # of the interface listing. The middle end supplies the current constants.
+    listed, _ = build(1, False, extra=["--print-call-interfaces", "--print-inlining"])
+    assert "call-interface\t" in listed[3]
+    actual, counts = build(8, True, extra=["--print-call-interfaces", "--print-inlining"])
+    assert actual == listed and counts == [(3, 0)], counts
+
+    # A different allocated clobber set invalidates the direct caller even
+    # when its MIR, source coordinates and private interface stay the same.
+    def change_leaf(expression):
+        source.write_text(
+            "[[noinline, runtime_only]] static u32 leaf(in u32 a,in const u32 *p) { return "
+            + expression.ljust(110) + "; }\n"
+            "[[export]] global u32 caller(in u32 a, in const u32 *p) { "
+            "return (a+4u32) * (leaf(a,p)+p[0]); }\n"
+            "[[export]] global u32 sibling(in u32 a) { return a + 1u32; }\n")
+
+    for expression, expected in [("a + p[0]", (0, 3)),
+                                 ("((a + p[0]) * (p[1] ^ a)) + (p[2] ^ p[3])", (1, 2))]:
+        change_leaf(expression)
+        clean, _ = build(1, False, extra=["-fno-ipa-modref"])
+        actual, counts = build(8, True, extra=["-fno-ipa-modref"])
+        assert actual == clean and counts == [expected], counts
+
+    def check_layout_change(before, after, *, extra=()):
+        assert len(before) == len(after)
+        for contents in (before, after):
+            source.write_text(contents)
+            clean, _ = build(1, False, extra=extra)
+            cold, counts = build(8, True, extra=extra)
+            assert cold == clean and counts == [(0, 1)], counts
+            warm, counts = build(8, True, extra=extra)
+            assert warm == clean and counts == [(1, 0)], counts
+
+    scalar = """typedef u32 Storage [[byte_order("big")]]   ;
+[[export]] global u32 load_scalar(in volatile Storage *p) { return *p; }
+"""
+    check_layout_change(scalar, scalar.replace('"big")]]   ', '"little")]]'))
+    record = """struct Header { u32 word; };
+struct Packet [[byte_order("big")]]    { struct Header header; };
+[[export]] global u32 load_word(in volatile struct Packet *p) { return p->header.word; }
+"""
+    check_layout_change(record, record.replace('"big")]]    ', '"little")]] '))
+    pointer = """typedef u32 [[address_space("flat32")]] *Storage;
+[[export]] global u32 *lift(in Storage p) { return p; }
+"""
+    named_space = '[[address_space("flat32")]]'
+    check_layout_change(pointer, pointer.replace(named_space, " " * len(named_space)),
+                        extra=["-mprofile=vr4300-x64"])
+
+    # Keep the link name and source coordinates fixed. Only the driver's
+    # source-name table changes on the rename and on the flag toggle.
+    original_name = ('[[export, link_name("entry_symbol")]] global u32 source_before(in u32 x) '
+                     '{ return x + 5u32; }\n')
+    source.write_text(original_name)
+    clean, _ = build(1, False, assembly=True)
+    before, counts = build(8, True, assembly=True)
+    assert before == clean and counts == [(0, 1)], counts
+    source.write_text(original_name.replace("source_before", "source_edited"))
+    clean, _ = build(1, False, assembly=True)
+    after, counts = build(8, True, assembly=True)
+    assert after == clean and counts == [(1, 0)], counts
+    marker = b".section .cross.names,"
+    before_text, before_table = before[0].split(marker)
+    after_text, after_table = after[0].split(marker)
+    assert before_text == after_text and before[1:] == after[1:]
+    assert b'"source_before"' in before_table and b'"source_edited"' in after_table
+    flag = ["-fno-emit-source-names"]
+    clean, _ = build(1, False, extra=flag, assembly=True)
+    disabled, counts = build(8, True, extra=flag, assembly=True)
+    assert disabled == clean and counts == [(1, 0)] and disabled[0] == after_text, counts
+
+    flag = ["-fprofile-sample-capture"]
+    clean, _ = build(1, False, extra=flag, assembly=True)
+    actual, counts = build(8, True, extra=flag, assembly=True)
+    assert actual == clean and not counts and b".debug_cross_probes" in actual[0], counts
+
+    # Replacing a model at the same path can change a space's base or width.
+    # User models take the ordinary path, including repeated builds.
+    model = path / "spaces.xm"
+    source.write_text(pointer.replace('"flat32"', '"test_space"'))
+    extra = [f"--model={model}", "-mprofile=vr4300-x64"]
+    previous = None
+    for base, width in ((4096, 32), (8192, 32), (8192, 16)):
+        model.write_text(f'address_space "test_space" {{ bits = {width}; base = {base}; }}\n')
+        clean, _ = build(1, False, extra=extra)
+        assert previous is None or clean[0] != previous[0], (base, width)
+        for _ in range(2):
+            actual, counts = build(8, True, extra=extra)
+            assert actual == clean and not counts, (base, width, counts)
+        previous = clean
+
+    source.write_text(original)
+    for target in ("x86_64-unknown-linux-gnu", "aarch64-none-elf"):
+        flags = ["-target", target, "-O2", "-fwhole-program", "-ffunction-sections", "-fstack-usage"]
+        clean, _ = build(1, False)
+        actual, counts = build(8, True)
+        assert actual == clean and not counts, target

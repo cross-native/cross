@@ -196,6 +196,22 @@ private calls and pointer cells preserve the object. See
 [the whole-program rules](spec.md#whole-program-linkage) for all exceptions.
 `-fno-whole-program` is the default.
 
+With `-fwhole-program -ffunction-sections`, `-fincremental-cache=DIR`
+lets the native compiler reuse eligible function results across builds.
+Use a directory owned by the build user. The default is off. On Linux,
+the MIPS ELF back end can reuse independently emitted managed functions
+with shipped models. User models, debug information, sample probe maps,
+shared section state and position-independent layout use ordinary
+compilation. The compiler checks each function's current inputs,
+including its callees' allocated register summaries. Hits also supply
+stack usage and the allocated registers in call-interface reports. A
+missing, incompatible or unreadable entry triggers normal compilation.
+The largest savings come with the inlining budget, whose size trials
+can reuse the same function result.
+The budget runs the same search with the cache enabled. Unbudgeted
+parallel rebuilds can take longer with the cache. Remove the directory
+between builds to reclaim its space.
+
 ### Scripts
 
 Without `-S`, `-c`, `-E`, or `-o FILE`, `cc` analyzes its inputs, runs their

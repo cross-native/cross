@@ -3,6 +3,10 @@
 
 #include "target/mips/native_backend.hpp"
 
+#include "backend/native/machine_pipeline.hpp"
+#include "target/backend.hpp"
+#include "target/mips/function_cache.hpp"
+
 #include "backend/native/function_jobs.hpp"
 #include "backend/native/call_interfaces.hpp"
 #include "backend/native/debug_info.hpp"
@@ -35,6 +39,7 @@
 #include <charconv>
 #include <cstdint>
 #include <functional>
+#include <fstream>
 #include <iomanip>
 #include <initializer_list>
 #include <iterator>
@@ -2805,9 +2810,20 @@ void select_registry_fields(machine::Instruction& value, const ModelInstruction&
     }
 }
 
-struct PrivateCallSummary {
-    std::vector<machine::PhysicalRegisterId> clobbers;
-    std::uint16_t kept_bits{};
+void publish_interface(const AllocatedInterface& allocated, native::CallInterface& entry) {
+    entry.fallback = "base-layout";
+    entry.private_layout = allocated.private_layout || !entry.constants.empty();
+    entry.kept.insert(entry.kept.end(), allocated.kept.begin(), allocated.kept.end());
+}
+
+struct UnmodeledCacheRead {};
+
+struct CachedJobs {
+    const TargetBackend& backend;
+    const FunctionCache& cache;
+    native::DebugInfo& debug;
+    std::vector<FunctionResult> functions;
+    std::vector<unsigned char> hits;
 };
 
 struct LoweringGroup {
@@ -2842,7 +2858,8 @@ public:
         schedule_allocated_instructions(function, &plan);
     }
 
-    machine::Module run(const std::unordered_set<std::uint32_t>& branch_bases) {
+    machine::Module run(const std::unordered_set<std::uint32_t>& branch_bases,
+                        CachedJobs* cached = nullptr) {
         const auto count = managed_.functions.size();
         LoweringGroup group;
         group.positions.resize(hir_.functions.size(), count);
@@ -2896,7 +2913,7 @@ public:
         native::FunctionJobs work(order);
         for (std::size_t rank = 0; rank < count; ++rank)
             group.ranks[managed_.functions[order[rank]].source.value] = rank;
-        if (options_.call_interfaces) {
+        if (!cached && options_.call_interfaces) {
             for (const auto& function : managed_.functions)
                 options_.call_interfaces->functions.try_emplace(function.source.value);
         }
@@ -2909,6 +2926,14 @@ public:
                     if (callee != count) work.depend(index, callee);
                 }
             }
+        }
+
+        if (cached) {
+            work.run(jobs, diagnostics_, [&](std::size_t index, Diagnostics& local) {
+                cached_function(index, group, *cached, local);
+            });
+            group_ = nullptr;
+            return {};
         }
 
         std::vector<machine::Function> lowered(count);
@@ -2951,7 +2976,80 @@ public:
     }
 
 private:
+    void cached_function(std::size_t index, LoweringGroup& group, CachedJobs& jobs, Diagnostics& local) {
+        const auto& body = managed_.functions[index];
+        const auto id = body.source.value;
+        FunctionInputs inputs{body, hir_, subtarget_, options_,
+                              group.effects ? &*group.effects : nullptr, group.called.contains(id),
+                              mir::sample_block_counts(managed_, body, hir_), {}};
+        for (const auto& v : body.values) {
+            if (v.kind != mir::ValueKind::Call || !v.callee) continue;
+            const auto callee = v.callee->value;
+            auto [at, inserted] = inputs.callees.try_emplace(callee);
+            if (inserted && group.ranks[callee] < group.ranks[id] &&
+                private_clobbers(hir_.function(*v.callee)))
+                at->second = group.summaries[callee];
+        }
+        const auto key = jobs.cache.key(inputs);
+        auto previous = jobs.cache.read(key.bytes, body.source);
+        jobs.hits[index] = previous.has_value();
+        if (previous && !jobs.cache.verify()) {
+            group.summaries[id] = previous->summary;
+            jobs.functions[index] = std::move(*previous);
+            return;
+        }
+
+        hir::EntityReads reads{key.functions, key.objects};
+        struct ReadScope {
+            hir::EntityReads* outer;
+            ~ReadScope() { hir::EntityReads::active = outer; }
+        } scope{std::exchange(hir::EntityReads::active, &reads)};
+        DiagnosticBuffer messages;
+        Diagnostics fresh(local, messages);
+        // Only this body is visible to frame planning and bound scheduling.
+        mir::ManagedModule single;
+        single.functions.push_back(body);
+        single.definitions.insert(id);
+        FunctionPlan plan(subtarget_);
+        FunctionPlanner planner(single, inputs.hir, inputs.target, inputs.options, fresh, plan);
+        MachineLowerer worker(single, inputs.hir, inputs.target, inputs.options, fresh,
+            [&](machine::Function& function) { return planner.lower_frame(function); });
+        worker.inputs_ = &inputs;
+        auto function = worker.lower_function(single.functions.front());
+        group.summaries[id] = worker.summary_;
+        if (fresh.errors()) { messages.replay(local); return; }
+        FunctionPlan pinned(subtarget_);
+        FunctionPlanner(single, inputs.hir, inputs.target, inputs.options, fresh, pinned)
+            .select_final_frames_and_calls(function);
+        machine::Module module;
+        module.functions.push_back(std::move(function));
+        auto assembly = native::finish_machine_pipeline(std::move(module), jobs.backend,
+            single, inputs.hir, inputs.target, inputs.options, jobs.debug, fresh);
+        messages.replay(local);
+        if (fresh.errors()) return;
+        if (assembly.functions.size() != 1 || reads.outside) throw UnmodeledCacheRead{};
+        FunctionResult result{std::move(assembly.functions.front()), std::move(worker.summary_),
+                              std::move(worker.allocated_interface_)};
+        if (previous) {
+            if (result.assembly.text != previous->assembly.text ||
+                result.assembly.stack.bytes != previous->assembly.stack.bytes ||
+                result.assembly.stack.dynamic != previous->assembly.stack.dynamic ||
+                result.summary != previous->summary || result.interface != previous->interface) {
+                throw native::CacheVerificationFailure{hir_.function(body.source).link_symbol};
+            }
+            result = std::move(*previous);
+        } else if (messages.empty()) {
+            jobs.cache.store(key.bytes, result);
+        }
+        jobs.functions[index] = std::move(result);
+    }
+
     const PrivateCallSummary* earlier_summary(const hir::Function& callee) const {
+        if (inputs_) {
+            const auto entry = inputs_->callees.find(callee.id.value);
+            if (entry == inputs_->callees.end()) throw UnmodeledCacheRead{};
+            return entry->second ? &*entry->second : nullptr;
+        }
         if (!private_clobbers(callee) ||
             group_->ranks[callee.id.value] >= group_->ranks[source_->source.value]) return nullptr;
         const auto& summary = group_->summaries[callee.id.value];
@@ -7124,12 +7222,12 @@ private:
         const auto floating_forms = select_floating_forms(source);
         const mir::AccessAnalysis accesses(
             source, hir_, subtarget_.target(),
-            group_->effects ? &*group_->effects : nullptr,
+            inputs_ ? inputs_->effects : (group_->effects ? &*group_->effects : nullptr),
             machine::frame_slot_alias_roots(current_, source.slots.size()));
         const bool combine_frame = options_.combine_addresses && !naked_;
         const auto indexed = combine_frame && options_.delayed_branch
             ? accesses.indexed_frame_slots() : std::vector<bool>{};
-        const auto counts = mir::sample_block_counts(managed_, source, hir_);
+        const auto counts = inputs_ ? inputs_->counts : mir::sample_block_counts(managed_, source, hir_);
         for (const auto& block : source.blocks) {
             block_cells_.clear();
             machine::Block target;
@@ -9067,7 +9165,7 @@ private:
         // A function whose callers read its exact clobbers may write only
         // the registers it already writes, and the scratches.
         const bool exact =
-            private_clobbers(entity) && group_ && group_->called.contains(entity.id.value);
+            private_clobbers(entity) && (inputs_ ? inputs_->called : group_ && group_->called.contains(entity.id.value));
         const auto written = exact ? clobbered_registers(function, true)
                                    : std::unordered_set<std::uint32_t>{};
         const auto& saved = function.callee_saved_registers;
@@ -19836,7 +19934,7 @@ private:
         // leaves unchanged (-fipa-ra), it takes only registers that it
         // changes anyway, as -fspill-to-registers does.
         const bool exact =
-            private_clobbers(entity) && group_ && group_->called.contains(entity.id.value);
+            private_clobbers(entity) && (inputs_ ? inputs_->called : group_ && group_->called.contains(entity.id.value));
         const auto changed = exact ? clobbered_registers(function, true)
                                    : std::unordered_set<std::uint32_t>{};
         state.preserved = native::DenseSet(units);
@@ -23670,18 +23768,15 @@ private:
             subtarget_.has_feature(Feature::Mips3);
     }
 
-    void list_call_interface(const machine::Function& function) const {
+    AllocatedInterface allocated_interface(
+        const machine::Function& function, const std::optional<PrivateCallSummary>& summary) const {
         const auto& entity = hir_.function(function.source);
-        auto& entry = options_.call_interfaces->functions.at(entity.id.value);
         const auto* base = abi_model(entity.abi);
         const auto* chosen = abi_model(function.abi);
-        entry.fallback = "base-layout";
-        entry.private_layout = chosen != base || entity.dynamic_registers.has_value() ||
-                               !entry.constants.empty();
-        const auto& summary = group_->summaries[entity.id.value];
-        if (!summary) return;
+        AllocatedInterface result{chosen != base || entity.dynamic_registers.has_value(), {}};
+        if (!summary) return result;
         const auto layout = classify_function_interface(entity, *chosen);
-        if (!layout) return;
+        if (!layout) return result;
         const auto file = register_file(function);
         const auto fixed = native::call_preservation(file, subtarget_.target(), *base,
             pic_ != PicModel::None, physical_register_id);
@@ -23703,9 +23798,10 @@ private:
             const unsigned bits = floating || keeps_whole(name, hir_.address_bits == 32)
                 ? unit.bits : kept_bits;
             if (bits > fixed.preserved_bits[id.value])
-                entry.kept.push_back(std::string(name) +
+                result.kept.push_back(std::string(name) +
                     (bits < unit.bits ? "/" + std::to_string(bits) : ""));
         }
+        return result;
     }
 
     void record_private_clobbers(const machine::Function& function) {
@@ -23720,7 +23816,7 @@ private:
                      machine::PhysicalRegisterId right) {
                       return left.value < right.value;
                   });
-        group_->summaries[entity.id.value] = PrivateCallSummary{
+        (inputs_ ? summary_ : group_->summaries[entity.id.value]) = PrivateCallSummary{
             std::move(summary), private_kept_bits(function)};
     }
 
@@ -24171,7 +24267,12 @@ private:
         odd_fpr_colors_ = permits_odd_fpr_colors(current_);
         current_.frame.elide_incoming_saves = elide_noreturn_saves(entity) && !machine::may_return(current_);
         optimize_machine_function(entry_copies);
-        if (options_.call_interfaces) list_call_interface(current_);
+        if (inputs_) {
+            allocated_interface_ = allocated_interface(current_, summary_);
+        } else if (options_.call_interfaces) {
+            publish_interface(allocated_interface(current_, group_->summaries[entity.id.value]),
+                              options_.call_interfaces->functions.at(entity.id.value));
+        }
         return std::move(current_);
     }
 
@@ -24256,6 +24357,9 @@ private:
     // Whether the function's operations that may raise a trapped floating
     // exception keep their order (trap_order).
     bool traps_in_place_{};
+    const FunctionInputs* inputs_{};
+    std::optional<PrivateCallSummary> summary_;
+    AllocatedInterface allocated_interface_;
     LoweringGroup* group_{};
     machine::Function current_;
     const mir::ManagedFunction* source_{};
@@ -25466,6 +25570,49 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
         }
     }
     return changed;
+}
+
+std::optional<mir::ManagedAssembly> incremental_managed_assembly(
+    const TargetBackend& backend, mir::ManagedModule& managed, hir::Module& hir,
+    const Subtarget& subtarget, const CompilerOptions& options, native::DebugInfo& debug,
+    Diagnostics& diagnostics) {
+    // Sample probe emission consults descriptors and profile identity for the group.
+    if (subtarget.object_format() != ObjectFormat::Elf || debug.active() ||
+        options.group_sections || !options.print_machine_after.empty() ||
+        !options.model_files.empty() || !managed.probe_functions.empty() ||
+        subtarget.lacks_instructions() ||
+        pic_model(subtarget, options) != PicModel::None ||
+        std::ranges::any_of(managed.functions, [&](const auto& f) {
+            return hir.function(f.source).section ||
+                (f.interface_registers && f.interface_registers != interface_registers) ||
+                std::ranges::any_of(f.values, [](const auto& v) { return v.patch_sink.has_value(); });
+        })) return {};
+    FunctionCache cache(hir, subtarget, options);
+    if (!cache.active()) return {};
+    CachedJobs jobs{backend, cache, debug, std::vector<FunctionResult>(managed.functions.size()),
+                    std::vector<unsigned char>(managed.functions.size())};
+    DiagnosticBuffer buffer;
+    Diagnostics local(diagnostics, buffer);
+    try {
+        MachineLowerer(managed, hir, subtarget, options, local, {}).run({}, &jobs);
+    } catch (const UnmodeledCacheRead&) {
+        return {};
+    }
+    // The ordinary pipeline determines the order and suppression of messages.
+    if (!buffer.empty()) return {};
+    machine::Module empty;
+    auto result = emit_managed_machine_assembly(empty, managed, hir, subtarget, options, diagnostics);
+    for (auto& f : jobs.functions) {
+        if (options.call_interfaces)
+            publish_interface(f.interface, options.call_interfaces->functions[f.assembly.function.value]);
+        result.functions.push_back(std::move(f.assembly));
+    }
+    if (const auto* path = std::getenv("CROSS_INCREMENTAL_CACHE_STATS")) {
+        const auto hits = static_cast<std::size_t>(std::ranges::count(jobs.hits, 1));
+        std::ofstream(path, std::ios::app) << hits << ' ' << jobs.hits.size() - hits << ' '
+                                           << (cache.verify() ? hits : 0) << '\n';
+    }
+    return result;
 }
 
 machine::Module lower_managed_machine(

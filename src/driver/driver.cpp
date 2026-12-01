@@ -12,6 +12,7 @@
 #endif
 #include "backend/native/data_emitter.hpp"
 #include "backend/native/call_interfaces.hpp"
+#include "backend/native/machine_pipeline.hpp"
 #include "backend/native/debug_info.hpp"
 #include "backend/native/stack_usage.hpp"
 #include "common/code_address.hpp"
@@ -2604,7 +2605,13 @@ int cpp_main(int argc, char** argv) {
 int cc_main(int argc, char** argv) {
     Diagnostics diagnostics(std::cerr);
     CompilerOptions options;
-    const int status = run_cc(argc, argv, diagnostics, options);
+    int status;
+    try {
+        status = run_cc(argc, argv, diagnostics, options);
+    } catch (const native::CacheVerificationFailure& failure) {
+        diagnostics.command_error("incremental cache verification failed for " + failure.function);
+        return 1;
+    }
     report_warning_summary(options, diagnostics);
     return status;
 }

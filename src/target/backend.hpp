@@ -88,6 +88,10 @@ public:
         const Subtarget& subtarget, const CompilerOptions& options,
         native::DebugInfo& debug, Diagnostics& diagnostics) const;
 
+    virtual std::optional<mir::ManagedAssembly> incremental_assembly(
+        mir::ManagedModule&, hir::Module&, const Subtarget&, const CompilerOptions&,
+        native::DebugInfo&, Diagnostics&) const { return std::nullopt; }
+
     [[nodiscard]] virtual machine::Module lower_machine(
         const mir::ManagedModule& managed_module,
         const hir::Module& hir_module, const Subtarget& subtarget,

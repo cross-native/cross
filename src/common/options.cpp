@@ -870,6 +870,9 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.whole-program", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::CodeGeneration, false, OptionImplementation::Implemented,
          "internalize global definitions that have no external references"},
+        {"f.incremental-cache", {}, OptionValueKind::Text, std::string(), {}, 0, 0,
+         OptionCategory::CodeGeneration, false, OptionImplementation::Implemented,
+         "directory for reusable whole-program native function results"},
         {"f.whole-program-exports", {}, OptionValueKind::Text, std::string(), {}, 0, 0,
          OptionCategory::CodeGeneration, false, OptionImplementation::Implemented,
          "read link names to preserve under -fwhole-program"},
@@ -1986,6 +1989,7 @@ void print_cc_help() {
   -fwhole-program-exports=FILE
                          preserve the listed link names under -fwhole-program;
                          repeatable, the files' names accumulate
+  -fincremental-cache=DIR reuse eligible whole-program native functions in DIR
   -fmark-cross-object    mark ELF output for ld --print-export-list
   -fno-emit-source-names omit the ELF source-name table
   -fOPTION/-fno-OPTION  set a registered common boolean option

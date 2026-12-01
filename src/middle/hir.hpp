@@ -383,6 +383,15 @@ struct Object {
     const ObjectDecl* definition{};
 };
 
+// A native job can check that every entity lookup was among the facts
+// included in its key. Other jobs on the same module have their own scope.
+struct EntityReads {
+    const std::set<std::uint32_t>& functions;
+    const std::set<std::uint32_t>& objects;
+    bool outside{};
+    static inline thread_local EntityReads* active{};
+};
+
 class Module {
 public:
     [[nodiscard]] const Type& type(TypeId id) const { return types.at(id.value); }
@@ -430,12 +439,16 @@ public:
     [[nodiscard]] std::optional<DefinedRecords> defined_records(TypeId type,
                                                                 const TargetInfo& target) const;
     [[nodiscard]] const Function& function(FunctionId id) const {
+        if (auto* reads = EntityReads::active; reads && !reads->functions.contains(id.value))
+            reads->outside = true;
         return functions.at(id.value);
     }
     [[nodiscard]] Function& function(FunctionId id) { return functions.at(id.value); }
     [[nodiscard]] const Function* function(const FunctionDecl& declaration) const;
     [[nodiscard]] const Object* object(const ObjectDecl& declaration) const;
     [[nodiscard]] const Object& object(ObjectId id) const {
+        if (auto* reads = EntityReads::active; reads && !reads->objects.contains(id.value))
+            reads->outside = true;
         return objects.at(id.value);
     }
     [[nodiscard]] const Label* label(FunctionId function, NameUse name) const;

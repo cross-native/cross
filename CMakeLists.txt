@@ -294,6 +294,7 @@ add_library(cross_native_backend
     src/target/mips/block_layout.cpp
     src/target/mips/delay_slots.cpp
     src/target/mips/frame_selection.cpp
+    src/target/mips/function_cache.cpp
     src/target/mips/function_plan.cpp
     src/target/mips/issued_stream.cpp
     src/target/mips/machine_description.cpp
@@ -17228,6 +17229,12 @@ if(BUILD_TESTING)
         set_tests_properties(cross_parallel_codegen_${arch} PROPERTIES
             LABELS "check.codegen;arch.${arch};backend.native;feature.groups;feature.driver;feature.object")
     endforeach()
+    add_test(NAME cross_incremental_function_cache_mips
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/language/groups/incremental_cache.py"
+                $<TARGET_FILE:cross_cc> "${CMAKE_CURRENT_BINARY_DIR}/incremental-function-cache")
+    set_tests_properties(cross_incremental_function_cache_mips PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.groups;feature.driver;feature.object"
+        SKIP_RETURN_CODE 77)
     foreach(arch IN ITEMS x86_64 aarch64 mips)
         add_test(NAME cross_whole_program_${arch}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/language/groups/whole_program.py"

@@ -70,6 +70,7 @@ class Diagnostics;
 
 class DiagnosticBuffer {
 public:
+    [[nodiscard]] bool empty() const { return reports_.empty(); }
     enum class Errors { All, OncePerLocation };
     void replay(Diagnostics& diagnostics, Errors errors = Errors::All) const;
 
