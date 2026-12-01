@@ -18941,6 +18941,10 @@ public:
     // Whether the target describes its registers.
     [[nodiscard]] bool modeled() const { return modeled_; }
 
+    [[nodiscard]] unsigned loop_load_interlock(unsigned bank) const {
+        return banks_[bank].loop_load_interlock;
+    }
+
     // The colors of each bank, integer and floating, less its scratch
     // colors; across calls of the ABIs `calls` (an unknown one is null),
     // only those that each of them preserves, less its call scratch colors.
@@ -19852,7 +19856,8 @@ struct LoopPressure {
 
 LoopPressure loop_pressure(const ManagedFunction& function, const RegisterBudget& budget,
                            const BlockLiveness& liveness,
-                           const std::unordered_set<std::uint32_t>& blocks) {
+                           const std::unordered_set<std::uint32_t>& blocks,
+                           std::span<std::array<unsigned, 2>> block_peaks = {}) {
     LoopPressure result;
     const auto count = [&](const std::unordered_set<std::uint32_t>& live,
                            std::array<unsigned, 2>& most) {
@@ -19871,7 +19876,8 @@ LoopPressure loop_pressure(const ManagedFunction& function, const RegisterBudget
         const auto& block = function.blocks[block_id];
         auto live = liveness.live_out[block_id];
         if (block.terminator.value) live.insert(block.terminator.value->value);
-        count(live, result.peak);
+        std::array<unsigned, 2> peak{};
+        count(live, peak);
         for (auto id = block.values.rbegin(); id != block.values.rend(); ++id) {
             const auto& value = function.values[id->value];
             live.erase(id->value);
@@ -19884,8 +19890,12 @@ LoopPressure loop_pressure(const ManagedFunction& function, const RegisterBudget
             for (const auto& argument : value.call_arguments) {
                 if (argument.value) live.insert(argument.value->value);
             }
-            count(live, result.peak);
+            count(live, peak);
         }
+        for (unsigned bank = 0; bank < peak.size(); ++bank) {
+            result.peak[bank] = std::max(result.peak[bank], peak[bank]);
+        }
+        if (!block_peaks.empty()) block_peaks[block_id] = peak;
     }
     return result;
 }
@@ -20209,6 +20219,7 @@ void append_to_preheader(ManagedFunction& function, BlockId block_id,
 // and the invariants that are about as cheap to compute again as to reload
 // leave only while they fit. Returns whether the CFG changed.
 bool move_loop_invariants(ManagedFunction& function,
+                          const ManagedModule& module,
                           const hir::Module& hir_module,
                           const Subtarget& subtarget,
                           const CompilerOptions& options,
@@ -20365,11 +20376,18 @@ bool move_loop_invariants(ManagedFunction& function,
                 capacity[bank] += capacity[bank] * balance / 100U;
                 preserved[bank] += preserved[bank] * balance / 100U;
             }
+            const bool price_interlocks =
+                !loads.empty() &&
+                (budget->loop_load_interlock(0) != 0 || budget->loop_load_interlock(1) != 0);
+            const auto samples = price_interlocks
+                ? sample_block_counts(module, function, hir_module)
+                : std::vector<sample::BlockCount>{};
+            std::vector<std::array<unsigned, 2>> block_peaks(samples.size());
             const auto [peak, across] =
-                loop_pressure(function, *budget, *liveness, loop.blocks);
+                loop_pressure(function, *budget, *liveness, loop.blocks, block_peaks);
             // A moved value that the loop still reads is live at each of
             // its points.
-            const auto fits = [&](const std::unordered_set<std::uint32_t>& set) {
+            const auto registers_added = [&](const std::unordered_set<std::uint32_t>& set) {
                 std::array<unsigned, 2> added{};
                 for (const auto id : set) {
                     const auto& reads = uses->uses(ValueId{id});
@@ -20383,6 +20401,10 @@ bool move_loop_invariants(ManagedFunction& function,
                         if (units[bank] == 1) ++added[bank];
                     }
                 }
+                return added;
+            };
+            auto accepted = registers_added(required);
+            const auto fits = [&](ValueId root, const std::array<unsigned, 2>& added) {
                 for (unsigned bank = 0; bank < added.size(); ++bank) {
                     if (added[bank] == 0) continue;
                     if (peak[bank] + added[bank] > capacity[bank] ||
@@ -20390,13 +20412,42 @@ bool move_loop_invariants(ManagedFunction& function,
                         return false;
                     }
                 }
+                if (!price_interlocks || !loads.contains(root.value)) return true;
+                const auto bank = budget->weight(root)[1] != 0 ? 1U : 0U;
+                const auto interlock = budget->loop_load_interlock(bank);
+                if (interlock == 0 || added[bank] <= accepted[bank] ||
+                    peak[bank] + added[bank] < capacity[bank]) {
+                    return true;
+                }
+
+                // A held value in the last color leaves no room to start
+                // another load early. The hoist saves one load on each
+                // original execution, less the new preheader load. Charge
+                // one interlock at each block that reaches the limit.
+                if (samples.empty()) return false;
+                const auto source = definition_block[root.value]->value;
+                const auto original = samples[source].executions;
+                const auto entered = samples[loop.preheader.value].executions;
+                if (original <= entered) return false;
+                auto saved = original - entered;
+                for (const auto block : loop.blocks) {
+                    if (block_peaks[block][bank] + added[bank] < capacity[bank]) continue;
+                    const auto count = samples[block].executions;
+                    if (count > (saved - 1) / interlock) return false;
+                    saved -= count * interlock;
+                }
                 return true;
             };
             for (const auto id : optional_roots) {
                 roots.push_back(id);
                 auto trial = close(roots);
-                if (fits(trial)) required = std::move(trial);
-                else roots.pop_back();
+                const auto added = registers_added(trial);
+                if (fits(id, added)) {
+                    accepted = added;
+                    required = std::move(trial);
+                } else {
+                    roots.pop_back();
+                }
             }
         }
         std::erase_if(moved, [&](ValueId id) {
@@ -31489,7 +31540,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             [&](ManagedFunction& function,
                 FunctionAnalysisManager& analyses) {
                 return move_loop_invariants(
-                           function, hir_module, subtarget, options,
+                           function, module, hir_module, subtarget, options,
                            analyses.loops().canonical_loops(), group_effects)
                     ? PassResult::changed_cfg()
                     : PassResult::changed_values();
@@ -31655,7 +31706,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             [&](ManagedFunction& function,
                 FunctionAnalysisManager& analyses) {
                 return move_loop_invariants(
-                           function, hir_module, subtarget, options,
+                           function, module, hir_module, subtarget, options,
                            analyses.loops().canonical_loops(), group_effects)
                     ? PassResult::changed_cfg()
                     : PassResult::changed_values();
@@ -31701,7 +31752,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                     return PassResult::unchanged();
                 }
                 if (options.move_loop_invariants &&
-                    move_loop_invariants(function, hir_context, subtarget, options,
+                    move_loop_invariants(function, module, hir_context, subtarget, options,
                                          analyses.loops().canonical_loops(),
                                          group_effects)) {
                     return PassResult::changed_cfg();

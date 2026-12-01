@@ -201,6 +201,35 @@ global struct fspan fspan_values;
     return total;
 }
 
+// The weight can stay in a register for the entire loop.
+[[noinline]] global f32 weight_with_room(in const f32 *values, in u32 count,
+                                       in const f32 *weight) {
+    f32 sum = 0.0f32;
+    for (u32 i = 0; i < count; ++i) sum += values[i] * *weight;
+    return sum;
+}
+
+// Ten distinct recurrences leave little room for a loop-lived weight.
+[[noinline]] global f32 weight_under_pressure(in const f32 *values, in u32 count,
+                                            in const f32 *weight) {
+    f32 sum0 = 0.0f32, sum1 = 1.0f32, sum2 = 2.0f32, sum3 = 3.0f32, sum4 = 4.0f32;
+    f32 sum5 = 5.0f32, sum6 = 6.0f32, sum7 = 7.0f32, sum8 = 8.0f32, sum9 = 9.0f32;
+    for (u32 i = 0; i < count; ++i) {
+        const f32 factor = *weight;
+        sum0 += values[i * 10 + 0] * factor;
+        sum1 += values[i * 10 + 1] * factor;
+        sum2 += values[i * 10 + 2] * factor;
+        sum3 += values[i * 10 + 3] * factor;
+        sum4 += values[i * 10 + 4] * factor;
+        sum5 += values[i * 10 + 5] * factor;
+        sum6 += values[i * 10 + 6] * factor;
+        sum7 += values[i * 10 + 7] * factor;
+        sum8 += values[i * 10 + 8] * factor;
+        sum9 += values[i * 10 + 9] * factor;
+    }
+    return sum0 + sum1 + sum2 + sum3 + sum4 + sum5 + sum6 + sum7 + sum8 + sum9;
+}
+
 [[noinline]] global void fill() {
     for (i32 i = 0; i < 8; i++) {
         items[i].value = i * 3 - 5;
@@ -266,6 +295,13 @@ global u32 test_entry() {
     if ($::runtime(scaled((f32 *)broken, weights, 0)) != 0.0f32) return 30u32;
     if ($::runtime(after_check(3, 1, 10)) != 33 || $::runtime(after_check(0, 9, 10)) != 0)
         return 31u32;
+    f32 values[20];
+    for (u32 i = 0; i < 20u32; ++i) values[i] = (f32)(i + 1u32);
+    f32 weight = 2.0f32;
+    if ($::runtime(weight_with_room(values, 20, &weight)) != 420.0f32) return 32u32;
+    if ($::runtime(weight_under_pressure(values, 2, &weight)) != 465.0f32) return 33u32;
+    if ($::runtime(weight_under_pressure(values, 0, (f32 *)broken)) != 45.0f32)
+        return 34u32;
     return 0u32;
 }
 

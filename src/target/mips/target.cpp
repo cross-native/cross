@@ -88,7 +88,7 @@ std::vector<RegisterEntry> target_registers() {
 }
 
 RegisterPressureModel register_pressure(
-    const Subtarget& subtarget, const CompilerOptions&,
+    const Subtarget& subtarget, const CompilerOptions& options,
     const RegisterPressureQuery& query) {
     using mips::Feature;
     const bool pairs = query.integer_bits > subtarget.integer_register_bits();
@@ -124,6 +124,15 @@ RegisterPressureModel register_pressure(
         const bool fp64 = subtarget.has_feature(Feature::Fp64);
         const bool paired = !fp64 &&
                            !subtarget.has_feature(Feature::SingleFloat);
+        if (options.optimize_for == OptimizationGoal::Speed &&
+            options.register_allocation && options.schedule_insns) {
+            const auto load = subtarget.instruction_cost(
+                query.floating_bits > 32 ? mips::Instruction::Ldc1
+                                         : mips::Instruction::Lwc1);
+            if (load.available && load.latency > load.issue) {
+                floating.loop_load_interlock = load.latency - load.issue;
+            }
+        }
         const bool odd = fp64 && query.floating_bits > 32
             ? mips::odd_double_fprs(subtarget)
             : (!paired || query.floating_bits <= 32) && mips::odd_single_fprs(subtarget);

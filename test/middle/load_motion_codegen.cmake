@@ -154,3 +154,15 @@ expect_loop(mips scaled "\tlwc1\t" 1 "the factor's read stayed in the loop")
 expect_loop(n64 scaled "\tlwc1\t" 2 "the factor's read moved before a trapping multiply")
 expect_loop(n64 reach "\tlwc1\t" 1 "a read before every trapping compare stayed")
 expect_loop(n64_maytrap scaled "\tlwc1\t" 1 "the factor's read stayed in the loop under maytrap")
+
+# Use the third argument's load to distinguish the invariant weight from
+# the input loads and check that the pressured loop still fits without spills.
+compile(mips_pressure -O2 -mprofile=vr4300-o32 -mfix4300 -ffp-contract=off
+        -fno-tree-pre -fno-unroll-loops -fno-peel-loops)
+set(weight_load "\tlwc1\t[^\n]*,0\\(\\$a2\\)")
+expect_loop(mips_pressure weight_with_room "${weight_load}" 0
+            "the invariant weight stayed despite free registers")
+expect_loop(mips_pressure weight_under_pressure "${weight_load}" 1
+            "the weight used the last floating color")
+expect_loop(mips_pressure weight_under_pressure "\\(\\$sp\\)" 0
+            "the loop spills despite keeping the weight local")

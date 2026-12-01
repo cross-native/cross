@@ -831,6 +831,8 @@ struct RegisterPressureBank {
     unsigned scratch_registers{};
     // Headroom kept free where a value crosses calls.
     unsigned call_scratch_registers{};
+    // Cycles of scheduling slack lost when a loop load takes the last color.
+    unsigned loop_load_interlock{};
 };
 
 struct RegisterPressureModel {
