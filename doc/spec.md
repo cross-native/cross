@@ -1086,7 +1086,8 @@ address space:
   the unqualified type, and a store converts back; both remain single accesses
   for volatility, atomicity, and effective type. On a `bool` or 8-bit
   integer typedef the attribute has no effect. A typedef of an enumeration
-  or vector does not accept the attribute.
+  or vector does not accept the attribute. An `f80` object's declared byte
+  order applies to its ten-byte value, which precedes its storage padding.
 - On a record or union, the order applies to every scalar member, bit-field
   container, and nested record or array member whose type declares no order
   of its own, and bit-fields are allocated as the target's ABI for that byte

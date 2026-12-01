@@ -18882,6 +18882,20 @@ if(BUILD_TESTING)
         set_tests_properties(cross_byte_order_x86_64_${byte_order_movbe} PROPERTIES
             LABELS "check.runtime;arch.x86_64;backend.native;feature.byte_order")
     endforeach()
+    if(NOT WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+        foreach(level O0 O2)
+            add_test(NAME cross_byte_order_f80_${level}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/byte_order_f80.x
+                    -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/byte-order-f80-${level}
+                    -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-${level}"
+                    -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+            set_tests_properties(cross_byte_order_f80_${level} PROPERTIES
+                LABELS "check.runtime;arch.x86_64;backend.native;feature.byte_order;feature.floating;opt.${level}")
+        endforeach()
+    endif()
     add_test(NAME cross_byte_order_aarch64
         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
             -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>

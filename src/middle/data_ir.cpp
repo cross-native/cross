@@ -1227,8 +1227,11 @@ bool lower_initializer(Object& result, const hir::Module& module,
         if (value_size >= result.size) {
             if (!lower_scalar_initializer(result, module, entity, expression, subtarget, diagnostics))
                 return false;
-            if (order != native)
-                result.bits = byte_swap(result.bits, result.size * 8);
+            if (order != native) {
+                const auto bits = type.kind == hir::Type::Kind::Builtin && type.builtin == BuiltinType::F80
+                    ? 80U : result.size * 8;
+                result.bits = byte_swap(result.bits, bits);
+            }
             return true;
         }
         // A requested alignment pads the scalar; its value bytes come first.
@@ -1244,7 +1247,9 @@ bool lower_initializer(Object& result, const hir::Module& module,
         if (value.initializer == InitializerKind::Address && value.address)
             result.relocations.push_back({0, value.size, std::move(*value.address)});
         else
-            store_bits(result.bytes, 0, value.size, value.bits, order);
+            store_bits(result.bytes, 0,
+                       type.byte_order && type.kind == hir::Type::Kind::Builtin && type.builtin == BuiltinType::F80
+                           ? 10U : value.size, value.bits, order);
         return true;
     }
     if (expression.kind != Expr::Kind::AggregateInitializer) {
@@ -1391,8 +1396,9 @@ bool lower_initializer(Object& result, const hir::Module& module,
                 store_bits(result.bytes, offset, scalar.size, storage,
                            order);
             } else {
-                store_bits(result.bytes, offset, scalar.size, scalar.bits,
-                           order);
+                const auto bytes = item_type.byte_order && item_type.builtin == BuiltinType::F80
+                    ? 10U : scalar.size;
+                store_bits(result.bytes, offset, bytes, scalar.bits, order);
             }
         } else if (scalar.initializer == InitializerKind::Address &&
                    scalar.address) {

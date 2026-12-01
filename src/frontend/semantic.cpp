@@ -13423,7 +13423,9 @@ private:
             if (explicit_cast && pointer_resolver_ && value.extra().address->kind == AddressConstant::Kind::Absolute &&
                 value.type && value.type->kind == Type::Kind::Pointer && value.type->pointee &&
                 value.type->pointee->kind != Type::Kind::Function && is_integer(type) && bytes &&
-                *bytes * 8 == integer_type(type).bits) {
+                (*bytes * 8 == integer_type(type).bits ||
+                 (model_address_space(value.type->address_space) &&
+                  integer_type(type).bits >= program_.address_bits))) {
                 co_return EvalValue{mask_to(value.extra().address->absolute, integer_type(type).bits), clone_type(type)};
             }
             fail(location, "emitted object addresses cannot be inspected during translation-time evaluation");
@@ -15541,6 +15543,16 @@ private:
     // translation-time sandbox, never by emitted addresses.
     EvaluationTask<std::optional<EvalValue>> compare_addresses_async(const EvalValue& left, const EvalValue& right,
         std::string_view operation, SourceLocation location) {
+        if (left.type && right.type && left.type->kind == Type::Kind::Pointer &&
+            right.type->kind == Type::Kind::Pointer && left.type->address_space != right.type->address_space &&
+            (model_address_space(left.type->address_space) || model_address_space(right.type->address_space))) {
+            const auto common = common_pointer_type(left.type, right.type);
+            if (!common.type) co_return std::nullopt;
+            auto a = co_await convert_async(left, *common.type, location);
+            auto b = co_await convert_async(right, *common.type, location);
+            if (!a || !b) co_return std::nullopt;
+            co_return co_await compare_addresses_async(*a, *b, operation, location);
+        }
         const auto storage = [](const EvalValue& value) {
             return value.extra().meta_pointer && !value.extra().meta_pointer->constant_object;
         };
@@ -15865,15 +15877,17 @@ private:
             !byte_meta_type(access_type) && !pointer.bit_field &&
             !(co_await meta_record_effective_access_async(base, location))) co_return std::nullopt;
         UInt128 result;
+        const auto order = base.type->pointee->byte_order.value_or(program_.evaluation_layout.byte_order);
+        const auto payload = access_type == BuiltinType::F80 && base.type->pointee->byte_order
+            ? 10U : size;
         const auto field_mask = pointer.bit_field
             ? meta_bit_field_mask(*pointer.bit_field) : UInt128{};
         if (pointer.mutable_buffer) {
             for (std::size_t offset = 0; offset < size; ++offset) {
                 const bool f80_padding = access_type == BuiltinType::F80 &&
-                    (base.type->pointee->byte_order.value_or(program_.evaluation_layout.byte_order) == EvaluationByteOrder::Little
-                         ? offset >= size - 10 : offset < size - 10);
-                const auto lane = base.type->pointee->byte_order.value_or(program_.evaluation_layout.byte_order) ==
-                    EvaluationByteOrder::Little ? offset : size - 1 - offset;
+                    (base.type->pointee->byte_order ? offset >= payload :
+                     order == EvaluationByteOrder::Little ? offset >= size - 10 : offset < size - 10);
+                const auto lane = order == EvaluationByteOrder::Little || offset >= payload ? offset : payload - 1 - offset;
                 const auto required = pointer.bit_field
                     ? static_cast<std::uint8_t>(
                         shift_right(field_mask,
@@ -15899,12 +15913,11 @@ private:
                 }
             }
         }
-        for (std::size_t offset = 0; offset < size; ++offset) {
+        for (std::size_t offset = 0; offset < payload; ++offset) {
             const auto raw = pointer.mutable_buffer
                 ? pointer.mutable_buffer->data[*index + offset]
                 : (*pointer.immutable)[*index + offset];
-            const auto lane = base.type->pointee->byte_order.value_or(program_.evaluation_layout.byte_order) ==
-                EvaluationByteOrder::Little ? offset : size - 1 - offset;
+            const auto lane = order == EvaluationByteOrder::Little ? offset : payload - 1 - offset;
             result = bit_or(result, shift_left(
                 UInt128{static_cast<unsigned char>(raw)},
                 static_cast<unsigned>(lane * 8)));
@@ -16638,12 +16651,14 @@ private:
             co_return EvalValue{extract_meta_bit_field(inserted, *pointer),
                              clone_type(pointer->type->pointee)};
         }
+        const auto payload = access_type == BuiltinType::F80 && pointer->type->pointee->byte_order
+            ? 10U : size;
+        const auto order = pointer->type->pointee->byte_order.value_or(program_.evaluation_layout.byte_order);
         for (std::size_t index = 0; index < size; ++index) {
-            const auto lane = pointer->type->pointee->byte_order.value_or(program_.evaluation_layout.byte_order) ==
-                EvaluationByteOrder::Little ? index : size - 1 - index;
+            const auto lane = order == EvaluationByteOrder::Little || index >= payload
+                ? index : payload - 1 - index;
             target.mutable_buffer->data[*offset + index] = static_cast<char>(
-                shift_right(bits,
-                    static_cast<unsigned>(lane * 8)).low & 0xffU);
+                index >= payload ? 0 : shift_right(bits, static_cast<unsigned>(lane * 8)).low & 0xffU);
             target.mutable_buffer->assigned[*offset + index] = 0xffU;
             if (!untyped)
                 target.mutable_buffer->effective_type[*offset + index] =

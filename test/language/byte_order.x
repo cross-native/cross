@@ -45,7 +45,15 @@ global little_f64 sample = -2.5f64;
 
 $::static_assert(compile_time_check(), "translation-time ordered representation");
 
+[[noinline]] global void copy_child(in struct packet *to, in const struct packet *from) {
+    to->child = from->child;
+}
+
 global i32 test_entry() {
+    if (!compile_time_check()) return 10;
+    struct packet second = {{ {0u32, 0u32} }, {0u32}, 0, 0, 0.0f64};
+    copy_child(&second, &header);
+    if (second.child.word[0] != 0x12345678u32) return 11;
     const volatile u8 *bytes = (const volatile u8 *)&header;
     if (bytes[0] != 0x12 || bytes[3] != 0x78 ||
         bytes[8] != 0xAB || bytes[11] != 0x12 || bytes[12] != 0x7A ||

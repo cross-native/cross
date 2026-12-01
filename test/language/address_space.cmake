@@ -21,6 +21,8 @@ typedef u32 [[address_space("fixed")]] *Near;
 typedef u32 [[address_space("flat32")]] *Flat;
 global const Near at = (Near)(u32 *)0x1210uptr;
 $::static_assert((u32 *)at == (u32 *)0x1210uptr, "base addition");
+$::static_assert(at == (u32 *)0x1210uptr, "comparison joins at generic space");
+$::static_assert((uptr)at == 0x210uptr, "integer cast yields the stored distance");
 $::static_assert(at + 1 > at && (at + 1) - at == 1iptr, "distance arithmetic");
 $::static_assert((u32 *)(Near)0 == 0, "null conversion");
 global u32 *up(in Near p) { return p; }

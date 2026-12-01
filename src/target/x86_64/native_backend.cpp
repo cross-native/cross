@@ -21468,6 +21468,12 @@ public:
             select_integer_arithmetic(function);
             select_storage(function);
             select_residual_scalars(function);
+            if (options_.machine_combine && !options_.debug_info && subtarget_.has_feature(Feature::Movbe) &&
+                std::ranges::any_of(hir_.types, [](const auto& type) {
+                    const auto* space = model_address_space(type.address_space);
+                    return type.byte_order || (space && space->byte_order);
+                }))
+                fold_byte_reversing_accesses(function);
             select_vector_literals(function);
         }
     }
@@ -22855,6 +22861,88 @@ private:
         }
     }
 
+    static void fold_byte_reversing_accesses(machine::Function& function) {
+        const auto swapped_move = [](const machine::Instruction& access, bool load, unsigned bits)
+            -> std::optional<Opcode> {
+            if (access.may_load != load || access.may_store == load) return {};
+            const auto op = access.opcode;
+            if (op == Opcode::ScalarPointerLoad) return Opcode::ScalarPointerLoadBE;
+            if (op == Opcode::ScalarPointerStore) return Opcode::ScalarPointerStoreBE;
+            if (op == Opcode::ScalarIndexedLoad) return Opcode::ScalarIndexedLoadBE;
+            if (op == Opcode::ScalarIndexedStore) return Opcode::ScalarIndexedStoreBE;
+            if (op == Opcode::SimdMovl && bits == 32) return Opcode::ScalarMovbel;
+            if (op == Opcode::SimdMovq && bits == 64) return Opcode::ScalarMovbeq;
+            return {};
+        };
+        const auto swap = [](const machine::Instruction& inst) {
+            return (inst.opcode == Opcode::ScalarBswapl || inst.opcode == Opcode::ScalarBswapq) &&
+                !inst.defs.empty() && inst.uses.size() == 1;
+        };
+        const auto live = native::unit_liveness(function, flags_storage.value + 1, phi_instruction, true);
+        const auto unit = [&](machine::Register reg) { return register_unit(function, reg); };
+        for (auto& block : function.blocks) {
+            auto& code = block.instructions;
+            std::vector<std::optional<Opcode>> replacements(code.size());
+            std::vector<bool> removed(code.size());
+            std::vector<std::pair<std::size_t, std::vector<machine::Register>>> relocated_defs;
+            const auto same_register = [&](auto left, auto right) {
+                return left.mode == right.mode && unit(left) == unit(right);
+            };
+            native::walk_liveness(block, live.blocks[live.index(block.id)], unit, phi_instruction,
+                [&](std::size_t i, const native::LiveSet&, const native::LiveSet& after) {
+                    if (!i || removed[i]) return;
+                    const auto& inst = code[i];
+                    const auto& prev = code[i - 1];
+                    if (swap(prev) && !replacements[i]) {
+                        const auto reg = prev.defs.front();
+                        const auto opcode = swapped_move(inst, false, reg.mode.bits);
+                        // The store's address must still be formed from the
+                        // same registers, even if one also holds the data.
+                        const auto data = inst.opcode == Opcode::ScalarPointerStore ? 1U :
+                            inst.opcode == Opcode::ScalarIndexedStore ? 2U : 0U;
+                        if (opcode && data < inst.operands.size() && !after.contains(reg.id) &&
+                            std::ranges::count_if(inst.uses, [&](auto use) { return unit(use) == reg.id; }) == 1) {
+                            const auto input = std::get_if<machine::RegisterOperand>(&inst.operands[data]);
+                            if (input && same_register(input->value, reg)) {
+                                auto& store = code[i];
+                                for (auto& use : store.uses)
+                                    if (same_register(use, reg)) use = reg;
+                                store.operands[data] = register_operand(reg);
+                                replacements[i] = opcode;
+                                removed[i - 1] = true;
+                            }
+                        }
+                    }
+                    if (!swap(inst) || removed[i]) return;
+                    const auto output = inst.defs.front();
+                    auto input = output;
+                    auto load = i - 1;
+                    if (i > 1 && (prev.opcode == Opcode::SimdMovl || prev.opcode == Opcode::SimdMovq) &&
+                        !prev.may_load && !prev.defs.empty() && same_register(prev.defs.front(), output) &&
+                        prev.uses.size() == 1 && prev.uses.front().mode == output.mode) {
+                        input = prev.uses.front();
+                        --load;
+                    }
+                    const auto opcode = swapped_move(code[load], true, output.mode.bits);
+                    if (opcode && !code[load].defs.empty() && same_register(code[load].defs.front(), input) &&
+                        (same_register(input, output) || !after.contains(input.id))) {
+                        std::vector<machine::Register> defs;
+                        for (const auto def : inst.defs)
+                            if (def.kind == machine::RegisterKind::Virtual) defs.push_back(def);
+                        relocated_defs.emplace_back(i - 1, std::move(defs));
+                        replacements[load] = opcode;
+                        removed[i] = true;
+                    }
+                });
+            for (auto& [i, defs] : relocated_defs)
+                code[i].defs.insert(code[i].defs.end(), defs.begin(), defs.end());
+            for (std::size_t i = 0; i < code.size(); ++i)
+                if (replacements[i]) code[i].opcode = *replacements[i];
+            std::size_t index = 0;
+            std::erase_if(code, [&](const auto&) { return removed[index++]; });
+        }
+    }
+
     void select_vector_literals(machine::Function& function) {
         const auto homes = spill_slots(function);
         for (auto& block : function.blocks) {
@@ -23769,9 +23857,14 @@ private:
                             const machine::Instruction& value) {
         const auto opcode = value.opcode;
         const bool indexed = opcode == Opcode::ScalarIndexedLoad ||
-                             opcode == Opcode::ScalarIndexedStore;
+            opcode == Opcode::ScalarIndexedStore || opcode == Opcode::ScalarIndexedLoadBE ||
+            opcode == Opcode::ScalarIndexedStoreBE;
         const bool load = opcode == Opcode::ScalarPointerLoad ||
-                           opcode == Opcode::ScalarIndexedLoad;
+            opcode == Opcode::ScalarIndexedLoad || opcode == Opcode::ScalarPointerLoadBE ||
+            opcode == Opcode::ScalarIndexedLoadBE;
+        const bool swapped = opcode == Opcode::ScalarPointerLoadBE ||
+            opcode == Opcode::ScalarIndexedLoadBE || opcode == Opcode::ScalarPointerStoreBE ||
+            opcode == Opcode::ScalarIndexedStoreBE;
         const auto reg = load ? value.defs.front() : value.uses.back();
         const auto base = selected_view(function, value.uses.front())->storage_name;
         const auto index = indexed ? selected_view(function, value.uses[1])->storage_name
@@ -23788,11 +23881,14 @@ private:
         }
         address += ")";
         const auto storage = selected_view(function, reg)->storage_name;
-        if (load) {
+        const auto name = register_name(storage, reg.mode.bits);
+        const auto width = std::string(1, suffix(reg.mode.bits));
+        if (swapped) {
+            instruction("movbe" + width, load ? address + ", " + name : name + ", " + address);
+        } else if (load) {
             emit_integer_load(reg.mode.bits, address, storage);
         } else {
-            instruction("mov" + std::string(1, suffix(reg.mode.bits)),
-                        register_name(storage, reg.mode.bits) + ", " + address);
+            instruction("mov" + width, name + ", " + address);
         }
     }
 
@@ -25366,7 +25462,11 @@ private:
         if (value.opcode == Opcode::ScalarPointerLoad ||
             value.opcode == Opcode::ScalarPointerStore ||
             value.opcode == Opcode::ScalarIndexedLoad ||
-            value.opcode == Opcode::ScalarIndexedStore) {
+            value.opcode == Opcode::ScalarIndexedStore ||
+            value.opcode == Opcode::ScalarPointerLoadBE ||
+            value.opcode == Opcode::ScalarPointerStoreBE ||
+            value.opcode == Opcode::ScalarIndexedLoadBE ||
+            value.opcode == Opcode::ScalarIndexedStoreBE) {
             emit_scalar_access(function, value);
             return;
         }

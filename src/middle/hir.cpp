@@ -1295,6 +1295,7 @@ private:
             unsigned alignment{1};
         };
         std::optional<ActiveBitFieldUnit> active_bit_field;
+        std::optional<BitFieldOrder> preceding_field_order;
         // A bit-field takes the first unallocated bit that keeps it within a
         // naturally aligned unit of its type, the unit used for access and
         // ABI transport; packed bit-fields share units of one size.
@@ -1342,6 +1343,13 @@ private:
                                            ? static_cast<unsigned>(size * 8U)
                                            : 0U;
                 const auto width = *member.bit_width;
+                const auto shared_byte = [&](std::uint64_t first_bit) {
+                    if (first_bit % 8 == 0 || !preceding_field_order ||
+                        *preceding_field_order == field_order) return false;
+                    diagnostics_.error(member.location, "bit-fields with different byte orders share a byte");
+                    valid = false;
+                    return true;
+                };
                 if (width == 0) {
                     active_bit_field.reset();
                     if (record.is_union) {
@@ -1426,6 +1434,8 @@ private:
                         valid = false;
                         continue;
                     }
+                    if (shared_byte(start)) continue;
+                    preceding_field_order = field_order;
                     const auto storage_start =
                         (start / unit_bits) * unit_bits;
                     member.offset = storage_start / 8U;
@@ -1472,6 +1482,8 @@ private:
                         next_bit = extent * 8U;
                     }
                 }
+                if (shared_byte(active_bit_field->used)) continue;
+                preceding_field_order = field_order;
                 member.offset = active_bit_field->offset;
                 member.bit_offset =
                     field_order ==

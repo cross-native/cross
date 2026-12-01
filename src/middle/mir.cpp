@@ -247,6 +247,7 @@ bool unqualified_representation_compatible(const hir::Module& module,
     return lhs.kind == rhs.kind && lhs.builtin == rhs.builtin &&
            lhs.pointee == rhs.pointee && lhs.element == rhs.element &&
            lhs.address_space == rhs.address_space &&
+           lhs.record == rhs.record &&
            lhs.function == rhs.function && lhs.lanes == rhs.lanes &&
            lhs.scalable == rhs.scalable && lhs.nominal_key() == rhs.nominal_key();
 }
@@ -2411,11 +2412,29 @@ private:
         return lower_atomic_lvalue_async(expression).run();
     }
 
-    bool reverses_bytes(hir::TypeId type) const {
+    std::optional<ByteOrder> scalar_storage_order(hir::TypeId type) const {
         const auto& source = hir_.type(type);
-        const auto* space = model_address_space(source.address_space);
-        const auto order = space ? space->byte_order : source.byte_order;
+        if (source.kind == hir::Type::Kind::Builtin) return source.byte_order;
+        if (const auto* space = model_address_space(source.address_space)) return space->byte_order;
+        return {};
+    }
+
+    bool reverses_bytes(hir::TypeId type) const {
+        const auto order = scalar_storage_order(type);
         return order && *order != target_.data_layout.byte_order;
+    }
+
+    bool reversed_extended_float(hir::TypeId type) const {
+        const auto& source = hir_.type(type);
+        return source.kind == hir::Type::Kind::Builtin && source.builtin == BuiltinType::F80 &&
+            !source.is_atomic && reverses_bytes(type) &&
+            hir::natural_size(hir_, type, target_) == 16;
+    }
+
+    hir::TypeId extended_float_image(hir::TypeId type, bool read) {
+        const auto source = hir_.type(type);
+        return hir_.add_qualifiers(*hir_.builtin(BuiltinType::F128),
+            read && source.is_const, source.is_volatile, source.may_alias);
     }
 
     ValueId value_view(ValueId source, hir::TypeId type, SourceLocation location) {
@@ -2454,6 +2473,7 @@ private:
         case 16: carrier = BuiltinType::U16; break;
         case 32: carrier = BuiltinType::U32; break;
         case 64: carrier = BuiltinType::U64; break;
+        case 80:
         case 128: carrier = BuiltinType::U128; break;
         default:
             diagnostics_.error(location, "target cannot reverse this scalar storage width");
@@ -2465,7 +2485,25 @@ private:
         const auto value = add_value(ValueKind::Intrinsic, image, location);
         current_.values[value.value].intrinsic = IntrinsicOperation::Bswap;
         current_.values[value.value].operands = {source};
-        return value_view(value, type, location);
+        // The 80-bit payload precedes the padding in memory. Its image
+        // occupies the low bits on entry to the swap and the high bits
+        // afterwards.
+        const auto bits = type_bits(hir_, type) == 80
+            ? integer_binary(BinaryOperation::ShiftRightLogical, image, value,
+                             constant(UInt128{48}, image, location), location)
+            : value;
+        return value_view(bits, type, location);
+    }
+
+    ValueId store_extended_float(ValueId address, hir::TypeId type, ValueId source,
+                                 SourceLocation location, unsigned alignment, AccessPath path = {}) {
+        const auto image = extended_float_image(type, false);
+        const auto raw = value_view(storage_order(assignment_cast(source, type, location), type, location),
+                                    image, location);
+        const auto image_address = value_view(address, hir_.pointer_to(image), location);
+        const auto stored = store_pointer(image_address, raw, location, pointee_alignment(type, alignment), path);
+        current_.values[stored->value].type_classes = lvalue_classes(type, address);
+        return *stored;
     }
 
     ValueId atomic_operation(AtomicOperation operation, hir::TypeId type,
@@ -2513,6 +2551,8 @@ private:
     }
 
     ValueId load_slot(const LocalBinding& binding, SourceLocation location) {
+        if (reversed_extended_float(binding.type))
+            return *load_pointer(slot_address(binding, location), location);
         if (atomic_object_type(hir_, binding.type)) {
             const auto value_type = hir_.unqualified(binding.type);
             const auto address = slot_address(binding, location);
@@ -2532,6 +2572,8 @@ private:
 
     ValueId store_slot(const LocalBinding& binding, ValueId source,
                        SourceLocation location) {
+        if (reversed_extended_float(binding.type))
+            return store_extended_float(slot_address(binding, location), binding.type, source, location, 0);
         if (atomic_object_type(hir_, binding.type)) {
             const auto value_type = hir_.unqualified(binding.type);
             source = cast(source, value_type, location);
@@ -2557,7 +2599,8 @@ private:
     ValueId load_global(const hir::Object& object, SourceLocation location) {
         // A fixed address, or a type whose alignment a typedef lowers, is
         // accessed through the object's address, which carries it.
-        if (object.fixed_address || pointee_alignment(object.type, 0) != 0)
+        if (object.fixed_address || pointee_alignment(object.type, 0) != 0 ||
+            reversed_extended_float(object.type))
             return *load_pointer(global_address(object, location), location);
         if (atomic_object_type(hir_, object.type)) {
             const auto value_type = hir_.unqualified(object.type);
@@ -2578,7 +2621,8 @@ private:
 
     ValueId store_global(const hir::Object& object, ValueId source,
                          SourceLocation location) {
-        if (object.fixed_address || pointee_alignment(object.type, 0) != 0)
+        if (object.fixed_address || pointee_alignment(object.type, 0) != 0 ||
+            reversed_extended_float(object.type))
             return *store_pointer(global_address(object, location), source, location);
         if (atomic_object_type(hir_, object.type)) {
             const auto value_type = hir_.unqualified(object.type);
@@ -2608,7 +2652,7 @@ private:
             !integer_type(hir_, current_.values[index.value].type)) {
             return std::nullopt;
         }
-        if (model_address_space(pointer.address_space))
+        if (model_address_space(pointer.address_space) || reversed_extended_float(*pointer.pointee))
             return load_pointer(indexed_address(base, index, *pointer.pointee, location), location);
         if (array_type(hir_, *pointer.pointee)) {
             const auto address = indexed_address(base, index, *pointer.pointee,
@@ -2666,6 +2710,15 @@ private:
         if (!managed_value_type(hir_, *pointer.pointee)) {
             return std::nullopt;
         }
+        if (reversed_extended_float(*pointer.pointee)) {
+            const auto type = *pointer.pointee;
+            const auto image = extended_float_image(type, true);
+            const auto raw_address = value_view(address, hir_.pointer_to(image), location);
+            const auto raw = load_pointer(raw_address, location, pointee_alignment(type, alignment), path);
+            if (!raw) return std::nullopt;
+            current_.values[raw->value].type_classes = lvalue_classes(type, address);
+            return storage_order(value_view(*raw, type, location), type, location);
+        }
         if (atomic_object_type(hir_, *pointer.pointee)) {
             const auto pointee = *pointer.pointee;
             if (!atomic_alignment(pointee, alignment, location)) return std::nullopt;
@@ -2698,6 +2751,8 @@ private:
             hir_.type(*pointer.pointee).is_const) {
             return std::nullopt;
         }
+        if (reversed_extended_float(*pointer.pointee))
+            return store_extended_float(address, *pointer.pointee, source, location, alignment, path);
         if (atomic_object_type(hir_, *pointer.pointee)) {
             const auto pointee = *pointer.pointee;
             if (!atomic_alignment(pointee, alignment, location)) return std::nullopt;
@@ -3420,7 +3475,7 @@ private:
             for (auto at = from; at < std::min(size, from + length); ++at) kinds[at] = kind;
         };
         const auto encoded = [&](UInt128 value, unsigned bytes, hir::TypeId type) {
-            const bool little = hir_.type(type).byte_order.value_or(target_.data_layout.byte_order) ==
+            const bool little = scalar_storage_order(type).value_or(target_.data_layout.byte_order) ==
                 ByteOrder::Little;
             std::vector<std::uint8_t> result(bytes);
             for (unsigned index = 0; index < bytes; ++index)
@@ -3718,6 +3773,11 @@ private:
                 MemoryOrder::SeqCst, item.expression->location,
                 MemoryOrder::SeqCst,
                 hir_.type(destination.type).is_volatile);
+            return;
+        }
+        if (reversed_extended_float(destination.type)) {
+            (void)store_extended_float(destination.address, destination.type, value,
+                                       item.expression->location, item.alignment);
             return;
         }
         value = storage_order(value, destination.type, item.expression->location);
