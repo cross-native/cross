@@ -444,6 +444,15 @@ std::string script_name(std::string_view name) {
     return plain ? std::string(name) : "\"" + std::string(name) + "\"";
 }
 
+// Old order fragments wrote namespaced section names without quotes.
+std::string normalize_selector(std::string text) {
+    const auto at = text.find('(');
+    if (at == std::string::npos || !text.ends_with(')') || at + 1 >= text.size() || text[at + 1] == '"' ||
+        text.find('(', at + 1) != std::string::npos || text.find("::", at + 1) == std::string::npos)
+        return text;
+    return text.substr(0, at + 1) + script_name(std::string_view(text).substr(at + 1, text.size() - at - 2)) + ")";
+}
+
 constexpr auto no_slot = static_cast<std::size_t>(-1);
 
 struct StableSlot {
@@ -453,6 +462,7 @@ struct StableSlot {
     std::uint64_t fingerprint{};
     std::size_t cluster{};
     unsigned home_share{};
+    std::string link_selector{};
 };
 
 struct StableRange {
@@ -490,7 +500,7 @@ struct OrderSeed {
                 if (line.empty() || line.starts_with("/*")) continue;
                 if (line.starts_with("KEEP(") && line.ends_with(")")) line = line.substr(5, line.size() - 6);
                 if (line.find('(') == std::string::npos || !line.ends_with(")")) return false;
-                legacy.emplace(line, rank++);
+                legacy.emplace(normalize_selector(line), rank++);
                 continue;
             }
             if (!line.starts_with("/* cross-order-")) continue;
@@ -529,6 +539,7 @@ struct OrderSeed {
                 !(fields >> std::ws).eof()) {
                 return false;
             }
+            slot.selector = normalize_selector(std::move(slot.selector));
             last_end = slot.offset + slot.size;
             range->slots.push_back(std::move(slot));
         }
@@ -749,7 +760,10 @@ bool update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
     std::vector<std::size_t> match(slots.size(), no_slot), used(seed.slots.size(), no_slot);
     std::map<std::pair<std::uint64_t, std::uint64_t>, std::vector<std::size_t>> old_body, new_body;
     for (std::size_t i = 0; i < slots.size(); ++i) {
-        if (const auto found = previous.find(slots[i].selector); found != previous.end()) {
+        auto found = previous.find(slots[i].selector);
+        if (found == previous.end() && !slots[i].link_selector.empty())
+            found = previous.find(slots[i].link_selector);
+        if (found != previous.end() && used[found->second] == no_slot) {
             match[i] = found->second;
             used[found->second] = i;
         } else {
@@ -996,6 +1010,11 @@ bool Link::order_sections() {
             if (!counted.emplace(section, symbol.name).second) continue;
             functions[symbol.name].push_back(section);
             const auto* record = profile->find(symbol.name);
+            if (!symbol.source_name.empty() && symbol.source_name != symbol.name) {
+                auto& named = functions[symbol.source_name];
+                if (std::ranges::find(named, section) == named.end()) named.push_back(section);
+                if (!record) record = profile->find(symbol.source_name);
+            }
             if (!record) continue;
             auto& entry = counts[section];
             entry.samples += static_cast<double>(record->total);
@@ -1020,7 +1039,14 @@ bool Link::order_sections() {
     if (addresses && !layout(false)) return false;
     const auto included = included_sections();
     std::unordered_map<std::string_view, unsigned> names;
-    for (const auto* section : included) ++names[section->name];
+    std::unordered_map<std::string_view, std::vector<const InputSection*>> sources;
+    for (const auto* section : included) {
+        ++names[section->name];
+        for (const auto& source : section->source_names) {
+            auto& matches = sources[source];
+            if (matches.empty() || matches.back() != section) matches.push_back(section);
+        }
+    }
     std::string fragment;
     std::ostringstream report;
     std::uint64_t padding = 0, bytes = 0;
@@ -1032,14 +1058,32 @@ bool Link::order_sections() {
         report << "# event\treason\told-offset\told-size\told-section\tnew-offset\tnew-size\tnew-section\n";
         if (!seed.legacy.empty()) report << "# imported legacy order; baseline offsets and sizes are unavailable\n";
     }
-    const auto selector = [&](const InputSection& section) {
-        const auto& file = *section.file;
-        const auto input = names[section.name] > 1
-                               ? script_name(file.member.empty() ? file.path : file.path + ":" + file.member)
-                               : "*";
+    const auto file_selector = [](const InputFile& file) {
+        return script_name(file.member.empty() ? file.path : file.path + ":" + file.member);
+    };
+    const auto link_selector = [&](const InputSection& section) {
+        const auto input = names[section.name] > 1 ? file_selector(*section.file) : "*";
         return input + "(" + script_name(section.name) + ")";
     };
+    const auto selector = [&](const InputSection& section) {
+        for (const auto& source : section.source_names) {
+            const auto& matches = sources.at(source);
+            const bool unique = matches.size() == 1;
+            if (!unique && std::ranges::count_if(matches, [&](const auto* other) {
+                    return other->file->path == section.file->path && other->file->member == section.file->member;
+                }) != 1) continue;
+            const auto file = unique ? "*" : file_selector(*section.file);
+            return file + "(source(\"" + std::string(source) + "\"))";
+        }
+        return link_selector(section);
+    };
+    const auto legacy_rank = [&](const InputSection& section) {
+        auto found = seed.legacy.find(selector(section));
+        if (found == seed.legacy.end()) found = seed.legacy.find(link_selector(section));
+        return found == seed.legacy.end() ? no_slot : found->second;
+    };
     const auto write_section = [&](const InputSection& section, bool keep) {
+        keep = keep && !script_.images;
         if (keep) fragment += "KEEP(";
         fragment += selector(section);
         fragment += keep ? ")\n" : "\n";
@@ -1087,7 +1131,7 @@ bool Link::order_sections() {
                 else if (!probed || found != counts.end()) cold.push_back(nodes.size());
                 nodes.push_back({section, samples, calls, 0});
             }
-            const auto in_legacy = [&](const Node& node) { return seed.legacy.contains(selector(*node.section)); };
+            const auto in_legacy = [&](const Node& node) { return legacy_rank(*node.section) != no_slot; };
             const bool legacy = !seed.legacy.empty() && std::ranges::any_of(nodes, in_legacy);
             if (!prior && hot.size() < 2 && !legacy) {
                 if (writing_run) defer(item.sections);
@@ -1162,9 +1206,9 @@ bool Link::order_sections() {
             if (legacy) {
                 std::vector<std::size_t> rank;
                 for (const auto& node : nodes) {
-                    const auto found = seed.legacy.find(selector(*node.section));
-                    rank.push_back(found == seed.legacy.end() ? no_slot : found->second);
-                    if (found != seed.legacy.end()) ++legacy_matches;
+                    const auto found = legacy_rank(*node.section);
+                    rank.push_back(found);
+                    if (found != no_slot) ++legacy_matches;
                 }
                 order.resize(nodes.size());
                 std::iota(order.begin(), order.end(), 0);
@@ -1213,7 +1257,9 @@ bool Link::order_sections() {
                         diagnostics_.command_error("cannot write a unique stable section selector for " + name);
                         return false;
                     }
-                    slots.push_back({std::move(name), 0, node.section->size, section_fingerprint(*node.section), no_slot});
+                    auto& slot = slots.emplace_back(StableSlot{
+                        std::move(name), 0, node.section->size, section_fingerprint(*node.section), no_slot});
+                    slot.link_selector = link_selector(*node.section);
                 }
                 report << "# range\t" << std::quoted(key.first) << '\t' << key.second << '\n';
                 const auto recorded_edges = std::span(edges).first(recorded.size());

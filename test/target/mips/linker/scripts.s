@@ -57,5 +57,8 @@ variable:
 buffer:
         .space  16
 
+        # COMMON matches a tentative symbol, which garbage collection drops.
+        .comm   unused_common,16,4
+
         .section .comment,"MS",@progbits,1
         .asciz  "discarded"

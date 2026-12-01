@@ -271,6 +271,7 @@ void Link::resolve_definition(Symbol& target, InputFile& file, const FileSymbol&
     target.value = entry.value;
     target.size = entry.size;
     target.type = entry.type;
+    target.source_name = entry.source_name;
     target.file = &file;
 }
 
@@ -321,6 +322,7 @@ void Link::add_symbols(InputFile& file) {
             case Symbol::Kind::Undefined:
             case Symbol::Kind::Lazy:
                 target.kind = Symbol::Kind::Common;
+                target.source_name = entry.source_name;
                 target.size = entry.size;
                 target.common_alignment = alignment;
                 target.file = &file;
@@ -448,6 +450,59 @@ bool Link::read_input_symbols(const script::SymbolTable& table,
     return diagnostics_.errors() == 0;
 }
 
+bool Link::require_archive_sources(const Archive& archive) {
+    if (!std::ranges::any_of(script_.extern_selectors, &script::SelectionName::source)) return true;
+    std::set<std::string> requested;
+    // An archive index contains link names. Read its members for source
+    // requests only, then use the ordinary archive resolution order.
+    for (const auto& member : archive.members) {
+        if (member.loaded) continue;
+        const auto bytes = std::span(archive.bytes).subspan(member.offset, member.size);
+        if (!is_elf(bytes)) continue;
+        auto file = read_object(bytes, archive.path, member.name, false, BlockProfiles::Ignore,
+                                target_->absolute_relocation(), diagnostics_);
+        if (!file) return false;
+        for (const auto& entry : file->symbols) {
+            if (entry.shndx == 0 || entry.binding == elf::stb_local || entry.source_name.empty()) continue;
+            if (std::ranges::any_of(script_.extern_selectors, [&](const auto& selector) {
+                return selector.source && script::glob_match(selector.pattern, entry.source_name);
+            })) requested.insert(entry.name);
+        }
+    }
+    for (const auto& name : requested) require(name, true);
+    return diagnostics_.errors() == 0;
+}
+
+void Link::resolve_externs() {
+    for (const auto& selector : script_.extern_selectors) {
+        bool matched = false;
+        if (selector.source) {
+            for (const auto& file : files_) {
+                for (const auto& entry : file->symbols) {
+                    if (entry.source_name.empty() || !script::glob_match(selector.pattern, entry.source_name))
+                        continue;
+                    if (entry.global) {
+                        if (!entry.global->defined() || entry.global->source_name != entry.source_name) continue;
+                        script_.externs.push_back(entry.name);
+                        entry.global->forced_undefined = true;
+                    } else if (entry.shndx < file->sections.size()) {
+                        auto* section = file->sections[entry.shndx].get();
+                        if (!section || !section->included()) continue;
+                        source_roots_.insert(section);
+                    }
+                    matched = true;
+                }
+            }
+        } else if (const auto* entry = find(selector.pattern)) {
+            matched = entry->defined();
+        }
+        if (!matched && !selector.optional && selector.pattern.find_first_of("*?[") == std::string::npos) {
+            const std::string kind = selector.source ? "EXTERN source name" : "EXTERN symbol";
+            diagnostics_.warning(selector.location, kind + " '" + selector.pattern + "' matches no definition");
+        }
+    }
+}
+
 bool Link::open_input(const Input& input, std::vector<std::uint8_t> bytes, const std::string& path) {
     if (input.kind == Input::Kind::Binary) {
         auto file = binary_object(std::move(bytes), path, object_);
@@ -483,6 +538,7 @@ bool Link::open_input(const Input& input, std::vector<std::uint8_t> bytes, const
             target.member = member;
             if (target.referenced && !target.weak) pending_.emplace_back(archive_index, member);
         }
+        if (!require_archive_sources(archives_[archive_index])) return false;
         fetch_pending();
         return true;
     }
@@ -724,6 +780,7 @@ void Link::define_assignment(Symbol& target, const script::Assignment& assignmen
     if (target.kind == Symbol::Kind::Common) target.size = 0;
     target.kind = Symbol::Kind::Defined;
     target.script = true;
+    target.source_name.clear();
     target.imported_section = 0;
     target.weak = false;
     target.section = nullptr;
@@ -829,6 +886,7 @@ void Link::allocate_commons() {
         section->size = (section->size + alignment - 1) / alignment * alignment;
         entry.kind = Symbol::Kind::Defined;
         entry.section = section;
+        if (!entry.source_name.empty()) section->source_names.push_back(entry.source_name);
         entry.value = section->size;
         section->size += entry.size;
     }
@@ -934,6 +992,7 @@ void Link::collect_garbage() {
     mark_symbol(options_.entry.value_or(script_.entry.value_or(default_entry_symbol)));
     for (const auto& name : options_.undefined) mark_symbol(name);
     for (const auto& name : script_.externs) mark_symbol(name);
+    for (auto* root : source_roots_) mark(root);
     for (const auto& name : script_references_) mark_symbol(name);
     // --gc-keep-exported: global symbols that other modules could use.
     if (options_.keep_exported) {
@@ -1018,6 +1077,7 @@ void Link::collect_garbage() {
 }
 
 bool Link::gc_root_defined() const {
+    if (!source_roots_.empty()) return true;
     std::vector<std::string> roots = options_.undefined;
     roots.insert(roots.end(), script_.externs.begin(), script_.externs.end());
     roots.push_back(options_.entry.value_or(script_.entry.value_or(default_entry_symbol)));
@@ -1333,6 +1393,7 @@ bool Link::run() {
         for (const auto& name : script_references_) require(name);
         if (previous == state()) break;
     }
+    resolve_externs();
     const auto exports = options_.export_list ? collect_exports() : std::set<std::string>{};
     merge_properties();
     target_->merge_sections(included_sections(), diagnostics_);
@@ -1453,7 +1514,8 @@ bool Link::run() {
     target_->finish_sections(gp());
     assign_offsets();
     finish_tls();
-    if (diagnostics_.errors() || !write_contents()) return false;
+    if (diagnostics_.errors() || !write_contents() ||
+        (options_.fatal_warnings && diagnostics_.warnings())) return false;
     if (scoped_) return true;
     if (!write_images()) return false;
     if (options_.executable_output) {

@@ -1,0 +1,184 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Native ELF source names across mangling models, partial links and order seeds."""
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+
+arch, cc, assembler, linker, directory = sys.argv[1:]
+root = Path(directory).resolve()
+root.mkdir(parents=True, exist_ok=True)
+mips = arch == 'mips'
+target = {'mips': 'mips-unknown-elf', 'aarch64': 'aarch64-none-elf',
+          'x86_64': 'x86_64-unknown-linux-gnu'}[arch]
+cc_flags = ['-mprofile=n64'] if mips else ['-target', target]
+as_flags = ['-march=vr4300', '-mabi=32'] if mips else []
+
+
+def write(name, content):
+    (root / name).write_text(content)
+
+
+def run(*command, contains=(), failure=False):
+    result = subprocess.run(command, cwd=root, capture_output=True, text=True)
+    assert bool(result.returncode) == failure, (command, result.stdout, result.stderr)
+    for text in contains:
+        assert text in result.stderr, (text, result.stderr)
+    return result
+
+
+def read_elf(file):
+    binary = (root / file).read_bytes()
+    assert binary[:4] == b'\x7fELF'
+    wide = binary[4] == 2
+    order = '>' if binary[5] == 2 else '<'
+    header = struct.unpack_from(order + ('HHIQQQIHHHHHH' if wide else 'HHIIIIIHHHHHH'), binary, 16)
+    table, stride, count, strtab = header[5], header[10], header[11], header[12]
+    sections = [struct.unpack_from(order + ('IIQQQQIIQQ' if wide else 'IIIIIIIIII'),
+                                   binary, table + i * stride) for i in range(count)]
+
+    def name(pos):
+        start = sections[strtab][4] + pos
+        return binary[start:binary.index(b'\0', start)].decode()
+
+    return {name(section[0]): section for section in sections}
+
+
+write('unit.x', '''
+namespace orbit {
+    global i32 displacement = 19;
+    [[noinline]] i32 helper(i32 n) { return n + displacement; }
+    [[noinline]] global i32 compute(i32 n) { return helper(n) * 7; }
+}
+[[link_name("probe_start")]] global i32 launch(i32 n) { return orbit::compute(n); }
+''')
+write('image.ld', '''
+extern(source("orbit::compute"), optional(source("orbit::gone")));
+global _gp = 0x80008000;
+image test (.v = 0x80000400, .p = 0) {
+    local   { *(source("orbit::helper")) };
+    public  { *(source("orbit::compute")) };
+    values  { *(source("orbit::displacement")) };
+    rest    { *(.text* .data* .sdata* .rodata* .eh_frame*) };
+    [[noload]] zero { *(.bss* .sbss* COMMON) };
+}
+''')
+write('gnu.ld', '''
+ENTRY(probe_start)
+_gp = 0x80008000;
+EXTERN(source("orbit::compute") optional("retired_link_name"))
+SECTIONS {
+    .text 0x80000400 : { *(.text*) }
+    .data : { *(.data* .sdata*) }
+}
+''')
+write('partials.ld', '''
+SECTIONS {
+    .isolated : { *(source("orbit::helper")) }
+    .entry : { *(source("orbit::compute")) }
+    .values : { *(source("orbit::displacement")) }
+}
+''')
+write('partial-image.ld', '''
+global _gp = 0x80008000;
+image test (.v = 0x80000400, .p = 0) {
+    local { *(source("orbit::helper")) };
+    public { *(source("orbit::compute")) };
+    values { *(source("orbit::displacement")) };
+    rest { *(.text* .data* .sdata* .rodata* .eh_frame*) };
+    [[noload]] zero { *(.bss* .sbss* COMMON) };
+}
+''')
+write('counts.prof', 'orbit::helper:2700:339\norbit::compute:44:17\nlaunch:500:11\n')
+flags = ['-O2', '-ffunction-sections', '-fdata-sections']
+plain = None
+for model in ('plain', 'cross', 'simple', 'itanium', 'msvc'):
+    obj = model + '.o'
+    run(cc, *cc_flags, *flags, '-mmangling=' + model, '-c', 'unit.x', '-o', obj)
+    assert '.cross.names' in read_elf(obj)
+
+    elf = model + '.elf'
+    run(linker, '-T', 'image.ld', '-e', 'probe_start', obj, '-o', elf)
+    sec = read_elf(elf)
+    assert '.cross.names' not in sec
+    sizes = tuple(sec['test.' + name][5] for name in ('local', 'public', 'values'))
+    assert all(sizes) and sizes[-1] == 4
+    if plain is None:
+        plain = sizes
+    assert sizes == plain, (model, sizes, plain)
+
+    partial = model + '-r.o'
+    run(linker, '-r', '-T', 'partials.ld', obj, '-o', partial)
+    assert '.cross.names' in read_elf(partial)
+    run(linker, '-T', 'partial-image.ld', '-e', 'probe_start', partial, '-o', model + '-r.elf')
+    sec = read_elf(model + '-r.elf')
+    assert all(sec['test.' + name][5] for name in ('local', 'public', 'values'))
+
+    order = model + '.order'
+    report = model + '.order.tsv'
+    seed = ['--section-order-seed=plain.order'] if model != 'plain' else []
+    run(linker, '-T', 'gnu.ld', '--sample-profile=counts.prof',
+        '--print-section-order=' + order, '--section-order-slack=64',
+        '--section-order-report=' + report, *seed, obj, '-o', model + '-order.elf')
+    fragment = (root / order).read_text()
+    for name in ('orbit::helper', 'orbit::compute', 'launch'):
+        assert f'*(source("{name}"))' in fragment, (model, fragment)
+    if model != 'plain':
+        assert '\nremoved\t' not in (root / report).read_text()
+    write('reuse.ld', 'ENTRY(probe_start)\n_gp = 0x80008000; SECTIONS { .text 0x80000400 : { INCLUDE ' + order +
+          ' *(.text*) } .data : { *(.data* .sdata*) } }\n')
+    run(linker, '-T', 'reuse.ld', obj, '-o', model + '-reuse.elf')
+
+run(cc, *cc_flags, *flags, '-S', 'unit.x', '-o', 'plain.s')
+assert '.cross_source_name' not in (root / 'plain.s').read_text()
+run(cc, *cc_flags, *flags, '-S', '-femit-source-names', 'unit.x', '-o', 'names.s')
+assert '.cross_source_name' in (root / 'names.s').read_text()
+run(assembler, '-target', target, *as_flags, 'names.s', '-o', 'names.o')
+assert '.cross.names' in read_elf('names.o')
+run(cc, *cc_flags, *flags, '-c', '-mmangling=plain', '-fno-emit-source-names', 'unit.x', '-o', 'disabled.o')
+assert '.cross.names' not in read_elf('disabled.o')
+write('link-counts.prof', 'orbit::helper:2700:339\norbit::compute:44:17\nprobe_start:500:11\n')
+run(linker, '-T', 'gnu.ld', '--sample-profile=link-counts.prof',
+    '--print-section-order=link.order', 'disabled.o', '-o', 'link-order.elf')
+assert '*(".text.orbit::compute")' in (root / 'link.order').read_text()
+# Import a fragment from a linker that emitted namespaced section names bare.
+write('legacy.order', (root / 'link.order').read_text().replace('".text.orbit::helper"', '.text.orbit::helper')
+      .replace('".text.orbit::compute"', '.text.orbit::compute'))
+run(linker, '-T', 'gnu.ld', '--sample-profile=link-counts.prof',
+    '--print-section-order=legacy-seed.order', '--section-order-seed=legacy.order',
+    'plain.o', '-o', 'legacy-seed.elf')
+
+write('strict.ld', '''
+ENTRY(probe_start)
+_gp = 0x80008000;
+EXTERN("orbit::compute")
+SECTIONS { .text 0x80000400 : { *(.text.orbit::compute) *(.text*) } }
+''')
+run(linker, '--fatal-warnings', '-T', 'strict.ld', 'itanium.o', '-o', 'bad.elf',
+    contains=('strict.ld:4:', "EXTERN symbol 'orbit::compute' matches no definition",
+              'strict.ld:5:', "input section '.text.orbit::compute' matches no input section"),
+    failure=True)
+run(linker, '--fatal-warnings', '-T', 'strict.ld', 'plain.o', '-o', 'direct.elf')
+write('strict.ld', '''
+ENTRY(probe_start)
+_gp = 0x80008000;
+EXTERN(orbit::compute)
+SECTIONS { .text 0x80000400 : { *(.text*) } }
+''')
+run(linker, '-T', 'strict.ld', 'plain.o', '-o', 'invalid.elf',
+    contains=('expected a symbol name',), failure=True)
+write('optional.ld', '''
+ENTRY(probe_start)
+_gp = 0x80008000;
+EXTERN(optional("orbit::missing"))
+SECTIONS { .text 0x80000400 : { *(optional(.text.orbit::missing)) *(.text*) } }
+''')
+run(linker, '--fatal-warnings', '-T', 'optional.ld', 'itanium.o', '-o', 'optional.elf')
+
+if ar := shutil.which('ar'):
+    run(ar, 'rcs', 'liborbit.a', 'itanium.o')
+    write('archive.ld', '_gp = 0x80008000; EXTERN(source("orbit::compute")) SECTIONS { .text 0x80000400 : { *(.text*) } }\n')
+    run(linker, '-e', 'probe_start', '-T', 'archive.ld', 'liborbit.a', '-o', 'archive.elf')
+    assert read_elf('archive.elf')['.text'][5] > 0

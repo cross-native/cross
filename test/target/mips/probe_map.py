@@ -145,7 +145,8 @@ assert len(cold_roots) == 6 and cold_roots < hot_roots
 result = compile_object("profiled", source, use, "-v")
 assert "2 matched roots, 0 stale roots, 2 matched inline records" in result.stderr
 link("profiled", f"--sample-profile={expected}", "--print-section-order=order.ld")
-assert ".text.probe_entry" in (output / "order.ld").read_text()
+order = (output / "order.ld").read_text()
+assert 'source("probe_entry")' in order or ".text.probe_entry" in order
 
 edited = output / "edited.x"
 edited.write_text(source.read_text().replace("^ 7u32", "^ 9u32"))

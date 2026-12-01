@@ -12,8 +12,8 @@ SECTIONS
 {
     . = 0x80100000;
     .text : { *(.text.boot) *(.text .text.*) }
-    .rodata : { *(.rodata .rodata.*) }
+    .rodata : { *(.rodata*) }
     .data : { *(.data .data.*) }
-    .bss 0x80208000 (NOLOAD) : { *(.bss .bss.*) *(COMMON) }
-    /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame) *(.MIPS.abiflags) *(.reginfo) }
+    .bss 0x80208000 (NOLOAD) : { *(.bss .bss.*) }
+    /DISCARD/ : { *(.comment* .note* .eh_frame*) *(.MIPS.abiflags) *(.reginfo) }
 }

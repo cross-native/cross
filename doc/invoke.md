@@ -166,6 +166,13 @@ the ELF objects that will be compiled as a group, and add
 Pass the original objects or archives of those objects to the trial link so
 the linker can distinguish Cross output from C and assembly inputs.
 
+ELF objects produced by `cc -c` carry source names for emitted
+definitions. `-fno-emit-source-names` omits this metadata.
+Ordinary `cc -S` keeps assembly portable. When assembling the listing
+with Cross `as`, use `-S -femit-source-names` to carry the names through
+that step. The linker preserves the names of surviving symbols in `ld -r`
+output.
+
 The default linker entry `_start` is kept automatically. Export a custom
 entry selected by the linker script or `ld -e`. References between the
 command's groups also keep external linkage and a fixed ABI. A function
@@ -1065,16 +1072,22 @@ with execution counts before producing the sample text.
   interference score. Without cache facts, the order follows the clusters.
 
 The order depends only on the inputs, the script, the profile, and the
-cache, and is the same on every host. `--print-section-order=FILE` writes it
-as input section descriptions, one per line: `*(NAME)`, or `PATH(NAME)` with
-the path as the command line gives it when several input sections share
-NAME. Each description's order follows a comment naming its output section
+cache, and is the same on every host. `--print-section-order=FILE` writes
+one input section description per line. It writes `*(source("NAME"))`
+when source-name metadata identifies that section. It uses section
+names for other inputs and qualifies ambiguous names with an input
+file when that resolves the ambiguity. Exact section names containing
+`::` are quoted. Seeds accept both source and link selectors. Link
+profiles accept source names for function and call-target records, with
+link names taking precedence at a function's profile lookup.
+Each description's order follows a comment naming its output section
 and script line. With cache facts, a second comment reports the modeled
 score for that description. It is a weighted sum over cache sets. Lower
 scores indicate less estimated interference with the same inputs and cache.
 
 Place `INCLUDE FILE` inside the output section immediately before the
-descriptions to order, for either GNU ld or Cross `ld`. One INCLUDE can
+descriptions to order. Fragments with source selectors use Cross `ld`.
+GNU ld accepts fragments with ordinary section selectors. One INCLUDE can
 cover adjacent input section descriptions. Split the generated fragment at
 output section boundaries and intervening script commands such as symbol
 assignments. Both linkers place each input section at the first description
@@ -1119,8 +1132,8 @@ layout, for example after a major profile update. For cache-aware
 placement, use the same `-march` in both steps. Paths in the seed and
 report options are relative to the working directory. To link using an
 existing fragment, omit the order generation options and the sample
-profile. The generated input section descriptions and location-counter
-assignments work with GNU ld and Cross `ld`.
+profile. Location-counter assignments and ordinary section selectors work with
+GNU ld and Cross `ld`. Source selectors use Cross `ld`.
 
 A seed can also be an ordinary fragment from `--print-section-order`.
 Import it with its original objects and script to capture their offsets
@@ -1254,6 +1267,23 @@ is placed by its first match in script order. A surviving allocated input
 section that no description places is an error naming the section; empty
 sections, notes, and processor-specific metadata sections such as MIPS
 `.reginfo` and `.MIPS.abiflags` stay outside images, in the ELF output only.
+
+Use `FILE(source("PATTERN"))` to place sections by the qualified source
+names of their definitions. For example, `*(source("io::read"))` selects
+each section defining that source name regardless of the compiler's
+mangling model. Source patterns use the same wildcards as section names.
+A pattern that names several definitions selects their sections. A
+selection takes the whole input section and respects the file and
+compilation-group filters. Use `-ffunction-sections` or `-fdata-sections`
+when selecting individual definitions.
+
+An exact input section or source selector with no eligible input emits a
+source-located warning. Use `optional(.old)` or
+`optional(source("io::old"))` when a definition may be absent.
+`--fatal-warnings` makes an unmatched-name warning fail the link.
+An image script can use `extern(source("NAME"));` or
+`extern("LINK-NAME");` at top level to keep a definition. See `EXTERN`
+below for the common selection rules.
 
 The other statements, also allowed outside images except counter assignments,
 are `NAME = EXPRESSION;`, `global NAME = EXPRESSION;`, and
@@ -1422,6 +1452,18 @@ arm. An object or
 option appears on. `PROVIDE_HIDDEN` also gives the symbol hidden visibility.
 An unresolved name requested by `EXTERN` or `-u` stays undefined in the
 executable symbol table.
+
+The GNU front end also accepts Cross's `source("PATTERN")` and
+`optional(...)` in input section descriptions. An unquoted section
+pattern can contain `::`, for example `*(.text.io::read)`. Quote that
+spelling in an `EXTERN` link-name entry, as GNU ld requires.
+
+`EXTERN(source("PATTERN"))` keeps definitions by source name, including
+local definitions in linked inputs. For archive members it requests a
+matching global definition through the archive's link-name index.
+Plain `EXTERN("LINK-NAME")` retains the GNU link-name lookup.
+An exact request for an absent definition warns at its script position.
+Wrap an intentional optional request in `optional(...)` to omit the warning.
 Ordinary assignments and `--defsym` expressions are evaluated in command-line
 and script order: an assignment after `-T` replaces the final symbol value,
 while earlier script expressions use the value at their position.

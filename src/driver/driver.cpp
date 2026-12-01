@@ -2439,6 +2439,23 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         write_named_outputs();
         return diagnostics.errors() == 0 ? 0 : 1;
     }
+    if (subtarget->object_format() == ObjectFormat::Elf && resolved_bool(options, "f.emit-source-names")) {
+        std::ostringstream names;
+        const auto record = [&](const std::string& link, const std::string& source) {
+            if (!link.empty() && !source.empty())
+                names << ".cross_source_name " << std::quoted(link) << ", " << std::quoted(source) << '\n';
+        };
+        for (const auto& group : groups) {
+            for (const auto& function : group->hir->functions)
+                if (function.definition || function.alias_target) record(function.link_symbol, function.source_name);
+            for (const auto& object : group->hir->objects)
+                if (!object.literal && (object.definition || object.provides_storage || object.alias_target))
+                    record(object.link_symbol, object.source_name);
+            for (const auto& label : group->hir->labels)
+                if (label.is_global && label.definition) record(label.link_symbol, label.qualified_name);
+        }
+        assembly += names.str();
+    }
     if (named_groups != 0) assembly += group_table(groups, subtarget->abi_info().address_bits / 8);
     assembly = std::move(header) + std::move(assembly);
     if (options.stack_usage) {

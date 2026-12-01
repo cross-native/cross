@@ -876,6 +876,9 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.mark-cross-object", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::CodeGeneration, false, OptionImplementation::Implemented,
          "mark ELF output as Cross-compiled for linker export discovery"},
+        {"f.emit-source-names", {}, OptionValueKind::Boolean, false, {}, 0, 0,
+         OptionCategory::CodeGeneration, false, OptionImplementation::Implemented,
+         "record source names in ELF objects or Cross assembly"},
         {"f.function-sections", {}, OptionValueKind::Boolean, false, {}, 0,
          0, OptionCategory::CodeGeneration, false,
          OptionImplementation::Implemented, "one section per function"},
@@ -1167,6 +1170,9 @@ bool resolve_registered_options(
     for (const auto& setting : options.command_options) {
         apply_compound(setting, OptionOrigin::CommandLine, true);
     }
+    auto& source_names = options.resolved_options.at("f.emit-source-names");
+    if (source_names.origin == OptionOrigin::Default)
+        source_names.value = options.emit == EmitKind::Object;
     for (const auto& severity : options.warning_severities) {
         const bool known = canonical.contains("w." + severity.name);
         // -Werror=NAME also set w.NAME, whose application reported an
@@ -1984,6 +1990,7 @@ void print_cc_help() {
                          preserve the listed link names under -fwhole-program;
                          repeatable, the files' names accumulate
   -fmark-cross-object    mark ELF output for ld --print-export-list
+  -femit-source-names   include source names in assembly for Cross as
   -fOPTION/-fno-OPTION  set a registered common boolean option
   -fOPTION=VALUE        set a registered common valued option
   -ffixed-REG           reserve every view of REG from automatic allocation

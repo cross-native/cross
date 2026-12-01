@@ -41,6 +41,7 @@ struct InputSection {
     InputFile* file{};
     std::string name;
     std::string image_group;
+    std::vector<std::string> source_names;
     std::uint32_t type{elf::sht_progbits};
     std::uint64_t flags{};
     std::uint64_t alignment{1};
@@ -87,6 +88,7 @@ struct FileSymbol {
     std::uint32_t shndx{};
     // The global symbol of a non-local file symbol.
     Symbol* global{};
+    std::string source_name{};
 };
 
 struct Group {
@@ -131,6 +133,7 @@ struct InputFile {
 struct Symbol {
     enum class Kind : std::uint8_t { Undefined, Defined, Common, Lazy };
     std::string name;
+    std::string source_name;
     Kind kind{Kind::Undefined};
     bool weak{};
     // A definition in an input section, at `value` within it; absolute when

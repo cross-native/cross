@@ -17,13 +17,20 @@ namespace cross::linker::script {
 
 // The GNU ld linker-script subset the linker accepts, as a syntax tree.
 
+struct SelectionName {
+    std::string pattern;
+    bool source{};
+    bool optional{};
+    SourceLocation location;
+};
+
 // An input section description: `FILE(SECTION ...)`, possibly in KEEP.
 struct InputPattern {
     // Image scripts: empty means the image's own group.
     std::optional<std::string> image_group;
     std::string file{"*"};
     std::vector<std::string> exclude_files;
-    std::vector<std::string> sections;
+    std::vector<SelectionName> sections;
     bool keep{};
     bool sort_files{};
     // Canonical GNU map spelling, preserving each wildcard's own wrappers.
@@ -245,6 +252,7 @@ struct Script {
     bool has_startup{};
     std::vector<std::filesystem::path> search_directories;
     std::vector<std::string> externs;
+    std::vector<SelectionName> extern_selectors;
     std::vector<Region> regions;
     std::vector<Phdr> phdrs;
     bool has_sections{};

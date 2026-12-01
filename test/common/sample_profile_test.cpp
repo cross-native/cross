@@ -56,6 +56,17 @@ std::vector<std::uint64_t> infer(const std::vector<std::vector<Id>>& successors,
 int main() {
     bool ok = true;
 
+    {
+        const auto parsed = parse("space::read:2712:339\n"
+                                  " 2: 11 space::helper:7 space::fallback:4\n"
+                                  "space::helper:7:7\n");
+        const auto* read = parsed.profile ? parsed.profile->find("space::read") : nullptr;
+        ok = expect(read && read->total == 2712 && read->head == 339 &&
+                    read->calls_on(2, "space::helper") == 7 &&
+                    read->calls_on(2, "space::fallback") == 4,
+                    "qualified names in headers and call targets") && ok;
+    }
+
     // Bodies, discriminators, call targets, nested inlined calls, metadata,
     // and a second record of one function adding up.
     {

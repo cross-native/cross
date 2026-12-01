@@ -124,14 +124,24 @@ static bool matches_file(const script::InputPattern& pattern, const InputFile& f
     return member.empty() || script::glob_match(member, file.member);
 }
 
-bool matches(const script::InputPattern& pattern, const InputSection& section) {
-    if (!matches_file(pattern, *section.file)) return false;
-    if ((section.flags & pattern.required_flags) != pattern.required_flags ||
-        (section.flags & pattern.excluded_flags) != 0) return false;
-    if (pattern.sections.empty()) return true;
-    return std::any_of(pattern.sections.begin(), pattern.sections.end(), [&](const std::string& name) {
-        return script::glob_match(name, section.name);
+static bool match_input(const script::InputPattern& pattern, const InputSection& section) {
+    return matches_file(pattern, *section.file) &&
+           (section.flags & pattern.required_flags) == pattern.required_flags &&
+           (section.flags & pattern.excluded_flags) == 0;
+}
+
+static bool match_name(const script::SelectionName& name, const InputSection& section) {
+    if (!name.source) return script::glob_match(name.pattern, section.name);
+    return std::ranges::any_of(section.source_names, [&](auto source) {
+        return script::glob_match(name.pattern, source);
     });
+}
+
+bool matches(const script::InputPattern& pattern, const InputSection& section) {
+    return match_input(pattern, section) &&
+           (pattern.sections.empty() || std::ranges::any_of(pattern.sections, [&](const auto& selector) {
+               return match_name(selector, section);
+           }));
 }
 
 OutputSection* Link::output_named(std::string_view name) const {
@@ -156,9 +166,28 @@ bool Link::place_sections() {
                 return false;
             }
         }
+        const bool user = pattern.location.file && pattern.location.file->path != "<default script>";
+        std::vector<bool> matched(pattern.sections.size());
         for (auto* section : candidates) {
-            if (script_.images && group != "*" && section->image_group != group) continue;
-            if (!assigned.contains(section) && matches(pattern, *section)) sections.push_back(section);
+            if ((script_.images && group != "*" && section->image_group != group) ||
+                !match_input(pattern, *section)) continue;
+            bool selected = pattern.sections.empty();
+            for (std::size_t i = 0; i < pattern.sections.size(); ++i) {
+                if (!match_name(pattern.sections[i], *section)) continue;
+                selected = true;
+                matched[i] = true;
+                if (!user) break;
+            }
+            if (selected && !assigned.contains(section)) sections.push_back(section);
+        }
+        if (user) {
+            for (std::size_t i = 0; i < pattern.sections.size(); ++i) {
+                const auto& selector = pattern.sections[i];
+                if (matched[i] || selector.optional || selector.pattern.find_first_of("*?[") != std::string::npos)
+                    continue;
+                const std::string kind = selector.source ? "source name" : "input section";
+                diagnostics_.warning(selector.location, kind + " '" + selector.pattern + "' matches no input section");
+            }
         }
         return true;
     };

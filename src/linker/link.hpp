@@ -172,6 +172,10 @@ private:
     std::optional<std::string> find_library(const std::string& name);
     std::optional<std::string> find_script_input(const script::ScriptInput& input);
     void require(const std::string& name, bool forced = false);
+    void resolve_externs();
+    bool require_archive_sources(const Archive& archive);
+    std::unordered_set<InputSection*> source_roots_;
+
     bool check_cross_references();
     bool add_file(std::unique_ptr<InputFile> file);
     void add_symbols(InputFile& file);

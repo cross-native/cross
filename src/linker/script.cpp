@@ -182,10 +182,14 @@ private:
     }
 
     // A file name, section name, or pattern; empty when none is next.
-    std::string word() {
+    std::string word(bool qualified = false) {
         if (auto text = quoted()) return *text;
         const auto start = pos_;
-        while (pos_ < text_.size() && name_char(text_[pos_])) ++pos_;
+        while (pos_ < text_.size()) {
+            if (qualified && text_.compare(pos_, 2, "::") == 0) pos_ += 2;
+            else if (name_char(text_[pos_])) ++pos_;
+            else break;
+        }
         return text_.substr(start, pos_ - start);
     }
 
@@ -194,6 +198,50 @@ private:
         auto result = word();
         if (result.empty()) error(start, "expected " + std::string(what));
         return result;
+    }
+
+    std::optional<SelectionName> selection_name(bool section, bool allow_optional = true) {
+        skip();
+        const auto at = pos_;
+        SelectionName name;
+        name.location = location(at);
+        if (allow_optional && keyword("optional") && consume("(")) {
+            auto inner = selection_name(section, false);
+            if (!inner || !expect(")")) return std::nullopt;
+            inner->optional = true;
+            return inner;
+        }
+        pos_ = at;
+        if (keyword("source") && consume("(")) {
+            auto pattern = quoted();
+            if (!pattern || pattern->empty()) {
+                error(pos_, "expected a quoted source name pattern");
+                return std::nullopt;
+            }
+            name.source = true;
+            name.pattern = std::move(*pattern);
+            if (!expect(")")) return std::nullopt;
+        } else {
+            pos_ = at;
+            name.pattern = word(section);
+            if (name.pattern.empty()) {
+                error(at, section ? "expected a section name pattern" : "expected a symbol name");
+                return std::nullopt;
+            }
+        }
+        return name;
+    }
+
+    bool extern_names() {
+        if (!expect("(")) return false;
+        while (!failed_ && !consume(")")) {
+            auto name = selection_name(false);
+            if (!name) return false;
+            if (!name->source) script_.externs.push_back(name->pattern);
+            script_.extern_selectors.push_back(std::move(*name));
+            consume(",");
+        }
+        return !failed_;
     }
 
     std::optional<std::string> symbol_name() {
@@ -414,11 +462,7 @@ private:
                     continue;
                 }
                 if (keyword("EXTERN")) {
-                    if (!expect("(")) return false;
-                    while (!failed_ && !consume(")")) {
-                        script_.externs.push_back(required_word("a symbol name"));
-                        consume(",");
-                    }
+                    if (!extern_names()) return false;
                     continue;
                 }
                 if (keyword("PHDRS")) {
@@ -877,7 +921,6 @@ private:
         }
         std::string excluded;
         while (!failed_ && !consume(")")) {
-            const auto start = pos_;
             if (keyword("EXCLUDE_FILE")) {
                 const auto begin = pattern.exclude_files.size();
                 if (!expect("(") || !names(pattern.exclude_files)) return std::nullopt;
@@ -901,14 +944,17 @@ private:
             const auto first = pattern.sections.size();
             if (sorted) {
                 pattern.sort = sort;
-                if (!expect("(") || !names(pattern.sections)) return std::nullopt;
-            } else {
-                auto name = word();
-                if (name.empty()) {
-                    error(start, at_end() ? "expected ')'" : "expected a section name pattern");
-                    return std::nullopt;
+                if (!expect("(")) return std::nullopt;
+                while (!failed_ && !consume(")")) {
+                    auto name = selection_name(true);
+                    if (!name) return std::nullopt;
+                    pattern.sections.push_back(std::move(*name));
+                    consume(",");
                 }
-                pattern.sections.push_back(std::move(name));
+            } else {
+                auto name = selection_name(true);
+                if (!name) return std::nullopt;
+                pattern.sections.push_back(std::move(*name));
                 consume(",");
             }
             for (auto i = first; i < pattern.sections.size(); ++i) {
@@ -921,7 +967,10 @@ private:
                     case InputPattern::Sort::InitPriority: pattern.map_pattern += "SORT_BY_INIT_PRIORITY("; break;
                     }
                 }
-                pattern.map_pattern += excluded + pattern.sections[i];
+                const auto& name = pattern.sections[i];
+                auto spelling = name.source ? "source(\"" + name.pattern + "\")" : name.pattern;
+                if (name.optional) spelling = "optional(" + spelling + ")";
+                pattern.map_pattern += excluded + spelling;
                 excluded.clear();
                 if (sorted) pattern.map_pattern += ')';
             }
@@ -1483,6 +1532,13 @@ private:
             skip();
             const auto start = pos_;
             if (!image.empty() && consume("}")) return true;
+            if (image.empty()) {
+                if (keyword("extern") && peek() == '(') {
+                    if (!extern_names() || !expect(";")) return false;
+                    continue;
+                }
+                pos_ = start;
+            }
             if (image.empty() && declaration("link")) {
                 if (!link_scope(start)) return false;
                 continue;
@@ -1629,7 +1685,9 @@ private:
         if (!expect("(")) return false;
         while (!failed_ && !consume(")")) {
             skip();
-            pattern.sections.push_back(required_word("a section pattern"));
+            auto name = selection_name(true);
+            if (!name) return false;
+            pattern.sections.push_back(std::move(*name));
         }
         return !failed_;
     }

@@ -1,5 +1,6 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "assembler/elf_writer.hpp"
 #include "linker/input.hpp"
 #include "linker/inflate.hpp"
 
@@ -536,6 +537,34 @@ std::unique_ptr<InputFile> read_object(std::span<const std::uint8_t> bytes, std:
         }
     }
 
+    bool named_sources = false;
+    for (const auto& header : headers) {
+        if (section_name(header) != assembler::source_names_section) continue;
+        if (named_sources || !symtab || header.link != *symtab || header.type != elf::sht_progbits ||
+            header.flags != elf::shf_exclude || header.size < 8 || in.u32(header.offset) != 1) {
+            return fail("invalid .cross.names header");
+        }
+        named_sources = true;
+        const auto records = in.u32(header.offset + 4);
+        const auto strings = 8 + records * 8;
+        if (strings >= header.size) return fail("invalid .cross.names bounds");
+        for (std::uint64_t i = 0; i < records; ++i) {
+            const auto record = header.offset + 8 + i * 8;
+            const auto symbol = in.u32(record);
+            const auto offset = strings + in.u32(record + 4);
+            if (!symbol || symbol >= file->symbols.size() || offset >= header.size)
+                return fail("invalid .cross.names record");
+            auto& entry = file->symbols[symbol];
+            if (!entry.source_name.empty() || entry.type == elf::stt_section || entry.shndx == 0)
+                return fail("invalid .cross.names symbol");
+            const auto* begin = reinterpret_cast<const char*>(bytes.data() + header.offset + offset);
+            const auto limit = static_cast<std::size_t>(header.size - offset);
+            const auto length = strnlen(begin, limit);
+            if (length == 0 || length == limit) return fail("invalid .cross.names string");
+            entry.source_name.assign(begin, length);
+        }
+    }
+
     // Sections.
     file->sections.resize(count);
     for (std::uint64_t index = 1; index < count; ++index) {
@@ -618,6 +647,12 @@ std::unique_ptr<InputFile> read_object(std::span<const std::uint8_t> bytes, std:
                 file->sections[section]->group = static_cast<std::uint32_t>(index);
             }
         }
+    }
+
+    for (const auto& symbol : file->symbols) {
+        if (symbol.source_name.empty() || symbol.shndx >= file->sections.size()) continue;
+        if (auto* section = file->sections[symbol.shndx].get())
+            section->source_names.push_back(symbol.source_name);
     }
 
     // Relocations.

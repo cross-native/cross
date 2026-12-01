@@ -3009,6 +3009,12 @@ if(BUILD_TESTING)
                         "${CMAKE_CURRENT_BINARY_DIR}/${arch}-linker/image-output")
             set_tests_properties(cross_${arch}_linker_image_output PROPERTIES
                 LABELS "feature.linker;feature.images;arch.${arch};check.compile;diagnostics")
+            add_test(NAME cross_${arch}_linker_source_names
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/source_names.py"
+                        ${arch} $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+                        "${CMAKE_CURRENT_BINARY_DIR}/${arch}-linker/source-names")
+            set_tests_properties(cross_${arch}_linker_source_names PROPERTIES
+                LABELS "feature.linker;feature.sample_profile;arch.${arch};check.compile;diagnostics")
             if(arch STREQUAL "x86_64")
                 set(view_target x86_64-unknown-linux-gnu)
             else()

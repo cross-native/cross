@@ -67,7 +67,8 @@ bool Link::write_relocatable() {
             if (!item.sections.empty()) placement->keep = true;
         }
     }
-    if (!layout() || !check_cross_references()) return false;
+    if (!layout() || !check_cross_references() ||
+        (options_.fatal_warnings && diagnostics_.warnings())) return false;
     std::vector<OutputSection*> order;
     // ELF headers follow section creation order even when an orphan was
     // inserted between two script statements for address calculation.
@@ -111,6 +112,7 @@ bool Link::write_relocatable() {
     assembler::ByteWriter symtab(object_.big_endian);
     assembler::StringTable strings;
     std::uint32_t count = 0;
+    std::vector<assembler::SourceName> source_names;
     const auto add_symbol = [&](std::string_view name, std::uint64_t value, std::uint64_t size,
                                 std::uint8_t binding, std::uint8_t type, std::uint8_t other,
                                 std::uint32_t shndx) {
@@ -164,8 +166,10 @@ bool Link::write_relocatable() {
                            elf::stt_file, 0, shn_abs);
                 named = true;
             }
-            local_index[{file.get(), index}] =
-                add_symbol(entry.name, value, entry.size, elf::stb_local, entry.type, entry.other, shndx);
+            const auto symbol = add_symbol(entry.name, value, entry.size, elf::stb_local,
+                                           entry.type, entry.other, shndx);
+            local_index[{file.get(), index}] = symbol;
+            if (!entry.source_name.empty()) source_names.push_back({symbol, entry.source_name});
         }
     }
     std::uint32_t first_global = count;
@@ -198,7 +202,9 @@ bool Link::write_relocatable() {
                 size = 0;
             }
             const auto binding = entry.hidden ? elf::stb_local : entry.weak ? elf::stb_weak : elf::stb_global;
-            global_index[&entry] = add_symbol(entry.name, value, size, binding, entry.type, entry.other, shndx);
+            const auto symbol = add_symbol(entry.name, value, size, binding, entry.type, entry.other, shndx);
+            global_index[&entry] = symbol;
+            if (shndx && !entry.source_name.empty()) source_names.push_back({symbol, entry.source_name});
         }
     }
 
@@ -430,13 +436,18 @@ bool Link::write_relocatable() {
     section_names.name = names.add(".shstrtab");
     section_names.type = elf::sht_strtab;
     sections.push_back(std::move(section_names));
-    sections.back().data = names.data();
+    const auto names_index = static_cast<std::uint32_t>(sections.size());
+    if (!source_names.empty()) {
+        sections.push_back(assembler::write_source_names(source_names, names.add(assembler::source_names_section),
+                                                         symtab_index, object_.big_endian));
+    }
+    sections[names_index - 1].data = names.data();
 
     assembler::ElfExecutable header;
     header.type = 1; // ET_REL
     if (options_.entry || script_.entry) header.entry = entry_address();
     const auto bytes = assembler::write_elf(object_, target_->output_flags(), sections,
-                                            static_cast<std::uint32_t>(sections.size()), &header);
+                                            names_index, &header);
     std::ofstream out(options_.output, std::ios::binary | std::ios::trunc);
     out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
     out.close();
