@@ -3,8 +3,9 @@
 #
 # The assembly of forms.x: selected instruction forms, frames, call
 # sequences, symbol and section directives, and call-frame information.
-# The same output assembles to identical objects with the Cross as and
-# llvm-mc, which cc -c reproduces, and GNU as accepts it where installed.
+# The portable output assembles to matching objects with Cross as and
+# llvm-mc, and GNU as accepts it where installed. Cross object emission
+# also round-trips through a listing with source names.
 
 cmake_minimum_required(VERSION 3.20)
 
@@ -143,7 +144,7 @@ expect(unwind call_x_eighteen
        "\tstp x19, x20, \\[sp, #-32\\]!\n\\.cfi_def_cfa_offset 32\n\\.cfi_offset 19, -32\n\\.cfi_offset 20, -24\n\tstr x30, \\[sp, #16\\]\n\\.cfi_offset 30, -16\n")
 expect(unwind call_x_eighteen "\tldp x19, x20, \\[sp\\], #32\n\\.cfi_def_cfa_offset 0\n")
 
-# Assemblers agree on the output, and cc -c reproduces the Cross as object.
+# Assemblers agree on the portable output.
 find_program(PYTHON NAMES python3 python)
 find_program(LLVM_MC NAMES llvm-mc)
 find_program(GNU_AS NAMES aarch64-linux-gnu-as aarch64-none-elf-as)
@@ -176,14 +177,26 @@ foreach(name O2 O0 pic unwind sections record record_unwind)
         endif()
     endif()
 endforeach()
-execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 -c "${SOURCE}"
-                        -o "${OUTPUT}/direct.o"
+function(compare_object name listing)
+    execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 -c ${ARGN} "${SOURCE}"
+                            -o "${OUTPUT}/${name}.o"
+                    RESULT_VARIABLE status ERROR_VARIABLE err)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "cc -c ${ARGN} failed\n${err}")
+    endif()
+    file(SHA256 "${OUTPUT}/${name}.o" direct)
+    file(SHA256 "${OUTPUT}/${listing}.o" assembled)
+    if(NOT direct STREQUAL assembled)
+        message(FATAL_ERROR "cc -c ${ARGN} and as of ${listing}.s give different objects")
+    endif()
+endfunction()
+
+compare_object(portable O2 -fno-emit-source-names)
+compile(source_names -O2 -femit-source-names)
+execute_process(COMMAND "${AS}" -target aarch64-none-elf "${OUTPUT}/source_names.s"
+                        -o "${OUTPUT}/source_names.o"
                 RESULT_VARIABLE status ERROR_VARIABLE err)
 if(NOT status EQUAL 0)
-    message(FATAL_ERROR "cc -c failed\n${err}")
+    message(FATAL_ERROR "as rejected the source-name assembly\n${err}")
 endif()
-file(SHA256 "${OUTPUT}/direct.o" direct)
-file(SHA256 "${OUTPUT}/O2.o" assembled)
-if(NOT direct STREQUAL assembled)
-    message(FATAL_ERROR "cc -c and as of cc -S give different objects")
-endif()
+compare_object(direct source_names)
