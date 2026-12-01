@@ -1048,6 +1048,8 @@ symbol with non-default visibility.
 | `-L DIR`, `-l NAME` | Search each `-L` and `SEARCH_DIR` directory for `libNAME.so` on x86-64 and AArch64, then `libNAME.a`. `-l:NAME` searches for the exact file name. |
 | `-Bstatic`, `-static`, `-Bdynamic` | Select archive-only linking or allow shared inputs for the following files and libraries. |
 | `--as-needed`, `--no-as-needed` | Record a following shared input when it satisfies a strong undefined reference from an object seen so far or from a retained shared library that needs the dependency. By default record each shared input in `DT_NEEDED`. |
+| `--copy-dt-needed-entries`, `--no-copy-dt-needed-entries` | Allow following shared inputs to supply regular-object symbols through their dependencies. Record indirect providers of strong references in `DT_NEEDED`. The default searches direct shared inputs for regular-object symbols. |
+| `--allow-shlib-undefined`, `--no-allow-shlib-undefined` | Allow or diagnose unresolved strong references from input shared libraries. Shared outputs allow them by default. Executables diagnose them. |
 | `-R FILE`, `--just-symbols=FILE` | The addresses of the global symbols that the ELF file FILE defines, without its contents. Under `--gc-sections`, a live relocation preserves the bindings of imports from the same source section. Other section-defined imports become local absolute symbols unless named as entry or required by `-u` or `EXTERN`. |
 | `-b binary`, `--format=binary` | Read the following inputs as raw data, each as a writable `.data` section with the symbols `_binary_NAME_start`, `_binary_NAME_end`, and `_binary_NAME_size`, where NAME is the path as written with each character other than a letter or digit replaced by `_`. `-b elf32-bigmips` (any ELF format) or `--format=default` ends raw input. |
 | `-u SYMBOL` | Require SYMBOL, linking an archive member that defines it. |
@@ -1057,9 +1059,10 @@ symbol with non-default visibility.
 | `-pie`, `--pie`, `-no-pie`, `--no-pie` | Write a position-independent executable, or (the default) an executable for its link addresses. |
 | `-shared`, `--shared` | Write an x86-64 or AArch64 ELF shared library from PIC objects. |
 | `-soname NAME`, `--soname=NAME` | Record the shared library's name in `DT_SONAME`. |
-| `--version-script=FILE` | Assign exported symbols to version nodes and select global or local visibility with `global:` and `local:` patterns. |
+| `--version-script=FILE` | Assign exported symbols to version nodes and select global or local visibility with `global:` and `local:` patterns. Supports wildcards, quoted literals, named nodes with inheritance, and a single anonymous node. |
 | `--dynamic-linker=PATH`, `--no-dynamic-linker` | Set or omit the interpreter of a dynamically linked executable. The defaults are `/lib64/ld-linux-x86-64.so.2` for x86-64 and `/lib/ld-linux-aarch64.so.1` for AArch64. |
-| `-rpath PATH` | Add PATH to the runtime library search path. Repeat to append colon-separated paths. |
+| `-rpath PATH` | Add PATH to the runtime library search path and the link-time search for indirect shared libraries. Accepts colon-separated paths and can be repeated. |
+| `-rpath-link PATH` | Search PATH first for indirect shared libraries at link time. Accepts colon-separated paths and can be repeated. |
 | `--enable-new-dtags`, `--disable-new-dtags` | Record runtime search paths as `DT_RUNPATH` (the default) or `DT_RPATH`. |
 | `-z now`, `-z lazy` | Resolve dynamic PLT entries at startup or on first call (the default). |
 | `-d`, `-dc`, `-dp` | Allocate common symbols with `-r` too. |
@@ -1075,7 +1078,7 @@ symbol with non-default visibility.
 | `-s`, `--strip-all` | Omit the symbol table. |
 | `--fatal-warnings` | Treat warnings as errors. |
 | `--start-group`, `--end-group` | Accepted; archives are searched in any order. |
-| `-nostdlib` | Accepted; there are no default library directories. |
+| `-nostdlib` | Omit native system directories from the search for indirect shared libraries. |
 | `--sample-profile=FILE` | Order hot code by the line or probe sample profile FILE ([Linking](#linking), code order). |
 | `--dump-sample-probes ELF` | Print the versioned probe map of one linked ELF image to standard output. Give this command the linked resident image or overlay ELF. |
 | `-march=CPU`, `--model=FILE` | The CPU whose instruction cache the order follows: a `cpu` model entry of the inputs' architecture, spelled as for `cc`, from the shipped models or a model file of your own. |
@@ -1773,9 +1776,26 @@ Cross adds no startup objects, runtime or libraries. Supply these inputs
 explicitly, and use the platform ABI on any Cross declaration that calls
 a system library.
 
+When checking input shared libraries, the linker follows their
+`DT_NEEDED` entries recursively. It checks already named inputs first,
+then `-rpath-link`, `-rpath`, and the requesting library's `DT_RUNPATH`
+or `DT_RPATH`. Native Linux links search `LD_RUN_PATH` when there are
+no command-line path options, then `LD_LIBRARY_PATH`, before the
+requesting library's paths. The native fallback uses `/etc/ld.so.conf`,
+linker-script `SEARCH_DIR` entries, and the standard system directories.
+`-nostdlib` omits the native configuration and system directories.
+`-L` supplies the `-l` search. In link-time dependency paths,
+`$ORIGIN` expands to the requesting library's directory and `$LIB`
+expands to `lib64`. The brace forms also work. Cross-target links use
+explicit and library-supplied paths and linker-script `SEARCH_DIR`.
+
 A shared library exports definitions of default and protected visibility.
-A version script can make definitions local and assign named versions to
-exports. A versioned import can request a specific version. The loader
+Version scripts match raw ELF symbol names with `*`, `?`, and bracket
+classes. Double quotes make a pattern literal. `local: *;` hides symbols
+without an applicable export rule. A named node can list previously
+declared nodes as parents after its closing brace. An anonymous node
+controls visibility without assigning versions. A versioned import
+can request a specific version. The loader
 resolves callable imports through the PLT and resolves imported addresses
 through the GOT or a dynamic relocation. Direct references to shared data
 in an executable can allocate a copy initialized by the loader. The

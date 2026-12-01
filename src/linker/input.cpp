@@ -522,6 +522,7 @@ std::optional<SharedObject> read_shared_object(std::span<const std::uint8_t> byt
         return fail("invalid shared object symbol or dynamic table");
     SharedObject result;
     result.name = std::move(name);
+    result.path = path;
     for (std::uint64_t at = dynamic->offset; at < dynamic->offset + dynamic->size; at += 16) {
         const auto tag = in.u64(at);
         if (tag == 0) break;
@@ -532,6 +533,10 @@ std::optional<SharedObject> read_shared_object(std::span<const std::uint8_t> byt
             auto needed = string_at(bytes, sections[dynamic->link], in.u64(at + 8));
             if (needed.empty()) return fail("invalid shared object dependency name");
             result.needed.push_back(std::move(needed));
+        } else if (tag == 15) { // DT_RPATH
+            result.rpath = string_at(bytes, sections[dynamic->link], in.u64(at + 8));
+        } else if (tag == 29) { // DT_RUNPATH
+            result.runpath = string_at(bytes, sections[dynamic->link], in.u64(at + 8));
         }
         if (tag == 0x6ffffffb && (in.u64(at + 8) & 0x08000000))
             return fail("cannot link a position-independent executable as a shared object");

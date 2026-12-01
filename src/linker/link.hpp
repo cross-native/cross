@@ -209,6 +209,9 @@ private:
         explicit operator bool() const { return symbol != nullptr; }
     };
     bool add_shared_object(const Input& input, std::span<const std::uint8_t> bytes, const std::string& path);
+    bool read_shared_dependencies();
+    bool check_shared_undefined();
+    void index_shared(const SharedObject& library, std::unordered_map<std::string, SharedDefinition>& index);
     [[nodiscard]] SharedDefinition shared_definition(const Symbol& symbol) const;
     [[nodiscard]] bool runtime_linkage() const { return options_.shared || !shared_objects_.empty(); }
     [[nodiscard]] bool exported(const Symbol& symbol) const;
@@ -240,11 +243,15 @@ private:
         const InputSection* destination;
         std::uint64_t offset;
     };
+    struct VersionPattern {
+        std::string text;
+        bool literal;
+    };
     struct VersionNode {
         std::string name;
-        std::string parent;
-        std::vector<std::string> globals;
-        std::vector<std::string> locals;
+        std::vector<std::string> parents;
+        std::vector<VersionPattern> globals;
+        std::vector<VersionPattern> locals;
     };
     struct RuntimeSections {
         InputSection *interp{}, *plt{}, *got{}, *gotplt{}, *relplt{}, *copy{};
@@ -252,7 +259,9 @@ private:
         std::uint32_t definition_count{}, requirement_count{};
     } runtime_;
     std::deque<SharedObject> shared_objects_;
+    std::unordered_map<std::string, std::filesystem::path> deferred_shared_paths_;
     std::unordered_map<std::string, SharedDefinition> shared_definitions_;
+    std::unordered_map<std::string, SharedDefinition> dependency_definitions_;
     std::unordered_map<const Symbol*, SharedDefinition> copy_definitions_;
     std::vector<VersionNode> version_nodes_;
     std::unordered_map<const Symbol*, std::uint16_t> defined_versions_;

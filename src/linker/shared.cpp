@@ -158,15 +158,17 @@ public:
 
     std::string_view token() const { return token_; }
     bool good() const { return good_; }
+    bool quoted() const { return quoted_; }
 
     bool eat(std::string_view token) {
-        if (token_ != token) return false;
+        if (quoted_ || token_ != token) return false;
         next();
         return true;
     }
 
     std::string word() {
-        if (token_.empty() || token_ == "{" || token_ == "}" || token_ == ":" || token_ == ";") return {};
+        if (token_.empty() ||
+            (!quoted_ && (token_ == "{" || token_ == "}" || token_ == ":" || token_ == ";"))) return {};
         std::string value(token_);
         next();
         return value;
@@ -188,12 +190,14 @@ private:
             } else break;
         }
         constexpr std::string_view delimiters = "{}:;";
+        quoted_ = false;
         if (rest_.empty()) {
             token_ = {};
         } else if (delimiters.find(rest_.front()) != delimiters.npos) {
             token_ = rest_.substr(0, 1);
             rest_.remove_prefix(1);
         } else if (rest_.front() == '"') {
+            quoted_ = true;
             const auto end = rest_.find('"', 1);
             if (end == rest_.npos) {
                 good_ = false;
@@ -211,6 +215,7 @@ private:
 
     std::string_view rest_, token_;
     bool good_{true};
+    bool quoted_{};
 };
 
 } // namespace
@@ -219,10 +224,32 @@ bool supports_runtime_linking(std::uint16_t machine) {
     return machine == em_x86_64 || machine == em_aarch64;
 }
 
+namespace {
+
+template<class Visitor>
+bool visit_shared_names(const SharedObject& object, Visitor visit) {
+    for (const auto& definition : object.definitions) {
+        if (definition.default_version && visit(definition.name, definition)) return true;
+        if (!definition.version.empty() && visit(definition.name + "@" + definition.version, definition))
+            return true;
+    }
+    return false;
+}
+
+} // namespace
+
 Link::SharedDefinition Link::shared_definition(const Symbol& symbol) const {
     if (symbol.defined() || (symbol.other & 3u) != elf::stv_default || symbol.hidden) return {};
     const auto found = shared_definitions_.find(symbol.name);
     return found == shared_definitions_.end() ? SharedDefinition{} : found->second;
+}
+
+void Link::index_shared(const SharedObject& library,
+                        std::unordered_map<std::string, SharedDefinition>& index) {
+    visit_shared_names(library, [&](const auto& key, const auto& definition) {
+        index.try_emplace(key, SharedDefinition{&library, &definition});
+        return false;
+    });
 }
 
 bool Link::add_shared_object(const Input& input, std::span<const std::uint8_t> bytes, const std::string& path) {
@@ -240,16 +267,13 @@ bool Link::add_shared_object(const Input& input, std::span<const std::uint8_t> b
     if (std::ranges::any_of(shared_objects_, [&](const auto& item) { return item.name == library->name; }))
         return true;
 
-    const auto each_name = [](const SharedObject& object, auto&& visit) {
-        for (const auto& definition : object.definitions) {
-            if (definition.default_version && visit(definition.name, definition)) return true;
-            if (!definition.version.empty() && visit(definition.name + "@" + definition.version, definition))
-                return true;
-        }
-        return false;
+    const auto defer = [&] {
+        deferred_shared_paths_.try_emplace(library->name, library->path);
+        deferred_shared_paths_.try_emplace(library->path.filename().string(), library->path);
+        return true;
     };
     if (input.as_needed) {
-        const bool needed_by_object = each_name(*library, [&](const auto& name, const auto&) {
+        const bool needed_by_object = visit_shared_names(*library, [&](const auto& name, const auto&) {
             const auto* use = find(name);
             return use && use->referenced && !use->weak && !use->defined() &&
                    (use->other & 3u) == elf::stv_default && !use->hidden && !shared_definition(*use);
@@ -257,7 +281,7 @@ bool Link::add_shared_object(const Input& input, std::span<const std::uint8_t> b
         if (!needed_by_object) {
             if (std::ranges::any_of(shared_objects_, [&](const auto& other) {
                 return std::ranges::find(other.needed, library->name) != other.needed.end();
-            })) return true;
+            })) return defer();
             std::set<std::string> unresolved;
             for (const auto& other : shared_objects_) {
                 for (const auto& ref : other.references) {
@@ -268,18 +292,15 @@ bool Link::add_shared_object(const Input& input, std::span<const std::uint8_t> b
                     if (!shared_definitions_.contains(key)) unresolved.insert(std::move(key));
                 }
             }
-            if (!each_name(*library, [&](const auto& name, const auto&) { return unresolved.contains(name); }))
-                return true;
+            if (!visit_shared_names(*library, [&](const auto& name, const auto&) { return unresolved.contains(name); }))
+                return defer();
         }
     }
 
     // The first retained DSO providing a name wins. Regular definitions
     // remain in the ordinary symbol table and may supersede that provider.
-    auto& retained = shared_objects_.emplace_back(std::move(*library));
-    each_name(retained, [&](const auto& key, const auto& definition) {
-        shared_definitions_.try_emplace(key, SharedDefinition{&retained, &definition});
-        return false;
-    });
+    library->copy_needed = input.copy_needed;
+    index_shared(shared_objects_.emplace_back(std::move(*library)), shared_definitions_);
     return true;
 }
 
@@ -301,48 +322,74 @@ bool Link::read_version_script() {
     const std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
     VersionTokens tokens(text);
     std::set<std::string> names;
-    while (!tokens.token().empty()) {
+    std::map<std::pair<std::string, bool>, bool> pattern_scopes;
+    while (!tokens.token().empty() || tokens.quoted()) {
         VersionNode node;
-        node.name = tokens.word();
-        if (!tokens.eat("{")) return fail("expected '{' in version script");
+        if (!tokens.eat("{")) {
+            node.name = tokens.word();
+            if (node.name.empty() || !tokens.eat("{")) return fail("expected '{' in version script");
+        }
         if ((node.name.empty() && !version_nodes_.empty()) || names.contains("") ||
             !names.insert(node.name).second || version_nodes_.size() >= 0x7ffd)
             return fail("invalid or duplicate version node '" + node.name + "'");
         auto* patterns = &node.globals;
         while (!tokens.eat("}")) {
+            const bool quoted = tokens.quoted();
             auto pattern = tokens.word();
             if (pattern.empty()) return fail("expected a version pattern or '}'");
             if (tokens.eat(":")) {
-                if (pattern == "global") patterns = &node.globals;
-                else if (pattern == "local") patterns = &node.locals;
+                if (!quoted && pattern == "global") patterns = &node.globals;
+                else if (!quoted && pattern == "local") patterns = &node.locals;
                 else return fail("expected global: or local:");
                 continue;
             }
             if (!tokens.eat(";")) return fail("expected ';' after version pattern");
-            patterns->push_back(std::move(pattern));
+            const bool literal = quoted || pattern.find_first_of("*?[") == pattern.npos;
+            const bool global = patterns == &node.globals;
+            const auto [scope, added] = pattern_scopes.try_emplace({pattern, literal}, global);
+            if (!added && scope->second != global)
+                return fail("duplicate version pattern '" + pattern + "' has conflicting scopes");
+            patterns->push_back({std::move(pattern), literal});
         }
-        if (!tokens.eat(";")) {
-            node.parent = tokens.word();
-            if (node.parent.empty() || node.parent == node.name || !names.contains(node.parent) || !tokens.eat(";"))
+        while (!tokens.eat(";")) {
+            auto parent = tokens.word();
+            if (node.name.empty() || parent.empty() || parent == node.name || !names.contains(parent) ||
+                node.parents.size() == std::numeric_limits<std::uint16_t>::max() - 1)
                 return fail("invalid parent of version node '" + node.name + "'");
+            node.parents.push_back(std::move(parent));
         }
         version_nodes_.push_back(std::move(node));
     }
     if (!tokens.good()) return fail("unterminated comment or quote in version script");
-    const auto matches = [](const auto& patterns, std::string_view name) {
-        return std::ranges::any_of(patterns, [&](const auto& pattern) { return script::glob_match(pattern, name); });
-    };
+    // An exact match wins in declaration order. Among wildcards, GNU ld
+    // prefers global matches to local ones and specific patterns to '*'.
+    enum class Match { None, LocalStar, GlobalStar, LocalGlob, GlobalGlob, Exact };
     for (auto& symbol : symbols_) {
         if (!exported(symbol)) continue;
-        const auto global = std::ranges::find_if(version_nodes_, [&](const auto& node) {
-            return matches(node.globals, symbol.name);
-        });
-        if (global != version_nodes_.end()) {
-            if (!global->name.empty())
-                defined_versions_[&symbol] = static_cast<std::uint16_t>(global - version_nodes_.begin() + 2);
-        } else if (std::ranges::any_of(version_nodes_, [&](const auto& node) {
-            return matches(node.locals, symbol.name);
-        })) symbol.hidden = true;
+        Match best = Match::None;
+        bool global = false;
+        std::size_t version = 0;
+        const auto match = [&](const auto& patterns, bool is_global, std::size_t node) {
+            for (const auto& pattern : patterns) {
+                if (pattern.literal ? pattern.text != symbol.name :
+                    !script::glob_match(pattern.text, symbol.name)) continue;
+                const auto rank = pattern.literal ? Match::Exact :
+                    pattern.text == "*" ? (is_global ? Match::GlobalStar : Match::LocalStar) :
+                    (is_global ? Match::GlobalGlob : Match::LocalGlob);
+                if (rank < best) continue;
+                best = rank;
+                global = is_global;
+                version = node;
+                if (rank == Match::Exact) break;
+            }
+        };
+        for (std::size_t i = 0; i < version_nodes_.size() && best != Match::Exact; ++i) {
+            match(version_nodes_[i].globals, true, i);
+            if (best != Match::Exact) match(version_nodes_[i].locals, false, i);
+        }
+        if (global && !version_nodes_[version].name.empty())
+            defined_versions_[&symbol] = static_cast<std::uint16_t>(version + 2);
+        if (best != Match::None && !global) symbol.hidden = true;
     }
     return true;
 }
@@ -663,7 +710,17 @@ bool Link::plan_runtime_relocations() {
     }
 
     assembler::StringTable strings;
-    for (const auto& library : shared_objects_) needed_offsets_.push_back(strings.add(library.name));
+    std::set<const SharedObject*> required_dependencies;
+    for (const auto* symbol : used) {
+        if (symbol->weak) continue;
+        const auto copy = copy_definitions_.find(symbol);
+        const auto provider = copy == copy_definitions_.end() ? shared_definition(*symbol) : copy->second;
+        if (provider && !provider.file->direct) required_dependencies.insert(provider.file);
+    }
+    for (const auto& library : shared_objects_) {
+        if (library.direct || required_dependencies.contains(&library))
+            needed_offsets_.push_back(strings.add(library.name));
+    }
     if (options_.shared && options_.soname) soname_offset_ = strings.add(*options_.soname);
     if (!options_.run_paths.empty()) {
         std::string search = options_.run_paths.front();
@@ -695,25 +752,26 @@ bool Link::plan_runtime_relocations() {
     assembler::ByteWriter verdef(false), verneed(false), versym(false);
     unsigned next_version = 2;
     if (!version_nodes_.empty() && !version_nodes_.front().name.empty()) {
-        const auto define = [&](const std::string& name, const std::string& parent, bool base, bool last) {
+        const auto define = [&](const std::string& name, const std::vector<std::string>& parents,
+                                bool base, bool last) {
             verdef.u16(1);                               // vd_version
             verdef.u16(base ? 1 : 0);                    // vd_flags
             verdef.u16(base ? 1 : next_version++);       // vd_ndx
-            verdef.u16(parent.empty() ? 1 : 2);          // vd_cnt
+            verdef.u16(1 + parents.size());              // vd_cnt
             verdef.u32(elf_hash(name));                  // vd_hash
             verdef.u32(20);                              // vd_aux
-            verdef.u32(last ? 0 : parent.empty() ? 28 : 36); // vd_next
+            verdef.u32(last ? 0 : 28 + 8 * parents.size()); // vd_next
             verdef.u32(strings.add(name));
-            verdef.u32(parent.empty() ? 0 : 8);
-            if (!parent.empty()) {
-                verdef.u32(strings.add(parent));
-                verdef.u32(0);
+            verdef.u32(parents.empty() ? 0 : 8);
+            for (auto parent = parents.rbegin(); parent != parents.rend(); ++parent) {
+                verdef.u32(strings.add(*parent));
+                verdef.u32(parent + 1 == parents.rend() ? 0 : 8);
             }
             ++runtime_.definition_count;
         };
         define(options_.soname.value_or(options_.output.filename().string()), {}, true, false);
         for (const auto& node : version_nodes_)
-            define(node.name, node.parent, false, &node == &version_nodes_.back());
+            define(node.name, node.parents, false, &node == &version_nodes_.back());
     }
 
     std::size_t last_verneed = 0;

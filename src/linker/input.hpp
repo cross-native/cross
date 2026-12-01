@@ -35,9 +35,14 @@ struct SharedObject {
         bool weak{};
     };
     std::string name;
+    std::filesystem::path path;
+    std::optional<std::string> rpath;
+    std::optional<std::string> runpath;
     std::vector<SharedSymbol> definitions;
     std::vector<Reference> references;
     std::vector<std::string> needed;
+    bool direct{true};
+    bool copy_needed{};
 };
 
 [[nodiscard]] std::optional<SharedObject> read_shared_object(

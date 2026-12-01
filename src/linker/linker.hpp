@@ -369,6 +369,7 @@ struct Input {
     std::string group;
     bool static_libraries{};
     bool as_needed{};
+    bool copy_needed{};
 };
 
 // The geometry of the cache that holds a CPU's instructions.
@@ -399,6 +400,7 @@ struct Options {
     std::size_t script_position{};
     bool script_static_libraries{};
     bool script_as_needed{};
+    bool script_copy_needed{};
     std::filesystem::path output;
     bool executable_output{true};
     std::vector<std::pair<std::string, std::filesystem::path>> image_outputs;
@@ -438,6 +440,9 @@ struct Options {
     bool new_dtags{true};
     std::optional<std::string> interpreter;
     std::vector<std::string> run_paths;
+    std::vector<std::string> link_paths;
+    std::optional<bool> allow_shlib_undefined;
+    bool no_default_library_paths{};
     std::optional<std::string> soname;
     std::optional<std::filesystem::path> version_script;
     bool allow_textrel{};

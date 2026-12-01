@@ -119,6 +119,7 @@ add_library(cross_linker
     src/linker/zstd.cpp
     src/linker/dynamic.cpp
     src/linker/shared.cpp
+    src/linker/shared_dependencies.cpp
     src/linker/eh_frame.cpp
     src/linker/input.cpp
     src/linker/image_output.cpp
@@ -13204,6 +13205,11 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_BINARY_DIR}/aarch64-dynamic")
     set_tests_properties(cross_aarch64_linker_dynamic PROPERTIES SKIP_RETURN_CODE 77
         LABELS "check.compile;arch.aarch64;feature.linker;feature.pic;feature.tls;feature.interop")
+    add_test(NAME cross_x86_64_linker_dependencies
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/dependencies.py"
+                $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/x86_64-dependencies")
+    set_tests_properties(cross_x86_64_linker_dependencies PROPERTIES SKIP_RETURN_CODE 77
+        LABELS "check.runtime;arch.x86_64;feature.linker;feature.interop")
     add_test(NAME cross_x86_64_linker_dynamic
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/dynamic.py"
                 $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_ld>

@@ -51,6 +51,10 @@ void print_help() {
   -Bstatic, -Bdynamic     select the library search for following inputs
   --as-needed, --no-as-needed
                           keep only needed shared inputs, or keep all
+  --copy-dt-needed-entries, --no-copy-dt-needed-entries
+                          let following shared inputs supply indirect symbols
+  --allow-shlib-undefined, --no-allow-shlib-undefined
+                          allow or diagnose unresolved shared-library symbols
   -R FILE, --just-symbols=FILE
                           use the symbol addresses of FILE, not its contents
   -b binary, --format=binary
@@ -72,12 +76,13 @@ void print_help() {
   -soname NAME            set a shared library's recorded name
   --version-script=FILE   select exported symbols and assign versions
   -rpath PATH             append the runtime library search path
+  -rpath-link PATH        search PATH for dependencies at link time
   --enable-new-dtags, --disable-new-dtags
                           choose DT_RUNPATH (default) or DT_RPATH
   -d, -dc, -dp            allocate common symbols even with -r
   --eh-frame-hdr          write .eh_frame_hdr and PT_GNU_EH_FRAME
   --no-eh-frame-hdr       do not (the default)
-  -nostdlib               accepted; there are no default library directories
+  -nostdlib               omit default paths for indirect shared inputs
   -Map FILE, -M           write a link map to FILE, or to standard output
   -Map NAME=FILE         write the map of link scope NAME
   --print-export-list=FILE
@@ -175,6 +180,7 @@ public:
                 linker::Input input;
                 input.static_libraries = static_libraries_;
                 input.as_needed = as_needed_;
+                input.copy_needed = copy_needed_;
                 const auto equals = argument.find('=');
                 if (equals != std::string_view::npos) {
                     input.group = argument.substr(0, equals);
@@ -209,6 +215,10 @@ public:
                 static_libraries_ = false;
             } else if (argument == "--as-needed" || argument == "--no-as-needed") {
                 as_needed_ = argument == "--as-needed";
+            } else if (argument == "--copy-dt-needed-entries" || argument == "--no-copy-dt-needed-entries") {
+                copy_needed_ = argument == "--copy-dt-needed-entries";
+            } else if (argument == "--allow-shlib-undefined" || argument == "--no-allow-shlib-undefined") {
+                options.allow_shlib_undefined = argument == "--allow-shlib-undefined";
             } else if (argument == "--enable-new-dtags" || argument == "--disable-new-dtags") {
                 options.new_dtags = argument == "--enable-new-dtags";
             } else if (argument == "--no-dynamic-linker") {
@@ -222,6 +232,8 @@ public:
                 options.version_script = *value;
             } else if ((value = take(argument, "--rpath", "-rpath"))) {
                 options.run_paths.push_back(*value);
+            } else if ((value = take(argument, "--rpath-link", "-rpath-link"))) {
+                options.link_paths.push_back(*value);
             } else if (argument == "-s" || argument == "--strip-all") {
                 options.strip_all = true;
             } else if (argument == "--gc-sections") {
@@ -239,7 +251,7 @@ public:
             } else if (argument == "--no-eh-frame-hdr") {
                 options.eh_frame_header = false;
             } else if (argument == "-nostdlib") {
-                // There are no default library directories to drop.
+                options.no_default_library_paths = true;
             } else if (argument == "--fatal-warnings") {
                 options.fatal_warnings = true;
             } else if (argument == "--start-group" || argument == "--end-group" || argument == "-(" ||
@@ -342,12 +354,14 @@ public:
                 options.script_position = options.inputs.size();
                 options.script_static_libraries = static_libraries_;
                 options.script_as_needed = as_needed_;
+                options.script_copy_needed = copy_needed_;
             } else if ((value = take(argument, "--entry", "-e", true))) {
                 options.entry = *value;
             } else if ((value = take(argument, "--library-path", "-L", true))) {
                 options.library_paths.emplace_back(*value);
             } else if ((value = take(argument, "--library", "-l", true))) {
-                options.inputs.push_back({linker::Input::Kind::Library, *value, {}, static_libraries_, as_needed_});
+                options.inputs.push_back(
+                    {linker::Input::Kind::Library, *value, {}, static_libraries_, as_needed_, copy_needed_});
             } else if ((value = take(argument, "--just-symbols", "-R", true))) {
                 options.inputs.push_back({linker::Input::Kind::JustSymbols, *value, {}});
             } else if ((value = take(argument, "--undefined", "-u", true))) {
@@ -467,6 +481,7 @@ private:
     bool plain_output_{};
     bool static_libraries_{};
     bool as_needed_{};
+    bool copy_needed_{};
     std::vector<std::string> macros_;
     std::vector<std::filesystem::path> include_paths_;
     std::string cpu_;

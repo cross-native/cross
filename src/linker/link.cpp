@@ -600,19 +600,21 @@ bool Link::read_inputs(const std::set<std::string_view>& scopes) {
     }
     // Only an implicit script's own directory is searched first (GNU ld).
     const auto script_inputs = [&](std::size_t first, std::size_t position, bool implicit,
-                                   bool static_libraries, bool as_needed) {
+                                   bool static_libraries, bool as_needed, bool copy_needed) {
         std::vector<Request> named;
         for (std::size_t index = first; index < script_.inputs.size(); ++index) {
             auto input = script_.inputs[index];
             if (!implicit) input.directory.clear();
             const auto kind = input.kind == script::ScriptInput::Kind::Format ? Input::Kind::Format :
                               input.kind == script::ScriptInput::Kind::Library ? Input::Kind::Library : Input::Kind::File;
-            named.push_back({{kind, input.name, {}, static_libraries, as_needed || input.as_needed}, input});
+            named.push_back({{kind, input.name, {}, static_libraries, as_needed || input.as_needed, copy_needed},
+                             input});
         }
         requests.insert(requests.begin() + static_cast<std::ptrdiff_t>(std::min(position, requests.size())),
                         named.begin(), named.end());
     };
-    script_inputs(0, script_position, false, options_.script_static_libraries, options_.script_as_needed);
+    script_inputs(0, script_position, false, options_.script_static_libraries, options_.script_as_needed,
+                  options_.script_copy_needed);
     std::vector<Loaded> loaded;
     bool ok = true;
     bool binary = false;
@@ -680,7 +682,8 @@ bool Link::read_inputs(const std::set<std::string_view>& scopes) {
             for (std::size_t other = first_extern; other < script_.externs.size(); ++other) {
                 require(script_.externs[other], true);
             }
-            script_inputs(first_input, index + 1, true, request.input.static_libraries, request.input.as_needed);
+            script_inputs(first_input, index + 1, true, request.input.static_libraries,
+                          request.input.as_needed, request.input.copy_needed);
             continue;
         }
         if (!input_machine && request.input.kind != Input::Kind::Binary && bytes->size() >= 20 && is_elf(*bytes))
@@ -1068,8 +1071,11 @@ bool Link::check_undefined() {
     }
     for (const auto* target : order) {
         const auto& list = references[target];
+        const auto indirect = dependency_definitions_.find(target->name);
+        const auto suffix = indirect == dependency_definitions_.end() ? std::string{} :
+            " (" + indirect->second.file->name + ": DSO missing from command line)";
         for (std::size_t index = 0; index < list.size() && index < 3; ++index) {
-            diagnostics_.command_error(list[index] + ": undefined reference to '" + target->name + "'");
+            diagnostics_.command_error(list[index] + ": undefined reference to '" + target->name + "'" + suffix);
         }
         if (list.size() > 3) {
             diagnostics_.note({}, std::to_string(list.size() - 3) + " more references to '" +
@@ -1342,7 +1348,7 @@ bool Link::run() {
             diagnostics_.command_error("dynamic linking requires a single ELF output");
             return false;
         }
-        if (!read_version_script()) return false;
+        if (!read_shared_dependencies() || !read_version_script()) return false;
     }
     // A script with INSERT augments the default script instead of
     // replacing it.
@@ -1381,6 +1387,7 @@ bool Link::run() {
         if (previous == state()) break;
     }
     resolve_externs();
+    if (!check_shared_undefined()) return false;
     const auto exports = options_.export_list ? collect_exports() : std::set<std::string>{};
     merge_properties();
     target_->merge_sections(included_sections(), diagnostics_);
