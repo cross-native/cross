@@ -242,6 +242,13 @@ std::uint64_t probe_signature(const Profile& profile) {
         for (const auto* child : children) self(self, *child);
     };
     number(probe_version);
+    if (!profile.probe_working_set.empty()) {
+        number(profile.probe_working_set.size());
+        for (const auto& [permille, count] : profile.probe_working_set) {
+            number(permille);
+            number(count);
+        }
+    }
     for (const auto& [identity, variants] : profile.probes)
         for (const auto& [checksum, record] : variants) record_hash(record_hash, record);
     return hash;
@@ -279,6 +286,19 @@ std::optional<Profile> parse(std::string_view text, std::string_view path,
             continue;
         }
         if (depth == 0) {
+            constexpr std::string_view summary = "!CrossWorkingSet: ";
+            if (rest.starts_with(summary)) {
+                const auto entry = rest.substr(summary.size());
+                const auto colon = entry.find(':');
+                const auto permille = number<unsigned>(entry.substr(0, colon));
+                const auto count = colon == std::string_view::npos
+                    ? std::nullopt : number<std::uint64_t>(entry.substr(colon + 1));
+                if (!roots.empty() || !permille || *permille == 0 || *permille > 1000 ||
+                    !count || !profile.probe_working_set.try_emplace(*permille, *count).second) {
+                    fail("expected one '!CrossWorkingSet: PERMILLE:COUNT' per percentile before the records");
+                }
+                continue;
+            }
             // NAME:TOTAL:HEAD
             const auto last = rest.rfind(':');
             const auto middle = last == std::string_view::npos || last == 0
@@ -428,6 +448,8 @@ std::optional<Profile> parse(std::string_view text, std::string_view path,
         if (destination.name.empty()) destination = std::move(record);
         else if (!merge(destination, std::move(record))) fail("a count overflows 64 bits");
     }
+    if (profile.probes.empty() && !profile.probe_working_set.empty())
+        fail("a Cross working-set summary requires probe records");
     if (!valid) return std::nullopt;
     if (!profile.probes.empty()) profile.probe_signature = probe_signature(profile);
     return profile;

@@ -189,6 +189,21 @@ int main() {
     ok = expect(rejects("f:1:1\n !CrossProbeVersion: 1\n !CrossFunctionId: f\n"
                         " !CFGChecksum: 3\n !CFGChecksum: 4\n", "test.prof:1"),
                 "conflicting probe checksums") && ok;
+    {
+        const std::string record =
+            "f:10:1\n 1: 1\n !CrossProbeVersion: 1\n !CrossFunctionId: f\n !CFGChecksum: 3\n";
+        const auto implicit = parse(record);
+        const auto explicit_summary = parse("!CrossWorkingSet: 990:1547\n" + record);
+        ok = expect(implicit.profile && explicit_summary.profile &&
+                        explicit_summary.profile->probe_working_set.at(990) == 1547 &&
+                        implicit.profile->probe_signature != explicit_summary.profile->probe_signature,
+                    "a producer can supply a common probe working-set threshold") && ok;
+        ok = expect(rejects("!CrossWorkingSet: 990:4\n!CrossWorkingSet: 990:5\n" + record,
+                            "test.prof:2") &&
+                        rejects("!CrossWorkingSet: 1001:1\n" + record, "test.prof:1") &&
+                        rejects(record + "!CrossWorkingSet: 990:5\n", "test.prof:6"),
+                    "a probe working-set summary precedes records and names each percentile once") && ok;
+    }
 
     // Flow inference. A diamond whose arms ran 30 and 70 times: the join
     // and the entry follow from the arms.

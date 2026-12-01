@@ -274,17 +274,30 @@ std::uint64_t sample_working_set_count(const ManagedModule& module, unsigned per
     if (!module.sample_profile || !permille) return 0;
     const auto& profile = *module.sample_profile;
     if (profile.probes.empty()) return profile.working_set_count(permille);
+    if (const auto threshold = profile.probe_working_set.find(permille);
+        threshold != profile.probe_working_set.end()) return threshold->second;
     const auto available = probe_descriptors(module);
     std::vector<std::uint64_t> counts;
     const auto collect = [&](auto&& self, const sample::Record& record) -> void {
         for (const auto& [key, count] : record.lines) counts.push_back(count);
         for (const auto& child : record.inlined) {
             const auto found = available.find(child.identity);
-            if (found != available.end() && child.checksum == found->second->checksum) self(self, child);
+            if (found != available.end()) {
+                if (child.checksum == found->second->checksum) self(self, child);
+            } else if (std::ranges::count_if(record.inlined, [&](const sample::Record& sibling) {
+                           return sibling.site == child.site && sibling.identity == child.identity;
+                       }) == 1) {
+                self(self, child);
+            }
         }
     };
-    for (const auto& [identity, descriptor] : available)
-        if (const auto* record = profile.find_probe(*descriptor)) collect(collect, *record);
+    for (const auto& [identity, variants] : profile.probes) {
+        if (const auto found = available.find(identity); found != available.end()) {
+            if (const auto* record = profile.find_probe(*found->second)) collect(collect, *record);
+        } else if (variants.size() == 1) {
+            collect(collect, variants.begin()->second);
+        }
+    }
     return sample::working_set_count(std::move(counts), permille);
 }
 
@@ -482,6 +495,7 @@ std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
         if (function.blocks[block].id.value != block) return {};
     }
     std::vector<std::optional<std::uint64_t>> known(count);
+    std::vector<bool> shared;
     if (!scope.root().identity.empty()) {
         using Origin = std::pair<std::uint32_t, std::uint32_t>;
         std::map<Origin, std::vector<std::size_t>> copies;
@@ -492,6 +506,11 @@ std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
                 if (targets.empty() || targets.back() != block) targets.push_back(block);
             }
         }
+        struct CopiedCount {
+            const std::vector<std::size_t>& blocks;
+            std::uint64_t executions;
+        };
+        std::vector<CopiedCount> copied;
         for (const auto& [origin, blocks] : copies) {
             const auto [site, id] = origin;
             const auto code = scope(site ? std::optional(InlineSiteId{site - 1}) : std::nullopt);
@@ -499,13 +518,64 @@ std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
             const auto samples = code->record->count({id, 0});
             if (!samples) continue;
             const auto executions = code->scaled(*samples);
-            for (std::size_t index = 0; index < blocks.size(); ++index) {
-                const auto portion = executions / blocks.size() + (index < executions % blocks.size());
-                auto& observation = known[blocks[index]];
-                observation = std::max(observation.value_or(0), portion);
+            if (blocks.size() == 1 || executions == 0) {
+                for (const auto block : blocks) {
+                    auto& observation = known[block];
+                    observation = std::max(observation.value_or(0), executions);
+                }
+            } else {
+                copied.push_back({blocks, executions});
             }
         }
         known[function.entry.value] = scope.root().head;
+        if (!copied.empty()) {
+            // A uniquely observed block, or its straight-line neighbor,
+            // can account for one copy before sharing the remaining count.
+            const auto exact = [&](std::size_t at) -> std::optional<std::uint64_t> {
+                if (known[at]) return known[at];
+                const auto& block = function.blocks[at];
+                if (block.predecessors.size() == 1) {
+                    const auto from = block.predecessors.front().value;
+                    if (function.blocks[from].terminator.successors.size() == 1 && known[from])
+                        return known[from];
+                }
+                if (block.terminator.successors.size() == 1) {
+                    const auto to = block.terminator.successors.front().value;
+                    if (function.blocks[to].predecessors.size() == 1) return known[to];
+                }
+                return std::nullopt;
+            };
+            std::vector<std::optional<std::uint64_t>> portions(count);
+            std::vector<std::size_t> unmeasured;
+            for (const auto& [blocks, executions] : copied) {
+                auto remaining = executions;
+                unmeasured.clear();
+                for (const auto block : blocks) {
+                    if (const auto measured = exact(block)) {
+                        if (*measured > remaining) {
+                            unmeasured.clear();
+                            break;
+                        }
+                        remaining -= *measured;
+                    } else {
+                        unmeasured.push_back(block);
+                    }
+                }
+                for (std::size_t index = 0; index < unmeasured.size(); ++index) {
+                    const auto portion = remaining / unmeasured.size() +
+                        (index < remaining % unmeasured.size());
+                    auto& estimate = portions[unmeasured[index]];
+                    estimate = std::max(estimate.value_or(0), portion);
+                }
+            }
+            shared.resize(count);
+            for (std::size_t block = 0; block < count; ++block) {
+                if (portions[block]) {
+                    known[block] = portions[block];
+                    shared[block] = true;
+                }
+            }
+        }
     } else for (std::size_t block = 0; block < count; ++block) {
         const auto observe = [&](SourceLocation location, std::optional<InlineSiteId> site) {
             const auto code = scope(site);
@@ -534,7 +604,7 @@ std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
     std::vector<sample::BlockCount> result;
     result.reserve(count);
     for (std::size_t block = 0; block < count; ++block) {
-        result.push_back({counts[block], known[block].has_value()});
+        result.push_back({counts[block], known[block].has_value() && (shared.empty() || !shared[block])});
     }
     return result;
 }

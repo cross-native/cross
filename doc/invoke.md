@@ -473,8 +473,20 @@ underscore and hyphen as `%HH` using uppercase hex.
 Repeated roots add counts only when their IDs and checksums match. Inline
 records also require the same parent record and call probe. Different
 checksums remain separate variants. Cross reports stale matching IDs and
-uses available validated observations and CFG flow. The v1 working set
-uses roots and inline records validated in the current compilation group.
+uses available validated observations and CFG flow. When a probe count
+covers several MIR blocks, counts measured independently at those blocks
+or at their straight-line neighbors account for their shares first.
+The remaining count is divided among the other copies.
+
+The working set uses the whole profile. Where the compilation defines
+a sampled function, its checksum selects the root or inline variant.
+Other identities contribute when their variant is unambiguous. A producer
+that uses a common sample population across profiles can precede the
+records with `!CrossWorkingSet: PERMILLE:COUNT`, once per percentile
+from 1 to 1000. Cross uses that cutoff for the corresponding inlining
+percentile. The cutoff affects inlining policy and does not supply counts
+for any function or call.
+
 A file containing probe records selects probe lookup. To use line
 attribution, pass a file containing only line records.
 

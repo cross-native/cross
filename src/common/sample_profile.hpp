@@ -76,6 +76,7 @@ struct BlockCount {
 struct Profile {
     std::map<std::string, Record, std::less<>> functions;
     std::map<std::string, std::map<std::uint64_t, Record>, std::less<>> probes;
+    std::map<unsigned, std::uint64_t> probe_working_set;
     std::uint64_t probe_signature{};
 
     [[nodiscard]] const Record* find(std::string_view name) const;

@@ -166,3 +166,29 @@ assert result.stderr.count("stale sample probe record") == 2
 result = link("stale", f"--sample-profile={stale}")
 assert result.stderr.count("stale sample probe record") == 2
 assert loaded("stale") == loaded("plain")
+
+inline_source = inputs.parents[1] / "middle" / "inline_profile.x"
+compile_object("inline-capture", inline_source, capture, "-fno-inline")
+link("inline-capture", entry="test_entry")
+inline_rows = dump("inline-capture")
+site, = (row for row in inline_rows if row["root"] == "hot_once" and
+         row["kind"] == "call" and row["target"] == "scramble")
+profile = (
+    f'hot_once:200:100\n 1: 100\n {site["probe"]}: 100 scramble:100\n'
+    f' !CrossProbeVersion: 1\n !CrossFunctionId: hot_once\n !CFGChecksum: {site["checksum"]}\n'
+)
+foreign = (
+    "other_unit:100000:100000\n 1: 100000\n"
+    " !CrossProbeVersion: 1\n !CrossFunctionId: other_unit\n !CFGChecksum: 1\n"
+)
+for name, text, taken in (
+    ("local-working-set", profile, True),
+    ("whole-working-set", profile + foreign, False),
+    ("common-working-set", "!CrossWorkingSet: 990:100\n" + profile + foreign, True),
+):
+    samples = output / (name + ".prof")
+    samples.write_text(text)
+    result = compile_object(name, inline_source, f"-fprofile-sample-use={samples}", "--print-inlining")
+    decisions = [line.split("\t") for line in result.stderr.splitlines()
+                 if line.startswith("inline-call\thot_once\tscramble\t")]
+    assert any(record[6] == "taken" for record in decisions) == taken, decisions
