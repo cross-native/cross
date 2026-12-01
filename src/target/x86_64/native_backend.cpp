@@ -26160,11 +26160,14 @@ bool lower_register_record_arguments(mir::ManagedFunction& function, hir::Module
                 const auto* view = find_register_view(piece.location.reg);
                 return view && view->bit_offset == 0 && piece.value_bits <= view->bits &&
                     piece.value_bits >= 8 && piece.value_bits <= 64 &&
-                    std::has_single_bit(piece.value_bits) && piece.value_bit_offset % 8 == 0 &&
-                    std::has_single_bit(piece.carrier_bits) && piece.carrier_bits <= 64 &&
-                    (view->register_class == RegisterClass::integer ||
-                     (view->register_class == RegisterClass::simd && piece.value_bits >= 32 &&
-                      piece.extension == AbiExtensionKind::None && piece.promotion == AbiExtensionKind::None));
+                    piece.value_bits % 8 == 0 && piece.value_bit_offset % 8 == 0 &&
+                    piece.carrier_bits <= 64 &&
+                    (view->register_class == RegisterClass::integer
+                        ? ((piece.extension == AbiExtensionKind::None && piece.promotion == AbiExtensionKind::None) ||
+                           (std::has_single_bit(piece.value_bits) && std::has_single_bit(piece.carrier_bits)))
+                        : (view->register_class == RegisterClass::simd &&
+                           (piece.value_bits == 32 || piece.value_bits == 64) &&
+                           piece.extension == AbiExtensionKind::None && piece.promotion == AbiExtensionKind::None));
             })) return std::vector<ValuePiece>{};
         auto raw = argument.pieces;
         for (auto& piece : raw) piece.carrier_bits = piece.value_bits;

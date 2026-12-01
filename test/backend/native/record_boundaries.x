@@ -47,6 +47,11 @@ struct outer { u32 head; struct w64 inner; u32 tail; };
 // ---- Arguments ----
 
 [[noinline]] static u32 take3(in struct w3 r) { return (u32)r.a * 65536u32 + (u32)r.b * 256u32 + (u32)r.c; }
+[[noinline]] static u32 change3(in struct w3 *r) { r->a = 99u8; return 7u32; }
+[[noinline]] static u32 add3(in struct w3 r, in u32 k) {
+    return (u32)r.a * 65536u32 + (u32)r.b * 256u32 + r.c + k;
+}
+[[noinline]] static u32 snapshot3(in struct w3 *r) { return add3(*r, change3(r)); }
 [[noinline]] static u32 take8(in struct w8 r) { return r.a * 3u32 + r.b; }
 [[noinline]] static u32 change8(in struct w8 *r) { r->a = 999u32; return 7u32; }
 [[noinline]] static u32 add8(in struct w8 r, in u32 k) { return r.a * 3u32 + r.b + k; }
@@ -107,7 +112,8 @@ global struct w64 table64[3];
 
 static i32 arguments() {
     struct w3 r3 = { 1u8, 2u8, 3u8 };
-    if (take3(r3) != 0x010203u32) return 10;
+    if (take3(r3) != 0x010203u32 || snapshot3(&r3) != 0x01020au32 || r3.a != 99u8)
+        return 10;
     struct w8 r8 = { 5u32, 6u32 };
     if (take8(r8) != 21u32 || snapshot8(&r8) != 28u32 || r8.a != 999u32) return 11;
     struct w16 r16 = { 0x100000003u64, 0x100000005u64 };
