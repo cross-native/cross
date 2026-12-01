@@ -12024,6 +12024,16 @@ void inline_managed_calls(ManagedModule& module,
         return *cost;
     };
     const auto no_body = module.functions.size();
+    // Initial body prices read immutable inputs. Each splice still invalidates
+    // its caller before the ordered queue reconsiders affected sites.
+    std::vector<std::size_t> initial_costs;
+    if (options.inline_functions && worker_count(no_body, options.jobs) > 1) {
+        if (!budget) initial_costs.resize(no_body);
+        run_jobs(no_body, options.jobs, [&](std::size_t index) {
+            const auto cost = body_cost(module.functions[index]);
+            if (!budget) initial_costs[index] = cost;
+        });
+    }
     std::vector<std::size_t> body_index(hir_module.functions.size(), no_body);
     for (std::size_t i = 0; i < module.functions.size(); ++i)
         body_index[module.functions[i].source.value] = i;
@@ -12031,9 +12041,11 @@ void inline_managed_calls(ManagedModule& module,
         const auto index = body_index[id.value];
         return index == no_body ? nullptr : &module.functions[index];
     };
-    const auto initialize = [&](ManagedFunction& caller) {
-        Caller state{caller, options.inline_functions
-            ? static_cast<std::ptrdiff_t>(body_cost(caller)) : 0};
+    const auto initialize = [&](std::size_t index) {
+        auto& caller = module.functions[index];
+        const auto cost = !options.inline_functions ? 0
+            : initial_costs.empty() ? body_cost(caller) : initial_costs[index];
+        Caller state{caller, static_cast<std::ptrdiff_t>(cost)};
         if (!budget) {
             state.frames.push_back({caller.source});
             state.frame_of.resize(caller.values.size());
@@ -12300,8 +12312,8 @@ void inline_managed_calls(ManagedModule& module,
     };
 
     if (!budget) {
-        for (auto& caller : module.functions) {
-            auto state = initialize(caller);
+        for (std::size_t index = 0; index < no_body; ++index) {
+            auto state = initialize(index);
             initial_walk(state);
         }
         return;
@@ -12309,8 +12321,8 @@ void inline_managed_calls(ManagedModule& module,
 
     std::vector<Caller> callers;
     callers.reserve(module.functions.size());
-    for (auto& caller : module.functions) {
-        auto state = initialize(caller);
+    for (std::size_t index = 0; index < no_body; ++index) {
+        auto state = initialize(index);
         initial_walk(state);
         callers.push_back(std::move(state));
     }
