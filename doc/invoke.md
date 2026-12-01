@@ -957,9 +957,9 @@ operators, written before a symbol as in `adrp x0, :got:name` and `ldr x0,
 operators `:abs_g0:` to `:abs_g3:` with their `_nc` and `_s` forms
 ([models.md](models.md#aarch64-instructions)). Symbol operands of `adr`,
 `adrp`, and relocation operators may use register names without quotes.
-The instructions are those of
-the loaded AArch64 instruction table, each accepted where the current
-features have it, and `cc --print-instructions` lists them. The shipped table
+The assembler uses the loaded AArch64 instruction model and its native
+extension tables. Each form requires the features of the current architecture.
+`cc --print-instructions` lists the forms in the instruction model. The shipped model
 has the integer instructions (arithmetic, logical, move wide, bit-field,
 extract, shifts, multiply and divide, conditional select and compare, and the
 `crc` checksums), the loads and stores of every addressing mode with pairs,
@@ -970,7 +970,38 @@ barriers, `mrs`, `msr`, `sys`, `sysl`, and the `dc`, `ic`, `tlbi`, and
 authentication hints. The `pauth` extension adds authenticated branches,
 returns, loads, and register operations. The `lse` extension includes
 `casp`, whose two register pairs must each begin at an even register and
-name its successor. The table includes scalar floating point, with half
+name its successor.
+
+The `rcpc` extension enables `ldapr`, `ldaprb`, and `ldaprh`. Armv8.4-A
+or `+rcpc2` adds the unscaled `ldapur*` and `stlur*` instructions.
+`+rcpc3` adds `ldiapp`, `stilp`, the indexed `ldapr` and `stlr` forms,
+SIMD and floating-point unscaled transfers, and the `ldap1` and `stl1`
+lane transfers. The `memtag` extension enables tag generation and arithmetic,
+single and pair tag stores with offset or writeback, and bulk tag transfers.
+`pauth-lr` enables the PC-diversified signing, authentication and return
+forms with a PC displacement or register modifier. An immediate displacement
+names a word from the current instruction back to 262140 bytes before it.
+A label must resolve in the same section.
+
+The `sve` extension includes predicated and unpredicated arithmetic, logical
+operations, compares, reductions, predicate operations and vector-length
+arithmetic. It includes contiguous, gather, scatter, non-temporal and
+first-fault loads or stores as applicable. Vector registers are `z0` through
+`z31` and predicates are `p0` through `p15`. Each form selects its element
+size, governing predicate range and merging (`/m`) or zeroing (`/z`) mode.
+For example, `ld1w {z3.s}, p1/z, [x0, #-1, mul vl]` addresses the preceding
+vector. Vector lists accept comma-separated registers and contiguous ranges.
+The `sve2` extension includes widening, narrowing, rounding, saturating and
+pairwise arithmetic. `sve2p1` adds `ptrue` for predicate counters.
+
+The `sme` extension enables streaming controls, ZA tile and slice
+transfers, and outer products. A slice such as `za0h.s[w12, 1]` specifies
+the direction, element size and slice index. `sme2` enables `ldr`, `str`
+and `zero` for `zt0`. Instructions shared by SVE and streaming SVE accept
+either applicable extension. Optional operations take their own extensions,
+such as `sve2-aes`, `sve2-bitperm` and `sme-f64f64`.
+
+The table includes scalar floating point, with half
 precision under `fp16`; Advanced SIMD (`simd`) integer and floating arithmetic,
 logic, comparisons, and shifts of vectors, conversions, `xtn`, `uxtl`, and
 `sxtl`, `dup`, `ins`, and `umov`, the reductions `addv`, `addp`, `umaxp`, and
@@ -983,7 +1014,11 @@ or the number of bytes transferred. The table also has the aliases of GNU as, am
 `sxtb` to `uxth`, `cset`, `cinc`, and the bit-field extracts and inserts.
 `.arch NAME`, `.cpu NAME` (each with `+FEATURE` and `+noFEATURE`), and
 `.arch_extension [no]FEATURE` change the features; `.inst` emits instruction
-words and `.xword` 8-byte data. `ldr REG, =VALUE` loads through a PC-relative
+words and `.xword` 8-byte data. On ELF, `.variant_pcs NAME` sets the
+`STO_AARCH64_VARIANT_PCS` bit on the symbol. Put `.tlsdesccall SYMBOL`
+immediately before the indirect TLS descriptor call. It records an
+`R_AARCH64_TLSDESC_CALL` relocation at the current offset and emits zero
+bytes. `ldr REG, =VALUE` loads through a PC-relative
 literal pool and accepts W, X, S, D, and Q registers. `.ltorg` and
 `.pool` emit the pending pool of the current section and subsection.
 Any remaining pools are emitted at the end of assembly. Entries are
@@ -1005,10 +1040,7 @@ signed TLS move relocation (`:tprel_g2:`, `:tprel_g1:`, `:tprel_g0:`,
 written as a `movn`. Unlike GNU as and LLVM MC, `as` takes `:lo12:` and the
 unsigned `:abs_g` operators of constants, and `movz` immediates that only
 layout settles; `prfm` with an unscaled offset becomes `prfum` as in GNU as.
-Other Advanced SIMD instructions, SVE, pointer authentication, `sys` and its aliases (`dc`,
-`ic`, `tlbi`, `at`), `ldr REG, =value` and literal pools (`.ltorg`, `.pool`),
-`.req`, `.tlsdesccall`, `.variant_pcs`, and big-endian and ILP32 objects are
-not available.
+AArch64 assembler output uses little-endian ELF64 with LP64.
 
 ## Linking
 

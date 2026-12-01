@@ -86,6 +86,7 @@ enum : std::uint32_t {
     r_aarch64_tlsdesc_adr_page21 = 0x232,
     r_aarch64_tlsdesc_ld64_lo12 = 0x233,
     r_aarch64_tlsdesc_add_lo12 = 0x234,
+    r_aarch64_tlsdesc_call = 0x239,
     r_aarch64_tlsle_ldst128_tprel_lo12 = 0x23a,
     r_aarch64_tlsle_ldst128_tprel_lo12_nc = 0x23b,
     r_aarch64_tlsld_ldst128_dtprel_lo12 = 0x23c,
@@ -95,5 +96,7 @@ enum : std::uint32_t {
     r_aarch64_jump_slot = 0x402,
     r_aarch64_relative = 0x403,
 };
+
+inline constexpr unsigned sto_aarch64_variant_pcs = 0x80;
 
 } // namespace cross::aarch64

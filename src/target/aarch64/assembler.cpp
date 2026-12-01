@@ -6,6 +6,7 @@
 #include "common/uint128.hpp"
 #include "model/model.hpp"
 #include "target/aarch64/elf.hpp"
+#include "target/aarch64/extension_encoder.hpp"
 #include "target/aarch64/instructions.hpp"
 #include "target/operand_encoders.hpp"
 #include "target/subtarget.hpp"
@@ -56,7 +57,7 @@ bool blank(char c) { return c == ' ' || c == '\t' || c == '\r'; }
 // ---------------------------------------------------------------------------
 // Registers and named operand values
 
-enum class RegisterKind : std::uint8_t { X, W, Sp, Wsp, Xzr, Wzr, B, H, S, D, Q, V };
+enum class RegisterKind : std::uint8_t { X, W, Sp, Wsp, Xzr, Wzr, B, H, S, D, Q, V, Z, P, PN };
 
 struct Register {
     RegisterKind kind{};
@@ -77,6 +78,16 @@ std::optional<unsigned> simd_number(std::string_view digits) {
         return std::nullopt;
     }
     return value;
+}
+
+std::optional<Register> scalable_register(std::string_view text) {
+    const auto name = lower(text);
+    const bool counter = name.starts_with("pn");
+    if (!counter && !name.starts_with('z') && !name.starts_with('p')) return {};
+    const auto number = simd_number(std::string_view(name).substr(counter ? 2 : 1));
+    if (!number || (name.front() == 'p' && *number > 15)) return {};
+    return Register{counter ? RegisterKind::PN : name.front() == 'p' ? RegisterKind::P : RegisterKind::Z,
+                    *number};
 }
 
 // The register `text` names, in any case: x0-x30, w0-w30, sp, wsp, xzr,
@@ -444,6 +455,8 @@ enum class Field : std::uint8_t {
     Ldst128,
     Move16,
     Pool128,
+    TlsdescCall,
+    PAuthPC16,
 };
 
 enum class Operator : std::uint8_t {
@@ -567,7 +580,7 @@ unsigned scale_log(Field field) {
 
 bool ldst(Field field) { return field >= Field::Ldst8 && field <= Field::Ldst128; }
 
-bool pc_relative(Field field) { return field <= Field::Page21; }
+bool pc_relative(Field field) { return field <= Field::Page21 || field == Field::PAuthPC16; }
 
 // The relocation of a field with an operator; 0 for a pair that has none.
 std::uint32_t relocation_type(Operator op, Field field) {
@@ -666,7 +679,9 @@ std::uint32_t relocation_type(Operator op, Field field) {
         return field == Field::Move16 ? r_aarch64_tlsld_movw_dtprel_g0 : 0;
     case Operator::DtprelG0Nc:
         return field == Field::Move16 ? r_aarch64_tlsld_movw_dtprel_g0_nc : 0;
-    case Operator::Tlsdesc: return field == Field::Page21 ? r_aarch64_tlsdesc_adr_page21 : 0;
+    case Operator::Tlsdesc:
+        return field == Field::Page21 ? r_aarch64_tlsdesc_adr_page21 :
+               field == Field::TlsdescCall ? r_aarch64_tlsdesc_call : 0;
     case Operator::TlsdescLo12:
         if (field == Field::Add12) return r_aarch64_tlsdesc_add_lo12;
         return field == Field::Ldst64 ? r_aarch64_tlsdesc_ld64_lo12 : 0;
@@ -689,13 +704,13 @@ std::uint32_t relocation_type(Operator op, Field field) {
 // A fixup kind holds the operator and the field.
 FixupKind fixup_kind(Operator op, Field field) {
     return {static_cast<std::uint16_t>(FixupKind::target_base +
-                                       (static_cast<unsigned>(op) << 4U) +
+                                       (static_cast<unsigned>(op) << 5U) +
                                        static_cast<unsigned>(field))};
 }
 
 std::pair<Operator, Field> decode(FixupKind kind) {
     const unsigned value = kind.value - FixupKind::target_base;
-    return {static_cast<Operator>(value >> 4U), static_cast<Field>(value & 15U)};
+    return {static_cast<Operator>(value >> 5U), static_cast<Field>(value & 31U)};
 }
 
 // The operand type whose relocated bits a field's fixup fills.
@@ -907,6 +922,9 @@ public:
         case RegisterKind::W:
         case RegisterKind::Sp:
         case RegisterKind::Wsp: return reg->number;
+        case RegisterKind::Z: return 96 + reg->number;
+        case RegisterKind::PN:
+        case RegisterKind::P: return 48 + reg->number;
         case RegisterKind::Xzr:
         case RegisterKind::Wzr: return std::nullopt;
         default: return 64 + reg->number;
@@ -914,6 +932,7 @@ public:
     }
     [[nodiscard]] assembler::FixupInfo fixup_info(FixupKind kind) const override {
         const auto field = decode(kind).second;
+        if (field == Field::TlsdescCall) return {0, false, true};
         if (field == Field::Pool128) return {16, false, false};
         return {4, pc_relative(field), field == Field::Page21};
     }
@@ -954,7 +973,8 @@ private:
     // Mapping symbols ($x before instructions, $d before data) mark the
     // code and data of sections that hold code, as GNU as does.
     enum class Mapping : std::uint8_t { None, Code, Data };
-    void map(Assembler& as, Mapping state);
+    void map(Assembler& as, Mapping state, bool align_code = true);
+    std::vector<SymbolId> variant_symbols_;
     void mapping_symbol(Assembler& as, std::string_view name, bool at_start);
 
     std::optional<Register> lookup_register(std::string_view text) const;
@@ -1065,12 +1085,20 @@ void Aarch64Target::define_alias(Assembler& as, const Statement& statement, Curs
     const auto location = operands.location();
     const auto name = lower(statement.name);
     const auto spelling = trim(operands.rest());
-    const auto reg = lookup_register(spelling);
+    const auto dot = spelling.find('.');
+    if (dot != spelling.npos && scalable_register(spelling.substr(0, dot))) {
+        as.error(location, "a scalable register alias needs a bare register name");
+        return;
+    }
+
+    auto reg = lookup_register(spelling);
+    if (!reg) reg = scalable_register(spelling);
     if (!reg || (reg->kind == RegisterKind::V && reg->arrangement != untyped_vector)) {
         as.warning(location, "unknown register '" + std::string(spelling) + "' in .req");
         return;
     }
-    const auto previous = lookup_register(name);
+    auto previous = lookup_register(name);
+    if (!previous) previous = scalable_register(name);
     if (previous) {
         if (*previous != *reg) {
             as.warning(statement.location, "ignoring redefinition of register alias '" + name + "'");
@@ -1096,7 +1124,7 @@ void Aarch64Target::mapping_symbol(Assembler& as, std::string_view name, bool at
     }
 }
 
-void Aarch64Target::map(Assembler& as, Mapping state) {
+void Aarch64Target::map(Assembler& as, Mapping state, bool align_code) {
     auto& mapping = mapping_[section_position(as)];
     if (mapping.kind == state) return;
     const bool code_section = (as.section(as.current_section()).flags & elf::shf_execinstr) != 0;
@@ -1111,7 +1139,7 @@ void Aarch64Target::map(Assembler& as, Mapping state) {
     } else {
         if (mapping.kind == Mapping::None && mapping.early_data) mapping_symbol(as, "$d", true);
         // Instructions start on a word.
-        if (mapping.kind == Mapping::Data || mapping.early_data) as.emit_alignment(4, 0, 0);
+        if (align_code && (mapping.kind == Mapping::Data || mapping.early_data)) as.emit_alignment(4, 0, 0);
         mapping_symbol(as, "$x", false);
     }
     mapping.kind = state;
@@ -1175,6 +1203,11 @@ void Aarch64Target::emit_pool(Assembler& as, LiteralPool& pool) {
 }
 
 void Aarch64Target::finish(Assembler& as) {
+    for (const auto id : variant_symbols_) {
+        auto& symbol = as.symbol(id);
+        if (!symbol.defined() && symbol.binding == assembler::Symbol::Binding::Unset)
+            symbol.binding = assembler::Symbol::Binding::Global;
+    }
     const auto [section, subsection] = section_position(as);
     for (auto& [position, pool] : pools_) {
         if (std::all_of(pool.begin(), pool.end(), [](const auto& entries) { return entries.empty(); })) {
@@ -2060,8 +2093,38 @@ void Aarch64Target::instruction(Assembler& as, Statement& statement) {
         define_alias(as, statement, operands);
         return;
     }
+    const auto errors_before = as.diagnostics().errors();
+    const auto extension = encode_extension(as, name, statement.operands,
+        [&](std::string_view feature) {
+            const auto& features = subtarget_.target().subtargets->features;
+            for (std::size_t index = 0; index < features.size(); ++index)
+                if (features[index].name == feature) return enabled_[index] == true;
+            return false;
+        },
+        [&](std::string_view kind, std::string_view token) -> std::optional<unsigned> {
+            const auto reg = lookup_register(token);
+            if (!reg) return {};
+            constexpr std::array<std::string_view, 15> names{
+                "x", "w", "xsp", "wsp", "x", "w", "b", "h", "s", "d", "q", "v", "z", "p", "pn"};
+            if (kind == names[static_cast<unsigned>(reg->kind)] ||
+                (kind == "xsp" && reg->kind == RegisterKind::X) ||
+                (kind == "wsp" && reg->kind == RegisterKind::W)) return reg->number;
+            return {};
+        });
+    if (as.diagnostics().errors() != errors_before) return;
+    if (extension) {
+        std::optional<PendingFixup> fixup;
+        if (extension->pc_target) fixup = PendingFixup{fixup_kind(Operator::None, Field::PAuthPC16),
+                                                       *extension->pc_target, statement.location};
+        emit_word(as, extension->word, fixup);
+        return;
+    }
     const auto found = forms_.find(name);
     if (found == forms_.end()) {
+        if (has_extension_mnemonic(name)) {
+            as.error(statement.location, "invalid operands for instruction '" + name + "'");
+            return;
+        }
         as.error(statement.location, "unknown instruction '" + std::string(statement.name) + "'");
         return;
     }
@@ -2285,6 +2348,28 @@ bool Aarch64Target::directive(Assembler& as, Statement& statement) {
         cursor.set_position(cursor.text().size());
         return std::string(text);
     };
+    if (name == ".tlsdesccall" || name == ".variant_pcs") {
+        const auto location = cursor.location();
+        if (as.object().format != assembler::Format::Elf) {
+            as.error(location, name + " requires ELF output");
+            return true;
+        }
+        const auto symbol_name = cursor.symbol_name();
+        if (!symbol_name || !cursor.at_end()) {
+            as.error(location, "expected one symbol after " + name);
+            return true;
+        }
+        const auto id = as.symbol(*symbol_name, location);
+        if (name == ".variant_pcs") {
+            as.symbol(id).other |= sto_aarch64_variant_pcs;
+            variant_symbols_.push_back(id);
+        } else {
+            map(as, Mapping::Code, false);
+            as.add_fixup(fixup_kind(Operator::Tlsdesc, Field::TlsdescCall),
+                         as.symbol_reference(id, location), location);
+        }
+        return true;
+    }
     if (name == ".ltorg" || name == ".pool") {
         if (!cursor.at_end()) {
             as.error(cursor.location(), "unexpected text after " + name);
@@ -2301,7 +2386,7 @@ bool Aarch64Target::directive(Assembler& as, Statement& statement) {
             return true;
         }
         const auto key = lower(*alias);
-        if (parse_register(key) || bare_vector(key)) {
+        if (parse_register(key) || bare_vector(key) || scalable_register(key)) {
             as.warning(location, "ignoring attempt to undefine built-in register '" + key + "'");
         } else if (aliases_.erase(key) == 0) {
             as.error(location, "unknown register alias '" + key + "'");
@@ -2352,6 +2437,12 @@ bool Aarch64Target::apply_fixup(Assembler& as, const assembler::Fixup& fixup, st
     };
     std::int64_t encoded = 0;
     switch (field) {
+    case Field::TlsdescCall: return true;
+    case Field::PAuthPC16:
+        if (value > 0 || value < -262140 || value % 4 != 0)
+            return fail("pointer authentication target must be within the preceding 65535 words");
+        as.write_integer(bytes, as.read_integer(bytes) | (static_cast<uint32_t>(-value / 4) << 5));
+        return true;
     case Field::Pool128:
         as.write_integer(bytes.first(8), static_cast<std::uint64_t>(value));
         as.write_integer(bytes.subspan(8), value < 0 ? ~0ULL : 0);
@@ -2460,6 +2551,10 @@ std::optional<assembler::RelocationChoice> Aarch64Target::relocation(
     const auto [op, field] = decode(fixup.kind);
     if (field == Field::Pool128) {
         as.error(fixup.location, "AArch64 has no relocation for a 16-byte literal pool entry");
+        return std::nullopt;
+    }
+    if (field == Field::PAuthPC16) {
+        as.error(fixup.location, "pointer authentication target must resolve in the same section");
         return std::nullopt;
     }
     const auto type = relocation_type(op, field);

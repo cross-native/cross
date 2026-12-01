@@ -186,6 +186,7 @@ add_library(cross_targets
     src/target/registry.cpp
     src/target/subtarget.cpp
     src/target/aarch64/assembler.cpp
+    src/target/aarch64/extension_encoder.cpp
     src/target/aarch64/instructions.cpp
     src/target/aarch64/linker.cpp
     src/target/aarch64/target.cpp
@@ -8053,6 +8054,16 @@ if(BUILD_TESTING)
     # that only Cross takes; diagnostics; a bare-metal link with ld.lld and
     # GNU ld, run on QEMU where installed; and user instruction entries.
     set(aarch64_assembler ${CMAKE_SOURCE_DIR}/test/target/aarch64/assembler)
+    foreach(family IN ITEMS elf_directives rcpc rcpc2 rcpc3 mte pauth sve sve2 sve2p1
+                            sme sme2 sve_crypto sve_math sme_math)
+        add_test(NAME cross_aarch64_assembler_ext_${family}
+            COMMAND "${Python3_EXECUTABLE}" "${aarch64_assembler}/extensions.py"
+                    "${family}" $<TARGET_FILE:cross_as> "${CROSS_LLVM_MC}"
+                    "${CMAKE_CURRENT_BINARY_DIR}/aarch64-assembler/extensions/${family}")
+        set_tests_properties(cross_aarch64_assembler_ext_${family} PROPERTIES
+            SKIP_RETURN_CODE 77
+            LABELS "feature.assembler;feature.${family};arch.aarch64;check.compile;endian.little")
+    endforeach()
     add_test(NAME cross_aarch64_assembler_table
         COMMAND "${CMAKE_COMMAND}"
                 -DAS=$<TARGET_FILE:cross_as>

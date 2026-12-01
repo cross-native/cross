@@ -138,6 +138,9 @@ X(Tme, "tme",
 X(Pauth, "pauth",
   "enable Armv8.3-A Pointer Authentication extension",
   (), (), (), ())
+X(PauthLR, "pauth-lr",
+  "enable pointer authentication with a PC diversification value",
+  (), (), (), ())
 X(Ls64, "ls64",
   "enable Armv8.7-A LD64B/ST64B Accelerator Extension",
   (), (), (), ())
