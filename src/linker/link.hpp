@@ -239,6 +239,7 @@ private:
         OutputSection* section{};
     };
     std::optional<Value> evaluate(const script::Expression& expression);
+    std::optional<Value> evaluate_assignment(const script::Assignment& assignment);
     // GNU ld's number for a value: a relative one is an offset in its
     // section.
     [[nodiscard]] static std::uint64_t raw(const Value& value) {
@@ -264,6 +265,8 @@ private:
     void assign_offsets();
     [[nodiscard]] std::uint64_t headers_size() const;
     void expression_error(const script::Expression& expression, std::string_view message);
+    void collected_reference(const script::Expression& expression, std::string_view kind,
+                             std::string_view name);
 
     // Contents and files (output.cpp).
     [[nodiscard]] bool contributes(const InputFile& file) const;
@@ -322,8 +325,7 @@ private:
     std::deque<Symbol> symbols_;
     std::unordered_map<std::string, Symbol*> symbol_index_;
     std::unordered_set<std::string> comdat_signatures_;
-    // Symbols the script reads, which garbage collection keeps, and the
-    // symbols that relocations of live sections refer to after it.
+    // Script references take part in symbol resolution independently of GC.
     std::set<std::string> script_references_;
     std::set<std::string> unconditional_references_;
     std::unordered_map<std::string, const script::Assignment*> pending_provides_;
@@ -358,14 +360,23 @@ private:
     bool uses_headers_size_{};
     bool final_{};
     bool expression_failed_{};
+    SourceLocation assignment_location_{};
     // Whether the expression being evaluated read the location counter
     // outside an output section (GNU ld's rel_from_abs).
     bool from_dot_{};
     std::uint64_t physical_{};
     std::unordered_map<std::string, std::uint64_t> image_values_;
     std::unordered_set<std::string> image_groups_;
-    // The input sections that each `size` of an image script measures.
-    std::unordered_map<const script::Expression*, std::vector<InputSection*>> measured_;
+    struct MeasuredSize {
+        std::vector<InputSection*> sections;
+        // Exact names are checked even if an earlier placement selected them.
+        struct Exact {
+            const script::SelectionName* name;
+            std::vector<InputSection*> sections;
+        };
+        std::vector<Exact> exact;
+    };
+    std::unordered_map<const script::Expression*, MeasuredSize> measured_;
     std::unordered_set<std::string> assigned_;
     // Memory regions in MEMORY order, then the default region: each one's
     // next address and the address, load address, and size of the last

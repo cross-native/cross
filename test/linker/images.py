@@ -305,8 +305,8 @@ else:
     print('GNU binutils absent; independent address and relocation checks passed')
 
 
-# Entry, keep, exported field values and SHF_GNU_RETAIN are independent
-# roots. An unplaced dead section is allowed only after collection.
+# Entry, keep and SHF_GNU_RETAIN are independent roots.
+# Exported positions use the layout after collection.
 ret = 'jr $31\nnop\n' if mips else 'ret\n'
 gc_object = assemble(('.set noreorder\n' if mips else '') +
     '.text\n.globl _start\n_start:\n' + ret +
@@ -330,7 +330,8 @@ run(args.linker, '--gc-sections', '-T', 'gc.ld', '-e', '_start', 'app=' + gc_obj
 gc = Elf(root / 'gc.elf')
 assert gc.sections['app.text'][5] == (8 if mips else 4)
 assert gc.contents('app.kept') == struct.pack(order + 'I', 0x11223344)
-assert gc.contents('app.exported') == struct.pack(order + 'I', 0x55667788)
+assert 'app.exported' not in gc.sections
+assert gc.symbols['exported_start'] == gc.sections['app.retained'][3]
 assert gc.contents('app.retained') == struct.pack(order + 'I', 0x12345678)
 assert '.unplaced' not in gc.sections
 # An image whose name has no matching group selects ungrouped inputs.
@@ -417,7 +418,7 @@ run(args.linker, '-T', 'down.ld', 'tiny=' + down, '-o', 'tiny=down.bin')
 assert (root / 'down.bin').read_bytes() == bytes([9])
 (root / 'begin.ld').write_text('image tiny (.v = 0x102) { global begin = .v; a { *(.a) }; [[noload]] rest { *:*(*) }; }')
 run(args.linker, '--gc-sections', '-T', 'begin.ld', 'tiny=' + small, '-o', 'tiny=begin.bin')
-assert (root / 'begin.bin').read_bytes() == bytes([1, 2, 3])
+assert (root / 'begin.bin').read_bytes() == b''
 (root / 'select.ld').write_text(f'global ov3_end = 0; image selected (.v = {base}, .p = 0) {{ '
                               'text { ov2:*(.text) }; rest { *:*(*) }; }')
 run(args.linker, '-T', 'select.ld', combined_object, '-e', 'ov2_fn', '-o', 'select.elf')

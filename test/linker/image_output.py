@@ -150,6 +150,72 @@ for format_name in ('pe', 'coff', 'macho', 'other'):
     run(linker, '-T', 'unsupported.ld', 'part.o', '-o', 'missing=unsupported.bin',
         fail=f"output format '{format_name}' is not supported by the image language yet")
 
+assemble('tiles', '''
+.section .text.start,"ax",@progbits
+.globl start_tiles
+start_tiles: .4byte image_end
+.section .text.unused,"ax",@progbits
+.globl unused_tile
+unused_tile: .4byte 0xfeedface
+.section .rodata.z,"a",@progbits
+.byte 2
+.section .rodata.a,"a",@progbits
+.byte 1
+.section .rodata.pool.str1.1,"aMS",@progbits,1
+.asciz "pool"
+''')
+assemble('excluded', '.section .rodata.outside,"a",@progbits\n.byte 3\n')
+tile_script = '''image tiles (.v = 0x4000, .p = 0x200) {
+    global beginning = .v;
+    global load_beginning = .p;
+    unused { *(.text.unused) };
+    assert(tiles.unused.v == beginning && tiles.unused.p == load_beginning, "empty positions");
+    assert(tiles.unused.size == 0, "unused section size");
+    code { *(.text.start) };
+    numbers { KEEP(INPUT_SECTION_FLAGS (SHF_ALLOC & !0x20)
+                   EXCLUDE_FILE(excluded.o) *:*(SORT_BY_NAME(.rodata.*))) };
+    [[keep]] strings { INPUT_SECTION_FLAGS (SHF_MERGE & SHF_STRINGS) *:*(.rodata.*) };
+    [[keep]] other { *:*(.rodata.outside) };
+    global image_end = .v;
+    assert(.p == 0x20c, "collected image size");
+}
+'''
+tile_link = (linker, '--fatal-warnings', '--gc-sections', '-e', 'start_tiles')
+tile_inputs = ('tiles=tiles.o', 'other=excluded.o')
+layout('tiles.ld', tile_script)
+run(*tile_link, '-T', 'tiles.ld', *tile_inputs, '-o', 'tiles=tiles.bin', '-o', 'tiles.elf')
+assert data('tiles.bin') == struct.pack(endian + 'I', 0x400c) + b'\x01\x02pool\0\x03'
+assert b'unused_tile\0' not in data('tiles.elf')
+
+layout('missing-size.ld', tile_script + 'global missing = size(*:*(.text.unused));\n')
+line = tile_script.count('\n') + 1
+run(*tile_link, '-T', 'missing-size.ld', *tile_inputs, '-o', 'tiles=missing.bin',
+    fail=f"missing-size.ld:{line}:1: error: input section '.text.unused' was removed by --gc-sections; keep")
+layout('optional-size.ld', tile_script + 'assert(size(*:*(optional(.text.unused))) == 0, "optional");\n')
+run(*tile_link, '-T', 'optional-size.ld', *tile_inputs, '-o', 'tiles=optional.bin')
+assert data('optional.bin') == data('tiles.bin')
+
+layout('missing-symbol.ld', tile_script + 'global bad =\n    unused_tile;\n')
+run(*tile_link, '-T', 'missing-symbol.ld', *tile_inputs, '-o', 'tiles=missing.bin',
+    fail=f"missing-symbol.ld:{line}:1: error: symbol 'unused_tile' was removed by --gc-sections; keep")
+
+layout('gnu-gc.ld', '''ENTRY(start_tiles)
+SECTIONS {
+    .code 0x4000 : { *(.text*) }
+    image_end = .;
+    result =
+        unused_tile;
+}
+''')
+run(linker, '--gc-sections', '-T', 'gnu-gc.ld', 'tiles.o', '-o', 'gnu-gc.elf',
+    fail="gnu-gc.ld:5:5: error: symbol 'unused_tile' was removed by --gc-sections; keep")
+run(linker, '--gc-sections', '-u', 'unused_tile', '-T', 'gnu-gc.ld', 'tiles.o', '-o', 'gnu-gc.elf')
+assert b'unused_tile\0' in data('gnu-gc.elf')
+
+layout('misplaced.ld', 'image tiles (.v = 0) { code { SORT_BY_ALIGNMENT(*)(.text*) }; }')
+run(linker, '-T', 'misplaced.ld', 'tiles.o', '-o', 'tiles=misplaced.bin',
+    fail="unexpected 'SORT_BY_ALIGNMENT' in image input description")
+
 
 if mips:
     # Synthetic cartridge data exercises the CIC checksum's carry and rotation.

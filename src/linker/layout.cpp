@@ -137,6 +137,10 @@ static bool match_name(const script::SelectionName& name, const InputSection& se
     });
 }
 
+static bool required_exact(const script::SelectionName& name) {
+    return !name.optional && name.pattern.find_first_of("*?[") == std::string::npos;
+}
+
 bool matches(const script::InputPattern& pattern, const InputSection& section) {
     return match_input(pattern, section) &&
            (pattern.sections.empty() || std::ranges::any_of(pattern.sections, [&](const auto& selector) {
@@ -157,7 +161,7 @@ bool Link::place_sections() {
     // The input sections no earlier description took that a description
     // selects, in the group it names or, by default, the group of `image`.
     const auto select = [&](const script::InputPattern& pattern, const std::string& image,
-                            std::vector<InputSection*>& sections) {
+                            std::vector<InputSection*>& sections, std::vector<InputSection*>* eligible = nullptr) {
         std::string group;
         if (script_.images) {
             group = pattern.image_group.value_or(image_groups_.contains(image) ? image : "");
@@ -178,13 +182,14 @@ bool Link::place_sections() {
                 matched[i] = true;
                 if (!user) break;
             }
-            if (selected && !assigned.contains(section)) sections.push_back(section);
+            if (!selected) continue;
+            if (eligible) eligible->push_back(section);
+            if (!assigned.contains(section)) sections.push_back(section);
         }
         if (user) {
             for (std::size_t i = 0; i < pattern.sections.size(); ++i) {
                 const auto& selector = pattern.sections[i];
-                if (matched[i] || selector.optional || selector.pattern.find_first_of("*?[") != std::string::npos)
-                    continue;
+                if (matched[i] || !required_exact(selector)) continue;
                 const std::string kind = selector.source ? "source name" : "input section";
                 diagnostics_.warning(selector.location, kind + " '" + selector.pattern + "' matches no input section");
             }
@@ -197,12 +202,22 @@ bool Link::place_sections() {
     const auto measure = [&](const auto& self, const script::Expression* expression) -> bool {
         if (!expression) return true;
         for (const auto& description : expression->descriptions) {
-            std::vector<InputSection*> found;
-            if (!select(description, image, found)) return false;
-            auto& sections = measured_[expression];
+            std::vector<InputSection*> found, eligible;
+            const bool check_gc = options_.gc_sections && std::ranges::any_of(description.sections, required_exact);
+            if (!select(description, image, found, check_gc ? &eligible : nullptr)) return false;
+            auto& measurement = measured_[expression];
             for (auto* section : found) {
-                if (std::find(sections.begin(), sections.end(), section) == sections.end())
-                    sections.push_back(section);
+                if (std::find(measurement.sections.begin(), measurement.sections.end(), section) ==
+                    measurement.sections.end())
+                    measurement.sections.push_back(section);
+            }
+            if (check_gc) {
+                for (const auto& name : description.sections) {
+                    if (!required_exact(name)) continue;
+                    auto& exact = measurement.exact.emplace_back(MeasuredSize::Exact{&name, {}});
+                    for (auto* section : eligible)
+                        if (match_name(name, *section)) exact.sections.push_back(section);
+                }
             }
         }
         return std::all_of(expression->operands.begin(), expression->operands.end(),
@@ -595,6 +610,16 @@ void Link::expression_error(const script::Expression& expression, std::string_vi
     if (final_) diagnostics_.error(expression.location, message);
 }
 
+void Link::collected_reference(const script::Expression& expression, std::string_view kind,
+                               std::string_view name) {
+    expression_failed_ = true;
+    if (final_) {
+        const auto where = assignment_location_.file ? assignment_location_ : expression.location;
+        diagnostics_.error(where, std::string(kind) + " '" + std::string(name) +
+            "' was removed by --gc-sections; keep its input section with KEEP(...)");
+    }
+}
+
 Link::Value Link::location_counter() {
     if (current_ && current_->output) return Value{dot_, Value::Kind::Relative, current_->output};
     from_dot_ = true;
@@ -685,10 +710,16 @@ std::optional<Link::Value> Link::evaluate(const script::Expression& expression) 
             if (expression.name == ".p") return Value{physical_};
             const auto found = image_values_.find(expression.name);
             if (found != image_values_.end()) return Value{found->second};
+        }
+        auto* target = find(expression.name);
+        if (target && target->section && target->section->collected) {
+            collected_reference(expression, "symbol", expression.name);
+            return std::nullopt;
+        }
+        if (script_.images) {
             expression_error(expression, "name '" + expression.name + "' used before its definition");
             return std::nullopt;
         }
-        auto* target = find(expression.name);
         if (target && !target->defined()) {
             const auto pending = pending_provides_.find(expression.name);
             if (pending != pending_provides_.end()) {
@@ -789,7 +820,13 @@ std::optional<Link::Value> Link::evaluate(const script::Expression& expression) 
         // Laid out from an address aligned to the largest of their alignments.
         std::uint64_t size = 0;
         if (const auto found = measured_.find(&expression); found != measured_.end()) {
-            for (const auto* input : found->second) {
+            for (const auto& exact : found->second.exact) {
+                if (exact.sections.empty() || !std::ranges::all_of(exact.sections, &InputSection::collected)) continue;
+                collected_reference(expression, exact.name->source ? "source name" : "input section",
+                                    exact.name->pattern);
+                return std::nullopt;
+            }
+            for (const auto* input : found->second.sections) {
                 if (input->included()) size = align_up(size, input->alignment) + input->size;
             }
         }
@@ -1040,6 +1077,14 @@ const OutputSection* Link::nearby_section(const OutputSection& section, std::uin
     return nullptr;
 }
 
+std::optional<Link::Value> Link::evaluate_assignment(const script::Assignment& assignment) {
+    const auto outer = assignment_location_;
+    assignment_location_ = assignment.location;
+    auto value = evaluate(*assignment.value);
+    assignment_location_ = outer;
+    return value;
+}
+
 void Link::assign(const script::Assignment& assignment, OutputSection* section, bool final) {
     if (assignment.provide && !assignment.active) return;
     if (assignment.symbol != ".") {
@@ -1048,7 +1093,7 @@ void Link::assign(const script::Assignment& assignment, OutputSection* section, 
         if (!target || !target->script) return;
     }
     from_dot_ = false;
-    auto value = evaluate(*assignment.value);
+    auto value = evaluate_assignment(assignment);
     if (!value) return;
     if (assignment.op != "=") {
         // SYMBOL op= VALUE is SYMBOL = SYMBOL op VALUE.
@@ -1635,7 +1680,7 @@ bool Link::layout_images() {
                     image_values_[image->name + ".start_p"] = physical_;
                 }
             } else if (const auto* assignment = std::get_if<script::Assignment>(step.command)) {
-                const auto value = evaluate(*assignment->value);
+                const auto value = evaluate_assignment(*assignment);
                 if (!value) return false;
                 step.value = value->value;
                 if (assignment->symbol == ".v") dot_ = mask(value->value);

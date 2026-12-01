@@ -1265,8 +1265,12 @@ nonzero power of two. `[[keep]]` keeps the section's inputs with
 lists.
 
 Each description is GNU's `FILE(SECTION ...)`, with `*`, `?`, and `[...]`
-wildcards. An optional `GROUP:` prefix selects a compilation group; `*:`
-selects every group. Without a prefix, a description selects the group named
+wildcards, `EXCLUDE_FILE` and the GNU sorting wrappers. Prefix a
+description with `INPUT_SECTION_FLAGS (SHF_ALLOC & !SHF_STRINGS)` to
+require allocated sections and exclude string sections. Flag masks use
+the same syntax as in GNU scripts. Use `KEEP(DESCRIPTION)` to keep an
+individual description's inputs. An optional `GROUP:` prefix selects a
+compilation group. `*:` selects every group. Without a prefix, a description selects the group named
 like its image, or the default group if no such group exists. Inputs without
 a group belong to the default group. An object's non-allocated, excluded
 `.cross.groups` table gives the groups of its sections and takes precedence
@@ -1316,9 +1320,15 @@ inputs align to at most 16 bytes. A placed section's fields are
 `IMAGE.SECTION.v`, `.p`, and `.size`. An image's `.v` and `.p` fields give
 its counters after its body. Its `.start_v` and `.start_p` fields are the
 initial counters, and `.size` is the advance of its load counter. Images
-in the same layout share symbol resolution. With
-`--gc-sections`, the entry, `[[keep]]` inputs, exported script symbols and
-the inputs their expressions depend on, and `SHF_GNU_RETAIN` inputs are roots.
+in the same layout share symbol resolution.
+
+With `--gc-sections`, the entry, `-u`, `extern(...)` (including
+`source(...)`), `[[keep]]`, `KEEP(...)`, and `SHF_GNU_RETAIN` select
+roots. Assignments, including `global` assignments, use the surviving
+layout. Reading a counter or a layout field leaves collection unaffected,
+including fields of an empty output section. A required exact selector
+in `size(...)` that matches only collected inputs is an error. Keep those
+inputs explicitly, or use an optional selector when their absence is valid.
 
 Use `-o NAME=FILE` to write a named image or output. The default image
 format is `[[format(binary)]]`. It writes the loaded sections the image
@@ -1786,13 +1796,17 @@ are 0, the page size is 64 KiB, and objects must be little-endian ELF64.
 **Other rules.** Relocation-free `SHF_MERGE` sections of one output section
 are merged as GNU ld merges them: one copy of each string or constant, and
 strings that end other strings share their tails. `--gc-sections` keeps the
-entry, `-u`, `EXTERN`, and script symbols, `KEEP` sections, sections whose
+entry, `-u`, and `EXTERN` roots, `KEEP` sections, sections whose
 symbols those reach through relocations, COMDAT groups as wholes, note, init
 and fini array sections, `.ctors`, `.dtors`, OS- and processor-specific
 sections, and `.eh_frame`; of a file with a live allocated section, it keeps
 the debugging sections and the non-allocated sections without relocations
-(so MIPS `.pdr` goes), and of other files none. Section GC drops an undefined symbol
-with no remaining relocation unless `-u` or `EXTERN` requests it. The symbol table
+(so MIPS `.pdr` goes), and of other files none. In both script languages,
+assignments evaluate after collection without keeping their input
+dependencies. An expression that reads a collected symbol reports an
+error at its assignment and suggests keeping the input explicitly.
+Section GC drops an undefined symbol with no remaining relocation unless
+`-u` or `EXTERN` requests it. The symbol table
 starts with a symbol for each output section, then each file's local
 symbols (of the files that place a section in an output section with
 contents, including those of an `.eh_frame` input section that editing

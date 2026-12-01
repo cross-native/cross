@@ -57,6 +57,7 @@ struct InputSection {
     OutputSection* output{};
     std::uint64_t offset{};
     bool live{true};
+    bool collected{};
     // A COMDAT duplicate, a /DISCARD/ match, or a section a target merged
     // into another.
     bool discarded{};

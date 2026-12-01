@@ -932,68 +932,10 @@ void Link::collect_garbage() {
     const auto mark_symbol = [&](const std::string& name) {
         if (const auto* target = find(name); target && target->defined()) mark(target->section);
     };
-    if (script_.images) {
-        using Dependencies = std::unordered_set<InputSection*>;
-        std::unordered_map<std::string, Dependencies> values;
-        std::function<Dependencies(const script::Expression&)> dependencies = [&](const script::Expression& expression) {
-            Dependencies result;
-            if (expression.kind == script::Expression::Kind::Symbol) result = values[expression.name];
-            for (const auto& operand : expression.operands) {
-                const auto inputs = dependencies(*operand);
-                result.insert(inputs.begin(), inputs.end());
-            }
-            return result;
-        };
-        std::string current_image;
-        for (std::size_t index = 0; index < steps_.size(); ++index) {
-            const auto& step = steps_[index];
-            if (step.placement && step.placement->statement && !step.placement->statement->image.empty()) {
-                const auto& statement = *step.placement->statement;
-                Dependencies inputs;
-                for (const auto& item : step.placement->items) {
-                    inputs.insert(item.sections.begin(), item.sections.end());
-                }
-                for (const auto* field : {".v", ".p", ".size"}) values[statement.name + field] = inputs;
-                values[".v"].insert(inputs.begin(), inputs.end());
-                if (statement.kind != script::OutputSection::Kind::NoLoad) values[".p"].insert(inputs.begin(), inputs.end());
-            } else if (step.command) {
-                if (const auto* image = std::get_if<script::Image>(step.command)) {
-                    if (image->end) {
-                        values[image->name + ".v"] = values[".v"];
-                        values[image->name + ".p"] = values[".p"];
-                    } else {
-                        current_image = image->name;
-                        values[".v"] = dependencies(*image->address);
-                        values[".p"] = image->load_address ? dependencies(*image->load_address) : values[".v"];
-                    }
-                } else if (const auto* assignment = std::get_if<script::Assignment>(step.command)) {
-                    auto inputs = dependencies(*assignment->value);
-                    if (assignment->exported) {
-                        if (inputs.empty()) {
-                            std::set<std::string> names;
-                            collect_references(*assignment->value, names, &addressed_sections_, index);
-                            if (names.contains(".v") || names.contains(".p")) {
-                                for (auto next = index + 1; next < steps_.size(); ++next) {
-                                    const auto* placement = steps_[next].placement;
-                                    if (!placement || !placement->statement) continue;
-                                    if (placement->statement->image != current_image) break;
-                                    for (const auto& item : placement->items) inputs.insert(item.sections.begin(), item.sections.end());
-                                    break;
-                                }
-                            }
-                        }
-                        for (auto* input : inputs) mark(input);
-                    }
-                    values[assignment->symbol] = std::move(inputs);
-                }
-            }
-        }
-    }
     mark_symbol(options_.entry.value_or(script_.entry.value_or(default_entry_symbol)));
     for (const auto& name : options_.undefined) mark_symbol(name);
     for (const auto& name : script_.externs) mark_symbol(name);
     for (auto* root : source_roots_) mark(root);
-    for (const auto& name : script_references_) mark_symbol(name);
     // --gc-keep-exported: global symbols that other modules could use.
     if (options_.keep_exported) {
         for (const auto& entry : symbols_) {
@@ -1067,6 +1009,7 @@ void Link::collect_garbage() {
     for (const auto& file : files_) {
         for (const auto& section : file->sections) {
             if (section && !section->discarded && !section->live) {
+                section->collected = true;
                 if (options_.print_gc_sections) {
                     diagnostics_.note({}, "removing unused section '" + section->name +
                                               "' in file '" + file->name() + "'");

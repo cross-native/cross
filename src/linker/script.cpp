@@ -855,10 +855,18 @@ private:
         return false;
     }
 
+    bool input_keyword(std::string_view name) {
+        if (!image_) return keyword(name);
+        const auto start = pos_;
+        if (keyword(name) && peek() == '(') return true;
+        pos_ = start;
+        return false;
+    }
+
     std::optional<InputPattern> input_pattern() {
         InputPattern pattern;
         pattern.location = location(pos_);
-        if (keyword("INPUT_SECTION_FLAGS")) {
+        if (input_keyword("INPUT_SECTION_FLAGS")) {
             if (!expect("(")) return std::nullopt;
             do {
                 const auto start = pos_;
@@ -903,25 +911,48 @@ private:
             return text + ") ";
         };
         bool file_wrapper = false;
-        if (keyword("SORT") || keyword("SORT_BY_NAME")) {
+        if (input_keyword("SORT") || input_keyword("SORT_BY_NAME")) {
             pattern.sort_files = file_wrapper = true;
-        } else if (keyword("SORT_NONE")) file_wrapper = true;
+        } else if (input_keyword("SORT_NONE")) file_wrapper = true;
         if (file_wrapper && !expect("(")) return std::nullopt;
-        if (keyword("EXCLUDE_FILE")) {
+        if (input_keyword("EXCLUDE_FILE")) {
             if (!expect("(") || !names(pattern.exclude_files)) return std::nullopt;
         }
         if (!pattern.exclude_files.empty()) pattern.map_pattern = exclusions(0);
+        if (image_) {
+            // An unsupported or misplaced section command is not a filename.
+            static constexpr std::array commands{
+                "KEEP", "INPUT_SECTION_FLAGS", "EXCLUDE_FILE", "SORT", "SORT_BY_NAME",
+                "SORT_BY_ALIGNMENT", "SORT_BY_INIT_PRIORITY", "SORT_NONE", "ASSERT",
+                "BYTE", "SHORT", "LONG", "QUAD", "SQUAD", "FILL", "ASCIZ",
+                "INCLUDE", "CONSTRUCTORS", "CREATE_OBJECT_SYMBOLS", "LINKER_VERSION"};
+            for (const auto* command : commands) {
+                const auto at = pos_;
+                if (!input_keyword(command)) continue;
+                error(at, "unexpected '" + std::string(command) + "' in image input description");
+                return std::nullopt;
+            }
+        }
         pattern.file = required_word("an input section description");
+        if (image_ && consume(":")) {
+            pattern.image_group = std::move(pattern.file);
+            pattern.file = required_word("a file pattern");
+            if (consume(":")) pattern.file += ":" + word();
+        }
         if (failed_ || (file_wrapper && !expect(")"))) return std::nullopt;
         pattern.map_pattern += pattern.sort_files ? "SORT_BY_NAME(" + pattern.file + ")" : pattern.file;
         pattern.map_pattern += '(';
         if (!consume("(")) {
+            if (image_) {
+                error(pos_, "expected '('");
+                return std::nullopt;
+            }
             pattern.map_pattern += ')';
             return pattern;
         }
         std::string excluded;
         while (!failed_ && !consume(")")) {
-            if (keyword("EXCLUDE_FILE")) {
+            if (input_keyword("EXCLUDE_FILE")) {
                 const auto begin = pattern.exclude_files.size();
                 if (!expect("(") || !names(pattern.exclude_files)) return std::nullopt;
                 excluded = exclusions(begin);
@@ -929,16 +960,16 @@ private:
             }
             auto sort = InputPattern::Sort::None;
             bool sorted = false;
-            if (keyword("SORT") || keyword("SORT_BY_NAME")) {
+            if (input_keyword("SORT") || input_keyword("SORT_BY_NAME")) {
                 sort = InputPattern::Sort::Name;
                 sorted = true;
-            } else if (keyword("SORT_BY_ALIGNMENT")) {
+            } else if (input_keyword("SORT_BY_ALIGNMENT")) {
                 sort = InputPattern::Sort::Alignment;
                 sorted = true;
-            } else if (keyword("SORT_BY_INIT_PRIORITY")) {
+            } else if (input_keyword("SORT_BY_INIT_PRIORITY")) {
                 sort = InputPattern::Sort::InitPriority;
                 sorted = true;
-            } else if (keyword("SORT_NONE")) {
+            } else if (input_keyword("SORT_NONE")) {
                 sorted = true;
             }
             const auto first = pattern.sections.size();
@@ -976,7 +1007,16 @@ private:
             }
         }
         if (failed_) return std::nullopt;
-        pattern.map_pattern += ')';
+        if (image_) pattern.map_pattern.clear();
+        else pattern.map_pattern += ')';
+        return pattern;
+    }
+
+    std::optional<InputPattern> kept_input_pattern() {
+        if (!expect("(")) return std::nullopt;
+        auto pattern = input_pattern();
+        if (!pattern || !expect(")")) return std::nullopt;
+        pattern->keep = true;
         return pattern;
     }
 
@@ -1041,10 +1081,8 @@ private:
                 return false;
             }
             if (keyword("KEEP")) {
-                if (!expect("(")) return false;
-                auto pattern = input_pattern();
-                if (!pattern || !expect(")")) return false;
-                pattern->keep = true;
+                auto pattern = kept_input_pattern();
+                if (!pattern) return false;
                 items.emplace_back(std::move(*pattern));
                 continue;
             }
@@ -1659,36 +1697,15 @@ private:
             section.name = image + "." + name;
             if (!expect("{")) return false;
             while (!failed_ && !consume("}")) {
-                InputPattern pattern;
-                if (!image_description(pattern)) return false;
-                pattern.keep = keep;
-                section.items.push_back(std::move(pattern));
+                auto pattern = input_keyword("KEEP") ? kept_input_pattern() : input_pattern();
+                if (!pattern) return false;
+                pattern->keep |= keep;
+                section.items.push_back(std::move(*pattern));
             }
             if (!expect(";")) return false;
             script_.commands.push_back(std::move(section));
         }
         if (!image.empty() && !failed_) error(pos_, "expected '}'");
-        return !failed_;
-    }
-
-    // `[GROUP:]FILE(SECTION ...)` in an image script.
-    bool image_description(InputPattern& pattern) {
-        skip();
-        pattern.location = location(pos_);
-        auto file = required_word("an input section description");
-        if (consume(":")) {
-            pattern.image_group = std::move(file);
-            file = required_word("a file pattern");
-            if (consume(":")) file += ":" + word();
-        }
-        pattern.file = std::move(file);
-        if (!expect("(")) return false;
-        while (!failed_ && !consume(")")) {
-            skip();
-            auto name = selection_name(true);
-            if (!name) return false;
-            pattern.sections.push_back(std::move(*name));
-        }
         return !failed_;
     }
 
@@ -1862,9 +1879,9 @@ private:
         if (image_) {
             if (fn == "size") {
                 do {
-                    InputPattern pattern;
-                    if (!image_description(pattern)) return nullptr;
-                    result->descriptions.push_back(std::move(pattern));
+                    auto pattern = input_pattern();
+                    if (!pattern) return nullptr;
+                    result->descriptions.push_back(std::move(*pattern));
                 } while (!consume(")"));
                 return result;
             }
