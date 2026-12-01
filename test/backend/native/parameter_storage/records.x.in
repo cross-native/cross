@@ -73,6 +73,12 @@ struct hole { u32 a; u128 b; };
     b.v[7] += b.v[0];
     return read_address(&b);
 }
+[[abi("@ABI@"), noinline]] global u32 replace_part(in struct big b,
+                                                    in const struct big *other, in bool replace) {
+    if (replace) b = *other;
+    b.v[7] += 5;
+    return read_address(&b);
+}
 [[abi("@ABI@"), noinline]] global u32 by_reference(inout struct big b) {
     b.v[7] += 100;
     return b.v[0] + b.v[7] + b.v[15];
@@ -105,6 +111,9 @@ global volatile u32 marker;
     if (take(b) != 25 || take_pair(p) != 55 || take_odd(q) != 101003) return 1;
     if (stack_after_call(b) != 24 || marker != 1) return 7;
     if (addressable(b) != 25 || partial_write(b) != 26 || b.v[7] != 8) return 2;
+    struct big alternate = { .v = { 9, [7] = 20, [15] = 30 } };
+    if (replace_part(b, &alternate, (bool)0) != 30 || replace_part(b, &alternate, (bool)1) != 64 ||
+        b.v[7] != 8 || alternate.v[7] != 20) return 15;
     if (forward_reference(b) != 125 || b.v[7] != 8) return 3;
     if (snapshot(b, &b) != 25 || b.v[0] != 1000) return 4;
 #if !defined(OMIT_PACKED)

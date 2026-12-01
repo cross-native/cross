@@ -239,6 +239,15 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
                              const Subtarget& subtarget, const CompilerOptions& options,
                              const std::vector<ArgumentAssignment>& arguments);
 
+template <class Classify>
+bool lower_record_parameter_storage(ManagedFunction& function, hir::Module& module,
+                                    const Subtarget& subtarget, const CompilerOptions& options,
+                                    Classify classify) {
+    const auto layout = classify(module.function(function.source));
+    return layout && lower_record_parameters(function, module, subtarget, options,
+                                              layout->call.arguments);
+}
+
 // After optimization, for targets that place records at call and return
 // boundaries directly: call arguments read from memory (those `reads`
 // accepts, or all), call results delivered into slots, returns read from

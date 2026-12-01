@@ -24469,12 +24469,12 @@ std::optional<std::vector<std::string_view>> interface_registers(
 
 bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module& module,
                                      const Subtarget& subtarget, const CompilerOptions& options) {
-    const auto& entity = module.function(function.source);
-    const auto* abi = managed_abi_model(module, entity, subtarget, options);
-    const auto layout = abi ? classify_managed_interface(module, entity, subtarget, *abi)
-                            : std::optional<ManagedSignatureLayout>{};
-    return layout && mir::lower_record_parameters(function, module, subtarget, options,
-                                                   layout->call.arguments);
+    return mir::lower_record_parameter_storage(function, module, subtarget, options,
+        [&](const hir::Function& entity) {
+            const auto* abi = managed_abi_model(module, entity, subtarget, options);
+            return abi ? classify_managed_interface(module, entity, subtarget, *abi)
+                       : std::nullopt;
+        });
 }
 
 bool lower_register_record_arguments(mir::ManagedFunction& function, hir::Module& module,

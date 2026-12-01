@@ -963,9 +963,7 @@ struct ParameterStoragePlan {
 };
 
 ParameterStoragePlan parameter_storage_plan(
-    const hir::Module& hir_module, hir::FunctionId function,
-    const DynamicAbiPlans& dynamic_plans,
-    const Subtarget& subtarget);
+    const hir::Module& hir_module, const hir::Function& entity, const CallLayout* layout);
 
 std::optional<SignatureLayout> stable_function_layout(
     const hir::Module& module, const hir::Function& entity, const Subtarget& subtarget);
@@ -10456,8 +10454,7 @@ private:
                 return block.id == current_.entry;
             });
         const auto captures = entry->instructions.begin();
-        const auto capture_plan = parameter_storage_plan(
-            hir_, current_.source, dynamic_plans_, subtarget_);
+        const auto& capture_plan = parameter_storage_;
         const auto scratch_free = [&](const machine::Instruction& instruction, unsigned index) {
             if (instruction.opcode == Opcode::AbiLoad ||
                 instruction.opcode == Opcode::AbiMemoryCopy) return false;
@@ -16761,8 +16758,7 @@ private:
         if (!allocates_registers()) return;
         const auto count = current_.virtual_registers.size();
         if (count == 0) return;
-        const auto incoming = parameter_storage_plan(
-            hir_, current_.source, dynamic_plans_, subtarget_);
+        const auto& incoming = parameter_storage_;
         using Reservation = machine::RegisterReservation;
         using Scope = Reservation::Scope;
         const auto reserve = [](machine::Instruction& instruction, machine::PhysicalRegisterId unit,
@@ -20327,6 +20323,10 @@ private:
         own_layout_ = entity.variadic ||
             (!manual_plans_.find(entity.id) && !dynamic_plans_.find(entity.id))
             ? stable_function_layout(hir_, entity, subtarget_) : std::nullopt;
+        const auto manual_layout = !entry_arguments() && manual_plans_.find(entity.id)
+            ? stable_function_layout(hir_, entity, subtarget_) : std::nullopt;
+        parameter_storage_ = parameter_storage_plan(hir_, entity,
+            manual_layout ? &manual_layout->call : entry_arguments());
         explicit_entry_ = explicit_entry();
         dynamic_call_frames_ = std::any_of(source.values.begin(), source.values.end(),
             [](const mir::ManagedValue& value) {
@@ -20549,6 +20549,7 @@ private:
     std::optional<machine::StackSlotId> result_pointer_home_;
     // The function's automatic interface; none for a manual or dynamic plan.
     std::optional<SignatureLayout> own_layout_;
+    ParameterStoragePlan parameter_storage_;
     // The carrier of a received narrow register, which the sender extended
     // by `promotion`.
     struct PromotedValue {
@@ -20780,17 +20781,12 @@ bool record_argument_in_memory(const hir::Module& hir_module, const Subtarget& s
 }
 
 ParameterStoragePlan parameter_storage_plan(
-    const hir::Module& hir_module, hir::FunctionId function,
-    const DynamicAbiPlans& dynamic_plans,
-    const Subtarget& subtarget) {
+    const hir::Module& hir_module, const hir::Function& entity, const CallLayout* layout) {
     ParameterStoragePlan result;
-    const auto& entity = hir_module.function(function);
     result.direct.resize(entity.parameters.size());
     result.scratch_free_capture.resize(entity.parameters.size());
-    const auto* dynamic = dynamic_plans.find(function);
-    const auto stable = dynamic ? std::nullopt : stable_function_layout(hir_module, entity, subtarget);
-    if (!dynamic && !stable) return result;
-    const auto& locations = dynamic ? dynamic->call.arguments : stable->call.arguments;
+    if (!layout) return result;
+    const auto& locations = layout->arguments;
     // Without a manual interface an `out`/`inout` parameter is captured as
     // its transport pointer, like an `in` pointer.
     const bool pointer_transport = !hir::manual_interface(entity);

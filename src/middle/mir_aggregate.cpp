@@ -2476,6 +2476,12 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
                              const std::vector<ArgumentAssignment>& arguments) {
     const auto& entity = module.function(function.source);
     if (entity.naked || hir::manual_interface(entity)) return false;
+    const auto record_parameter = [&](const ManagedSlot& slot) {
+        return slot.source_parameter && !slot.is_volatile && !slot.physical_location &&
+            copied_record(module, slot.type);
+    };
+    if (std::ranges::none_of(function.slots, record_parameter)) return false;
+
     const auto& target = subtarget.target();
     const AccessAnalysis analysis(function, module, target);
     const UseLists uses(function);
@@ -2484,10 +2490,29 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
     std::unordered_map<std::uint32_t, std::vector<ValueId>> at_reads;
     ValueReplacements replacements;
     bool changed = false;
-    const auto original_size = function.values.size();
+
+    struct ParameterUses {
+        std::vector<ValueId> slot_values;
+        std::vector<std::pair<ValueId, MemoryAccess>> accesses;
+    };
+    std::vector<ParameterUses> parameter_uses(function.slots.size());
+    for (const auto& value : function.values) {
+        if (value.slot && record_parameter(function.slots[value.slot->value]))
+            parameter_uses[value.slot->value].slot_values.push_back(value.id);
+        if (!options.tree_sra || (!load_kind(value.kind) && !store_kind(value.kind))) continue;
+        const auto access = [&] {
+            if (!value.is_volatile_access) return analysis.access(value);
+            auto ordinary = value;
+            ordinary.is_volatile_access = false;
+            return analysis.access(ordinary);
+        }();
+        if (access && access->address.base == MemoryAddress::Base::Slot &&
+            record_parameter(function.slots[access->address.id]))
+            parameter_uses[access->address.id].accesses.emplace_back(value.id, *access);
+    }
     for (const auto& slot : function.slots) {
-        if (!slot.source_parameter || slot.is_volatile || slot.physical_location ||
-            !copied_record(module, slot.type)) continue;
+        if (!record_parameter(slot)) continue;
+        const auto& [slot_values, accesses] = parameter_uses[slot.id.value];
         const auto index = *slot.source_parameter;
         if (index >= arguments.size() || index >= function.parameters.size() ||
             entity.parameters[index].mode != ParameterMode::In) continue;
@@ -2524,13 +2549,22 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
             std::vector<Unit> units;
         };
         std::vector<Read> loads;
-        const bool relocatable = std::none_of(function.values.begin(),
-            function.values.begin() + static_cast<std::ptrdiff_t>(original_size),
-            [&](const ManagedValue& value) {
-                return value.slot == slot.id && value.id != initialization &&
-                    value.kind != ValueKind::SlotAddress && value.kind != ValueKind::Load &&
-                    value.kind != ValueKind::LifetimeStart && value.kind != ValueKind::LifetimeEnd;
-            });
+        bool relocatable = true;
+        bool written = false;
+        for (const auto id : slot_values) {
+            if (id == initialization) continue;
+            switch (function.values[id.value].kind) {
+            case ValueKind::SlotAddress: case ValueKind::Load:
+            case ValueKind::LifetimeStart: case ValueKind::LifetimeEnd:
+                break;
+            case ValueKind::Store:
+                written = true;
+                break;
+            default:
+                relocatable = false;
+                break;
+            }
+        }
         // An indirect record arrives as one pointer to all of its bytes.
         const bool indirect = assignment.indirect && assignment.pieces.size() == 1 &&
             assignment.pieces.front().value_bit_offset == 0;
@@ -2541,25 +2575,21 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
         const auto carrier = [](const ValuePiece& piece) {
             return std::bit_ceil(std::max(32U, static_cast<unsigned>(piece.carrier_bits)));
         };
-        bool scalar = options.tree_sra && relocatable && !analysis.addressed(slot.id);
+        bool scalar = options.tree_sra && relocatable && !written && !analysis.addressed(slot.id);
         const auto alignment = natural_alignment_of(module, slot.type, target);
-        for (std::size_t at = 0; at < original_size && scalar; ++at) {
-            const auto& value = function.values[at];
-            if (value.id == initialization || removed.contains(value.id.value)) continue;
-            auto ordinary_access = value;
-            ordinary_access.is_volatile_access = false;
-            const auto access = analysis.access(ordinary_access);
-            if (!access || access->address.base != MemoryAddress::Base::Slot ||
-                access->address.id != slot.id.value) continue;
+        for (const auto& [id, access] : accesses) {
+            if (!scalar) break;
+            const auto& value = function.values[id.value];
+            if (id == initialization || removed.contains(id.value)) continue;
             const auto& type = module.type(value.type);
             const bool ordinary = load_kind(value.kind) && !value.is_volatile_access &&
                 !type.is_atomic && type.kind != hir::Type::Kind::Record &&
                 type.kind != hir::Type::Kind::Array && type.kind != hir::Type::Kind::Vector &&
-                access->size <= subtarget.integer_register_bits() / 8U;
-            const auto offset = access->address.offset;
-            if (!ordinary || access->address.index || offset < 0) { scalar = false; break; }
-            Read read{value.id, {}};
-            const auto end = static_cast<std::uint64_t>(offset) + access->size;
+                access.size <= subtarget.integer_register_bits() / 8U;
+            const auto offset = access.address.offset;
+            if (!ordinary || access.address.index || offset < 0) { scalar = false; break; }
+            Read read{id, {}};
+            const auto end = static_cast<std::uint64_t>(offset) + access.size;
             for (auto byte = static_cast<std::uint64_t>(offset); byte < end;) {
                 // A byte that no piece carries is padding the ABI leaves out.
                 const auto* piece = record_parameter_piece(assignment.pieces,
@@ -2745,15 +2775,15 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
             auto& capture = function.values[parameter.value];
             capture.type = module.pointer_to(slot.type);
             capture.parameter_address = true;
-            for (std::size_t at = 0; at < original_size; ++at) {
-                auto& value = function.values[at];
-                if (value.slot != slot.id || removed.contains(value.id.value)) continue;
+            for (const auto id : slot_values) {
+                if (removed.contains(id.value)) continue;
+                auto& value = function.values[id.value];
                 if (value.kind == ValueKind::SlotAddress) {
                     replacements.add(value.id, parameter);
                     removed.insert(value.id.value);
-                } else if (value.kind == ValueKind::Load) {
+                } else if (value.kind == ValueKind::Load || value.kind == ValueKind::Store) {
                     value.operands.insert(value.operands.begin(), parameter);
-                    value.kind = ValueKind::PointerLoad;
+                    value.kind = value.kind == ValueKind::Load ? ValueKind::PointerLoad : ValueKind::PointerStore;
                     value.slot.reset();
                 } else if (value.kind == ValueKind::LifetimeStart ||
                            value.kind == ValueKind::LifetimeEnd) {
