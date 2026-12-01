@@ -408,3 +408,27 @@ for include in (('-I', 'script-include'), ('-Iscript-include',), ('--include-pat
     run(linker, *include, '-D$BASE=0x4000', '-T', 'preprocessed.ld', '$cartridge=part.o',
         '-o', '$header=preprocessed.bin')
     assert data('preprocessed.bin') == b'\0\0\x40\x10\x11\x22\x33\x44'
+
+layout('forward-data.ld', '''
+image slots (.v = 0x3ffc, .p = 0x200) {
+    current = 1;
+    header {
+        u32(memory_end - load_end);
+        u32(slot_entry);
+        u16(.p - 0x200);
+        u8(current);
+        u8(DEFINED(later));
+        u32(later);
+    };
+    current = 2;
+    code { *(.text.slots) };
+    data { *(.data.slots) };
+    load_end = .v;
+    later = 37;
+    [[noload]] reserve { . += 12; };
+    memory_end = .v;
+}
+''')
+run(linker, '-T', 'forward-data.ld', 'slots.o', '-e', 'slot_entry', '-o', 'slots=forward-data.bin')
+assert data('forward-data.bin') == (struct.pack(endian + 'IIHBBI', 12, 0x400c, 8, 1, 0, 37)
+                                   + struct.pack(endian + 'II', 0x10203040, 0x50607080))

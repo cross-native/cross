@@ -1276,7 +1276,9 @@ only move forward. `.p` tracks the corresponding load address, or stays
 fixed in a `[[noload]]` section. Use `u8(EXPR);`, `u16(EXPR);`,
 `u32(EXPR);`, and `u64(EXPR);` to write the low 8, 16, 32, or 64 bits of
 an expression in the target byte order. Data statements require a loadable
-section.
+section. Data reserves its width where written. Its value uses the counters
+and values already assigned at that point, and can also take addresses
+and sizes defined later in the layout.
 
 Each description is GNU's `FILE(SECTION ...)`, with `*`, `?`, and `[...]`
 wildcards, `EXCLUDE_FILE` and the GNU sorting wrappers. Prefix a

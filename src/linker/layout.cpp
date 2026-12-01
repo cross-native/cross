@@ -710,6 +710,10 @@ std::optional<Link::Value> Link::combine(std::string_view op, const Value& left,
 
 std::optional<Link::Value> Link::image_symbol(const script::Expression& expression) {
     using V = Value::Kind;
+    if (image_word_) {
+        const auto earlier = image_word_->earlier.find(expression.name);
+        if (earlier != image_word_->earlier.end()) return earlier->second;
+    }
     if (const auto found = image_values_.find(expression.name); found != image_values_.end()) return found->second;
     const auto* target = find(expression.name);
     if (!target || !target->defined() || target->script) {
@@ -920,7 +924,11 @@ std::optional<Link::Value> Link::evaluate(const script::Expression& expression) 
     }
     if (name == "DEFINED") {
         const auto& symbol_name = expression.operands[0]->name;
-        if (script_.images && image_values_.contains(symbol_name)) return Value{1};
+        if (script_.images) {
+            const bool assigned = image_word_ ? image_word_->earlier.contains(symbol_name) :
+                                               image_values_.contains(symbol_name);
+            if (assigned) return Value{1};
+        }
         const auto* target = find(symbol_name);
         const bool defined = target && target->defined() &&
                              (!target->script || (!script_.images && assigned_.contains(symbol_name)));
@@ -1385,7 +1393,19 @@ void Link::lay_out_section(Placement& placement, bool final) {
             if (reserved_end) order_pad(*reserved_end);
         } else if (const auto* data = std::get_if<script::Data>(item.item)) {
             item.offset = dot_ - start;
-            if (const auto value = evaluate(*data->value)) item.value = value->value;
+            if (image) {
+                // Fixed-width data cannot affect layout. Keep the values it
+                // already sees, and read forward addresses after placement.
+                auto& word = image_words_.emplace_back(ImageWord{&placement, &item, {}});
+                const auto capture = [&](const auto& self, const script::Expression& expression) -> void {
+                    if (expression.kind == script::Expression::Kind::Symbol) {
+                        if (const auto found = image_values_.find(expression.name); found != image_values_.end())
+                            word.earlier.try_emplace(expression.name, found->second);
+                    }
+                    for (const auto& operand : expression.operands) self(self, *operand);
+                };
+                capture(capture, *data->value);
+            } else if (const auto value = evaluate(*data->value)) item.value = value->value;
             dot_ += data->size;
         } else if (const auto* assignment = std::get_if<script::Assignment>(item.item)) {
             const auto from = dot_;
@@ -1711,6 +1731,7 @@ bool Link::layout_images() {
     dot_ = physical_ = 0;
     image_run_section_ = nullptr;
     image_values_.clear();
+    image_words_.clear();
     for (const auto& placement : placements_) {
         for (const auto& item : placement->items) {
             for (auto* input : item.sections) input->output = nullptr;
@@ -1768,6 +1789,22 @@ bool Link::layout_images() {
         }
         if (expression_failed_ || diagnostics_.errors() != 0) return false;
     }
+    const auto run = dot_;
+    const auto load = physical_;
+    for (const auto& word : image_words_) {
+        const auto& data = std::get<script::Data>(*word.item->item);
+        current_ = word.placement;
+        section_base_ = current_->output->address;
+        dot_ = section_base_ + word.item->offset;
+        physical_ = current_->output->load_address;
+        image_word_ = &word;
+        if (const auto value = evaluate(*data.value)) word.item->value = value->value;
+    }
+    current_ = nullptr;
+    image_word_ = nullptr;
+    dot_ = run;
+    physical_ = load;
+    if (expression_failed_ || diagnostics_.errors() != 0) return false;
     return true;
 }
 

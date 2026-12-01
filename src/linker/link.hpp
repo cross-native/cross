@@ -372,6 +372,13 @@ private:
     std::uint64_t physical_{};
     OutputSection* image_run_section_{};
     std::unordered_map<std::string, Value> image_values_;
+    struct ImageWord {
+        Placement* placement;
+        Placement::Item* item;
+        std::unordered_map<std::string_view, Value> earlier;
+    };
+    std::vector<ImageWord> image_words_;
+    const ImageWord* image_word_{};
     std::unordered_set<std::string> image_groups_;
     struct MeasuredSize {
         std::vector<InputSection*> sections;
