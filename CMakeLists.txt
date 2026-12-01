@@ -13986,7 +13986,7 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aggregate-copies-codegen
                 -P "${CMAKE_SOURCE_DIR}/test/backend/native/aggregate_copies_codegen.cmake")
     set_tests_properties(cross_aggregate_copies_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;middle;backend.native;feature.records;feature.initializer;feature.optimization;isa.vr4300;profile.o32;profile.n64;opt.O2")
+        LABELS "check.compile;arch.x86_64;arch.aarch64;arch.mips;middle;backend.native;feature.records;feature.initializer;feature.optimization;isa.vr4300;profile.o32;profile.n64;opt.O1;opt.O2")
     # Records at call and return boundaries: x86-64 under SysV and the Cross
     # ABI, o32 on R3000 and VR4300, x32, n64 and x64 in both byte orders,
     # the custom transports of test/model/record_transport.y on x86-64 and

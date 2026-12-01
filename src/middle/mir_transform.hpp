@@ -185,6 +185,8 @@ struct MemoryUnit {
     bool floating{};
 };
 
+enum class MemoryUnitUse { Transfer, ScalarTransfer, Initializer };
+
 // The units that cover `size` bytes with the fewest instructions per byte
 // that the target's memory accesses allow, preferring naturally aligned
 // accesses on a tie: stores at `store_alignment` and, unless absent, loads
@@ -192,7 +194,7 @@ struct MemoryUnit {
 [[nodiscard]] std::vector<MemoryUnit> plan_memory_units(
     std::uint64_t size, std::optional<unsigned> load_alignment,
     unsigned store_alignment, const Subtarget& subtarget,
-    const CompilerOptions& options, bool allow_vectors = true);
+    const CompilerOptions& options, MemoryUnitUse use = MemoryUnitUse::Transfer);
 // Every byte of an integer zero splat has the same known representation.
 [[nodiscard]] bool zero_splat(const ManagedFunction& function, ValueId id);
 // The type through which a unit is accessed, which may alias any object.

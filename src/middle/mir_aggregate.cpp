@@ -33,15 +33,14 @@ std::vector<MemoryUnit> plan_memory_units(std::uint64_t size,
                                           std::optional<unsigned> load_alignment,
                                           unsigned store_alignment,
                                           const Subtarget& subtarget,
-                                          const CompilerOptions& options, bool allow_vectors) {
+                                          const CompilerOptions& options, MemoryUnitUse use) {
     struct Width {
         unsigned bytes;
         bool vector;
     };
     std::vector<Width> widths;
     const auto register_bytes = std::max(1U, subtarget.integer_register_bits() / 8U);
-    // A fill without allocated registers would give the splat a stack home.
-    const auto vector_bytes = allow_vectors && (load_alignment || options.register_allocation)
+    const auto vector_bytes = use != MemoryUnitUse::ScalarTransfer
         ? preferred_vector_bits(subtarget, options, false, 64) / 8U : 0U;
     for (auto bytes = vector_bytes; bytes >= 16 && bytes > register_bytes; bytes /= 2)
         widths.push_back({bytes, true});
@@ -57,7 +56,7 @@ std::vector<MemoryUnit> plan_memory_units(std::uint64_t size,
         for (const auto width : widths) {
             if (width.bytes > size - offset) continue;
             const auto stored = subtarget.memory_access_instructions(
-                options, {width.bytes, store, true, width.vector});
+                options, {width.bytes, store, true, width.vector, width.vector && use == MemoryUnitUse::Initializer});
             const auto loaded = load_alignment
                 ? subtarget.memory_access_instructions(options, {width.bytes, load, false, width.vector})
                 : 0U;
@@ -407,7 +406,7 @@ private:
                                          const MemoryAccess& source, std::uint64_t size,
                                          unsigned load_alignment, unsigned store_alignment,
                                          const AccessAnalysis& analysis,
-                                         const CompilerOptions& options, bool allow_vectors = true) const {
+                                         const CompilerOptions& options, MemoryUnitUse use = MemoryUnitUse::Transfer) const {
         std::vector<std::optional<std::size_t>> writer(size);
         std::vector<std::pair<std::uint64_t, std::uint64_t>> extents;
         for (auto index = position; index-- > 0;) {
@@ -432,9 +431,10 @@ private:
                 if (!writer[at]) writer[at] = extents.size() - 1;
         }
         if (extents.empty())
-            return plan_memory_units(size, load_alignment, store_alignment, subtarget_, options, allow_vectors);
+            return plan_memory_units(size, load_alignment, store_alignment, subtarget_, options, use);
         const auto register_bytes = std::max(1U, subtarget_.integer_register_bits() / 8U);
-        const auto vector_bytes = allow_vectors ? preferred_vector_bits(subtarget_, options, false, 64) / 8U : 0U;
+        const auto vector_bytes = use == MemoryUnitUse::ScalarTransfer
+            ? 0U : preferred_vector_bits(subtarget_, options, false, 64) / 8U;
         std::vector<MemoryUnit> units;
         for (std::uint64_t offset = 0; offset < size;) {
             if (const auto store = writer[offset]; store && extents[*store].first == offset) {
@@ -457,7 +457,7 @@ private:
             auto next = offset + 1;
             while (next < size && !(writer[next] && extents[*writer[next]].first == next)) ++next;
             for (auto unit : plan_memory_units(next - offset, aligned_at(load_alignment, offset),
-                                               aligned_at(store_alignment, offset), subtarget_, options, allow_vectors)) {
+                                               aligned_at(store_alignment, offset), subtarget_, options, use)) {
                 unit.offset += offset;
                 units.push_back(unit);
             }
@@ -566,7 +566,8 @@ private:
                     });
                 copy.units = source && source->address.base == MemoryAddress::Base::Slot
                     ? source_units(block, position, *source, size, load_alignment,
-                                   store_alignment, analysis, options_, !scalar_copy)
+                                   store_alignment, analysis, options_, scalar_copy
+                                       ? MemoryUnitUse::ScalarTransfer : MemoryUnitUse::Transfer)
                     : plan_memory_units(size, load_alignment, store_alignment,
                                         subtarget_, options_);
                 if (target_.cost_model.floating_copy_access && limits[1] != 0 &&

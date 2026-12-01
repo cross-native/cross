@@ -94,7 +94,9 @@ inline unsigned memory_access_instructions(const Subtarget& subtarget, const Com
     const bool strict = resolved_bool(options, "m.strict-align");
     if (query.vector) {
         if ((query.bytes != 8 && query.bytes != 16) || !subtarget.has_feature("simd")) return 0;
-        return !strict || query.alignment >= query.bytes ? 1U : 2U;
+        const auto access = !strict || query.alignment >= query.bytes ? 1U : 2U;
+        // An unallocated splat goes through a vector home before its store.
+        return access + (query.constant_zero && !options.register_allocation ? 2U : 0U);
     }
     if (query.bytes == 0 || query.bytes > 8 || !std::has_single_bit(query.bytes)) return 0;
     return !strict || query.alignment >= query.bytes ? 1U : 0U;

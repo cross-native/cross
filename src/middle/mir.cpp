@@ -3400,7 +3400,8 @@ private:
             }
         }
 
-        const auto units = plan_memory_units(size, std::nullopt, alignment, subtarget_, options_);
+        const auto units = plan_memory_units(size, std::nullopt, alignment, subtarget_, options_,
+                                             MemoryUnitUse::Initializer);
         std::vector<bool> stored(units.size());
         const auto overlapping = [&](std::uint64_t from, std::uint64_t length) {
             std::vector<std::size_t> result;
@@ -3494,7 +3495,12 @@ private:
                 while (at > 1 && offset % at != 0) at /= 2;
                 return at >= units[unit].bytes ? 0U : at;
             };
-            if (last - unit + 1 > limit) {
+            // With stack-backed addresses, cap straight fills by the same
+            // byte budget even when the target can store a wider zero.
+            const auto scalar_bytes = std::max(1U, subtarget_.integer_register_bits() / 8U);
+            const auto cost = !options_.register_allocation && units[unit].vector
+                ? units[unit].bytes / scalar_bytes : 1U;
+            if (last - unit + 1 > limit / cost) {
                 zero_fill(unit_pointer(units[unit].offset, type), type, 0, last - unit + 1, location,
                           alignment_at(units[unit].offset));
             } else {

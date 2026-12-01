@@ -784,6 +784,7 @@ struct MemoryAccessCostQuery {
     unsigned alignment{};
     bool store{};
     bool vector{};
+    bool constant_zero{};
 };
 
 // A packed operation that target-independent vectorization creates on
