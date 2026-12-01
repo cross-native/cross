@@ -141,6 +141,7 @@ expect_same("${directory}/env.o" "${directory}/group.o" "objects under another e
 # File-scope strings in one object share an input section, so adding a
 # literal in unit a shifts the section offsets of the later units. Their
 # assembly contributions, including every literal and reference, stay equal.
+# The shared source-name table follows those contributions.
 foreach(tree one added)
     set(directory "${OUTPUT}/${tree}/proj")
     file(READ "${directory}/group.s" assembly)
@@ -148,7 +149,12 @@ foreach(tree one added)
     if(start LESS 0)
         message(FATAL_ERROR "unit b is missing")
     endif()
-    string(SUBSTRING "${assembly}" ${start} -1 ${tree}_units)
+    string(FIND "${assembly}" "\n.section .cross.names," metadata)
+    if(metadata LESS start)
+        message(FATAL_ERROR "source-name table is missing")
+    endif()
+    math(EXPR length "${metadata} - ${start}")
+    string(SUBSTRING "${assembly}" ${start} ${length} ${tree}_units)
     # With per-entity storage even the relocation addends and symbol offsets
     # of the other units remain identical in the assembled object.
     run("${tree} separate -S" "${directory}" "${CC}" -S ${flags} -fno-merge-constants ${units} -o separate.s)
@@ -167,6 +173,17 @@ if(bee_static STREQUAL "__cross_static__" OR sea_static STREQUAL "__cross_static
     message(FATAL_ERROR "static link names not found\n${base_assembly}")
 endif()
 set(other "bee_|sea_|${bee_static}|${sea_static}")
+set(source_record "[.]asciz \"[^\"]*(${other})[^\"]*\"\n[.]asciz \"[^\"]+\"")
+string(REGEX MATCHALL "${source_record}" base_sources "${base_assembly}")
+string(REGEX MATCHALL "${source_record}" added_sources "${added_assembly}")
+if(NOT base_sources MATCHES "gensym" OR NOT base_sources STREQUAL added_sources)
+    message(FATAL_ERROR "other units' source names changed\n${base_sources}\n${added_sources}")
+endif()
+run("plain -S" "${OUTPUT}/one/proj" "${CC}" -S ${flags} -mmangling=plain ${units} -o plain.s)
+file(READ "${OUTPUT}/one/proj/plain.s" plain_assembly)
+if(plain_assembly MATCHES "[.]cross[.]names")
+    message(FATAL_ERROR "plain assembly contains a source-name table")
+endif()
 function(other_sections output_var assembly)
     string(REGEX MATCHALL "[.]section \"[^\"]*\"" sections "${assembly}")
     set(result)

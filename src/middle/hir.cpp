@@ -1939,6 +1939,9 @@ private:
                                  function.definition &&
                                  function.definition->generic_instance;
             function.link_symbol = resolved_link_name(*representative, options_, fresh_ranks());
+            if (representative->fresh)
+                function.linker_source_name = model_entity_name(representative->name, representative->fresh.get(),
+                                                               fresh_ranks());
             if (function.link_symbol.empty()) {
                 diagnostics_.error(
                     representative->location,
@@ -2264,13 +2267,13 @@ private:
                 const LabelId id{static_cast<std::uint32_t>(module_.labels.size())};
                 const auto qualified =
                     function.source_name + "::" + statement.label_name;
-                std::string symbol;
+                std::string symbol, source_spelling;
                 if (statement.global_label) {
                     const auto* owner = function.definition
                         ? function.definition : function.declarations.back();
                     symbol = resolved_label_link_name(
                         qualified, statement.attributes, statement.location,
-                        owner->fresh.get(), statement.label_fresh.get());
+                        owner->fresh.get(), statement.label_fresh.get(), &source_spelling);
                     if (function.linkage != Linkage::Global ||
                         function.abi_contract != AbiContract::Registered) {
                         diagnostics_.error(
@@ -2292,6 +2295,7 @@ private:
                      statement.label_name, qualified, std::move(symbol), {},
                      &statement, statement.global_label,
                      NameKey{statement.label_name, label_location}, statement.label_binding});
+                module_.labels.back().linker_source_name = std::move(source_spelling);
                 function.labels.push_back(id);
             }
         }
@@ -2305,7 +2309,8 @@ private:
         const std::vector<Attribute>& attributes,
         SourceLocation location,
         const FreshIdentifier* owner_fresh = nullptr,
-        const FreshIdentifier* label_fresh = nullptr) {
+        const FreshIdentifier* label_fresh = nullptr,
+        std::string* source_spelling = nullptr) {
         const Attribute* link_name{};
         for (const auto& attribute : attributes) {
             if (attribute.name != "link_name") {
@@ -2322,6 +2327,18 @@ private:
             }
             link_name = &attribute;
         }
+        std::string model_name(qualified_name);
+        if (owner_fresh || label_fresh) {
+            const auto split = qualified_name.rfind("::");
+            if (split != std::string_view::npos) {
+                model_name = model_entity_name(qualified_name.substr(0, split), owner_fresh, fresh_ranks());
+                model_name += "::";
+                model_name += label_fresh
+                    ? fresh_link_stem(*label_fresh, fresh_ranks())
+                    : std::string(qualified_name.substr(split + 2));
+            }
+        }
+        if (source_spelling && model_name != qualified_name) *source_spelling = model_name;
         std::string result;
         if (link_name) {
             result = decode_attribute_string(link_name);
@@ -2331,20 +2348,7 @@ private:
                     "global-label link_name requires one nonempty string literal");
             }
         } else {
-            std::string model_name(qualified_name);
-            if (owner_fresh || label_fresh) {
-                const auto split = qualified_name.rfind("::");
-                if (split != std::string_view::npos) {
-                    model_name = model_entity_name(qualified_name.substr(0, split), owner_fresh,
-                                                   fresh_ranks());
-                    model_name += "::";
-                    model_name += label_fresh
-                        ? fresh_link_stem(*label_fresh, fresh_ranks())
-                        : std::string(qualified_name.substr(split + 2));
-                }
-            }
-            result = encode_model_link_name(model_name, true,
-                                            options_.mangling);
+            result = encode_model_link_name(model_name, true, options_.mangling);
         }
         if (result.empty()) {
             diagnostics_.error(
@@ -2558,6 +2562,9 @@ private:
             object.source_unit = representative->source_unit;
             object.linkage = representative->linkage;
             object.link_symbol = resolved_link_name(*representative, options_, fresh_ranks());
+            if (representative->fresh)
+                object.linker_source_name = model_entity_name(representative->name, representative->fresh.get(),
+                                                             fresh_ranks());
             if (object.link_symbol.empty()) {
                 diagnostics_.error(
                     representative->location,
@@ -2847,9 +2854,12 @@ private:
                 !decode_attribute_string(object_attribute(*declaration, "link_name")).empty());
         };
         std::unordered_set<std::string> links, sources;
+        const auto source_spelling = [](const auto& entity) -> const std::string& {
+            return entity.linker_source_name.empty() ? entity.source_name : entity.linker_source_name;
+        };
         const auto reserve = [&](const auto& entity) {
             if (number_links) links.insert(entity.link_symbol);
-            sources.insert(entity.source_name);
+            sources.insert(source_spelling(entity));
         };
         for (const auto& function : module_.functions)
             if (!function_ruled(function)) reserve(function);
@@ -2858,7 +2868,7 @@ private:
         for (const auto& label : module_.labels) {
             if (!label.is_global) continue;
             if (number_links) links.insert(label.link_symbol);
-            sources.insert(label.qualified_name);
+            sources.insert(label.linker_source_name.empty() ? label.qualified_name : label.linker_source_name);
         }
         // The source key gets the same disambiguation an unmangled
         // local link name would get in this compilation group.
@@ -2869,7 +2879,9 @@ private:
             return ordinal;
         };
         const auto number_entity = [&](auto& entity) {
-            entity.source_name_ordinal = number(sources, entity.source_name);
+            const auto& spelling = source_spelling(entity);
+            const auto source_ordinal = number(sources, spelling);
+            if (source_ordinal) entity.linker_source_name = spelling + '.' + std::to_string(source_ordinal);
             if (number_links) {
                 const auto ordinal = number(links, entity.link_symbol);
                 if (ordinal) entity.link_symbol += '.' + std::to_string(ordinal);

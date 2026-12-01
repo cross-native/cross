@@ -265,7 +265,7 @@ struct Function {
     FunctionId id;
     SourceLocation location;
     std::string source_name;
-    unsigned source_name_ordinal{};
+    std::string linker_source_name{};
     std::string source_unit;
     // Command-line position of the source unit and, for a definition, its
     // ordinal among that unit's definitions; see label_stem.
@@ -342,13 +342,14 @@ struct Label {
     // Code or static data of the group takes the label's address, so a
     // computed goto in its function can reach it.
     bool address_taken{};
+    std::string linker_source_name{};
 };
 
 struct Object {
     ObjectId id;
     SourceLocation location;
     std::string source_name;
-    unsigned source_name_ordinal{};
+    std::string linker_source_name{};
     std::string source_unit;
     // Command-line position of the source unit.
     std::uint32_t unit_index{};

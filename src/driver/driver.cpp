@@ -2166,15 +2166,14 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 if (!source.empty() && link != source)
                     output.source_names.push_back({std::string(link), std::string(source), comdat});
             };
-            const auto source_spelling = [](const auto& entity) {
-                if (!entity.source_name_ordinal) return entity.source_name;
-                return entity.source_name + '.' + std::to_string(entity.source_name_ordinal);
+            const auto source_spelling = [](const auto& entity) -> std::string_view {
+                return entity.linker_source_name.empty() ? entity.source_name : entity.linker_source_name;
             };
             for (const auto& body : functions) {
                 const auto& function = hir_module.function(body.function);
                 const auto* original = &function;
                 while (original->clone_of) original = &hir_module.function(*original->clone_of);
-                auto source = source_spelling(*original);
+                std::string source(source_spelling(*original));
                 if (!source.empty() && source != original->link_symbol) {
                     source += function.link_symbol.substr(original->link_symbol.size());
                     record(function.link_symbol, source, function.mergeable);
@@ -2183,9 +2182,11 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 }
                 for (const auto id : function.labels) {
                     const auto& label = hir_module.labels[id.value];
-                    if (label.is_global && label.link_symbol != label.qualified_name &&
+                    const auto& label_source = label.linker_source_name.empty() ? label.qualified_name
+                                                                              : label.linker_source_name;
+                    if (label.is_global && label.link_symbol != label_source &&
                         defines_label(body, label.link_symbol))
-                        record(label.link_symbol, label.qualified_name, function.mergeable);
+                        record(label.link_symbol, label_source, function.mergeable);
                 }
             }
             for (const auto& function : hir_module.functions) {
