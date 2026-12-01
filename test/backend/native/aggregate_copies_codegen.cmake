@@ -90,3 +90,21 @@ expect_count(literal_row "(movb|jb|jne)[\t ]" 0)
 expect_count(literal_row "movdqu[\t ]" 2)
 expect_count(update_harm "mov[lq][\t ][^\n]*[(]" 1)
 expect_count(pair_entries "movb[\t ]" 0)
+
+# A cleared unit supplies the first field read. The intervening write may
+# alias the field, so its second read must still go to memory.
+set(SOURCE "${CMAKE_CURRENT_LIST_DIR}/aggregate_copies.x")
+compile(aarch64-fields -target aarch64-none-elf)
+expect_count(cleared_field "ldr[a-z]* " 1)
+expect_count(copied_field "(ldr|str|ldp|stp)[a-z]* " 0)
+compile(x86-fields -target x86_64-unknown-linux-gnu)
+expect_count(cleared_field "[a-z]+[\t ]+[0-9]*[(][^)]*[)]," 1)
+expect_count(copied_field "[a-z]+[\t ][^\n]*[(]" 0)
+
+foreach(target aarch64-none-elf x86_64-unknown-linux-gnu)
+    compile(${target}-no-allocation -target ${target} -O1 -fno-register-allocation)
+    function_body(cleared_field)
+    if(body MATCHES "(%xmm|[\t ,]q[0-9]|[\t ,]v[0-9]+[.])")
+        message(FATAL_ERROR "${label}: vector temporary in an unallocated fill\n${body}")
+    endif()
+endforeach()

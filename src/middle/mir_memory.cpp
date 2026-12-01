@@ -1213,11 +1213,30 @@ std::optional<unsigned> reinterpretable_bits(const hir::Module& module,
     }
 }
 
-// A load whose location holds a value of another type of its width.
+// Type- or path-based disambiguation only preserves reads through the
+// original view. An unrestricted entry still describes its physical bytes.
+bool covers_bytes(const Available& entry, const Access& access) {
+    if (entry.typed || entry.pathed) return false;
+    const auto& from = entry.access.address;
+    const auto& to = access.address;
+    const auto offset = static_cast<__int128>(to.offset) - from.offset;
+    return from.base == to.base && from.id == to.id && from.index == to.index && from.scale == to.scale &&
+        offset >= 0 && offset + access.size <= entry.access.size;
+}
+
+std::optional<ValueKind> scalar_constant_kind(const hir::Type& type) {
+    if (type.kind == hir::Type::Kind::Pointer) return ValueKind::ConstantInteger;
+    if (type.kind != hir::Type::Kind::Builtin || type.builtin == BuiltinType::Label ||
+        type.builtin == BuiltinType::Void) return std::nullopt;
+    return type.builtin >= BuiltinType::F32 && type.builtin <= BuiltinType::Fptr
+        ? ValueKind::ConstantFloating : ValueKind::ConstantInteger;
+}
+
+// A load replaced with a cast of a known value or zero bits of its type.
 struct View {
     BlockId block;
     ValueId load;
-    ValueId source;
+    std::optional<ValueId> source;
     hir::TypeId type;
     SourceLocation location;
 };
@@ -1394,9 +1413,12 @@ bool forward_memory_values(ManagedFunction& function,
                            const CallRegisterRoom* room) {
     const AccessAnalysis analysis(function, hir_module, target, effects);
     std::vector<std::optional<Access>> accesses(function.values.size());
+    std::unordered_set<std::uint32_t> zero_units;
     for (const auto& value : function.values) {
         if (load_kind(value.kind) || store_kind(value.kind)) {
             accesses[value.id.value] = analysis.access(value);
+            if (store_kind(value.kind) && zero_splat(function, value.operands.back()))
+                zero_units.insert(value.operands.back().value);
         }
     }
     std::vector<bool> labeled(function.blocks.size());
@@ -1458,6 +1480,14 @@ bool forward_memory_values(ManagedFunction& function,
                                      replacements.resolve(view->value),
                                      value.type, value.location});
                     replacements.add(id, cast);
+                    removed.insert(id.value);
+                } else if (rewrite && !zero_units.empty() && scalar_constant_kind(hir_module.type(value.type)) &&
+                           std::ranges::any_of(state, [&](const Available& entry) {
+                               return zero_units.contains(entry.value.value) && covers_bytes(entry, *access);
+                           })) {
+                    const ValueId zero{static_cast<std::uint32_t>(function.values.size() + views.size())};
+                    views.push_back({block.id, id, std::nullopt, value.type, value.location});
+                    replacements.add(id, zero);
                     removed.insert(id.value);
                 }
                 // A location already held moves to the end, which the limit
@@ -1810,16 +1840,20 @@ bool forward_memory_values(ManagedFunction& function,
     }
     if (removed.empty()) return inserted;
     for (const auto& view : views) {
-        ManagedValue cast;
-        cast.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
-        cast.location = view.location;
-        cast.type = view.type;
-        cast.kind = ValueKind::Cast;
-        cast.cast = CastOperation::Reinterpret;
-        cast.operands = {view.source};
+        ManagedValue value;
+        value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+        value.location = view.location;
+        value.type = view.type;
+        if (view.source) {
+            value.kind = ValueKind::Cast;
+            value.cast = CastOperation::Reinterpret;
+            value.operands = {*view.source};
+        } else {
+            value.kind = *scalar_constant_kind(hir_module.type(view.type));
+        }
         auto& values = function.blocks[view.block.value].values;
-        values.insert(std::find(values.begin(), values.end(), view.load), cast.id);
-        function.values.push_back(std::move(cast));
+        values.insert(std::find(values.begin(), values.end(), view.load), value.id);
+        function.values.push_back(std::move(value));
     }
     replacements.apply(function);
     remove_effectful_values(function, removed);

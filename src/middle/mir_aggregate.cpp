@@ -33,15 +33,17 @@ std::vector<MemoryUnit> plan_memory_units(std::uint64_t size,
                                           std::optional<unsigned> load_alignment,
                                           unsigned store_alignment,
                                           const Subtarget& subtarget,
-                                          const CompilerOptions& options) {
+                                          const CompilerOptions& options, bool allow_vectors) {
     struct Width {
         unsigned bytes;
         bool vector;
     };
     std::vector<Width> widths;
     const auto register_bytes = std::max(1U, subtarget.integer_register_bits() / 8U);
-    for (auto bytes = preferred_vector_bits(subtarget, options, false, 64) / 8U;
-         bytes >= 16 && bytes > register_bytes; bytes /= 2)
+    // A fill without allocated registers would give the splat a stack home.
+    const auto vector_bytes = allow_vectors && (load_alignment || options.register_allocation)
+        ? preferred_vector_bits(subtarget, options, false, 64) / 8U : 0U;
+    for (auto bytes = vector_bytes; bytes >= 16 && bytes > register_bytes; bytes /= 2)
         widths.push_back({bytes, true});
     for (auto bytes = register_bytes; bytes >= 1; bytes /= 2) widths.push_back({bytes, false});
 
@@ -88,6 +90,16 @@ unsigned straight_unit_limit(const CompilerOptions& options) {
                ? 6U : 16U;
 }
 
+bool zero_splat(const ManagedFunction& function, ValueId id) {
+    while (function.values[id.value].kind == ValueKind::Cast &&
+           function.values[id.value].cast == CastOperation::Reinterpret)
+        id = function.values[id.value].operands.front();
+    const auto& value = function.values[id.value];
+    if (value.kind != ValueKind::Splat) return false;
+    const auto& lane = function.values[value.operands.front().value];
+    return lane.kind == ValueKind::ConstantInteger && lane.integer == 0 && lane.integer_high == 0;
+}
+
 hir::TypeId memory_unit_type(hir::Module& module, const MemoryUnit& unit) {
     if (unit.floating) {
         const auto type = unit.bytes == 4 ? BuiltinType::F32 : BuiltinType::F64;
@@ -129,21 +141,29 @@ bool copied_record(const hir::Module& module, hir::TypeId id) {
            module.record(*type.record).size != 0;
 }
 
+bool local_scalar_record(const hir::Module& module, const ManagedSlot& slot,
+                         const AccessAnalysis& analysis) {
+    return copied_record(module, slot.type) && !slot.source_parameter && !slot.result &&
+        !slot.is_volatile && !slot.physical_location && !slot.live_on_return && !analysis.addressed(slot.id);
+}
+
 bool floating_copy_type(const hir::Module& module, hir::TypeId id) {
     const auto& type = module.type(id);
     return type.kind == hir::Type::Kind::Builtin && !type.is_atomic &&
         (type.builtin == BuiltinType::F32 || type.builtin == BuiltinType::F64);
 }
 
-bool scalar_record_access(const hir::Module& module, hir::TypeId type,
-                           const std::optional<MemoryAccess>& memory, std::uint64_t size) {
+bool scalar_record_access(const ManagedFunction& function, const ManagedValue& value,
+                          const hir::Module& module, hir::TypeId type,
+                          const std::optional<MemoryAccess>& memory, std::uint64_t size) {
     const auto& description = module.type(type);
     // Integer cells also carry pointers and ordinary floating representations.
     const bool scalar = description.kind == hir::Type::Kind::Pointer ||
                         description.kind == hir::Type::Kind::Builtin;
-    return memory && !memory->address.index && memory->address.offset >= 0 &&
-        scalar && !description.is_atomic && memory->size <= 8 &&
-        std::has_single_bit(memory->size) &&
+    if (!memory || memory->address.index || memory->address.offset < 0 || description.is_atomic)
+        return false;
+    const bool splat = store_kind(value.kind) && zero_splat(function, value.operands[stored_operand(value)]);
+    return ((scalar && memory->size <= 8) || splat) && std::has_single_bit(memory->size) &&
         static_cast<std::uint64_t>(memory->address.offset) + memory->size <= size;
 }
 
@@ -387,7 +407,7 @@ private:
                                          const MemoryAccess& source, std::uint64_t size,
                                          unsigned load_alignment, unsigned store_alignment,
                                          const AccessAnalysis& analysis,
-                                         const CompilerOptions& options) const {
+                                         const CompilerOptions& options, bool allow_vectors = true) const {
         std::vector<std::optional<std::size_t>> writer(size);
         std::vector<std::pair<std::uint64_t, std::uint64_t>> extents;
         for (auto index = position; index-- > 0;) {
@@ -412,9 +432,9 @@ private:
                 if (!writer[at]) writer[at] = extents.size() - 1;
         }
         if (extents.empty())
-            return plan_memory_units(size, load_alignment, store_alignment, subtarget_, options);
+            return plan_memory_units(size, load_alignment, store_alignment, subtarget_, options, allow_vectors);
         const auto register_bytes = std::max(1U, subtarget_.integer_register_bits() / 8U);
-        const auto vector_bytes = preferred_vector_bits(subtarget_, options, false, 64) / 8U;
+        const auto vector_bytes = allow_vectors ? preferred_vector_bits(subtarget_, options, false, 64) / 8U : 0U;
         std::vector<MemoryUnit> units;
         for (std::uint64_t offset = 0; offset < size;) {
             if (const auto store = writer[offset]; store && extents[*store].first == offset) {
@@ -437,7 +457,7 @@ private:
             auto next = offset + 1;
             while (next < size && !(writer[next] && extents[*writer[next]].first == next)) ++next;
             for (auto unit : plan_memory_units(next - offset, aligned_at(load_alignment, offset),
-                                               aligned_at(store_alignment, offset), subtarget_, options)) {
+                                               aligned_at(store_alignment, offset), subtarget_, options, allow_vectors)) {
                 unit.offset += offset;
                 units.push_back(unit);
             }
@@ -533,9 +553,20 @@ private:
                 }
                 const auto source = analysis.access(value);
                 const auto load_alignment = alignment(value, value.type);
+                // Keep copies between promotable locals in integer cells.
+                // Leave large transfers to the target's normal copy plan.
+                const auto local = [&](const std::optional<MemoryAccess>& access) {
+                    return access && access->address.base == MemoryAddress::Base::Slot && !access->address.index &&
+                        local_scalar_record(module_, function_.slots[access->address.id], analysis);
+                };
+                const bool scalar_copy = function_.labels.empty() &&
+                    size <= limits[0] * (subtarget_.integer_register_bits() / 8U) && local(source) &&
+                    std::ranges::all_of(copy.stores, [&](ValueId store) {
+                        return local(analysis.access(function_.values[store.value]));
+                    });
                 copy.units = source && source->address.base == MemoryAddress::Base::Slot
                     ? source_units(block, position, *source, size, load_alignment,
-                                   store_alignment, analysis, options_)
+                                   store_alignment, analysis, options_, !scalar_copy)
                     : plan_memory_units(size, load_alignment, store_alignment,
                                         subtarget_, options_);
                 if (target_.cost_model.floating_copy_access && limits[1] != 0 &&
@@ -2066,10 +2097,8 @@ bool split_record_arguments(ManagedFunction& function, hir::Module& module,
         }
         if (assemble) continue;
         for (const auto& slot : function.slots)
-            scalar_slots[slot.id.value] = copied_record(module, slot.type) &&
-                !slot.source_parameter && !slot.result && !slot.is_volatile &&
-                !slot.physical_location && !slot.live_on_return &&
-                !volatile_storage[slot.id.value] && !analysis.addressed(slot.id);
+            scalar_slots[slot.id.value] = local_scalar_record(module, slot, analysis) &&
+                !volatile_storage[slot.id.value];
         for (const auto& value : function.values) {
             if (value.slot && value.kind != ValueKind::SlotAddress &&
                 value.kind != ValueKind::LifetimeStart && value.kind != ValueKind::LifetimeEnd &&
@@ -2087,7 +2116,7 @@ bool split_record_arguments(ManagedFunction& function, hir::Module& module,
                 static_cast<std::uint64_t>(memory->address.offset) + memory->size <= size) continue;
             const auto type = store_kind(value.kind)
                 ? function.values[value.operands[stored_operand(value)].value].type : value.type;
-            if (!scalar_record_access(module, type, memory, size)) scalar_slots[address.id] = false;
+            if (!scalar_record_access(function, value, module, type, memory, size)) scalar_slots[address.id] = false;
         }
     }
     if (!changed) return false;
@@ -2134,9 +2163,7 @@ bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
     const auto original_values = function.values.size();
     std::vector<bool> eligible(original_slots);
     for (const auto& slot : function.slots) {
-        eligible[slot.id.value] = copied_record(module, slot.type) &&
-            !slot.source_parameter && !slot.result && !slot.is_volatile &&
-            !slot.physical_location && !slot.live_on_return && !analysis.addressed(slot.id);
+        eligible[slot.id.value] = local_scalar_record(module, slot, analysis);
     }
     struct Access {
         SlotId slot;
@@ -2169,7 +2196,7 @@ bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
         const auto type = store ? function.values[value.operands[stored_operand(value)].value].type
                                 : value.type;
         const auto size = module.record(*module.type(function.slots[address.id].type).record).size;
-        if (!scalar_record_access(module, type, memory, size)) {
+        if (!scalar_record_access(function, value, module, type, memory, size)) {
             eligible[address.id] = false;
             continue;
         }
@@ -2347,6 +2374,7 @@ bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
             const auto mask = [](unsigned bytes) {
                 return bytes == 8 ? ~std::uint64_t{0} : (std::uint64_t{1} << (bytes * 8U)) - 1U;
             };
+            const bool zero = access.store && zero_splat(function, original.operands[stored_operand(original)]);
             std::optional<ValueId> assembled;
             std::optional<ValueId> source;
             for (const auto& cell : cells[access.slot.value]) {
@@ -2354,7 +2382,11 @@ bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
                 const auto end = std::min(cell.offset + cell.bytes, access.offset + access.bytes);
                 if (first >= end) continue;
                 if (cell.floating) {
-                    if (access.store)
+                    if (zero) {
+                        auto bits = constant(function.slots[cell.slot.value].type, 0);
+                        bits.kind = ValueKind::ConstantFloating;
+                        add(store(cell, add(std::move(bits))));
+                    } else if (access.store)
                         add(store(cell, cast(original.operands[stored_operand(original)],
                             function.slots[cell.slot.value].type, CastOperation::Reinterpret)));
                     else
@@ -2369,14 +2401,19 @@ bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
                 const auto access_shift = position(access.offset, access.bytes);
                 const auto type = unsigned_type(cell.bytes);
                 if (access.store) {
-                    if (!source)
-                        source = cast(original.operands[stored_operand(original)],
-                            unsigned_type(access.bytes), CastOperation::Reinterpret);
-                    auto part = shift(*source, access_shift, unsigned_type(access.bytes), false);
-                    part = resize(part, access.bytes, cell.bytes);
-                    if (bytes != cell.bytes)
-                        part = binary(BinaryOperation::BitAnd, type, part, add(constant(type, mask(bytes))));
-                    part = shift(part, cell_shift, type, true);
+                    ValueId part;
+                    if (zero) {
+                        part = add(constant(type, 0));
+                    } else {
+                        if (!source)
+                            source = cast(original.operands[stored_operand(original)],
+                                unsigned_type(access.bytes), CastOperation::Reinterpret);
+                        part = shift(*source, access_shift, unsigned_type(access.bytes), false);
+                        part = resize(part, access.bytes, cell.bytes);
+                        if (bytes != cell.bytes)
+                            part = binary(BinaryOperation::BitAnd, type, part, add(constant(type, mask(bytes))));
+                        part = shift(part, cell_shift, type, true);
+                    }
                     if (bytes != cell.bytes) {
                         const auto loaded = add(load(cell));
                         const auto keep = add(constant(type, mask(cell.bytes) ^ (mask(bytes) << cell_shift)));

@@ -222,10 +222,28 @@ static i32 literals() {
     bytes_of(sink, name, 24uptr);
 }
 
+// Read from the upper half of a cleared unit, then through a possible alias.
+[[noinline]] global i32 cleared_field(in struct row *r, in i32 *other, in i32 value) {
+    *r = (struct row){};
+    i32 before = r->mot.jump;
+    *other = value;
+    return before + r->mot.jump;
+}
+
+[[noinline]] global i32 copied_field(in i32 value) {
+    struct row source = { .mot.walk = value };
+    struct row copy = source;
+    copy.mot.jump = value;
+    return source.mot.jump + copy.mot.jump + copy.heal;
+}
+
 // Initializers zero what no entry writes, padding included.
 static i32 initializers() {
     struct row r = { { 1, 2, 3, 4 }, 5, 6, { 'a', 'b', 0 } };
     struct row d;
+    if (cleared_field(&d, &d.mot.jump, 13) != 13 || d.mot.jump != 13) return 77;
+    if (cleared_field(&d, &d.harm, 14) != 0 || d.harm != 14) return 78;
+    if (copied_field(-7) != -7) return 79;
     derive(&d, &r, 66);
     if (d.mot.walk != 1 || d.mot.fall != 4 || d.harm != 5 || d.heal != 66 ||
         d.name[0] != 'z' || d.name[1] != 0) return 70;

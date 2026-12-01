@@ -192,7 +192,9 @@ struct MemoryUnit {
 [[nodiscard]] std::vector<MemoryUnit> plan_memory_units(
     std::uint64_t size, std::optional<unsigned> load_alignment,
     unsigned store_alignment, const Subtarget& subtarget,
-    const CompilerOptions& options);
+    const CompilerOptions& options, bool allow_vectors = true);
+// Every byte of an integer zero splat has the same known representation.
+[[nodiscard]] bool zero_splat(const ManagedFunction& function, ValueId id);
 // The type through which a unit is accessed, which may alias any object.
 [[nodiscard]] hir::TypeId memory_unit_type(hir::Module& module, const MemoryUnit& unit);
 // How many equal units a copy or fill repeats in straight-line code before
