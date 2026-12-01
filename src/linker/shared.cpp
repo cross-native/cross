@@ -3,6 +3,7 @@
 #include "linker/link.hpp"
 
 #include "assembler/elf_writer.hpp"
+#include "target/aarch64/elf.hpp"
 #include "target/x86_64/elf.hpp"
 
 #include <algorithm>
@@ -16,10 +17,16 @@ namespace cross::linker {
 namespace {
 
 using namespace x86_64;
+using namespace aarch64;
 
 constexpr std::uint32_t sht_dynamic = 6, sht_dynsym = 11, sht_gnu_hash = 0x6ffffff6;
 constexpr std::uint32_t sht_verdef = 0x6ffffffd, sht_verneed = 0x6ffffffe, sht_versym = 0x6fffffff;
 constexpr unsigned copy_reloc = 5, glob_dat = 6, jump_slot = 7, dtpmod64 = 16, tlsdesc = 36;
+constexpr unsigned arm_dtpmod = 0x404, arm_dtprel = 0x405, arm_tprel = 0x406, arm_tlsdesc = 0x407;
+constexpr unsigned arm_tlsdesc_call = 0x239, arm_tlsdesc_ld_prel19 = 0x230, arm_tlsdesc_adr_prel21 = 0x231;
+constexpr unsigned arm_tlsgd_adr_prel21 = 0x200, arm_tlsld_adr_prel21 = 0x205, arm_tlsld_adr_page21 = 0x206;
+constexpr unsigned arm_tlsld_add_lo12 = 0x207, arm_tlsld_ld_prel19 = 0x20a;
+constexpr unsigned arm_plt32 = 0x13a, arm_gotpcrel32 = 0x13b;
 constexpr unsigned rela_size = 24, symbol_size = 24;
 
 bool got_reference(unsigned type) {
@@ -37,6 +44,64 @@ bool got_reference(unsigned type) {
 bool direct_reference(unsigned type) {
     return type == r_x86_64_pc32 || type == r_x86_64_pc64 ||
            type == r_x86_64_32 || type == r_x86_64_32s || type == r_x86_64_gotoff64;
+}
+
+bool arm_direct_reference(unsigned type) {
+    switch (type) {
+    case r_aarch64_abs32:
+    case r_aarch64_prel32:
+    case r_aarch64_prel64:
+    case r_aarch64_adr_prel_lo21:
+    case r_aarch64_adr_prel_pg_hi21:
+    case r_aarch64_adr_prel_pg_hi21_nc:
+    case r_aarch64_add_abs_lo12_nc:
+    case r_aarch64_ldst8_abs_lo12_nc:
+    case r_aarch64_ldst16_abs_lo12_nc:
+    case r_aarch64_ldst32_abs_lo12_nc:
+    case r_aarch64_ldst64_abs_lo12_nc:
+    case r_aarch64_ldst128_abs_lo12_nc: return true;
+    default: return false;
+    }
+}
+
+enum class ArmGot { Address, InitialExec, Descriptor, GlobalDynamic, LocalDynamic };
+
+struct ArmGotReference {
+    ArmGot kind;
+    std::uint32_t relocation;
+};
+
+// Address each synthetic slot through the target's regular PC-relative,
+// page and low-offset relocations.
+std::optional<ArmGotReference> arm_got_reference(unsigned type) {
+    using Kind = ArmGot;
+    switch (type) {
+    case r_aarch64_adr_got_page: return {{Kind::Address, r_aarch64_adr_prel_pg_hi21}};
+    case r_aarch64_ld64_got_lo12_nc: return {{Kind::Address, r_aarch64_ldst64_abs_lo12_nc}};
+    case r_aarch64_got_ld_prel19: return {{Kind::Address, r_aarch64_ld_prel_lo19}};
+    case arm_gotpcrel32: return {{Kind::Address, r_aarch64_prel32}};
+    case r_aarch64_tlsie_adr_gottprel_page21: return {{Kind::InitialExec, r_aarch64_adr_prel_pg_hi21}};
+    case r_aarch64_tlsie_ld64_gottprel_lo12_nc: return {{Kind::InitialExec, r_aarch64_ldst64_abs_lo12_nc}};
+    case r_aarch64_tlsie_ld_gottprel_prel19: return {{Kind::InitialExec, r_aarch64_ld_prel_lo19}};
+    case r_aarch64_tlsdesc_adr_page21: return {{Kind::Descriptor, r_aarch64_adr_prel_pg_hi21}};
+    case arm_tlsdesc_adr_prel21: return {{Kind::Descriptor, r_aarch64_adr_prel_lo21}};
+    case r_aarch64_tlsdesc_ld64_lo12: return {{Kind::Descriptor, r_aarch64_ldst64_abs_lo12_nc}};
+    case r_aarch64_tlsdesc_add_lo12: return {{Kind::Descriptor, r_aarch64_add_abs_lo12_nc}};
+    case arm_tlsdesc_ld_prel19: return {{Kind::Descriptor, r_aarch64_ld_prel_lo19}};
+    case arm_tlsgd_adr_prel21: return {{Kind::GlobalDynamic, r_aarch64_adr_prel_lo21}};
+    case r_aarch64_tlsgd_adr_page21: return {{Kind::GlobalDynamic, r_aarch64_adr_prel_pg_hi21}};
+    case r_aarch64_tlsgd_add_lo12_nc: return {{Kind::GlobalDynamic, r_aarch64_add_abs_lo12_nc}};
+    case arm_tlsld_adr_prel21: return {{Kind::LocalDynamic, r_aarch64_adr_prel_lo21}};
+    case arm_tlsld_adr_page21: return {{Kind::LocalDynamic, r_aarch64_adr_prel_pg_hi21}};
+    case arm_tlsld_add_lo12: return {{Kind::LocalDynamic, r_aarch64_add_abs_lo12_nc}};
+    case arm_tlsld_ld_prel19: return {{Kind::LocalDynamic, r_aarch64_ld_prel_lo19}};
+    default: return std::nullopt;
+    }
+}
+
+bool arm_local_exec(unsigned type) {
+    return (type >= r_aarch64_tlsle_movw_tprel_g2 && type <= r_aarch64_tlsle_ldst64_tprel_lo12_nc) ||
+           type == r_aarch64_tlsle_ldst128_tprel_lo12 || type == r_aarch64_tlsle_ldst128_tprel_lo12_nc;
 }
 
 bool function(unsigned type) {
@@ -70,6 +135,21 @@ void put(std::span<std::uint8_t> bytes, std::uint64_t offset, std::uint64_t valu
 void resize(InputSection& section, std::uint64_t size) {
     section.size = size;
     if (!section.nobits()) section.data.resize(size);
+}
+
+bool arm_plt_jump(std::span<std::uint8_t> code, std::uint64_t offset, std::uint64_t address,
+                  std::uint64_t slot) {
+    constexpr std::uint64_t page_mask = 4095;
+    const auto pages = static_cast<std::int64_t>((slot & ~page_mask) -
+                                               ((address + offset) & ~page_mask)) / 4096;
+    if (pages < -(1 << 20) || pages >= (1 << 20)) return false;
+    const auto bits = static_cast<std::uint32_t>(pages);
+    const auto low = static_cast<std::uint32_t>(slot & page_mask);
+    put(code, offset, 0x90000010u | ((bits & 3) << 29) | ((bits & 0x1ffffc) << 3), 4); // adrp x16
+    put(code, offset + 4, 0xf9400211u | ((low / 8) << 10), 4); // ldr x17, [x16, #:lo12:]
+    put(code, offset + 8, 0x91000210u | (low << 10), 4); // add x16, x16, #:lo12:
+    put(code, offset + 12, 0xd61f0220u, 4); // br x17
+    return true;
 }
 
 class VersionTokens {
@@ -135,6 +215,10 @@ private:
 
 } // namespace
 
+bool supports_runtime_linking(std::uint16_t machine) {
+    return machine == em_x86_64 || machine == em_aarch64;
+}
+
 Link::SharedDefinition Link::shared_definition(const Symbol& symbol) const {
     if (symbol.defined() || (symbol.other & 3u) != elf::stv_default || symbol.hidden) return {};
     const auto found = shared_definitions_.find(symbol.name);
@@ -146,8 +230,8 @@ bool Link::add_shared_object(const Input& input, std::span<const std::uint8_t> b
         diagnostics_.command_error(path + ": a shared object cannot be used in a static or relocatable link");
         return false;
     }
-    if (object_.machine != em_x86_64 || !object_.elf64 || object_.big_endian) {
-        diagnostics_.command_error(path + ": dynamic linking requires x86-64 ELF");
+    if (!supports_runtime_linking(object_.machine) || !object_.elf64 || object_.big_endian) {
+        diagnostics_.command_error(path + ": dynamic linking requires little-endian x86-64 or AArch64 ELF");
         return false;
     }
     const auto name = input.kind == Input::Kind::Library ? std::filesystem::path(path).filename().string() : path;
@@ -264,12 +348,24 @@ bool Link::read_version_script() {
 }
 
 std::string Link::runtime_script(std::string script) const {
-    const auto notes = script.find("  .note.gnu.property");
+    const bool arm = object_.machine == em_aarch64;
+    const auto notes = script.find(arm ? "  .note.gnu.build-id" : "  .note.gnu.property");
     script.insert(notes, "  .interp : { *(.interp) }\n");
     const auto relocs = script.find("  .rela.dyn");
     script.insert(relocs, "  .gnu.version : { *(.gnu.version) }\n"
                           "  .gnu.version_d : { *(.gnu.version_d) }\n"
                           "  .gnu.version_r : { *(.gnu.version_r) }\n");
+    if (arm) {
+        const auto init = script.find("  .init :");
+        if (script.find("  .rela.plt :") == std::string::npos)
+            script.insert(init, "  .rela.plt : { *(.rela.plt) }\n");
+        script.insert(script.find("  .init :"), "  . = ALIGN(CONSTANT(MAXPAGESIZE));\n");
+        script.insert(script.find("  .text :"), "  .plt : { *(.plt) }\n");
+        script.insert(script.find("  .rodata :"), "  . = ALIGN(CONSTANT(MAXPAGESIZE));\n");
+        constexpr std::string_view marker = "DATA_SEGMENT_RELRO_END (24, .)";
+        script.replace(script.find(marker), marker.size(),
+                       "DATA_SEGMENT_RELRO_END(SIZEOF(.got.plt) >= 24 ? 24 : 0, .)");
+    }
     if (options_.bind_now) {
         const auto begin = script.find("  . = DATA_SEGMENT_RELRO_END");
         const auto end = script.find("  .data :", begin);
@@ -301,7 +397,8 @@ void Link::create_runtime_sections() {
         owner->sections.push_back(std::move(section));
         return result;
     };
-    const auto interp = options_.interpreter.value_or("/lib64/ld-linux-x86-64.so.2");
+    const auto interp = options_.interpreter.value_or(object_.machine == em_aarch64
+        ? "/lib/ld-linux-aarch64.so.1" : "/lib64/ld-linux-x86-64.so.2");
     if (!options_.shared && !interp.empty()) {
         runtime_.interp = make(".interp", elf::sht_progbits, 0, 1);
         runtime_.interp->data.assign(interp.begin(), interp.end());
@@ -326,13 +423,17 @@ void Link::create_runtime_sections() {
 
 bool Link::plan_runtime_relocations() {
     const auto sections = included_sections();
-    if (property_ && property_->included() && (feature_bits_ & 1u)) plt_entry_size_ = 32;
+    const bool arm = object_.machine == em_aarch64;
+    const bool guarded = property_ && property_->included() && (feature_bits_ & 1u);
+    if (arm) plt_header_size_ = 32;
+    if (guarded) plt_entry_size_ = arm ? 24 : 32;
     const auto error = [&](const InputSection& section, const assembler::Relocation& reloc, std::string message) {
         diagnostics_.command_error(section.location(reloc.offset) + ": " + std::move(message));
     };
     const auto regular = [](const InputSection& section, const assembler::Relocation& reloc) {
         return reloc.symbol.value ? section.file->symbols[reloc.symbol.value].global : nullptr;
     };
+    const auto direct = arm ? arm_direct_reference : direct_reference;
 
     // Select copy relocations before processing GOT and absolute references,
     // so all references in an executable use the same copy of a data symbol.
@@ -341,7 +442,7 @@ bool Link::plan_runtime_relocations() {
         for (const auto* section : sections) {
             if (!section->alloc()) continue;
             for (const auto& reloc : section->relocations) {
-                if (!direct_reference(reloc.type)) continue;
+                if (!direct(reloc.type)) continue;
                 auto* symbol = regular(*section, reloc);
                 if (!symbol) continue;
                 const auto definition = shared_definition(*symbol);
@@ -366,7 +467,7 @@ bool Link::plan_runtime_relocations() {
                 symbol->type = definition.symbol->type;
                 symbol->section = &storage;
                 copy_definitions_.emplace(symbol, definition);
-                runtime_relocations_.push_back({&storage, offset, copy_reloc, symbol});
+                runtime_relocations_.push_back({&storage, offset, arm ? r_aarch64_copy : copy_reloc, symbol});
             }
         }
     }
@@ -374,7 +475,33 @@ bool Link::plan_runtime_relocations() {
     std::map<const Symbol*, std::size_t> plt_indices;
     std::unordered_map<const Symbol*, std::uint64_t> canonical_plt;
     std::map<std::pair<const void*, unsigned>, std::uint64_t> got_indices;
+    std::map<std::tuple<const void*, std::uint32_t, ArmGot>, std::uint64_t> arm_got_indices;
+    std::map<std::pair<InputSection*, std::uint64_t>, Symbol*> targets;
+    std::map<std::pair<InputFile*, Symbol*>, std::uint32_t> target_indices;
+    const auto retarget = [&](InputFile& file, assembler::Relocation& reloc, InputSection& destination,
+                              std::uint64_t offset, unsigned type) {
+        const auto [target, new_target] = targets.try_emplace({&destination, offset}, nullptr);
+        if (new_target) {
+            auto& symbol = runtime_targets_.emplace_back();
+            symbol.kind = Symbol::Kind::Defined;
+            symbol.section = &destination;
+            symbol.value = offset;
+            symbol.file = destination.file;
+            target->second = &symbol;
+        }
+        const auto [index, added] = target_indices.try_emplace({&file, target->second},
+                                                             static_cast<std::uint32_t>(file.symbols.size()));
+        if (added) file.symbols.emplace_back().global = target->second;
+        reloc.symbol = assembler::SymbolId{index->second};
+        reloc.type = type;
+    };
     std::set<const Symbol*> used;
+    const auto plt_offset = [&](const Symbol* symbol) {
+        const auto [slot, added] = plt_indices.try_emplace(symbol, plt_symbols_.size());
+        if (added) plt_symbols_.push_back(symbol);
+        used.insert(symbol);
+        return plt_header_size_ + slot->second * plt_entry_size_;
+    };
     for (const auto& library : shared_objects_) {
         for (const auto& ref : library.references) {
             const auto* symbol = find(ref.name);
@@ -397,6 +524,61 @@ bool Link::plan_runtime_relocations() {
             const bool dynamic = imported || preemptible;
             const auto type = found ? found.symbol->type : symbol && symbol->defined() ? symbol->type :
                               index ? section->file->symbols[index].type : elf::stt_notype;
+            if (arm) {
+                if (reloc.type == arm_tlsdesc_call) {
+                    reloc.type = r_aarch64_none;
+                    continue;
+                }
+                if (arm_local_exec(reloc.type) && (options_.shared || imported)) {
+                    error(*section, reloc, "local-exec TLS requires a definition in the executable");
+                    continue;
+                }
+                const auto got = arm_got_reference(reloc.type);
+                if (got && symbol && !symbol->defined() && !dynamic && got->kind != ArmGot::LocalDynamic)
+                    continue; // Keep the reference for the undefined-symbol check.
+                if (got && (dynamic || got->kind != ArmGot::Address)) {
+                    const bool ld = got->kind == ArmGot::LocalDynamic;
+                    const void* owner = ld ? nullptr : symbol ? static_cast<const void*>(symbol) : section->file;
+                    const auto [slot, added] = arm_got_indices.try_emplace(
+                        {owner, symbol || ld ? 0 : index, got->kind}, runtime_.got->size);
+                    const auto offset = slot->second;
+                    const auto* lookup = dynamic && !ld ? symbol : nullptr;
+                    if (lookup) used.insert(lookup);
+                    if (added) {
+                        using Kind = ArmGot;
+                        if (got->kind == Kind::GlobalDynamic || ld) {
+                            resize(*runtime_.got, offset + 16);
+                            runtime_relocations_.push_back({runtime_.got, offset, arm_dtpmod, lookup});
+                            if (!ld) runtime_relocations_.push_back({runtime_.got, offset + 8, arm_dtprel,
+                                lookup, 0, lookup ? nullptr : section->file, index});
+                        } else {
+                            const auto reloc_type = got->kind == Kind::Address ? r_aarch64_glob_dat :
+                                                    got->kind == Kind::InitialExec ? arm_tprel : arm_tlsdesc;
+                            resize(*runtime_.got, offset + (reloc_type == arm_tlsdesc ? 16 : 8));
+                            static_tls_ |= got->kind == Kind::InitialExec;
+                            runtime_relocations_.push_back({runtime_.got, offset, reloc_type, lookup,
+                                                            0, lookup ? nullptr : section->file, index});
+                        }
+                    }
+                    retarget(*section->file, reloc, *runtime_.got, offset, got->relocation);
+                } else if (dynamic) {
+                    if (reloc.type == r_aarch64_call26 || reloc.type == r_aarch64_jump26 ||
+                        reloc.type == arm_plt32 || (direct(reloc.type) && function(type))) {
+                        const auto offset = plt_offset(symbol);
+                        if (found && !position_independent() && direct(reloc.type))
+                            canonical_plt.try_emplace(symbol, offset);
+                        retarget(*section->file, reloc, *runtime_.plt, offset, reloc.type);
+                    } else if (reloc.type == r_aarch64_abs64) {
+                        used.insert(symbol);
+                        runtime_relocations_.push_back({section, reloc.offset, r_aarch64_abs64, symbol, reloc.addend});
+                        reloc.type = r_aarch64_none;
+                    } else if (reloc.type != r_aarch64_none && section->name != ".eh_frame") {
+                        error(*section, reloc, "relocation " + std::to_string(reloc.type) +
+                                               " cannot bind dynamically to '" + symbol->name + "'");
+                    }
+                }
+                continue;
+            }
             const auto fix = [&](const InputSection* destination, std::uint64_t offset) {
                 runtime_fixups_.push_back({section, original, destination, offset});
                 reloc.type = r_x86_64_none;
@@ -454,11 +636,8 @@ bool Link::plan_runtime_relocations() {
             if (!dynamic || reloc.type == r_x86_64_none) continue;
 
             if (reloc.type == r_x86_64_plt32 || reloc.type == r_x86_64_pltoff64 ||
-                (direct_reference(reloc.type) && function(type))) {
-                const auto [slot, added] = plt_indices.try_emplace(symbol, plt_symbols_.size());
-                if (added) plt_symbols_.push_back(symbol);
-                used.insert(symbol);
-                const auto offset = 16 + slot->second * plt_entry_size_;
+                (direct(reloc.type) && function(type))) {
+                const auto offset = plt_offset(symbol);
                 if (found && !position_independent() && direct_reference(reloc.type))
                     canonical_plt.try_emplace(symbol, offset);
                 fix(runtime_.plt, offset);
@@ -477,7 +656,8 @@ bool Link::plan_runtime_relocations() {
     if (diagnostics_.errors()) return false;
 
     if (!plt_symbols_.empty()) {
-        resize(*runtime_.plt, 16 + plt_symbols_.size() * plt_entry_size_);
+        resize(*runtime_.plt, plt_header_size_ + plt_symbols_.size() * plt_entry_size_);
+        if (arm) runtime_.plt->entry_size = plt_entry_size_;
         resize(*runtime_.gotplt, (plt_symbols_.size() + 3) * 8);
         resize(*runtime_.relplt, plt_symbols_.size() * rela_size);
     }
@@ -635,6 +815,7 @@ bool Link::plan_runtime_relocations() {
 
 void Link::write_runtime_sections() {
     if (diagnostics_.errors()) return;
+    const bool arm = object_.machine == em_aarch64;
     emitted_sections();
     const auto present = [](const InputSection* section) {
         return section && section->included() && section->output && section->output->index;
@@ -746,14 +927,36 @@ void Link::write_runtime_sections() {
         };
 
         put(got, 0, address_of(*dynamic_), 8);
-        put(code, 0, 0x35ff, 2);       // pushq GOTPLT[1](%rip)
-        displacement(2, got_address + 8);
-        put(code, 6, 0x25ff, 2);       // jmp *GOTPLT[2](%rip)
-        displacement(8, got_address + 16);
-        put(code, 12, 0x00401f0f, 4);  // nop
+        constexpr unsigned arm_bti_c = 0xd503245f, arm_nop = 0xd503201f;
+        const bool arm_bti = arm && plt_entry_size_ == 24;
+        const auto arm_jump = [&](std::uint64_t at, std::uint64_t slot) {
+            if (!arm_plt_jump(code, at, code_address, got_address + slot))
+                diagnostics_.command_error(plt.location(at) + ": PLT slot is out of ADRP range");
+        };
+        if (arm) {
+            for (std::uint64_t at = 0; at < code.size(); at += 4) put(code, at, arm_nop, 4);
+            if (arm_bti) put(code, 0, arm_bti_c, 4);
+            const unsigned start = arm_bti ? 4 : 0;
+            put(code, start, 0xa9bf7bf0u, 4); // stp x16, x30, [sp, #-16]!
+            arm_jump(start + 4, 16);
+        } else {
+            put(code, 0, 0x35ff, 2);       // pushq GOTPLT[1](%rip)
+            displacement(2, got_address + 8);
+            put(code, 6, 0x25ff, 2);       // jmp *GOTPLT[2](%rip)
+            displacement(8, got_address + 16);
+            put(code, 12, 0x00401f0f, 4);  // nop
+        }
         for (std::size_t i = 0; i < plt_symbols_.size(); ++i) {
-            const auto at = 16 + i * plt_entry_size_;
+            const auto at = plt_header_size_ + i * plt_entry_size_;
             const auto slot = (i + 3) * 8;
+            if (arm) {
+                if (arm_bti) put(code, at, arm_bti_c, 4);
+                arm_jump(at + (arm_bti ? 4 : 0), slot);
+                put(got, slot, code_address, 8);
+                write_rela(relocs, i * rela_size, got_address + slot, r_aarch64_jump_slot,
+                           runtime_symbol_indices_.at(plt_symbols_[i]), 0);
+                continue;
+            }
             const bool ibt = plt_entry_size_ == 32;
             auto jump = at;
             auto lazy = at + 6;
@@ -782,15 +985,15 @@ void Link::write_runtime_sections() {
     std::sort(relatives_.begin(), relatives_.end());
     std::uint64_t at = 0;
     for (const auto& [place, value] : relatives_) {
-        write_rela(relocs, at, place, r_x86_64_relative, 0, value);
+        write_rela(relocs, at, place, target_->relative_relocation(), 0, value);
         at += rela_size;
     }
     for (const auto& reloc : runtime_relocations_) {
         auto addend = static_cast<std::uint64_t>(reloc.addend);
         if (reloc.tls_file) addend += tls_offset(*reloc.tls_file, reloc.tls_index);
         const auto& section = *reloc.section;
-        const unsigned width = reloc.type == tlsdesc ? 16 : 8;
-        if (reloc.type != copy_reloc &&
+        const unsigned width = reloc.type == (arm ? arm_tlsdesc : tlsdesc) ? 16 : 8;
+        if (reloc.type != (arm ? unsigned(r_aarch64_copy) : copy_reloc) &&
             (reloc.offset > section.size || width > section.size - reloc.offset)) {
             diagnostics_.command_error(section.location(reloc.offset) + ": dynamic relocation lies outside its section");
             continue;
@@ -834,6 +1037,7 @@ void Link::write_runtime_sections() {
         tag(23, relplt->address);                     // DT_JMPREL
         tag(2, relplt->size);                         // DT_PLTRELSZ
         tag(20, 7);                                  // DT_PLTREL = DT_RELA
+        if (arm && plt_entry_size_ == 24) tag(0x70000001, 0); // DT_AARCH64_BTI_PLT
     }
     if (runtime_.versions->size) tag(0x6ffffff0, address_of(*runtime_.versions));
     if (runtime_.definition_count) {

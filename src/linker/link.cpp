@@ -4,7 +4,6 @@
 
 #include "common/code_address.hpp"
 #include "linker/format.hpp"
-#include "target/x86_64/elf.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -401,7 +400,7 @@ std::optional<std::string> Link::find_library(const std::string& name, bool stat
     const std::string file = name.starts_with(":") ? name.substr(1) : "lib" + name + ".a";
     for (const auto& directory : directories) {
         if (!static_libraries && !name.starts_with(":") &&
-            (!options_.machine || *options_.machine == x86_64::em_x86_64)) {
+            (!options_.machine || supports_runtime_linking(*options_.machine))) {
             const auto shared = directory / ("lib" + name + ".so");
             std::error_code code;
             if (std::filesystem::is_regular_file(shared, code)) return shared.string();
@@ -636,7 +635,7 @@ bool Link::read_inputs(const std::set<std::string_view>& scopes) {
         }
         const bool startup = request.named && request.named->kind == script::ScriptInput::Kind::Startup;
         const bool archives_only = request.input.static_libraries ||
-                                   (input_machine && *input_machine != x86_64::em_x86_64);
+                                   (input_machine && !supports_runtime_linking(*input_machine));
         std::string path = request.input.name;
         if (request.named) {
             const auto found = find_script_input(*request.named, archives_only);
@@ -1334,8 +1333,8 @@ bool Link::run() {
     for (const auto& name : script_references_) require(name);
     if (!read_inputs(scopes)) return false;
     if (runtime_linkage()) {
-        if (object_.machine != x86_64::em_x86_64 || !object_.elf64 || object_.big_endian) {
-            diagnostics_.command_error("dynamic linking requires x86-64 ELF");
+        if (!supports_runtime_linking(object_.machine) || !object_.elf64 || object_.big_endian) {
+            diagnostics_.command_error("dynamic linking requires little-endian x86-64 or AArch64 ELF");
             return false;
         }
         if (script_.images || scoped_ || !scopes.empty() || options_.binary_output ||

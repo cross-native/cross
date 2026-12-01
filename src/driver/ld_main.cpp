@@ -66,7 +66,7 @@ void print_help() {
   -pie, --pie             write a position-independent executable
   -no-pie, --no-pie       write an executable for its link addresses (the
                           default)
-  -shared                write an ELF shared library
+  -shared                write an x86-64 or AArch64 ELF shared library
   --dynamic-linker=PATH   select the dynamic executable's interpreter
   --no-dynamic-linker     omit the interpreter
   -soname NAME            set a shared library's recorded name

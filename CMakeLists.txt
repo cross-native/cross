@@ -13198,6 +13198,12 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_BINARY_DIR}/linker-tls-defaults")
     set_tests_properties(cross_linker_tls_defaults PROPERTIES
         LABELS "check.runtime;arch.x86_64;arch.aarch64;arch.mips;feature.linker;feature.pic;feature.tls")
+    add_test(NAME cross_aarch64_linker_dynamic
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/aarch64_dynamic.py"
+                $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+                "${CMAKE_CURRENT_BINARY_DIR}/aarch64-dynamic")
+    set_tests_properties(cross_aarch64_linker_dynamic PROPERTIES SKIP_RETURN_CODE 77
+        LABELS "check.compile;arch.aarch64;feature.linker;feature.pic;feature.tls;feature.interop")
     add_test(NAME cross_x86_64_linker_dynamic
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/dynamic.py"
                 $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_ld>

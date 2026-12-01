@@ -133,6 +133,7 @@ struct Segment {
 
 // Whether an input section description matches an input section.
 [[nodiscard]] bool matches(const script::InputPattern& pattern, const InputSection& section);
+[[nodiscard]] bool supports_runtime_linking(std::uint16_t machine);
 
 class Link {
 public:
@@ -261,6 +262,8 @@ private:
     std::vector<RuntimeFixup> runtime_fixups_;
     std::vector<const Symbol*> plt_symbols_;
     unsigned plt_entry_size_{16};
+    unsigned plt_header_size_{16};
+    std::deque<Symbol> runtime_targets_;
     std::vector<std::uint32_t> needed_offsets_;
     std::uint32_t soname_offset_{}, path_offset_{};
     bool runtime_textrel_{}, static_tls_{};

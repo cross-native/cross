@@ -2067,7 +2067,8 @@ bool Link::build_segments() {
                     start = true;
                 } else if (((last_end - 1) & ~(page - 1)) == (section->load_address & ~(page - 1))) {
                     start = false;
-                } else if (separate_base && ((last->flags ^ section->flags) & elf::shf_execinstr)) {
+                } else if ((separate_base || runtime_linkage()) &&
+                           ((last->flags ^ section->flags) & elf::shf_execinstr)) {
                     start = true;
                 } else if (align_up(last_end, page) + page <= section->load_address) {
                     start = true;

@@ -12,7 +12,7 @@ files, or runs it as a script ([Scripts](#scripts)). `cpp` only preprocesses,
 writing Cross to standard output or to `-o`.
 `as` assembles hand-written assembly into an object file
 ([Assembling](#assembling)) -- GNU-syntax MIPS and AArch64, or AT&T-syntax
-x86-64. `ld` links x86-64, MIPS, and AArch64 ELF executables and x86-64
+x86-64. `ld` links x86-64, MIPS, and AArch64 ELF executables and x86-64 and AArch64
 shared libraries ([Linking](#linking)).
 `cc --help`, `cpp --help`, `as --help`, and
 `ld --help` list every option. Options of `cc`, `cpp`, and `as` taking a value
@@ -1014,8 +1014,8 @@ not available.
 
 `ld` links ELF relocatable objects, archives, raw binary files, and the
 symbol addresses of other images into an ELF executable, laid out by
-a GNU ld script or an image script. It also links x86-64 ELF executables
-and shared libraries against explicitly supplied shared libraries. It links MIPS objects of either class and byte order
+a GNU ld script or an image script. On x86-64 and AArch64 it also produces shared libraries and links
+executables against explicitly supplied shared libraries. It links MIPS objects of either class and byte order
 (o32, n64, and EABI32, from `cc -c`, `as`, GNU as, GCC, and Clang) and
 little-endian ELF64 x86-64 and AArch64 objects. AArch64 and x86-64 also support
 static position-independent executables. x86-64 supports static address, PC-relative,
@@ -1045,7 +1045,7 @@ symbol with non-default visibility.
 | `-I DIR`, `-IDIR`, `--include-path=DIR` | Search DIR for script preprocessor `#include` files. |
 | `-T FILE`, `--script=FILE` | The linker script. Files its `INPUT` and `GROUP` commands name are linked where `-T` stands among the inputs. |
 | `-e SYMBOL`, `--entry=SYMBOL` | The entry point, a symbol or an address. Without it, `ENTRY` in the script, then `_start`, then the start of `.text` (with a warning). |
-| `-L DIR`, `-l NAME` | Search each `-L` and `SEARCH_DIR` directory for `libNAME.so` on x86-64, then `libNAME.a`. `-l:NAME` searches for the exact file name. |
+| `-L DIR`, `-l NAME` | Search each `-L` and `SEARCH_DIR` directory for `libNAME.so` on x86-64 and AArch64, then `libNAME.a`. `-l:NAME` searches for the exact file name. |
 | `-Bstatic`, `-static`, `-Bdynamic` | Select archive-only linking or allow shared inputs for the following files and libraries. |
 | `--as-needed`, `--no-as-needed` | Record a following shared input when it satisfies a strong undefined reference from an object seen so far or from a retained shared library that needs the dependency. By default record each shared input in `DT_NEEDED`. |
 | `-R FILE`, `--just-symbols=FILE` | The addresses of the global symbols that the ELF file FILE defines, without its contents. Under `--gc-sections`, a live relocation preserves the bindings of imports from the same source section. Other section-defined imports become local absolute symbols unless named as entry or required by `-u` or `EXTERN`. |
@@ -1055,10 +1055,10 @@ symbol with non-default visibility.
 | `-Ttext=ADDRESS`, `-Tdata=ADDRESS`, `-Tbss=ADDRESS`, `--section-start=NAME=ADDRESS` | Place an output section at ADDRESS, read as hexadecimal. |
 | `-r`, `--relocatable` | Write a relocatable object instead of an executable. |
 | `-pie`, `--pie`, `-no-pie`, `--no-pie` | Write a position-independent executable, or (the default) an executable for its link addresses. |
-| `-shared`, `--shared` | Write an x86-64 ELF shared library from PIC objects. |
+| `-shared`, `--shared` | Write an x86-64 or AArch64 ELF shared library from PIC objects. |
 | `-soname NAME`, `--soname=NAME` | Record the shared library's name in `DT_SONAME`. |
 | `--version-script=FILE` | Assign exported symbols to version nodes and select global or local visibility with `global:` and `local:` patterns. |
-| `--dynamic-linker=PATH`, `--no-dynamic-linker` | Set or omit the interpreter of a dynamically linked executable. The x86-64 default is `/lib64/ld-linux-x86-64.so.2`. |
+| `--dynamic-linker=PATH`, `--no-dynamic-linker` | Set or omit the interpreter of a dynamically linked executable. The defaults are `/lib64/ld-linux-x86-64.so.2` for x86-64 and `/lib/ld-linux-aarch64.so.1` for AArch64. |
 | `-rpath PATH` | Add PATH to the runtime library search path. Repeat to append colon-separated paths. |
 | `--enable-new-dtags`, `--disable-new-dtags` | Record runtime search paths as `DT_RUNPATH` (the default) or `DT_RPATH`. |
 | `-z now`, `-z lazy` | Resolve dynamic PLT entries at startup or on first call (the default). |
@@ -1764,7 +1764,7 @@ linker writes System V and GNU hash tables linked to `.dynsym` and tags
 them with `DT_HASH` and `DT_GNU_HASH`. Its default program headers include
 `PT_PHDR` when a load segment maps the header table. AArch64 and x86-64 objects link this way.
 
-**x86-64 dynamic linking.** Supply shared libraries by path, by `-l`, or
+**Dynamic linking on x86-64 and AArch64.** Supply shared libraries by path, by `-l`, or
 through a GNU `INPUT` or `GROUP` script. A retained library's SONAME becomes
 its `DT_NEEDED` name when present. The linker uses the shared object's dynamic
 symbol table and records the required symbol versions. `-pie` selects a
@@ -1780,8 +1780,10 @@ resolves callable imports through the PLT and resolves imported addresses
 through the GOT or a dynamic relocation. Direct references to shared data
 in an executable can allocate a copy initialized by the loader. The
 linker passes initializer and finalizer arrays to the loader. For PIC
-x86-64 objects it supports initial-exec, global-dynamic, local-dynamic,
-and descriptor TLS relocations. The default layout protects the GOT with
+objects it supports initial-exec, global-dynamic, local-dynamic,
+and descriptor TLS relocations. AArch64 uses the AAPCS64 PLT and supports
+BTI landing pads when the input code advertises BTI. The default layout
+protects the GOT with
 `PT_GNU_RELRO` and leaves lazy PLT slots writable. With `-z now` it
 protects the PLT slots too. A stack note can request an executable stack.
 
