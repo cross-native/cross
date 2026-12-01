@@ -211,7 +211,7 @@ struct Link::OutputState {
             if (name == "index" && cursor.rows) return Value{cursor.index};
         }
         if (const auto label = labels.find(name); label != labels.end()) return Value{label->second};
-        if (const auto value = link.image_values_.find(name); value != link.image_values_.end()) return Value{value->second};
+        if (const auto value = link.image_values_.find(name); value != link.image_values_.end()) return Value{value->second.value};
         if (const auto split = name.find('.'); split != std::string::npos) {
             if (const auto table = tables.find(name.substr(0, split)); table != tables.end()) {
                 const auto field = std::string_view(name).substr(split + 1);
@@ -630,7 +630,7 @@ bool Link::run_output_script(bool linked) {
             if (const auto* assignment = std::get_if<script::Assignment>(&command)) {
                 const auto value = state.eval(*assignment->value);
                 if (!value) return false;
-                image_values_[assignment->symbol] = value->value;
+                image_values_[assignment->symbol] = *value;
             } else if (const auto* check = std::get_if<script::Assert>(&command)) {
                 const auto value = state.eval(*check->condition);
                 if (!value) return false;

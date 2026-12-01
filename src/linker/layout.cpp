@@ -312,6 +312,15 @@ bool Link::place_sections() {
                         });
                 }
             }
+            if (script_.images) {
+                if (const auto* assignment = std::get_if<script::Assignment>(&item)) {
+                    if (!measure(measure, assignment->value.get())) return false;
+                } else if (const auto* data = std::get_if<script::Data>(&item)) {
+                    if (!measure(measure, data->value.get())) return false;
+                } else if (const auto* check = std::get_if<script::Assert>(&item)) {
+                    if (!measure(measure, check->condition.get())) return false;
+                }
+            }
             placement->items.push_back(std::move(entry));
         }
         steps_.push_back({&command, placement.get()});
@@ -637,21 +646,28 @@ std::optional<Link::Value> Link::combine(std::string_view op, const Value& left,
     // the other value's section; arithmetic on values of one section gives
     // a plain number (absolute outside output sections), comparisons give
     // a plain number, and ALIGN, MAX, and MIN keep the section.
-    auto a = raw(left);
-    auto b = raw(right);
+    auto a = script_.images ? left.value : raw(left);
+    auto b = script_.images ? right.value : raw(right);
     Value section = left.kind == V::Number ? right : left;
     bool same = left.kind == right.kind && left.section == right.section;
-    if (!same && left.kind != V::Number && right.kind != V::Number) {
+    if (!script_.images && !same && left.kind != V::Number && right.kind != V::Number) {
         a = left.value;
         b = right.value;
         section = Value{0, V::Absolute, nullptr};
         same = true;
     }
     const auto in_section = [&](std::uint64_t value) {
-        if (section.kind == V::Relative && section.section) value += section.section->address;
+        if (!script_.images && section.kind == V::Relative && section.section) value += section.section->address;
         return Value{value, section.kind, section.section};
     };
     const auto arithmetic = [&](std::uint64_t value) {
+        if (script_.images) {
+            if (op == "+" && (left.kind == V::Relative) != (right.kind == V::Relative))
+                return Value{value, V::Relative, left.section ? left.section : right.section};
+            if (op == "-" && left.kind == V::Relative && right.kind != V::Relative)
+                return Value{value, V::Relative, left.section};
+            return Value{value};
+        }
         if (same) return Value{value, current_ ? V::Number : V::Absolute, nullptr};
         return in_section(value);
     };
@@ -682,11 +698,35 @@ std::optional<Link::Value> Link::combine(std::string_view op, const Value& left,
     if (op == "!=") return truth(a != b);
     if (op == "&&") return truth(a != 0 && b != 0);
     if (op == "||") return truth(a != 0 || b != 0);
-    if (op == "ALIGN") return in_section(align_up(a, b));
+    if (op == "ALIGN") {
+        if (script_.images) return Value{align_up(a, b), left.kind, left.section};
+        return in_section(align_up(a, b));
+    }
     if (op == "MAX") return in_section(std::max(a, b));
     if (op == "MIN") return in_section(std::min(a, b));
     expression_error(where, "unsupported operator '" + std::string(op) + "'");
     return std::nullopt;
+}
+
+std::optional<Link::Value> Link::image_symbol(const script::Expression& expression) {
+    using V = Value::Kind;
+    if (const auto found = image_values_.find(expression.name); found != image_values_.end()) return found->second;
+    const auto* target = find(expression.name);
+    if (!target || !target->defined() || target->script) {
+        expression_error(expression, "name '" + expression.name + "' used before its definition");
+        return std::nullopt;
+    }
+    if (!target->section) return Value{target->value};
+    if (target->section->collected) {
+        collected_reference(expression, "symbol", expression.name);
+        return std::nullopt;
+    }
+    const auto* input = target->section;
+    if (!input->included() || !input->output || (input->merged && !input->merged->output)) {
+        expression_error(expression, "section defining '" + expression.name + "' has not been placed");
+        return std::nullopt;
+    }
+    return Value{section_address(*input, target->value), V::Relative, input->output};
 }
 
 std::optional<Link::Value> Link::evaluate(const script::Expression& expression) {
@@ -706,21 +746,27 @@ std::optional<Link::Value> Link::evaluate(const script::Expression& expression) 
         // A number is absolute outside output sections and plain inside.
         return Value{expression.number, current_ ? V::Number : V::Absolute, nullptr};
     case Kind::Dot:
+        if (script_.images && !current_) {
+            expression_error(expression, "'.' requires a section body");
+            return std::nullopt;
+        }
         return location_counter();
     case Kind::Symbol: {
         if (script_.images) {
-            if (expression.name == ".v") return Value{dot_};
-            if (expression.name == ".p") return Value{physical_};
-            const auto found = image_values_.find(expression.name);
-            if (found != image_values_.end()) return Value{found->second};
+            if (expression.name == ".v") {
+                if (current_) return location_counter();
+                return image_run_section_ ? Value{dot_, V::Relative, image_run_section_} : Value{dot_};
+            }
+            if (expression.name == ".p") {
+                const bool loaded_section = current_ && current_->statement &&
+                    current_->statement->kind != script::OutputSection::Kind::NoLoad;
+                return Value{mask(physical_ + (loaded_section ? dot_ - section_base_ : 0))};
+            }
+            return image_symbol(expression);
         }
         auto* target = find(expression.name);
         if (target && target->section && target->section->collected) {
             collected_reference(expression, "symbol", expression.name);
-            return std::nullopt;
-        }
-        if (script_.images) {
-            expression_error(expression, "name '" + expression.name + "' used before its definition");
             return std::nullopt;
         }
         if (target && !target->defined()) {
@@ -754,7 +800,8 @@ std::optional<Link::Value> Link::evaluate(const script::Expression& expression) 
         if (!operand) return std::nullopt;
         // GNU ld applies the operator to the value (an offset for a relative
         // one) and keeps its section.
-        const auto value = raw(*operand);
+        const auto value = script_.images ? operand->value : raw(*operand);
+        if (script_.images && expression.op != "+") *operand = Value{value};
         auto result = value;
         if (expression.op == "-") result = ~value + 1;
         if (expression.op == "~") result = ~value;
@@ -873,9 +920,10 @@ std::optional<Link::Value> Link::evaluate(const script::Expression& expression) 
     }
     if (name == "DEFINED") {
         const auto& symbol_name = expression.operands[0]->name;
+        if (script_.images && image_values_.contains(symbol_name)) return Value{1};
         const auto* target = find(symbol_name);
         const bool defined = target && target->defined() &&
-                             (!target->script || assigned_.contains(symbol_name));
+                             (!target->script || (!script_.images && assigned_.contains(symbol_name)));
         return Value{defined ? 1U : 0U, Value::Kind::Number, nullptr};
     }
     if (name == "ORIGIN" || name == "LENGTH") {
@@ -1090,7 +1138,7 @@ std::optional<Link::Value> Link::evaluate_assignment(const script::Assignment& a
 
 void Link::assign(const script::Assignment& assignment, OutputSection* section, bool final) {
     if (assignment.provide && !assignment.active) return;
-    if (assignment.symbol != ".") {
+    if (!script_.images && assignment.symbol != ".") {
         const auto* target = find(assignment.symbol);
         // An inactive PROVIDE.
         if (!target || !target->script) return;
@@ -1111,7 +1159,7 @@ void Link::assign(const script::Assignment& assignment, OutputSection* section, 
         if (!value) return;
     }
     // Inside an output section a plain number is an offset from its start.
-    if (value->kind == Value::Kind::Number) {
+    if (!script_.images && value->kind == Value::Kind::Number) {
         if (section) {
             value = Value{section_base_ + value->value, Value::Kind::Relative, section};
         } else {
@@ -1132,7 +1180,10 @@ void Link::assign(const script::Assignment& assignment, OutputSection* section, 
         dot_ = target;
         return;
     }
-    if (end_symbol(assignment.symbol)) found_end_ = true;
+    if (script_.images) {
+        image_values_[assignment.symbol] = *value;
+        if (!assignment.exported) return;
+    } else if (end_symbol(assignment.symbol)) found_end_ = true;
     auto& target = symbol(assignment.symbol);
     target.kind = Symbol::Kind::Defined;
     target.script = true;
@@ -1142,7 +1193,7 @@ void Link::assign(const script::Assignment& assignment, OutputSection* section, 
     target.absolute = false;
     if (value->kind == Value::Kind::Relative) {
         target.output = value->section;
-    } else if (!section && from_dot_) {
+    } else if (!script_.images && !section && from_dot_) {
         // An absolute value from `.` outside output sections, listed in
         // a neighboring section.
         target.output = section_for_dot();
@@ -1155,6 +1206,10 @@ void Link::assign(const script::Assignment& assignment, OutputSection* section, 
 
 std::uint64_t Link::assigned_value(const script::Assignment& assignment) const {
     if (assignment.symbol == ".") return dot_;
+    if (script_.images) {
+        const auto value = image_values_.find(assignment.symbol);
+        return value == image_values_.end() ? 0 : value->second.value;
+    }
     const auto* target = find(assignment.symbol);
     return target ? target->value : 0;
 }
@@ -1353,9 +1408,11 @@ void Link::lay_out_section(Placement& placement, bool final) {
         if (statement->kind != script::OutputSection::Kind::NoLoad) physical_ = mask(physical_ + size);
         dot_ = mask(start + size);
         placement.emitted = size != 0 || placement.keep;
-        image_values_[output->name + ".v"] = start;
-        image_values_[output->name + ".p"] = output->load_address;
-        image_values_[output->name + ".size"] = size;
+        const bool relative = placement.emitted && output->alloc();
+        if (relative) image_run_section_ = output;
+        image_values_[output->name + ".v"] = relative ? Value{start, Value::Kind::Relative, output} : Value{start};
+        image_values_[output->name + ".p"] = Value{output->load_address};
+        image_values_[output->name + ".size"] = Value{size};
         return;
     }
     // An empty section that nothing keeps is left out, and without symbol
@@ -1599,7 +1656,7 @@ void Link::compute_output_attributes() {
         }
         if (statement && !statement->image.empty()) {
             output.flags |= elf::shf_alloc;
-            if (kind != Kind::NoLoad) output.type = elf::sht_progbits;
+            output.type = kind == Kind::NoLoad ? elf::sht_nobits : elf::sht_progbits;
         }
         if (statement && statement->readonly) output.flags &= ~elf::shf_write;
         if (statement && statement->type) {
@@ -1652,7 +1709,13 @@ bool Link::layout_images() {
     expression_failed_ = false;
     current_ = nullptr;
     dot_ = physical_ = 0;
+    image_run_section_ = nullptr;
     image_values_.clear();
+    for (const auto& placement : placements_) {
+        for (const auto& item : placement->items) {
+            for (auto* input : item.sections) input->output = nullptr;
+        }
+    }
     regions_.assign(1, {});
     for (auto& step : steps_) {
         if (step.placement) {
@@ -1666,36 +1729,37 @@ bool Link::layout_images() {
         } else if (step.command) {
             if (const auto* image = std::get_if<script::Image>(step.command)) {
                 if (image->end) {
-                    image_values_[image->name + ".v"] = dot_;
-                    image_values_[image->name + ".p"] = physical_;
-                    image_values_[image->name + ".size"] = mask(physical_ - image_values_.at(image->name + ".start_p"));
+                    image_values_[image->name + ".v"] = image_run_section_
+                        ? Value{dot_, Value::Kind::Relative, image_run_section_} : Value{dot_};
+                    image_values_[image->name + ".p"] = Value{physical_};
+                    image_values_[image->name + ".size"] =
+                        Value{mask(physical_ - image_values_.at(image->name + ".start_p").value)};
                 } else {
                     const auto address = evaluate(*image->address);
                     if (!address) return false;
                     dot_ = mask(address->value);
+                    image_run_section_ = nullptr;
                     physical_ = dot_;
                     if (image->load_address) {
                         const auto load = evaluate(*image->load_address);
                         if (!load) return false;
                         physical_ = mask(load->value);
                     }
-                    image_values_[image->name + ".start_v"] = dot_;
-                    image_values_[image->name + ".start_p"] = physical_;
+                    image_values_[image->name + ".start_v"] = Value{dot_};
+                    image_values_[image->name + ".start_p"] = Value{physical_};
                 }
             } else if (const auto* assignment = std::get_if<script::Assignment>(step.command)) {
-                const auto value = evaluate_assignment(*assignment);
-                if (!value) return false;
-                step.value = value->value;
-                if (assignment->symbol == ".v") dot_ = mask(value->value);
-                else if (assignment->symbol == ".p") physical_ = mask(value->value);
-                else {
-                    image_values_[assignment->symbol] = value->value;
-                    if (assignment->exported) {
-                        auto& defined = symbol(assignment->symbol);
-                        defined.value = mask(value->value);
-                        defined.absolute = true;
-                        defined.output = nullptr;
-                    }
+                if (assignment->symbol == ".v" || assignment->symbol == ".p") {
+                    const auto value = evaluate_assignment(*assignment);
+                    if (!value) return false;
+                    step.value = mask(value->value);
+                    if (assignment->symbol == ".v") {
+                        dot_ = step.value;
+                        image_run_section_ = nullptr;
+                    } else physical_ = step.value;
+                } else {
+                    assign(*assignment, nullptr, true);
+                    step.value = assigned_value(*assignment);
                 }
             } else if (const auto* check = std::get_if<script::Assert>(step.command)) {
                 const auto value = evaluate(*check->condition);

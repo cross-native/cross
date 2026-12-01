@@ -239,6 +239,7 @@ private:
         OutputSection* section{};
     };
     std::optional<Value> evaluate(const script::Expression& expression);
+    std::optional<Value> image_symbol(const script::Expression& expression);
     std::optional<Value> evaluate_assignment(const script::Assignment& assignment);
     // GNU ld's number for a value: a relative one is an offset in its
     // section.
@@ -365,7 +366,8 @@ private:
     // outside an output section (GNU ld's rel_from_abs).
     bool from_dot_{};
     std::uint64_t physical_{};
-    std::unordered_map<std::string, std::uint64_t> image_values_;
+    OutputSection* image_run_section_{};
+    std::unordered_map<std::string, Value> image_values_;
     std::unordered_set<std::string> image_groups_;
     struct MeasuredSize {
         std::vector<InputSection*> sections;

@@ -1253,8 +1253,8 @@ image overlay2 (.v = OVERLAY_SLOT) { BODY }
 The designators may appear in either order; `.v` is required and `.p`
 defaults to `.v`. `.v` is the run (virtual) address and `.p` the load
 (physical) address. Images may overlap. Statements are evaluated eagerly in
-script order; a name must have been defined earlier in the script. There is
-no image-language macro or entry statement: use preprocessing and `-e`.
+script order. Use preprocessing to define macros and `-e` to select the
+layout's entry point.
 
 Inside an image, `NAME { DESCRIPTIONS };` places an output section named
 `IMAGE.NAME` at the counters and advances both by its size. `[[noload]]`
@@ -1263,6 +1263,16 @@ counters first and raises the section alignment to N bytes; N must be a
 nonzero power of two. `[[keep]]` keeps the section's inputs with
 `--gc-sections`. Attributes may be combined in one `[[...]]` list or written in successive
 lists.
+
+A section body may also contain assignments, assertions, and data
+statements, in order with the input descriptions. `.` is the current run
+address inside the section, also available as `.v`. For example,
+`. = . + 16;` adds sixteen bytes of zero-filled padding. The counter can
+only move forward. `.p` tracks the corresponding load address, or stays
+fixed in a `[[noload]]` section. Use `u8(EXPR);`, `u16(EXPR);`,
+`u32(EXPR);`, and `u64(EXPR);` to write the low 8, 16, 32, or 64 bits of
+an expression in the target byte order. Data statements require a loadable
+section.
 
 Each description is GNU's `FILE(SECTION ...)`, with `*`, `?`, and `[...]`
 wildcards, `EXCLUDE_FILE` and the GNU sorting wrappers. Prefix a
@@ -1305,9 +1315,20 @@ below for the common selection rules.
 The other statements, also allowed outside images except counter assignments,
 are `NAME = EXPRESSION;`, `global NAME = EXPRESSION;`, and
 `assert(EXPRESSION, "message");`. Plain assignments define script values;
-`global` defines an absolute symbol visible to objects and in the ELF symbol
-table. `.v = EXPRESSION;` and `.p = EXPRESSION;` move the counters inside an
-image. Expressions use integers, earlier names, the counters, C's arithmetic,
+`global` also defines a symbol visible to objects and in the ELF symbol
+table. A run address in a section carries its section through assignments,
+addition or subtraction of a numeric offset, and `align`. This includes
+`.` inside a section, a placed section's `.v` field, and `.v` just after a
+nonempty section. The exported symbol uses that section, including at its
+end. A new image or an explicit `.v = EXPRESSION;` in the image body sets
+an absolute run counter. Load addresses and numeric values are absolute.
+`.p = EXPRESSION;` sets the load counter in the image body.
+
+Expressions can read earlier script names, absolute object symbols, and
+the run addresses of object symbols whose sections are already placed.
+`DEFINED(NAME)` tests whether an object defines the symbol or the script
+has assigned it at that point. It is unaffected by garbage collection.
+Expressions use integers, the counters, C's arithmetic,
 bitwise, comparison and logical operators, and `?:`. Logical operators and
 `?:` evaluate only the selected operands. `align(EXPRESSION, N)` rounds up
 to a multiple of the nonzero power of two N. `size(DESCRIPTIONS)` measures

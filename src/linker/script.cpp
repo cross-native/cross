@@ -1020,6 +1020,71 @@ private:
         return pattern;
     }
 
+    std::optional<Data> section_data(std::size_t start, unsigned size) {
+        Data item;
+        item.size = size;
+        item.location = location(start);
+        if (!expect("(")) return std::nullopt;
+        item.value = expression();
+        if (!item.value || !expect(")")) return std::nullopt;
+        if (image_) {
+            if (!expect(";")) return std::nullopt;
+        } else consume(";");
+        return item;
+    }
+
+    bool image_section_items(OutputSection& section, bool keep) {
+        constexpr std::array widths{"u8", "u16", "u32", "u64"};
+        auto& items = section.items;
+        while (!failed_ && !consume("}")) {
+            if (consume(";")) continue;
+            skip();
+            const auto start = pos_;
+            if (input_keyword("assert")) {
+                auto check = assertion(start);
+                if (!check) return false;
+                items.emplace_back(std::move(*check));
+                continue;
+            }
+            const auto data = std::ranges::find_if(widths, [&](auto name) { return input_keyword(name); });
+            if (data != widths.end()) {
+                if (section.kind == OutputSection::Kind::NoLoad) {
+                    error(start, "data statements require a loadable section");
+                    return false;
+                }
+                auto item = section_data(start, 1U << (data - widths.begin()));
+                if (!item) return false;
+                items.emplace_back(std::move(*item));
+                continue;
+            }
+            const bool exported = keyword("global");
+            auto name = symbol_name();
+            auto op = name ? assignment_operator() : std::nullopt;
+            if (op) {
+                if (*name == ".v" || *name == ".p" || (*name == "." && exported)) {
+                    error(start, "use '.' to move the location counter in a section body");
+                    return false;
+                }
+                auto value = expression();
+                if (!value || !expect(";")) return false;
+                Assignment assignment;
+                assignment.symbol = std::move(*name);
+                assignment.op = std::move(*op);
+                assignment.value = std::move(value);
+                assignment.exported = exported;
+                assignment.location = location(start);
+                items.emplace_back(std::move(assignment));
+                continue;
+            }
+            pos_ = start;
+            auto pattern = input_keyword("KEEP") ? kept_input_pattern() : input_pattern();
+            if (!pattern) return false;
+            pattern->keep |= keep;
+            items.emplace_back(std::move(*pattern));
+        }
+        return !failed_;
+    }
+
     // Output section commands up to the closing brace (or, in an included
     // file, the end).
     bool section_items(std::vector<SectionItem>& items, bool included = false) {
@@ -1043,14 +1108,9 @@ private:
             bool data = false;
             for (const auto& [name, size] : data_commands) {
                 if (!keyword(name)) continue;
-                Data item;
-                item.size = size;
-                item.location = location(start);
-                if (!expect("(")) return false;
-                item.value = expression();
-                if (!item.value || !expect(")")) return false;
-                consume(";");
-                items.emplace_back(std::move(item));
+                auto item = section_data(start, size);
+                if (!item) return false;
+                items.emplace_back(std::move(*item));
                 data = true;
                 break;
             }
@@ -1695,14 +1755,7 @@ private:
             }
             if (exported || image.empty()) { error(start, "expected an assignment or image"); return false; }
             section.name = image + "." + name;
-            if (!expect("{")) return false;
-            while (!failed_ && !consume("}")) {
-                auto pattern = input_keyword("KEEP") ? kept_input_pattern() : input_pattern();
-                if (!pattern) return false;
-                pattern->keep |= keep;
-                section.items.push_back(std::move(*pattern));
-            }
-            if (!expect(";")) return false;
+            if (!expect("{") || !image_section_items(section, keep) || !expect(";")) return false;
             script_.commands.push_back(std::move(section));
         }
         if (!image.empty() && !failed_) error(pos_, "expected '}'");
@@ -1876,7 +1929,7 @@ private:
         }
         if (fn == "SIZEOF_HEADERS") return result;
         if (!expect("(")) return nullptr;
-        if (image_) {
+        if (image_ && fn != "DEFINED") {
             if (fn == "size") {
                 do {
                     auto pattern = input_pattern();
@@ -1979,7 +2032,7 @@ private:
             return result;
         }
         if (auto name = symbol_name()) {
-            if (*name == "." && !image_) return make(Expression::Kind::Dot, start);
+            if (*name == ".") return make(Expression::Kind::Dot, start);
             const bool upper = std::all_of(name->begin(), name->end(), [](char ch) {
                 return std::isupper(static_cast<unsigned char>(ch)) || ch == '_' ||
                        std::isdigit(static_cast<unsigned char>(ch));

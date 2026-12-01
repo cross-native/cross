@@ -311,6 +311,7 @@ std::vector<Link::ExecutableSymbol> Link::executable_symbols(
                     value = section_address(*entry.section, entry.value);
                     shndx = home(entry.section->output, value);
                 } else {
+                    if (image && entry.output && entry.output->image != *image) continue;
                     value = entry.value;
                     shndx = entry.output ? home(entry.output, value) : shn_abs;
                 }

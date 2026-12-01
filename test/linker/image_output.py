@@ -276,3 +276,60 @@ for statement, diagnostic in [
 ]:
     layout('invalid.ld', 'output bad { ' + statement + ' }\n')
     run(linker, '-T', 'invalid.ld', 'part.o', '-o', 'bad=invalid.bin', fail=diagnostic)
+
+assemble('slots', '''
+.section .text.slots,"ax",@progbits
+.globl slot_entry
+slot_entry: .4byte 0x10203040
+.section .data.slots,"aw",@progbits
+.globl slot_data
+slot_data: .4byte 0x50607080
+.globl slot_constant
+.set slot_constant, 17
+''')
+slots = '''
+image slots (.v = 0x6000, .p = 0x100) {
+    assert(DEFINED(slot_entry) && !DEFINED(first_word), "definition visibility");
+    [[keep]] code {
+        global first_word = .;
+        *(.text.slots)
+        assert(slot_entry == first_word && .p == 0x104, "placed object address");
+        extra = 3;
+        . += extra;
+        u8(slot_constant);
+        u16(. - slot_entry);
+        u32(slot_entry);
+        u64(0x0123456789abcdef);
+        global inside_end = .;
+    };
+    global code_end = .v;
+    global code_start = slots.code.v;
+    global code_length = code_end - code_start;
+    global load_end = .p;
+    assert(DEFINED(extra) && DEFINED(code_end) && code_length == 22, "assigned values");
+    [[align(4)]] data { *(.data.slots) };
+    .v = .v + 16;
+    global absolute_end = .v;
+}
+symbols markers [[from("slots"), section("slots.code"), name("*end", "*start", "first_word"), sort(name)]];
+symbols absolute [[name("code_length", "load_end", "absolute_end"), sort(name)]];
+output markers [[format(text)]] {
+    records(markers) { text(name); text(" "); hex(address); text("\\n"); }
+    records(absolute) { text(name); text(" "); hex(address); text("\\n"); }
+}
+'''
+layout('slots.ld', slots)
+run(linker, '-T', 'slots.ld', 'slots.o', '-e', 'slot_entry', '-o', 'slots=slots.bin', '-o', 'markers=markers.txt')
+assert data('slots.bin') == (struct.pack(endian + 'I', 0x10203040) + b'\0\0\0\x11'
+                            + struct.pack(endian + 'HIQ', 8, 0x6000, 0x0123456789abcdef)
+                            + b'\0\0' + struct.pack(endian + 'I', 0x50607080))
+assert data('markers.txt') == (b'code_end 6016\ncode_start 6000\nfirst_word 6000\ninside_end 6016\n'
+                               b'absolute_end 602c\ncode_length 16\nload_end 116\n')
+layout('backwards.ld', slots.replace('. += extra;', '. = . - 1;'))
+run(linker, '-T', 'backwards.ld', 'slots.o', '-o', 'slots=bad.bin', fail='cannot move the location counter backwards')
+layout('section-assert.ld', slots.replace('slot_entry == first_word', 'slot_entry != first_word'))
+run(linker, '-T', 'section-assert.ld', 'slots.o', '-o', 'slots=bad.bin', fail='error: placed object address')
+layout('early-address.ld', slots.replace('global first_word = .;', 'global first_word = slot_entry;'))
+run(linker, '-T', 'early-address.ld', 'slots.o', '-o', 'slots=bad.bin', fail="section defining 'slot_entry' has not been placed")
+layout('noload-data.ld', 'image slots (.v = 0) { [[noload]] unusable { u8(1); }; }')
+run(linker, '-T', 'noload-data.ld', 'slots.o', '-o', 'slots=bad.bin', fail='data statements require a loadable section')
