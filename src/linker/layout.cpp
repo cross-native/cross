@@ -615,8 +615,11 @@ void Link::collected_reference(const script::Expression& expression, std::string
     expression_failed_ = true;
     if (final_) {
         const auto where = assignment_location_.file ? assignment_location_ : expression.location;
+        const auto hint = script_.images
+            ? "keep its input with [[keep]] on the section or extern(...)"
+            : "keep its input section with KEEP(...)";
         diagnostics_.error(where, std::string(kind) + " '" + std::string(name) +
-            "' was removed by --gc-sections; keep its input section with KEEP(...)");
+            "' was removed by --gc-sections; " + hint);
     }
 }
 

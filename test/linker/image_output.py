@@ -189,15 +189,16 @@ assert b'unused_tile\0' not in data('tiles.elf')
 
 layout('missing-size.ld', tile_script + 'global missing = size(*:*(.text.unused));\n')
 line = tile_script.count('\n') + 1
+image_hint = "keep its input with [[keep]] on the section or extern(...)"
 run(*tile_link, '-T', 'missing-size.ld', *tile_inputs, '-o', 'tiles=missing.bin',
-    fail=f"missing-size.ld:{line}:1: error: input section '.text.unused' was removed by --gc-sections; keep")
+    fail=f"missing-size.ld:{line}:1: error: input section '.text.unused' was removed by --gc-sections; {image_hint}")
 layout('optional-size.ld', tile_script + 'assert(size(*:*(optional(.text.unused))) == 0, "optional");\n')
 run(*tile_link, '-T', 'optional-size.ld', *tile_inputs, '-o', 'tiles=optional.bin')
 assert data('optional.bin') == data('tiles.bin')
 
 layout('missing-symbol.ld', tile_script + 'global bad =\n    unused_tile;\n')
 run(*tile_link, '-T', 'missing-symbol.ld', *tile_inputs, '-o', 'tiles=missing.bin',
-    fail=f"missing-symbol.ld:{line}:1: error: symbol 'unused_tile' was removed by --gc-sections; keep")
+    fail=f"missing-symbol.ld:{line}:1: error: symbol 'unused_tile' was removed by --gc-sections; {image_hint}")
 
 layout('gnu-gc.ld', '''ENTRY(start_tiles)
 SECTIONS {
@@ -208,7 +209,7 @@ SECTIONS {
 }
 ''')
 run(linker, '--gc-sections', '-T', 'gnu-gc.ld', 'tiles.o', '-o', 'gnu-gc.elf',
-    fail="gnu-gc.ld:5:5: error: symbol 'unused_tile' was removed by --gc-sections; keep")
+    fail="gnu-gc.ld:5:5: error: symbol 'unused_tile' was removed by --gc-sections; keep its input section with KEEP(...)")
 run(linker, '--gc-sections', '-u', 'unused_tile', '-T', 'gnu-gc.ld', 'tiles.o', '-o', 'gnu-gc.elf')
 assert b'unused_tile\0' in data('gnu-gc.elf')
 
