@@ -9,3 +9,13 @@ address_space "fixed" {
     base = 4096;
     byte_order = "little";
 }
+
+address_space "code32" {
+    bits = 32;
+    base = 4096;
+}
+
+address_space "code64" {
+    bits = 64;
+    base = 4096;
+}

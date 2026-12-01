@@ -7483,8 +7483,9 @@ private:
             failed_ = true;
             co_return std::nullopt;
         }
-        co_return co_await lower_resolved_call_async(expression, signature, nullptr, *target,
-                                   type);
+        const auto address = access_address(*target, expression.location);
+        co_return co_await lower_resolved_call_async(expression, signature, nullptr, address,
+                                                    type);
     }
 
     std::optional<ValueId> lower_indirect_call(const Expr& expression) {

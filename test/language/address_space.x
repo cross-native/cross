@@ -4,6 +4,12 @@
 typedef u32 [[address_space("bank")]] *bank_pointer;
 typedef u32 [[address_space("fixed")]] *fixed_pointer;
 typedef u32 [[address_space("flat32")]] *flat_pointer;
+typedef u32 (*plain_entry)(in u32 value);
+#if $::target::pointer_bytes == 8
+typedef u32 [[address_space("code64")]] (*based_entry)(in u32 value);
+#else
+typedef u32 [[address_space("code32")]] (*based_entry)(in u32 value);
+#endif
 
 $::static_assert(sizeof(bank_pointer) == 4, "model pointer width");
 $::static_assert(sizeof(fixed_pointer) == 2, "narrow model pointer width");
@@ -32,6 +38,9 @@ global volatile bank_pointer null_slot = 0;
     return p + index;
 }
 
+[[noinline]] global u32 dispatch(in based_entry entry, in u32 value) { return entry(value); }
+[[noinline]] global u32 increment(in u32 value) { return value + 1u32; }
+
 global i32 test_entry() {
     bank_pointer p = slot;
     const volatile u8 *bytes = (const volatile u8 *)&slot;
@@ -50,6 +59,8 @@ global i32 test_entry() {
     if (read_bank(p, 0iptr) != 23 || *slot != 22) return 8;
     q[-2] = 91;
     if (bank_two[1] != 91 || bank_one[1] != 12) return 9;
+    plain_entry entry = &increment;
+    if (dispatch((based_entry)entry, 41u32) != 42u32) return 10;
     return 0;
 }
 
