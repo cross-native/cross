@@ -738,7 +738,8 @@ std::optional<Link::Value> Link::evaluate(const script::Expression& expression) 
     using V = Value::Kind;
     if (output_state_ && (expression.kind == Kind::Symbol || expression.kind == Kind::String ||
                           expression.kind == Kind::Index ||
-                          (expression.kind == Kind::Function && expression.name != "align"))) {
+                          (expression.kind == Kind::Function && expression.name != "align" &&
+                           expression.name != "DEFINED"))) {
         return evaluate_output(expression);
     }
     switch (expression.kind) {

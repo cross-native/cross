@@ -1330,8 +1330,9 @@ end. A new image or an explicit `.v = EXPRESSION;` in the image body sets
 an absolute run counter. Load addresses and numeric values are absolute.
 `.p = EXPRESSION;` sets the load counter in the image body.
 
-Expressions can read earlier script names, absolute object symbols, and
-the run addresses of object symbols whose sections are already placed.
+Expressions can read earlier script names and the link's global and weak
+object symbols. They can read a section-defined symbol's run address after
+its section is placed.
 `DEFINED(NAME)` tests whether an object defines the symbol or the script
 has assigned it at that point. It is unaffected by garbage collection.
 Expressions use integers, the counters, C's arithmetic,
@@ -1373,8 +1374,9 @@ the usual way. `entry(EXPRESSION)` overrides the link entry and
 bytes in statement order. Its format defaults to binary.
 `[[format(text)]]` declares a text output, with byte encoding still given
 by its statements. Within the block, `.p` is the file offset of the
-current statement. Layout values and fields such as `payload.text.v`
-can supply addresses and sizes. For example
+current statement. Layout values, object symbols, and fields such as
+`payload.text.v` can supply addresses and sizes. Use `DEFINED(NAME)` to
+test a script or object definition. For example
 
 ```text
 image payload (.v = 0x80000400, .p = 0x1000) {

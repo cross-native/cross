@@ -428,7 +428,10 @@ image slots (.v = 0x3ffc, .p = 0x200) {
     [[noload]] reserve { . += 12; };
     memory_end = .v;
 }
+output entry { u32be(DEFINED(slot_entry) ? slot_entry : 0); }
 ''')
-run(linker, '-T', 'forward-data.ld', 'slots.o', '-e', 'slot_entry', '-o', 'slots=forward-data.bin')
+run(linker, '-T', 'forward-data.ld', 'slots.o', '-e', 'slot_entry',
+    '-o', 'slots=forward-data.bin', '-o', 'entry=entry-address.bin')
 assert data('forward-data.bin') == (struct.pack(endian + 'IIHBBI', 12, 0x400c, 8, 1, 0, 37)
                                    + struct.pack(endian + 'II', 0x10203040, 0x50607080))
+assert data('entry-address.bin') == struct.pack('>I', 0x400c)

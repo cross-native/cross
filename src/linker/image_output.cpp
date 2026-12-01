@@ -222,6 +222,7 @@ struct Link::OutputState {
                 if (field == "last") return Value{rows.empty() ? 0 : rows.back().address};
             }
         }
+        if (const auto* symbol = link.find(name); symbol && symbol->defined()) return link.image_symbol(expr);
         return bad(expr, "unknown output value '" + name + "'");
     }
 
