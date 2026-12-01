@@ -163,19 +163,8 @@ std::uint64_t Link::entry_address() {
 }
 
 bool Link::write_images() {
-    for (const auto& [name, path] : options_.image_outputs) {
-        bool known = false;
-        for (const auto& command : script_.commands) {
-            const auto* image = std::get_if<script::Image>(&command);
-            if (image && image->name == name) known = true;
-        }
-        if (!known) {
-            diagnostics_.command_error("unknown image '" + name + "' in -o");
-            return false;
-        }
-        if (!write_raw_image(path, name)) return false;
-    }
-    return true;
+    if (options_.image_outputs.empty()) return true;
+    return run_output_script(true);
 }
 
 bool Link::write_raw_image(const std::filesystem::path& path, std::optional<std::string_view> image) {
@@ -215,18 +204,143 @@ bool Link::write_raw_image(const std::filesystem::path& path, std::optional<std:
     return true;
 }
 
-bool Link::write_executable() {
+std::vector<OutputSection*> Link::emitted_sections(std::optional<std::string_view> image) {
+    std::vector<OutputSection*> emitted;
+    for (const auto& output : outputs_) output->index = 0;
+    for (const auto& step : steps_) {
+        if (!step.placement || !step.placement->output || !step.placement->emitted) continue;
+        auto* output = step.placement->output;
+        if (image && output->image != *image) continue;
+        output->index = static_cast<std::uint32_t>(emitted.size() + 1);
+        emitted.push_back(output);
+    }
+    return emitted;
+}
+
+std::vector<Link::ExecutableSymbol> Link::executable_symbols(
+    const std::vector<OutputSection*>& emitted, std::uint32_t& first_global,
+    std::optional<std::string_view> image) {
+    std::vector<ExecutableSymbol> result;
+    const auto add_symbol = [&](std::string_view name, std::uint64_t value, std::uint64_t size,
+                                std::uint8_t info, std::uint8_t other, std::uint16_t shndx) {
+        result.push_back({std::string(name), value, size, static_cast<std::uint8_t>(info >> 4U),
+                          static_cast<std::uint8_t>(info & 15U), other, shndx});
+    };
+    // An executable's TLS symbols hold offsets in the TLS segment.
+    const auto tls = tls_base();
+    const auto tls_value = [&](std::uint8_t type, std::uint64_t value) {
+        return type == elf::stt_tls && tls ? mask(value - *tls) : value;
+    };
+    const auto info = [](std::uint8_t binding, std::uint8_t type) {
+        return static_cast<std::uint8_t>((static_cast<unsigned>(binding) << 4U) | (type & 0xfU));
+    };
+    add_symbol("", 0, 0, 0, 0, 0);
+    // GNU ld's order: a symbol for each output section, each file's
+    // local symbols after a FILE symbol (its name when the file has
+    // none), then the symbols the script makes local after an unnamed
+    // FILE symbol, then the global symbols.
+    for (const auto* output : emitted) {
+        add_symbol("", output->address, 0, info(elf::stb_local, elf::stt_section), 0,
+                   static_cast<std::uint16_t>(output->index));
+    }
+    bool file_symbols = false;
+    for (const auto& file : files_) {
+        if (file->just_symbols || !contributes(*file)) continue;
+        bool named = false;
+        for (std::size_t index = 1; index < file->symbols.size(); ++index) {
+            const auto& entry = file->symbols[index];
+            if (entry.binding != elf::stb_local || entry.type == elf::stt_section ||
+                entry.name.empty()) {
+                continue;
+            }
+            std::uint16_t shndx = shn_abs;
+            std::uint64_t value = entry.value;
+            if (entry.type != elf::stt_file && entry.shndx != shn_abs) {
+                if (entry.shndx == 0 || entry.shndx >= file->sections.size()) continue;
+                // A symbol of a section that .eh_frame editing excluded
+                // stays at the section's place (GNU ld).
+                const auto* section = file->sections[entry.shndx].get();
+                if (!section || !section->output || section->output->index == 0) continue;
+                // GNU ld drops assembler-local labels in mergeable data.
+                if ((section->flags & elf::shf_merge) != 0 &&
+                    (entry.name.starts_with(".L") || entry.name.starts_with("..") ||
+                     entry.name.starts_with("_.L_") || target_->local_label(entry.name))) {
+                    continue;
+                }
+                shndx = static_cast<std::uint16_t>(section->output->index);
+                value = section_address(*section, entry.value);
+            }
+            if (entry.type == elf::stt_file) {
+                named = true;
+            } else if (!named) {
+                add_symbol(file_basename(*file), 0, 0, info(elf::stb_local, elf::stt_file), 0, shn_abs);
+                named = true;
+            }
+            file_symbols = true;
+            add_symbol(entry.name, tls_value(entry.type, value), entry.size,
+                       info(elf::stb_local, entry.type), entry.other, shndx);
+        }
+    }
+    bool script_locals = false;
+    for (const int pass : {0, 1}) {
+        if (pass == 1) first_global = static_cast<std::uint32_t>(result.size());
+        for (const auto& entry : symbols_) {
+            // Undefined symbols that an object refers to stay, except
+            // weak ones, which GNU ld drops from executables.
+            if (!entry.defined() && !entry.forced_undefined && (!entry.referenced || !entry.file || entry.weak ||
+                                     target_->implicit_symbol(entry.name) ||
+                                     (options_.gc_sections && !live_references_.contains(&entry)))) {
+                continue;
+            }
+            // Script HIDDEN symbols are local; object symbols keep their
+            // binding and visibility, as in GNU ld.
+            const bool local = entry.hidden;
+            if (local != (pass == 0)) continue;
+            std::uint16_t shndx = 0;
+            std::uint64_t value = 0;
+            if (entry.defined()) {
+                // A symbol of an output section that was left out moves
+                // to a nearby one (GNU ld).
+                const auto home = [&](const OutputSection* output, std::uint64_t address) {
+                    if (output && output->index == 0) output = nearby_section(*output, address);
+                    return output && output->index != 0 ? static_cast<std::uint16_t>(output->index) : shn_abs;
+                };
+                if (entry.section) {
+                    if (!entry.section->included() || !entry.section->output ||
+                        (image && entry.section->output->image != *image)) continue;
+                    value = section_address(*entry.section, entry.value);
+                    shndx = home(entry.section->output, value);
+                } else {
+                    value = entry.value;
+                    shndx = entry.output ? home(entry.output, value) : shn_abs;
+                }
+            }
+            if (local && !script_locals && file_symbols) {
+                add_symbol("", 0, 0, info(elf::stb_local, elf::stt_file), 0, shn_abs);
+            }
+            script_locals = script_locals || local;
+            const auto binding = local ? elf::stb_local
+                                       : (entry.weak ? elf::stb_weak : elf::stb_global);
+            // A symbol made local loses its visibility (GNU ld).
+            const auto other = local ? static_cast<std::uint8_t>(entry.other & ~3U) : entry.other;
+            add_symbol(entry.name, entry.defined() ? tls_value(entry.type, value) : value,
+                       entry.size, info(binding, entry.type), other, shndx);
+        }
+    }
+    return result;
+}
+
+bool Link::write_executable(const std::filesystem::path& path, const script::Image* image) {
+    if (image && options_.pie) {
+        diagnostics_.error(image->location, "named ELF output requires a static link");
+        return false;
+    }
+    const auto selection = image ? std::optional<std::string_view>{image->name} : std::nullopt;
     using assembler::ElfSection;
     assembler::StringTable names;
     std::vector<ElfSection> sections;
-    std::vector<OutputSection*> emitted;
-    for (const auto& step : steps_) {
-        if (step.placement && step.placement->output && step.placement->emitted) {
-            emitted.push_back(step.placement->output);
-        }
-    }
+    const auto emitted = emitted_sections(selection);
     for (auto* output : emitted) {
-        output->index = static_cast<std::uint32_t>(sections.size() + 1);
         ElfSection section;
         section.name = names.add(output->name);
         section.type = output->type;
@@ -245,7 +359,7 @@ bool Link::write_executable() {
         if (output->nobits()) {
             section.size = output->size;
         } else {
-            section.data = std::move(output->data);
+            section.data = image ? output->data : std::move(output->data);
         }
         sections.push_back(std::move(section));
     }
@@ -297,117 +411,12 @@ bool Link::write_executable() {
             symtab.u16(shndx);
         }
     };
-    // An executable's TLS symbols hold offsets in the TLS segment.
-    const auto tls = tls_base();
-    const auto tls_value = [&](std::uint8_t type, std::uint64_t value) {
-        return type == elf::stt_tls && tls ? mask(value - *tls) : value;
-    };
-    const auto info = [](std::uint8_t binding, std::uint8_t type) {
-        return static_cast<std::uint8_t>((static_cast<unsigned>(binding) << 4U) | (type & 0xfU));
-    };
-    std::uint32_t count = 0;
     std::uint32_t first_global = 0;
     if (!options_.strip_all) {
-        add_symbol("", 0, 0, 0, 0, 0);
-        ++count;
-        // GNU ld's order: a symbol for each output section, each file's
-        // local symbols after a FILE symbol (its name when the file has
-        // none), then the symbols the script makes local after an unnamed
-        // FILE symbol, then the global symbols.
-        for (const auto* output : emitted) {
-            add_symbol("", output->address, 0, info(elf::stb_local, elf::stt_section), 0,
-                       static_cast<std::uint16_t>(output->index));
-            ++count;
+        for (const auto& entry : executable_symbols(emitted, first_global, selection)) {
+            const auto info = static_cast<std::uint8_t>((entry.binding << 4U) | entry.type);
+            add_symbol(entry.name, entry.value, entry.size, info, entry.other, entry.section);
         }
-        bool file_symbols = false;
-        for (const auto& file : files_) {
-            if (file->just_symbols || !contributes(*file)) continue;
-            bool named = false;
-            for (std::size_t index = 1; index < file->symbols.size(); ++index) {
-                const auto& entry = file->symbols[index];
-                if (entry.binding != elf::stb_local || entry.type == elf::stt_section ||
-                    entry.name.empty()) {
-                    continue;
-                }
-                std::uint16_t shndx = shn_abs;
-                std::uint64_t value = entry.value;
-                if (entry.type != elf::stt_file && entry.shndx != shn_abs) {
-                    if (entry.shndx == 0 || entry.shndx >= file->sections.size()) continue;
-                    // A symbol of a section that .eh_frame editing excluded
-                    // stays at the section's place (GNU ld).
-                    const auto* section = file->sections[entry.shndx].get();
-                    if (!section || !section->output || section->output->index == 0) continue;
-                    // GNU ld drops assembler-local labels in mergeable data.
-                    if ((section->flags & elf::shf_merge) != 0 &&
-                        (entry.name.starts_with(".L") || entry.name.starts_with("..") ||
-                         entry.name.starts_with("_.L_") || target_->local_label(entry.name))) {
-                        continue;
-                    }
-                    shndx = static_cast<std::uint16_t>(section->output->index);
-                    value = section_address(*section, entry.value);
-                }
-                if (entry.type == elf::stt_file) {
-                    named = true;
-                } else if (!named) {
-                    add_symbol(file_basename(*file), 0, 0, info(elf::stb_local, elf::stt_file), 0, shn_abs);
-                    ++count;
-                    named = true;
-                }
-                file_symbols = true;
-                add_symbol(entry.name, tls_value(entry.type, value), entry.size,
-                           info(elf::stb_local, entry.type), entry.other, shndx);
-                ++count;
-            }
-        }
-        bool script_locals = false;
-        for (const int pass : {0, 1}) {
-            if (pass == 1) first_global = count;
-            for (const auto& entry : symbols_) {
-                // Undefined symbols that an object refers to stay, except
-                // weak ones, which GNU ld drops from executables.
-                if (!entry.defined() && !entry.forced_undefined && (!entry.referenced || !entry.file || entry.weak ||
-                                         target_->implicit_symbol(entry.name) ||
-                                         (options_.gc_sections && !live_references_.contains(&entry)))) {
-                    continue;
-                }
-                // Script HIDDEN symbols are local; object symbols keep their
-                // binding and visibility, as in GNU ld.
-                const bool local = entry.hidden;
-                if (local != (pass == 0)) continue;
-                std::uint16_t shndx = 0;
-                std::uint64_t value = 0;
-                if (entry.defined()) {
-                    // A symbol of an output section that was left out moves
-                    // to a nearby one (GNU ld).
-                    const auto home = [&](const OutputSection* output, std::uint64_t address) {
-                        if (output && output->index == 0) output = nearby_section(*output, address);
-                        return output && output->index != 0 ? static_cast<std::uint16_t>(output->index) : shn_abs;
-                    };
-                    if (entry.section) {
-                        if (!entry.section->included() || !entry.section->output) continue;
-                        value = section_address(*entry.section, entry.value);
-                        shndx = home(entry.section->output, value);
-                    } else {
-                        value = entry.value;
-                        shndx = entry.output ? home(entry.output, value) : shn_abs;
-                    }
-                }
-                if (local && !script_locals && file_symbols) {
-                    add_symbol("", 0, 0, info(elf::stb_local, elf::stt_file), 0, shn_abs);
-                    ++count;
-                }
-                script_locals = script_locals || local;
-                const auto binding = local ? elf::stb_local
-                                           : (entry.weak ? elf::stb_weak : elf::stb_global);
-                // A symbol made local loses its visibility (GNU ld).
-                const auto other = local ? static_cast<std::uint8_t>(entry.other & ~3U) : entry.other;
-                add_symbol(entry.name, entry.defined() ? tls_value(entry.type, value) : value,
-                           entry.size, info(binding, entry.type), other, shndx);
-                ++count;
-            }
-        }
-    }
-    if (!options_.strip_all) {
         ElfSection table;
         table.name = names.add(".symtab");
         table.type = elf::sht_symtab;
@@ -433,8 +442,21 @@ bool Link::write_executable() {
 
     assembler::ElfExecutable executable;
     executable.type = options_.pie ? et_dyn : et_exec;
-    executable.entry = entry_address();
+    const auto header_value = [&](const script::ExpressionPtr& field) -> std::optional<std::uint64_t> {
+        if (!field) return {};
+        const auto value = evaluate(*field);
+        if (!value) return {};
+        return value->value;
+    };
+    const auto entry = image ? header_value(image->entry) : std::nullopt;
+    executable.entry = entry ? mask(*entry) : entry_address();
+    const auto flags = image ? header_value(image->flags) : std::nullopt;
+    if (flags && *flags > UINT32_MAX) {
+        diagnostics_.error(image->flags->location, "ELF flags do not fit in 32 bits");
+        return false;
+    }
     for (const auto& segment : segments_) {
+        if (image && segment.image != image->name) continue;
         assembler::ElfSegment header;
         header.type = segment.type;
         header.flags = segment.flags;
@@ -448,17 +470,17 @@ bool Link::write_executable() {
     }
     if (diagnostics_.errors() != 0) return false;
     if (options_.fatal_warnings && diagnostics_.warnings() != 0) return false;
-    const auto bytes = assembler::write_elf(object_, target_->output_flags(), sections,
+    const auto bytes = assembler::write_elf(object_, flags ? static_cast<std::uint32_t>(*flags) : target_->output_flags(), sections,
                                             static_cast<std::uint32_t>(sections.size()), &executable);
-    std::ofstream file(options_.output, std::ios::binary | std::ios::trunc);
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
     file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
     file.close();
     if (!file) {
-        diagnostics_.command_error("cannot write '" + options_.output.string() + "'");
+        diagnostics_.command_error("cannot write '" + path.string() + "'");
         return false;
     }
     std::error_code code;
-    std::filesystem::permissions(options_.output,
+    std::filesystem::permissions(path,
                                  std::filesystem::perms::owner_exec | std::filesystem::perms::group_exec |
                                      std::filesystem::perms::others_exec,
                                  std::filesystem::perm_options::add, code);
@@ -492,6 +514,8 @@ std::string Link::map_expression(const script::Expression& expression) {
     }
     switch (expression.kind) {
     case Kind::Number: return padded_hex(expression.number, 1);
+    case Kind::String: return '"' + expression.name + '"';
+    case Kind::Index: return expression.name + "[" + operand(0) + "]";
     case Kind::Symbol: return expression.name;
     case Kind::Dot: return ".";
     case Kind::Unary: return expression.op + " (" + operand(0) + ")";

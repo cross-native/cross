@@ -119,9 +119,11 @@ add_library(cross_linker
     src/linker/dynamic.cpp
     src/linker/eh_frame.cpp
     src/linker/input.cpp
+    src/linker/image_output.cpp
     src/linker/layout.cpp
     src/linker/link.cpp
     src/linker/merge.cpp
+    src/linker/native_image.cpp
     src/linker/order.cpp
     src/linker/output.cpp
     src/linker/relocatable.cpp
@@ -3002,6 +3004,12 @@ if(BUILD_TESTING)
         set_tests_properties(cross_mips_assembler_local_alias PROPERTIES SKIP_RETURN_CODE 77
             LABELS "feature.assembler;feature.relocation;arch.mips;endian.big;check.compile")
         foreach(arch mips aarch64 x86_64)
+            add_test(NAME cross_${arch}_linker_image_output
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/image_output.py"
+                        ${arch} $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+                        "${CMAKE_CURRENT_BINARY_DIR}/${arch}-linker/image-output")
+            set_tests_properties(cross_${arch}_linker_image_output PROPERTIES
+                LABELS "feature.linker;feature.images;arch.${arch};check.compile;diagnostics")
             if(arch STREQUAL "x86_64")
                 set(view_target x86_64-unknown-linux-gnu)
             else()

@@ -38,7 +38,7 @@ struct Expression;
 using ExpressionPtr = std::unique_ptr<Expression>;
 
 struct Expression {
-    enum class Kind : std::uint8_t { Number, Symbol, Dot, Unary, Binary, Conditional, Function };
+    enum class Kind : std::uint8_t { Number, Symbol, Dot, Unary, Binary, Conditional, Function, String, Index };
     Kind kind{};
     std::uint64_t number{};
     // The digits of a hexadecimal literal without a K or M suffix, which a
@@ -125,14 +125,72 @@ struct Insert {
 };
 
 struct Image {
+    enum class Format : std::uint8_t { Binary, Elf, Pe, Coff, MachO, Text };
     std::string name;
     ExpressionPtr address;
     ExpressionPtr load_address;
+    Format format{Format::Binary};
+    ExpressionPtr entry;
+    ExpressionPtr flags;
+    ExpressionPtr base;
+    ExpressionPtr subsystem;
     bool end{};
     SourceLocation location;
 };
 
-using Command = std::variant<Assignment, OutputSection, Assert, Insert, Image>;
+struct LinkScope {
+    std::string name;
+    std::string layout;
+    std::vector<std::string> imports;
+    std::vector<std::string> roots;
+    std::vector<std::pair<std::string, ExpressionPtr>> definitions;
+    bool gc{};
+    SourceLocation location;
+};
+
+struct SymbolTable {
+    enum class Order : std::uint8_t { Input, Name, Address };
+    std::string name;
+    std::vector<std::string> from;
+    std::vector<std::string> sections;
+    std::vector<std::string> include;
+    std::vector<std::string> exclude;
+    ExpressionPtr low;
+    ExpressionPtr high;
+    ExpressionPtr where;
+    ExpressionPtr prefer;
+    ExpressionPtr gaps;
+    Order sort{};
+    Order unique{};
+    bool inputs{};
+    bool undefined{};
+    bool code{};
+    SourceLocation location;
+};
+
+struct Emit {
+    enum class Kind : std::uint8_t {
+        Integer, Text, Decimal, Hex, Fill, Pad, Sections,
+        Records, Mark, Suffix, Assert
+    };
+    Kind kind{};
+    std::string name;
+    std::vector<ExpressionPtr> args;
+    std::vector<std::string> patterns;
+    std::vector<Emit> body;
+    unsigned width{};
+    bool big_endian{};
+    SourceLocation location;
+};
+
+struct Output {
+    std::string name;
+    Image::Format format{Image::Format::Binary};
+    std::vector<Emit> body;
+    SourceLocation location;
+};
+
+using Command = std::variant<Assignment, OutputSection, Assert, Insert, Image, LinkScope, SymbolTable, Output>;
 
 struct Phdr {
     std::string name;

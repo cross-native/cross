@@ -33,6 +33,15 @@ std::optional<std::vector<std::uint8_t>> read_file(const std::string& path, Diag
                                      std::istreambuf_iterator<char>());
 }
 
+assembler::ObjectInfo elf_object_info(std::span<const std::uint8_t> bytes) {
+    assembler::ObjectInfo info;
+    info.elf64 = bytes[4] == 2;
+    info.big_endian = bytes[5] == 2;
+    info.machine = static_cast<std::uint16_t>(info.big_endian ? (bytes[18] << 8U) | bytes[19]
+                                                              : (bytes[19] << 8U) | bytes[18]);
+    return info;
+}
+
 void collect_references(const script::Expression& expression, std::set<std::string>& names,
                         std::map<std::string, std::size_t>* addressed_sections, std::size_t command,
                         std::set<std::string>* unconditional = nullptr) {
@@ -395,6 +404,50 @@ std::optional<std::string> Link::find_library(const std::string& name) {
     return std::nullopt;
 }
 
+void Link::import_symbols(std::unique_ptr<InputFile> file) {
+    file->sections.clear();
+    file->just_symbols = true;
+    file->input_id = next_input_id_++;
+    auto& owner = *file;
+    files_.push_back(std::move(file));
+    for (const auto& entry : owner.symbols) {
+        if ((entry.binding != elf::stb_global && entry.binding != elf::stb_weak) ||
+            entry.shndx == 0 || entry.shndx == shn_common || entry.name.empty() ||
+            entry.type == elf::stt_section || entry.type == elf::stt_file) continue;
+        resolve_definition(symbol(entry.name), owner, entry, nullptr);
+    }
+}
+
+bool Link::read_input_symbols(const script::SymbolTable& table,
+                              const std::function<void(const FileSymbol&, const InputSection*)>& add) {
+    for (const auto& input : options_.inputs) {
+        if (input.kind != Input::Kind::File ||
+            (!table.from.empty() && !std::ranges::any_of(table.from, [&](const auto& pattern) {
+                return script::glob_match(pattern, input.group);
+            }))) continue;
+        auto bytes = read_file(input.name, diagnostics_);
+        if (!bytes) return false;
+        if (!is_elf(*bytes) || bytes->size() < 20) {
+            diagnostics_.error(table.location, "symbol input '" + input.name + "' is not an ELF object");
+            return false;
+        }
+        const auto info = elf_object_info(*bytes);
+        const auto factory = lookup_(info.machine);
+        if (!factory) {
+            diagnostics_.error(table.location, "unsupported machine in symbol input '" + input.name + "'");
+            return false;
+        }
+        auto file = read_object(*bytes, input.name, {}, false, BlockProfiles::Ignore,
+                                factory(info)->absolute_relocation(), diagnostics_);
+        if (!file) return false;
+        for (const auto& entry : file->symbols) {
+            const auto* section = entry.shndx < file->sections.size() ? file->sections[entry.shndx].get() : nullptr;
+            add(entry, section);
+        }
+    }
+    return diagnostics_.errors() == 0;
+}
+
 bool Link::open_input(const Input& input, std::vector<std::uint8_t> bytes, const std::string& path) {
     if (input.kind == Input::Kind::Binary) {
         auto file = binary_object(std::move(bytes), path, object_);
@@ -410,19 +463,7 @@ bool Link::open_input(const Input& input, std::vector<std::uint8_t> bytes, const
             diagnostics_.command_error(path + ": symbol file is incompatible with the output");
             return false;
         }
-        file->sections.clear();
-        file->just_symbols = true;
-        file->input_id = next_input_id_++;
-        auto& owner = *file;
-        files_.push_back(std::move(file));
-        for (const auto& entry : owner.symbols) {
-            if ((entry.binding != elf::stb_global && entry.binding != elf::stb_weak) ||
-                entry.shndx == 0 || entry.shndx == shn_common || entry.name.empty() ||
-                entry.type == elf::stt_section || entry.type == elf::stt_file) {
-                continue;
-            }
-            resolve_definition(symbol(entry.name), owner, entry, nullptr);
-        }
+        import_symbols(std::move(file));
         return true;
     }
     if (is_archive(bytes)) {
@@ -614,12 +655,7 @@ bool Link::read_inputs() {
             }
         }
         if (!is_elf(bytes) || bytes.size() < 20) continue;
-        assembler::ObjectInfo info;
-        info.elf64 = bytes[4] == 2;
-        info.big_endian = bytes[5] == 2;
-        info.machine = static_cast<std::uint16_t>(info.big_endian ? (bytes[18] << 8U) | bytes[19]
-                                                                  : (bytes[19] << 8U) | bytes[18]);
-        first = info;
+        first = elf_object_info(bytes);
         break;
     }
     // TARGET supplies the default output target unless an output format
@@ -664,6 +700,22 @@ bool Link::read_inputs() {
 
     for (auto& item : loaded) {
         if (!open_input(item.input, std::move(item.bytes), item.path)) ok = false;
+    }
+    for (const auto& [name, link] : imports_) {
+        if (link->object_.machine != object_.machine || link->object_.elf64 != object_.elf64 ||
+            link->object_.big_endian != object_.big_endian) {
+            diagnostics_.command_error("link '" + name + "' has incompatible symbol addresses");
+            return false;
+        }
+        auto file = std::make_unique<InputFile>();
+        file->path = name;
+        file->object = link->object_;
+        std::uint32_t first_global = 0;
+        for (auto& entry : link->executable_symbols(link->emitted_sections(), first_global)) {
+            file->symbols.push_back({std::move(entry.name), entry.value, entry.size, entry.type,
+                                     entry.binding, entry.other, entry.section});
+        }
+        import_symbols(std::move(file));
     }
     return ok && diagnostics_.errors() == 0;
 }
@@ -1215,6 +1267,19 @@ bool Link::run() {
     for (std::size_t index = options_.definitions_before_script; index < options_.definitions.size(); ++index) {
         if (!definition(options_.definitions[index])) return false;
     }
+    const bool has_layout = std::ranges::any_of(script_.commands, [](const auto& command) {
+        return std::holds_alternative<script::Image>(command);
+    });
+    const bool has_scopes = std::ranges::any_of(script_.commands, [](const auto& command) {
+        return std::holds_alternative<script::LinkScope>(command);
+    });
+    if (script_.images && (has_scopes || !has_layout)) {
+        if (scoped_ || has_layout || options_.relocatable || options_.binary_output || options_.executable_output) {
+            diagnostics_.command_error("an output script without image layout requires named -o outputs");
+            return false;
+        }
+        return run_output_script(false);
+    }
     const auto discover_references = [&] {
         if (script_.images) return;
         each_expression(script_, [&](const script::Expression& expression, std::size_t command,
@@ -1389,11 +1454,12 @@ bool Link::run() {
     assign_offsets();
     finish_tls();
     if (diagnostics_.errors() || !write_contents()) return false;
+    if (scoped_) return true;
     if (!write_images()) return false;
     if (options_.executable_output) {
         if (options_.binary_output) {
             if (!write_raw_image(options_.output, std::nullopt)) return false;
-        } else if (!write_executable()) return false;
+        } else if (!write_executable(options_.output)) return false;
     }
     if (options_.map) write_map();
     return diagnostics_.errors() == 0 && write_export_list(exports) && write_stable_order();

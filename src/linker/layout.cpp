@@ -609,6 +609,7 @@ std::optional<Link::Value> Link::combine(std::string_view op, const Value& left,
         }
         const auto sa = static_cast<std::int64_t>(a);
         const auto sb = static_cast<std::int64_t>(b);
+        if (sa == INT64_MIN && sb == -1) return arithmetic(op == "/" ? a : 0);
         return arithmetic(static_cast<std::uint64_t>(op == "/" ? sa / sb : sa % sb));
     }
     if (op == "<<") return arithmetic(b >= 64 ? 0 : a << b);
@@ -634,7 +635,16 @@ std::optional<Link::Value> Link::combine(std::string_view op, const Value& left,
 std::optional<Link::Value> Link::evaluate(const script::Expression& expression) {
     using Kind = script::Expression::Kind;
     using V = Value::Kind;
+    if (output_state_ && (expression.kind == Kind::Symbol || expression.kind == Kind::String ||
+                          expression.kind == Kind::Index ||
+                          (expression.kind == Kind::Function && expression.name != "align"))) {
+        return evaluate_output(expression);
+    }
     switch (expression.kind) {
+    case Kind::String:
+    case Kind::Index:
+        expression_error(expression, "output expression outside an output");
+        return std::nullopt;
     case Kind::Number:
         // A number is absolute outside output sections and plain inside.
         return Value{expression.number, current_ ? V::Number : V::Absolute, nullptr};
@@ -736,7 +746,7 @@ std::optional<Link::Value> Link::evaluate(const script::Expression& expression) 
                 return std::nullopt;
             }
             auto result = combine("ALIGN", *value, *alignment, expression);
-            if (result) result->value = mask(result->value);
+            if (result && !output_state_) result->value = mask(result->value);
             return result;
         }
         const auto alignment = argument(0);
@@ -1581,6 +1591,7 @@ bool Link::layout_images() {
                 if (image->end) {
                     image_values_[image->name + ".v"] = dot_;
                     image_values_[image->name + ".p"] = physical_;
+                    image_values_[image->name + ".size"] = mask(physical_ - image_values_.at(image->name + ".start_p"));
                 } else {
                     const auto address = evaluate(*image->address);
                     if (!address) return false;
@@ -1591,6 +1602,8 @@ bool Link::layout_images() {
                         if (!load) return false;
                         physical_ = mask(load->value);
                     }
+                    image_values_[image->name + ".start_v"] = dot_;
+                    image_values_[image->name + ".start_p"] = physical_;
                 }
             } else if (const auto* assignment = std::get_if<script::Assignment>(step.command)) {
                 const auto value = evaluate(*assignment->value);

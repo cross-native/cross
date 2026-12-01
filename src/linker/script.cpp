@@ -63,9 +63,12 @@ public:
             if (consume("}")) { if (braces) --braces; continue; }
             if (symbol_start(peek())) {
                 const auto name = symbol_name();
-                if (braces == 0 && name == "image") {
+                if (braces == 0 && (name == "image" || name == "link" || name == "symbols" || name == "output")) {
                     const auto next = peek();
-                    if (std::isalpha(static_cast<unsigned char>(next)) || next == '_') image_ = true;
+                    if (std::isalpha(static_cast<unsigned char>(next)) || next == '_') {
+                        image_ = true;
+                        break;
+                    }
                 }
                 continue;
             }
@@ -1236,11 +1239,262 @@ private:
         return text_.substr(start, pos_ - start);
     }
 
+    bool output_format(Image::Format& format) {
+        if (!expect("(")) return false;
+        const auto name = image_identifier();
+        using F = Image::Format;
+        if (name == "binary") format = F::Binary;
+        else if (name == "elf") format = F::Elf;
+        else if (name == "pe") format = F::Pe;
+        else if (name == "coff") format = F::Coff;
+        else if (name == "macho") format = F::MachO;
+        else if (name == "text") format = F::Text;
+        else { error(pos_, "unknown output format '" + name + "'"); return false; }
+        return expect(")");
+    }
+
+    std::string output_string(bool escapes = false) {
+        if (!expect("\"")) return {};
+        std::string value;
+        while (pos_ < text_.size()) {
+            const char c = text_[pos_++];
+            if (c == '"') return value;
+            if (c != '\\' || !escapes) {
+                value += c;
+                continue;
+            }
+            if (pos_ == text_.size()) break;
+            switch (text_[pos_++]) {
+            case 'n': value += '\n'; break;
+            case 'r': value += '\r'; break;
+            case 't': value += '\t'; break;
+            case '0': value += '\0'; break;
+            case '"': value += '"'; break;
+            case '\\': value += '\\'; break;
+            default: error(pos_ - 1, "unknown escape in output string"); return {};
+            }
+        }
+        error(pos_, "unterminated string");
+        return {};
+    }
+
+    bool string_list(std::vector<std::string>& values) {
+        if (!expect("(")) return false;
+        do {
+            values.push_back(output_string());
+        } while (!failed_ && consume(","));
+        return !failed_ && expect(")");
+    }
+
+    bool output_arguments(std::vector<ExpressionPtr>& args, std::size_t min, std::size_t max) {
+        if (!expect("(")) return false;
+        if (!consume(")")) {
+            do {
+                auto arg = expression();
+                if (!arg) return false;
+                args.push_back(std::move(arg));
+            } while (consume(","));
+            if (!expect(")")) return false;
+        }
+        if (args.size() >= min && args.size() <= max) return true;
+        error(pos_, "wrong number of arguments");
+        return false;
+    }
+
+    bool link_scope(std::size_t start) {
+        LinkScope scope;
+        scope.location = location(start);
+        scope.name = image_identifier();
+        while (consume("[[")) {
+            do {
+                if (keyword("gc_sections")) {
+                    scope.gc = true;
+                } else if (const bool imports = keyword("imports"); imports || keyword("roots")) {
+                    auto& names = imports ? scope.imports : scope.roots;
+                    if (!expect("(")) return false;
+                    do { names.push_back(image_identifier()); } while (!failed_ && consume(","));
+                    if (!expect(")")) return false;
+                } else if (keyword("define")) {
+                    if (!expect("(")) return false;
+                    auto name = image_identifier();
+                    if (!expect(",")) return false;
+                    auto value = expression();
+                    if (!value || !expect(")")) return false;
+                    scope.definitions.emplace_back(std::move(name), std::move(value));
+                } else {
+                    error(pos_, "unknown link attribute");
+                    return false;
+                }
+            } while (consume(","));
+            if (!expect("]]")) return false;
+        }
+        if (!expect("(")) return false;
+        scope.layout = output_string();
+        if (failed_ || !expect(")") || !expect(";")) return false;
+        script_.commands.push_back(std::move(scope));
+        return true;
+    }
+
+    bool symbol_table(std::size_t start) {
+        SymbolTable table;
+        table.location = location(start);
+        table.name = image_identifier();
+        while (consume("[[")) {
+            do {
+                if (keyword("inputs")) table.inputs = true;
+                else if (keyword("undefined")) table.undefined = true;
+                else if (keyword("defined")) table.undefined = false;
+                else if (keyword("code")) table.code = true;
+                else if (keyword("from")) { if (!string_list(table.from)) return false; }
+                else if (keyword("section")) { if (!string_list(table.sections)) return false; }
+                else if (keyword("name")) { if (!string_list(table.include)) return false; }
+                else if (keyword("exclude")) { if (!string_list(table.exclude)) return false; }
+                else {
+                    const auto attr = image_identifier();
+                    using Order = SymbolTable::Order;
+                    if (attr == "sort" || attr == "unique") {
+                        if (!expect("(")) return false;
+                        const auto by = image_identifier();
+                        if (by != "address" && by != "name") {
+                            error(pos_, "expected 'address' or 'name'");
+                            return false;
+                        }
+                        (attr == "sort" ? table.sort : table.unique) = by == "address" ? Order::Address : Order::Name;
+                        if (!expect(")")) return false;
+                        continue;
+                    }
+                    if (attr != "where" && attr != "prefer" && attr != "gaps" && attr != "range") {
+                        error(pos_, "unknown symbol table attribute '" + attr + "'");
+                        return false;
+                    }
+                    std::vector<ExpressionPtr> args;
+                    const auto count = attr == "range" ? 2U : 1U;
+                    const bool saved = output_expression_;
+                    output_expression_ = true;
+                    const bool ok = output_arguments(args, count, count);
+                    output_expression_ = saved;
+                    if (!ok) return false;
+                    if (attr == "where") table.where = std::move(args[0]);
+                    else if (attr == "prefer") table.prefer = std::move(args[0]);
+                    else if (attr == "gaps") table.gaps = std::move(args[0]);
+                    else {
+                        table.low = std::move(args[0]);
+                        table.high = std::move(args[1]);
+                    }
+                }
+            } while (consume(","));
+            if (!expect("]]")) return false;
+        }
+        if (!expect(";")) return false;
+        script_.commands.push_back(std::move(table));
+        return true;
+    }
+
+    bool emit_statements(std::vector<Emit>& body, bool in_records = false) {
+        using Kind = Emit::Kind;
+        while (!failed_ && !at_end()) {
+            if (consume("}")) return true;
+            const auto start = pos_;
+            const auto op = image_identifier();
+            if (failed_) return false;
+            Emit emit;
+            emit.location = location(start);
+            if (op == "records") {
+                if (in_records) { error(start, "records cannot be nested"); return false; }
+                emit.kind = Kind::Records;
+                if (!expect("(")) return false;
+                emit.name = image_identifier();
+                if (consume(",")) {
+                    auto stride = expression();
+                    if (!stride) return false;
+                    emit.args.push_back(std::move(stride));
+                }
+                if (!expect(")") || !expect("{") || !emit_statements(emit.body, true)) return false;
+                body.push_back(std::move(emit));
+                continue;
+            }
+            if (op == "sections" || op == "mark") {
+                emit.kind = op == "sections" ? Kind::Sections : Kind::Mark;
+                if (!expect("(")) return false;
+                emit.name = image_identifier();
+                if (emit.kind == Kind::Sections) {
+                    while (consume(",")) emit.patterns.push_back(output_string());
+                }
+                if (failed_ || !expect(")")) return false;
+            } else {
+                unsigned min = 1, max = 1;
+                if (op == "text") { emit.kind = Kind::Text; max = 2; }
+                else if (op == "decimal") emit.kind = Kind::Decimal;
+                else if (op == "hex") { emit.kind = Kind::Hex; max = 2; }
+                else if (op == "fill") { emit.kind = Kind::Fill; max = 2; }
+                else if (op == "pad") { emit.kind = Kind::Pad; max = 2; }
+                else if (op == "suffix") { emit.kind = Kind::Suffix; min = max = 2; }
+                else if (op == "assert") { emit.kind = Kind::Assert; min = max = 2; }
+                else {
+                    constexpr std::array names{"u8", "u16le", "u16be", "u32le", "u32be", "u64le", "u64be"};
+                    const auto it = std::ranges::find(names, op);
+                    if (it == names.end()) { error(start, "unknown output statement '" + op + "'"); return false; }
+                    emit.kind = Kind::Integer;
+                    emit.width = 1U << ((it - names.begin() + 1) / 2);
+                    emit.big_endian = op.ends_with("be");
+                }
+                if (!output_arguments(emit.args, min, max)) return false;
+            }
+            if (!expect(";")) return false;
+            body.push_back(std::move(emit));
+        }
+        if (failed_) return false;
+        error(pos_, "expected '}'");
+        return false;
+    }
+
+    bool output_block(std::size_t start) {
+        Output output;
+        output.location = location(start);
+        output.name = image_identifier();
+        while (consume("[[")) {
+            if (!keyword("format")) { error(pos_, "expected format attribute"); return false; }
+            if (!output_format(output.format) || !expect("]]")) return false;
+        }
+        if (output.format != Image::Format::Binary && output.format != Image::Format::Text) {
+            error(start, "sectioned formats require an image declaration");
+            return false;
+        }
+        if (!expect("{")) return false;
+        output_expression_ = true;
+        const bool ok = emit_statements(output.body);
+        output_expression_ = false;
+        if (!ok) return false;
+        script_.commands.push_back(std::move(output));
+        return true;
+    }
+
+    bool declaration(std::string_view name) {
+        const auto start = pos_;
+        if (!keyword(name)) return false;
+        const auto next = peek();
+        if (std::isalpha(static_cast<unsigned char>(next)) || next == '_') return true;
+        pos_ = start;
+        return false;
+    }
+
     bool image_commands(std::string image = {}) {
         while (!failed_ && !at_end()) {
             skip();
             const auto start = pos_;
             if (!image.empty() && consume("}")) return true;
+            if (image.empty() && declaration("link")) {
+                if (!link_scope(start)) return false;
+                continue;
+            }
+            if (image.empty() && declaration("symbols")) {
+                if (!symbol_table(start)) return false;
+                continue;
+            }
+            if (image.empty() && declaration("output")) {
+                if (!output_block(start)) return false;
+                continue;
+            }
             if (image.empty() && keyword("image")) {
                 Image begin;
                 begin.location = location(start);
@@ -1251,6 +1505,33 @@ private:
                         error(start, "duplicate image '" + begin.name + "'");
                         return false;
                     }
+                }
+                while (consume("[[")) {
+                    do {
+                        if (keyword("format")) {
+                            if (!output_format(begin.format)) return false;
+                        } else {
+                            ExpressionPtr* field = nullptr;
+                            if (keyword("entry")) field = &begin.entry;
+                            else if (keyword("flags")) field = &begin.flags;
+                            else if (keyword("base")) field = &begin.base;
+                            else if (keyword("subsystem")) field = &begin.subsystem;
+                            else { error(pos_, "unknown image attribute"); return false; }
+                            if (!expect("(")) return false;
+                            *field = expression();
+                            if (!*field || !expect(")")) return false;
+                        }
+                    } while (consume(","));
+                    if (!expect("]]")) return false;
+                }
+                using Format = Image::Format;
+                if (begin.format == Format::Text ||
+                    ((begin.entry || begin.flags) && begin.format == Format::Binary) ||
+                    (begin.entry && begin.format == Format::Coff) ||
+                    (begin.base && begin.format != Format::Pe && begin.format != Format::MachO) ||
+                    (begin.subsystem && begin.format != Format::Pe)) {
+                    error(start, "image attributes do not apply to this format");
+                    return false;
                 }
                 if (!expect("(")) return false;
                 do {
@@ -1513,6 +1794,16 @@ private:
         auto result = make(Expression::Kind::Function, start);
         result->name = std::move(name);
         const auto& fn = result->name;
+        if (output_expression_) {
+            unsigned count = 0;
+            if (fn == "align" || fn == "prefix") count = 2;
+            else if (fn == "matches") count = 1;
+            else if (fn == "checksum") count = 3;
+            if (count != 0) {
+                if (!output_arguments(result->operands, count, count)) return nullptr;
+                return result;
+            }
+        }
         if (fn == "SIZEOF_HEADERS") return result;
         if (!expect("(")) return nullptr;
         if (image_) {
@@ -1613,8 +1904,8 @@ private:
         }
         if (std::isdigit(static_cast<unsigned char>(c))) return number();
         if (c == '"') {
-            auto result = make(Expression::Kind::Symbol, start);
-            result->name = *quoted();
+            auto result = make(output_expression_ ? Expression::Kind::String : Expression::Kind::Symbol, start);
+            result->name = output_expression_ ? output_string(true) : *quoted();
             return result;
         }
         if (auto name = symbol_name()) {
@@ -1628,6 +1919,12 @@ private:
             }
             auto result = make(Expression::Kind::Symbol, start);
             result->name = std::move(*name);
+            if (output_expression_ && consume("[")) {
+                result->kind = Expression::Kind::Index;
+                auto index = expression();
+                if (!index || !expect("]")) return nullptr;
+                result->operands.push_back(std::move(index));
+            }
             return result;
         }
         error(start, "expected an expression");
@@ -1644,6 +1941,7 @@ private:
     std::size_t pos_{};
     bool failed_{};
     bool image_{};
+    bool output_expression_{};
 };
 
 // Matches `c` against the class at pattern[index], a '['; on a match,

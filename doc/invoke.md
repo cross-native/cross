@@ -1199,8 +1199,9 @@ even when an object also defines it.
 
 **Image scripts.** Scripts pass through the in-process Cross preprocessor,
 which supports `#include`, `#define`, and `#if`, with command-line definitions
-from `-D`. After preprocessing, a script containing an `image` item uses the
-image language; other scripts use the GNU language below. Diagnostics retain
+from `-D`. After preprocessing, a script containing an `image`, `output`,
+`symbols`, or `link` declaration uses the image language. Other scripts use
+the GNU language below. Diagnostics retain
 the source locations of included and expanded text. The default scripts use
 the GNU language.
 
@@ -1269,17 +1270,156 @@ alignment of its inputs; inputs that an earlier description placed do not
 count. So `.v = (TOP - size(*(.bss*))) & ~0xf;` followed by
 `[[noload]] bss { *(.bss*) };` places the section below `TOP` when its
 inputs align to at most 16 bytes. A placed section's fields are
-`IMAGE.SECTION.v`, `.p`, and `.size`; an image's `.v` and `.p` fields give
-its counters after its body. All images share symbol resolution. With
+`IMAGE.SECTION.v`, `.p`, and `.size`. An image's `.v` and `.p` fields give
+its counters after its body. Its `.start_v` and `.start_p` fields are the
+initial counters, and `.size` is the advance of its load counter. Images
+in the same layout share symbol resolution. With
 `--gc-sections`, the entry, `[[keep]]` inputs, exported script symbols and
 the inputs their expressions depend on, and `SHF_GNU_RETAIN` inputs are roots.
 
-`-o NAME=FILE` writes the loaded sections of that image from its lowest load
-address to the end of its last loaded section, with zero-filled gaps; an
-image with no loaded bytes writes an empty file. Plain `-o FILE` writes all
-images in one ELF executable, including symbols for debuggers and one
-`PT_LOAD` per image's contiguous loaded range, with virtual and physical
-addresses from the counters.
+Use `-o NAME=FILE` to write a named image or output. The default image
+format is `[[format(binary)]]`. It writes the loaded sections the image
+places, from the lowest load address to the end of the last such section.
+Gaps are zero-filled. An image with no loaded bytes writes an empty file.
+Plain `-o FILE` writes the combined ELF, including symbols for debuggers
+and the images' load segments.
+
+Put `[[format(elf)]]`, `[[format(pe)]]`, `[[format(coff)]]`, or
+`[[format(macho)]]` after an image name to select a built-in object format.
+The image still places sections in the usual way. ELF, PE, and Mach-O
+accept `entry(EXPRESSION)` for the entry address and otherwise use the
+link entry. `flags(EXPRESSION)` overrides ELF or Mach-O header flags or
+the PE/COFF file characteristics. PE also accepts `base(EXPRESSION)` and
+`subsystem(EXPRESSION)`. Its default subsystem is Windows console (3).
+Mach-O accepts `base(EXPRESSION)` for the segment containing its headers.
+An omitted base is derived from the first section address.
+
+Named ELF output is static and contains the selected image's sections and
+load segment. PE and Mach-O write fixed-address executables from statically
+linked, little-endian x86-64 or AArch64 ELF inputs. Their sections are
+placed by virtual address and must start at distinct page boundaries
+(4 KiB for PE and x86-64 Mach-O, 16 KiB for AArch64 Mach-O). The PE base
+must be aligned to 64 KiB. Both formats require an entry inside a code
+section. COFF writes an object containing the selected sections' resolved
+bytes. PE, COFF, and Mach-O use the unqualified section names, prefixed
+with `.` for PE/COFF and `__` for Mach-O. They emit no dynamic imports,
+base relocations, TLS, or symbol table.
+
+**Containers and record outputs.** An `output NAME { ... }` block assembles
+bytes in statement order. Its format defaults to binary.
+`[[format(text)]]` declares a text output, with byte encoding still given
+by its statements. Within the block, `.p` is the file offset of the
+current statement. Layout values and fields such as `payload.text.v`
+can supply addresses and sizes. For example
+
+```text
+image payload (.v = 0x80000400, .p = 0x1000) {
+    text { *(.text*) };
+}
+output cartridge {
+    u32be(0x80371240);
+    u32be(payload.text.v);
+    u32be(checksum(crc32, body, end));
+    text("DEMO\0");
+    pad(0x40);
+    mark(body);
+    sections(payload);
+    mark(end);
+}
+```
+
+- `u8(EXPR)` and `u16le`, `u16be`, `u32le`, `u32be`, `u64le`, `u64be`
+  write unsigned integers of the indicated bit width and byte order. An
+  integer outside the field's range is an error. Integer fields reserve
+  space immediately and may refer to marks later in the block.
+- `text(STRING[, LIMIT])` writes bytes from a literal or a record's
+  `name`. The optional limit truncates in bytes. Strings support `\n`,
+  `\r`, `\t`, `\0`, `\"`, and `\\`. No terminator is added.
+  `decimal(EXPR)` and `hex(EXPR[, DIGITS])` write unsigned numbers in
+  ASCII. Hexadecimal numbers use lowercase digits, an optional minimum
+  width padded with zeros, and no `0x` prefix.
+- `fill(COUNT[, BYTE])` repeats a byte. `pad(OFFSET[, BYTE])` fills up to
+  an absolute file offset. The fill byte defaults to zero. Use
+  `pad(align(.p, N))` to align the file position.
+- `mark(NAME)` saves the current file offset. An
+  `assert(EXPR, "message")` checks an expression at its position.
+- `sections(IMAGE[, "SECTION-GLOB", ...])` places the selected loaded
+  sections of an already linked image or link scope at the current file
+  offset. It starts with the lowest selected load address and preserves
+  relative load addresses, filling gaps with zero bytes. With no
+  patterns it places all loaded sections of the source. A second
+  `sections` statement appends its own range at the next byte.
+- `checksum(ALGORITHM, BEGIN, END)` in an integer field computes over
+  the half-open range of file offsets `[BEGIN, END)`. Algorithms are
+  `sum32` (byte sum modulo 2^32), `crc32` (CRC-32/ISO-HDLC as used by
+  ZIP), and `n64_6102` (CIC-6102 over a word-aligned 1 MiB range of
+  big-endian words, with CRC1 in the upper 32 bits and CRC2 in the lower
+  32). Use `u64be` for the adjacent N64 fields. Integer fields without
+  checksums are written first. Checksum fields are then evaluated in
+  script order, with the current field and any later checksum fields
+  still zero.
+
+Declare symbol records before an output uses them. For example
+
+```text
+symbols api [[from("payload"), section("payload.text"), defined,
+              name("api_*"), sort(address)]];
+output addresses [[format(text)]] {
+    records(api) {
+        hex(address, 8); text(" "); decimal(size); text(" "); text(name); text("\n");
+    }
+}
+output index {
+    u32le(api.count);
+    records(api) { u32le(address); u32le(size); u8(binding); u8(type); text(name); u8(0); }
+}
+```
+
+- `defined` is the default. `undefined` selects undefined symbols.
+  By default the source is the linked symbol table, including local
+  symbols and excluding file and section records. `[[inputs]]` reads
+  the command-line ELF object symbol tables before resolution, so an
+  undefined symbol is visible even when another object defines it.
+- `from("GLOB", ...)` matches image names, link-scope names, or
+  command-line group names with `inputs`. `section("GLOB", ...)` matches
+  the symbol's section. `name("GLOB", ...)` admits names matching a
+  pattern. `exclude("GLOB", ...)` rejects matching names. `code`
+  selects symbols in executable sections. `where(EXPR)` retains rows
+  where the expression is true. Use `matches("GLOB")` in a row
+  expression to test the symbol name.
+- `sort(name)` sorts bytewise by name. `sort(address)` sorts by
+  address with a name tie-break. Otherwise records retain symbol-table
+  order. `unique(name)` or `unique(address)` retains one row per key.
+  `prefer(EXPR)` selects the largest unsigned score for each key.
+  Equal scores keep the first row in the chosen order.
+- `gaps(FALLBACK)` requires address sorting and uniqueness. It inserts
+  an empty-name row where a nonzero-size symbol ends before the next
+  symbol, and a final row at the last symbol's end. The fallback gives
+  the final symbol's extent if its size is zero. Synthetic rows have
+  zero size, binding, and type.
+- `records(TABLE[, STRIDE]) { ... }` runs its statements for each row
+  or every STRIDE-th row, starting at index zero. The integer fields
+  are `address`, `size`, `binding`, `type`, and `index`. Binding and
+  type are the ELF symbol codes. A table supplies `.count`, `.first`,
+  and `.last` (row count and first and last address, or zero
+  addresses when empty). A mark in a record is indexed by row and is
+  referenced as `NAME[index]`. `prefix(BLOCK, LIMIT)` gives the common
+  prefix length of the current and preceding names, truncated to LIMIT
+  bytes. At the start of each BLOCK-row block it gives zero. The
+  `suffix(BLOCK, LIMIT)` statement writes the rest of the truncated name.
+
+**Link scopes.** An output-only script can reuse existing GNU layouts.
+A declaration such as `link kernel ("kernel.ld");` links the
+`kernel=FILE` inputs using that layout in its own symbol namespace. Use
+`-L` to supply GNU script include search paths. `imports(OTHER, ...)`
+takes addresses from already linked scopes as `-R` would.
+`gc_sections` enables section GC in the scope and `roots(TABLE, ...)`
+uses the selected name records as `EXTERN` roots.
+`define(NAME, EXPR)` supplies a `--defsym` value after the layout.
+Scopes are linked in declaration order in the same invocation. They
+expose their placed sections and resolved symbols to subsequent output
+and symbol declarations. Use named `-o NAME=FILE` outputs with
+scope-based scripts.
 
 **GNU linker scripts.** The accepted commands are `SECTIONS`, `MEMORY` (with
 region attributes `R`, `W`, `X`, `A`, `I`, `L`, and `!`), `PHDRS`, `ENTRY`,

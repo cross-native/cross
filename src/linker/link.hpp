@@ -266,8 +266,32 @@ private:
     void partition_image_groups();
     void copy_contents(const Placement& placement);
     bool write_contents();
-    bool write_executable();
+    struct ExecutableSymbol {
+        std::string name;
+        std::uint64_t value;
+        std::uint64_t size;
+        std::uint8_t binding;
+        std::uint8_t type;
+        std::uint8_t other;
+        std::uint16_t section;
+    };
+    std::vector<OutputSection*> emitted_sections(std::optional<std::string_view> image = {});
+    std::vector<ExecutableSymbol> executable_symbols(const std::vector<OutputSection*>& emitted,
+                                                     std::uint32_t& first_global,
+                                                     std::optional<std::string_view> image = {});
+    bool write_executable(const std::filesystem::path& path, const script::Image* image = nullptr);
     bool write_images();
+    bool run_output_script(bool linked);
+    bool write_sectioned_image(const std::filesystem::path& path, const script::Image& image);
+    bool write_native_image(const std::filesystem::path& path, const script::Image& image);
+    bool read_input_symbols(const script::SymbolTable& table,
+                            const std::function<void(const FileSymbol&, const InputSection*)>& add);
+    void import_symbols(std::unique_ptr<InputFile> file);
+    std::vector<std::pair<std::string, Link*>> imports_;
+    bool scoped_{};
+    struct OutputState;
+    OutputState* output_state_{};
+    std::optional<Value> evaluate_output(const script::Expression& expression);
     bool write_raw_image(const std::filesystem::path& path, std::optional<std::string_view> image);
     bool layout_images();
     bool check_unplaced();
