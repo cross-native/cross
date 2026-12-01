@@ -21468,11 +21468,7 @@ public:
             select_integer_arithmetic(function);
             select_storage(function);
             select_residual_scalars(function);
-            if (options_.machine_combine && !options_.debug_info && subtarget_.has_feature(Feature::Movbe) &&
-                std::ranges::any_of(hir_.types, [](const auto& type) {
-                    const auto* space = model_address_space(type.address_space);
-                    return type.byte_order || (space && space->byte_order);
-                }))
+            if (options_.machine_combine && subtarget_.has_feature(Feature::Movbe))
                 fold_byte_reversing_accesses(function);
             select_vector_literals(function);
         }
@@ -22878,15 +22874,23 @@ private:
             return (inst.opcode == Opcode::ScalarBswapl || inst.opcode == Opcode::ScalarBswapq) &&
                 !inst.defs.empty() && inst.uses.size() == 1;
         };
+        if (std::ranges::none_of(function.blocks, [&](const auto& block) {
+                return std::ranges::any_of(block.instructions, swap);
+            })) return;
         const auto live = native::unit_liveness(function, flags_storage.value + 1, phi_instruction, true);
         const auto unit = [&](machine::Register reg) { return register_unit(function, reg); };
         for (auto& block : function.blocks) {
             auto& code = block.instructions;
             std::vector<std::optional<Opcode>> replacements(code.size());
             std::vector<bool> removed(code.size());
-            std::vector<std::pair<std::size_t, std::vector<machine::Register>>> relocated_defs;
+            struct FoldedLoad {
+                std::size_t load, swap;
+                machine::Register input;
+            };
+            std::vector<FoldedLoad> folded_loads;
             const auto same_register = [&](auto left, auto right) {
-                return left.mode == right.mode && unit(left) == unit(right);
+                const auto storage = unit(left);
+                return left.mode == right.mode && storage && storage == unit(right);
             };
             native::walk_liveness(block, live.blocks[live.index(block.id)], unit, phi_instruction,
                 [&](std::size_t i, const native::LiveSet&, const native::LiveSet& after) {
@@ -22924,18 +22928,37 @@ private:
                         --load;
                     }
                     const auto opcode = swapped_move(code[load], true, output.mode.bits);
-                    if (opcode && !code[load].defs.empty() && same_register(code[load].defs.front(), input) &&
-                        (same_register(input, output) || !after.contains(input.id))) {
-                        std::vector<machine::Register> defs;
-                        for (const auto def : inst.defs)
-                            if (def.kind == machine::RegisterKind::Virtual) defs.push_back(def);
-                        relocated_defs.emplace_back(i - 1, std::move(defs));
+                    const auto input_unit = unit(input);
+                    if (opcode && input_unit && !code[load].defs.empty() &&
+                        same_register(code[load].defs.front(), input) &&
+                        (same_register(input, output) || !after.contains(*input_unit))) {
+                        const auto storage = machine::Register::physical_register(
+                            {static_cast<std::uint32_t>(*input_unit)}, input.mode);
+                        folded_loads.push_back({load, i, storage});
                         replacements[load] = opcode;
                         removed[i] = true;
                     }
                 });
-            for (auto& [i, defs] : relocated_defs)
-                code[i].defs.insert(code[i].defs.end(), defs.begin(), defs.end());
+            const auto virtual_register = [](auto reg) {
+                return reg.kind == machine::RegisterKind::Virtual;
+            };
+            for (const auto& [load, swap, input] : folded_loads) {
+                // The load now writes the swapped image. A source variable bound
+                // to the former load result must not be described by this register.
+                auto& access = code[load];
+                access.defs.front() = input;
+                std::erase_if(access.defs, virtual_register);
+                access.debug_definition.reset();
+                auto& result = code[swap - 1];
+                if (load != swap - 1) {
+                    for (auto& use : result.uses)
+                        if (same_register(use, input)) use = input;
+                    std::erase_if(result.defs, virtual_register);
+                }
+                for (const auto def : code[swap].defs)
+                    if (virtual_register(def)) result.defs.push_back(def);
+                result.debug_definition = code[swap].debug_definition;
+            }
             for (std::size_t i = 0; i < code.size(); ++i)
                 if (replacements[i]) code[i].opcode = *replacements[i];
             std::size_t index = 0;

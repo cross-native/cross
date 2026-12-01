@@ -3365,14 +3365,17 @@ private:
         std::string name, const ModelProperties& properties, unsigned line) {
         if (!known_properties(properties, {"bits", "base", "base_object", "byte_order"}))
             return std::nullopt;
-        const auto bits = unsigned_property(properties, "bits");
-        if (!bits || (*bits != 8 && *bits != 16 && *bits != 32 && *bits != 64)) {
-            fail(line, "address_space requires a stored width of 8, 16, 32, or 64 bits");
+        const auto width = properties.find("bits");
+        const auto* bits = width == properties.end() ? nullptr : &width->second.value;
+        if (!bits || bits->kind != ModelValue::Kind::Integer || bits->negative ||
+            (bits->integer != 8 && bits->integer != 16 && bits->integer != 32 && bits->integer != 64)) {
+            fail(bits ? width->second.line : line,
+                 "address_space '" + name + "' requires a stored width of 8, 16, 32, or 64 bits");
             return std::nullopt;
         }
         AddressSpaceEntry result;
         result.canonical_name = std::move(name);
-        result.pointer_bits = *bits;
+        result.pointer_bits = static_cast<unsigned>(bits->integer);
         result.readable = result.writable = result.executable = true;
         result.abi_transport = result.native_lowering = true;
         if (const auto base = properties.find("base"); base != properties.end()) {

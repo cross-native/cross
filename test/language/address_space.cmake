@@ -54,3 +54,16 @@ check(runtime_base [=[
 typedef u32 [[address_space("bank")]] *Near;
 global Near p = (Near)(u32 *)0x11000uptr;
 ]=] "pointer distance is not representable")
+
+file(WRITE "${OUTPUT}/width.x" "global i32 entry() { return 0; }\n")
+foreach(width 24 -8 "\"32\"")
+    file(WRITE "${OUTPUT}/width.xm"
+        "address_space \"wrong_width\" { bits = ${width}; base = 0; }\n")
+    execute_process(COMMAND "${CC}" -S -target x86_64-unknown-linux-gnu
+        "--model=${OUTPUT}/width.xm" "${OUTPUT}/width.x" -o "${OUTPUT}/width.s"
+        RESULT_VARIABLE status ERROR_VARIABLE error)
+    if(status EQUAL 0 OR NOT error MATCHES
+        "address_space 'wrong_width' requires a stored width of 8, 16, 32, or 64 bits")
+        message(FATAL_ERROR "unexpected diagnostic for width ${width}\n${error}")
+    endif()
+endforeach()

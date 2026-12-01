@@ -1092,6 +1092,7 @@ address space:
   container, and nested record or array member whose type declares no order
   of its own, and bit-fields are allocated as the target's ABI for that byte
   order allocates them (most significant bit first for big-endian ABIs).
+  Bit-fields whose effective byte orders differ cannot share a byte.
   Member offsets and sizes do not change. An enumeration member inherits
   the order for its underlying integer representation. Pointer members
   take their representation from their address space. Vectors retain
