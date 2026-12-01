@@ -897,7 +897,11 @@ bool update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
             continue;
         }
         const auto& old = seed.slots[match[i]];
-        if (slot.selector != old.selector) report_change(report, "renamed", "renamed", &old, &slot);
+        if (slot.selector != old.selector) {
+            // A seed's literal selector for the same section is a spelling change.
+            if (old.selector == slot.link_selector) report_change(report, "respelled", "source", &old, &slot);
+            else report_change(report, "renamed", "renamed", &old, &slot);
+        }
         if (slot.size != old.size) report_change(report, "resized", "size", &old, &slot);
         if (slot.offset != old.offset) {
             const auto reason = moved_for_profile[i] ? "profile" :

@@ -1200,8 +1200,10 @@ it. The link fails if linker-generated thunks overrun a reserved slot.
 
 The fragment reports total padding in bytes. `--section-order-report=FILE`
 writes a tab-separated report with the old and new section selectors,
-output-relative offsets, sizes, and reasons for changes. It also reports
-the number of clusters, occupied bytes, and padding bytes per range.
+output-relative offsets, sizes, and reasons for changes. A seed's
+literal selector that the new fragment writes as a source selector for the
+same section is reported as `respelled` rather than `renamed`. The report
+also gives the number of clusters, occupied bytes, and padding bytes per range.
 Padding includes ordinary alignment, reserved space, and holes left by
 edits. The initial generation has no old offsets or sizes to compare.
 

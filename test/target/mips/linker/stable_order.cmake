@@ -80,6 +80,24 @@ if(churn MATCHES "\n(moved|added|removed|renamed|resized)\t")
     message(FATAL_ERROR "identical inputs churned after adopting the new seed: ${churn}")
 endif()
 
+# A seed that spells the same sections with literal selectors keeps every
+# slot and reports only the respelling.
+file(READ "${out}/seed.order" literal)
+foreach(name start kept old follower grow other)
+    string(REPLACE "source(\\\"${name}\\\")" ".text.${name}" literal "${literal}")
+    string(REPLACE "source(\"${name}\")" ".text.${name}" literal "${literal}")
+endforeach()
+file(WRITE "${out}/literal.order" "${literal}")
+stable_link(respelled original original "--section-order-seed=${out}/literal.order")
+expect_symbols("respelled seed" "${out}/respelled.elf" start=80004000 kept=80004010 old=80004020
+               follower=80004030 grow=80004040 other=80004070)
+file(READ "${out}/respelled.tsv" churn)
+expect("stable respelling" "${churn}"
+       "respelled\tsource\t16\t16\t[^\t]*text\\.kept[^\t]*\t16\t16\t[^\t]*source[^\t]*kept")
+if(churn MATCHES "\n(moved|added|removed|renamed|resized)\t")
+    message(FATAL_ERROR "a respelled seed churned: ${churn}")
+endif()
+
 stable_link(retuned edit retuned "--section-order-seed=${out}/edit.order")
 expect_symbols("stable profile change" "${out}/retuned.elf" follower=80004080 other=80004070)
 file(READ "${out}/retuned.tsv" churn)
