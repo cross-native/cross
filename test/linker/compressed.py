@@ -44,10 +44,10 @@ for options in ([], ["-r"]):
 # Change the compression header only, keeping the same payload and size.
 run(copy, "--dump-section=.debug_info=stream", "compressed.o")
 data = bytearray((out / "stream").read_bytes())
-for name, expected in [("checksum", b"invalid zlib"), ("algorithm", b"ELFCOMPRESS_ZSTD")]:
+for name, expected in [("checksum", b"invalid zlib"), ("algorithm", b"unknown ELF compression type")]:
     damaged = data.copy()
     if name == "algorithm":
-        damaged[0] = 2
+        damaged[0] = 3
     else:
         damaged[-1] ^= 1
     obj = (out / "compressed.o").read_bytes()

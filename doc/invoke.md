@@ -1751,9 +1751,9 @@ static executable script supplies `__rela_iplt_start` and `__rela_iplt_end`
 when referenced. Static PIE exposes the records through `DT_JMPREL`.
 
 **Compressed debug sections.** For `SHF_COMPRESSED` input, `ld` expands
-an `ELFCOMPRESS_ZLIB` section to its original size and alignment before
-applying relocations. Both final and partial links write it uncompressed.
-`ELFCOMPRESS_ZSTD` inputs require decompression before linking.
+`ELFCOMPRESS_ZLIB` and `ELFCOMPRESS_ZSTD` sections to their original size
+and alignment before applying relocations. Both final and partial links
+write them uncompressed. Zstandard frames use dictionary-free compression.
 
 **Unwind tables.** The input sections of the `.eh_frame` output section are
 edited as GNU ld edits them: an FDE whose function is in a removed section

@@ -116,6 +116,7 @@ add_library(cross_linker
     src/linker/aarch64_tls.cpp
     src/linker/properties.cpp
     src/linker/inflate.cpp
+    src/linker/zstd.cpp
     src/linker/dynamic.cpp
     src/linker/eh_frame.cpp
     src/linker/input.cpp
@@ -13190,6 +13191,11 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/native/merge_strings_sections.cmake")
     set_tests_properties(cross_merge_strings_sections PROPERTIES
         LABELS "check.compile;arch.mips;arch.x86_64;backend.native;feature.object")
+    add_test(NAME cross_x86_64_linker_zstd
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/zstd.py"
+                $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/x86_64-zstd")
+    set_tests_properties(cross_x86_64_linker_zstd PROPERTIES
+        LABELS "check.runtime;arch.x86_64;feature.linker;feature.debug")
     foreach(arch x86_64 aarch64)
         add_test(NAME cross_${arch}_linker_compressed
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/compressed.py"
