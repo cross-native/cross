@@ -1084,13 +1084,17 @@ address space:
 
 - A load through such a type converts the stored bytes to an ordinary value of
   the unqualified type, and a store converts back; both remain single accesses
-  for volatility, atomicity, and effective type. `bool` and 8-bit types have
-  no order.
+  for volatility, atomicity, and effective type. On a `bool` or 8-bit
+  integer typedef the attribute has no effect. A typedef of an enumeration
+  or vector does not accept the attribute.
 - On a record or union, the order applies to every scalar member, bit-field
   container, and nested record or array member whose type declares no order
   of its own, and bit-fields are allocated as the target's ABI for that byte
   order allocates them (most significant bit first for big-endian ABIs).
-  Member offsets and sizes do not change.
+  Member offsets and sizes do not change. An enumeration member inherits
+  the order for its underlying integer representation. Pointer members
+  take their representation from their address space. Vectors retain
+  their target layout.
 - A pointer to a type in one order is not a pointer to the type in another
   order, and taking the address of a scalar member of an ordered record yields
   a pointer to the member's ordered type. An explicit cast between such

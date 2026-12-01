@@ -3,6 +3,7 @@
 #pragma once
 
 #include "common/builtin_type.hpp"
+#include "common/byte_order.hpp"
 #include "common/pointer_join.hpp"
 #include "common/continuation_query.hpp"
 
@@ -114,6 +115,7 @@ struct Type {
     // Accesses through this type may alias incompatible effective types. Like
     // an alias, the attribute does not make a distinct type.
     bool may_alias{};
+    std::optional<ByteOrder> byte_order;
     // Only pointer types carry an address-space number. Zero is the ordinary
     // generic address space; the source location supports target diagnostics.
     std::uint32_t address_space{};
@@ -670,6 +672,7 @@ struct RecordMemberDecl {
 };
 
 struct RecordDecl {
+    std::optional<ByteOrder> byte_order;
     SourceLocation location;
     std::string name;
     bool is_union{};
@@ -695,6 +698,8 @@ struct RecordDecl {
 };
 
 TypePtr record_type(const RecordDecl& declaration);
+bool byte_order_scalar(const Type& type);
+TypePtr inherit_byte_order(const TypePtr& type, std::optional<ByteOrder> order);
 TypePtr enum_type(const EnumDecl& declaration);
 
 struct GlobalLabelDecl {
@@ -717,7 +722,7 @@ struct EvaluationLimits {
     std::uint64_t opportunistic_steps{100000};
 };
 
-enum class EvaluationByteOrder { Little, Big };
+using EvaluationByteOrder = ByteOrder;
 
 struct EvaluationLayout {
     EvaluationByteOrder byte_order{EvaluationByteOrder::Little};
@@ -1126,6 +1131,9 @@ MemberLookup find_embedded_type(const Program& program, const TypePtr& outer,
 // The record that holds the member `lookup` found from an object of type
 // `owner`, qualified by the owner and by each embedded member on the way.
 TypePtr member_lookup_owner(const TypePtr& owner, const MemberLookup& lookup);
+TypePtr member_storage_type(const Program& program, const TypePtr& type,
+                            std::optional<ByteOrder> order);
+std::optional<ByteOrder> record_byte_order(const RecordDecl& record, const TypePtr& view);
 // A pointer conversion between a record and a type embedded in it: `path`
 // leads from the outer record to the embedded member, and `downward` marks
 // the explicit conversion from the embedded type back to the outer record.

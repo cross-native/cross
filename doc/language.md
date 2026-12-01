@@ -218,6 +218,28 @@ global u32 set_entry() {
 }
 ```
 
+### Byte order
+
+Use `[[byte_order("big")]]` or `[[byte_order("little")]]` to describe the
+in-memory representation of integers, floating-point numbers, and records.
+Loads and stores convert between that representation and ordinary values.
+An ordered record supplies its order to fields that have no order of their
+own. A pointer to one of its ordered fields carries the field's storage order.
+
+```x
+typedef u32 network_word [[byte_order("big")]];
+
+struct header [[byte_order("big")]] {
+    u32 length;
+    u16 kind;
+};
+
+u32 payload_length(in const struct header *packet) {
+    const network_word *length = &packet->length;
+    return *length;
+}
+```
+
 ## Declarations and linkage
 
 At file and namespace scope, a declaration without an initializer or body

@@ -73,6 +73,7 @@ constexpr unsigned at_call_column = 0x57;
 constexpr unsigned at_call_file = 0x58;
 constexpr unsigned at_call_line = 0x59;
 constexpr unsigned at_data_bit_offset = 0x6b;
+constexpr unsigned at_endianity = 0x65;
 constexpr unsigned at_linkage_name = 0x6e;
 constexpr unsigned at_gnu_vector = 0x2107;
 
@@ -417,6 +418,7 @@ private:
             key = "b" + std::to_string(static_cast<unsigned>(type.builtin)) + ':' +
                   type.nominal_name + ':' +
                   std::to_string(reinterpret_cast<std::uintptr_t>(type.nominal_identity.get()));
+            if (type.byte_order) key += *type.byte_order == ByteOrder::Big ? ":big" : ":little";
             break;
         case hir::Type::Kind::Pointer:
             key = "p" + std::to_string(type.pointee->value);
@@ -509,6 +511,9 @@ private:
         die.attributes.push_back({dw::at_encoding, dw::form_data1,
                                   "\t.byte " + std::to_string(encoding) + '\n'});
         die.attributes.push_back({dw::at_byte_size, dw::form_udata, udata(size(id))});
+        if (const auto order = module_.type(id).byte_order)
+            die.attributes.push_back({dw::at_endianity, dw::form_data1,
+                                      *order == ByteOrder::Big ? "\t.byte 1\n" : "\t.byte 2\n"});
     }
 
     std::vector<std::string> enumeration(Die& die, const hir::Type& type,

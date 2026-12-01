@@ -110,6 +110,7 @@ struct Type {
     // like the type without it.
     bool may_alias{};
     std::uint32_t address_space{};
+    std::optional<ByteOrder> byte_order;
     // Alignment requested by a typedef's `aligned`, or zero. It distinguishes
     // object layouts; values convert like the type without it.
     unsigned alignment{};
@@ -148,6 +149,7 @@ struct PromotedMember {
 };
 
 struct Record {
+    std::optional<ByteOrder> byte_order;
     RecordId id;
     NominalTypeKey source_key;
     SourceLocation location;
@@ -393,6 +395,7 @@ public:
     [[nodiscard]] TypeId without_alignment(TypeId type);
     // The type with may_alias removed at every pointer and element level.
     [[nodiscard]] TypeId without_may_alias(TypeId type);
+    TypeId with_byte_order(TypeId id, std::optional<ByteOrder> order);
     [[nodiscard]] TypeId unqualified(TypeId type);
     [[nodiscard]] TypeId add_qualifiers(TypeId type, bool is_const,
                                         bool is_volatile, bool may_alias = false);
@@ -471,6 +474,7 @@ public:
     std::unordered_map<const FunctionDecl*, FunctionId> function_ids;
     std::unordered_map<const ObjectDecl*, ObjectId> object_ids;
     std::unordered_map<NominalTypeKey, RecordId, NominalTypeKeyHash> record_ids;
+    std::array<std::unordered_map<NominalTypeKey, RecordId, NominalTypeKeyHash>, 2> ordered_record_ids;
     // Set before code generation publishes this module to workers.
     std::shared_ptr<std::recursive_mutex> alias_cache_mutex;
     // record_sharing's state: the records whose members hold each record,

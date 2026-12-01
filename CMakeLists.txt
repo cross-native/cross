@@ -18834,3 +18834,55 @@ if(BUILD_TESTING)
                      ENVIRONMENT "CROSS_TEST_LD=$<TARGET_FILE:cross_ld>")
     endif()
 endif()
+
+if(BUILD_TESTING)
+    add_test(NAME cross_byte_order_diagnostics
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/byte-order-diagnostics
+            -P "${CMAKE_SOURCE_DIR}/test/language/byte_order.cmake")
+    set_tests_properties(cross_byte_order_diagnostics PROPERTIES
+        LABELS "check.compile;diagnostics;arch.x86_64;feature.byte_order")
+    foreach(byte_order_movbe movbe no-movbe)
+        add_test(NAME cross_byte_order_x86_64_${byte_order_movbe}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/byte_order.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/byte-order-${byte_order_movbe}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-O2;-m${byte_order_movbe}"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_byte_order_x86_64_${byte_order_movbe} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;feature.byte_order")
+    endforeach()
+    add_test(NAME cross_byte_order_aarch64
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/byte_order.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/byte-order-aarch64
+            -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+    set_tests_properties(cross_byte_order_aarch64 PROPERTIES
+        LABELS "check.runtime;arch.aarch64;backend.native;feature.byte_order"
+        SKIP_REGULAR_EXPRESSION "skipping:")
+    foreach(byte_order_cpu vr4300 mips32r2)
+        if(byte_order_cpu STREQUAL "vr4300")
+            set(byte_order_endian b)
+            set(byte_order_label big)
+            set(byte_order_qemu_cpu R4000)
+        else()
+            set(byte_order_endian l)
+            set(byte_order_label little)
+            set(byte_order_qemu_cpu MIPS64R2-generic)
+        endif()
+        add_test(NAME cross_byte_order_mips_${byte_order_cpu}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/byte_order.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/byte-order-${byte_order_cpu}
+                -DMIPS_SINGLE_CASE=ON -DMIPS_CPUS=${byte_order_cpu}
+                -DMIPS_ENDIANS=${byte_order_endian} -DQEMU_CPU=${byte_order_qemu_cpu} -DEXPECTED=P
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_byte_order_mips_${byte_order_cpu} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.byte_order;isa.${byte_order_cpu};endian.${byte_order_label}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+endif()

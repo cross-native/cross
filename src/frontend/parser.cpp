@@ -3762,13 +3762,15 @@ EvaluationTask<TypePtr> Parser::parse_type_async(bool record_specifiers,
                     std::vector<Attribute> remaining;
                     std::size_t position = 0;
                     for (auto& attribute : *declaration_attributes) {
-                        if (attribute.name != "packed" && attribute.name != "aligned") {
+                        if (attribute.name != "packed" && attribute.name != "aligned" &&
+                            attribute.name != "byte_order") {
                             remaining.push_back(std::move(attribute));
                             continue;
                         }
-                        const bool entity_owner = attributes->context == SpecifierAttributes::Context::Member ||
+                        const bool entity_owner = attribute.name != "byte_order" &&
+                            (attributes->context == SpecifierAttributes::Context::Member ||
                             (attribute.name == "aligned" &&
-                             attributes->context != SpecifierAttributes::Context::Parameter);
+                             attributes->context != SpecifierAttributes::Context::Parameter));
                         if (entity_owner)
                             attributes->candidates.push_back({std::move(attribute), position});
                         else declaration.attributes.push_back(std::move(attribute));
@@ -3779,6 +3781,7 @@ EvaluationTask<TypePtr> Parser::parse_type_async(bool record_specifiers,
                 declaration.attributes.insert(declaration.attributes.end(),
                     std::make_move_iterator(record_attributes.begin()),
                     std::make_move_iterator(record_attributes.end()));
+                apply_record_byte_order(declaration);
                 if (!name) {
                     declaration.nominal_identity = new_nominal_identity(location);
                     if (const auto end = brace_group_end(index_))
@@ -5054,6 +5057,26 @@ EvaluationTask<void> Parser::parse_typedef_async(std::string name_space,
     if (consume_semicolon) (co_await expect_async(";", "after typedef declaration"));
 }
 
+std::optional<ByteOrder> Parser::parse_byte_order(const Attribute& attribute) {
+    if (attribute.arguments.size() == 1) {
+        const auto argument = decode_string_literal(attribute.arguments.front());
+        if (argument == "big") return ByteOrder::Big;
+        if (argument == "little") return ByteOrder::Little;
+    }
+    diagnostics_.error(attribute.location, "byte_order requires one string, \"big\" or \"little\"");
+    return std::nullopt;
+}
+
+void Parser::apply_record_byte_order(RecordDecl& declaration) {
+    for (const auto& attribute : declaration.attributes) {
+        if (attribute.name != "byte_order") continue;
+        if (declaration.byte_order)
+            diagnostics_.error(attribute.location, "duplicate byte_order type qualifier");
+        else
+            declaration.byte_order = parse_byte_order(attribute);
+    }
+}
+
 AliasDefinitionPtr Parser::register_typedef(SourceLocation location, std::string name, TypePtr type,
                               const std::vector<Attribute>& attributes) {
     apply_callable_attributes(type, attributes);
@@ -5061,11 +5084,24 @@ AliasDefinitionPtr Parser::register_typedef(SourceLocation location, std::string
     for (const auto& attribute : attributes) {
         if (attribute.name != "aligned" && attribute.name != "abi" &&
             attribute.name != "clobber" && attribute.name != "stack_cleanup" &&
-            attribute.name != "may_alias" && !is_vector_type_attribute(attribute.name))
+            attribute.name != "may_alias" && attribute.name != "byte_order" &&
+            !is_vector_type_attribute(attribute.name))
             type_error(type, attribute.location,
                 "attribute '" + attribute.name + "' is not valid on a typedef");
         if (attribute.name == "may_alias" || is_vector_type_attribute(attribute.name))
             apply_type_attribute(type, attribute);
+    }
+    for (const auto& attribute : attributes) {
+        if (attribute.name != "byte_order") continue;
+        if (type->kind != Type::Kind::Builtin || !type->nominal_key().empty() ||
+            (!is_integer(type) && !is_floating(type))) {
+            type_error(type, attribute.location, "byte_order requires an integer or floating typedef");
+        } else if (const auto order = parse_byte_order(attribute); order && byte_order_scalar(*type)) {
+            if (type->byte_order)
+                type_error(type, attribute.location, "duplicate byte_order type qualifier");
+            else
+                type->byte_order = order;
+        }
     }
     // Alignment applies to the declared type, after any vector construction.
     for (const auto& attribute : attributes)
@@ -5592,11 +5628,11 @@ void Parser::apply_region_attributes(std::vector<Attribute>& attributes, const R
         case RegionSubject::Typedef:
             if (among({"abi", "clobber", "stack_cleanup"})) return target.callable != nullptr;
             return among({"aligned", "may_alias", "atomic", "address_space", "vector_size",
-                          "ext_vector_type", "scalable_vector"});
+                          "byte_order", "ext_vector_type", "scalable_vector"});
         case RegionSubject::Record:
             if (!target.definition) return false;
             if (name == "exhaustive") return !target.is_union;
-            return among({"packed", "aligned", "may_alias"});
+            return among({"packed", "aligned", "may_alias", "byte_order"});
         case RegionSubject::Enumeration:
             return name == "underlying";
         }
@@ -6603,6 +6639,10 @@ EvaluationTask<void> Parser::parse_record_declaration_async(
     declaration.name = *name;
     declaration.is_union = is_union;
     declaration.attributes = std::move(attributes);
+    if ((co_await current_async()).is("{")) apply_record_byte_order(declaration);
+    else for (const auto& attribute : declaration.attributes)
+        if (attribute.name == "byte_order")
+            diagnostics_.error(attribute.location, "byte_order requires a record or union definition");
     remember_tag_binding(name_index, written_name, record_type(declaration), true);
     if ((co_await current_async()).is("{"))
         if (const auto end = brace_group_end(index_))

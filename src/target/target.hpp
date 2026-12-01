@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "common/byte_order.hpp"
+
 #include "common/builtin_type.hpp"
 #include "common/options.hpp"
 #include "common/code_address.hpp"
@@ -700,7 +702,6 @@ struct AddressSpaceEntry {
     bool native_lowering{};
 };
 
-enum class ByteOrder { Little, Big };
 enum class BitFieldOrder { LeastSignificantFirst, MostSignificantFirst };
 
 // Target storage facts used before instruction selection. Pointer width comes

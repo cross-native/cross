@@ -1065,6 +1065,10 @@ follows:
 - `P` followed by the pointee spells a pointer, as in `PKu8` for
   `const u8 *`. A pointer into address space `N` other than 0 is `PU`, `N`,
   `_`, and the pointee.
+- `Eb_` or `El_` followed by the underlying type spells a big- or
+  little-endian type qualifier. A record definition with a byte order keeps
+  its nominal spelling. A distinct view that inherits its order from a
+  containing record prefixes that nominal spelling with the qualifier.
 - `A`, the element count, `_`, and the element spell an array, as in
   `A4_u32`; `A*_` starts an array of unknown length.
 - `Dv`, the lane count, `_`, and the element spell a vector, as in

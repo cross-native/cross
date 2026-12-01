@@ -1894,8 +1894,10 @@ private:
         case 128: storage = BuiltinType::U128; break;
         default: break;
         }
-        return hir_.add_qualifiers(*hir_.builtin(storage), false,
-                                   source.is_volatile);
+        const auto order = source.byte_order;
+        const auto is_volatile = source.is_volatile;
+        const auto type = hir_.with_byte_order(*hir_.builtin(storage), order);
+        return hir_.add_qualifiers(type, false, is_volatile);
     }
 
     ContinuationTask<std::optional<DesignatorAddress>> lower_designator_address_async(
@@ -2398,6 +2400,62 @@ private:
         return lower_atomic_lvalue_async(expression).run();
     }
 
+    bool reverses_bytes(hir::TypeId type) const {
+        const auto order = hir_.type(type).byte_order;
+        return hir_.type(type).kind == hir::Type::Kind::Builtin &&
+            order && *order != target_.data_layout.byte_order;
+    }
+
+    ValueId value_view(ValueId source, hir::TypeId type, SourceLocation location) {
+        if (current_.values[source.value].type == type) return source;
+        const auto value = add_value(ValueKind::Cast, type, location);
+        current_.values[value.value].cast = CastOperation::Reinterpret;
+        current_.values[value.value].operands = {source};
+        return value;
+    }
+
+    ValueId bitwise_origin(ValueId source) const {
+        for (;;) {
+            const auto& value = current_.values[source.value];
+            if (value.kind != ValueKind::Cast || value.cast != CastOperation::Reinterpret)
+                return source;
+            const auto from = value.operands.front();
+            if (type_bits(hir_, current_.values[from.value].type) != type_bits(hir_, value.type))
+                return source;
+            source = from;
+        }
+    }
+
+    std::optional<ValueId> unswapped(ValueId source) const {
+        const auto& value = current_.values[bitwise_origin(source).value];
+        if (value.kind == ValueKind::Intrinsic && value.intrinsic == IntrinsicOperation::Bswap)
+            return value.operands.front();
+        return std::nullopt;
+    }
+
+    ValueId storage_order(ValueId source, hir::TypeId type, SourceLocation location) {
+        if (!reverses_bytes(type)) return source;
+        if (const auto previous = unswapped(source))
+            return value_view(*previous, type, location);
+        BuiltinType carrier;
+        switch (type_bits(hir_, type)) {
+        case 16: carrier = BuiltinType::U16; break;
+        case 32: carrier = BuiltinType::U32; break;
+        case 64: carrier = BuiltinType::U64; break;
+        case 128: carrier = BuiltinType::U128; break;
+        default:
+            diagnostics_.error(location, "target cannot reverse this scalar storage width");
+            failed_ = true;
+            return source;
+        }
+        const auto image = *hir_.builtin(carrier);
+        source = value_view(source, image, location);
+        const auto value = add_value(ValueKind::Intrinsic, image, location);
+        current_.values[value.value].intrinsic = IntrinsicOperation::Bswap;
+        current_.values[value.value].operands = {source};
+        return value_view(value, type, location);
+    }
+
     ValueId atomic_operation(AtomicOperation operation, hir::TypeId type,
                              std::vector<ValueId> operands,
                              MemoryOrder order, SourceLocation location,
@@ -2422,6 +2480,12 @@ private:
                 }
             }
         }
+        const auto value_index = operation == AtomicOperation::CompareExchange ? 2U : 1U;
+        if (operation == AtomicOperation::Store || operation == AtomicOperation::Exchange ||
+            operation == AtomicOperation::CompareExchange) {
+            const auto stored_type = current_.values[operands[value_index].value].type;
+            operands[value_index] = storage_order(operands[value_index], stored_type, location);
+        }
         const auto value = add_effectful(ValueKind::Atomic, type, location);
         auto& atomic = current_.values[value.value];
         atomic.atomic = operation;
@@ -2429,7 +2493,8 @@ private:
         atomic.failure_order = failure;
         atomic.operands = std::move(operands);
         atomic.is_volatile_access = is_volatile;
-        return value;
+        return operation == AtomicOperation::Load || operation == AtomicOperation::Exchange
+            ? storage_order(value, type, location) : value;
     }
 
     ValueId load_slot(const LocalBinding& binding, SourceLocation location) {
@@ -2447,7 +2512,7 @@ private:
         current_.values[value.value].type_classes = lvalue_classes(binding.type);
         current_.values[value.value].is_volatile_access =
             current_.slots[binding.slot.value].is_volatile;
-        return value;
+        return storage_order(value, binding.type, location);
     }
 
     ValueId store_slot(const LocalBinding& binding, ValueId source,
@@ -2462,6 +2527,7 @@ private:
                 hir_.type(binding.type).is_volatile);
         }
         source = assignment_cast(source, binding.type, location);
+        source = storage_order(source, binding.type, location);
         const auto value = add_effectful(ValueKind::Store,
                                          *hir_.builtin(BuiltinType::Void), location);
         auto& store = current_.values[value.value];
@@ -2492,7 +2558,7 @@ private:
         load.object = object.id;
         load.type_classes = lvalue_classes(object.type);
         load.is_volatile_access = hir_.type(object.type).is_volatile;
-        return value;
+        return storage_order(value, object.type, location);
     }
 
     ValueId store_global(const hir::Object& object, ValueId source,
@@ -2509,6 +2575,7 @@ private:
                 hir_.type(object.type).is_volatile);
         }
         source = assignment_cast(source, object.type, location);
+        source = storage_order(source, object.type, location);
         const auto value = add_effectful(ValueKind::GlobalStore,
                                          *hir_.builtin(BuiltinType::Void), location);
         auto& store = current_.values[value.value];
@@ -2552,7 +2619,7 @@ private:
         load.operands = {base, index};
         load.type_classes = lvalue_classes(*pointer.pointee, base);
         load.is_volatile_access = hir_.type(*pointer.pointee).is_volatile;
-        return value;
+        return storage_order(value, *pointer.pointee, location);
     }
 
     // `path`: the record or union whose object the source lvalue accesses
@@ -2600,7 +2667,7 @@ private:
         load.access_offset = path.offset;
         load.is_volatile_access = hir_.type(*pointer.pointee).is_volatile;
         load.memory_alignment = pointee_alignment(*pointer.pointee, alignment);
-        return value;
+        return storage_order(value, *pointer.pointee, location);
     }
 
     std::optional<ValueId> store_pointer(ValueId address, ValueId source,
@@ -2624,6 +2691,7 @@ private:
                 MemoryOrder::SeqCst, is_volatile);
         }
         source = assignment_cast(source, *pointer.pointee, location);
+        source = storage_order(source, *pointer.pointee, location);
         const auto value = add_effectful(ValueKind::PointerStore,
                                          *hir_.builtin(BuiltinType::Void), location);
         auto& store = current_.values[value.value];
@@ -3322,7 +3390,6 @@ private:
         enum class Kind : std::uint8_t { Zero, Constant, Runtime };
         std::vector<Kind> kinds(size, Kind::Zero);
         std::vector<std::uint8_t> image(size);
-        const bool little = target_.data_layout.byte_order == ByteOrder::Little;
         // The bytes an entry stores, a bit-field's within its carrier.
         struct Constant {
             std::size_t item;
@@ -3333,7 +3400,9 @@ private:
         const auto mark = [&](std::uint64_t from, std::uint64_t length, Kind kind) {
             for (auto at = from; at < std::min(size, from + length); ++at) kinds[at] = kind;
         };
-        const auto encoded = [&](UInt128 value, unsigned bytes) {
+        const auto encoded = [&](UInt128 value, unsigned bytes, hir::TypeId type) {
+            const bool little = hir_.type(type).byte_order.value_or(target_.data_layout.byte_order) ==
+                ByteOrder::Little;
             std::vector<std::uint8_t> result(bytes);
             for (unsigned index = 0; index < bytes; ++index)
                 result[little ? index : bytes - 1U - index] =
@@ -3384,7 +3453,7 @@ private:
                 const auto carrier = type_bits(hir_, item.type) / 8U;
                 if (!value || carrier == 0 || carrier > 8 || item.offset + carrier > size) continue;
                 const auto field = shift_left(mask_to(*value, *item.bit_width), item.bit_offset);
-                constants.push_back({index, item.offset, encoded(field, carrier)});
+                constants.push_back({index, item.offset, encoded(field, carrier, item.type)});
                 continue;
             }
             const auto value_size = type.kind == hir::Type::Kind::Builtin &&
@@ -3394,12 +3463,13 @@ private:
             if (value && value_size <= 8) {
                 mark(item.offset, value_size, Kind::Constant);
                 constants.push_back({index, item.offset,
-                                     encoded(*value, static_cast<unsigned>(value_size))});
+                                     encoded(*value, static_cast<unsigned>(value_size), item.type)});
             } else {
                 mark(item.offset, value_size, Kind::Runtime);
             }
         }
 
+        const bool little = target_.data_layout.byte_order == ByteOrder::Little;
         const auto units = plan_memory_units(size, std::nullopt, alignment, subtarget_, options_,
                                              MemoryUnitUse::Initializer);
         std::vector<bool> stored(units.size());
@@ -3631,6 +3701,7 @@ private:
                 hir_.type(destination.type).is_volatile);
             return;
         }
+        value = storage_order(value, destination.type, item.expression->location);
         const auto operation = add_effectful(
             ValueKind::PointerStore,
             *hir_.builtin(BuiltinType::Void),
@@ -4515,6 +4586,7 @@ private:
                        to.kind != hir::Type::Kind::Function;
             }
             immediate = false;
+            if (from.byte_order != to.byte_order) return false;
             if (from.kind == hir::Type::Kind::Pointer &&
                 to.kind == hir::Type::Kind::Pointer && from.pointee && to.pointee) {
                 if (from.address_space != to.address_space) return false;
@@ -5586,6 +5658,21 @@ private:
             expression.text != "*" && expression.text != "/" && !comparison) {
             co_return std::nullopt;
         }
+        if ((expression.text == "==" || expression.text == "!=") && integer_type(hir_, *common) &&
+            options_.tree_ccp) {
+            const auto fold_ordered_comparison = [&](hir::TypeId source_type, ValueId& loaded, ValueId& other) {
+                if (!reverses_bytes(source_type)) return;
+                const auto original = unswapped(loaded);
+                const auto& literal = current_.values[bitwise_origin(other).value];
+                if (!original || literal.kind != ValueKind::ConstantInteger) return;
+                const auto bits = type_bits(hir_, *common);
+                const auto native = byte_swap({literal.integer, literal.integer_high}, bits);
+                loaded = value_view(*original, *common, expression.location);
+                other = constant(native, *common, expression.location);
+            };
+            fold_ordered_comparison(*left_type, *left, *right);
+            fold_ordered_comparison(*right_type, *right, *left);
+        }
         const auto result_type = comparison && vector_type(hir_, *common)
                                      ? *vector_mask_type(*common)
                                  : comparison
@@ -5809,7 +5896,7 @@ private:
         if (!common) return std::nullopt;
         const auto operation = compound_operation(spelling, *common, location);
         if (!operation) return std::nullopt;
-        if (floating_type(hir_, type) ||
+        if (reverses_bytes(type) || floating_type(hir_, type) ||
             type_bits(hir_, type) > subtarget_.integer_register_bits() ||
             !representation_compatible(hir_, type, *common)) {
             // Arithmetic that the target cannot do in a primitive update runs
@@ -6475,7 +6562,8 @@ private:
             co_return std::nullopt;
         }
         if (operation != AtomicOperation::Exchange &&
-            type_bits(hir_, value_type) > subtarget_.integer_register_bits()) {
+            (reverses_bytes(value_type) ||
+             type_bits(hir_, value_type) > subtarget_.integer_register_bits())) {
             const auto binary = operation == AtomicOperation::FetchAdd ? BinaryOperation::Add :
                                 operation == AtomicOperation::FetchSub ? BinaryOperation::Subtract :
                                 operation == AtomicOperation::FetchAnd ? BinaryOperation::BitAnd :

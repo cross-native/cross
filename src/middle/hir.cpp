@@ -937,7 +937,8 @@ private:
                             " does not take arguments");
                 }
             } else if (attribute.name != "aligned" &&
-                       !(definition && (attribute.name == "may_alias" || attribute.name == "exhaustive"))) {
+                       !(definition && (attribute.name == "may_alias" || attribute.name == "exhaustive" ||
+                                       attribute.name == "byte_order"))) {
                 diagnostics_.error(
                     attribute.location,
                     "attribute '" + attribute.name + "' is not valid on " +
@@ -982,6 +983,7 @@ private:
                             declaration.name + "'");
                 } else {
                     record.definition = &declaration;
+                    record.byte_order = declaration.byte_order;
                 }
             } else if (!declaration.attributes.empty()) {
                 for (const auto& attribute : declaration.attributes) {
@@ -1224,6 +1226,7 @@ private:
         shell.source_key = std::move(record.source_key);
         shell.source_name = std::move(record.source_name);
         shell.is_union = record.is_union;
+        shell.byte_order = record.byte_order;
         record = std::move(shell);
     }
 
@@ -1257,6 +1260,8 @@ private:
         // grow the record table. Work on a detached record, then publish by ID;
         // neither the record nor its member references may dangle across queries.
         auto record = module_.record(id);
+        if (record.definition && record.definition->byte_order)
+            record.byte_order = record.definition->byte_order;
         if (!record.definition) {
             diagnostics_.error(
                 use_location,
@@ -1297,7 +1302,7 @@ private:
                     member.pending_source_type.reset();
                     continue;
                 }
-                member.type = intern_type(member.pending_source_type);
+                member.type = intern_type(member_storage_type(program_, member.pending_source_type, record.byte_order));
                 member.pending_source_type.reset();
                 validate_atomic_type(member.type, member.location);
             }
@@ -1319,6 +1324,12 @@ private:
             record_alignment = std::max(record_alignment,
                                         placement_alignment);
             if (member.bit_width) {
+                const auto order = module_.type(member.type).byte_order
+                    ? module_.type(member.type).byte_order : record.byte_order;
+                const auto field_order = order && *order != target_.data_layout.byte_order
+                    ? (*order == ByteOrder::Big ? BitFieldOrder::MostSignificantFirst
+                                                : BitFieldOrder::LeastSignificantFirst)
+                    : target_.data_layout.bit_field_order;
                 const auto unit_bits = size <=
                                                std::numeric_limits<unsigned>::max() /
                                                    8U
@@ -1357,7 +1368,7 @@ private:
                 if (record.is_union) {
                     member.offset = 0;
                     member.bit_offset =
-                        target_.data_layout.bit_field_order ==
+                        field_order ==
                                 BitFieldOrder::LeastSignificantFirst
                             ? 0U
                             : unit_bits - width;
@@ -1415,7 +1426,7 @@ private:
                     const auto within_unit =
                         static_cast<unsigned>(start - storage_start);
                     member.bit_offset =
-                        target_.data_layout.bit_field_order ==
+                        field_order ==
                                 BitFieldOrder::LeastSignificantFirst
                             ? within_unit
                             : unit_bits - within_unit - width;
@@ -1457,7 +1468,7 @@ private:
                 }
                 member.offset = active_bit_field->offset;
                 member.bit_offset =
-                    target_.data_layout.bit_field_order ==
+                    field_order ==
                             BitFieldOrder::LeastSignificantFirst
                         ? active_bit_field->used
                         : active_bit_field->bits -
@@ -1535,7 +1546,7 @@ private:
             member.name = source.name;
             member.fresh = source.fresh;
             member.embedded = source.embedded;
-            member.type = intern_type(source.type);
+            member.type = intern_type(member_storage_type(program_, source.type, record.byte_order));
             member.pending_source_type = source.type;
             if (source.bit_width) {
                 const auto* width = source.bit_width.get();
@@ -2997,6 +3008,7 @@ bool identical(const Type& type, const Type& candidate) {
         type.is_atomic == candidate.is_atomic &&
         type.may_alias == candidate.may_alias &&
         type.address_space == candidate.address_space &&
+        type.byte_order == candidate.byte_order &&
         type.alignment == candidate.alignment;
 }
 
@@ -3012,7 +3024,7 @@ std::optional<TypeId> Module::builtin(BuiltinType kind) const {
         return candidate.kind == Type::Kind::Builtin && candidate.builtin == kind &&
             !candidate.is_const && !candidate.is_volatile &&
             !candidate.is_atomic && !candidate.is_restrict && !candidate.may_alias &&
-            !candidate.alignment;
+            !candidate.alignment && !candidate.byte_order;
     };
     // Code generation can read types on several threads. Plain builtins
     // precede source types, so this search also avoids updating the lazy
@@ -3048,6 +3060,7 @@ TypeId Module::intern_type(const TypePtr& source) {
         candidate.is_restrict = source->is_restrict;
         candidate.may_alias = source->may_alias;
         candidate.address_space = source->address_space;
+        candidate.byte_order = source->byte_order;
         candidate.alignment = source->alignment;
         if (source->kind == cross::Type::Kind::Pointer) {
             candidate.pointee = intern_type(source->pointee);
@@ -3091,6 +3104,25 @@ TypeId Module::intern_type(const TypePtr& source) {
                 candidate.record = id;
             } else {
                 candidate.record = found->second;
+            }
+            const auto& nominal = record(*candidate.record);
+            if (nominal.byte_order) {
+                // An explicit definition overrides inherited order.
+                candidate.byte_order.reset();
+            } else if (source->byte_order) {
+                auto& views = ordered_record_ids[static_cast<unsigned>(*source->byte_order)];
+                const RecordId id{static_cast<std::uint32_t>(records.size())};
+                const auto [view, added] = views.try_emplace(source->nominal_key(), id);
+                if (added) {
+                    Record ordered;
+                    ordered.id = id;
+                    ordered.source_key = nominal.source_key;
+                    ordered.source_name = nominal.source_name;
+                    ordered.is_union = nominal.is_union;
+                    ordered.byte_order = source->byte_order;
+                    records.push_back(std::move(ordered));
+                }
+                candidate.record = view->second;
             }
             // A record defined [[may_alias]] qualifies each use like a may_alias typedef.
             if (const auto* definition = record(*candidate.record).definition)
@@ -3236,6 +3268,18 @@ TypeId Module::without_may_alias(TypeId id) {
     if (!candidate.may_alias && candidate.pointee == type(id).pointee &&
         candidate.element == type(id).element) return id;
     candidate.may_alias = false;
+    if (const auto found = find_type(*this, candidate,
+            [&](const Type& existing) { return identical(existing, candidate); }))
+        return *found;
+    const TypeId result{static_cast<std::uint32_t>(types.size())};
+    types.push_back(std::move(candidate));
+    return result;
+}
+
+TypeId Module::with_byte_order(TypeId id, std::optional<ByteOrder> order) {
+    if (type(id).byte_order == order) return id;
+    Type candidate = type(id);
+    candidate.byte_order = order;
     if (const auto found = find_type(*this, candidate,
             [&](const Type& existing) { return identical(existing, candidate); }))
         return *found;

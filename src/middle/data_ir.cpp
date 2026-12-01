@@ -528,6 +528,7 @@ bool compatible_static_pointee(hir::Module& module, hir::TypeId source,
              (from.kind == hir::Type::Kind::Builtin && from.builtin == BuiltinType::Void)))
             return from.kind != hir::Type::Kind::Function && to->kind != Type::Kind::Function;
         immediate = false;
+        if (from.byte_order != to->byte_order) return false;
         switch (to->kind) {
         case Type::Kind::Builtin:
             return from.kind == hir::Type::Kind::Builtin && from.builtin == to->builtin &&
@@ -1220,9 +1221,15 @@ bool lower_initializer(Object& result, const hir::Module& module,
         }
         const auto value_size =
             hir::natural_size(module, entity.type, subtarget.target()).value_or(0);
-        if (value_size >= result.size)
-            return lower_scalar_initializer(result, module, entity, expression,
-                                            subtarget, diagnostics);
+        const auto native = subtarget.target().data_layout.byte_order;
+        const auto order = type.byte_order.value_or(native);
+        if (value_size >= result.size) {
+            if (!lower_scalar_initializer(result, module, entity, expression, subtarget, diagnostics))
+                return false;
+            if (order != native)
+                result.bits = byte_swap(result.bits, result.size * 8);
+            return true;
+        }
         // A requested alignment pads the scalar; its value bytes come first.
         Object value;
         value.location = result.location;
@@ -1236,8 +1243,7 @@ bool lower_initializer(Object& result, const hir::Module& module,
         if (value.initializer == InitializerKind::Address && value.address)
             result.relocations.push_back({0, value.size, std::move(*value.address)});
         else
-            store_bits(result.bytes, 0, value.size, value.bits,
-                       subtarget.target().data_layout.byte_order);
+            store_bits(result.bytes, 0, value.size, value.bits, order);
         return true;
     }
     if (expression.kind != Expr::Kind::AggregateInitializer) {
@@ -1367,7 +1373,7 @@ bool lower_initializer(Object& result, const hir::Module& module,
         const auto offset = static_cast<unsigned>(item.offset);
         if (scalar.initializer == InitializerKind::Integer ||
             scalar.initializer == InitializerKind::Floating) {
-            const auto order = subtarget.target().data_layout.byte_order;
+            const auto order = item_type.byte_order.value_or(subtarget.target().data_layout.byte_order);
             if (item.bit_width) {
                 const auto value_mask = mask_to(
                     bit_not(UInt128{}), *item.bit_width);

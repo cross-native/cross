@@ -3,6 +3,7 @@
 #include "middle/initializer.hpp"
 
 #include "common/diagnostic.hpp"
+#include "common/integer_semantics.hpp"
 #include "frontend/ast.hpp"
 #include "target/target.hpp"
 
@@ -526,8 +527,12 @@ private:
 
     void bit_field_region(const hir::RecordMember& member, std::uint64_t offset,
                           std::vector<InitializerValueRegion>& regions) const {
-        const auto mask = shift_left(mask_to(bit_not(UInt128{}), *member.bit_width), member.bit_offset);
-        regions.push_back({offset + member.offset, value_size(member.type), mask, 1, 0});
+        auto mask = shift_left(mask_to(bit_not(UInt128{}), *member.bit_width), member.bit_offset);
+        const auto order = module_.type(member.type).byte_order;
+        const auto size = value_size(member.type);
+        if (order && *order != target_.data_layout.byte_order)
+            mask = byte_swap(mask, static_cast<unsigned>(size * 8));
+        regions.push_back({offset + member.offset, size, mask, 1, 0});
     }
 
     // The regions of `count` elements of `type`, `stride` bytes apart from
@@ -870,14 +875,15 @@ SourceTypes source_types_for(const TypePtr& destination, const Program& program,
             const auto record_id = *layout.type(id).record;
             std::vector<hir::RecordMember> members;
             for (const auto& member : record->members) {
-                self(self, member.type);
+                const auto member_type = member_storage_type(program, member.type, record_byte_order(*record, type));
+                self(self, member_type);
                 if (shapes_only) {
                     hir::RecordMember shape;
                     shape.location = member.location;
                     shape.name = member.name;
                     shape.fresh = member.fresh;
                     shape.embedded = member.embedded;
-                    shape.type = layout.intern_type(member.type);
+                    shape.type = layout.intern_type(member_type);
                     members.push_back(std::move(shape));
                 }
             }

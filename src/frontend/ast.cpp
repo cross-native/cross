@@ -361,6 +361,27 @@ TypePtr record_type(const RecordDecl& declaration) {
     return type;
 }
 
+bool byte_order_scalar(const Type& type) {
+    return type.kind == Type::Kind::Builtin && type.builtin != BuiltinType::Bool &&
+           type.builtin != BuiltinType::I8 && type.builtin != BuiltinType::U8 &&
+           type.builtin != BuiltinType::Void && type.builtin != BuiltinType::Label;
+}
+
+TypePtr inherit_byte_order(const TypePtr& type, std::optional<ByteOrder> order) {
+    if (!type || !order || type->byte_order) return type;
+    if (type->kind == Type::Kind::Array) {
+        auto element = inherit_byte_order(type->element, order);
+        if (element == type->element) return type;
+        auto result = std::make_shared<Type>(*type);
+        result->element = std::move(element);
+        return result;
+    }
+    if (!byte_order_scalar(*type) && type->kind != Type::Kind::Record) return type;
+    auto result = std::make_shared<Type>(*type);
+    result->byte_order = order;
+    return result;
+}
+
 namespace {
 
 TypePtr generic_value_type(const Expr& value) {
@@ -601,6 +622,7 @@ std::string canonical_type_name(const TypePtr& type, TypeSpelling mode) {
     if (type->is_volatile) result += 'V';
     if (type->is_restrict) result += 'R';
     if (type->is_atomic) result += 'A';
+    if (type->byte_order) result += *type->byte_order == ByteOrder::Big ? "Eb_" : "El_";
     if (type->alignment) result += 'L' + std::to_string(type->alignment) + '_';
     if (type->kind == Type::Kind::Pointer) {
         result += 'P';
@@ -686,7 +708,7 @@ static bool same_type_impl(const TypePtr& left, const TypePtr& right,
     if (!left || !right || left->kind != right->kind || left->is_const != right->is_const ||
         left->is_volatile != right->is_volatile ||
         left->is_restrict != right->is_restrict ||
-        left->is_atomic != right->is_atomic) return false;
+        left->is_atomic != right->is_atomic || left->byte_order != right->byte_order) return false;
     if (!left->alignment_requests.empty() || !right->alignment_requests.empty()) {
         if (mode == TypeComparisonMode::Exact) {
             if (left->alignment != right->alignment ||
@@ -960,16 +982,43 @@ MemberLookup find_embedded_type(const Program& program, const TypePtr& outer,
 }
 
 TypePtr member_lookup_owner(const TypePtr& owner, const MemberLookup& lookup) {
-    if (!owner || lookup.members.size() < 2) return owner;
+    if (!owner || !lookup.member()) return owner;
     auto result = owner;
     for (std::size_t at = 0; at + 1 < lookup.members.size(); ++at) {
         auto next = std::make_shared<Type>(*lookup.members[at]->type);
         next->is_const = next->is_const || result->is_const;
         next->is_volatile = next->is_volatile || result->is_volatile;
         next->may_alias = next->may_alias || result->may_alias;
+        next->byte_order = record_byte_order(*lookup.owners[at], result);
         result = std::move(next);
     }
+    const auto effective_order = record_byte_order(*lookup.owners.back(), result);
+    if (result->byte_order != effective_order) {
+        result = std::make_shared<Type>(*result);
+        result->byte_order = effective_order;
+    }
     return result;
+}
+
+std::optional<ByteOrder> record_byte_order(const RecordDecl& record, const TypePtr& view) {
+    return record.byte_order ? record.byte_order : view->byte_order;
+}
+
+TypePtr member_storage_type(const Program& program, const TypePtr& type,
+                            std::optional<ByteOrder> order) {
+    if (!type || !order || type->byte_order) return type;
+    if (type->kind == Type::Kind::Array) {
+        auto element = member_storage_type(program, type->element, order);
+        if (element == type->element) return type;
+        auto result = std::make_shared<Type>(*type);
+        result->element = std::move(element);
+        return result;
+    }
+    if (type->kind == Type::Kind::Record)
+        if (const auto definition = program.record_definition(type->nominal_key());
+            definition && definition->byte_order)
+            return type;
+    return inherit_byte_order(type, order);
 }
 
 std::optional<EmbeddedConversion> embedded_pointer_conversion(const Program& program,
@@ -1055,6 +1104,7 @@ PointeeCompatibility compare_pointee(const TypePtr& source, const TypePtr& desti
                 ? Result::Compatible : Result::Incompatible;
         if (from->kind != to->kind) return Result::Incompatible;
         immediate = false;
+        if (from->byte_order != to->byte_order) return Result::Incompatible;
         if (from->kind == Type::Kind::Pointer) {
             if (from->address_space != to->address_space) return Result::Incompatible;
             nested_qualification = nested_qualification && to->is_const;

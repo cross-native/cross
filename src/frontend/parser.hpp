@@ -252,6 +252,8 @@ private:
         TypePtr& type, const Attribute& attribute,
         std::optional<std::pair<std::uint32_t, SourceLocation>>*
             pending_address_space = nullptr);
+    std::optional<ByteOrder> parse_byte_order(const Attribute& attribute);
+    void apply_record_byte_order(RecordDecl& declaration);
     void request_type_alignment(TypePtr& type, const Attribute& attribute);
     EvaluationTask<std::optional<std::string>> parse_qualified_name_async(
         SyntaxProduction production = SyntaxProduction::QualifiedName);

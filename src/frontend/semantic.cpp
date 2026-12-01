@@ -41,7 +41,7 @@ namespace cross {
 
 std::span<const std::string_view> core_attribute_names() {
     static constexpr std::string_view names[] = {
-        "abi", "address", "address_space", "alias", "aligned", "always_inline",
+        "abi", "address", "address_space", "alias", "aligned", "always_inline", "byte_order",
         "atomic", "check", "checker", "clobber", "cold", "constructor", "destructor", "eval_only",
         "exhaustive", "export", "ext_vector_type", "fallthrough", "fp_exceptions",
         "hot", "interrupt", "link_name", "macro", "may_alias", "maybe_unused",
@@ -594,6 +594,7 @@ ContinuationTask<TypePtr> clone_type_async(const TypePtr& source,
     result->is_atomic = source->is_atomic || (substituted && result->is_atomic);
     result->is_restrict = source->is_restrict || (substituted && result->is_restrict);
     result->may_alias = source->may_alias || (substituted && result->may_alias);
+    if (!substituted || source->byte_order) result->byte_order = source->byte_order;
     if (!substituted || source->address_space_location.valid()) {
         result->address_space = source->address_space;
         result->address_space_location = source->address_space_location;
@@ -816,6 +817,7 @@ RecordDecl instantiate_record(const RecordDecl& source, const TypeSubstitutions&
     }
     const auto& types = own_types ? *own_types : outer_types;
     RecordDecl copy;
+    copy.byte_order = source.byte_order;
     copy.location = source.location;
     copy.name = source.name;
     copy.is_union = source.is_union;
@@ -3891,7 +3893,8 @@ private:
                 const auto* member = source_record_member(expression, program_,
                     [&](const Expr& operand) { return type_of(operand); }, &owner);
                 if (!member || !member->type) return {};
-                auto result = std::make_shared<Type>(*member->type);
+                auto result = std::make_shared<Type>(
+                    *member_storage_type(program_, member->type, owner->byte_order));
                 result->is_const = result->is_const || owner->is_const;
                 result->is_volatile = result->is_volatile || owner->is_volatile;
                 return result;
@@ -5300,7 +5303,7 @@ TypePtr infer_generic_actual_step(const Expr& expression,
                 [&](const Expr& operand) { return type_of(operand, false); },
                 &base);
             if (!member) return {};
-            auto result = clone_type(member->type);
+            auto result = clone_type(member_storage_type(program, member->type, base->byte_order));
             result->is_const = result->is_const || base->is_const;
             result->is_volatile = result->is_volatile || base->is_volatile;
             return adjusted(result);
@@ -8860,12 +8863,13 @@ public:
                             const auto lookup = find_record_member(program_, *record, member_name(*source.right));
                             auto step_owner = owner;
                             std::uint64_t offset{};
-                            for (const auto* step : lookup.member() ? lookup.members
-                                                                    : std::vector<const RecordMemberDecl*>{}) {
+                            for (std::size_t at = 0; lookup.member() && at < lookup.members.size(); ++at) {
+                                const auto* step = lookup.members[at];
                                 member = co_await program_.evaluation_member_layout.async(step_owner, step->member_name());
                                 if (!member) break;
                                 offset += member->offset;
-                                step_owner = step->type;
+                                step_owner = member_storage_type(program_, step->type,
+                                    record_byte_order(*lookup.owners[at], step_owner));
                             }
                             if (member) member->offset = offset;
                         }
@@ -12487,7 +12491,7 @@ private:
                 const auto* member = source_record_member(expression, program_,
                     [&](const Expr& operand) { return type_of(operand, false); }, &owner);
                 if (!member || !owner) return {};
-                auto result = clone_type(member->type);
+                auto result = clone_type(member_storage_type(program_, member->type, owner->byte_order));
                 result->is_const = result->is_const || owner->is_const;
                 result->is_volatile = result->is_volatile ||
                                       owner->is_volatile;
@@ -14382,7 +14386,8 @@ private:
             }
             const auto& member = frame.record->members[frame.next++];
             if (!member.initialized()) continue;
-            const auto member_type = member.type;
+            const auto member_type = member_storage_type(program_, member.type,
+                record_byte_order(*frame.record, frame.type));
             const auto member_name = member.member_name();
             std::optional<EvaluationMemberLayout> layout;
             if (program_.evaluation_member_layout)
@@ -14617,6 +14622,7 @@ private:
         if (!record) co_return false;
         for (const auto& member : record->members) {
             if (!member.initialized()) continue;
+            const auto child = member_storage_type(program_, member.type, record_byte_order(*record, type));
             std::optional<EvaluationMemberLayout> layout;
             if (program_.evaluation_member_layout)
                 layout = co_await program_.evaluation_member_layout.async(type, member.member_name());
@@ -14632,7 +14638,7 @@ private:
                 // A target allocation unit can overlap a preceding ordinary
                 // member. Stamp only bytes touched by the actual field bits.
                 for (std::size_t byte = 0; byte < *unit; ++byte) {
-                    const auto lane = program_.evaluation_layout.byte_order ==
+                    const auto lane = child->byte_order.value_or(program_.evaluation_layout.byte_order) ==
                         EvaluationByteOrder::Little ? byte : *unit - 1 - byte;
                     if ((shift_right(mask, static_cast<unsigned>(lane * 8)).low & 0xffU) != 0)
                         storage.effective_type[offset + layout->offset + byte] =
@@ -14641,7 +14647,7 @@ private:
                 continue;
             }
             if (!layout || layout->offset > *size) co_return false;
-            if (!(co_await stamp_meta_object_types_async(storage, member.type,
+            if (!(co_await stamp_meta_object_types_async(storage, child,
                     offset + static_cast<std::size_t>(layout->offset), location, false, original_tags))) co_return false;
         }
         co_return true;
@@ -14694,8 +14700,8 @@ private:
                     const auto mask = frame.field ? meta_bit_field_mask(*frame.field) : UInt128{};
                     bool complete = true;
                     for (std::size_t byte = 0; byte < *frame.size; ++byte) {
-                        const auto lane = program_.evaluation_layout.byte_order == EvaluationByteOrder::Little
-                            ? byte : *frame.size - 1 - byte;
+                        const auto lane = frame.type->byte_order.value_or(program_.evaluation_layout.byte_order) ==
+                            EvaluationByteOrder::Little ? byte : *frame.size - 1 - byte;
                         if (frame.type->kind == Type::Kind::Builtin &&
                             frame.type->builtin == BuiltinType::F80 && lane >= 10) continue;
                         const auto required = frame.field
@@ -14727,7 +14733,8 @@ private:
                     continue;
                 }
                 const auto& member = frame.record->members[frame.next++];
-                next.type = member.type;
+                next.type = member_storage_type(program_, member.type,
+                    record_byte_order(*frame.record, frame.type));
                 const auto member_name = member.member_name();
                 std::optional<EvaluationMemberLayout> layout;
                 if (program_.evaluation_member_layout)
@@ -14842,7 +14849,8 @@ private:
                     field = EvalMetaPointer::BitField{*layout->bit_width,
                         layout->bit_offset, clone_type(type), *frame.index};
                 }
-                child = member.type;
+                child = member_storage_type(program_, member.type,
+                    record_byte_order(*frame.record, type));
                 offset = static_cast<std::size_t>(layout->offset);
                 size = *member_size;
                 alignment = std::min<std::size_t>(layout->alignment, *member_alignment);
@@ -15069,7 +15077,9 @@ private:
         pointer.view_length = *member_size;
         pointer.position = 0;
         if (meta_leaf_const(member->type)) pointer.protect_view();
-        auto type = clone_type(member->type);
+        const auto definition = program_.record_definition(base.type->pointee->nominal_key());
+        auto type = clone_type(member_storage_type(program_, member->type,
+            record_byte_order(*definition, base.type->pointee)));
         type->is_const = type->is_const || base.type->pointee->is_const;
         type->is_volatile = type->is_volatile ||
             base.type->pointee->is_volatile;
@@ -15820,9 +15830,9 @@ private:
         if (pointer.mutable_buffer) {
             for (std::size_t offset = 0; offset < size; ++offset) {
                 const bool f80_padding = access_type == BuiltinType::F80 &&
-                    (program_.evaluation_layout.byte_order == EvaluationByteOrder::Little
+                    (base.type->pointee->byte_order.value_or(program_.evaluation_layout.byte_order) == EvaluationByteOrder::Little
                          ? offset >= size - 10 : offset < size - 10);
-                const auto lane = program_.evaluation_layout.byte_order ==
+                const auto lane = base.type->pointee->byte_order.value_or(program_.evaluation_layout.byte_order) ==
                     EvaluationByteOrder::Little ? offset : size - 1 - offset;
                 const auto required = pointer.bit_field
                     ? static_cast<std::uint8_t>(
@@ -15853,7 +15863,7 @@ private:
             const auto raw = pointer.mutable_buffer
                 ? pointer.mutable_buffer->data[*index + offset]
                 : (*pointer.immutable)[*index + offset];
-            const auto lane = program_.evaluation_layout.byte_order ==
+            const auto lane = base.type->pointee->byte_order.value_or(program_.evaluation_layout.byte_order) ==
                 EvaluationByteOrder::Little ? offset : size - 1 - offset;
             result = bit_or(result, shift_left(
                 UInt128{static_cast<unsigned char>(raw)},
@@ -16513,7 +16523,7 @@ private:
             (!target.bit_field || !(co_await meta_bit_field_record_view_async(target)))) {
             for (std::size_t index = 0; index < size; ++index) {
                 if (target.bit_field) {
-                    const auto lane = program_.evaluation_layout.byte_order ==
+                    const auto lane = pointer->type->pointee->byte_order.value_or(program_.evaluation_layout.byte_order) ==
                         EvaluationByteOrder::Little ? index : size - 1 - index;
                     if ((shift_right(meta_bit_field_mask(*target.bit_field),
                             static_cast<unsigned>(lane * 8)).low & 0xffU) == 0)
@@ -16562,7 +16572,7 @@ private:
                 target.bit_field->offset);
             UInt128 previous;
             for (std::size_t index = 0; index < size; ++index) {
-                const auto lane = program_.evaluation_layout.byte_order ==
+                const auto lane = pointer->type->pointee->byte_order.value_or(program_.evaluation_layout.byte_order) ==
                     EvaluationByteOrder::Little ? index : size - 1 - index;
                 previous = bit_or(previous, shift_left(
                     UInt128{static_cast<unsigned char>(
@@ -16572,7 +16582,7 @@ private:
             const auto updated = bit_or(bit_and(previous,
                 bit_not(field_mask)), inserted);
             for (std::size_t index = 0; index < size; ++index) {
-                const auto lane = program_.evaluation_layout.byte_order ==
+                const auto lane = pointer->type->pointee->byte_order.value_or(program_.evaluation_layout.byte_order) ==
                     EvaluationByteOrder::Little ? index : size - 1 - index;
                 const auto shift = static_cast<unsigned>(lane * 8);
                 const auto mask_byte = static_cast<std::uint8_t>(
@@ -16588,7 +16598,7 @@ private:
                              clone_type(pointer->type->pointee)};
         }
         for (std::size_t index = 0; index < size; ++index) {
-            const auto lane = program_.evaluation_layout.byte_order ==
+            const auto lane = pointer->type->pointee->byte_order.value_or(program_.evaluation_layout.byte_order) ==
                 EvaluationByteOrder::Little ? index : size - 1 - index;
             target.mutable_buffer->data[*offset + index] = static_cast<char>(
                 shift_right(bits,
@@ -22758,6 +22768,7 @@ std::unique_ptr<ObjectDecl> copy_evaluation_declaration(const ObjectDecl& source
 
 RecordDecl copy_evaluation_declaration(const RecordDecl& source) {
     RecordDecl result;
+    result.byte_order = source.byte_order;
     result.location = source.location;
     result.name = source.name;
     result.is_union = source.is_union;
