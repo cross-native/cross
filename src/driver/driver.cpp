@@ -1379,20 +1379,30 @@ std::string group_table(const std::vector<std::unique_ptr<CompilationGroup>>& gr
     return table.str();
 }
 
-std::string source_name_table(const std::vector<std::pair<std::string, std::string>>& names,
-                              unsigned address_bytes) {
+struct SourceNameRecord {
+    std::string link;
+    std::string source;
+    bool comdat;
+};
+
+std::string source_name_table(const std::vector<SourceNameRecord>& names, unsigned address_bytes) {
     if (names.empty()) return {};
     const auto align = std::countr_zero(address_bytes);
     std::ostringstream table;
     table << ".section .cross.names,\"e\",@progbits\n.p2align " << align
           << "\n.4byte 1\n.4byte " << names.size() << '\n';
     for (std::size_t i = 0; i < names.size(); ++i) {
-        const auto& [link, source] = names[i];
-        const auto anchor = ".Lcross.name." + std::to_string(i);
+        const auto& [link, source, comdat] = names[i];
+        const auto symbol = assembly_symbol(ObjectFormat::Elf, link);
+        auto reference = symbol;
         // A local reference stays with the definition when a partial link
-        // resolves a global symbol to a different input.
-        table << ".set " << anchor << ',' << assembly_symbol(ObjectFormat::Elf, link) << '\n'
-              << (address_bytes == 8 ? ".8byte " : ".4byte ") << anchor << '\n'
+        // resolves a global symbol to a different input. COMDAT records
+        // follow the winning definition of their shared global symbol.
+        if (!comdat) {
+            reference = ".Lcross.name." + std::to_string(i);
+            table << ".set " << reference << ',' << symbol << '\n';
+        }
+        table << (address_bytes == 8 ? ".8byte " : ".4byte ") << reference << '\n'
               << ".asciz " << std::quoted(link) << "\n.asciz " << std::quoted(source)
               << "\n.p2align " << align << '\n';
     }
@@ -2017,7 +2027,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         std::string header;
         std::string body;
         std::string stack_usage;
-        std::vector<std::pair<std::string, std::string>> source_names;
+        std::vector<SourceNameRecord> source_names;
     };
     const auto generate = [&](CompilationGroup& group, const Program& program, GroupAssembly& output,
                               Diagnostics& messages, std::vector<assembler::SymbolExtent>& sizes,
@@ -2152,9 +2162,9 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             output.stack_usage = native::stack_usage_report(hir_module, group_options, functions);
         if (subtarget->object_format() == ObjectFormat::Elf &&
             resolved_bool(group_options, "f.emit-source-names")) {
-            const auto record = [&](std::string_view link, std::string_view source) {
+            const auto record = [&](std::string_view link, std::string_view source, bool comdat = false) {
                 if (!source.empty() && link != source)
-                    output.source_names.emplace_back(link, source);
+                    output.source_names.push_back({std::string(link), std::string(source), comdat});
             };
             for (const auto& body : functions) {
                 const auto& function = hir_module.function(body.function);
@@ -2162,7 +2172,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 while (original->clone_of) original = &hir_module.function(*original->clone_of);
                 if (original->source_name != original->link_symbol && !original->source_name.empty()) {
                     const auto source = original->source_name + function.link_symbol.substr(original->link_symbol.size());
-                    record(function.link_symbol, source);
+                    record(function.link_symbol, source, function.mergeable);
                     const auto cold = function.link_symbol + ".cold";
                     if (defines_label(body, cold)) record(cold, source + ".cold");
                 }
@@ -2170,11 +2180,16 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                     const auto& label = hir_module.labels[id.value];
                     if (label.is_global && label.link_symbol != label.qualified_name &&
                         defines_label(body, label.link_symbol))
-                        record(label.link_symbol, label.qualified_name);
+                        record(label.link_symbol, label.qualified_name, function.mergeable);
                 }
             }
-            for (const auto& function : hir_module.functions)
-                if (function.alias_target) record(function.link_symbol, function.source_name);
+            for (const auto& function : hir_module.functions) {
+                if (!function.alias_target || function.link_symbol == function.source_name) continue;
+                const bool comdat = std::ranges::any_of(hir_module.functions, [&](const auto& candidate) {
+                    return candidate.mergeable && candidate.link_symbol == *function.alias_target;
+                });
+                record(function.link_symbol, function.source_name, comdat);
+            }
             for (const auto& object : data_module.objects) {
                 const auto& entity = hir_module.object(object.source);
                 if (!entity.literal && (object.initializer != data::InitializerKind::Declaration || entity.alias_target))
@@ -2462,7 +2477,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     std::string header;
     std::string assembly;
     std::string stack_usage;
-    std::vector<std::pair<std::string, std::string>> source_names;
+    std::vector<SourceNameRecord> source_names;
     if (options.whole_program) {
         std::unordered_set<std::string> exports;
         if (!read_whole_program_exports(options, exports, diagnostics)) return 1;

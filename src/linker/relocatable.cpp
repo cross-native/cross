@@ -113,7 +113,7 @@ bool Link::write_relocatable() {
     assembler::StringTable strings;
     std::uint32_t count = 0;
     struct SourceName {
-        std::uint32_t section_symbol;
+        std::uint32_t symbol;
         std::uint64_t offset;
         std::string_view link;
         std::string_view source;
@@ -211,8 +211,12 @@ bool Link::write_relocatable() {
             const auto binding = entry.hidden ? elf::stb_local : entry.weak ? elf::stb_weak : elf::stb_global;
             const auto symbol = add_symbol(entry.name, value, size, binding, entry.type, entry.other, shndx);
             global_index[&entry] = symbol;
-            if (entry.section && shndx && !entry.source_name.empty())
-                source_names.push_back({section_symbol.at(entry.section->output), value, entry.name, entry.source_name});
+            if (entry.section && shndx && !entry.source_name.empty()) {
+                const auto& section = *entry.section;
+                const bool comdat = section.group && section.file->groups[*section.group].comdat;
+                source_names.push_back({comdat ? symbol : section_symbol.at(section.output), comdat ? 0 : value,
+                                        entry.name, entry.source_name});
+            }
         }
     }
 
@@ -456,7 +460,7 @@ bool Link::write_relocatable() {
         data.u32(1);
         data.u32(source_names.size());
         for (const auto& name : source_names) {
-            append_reference(references, data.size(), name.section_symbol, name.offset);
+            append_reference(references, data.size(), name.symbol, name.offset);
             data.integer(object_.rela ? 0 : name.offset, width);
             for (const auto text : {name.link, name.source}) {
                 data.data().insert(data.data().end(), text.begin(), text.end());

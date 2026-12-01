@@ -256,6 +256,23 @@ if system_as and system_ld:
     assert all(read_elf('system.elf')['test.' + name][5] for name in ('local', 'public', 'values'))
 
 if arch == 'x86_64':
+    if system_as and system_ld:
+        for side in ('left', 'right'):
+            write(f'generic-{side}.x', f'''
+namespace orbit {{
+    [[noinline]] global T adapt<T>(in T value) {{ return value + 3i32; }}
+}}
+global i32 caller_{side}(in i32 n) {{ return orbit::adapt<i32>(n); }}
+''')
+            run(cc, *cc_flags, *flags, '-fno-eval-calls', '-mmangling=itanium', '-S',
+                f'generic-{side}.x', '-o', f'generic-{side}.s')
+            run(system_as, f'generic-{side}.s', '-o', f'generic-{side}.o')
+        run(linker, '-r', 'generic-left.o', '-o', 'generic-cross-r.o')
+        run(system_ld, '-r', 'generic-cross-r.o', 'generic-right.o', '-o', 'generic-gnu-r.o')
+        write('generic.ld', 'SECTIONS { .part 0x400000 : { *(source("orbit::adapt*")) } }\n')
+        run(linker, '-T', 'generic.ld', '-e', '0x400000', 'generic-gnu-r.o', '-o', 'generic-source.elf')
+        assert read_elf('generic-source.elf')['.part'][5] > 0
+
     fixture = Path(__file__).resolve().parents[1] / 'middle/call_cloning.x'
     run(cc, *cc_flags, '-O3', '-ffunction-sections', '-mmangling=itanium', '-c', fixture, '-o', 'clone.o')
     write('part.ld', 'SECTIONS { .part : { *(source("clone_target.const.0_1")) } }\n')
