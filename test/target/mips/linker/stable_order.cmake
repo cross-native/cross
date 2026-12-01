@@ -90,6 +90,26 @@ expect_symbols("stable overflow" "${out}/overflow.elf" other=80004070 grow=80004
 file(READ "${out}/overflow.tsv" churn)
 expect("stable overflow reason" "${churn}" "moved\tsize-or-alignment\t64\t28\t\"\\*\\(.text.grow\\)\"\t160\t80\t")
 
+# Growth that exhausts its home can use an unrelated cluster's reserve.
+# A caller prefers that cluster to an earlier hole, then an unconnected
+# addition takes the first remaining hole.
+stable_object(holes start:16:17 kept:28:34 old:16:51 follower:16:68 grow:44:85
+              other:16:102 caller:4:119 unconnected:12:136)
+file(READ "${out}/original.prof" holes_profile)
+file(WRITE "${out}/holes.prof" "${holes_profile}caller:10:1\n 1: 10 other:10\n")
+stable_link(holes holes holes "--section-order-seed=${out}/seed.order")
+expect_symbols("weighted and unconnected holes" "${out}/holes.elf" kept=80004080 caller=8000409c
+               unconnected=80004010 grow=80004040 other=80004070)
+file(READ "${out}/holes.tsv" churn)
+expect("existing capacity used" "${churn}" "# capacity\t2\t")
+
+# The reserve of a cluster appended in this link is available to its caller.
+stable_object(join start:16:17 renamed:16:34 follower:16:68 grow:80:85 other:16:102 added:12:119 caller:24:136)
+file(READ "${out}/edit.prof" join_profile)
+file(WRITE "${out}/join.prof" "${join_profile}caller:10:1\n 1: 10 grow:10\n")
+stable_link(join join join "--section-order-seed=${out}/edit.order")
+expect_symbols("new cluster reserve" "${out}/join.elf" grow=800040a0 caller=800040f0)
+
 # A fresh generation omits the seed and can overwrite its existing INCLUDE.
 file(WRITE "${out}/refreshed.order" "stale order\n")
 stable_link(refreshed edit edit)
@@ -137,6 +157,22 @@ expect_symbols("second description before" "${out}/split-before.elf" late_a=8000
 expect_symbols("second description after" "${out}/split-after.elf" late_a=80004120 late_b=80004130)
 file(READ "${out}/split-after.tsv" churn)
 expect("stable prefix reason" "${churn}" "moved\tprefix\t32\t16\t\"\\*\\(.text.late_a\\)\"\t288\t16\t")
+
+# Use the same seed and section names with different heat and displacement
+# costs. The minimum movement rounds 79 bytes up to four-byte alignment.
+stable_object(split-unaligned start:16:17 grow:79:85 late_a:16:34 late_b:16:51)
+stable_object(split-near start:16:17 grow:252:85 late_a:16:34 late_b:16:51)
+file(WRITE "${out}/low.prof" "start:200:1\ngrow:180:1\nlate_a:5:1\nlate_b:3:1\n")
+file(WRITE "${out}/none.prof" "start:200:1\ngrow:180:1\n")
+foreach(case "unaligned;none;80004070" "unaligned;low;80004070" "near;low;80004120" "near;none;8000411c")
+    list(GET case 0 object)
+    list(GET case 1 profile)
+    list(GET case 2 address)
+    run_checked("split ${object} ${profile}" "${LD}" -T "${out}/split.ld" "${out}/split-${object}.o" "${model}"
+                -march=tiny-direct "--sample-profile=${out}/${profile}.prof" "--print-section-order=${order}"
+                "--section-order-seed=${out}/split-before.order" -o "${out}/split-cost.elf")
+    expect_symbols("split ${object} ${profile}" "${out}/split-cost.elf" late_a=${address})
+endforeach()
 
 # The total of the range offset and the old end can exceed the address
 # space even when the range itself fits and needs no displacement.

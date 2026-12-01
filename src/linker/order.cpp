@@ -30,6 +30,11 @@ std::uint64_t align_up(std::uint64_t value, std::uint64_t alignment) {
     return alignment > 1 ? (value + alignment - 1) / alignment * alignment : value;
 }
 
+std::uint64_t alignment_padding(std::uint64_t value, std::uint64_t alignment) {
+    const auto remainder = value % alignment;
+    return remainder ? alignment - remainder : 0;
+}
+
 bool code(const InputSection& section) {
     return section.included() && section.alloc() && (section.flags & elf::shf_execinstr) != 0 && !section.nobits() &&
            section.size != 0;
@@ -615,22 +620,31 @@ unsigned call_share(const std::map<std::size_t, double>& weights, std::size_t cl
 class ClusterSpace {
 public:
     ClusterSpace(std::uint64_t origin, const StableRange& range, const std::vector<StableSlot>& slots) : origin_(origin) {
-        gaps_.resize(range.ends.size());
         auto begin = range.base;
-        for (std::size_t i = 0; i < range.ends.size(); ++i) {
-            gaps_[i].emplace(begin, range.ends[i]);
-            begin = range.ends[i];
+        for (const auto end : range.ends) {
+            append(begin, end);
+            begin = end;
         }
         for (const auto& slot : slots) {
-            if (slot.cluster != no_slot) take(gaps_[slot.cluster], slot.offset, slot.size);
+            if (slot.cluster != no_slot) occupy(slot);
         }
+    }
+
+    void append(std::uint64_t begin, std::uint64_t end) {
+        auto& gaps = gaps_.emplace_back();
+        if (begin < end) gaps.emplace(begin, end);
+    }
+
+    void occupy(const StableSlot& slot) {
+        take(gaps_[slot.cluster], slot.offset, slot.size);
     }
 
     std::optional<std::uint64_t> allocate(std::size_t cluster, const InputSection& section) {
         auto& gaps = gaps_[cluster];
         for (const auto& [begin, end] : gaps) {
-            const auto at = align_up(origin_ + begin, section.alignment) - origin_;
-            if (at <= end && section.size <= end - at) {
+            const auto pad = alignment_padding(origin_ + begin, section.alignment);
+            if (pad <= end - begin && section.size <= end - begin - pad) {
+                const auto at = begin + pad;
                 take(gaps, at, section.size);
                 return at;
             }
@@ -694,23 +708,41 @@ void initial_slots(StableRange& range, std::vector<StableSlot>& slots, const std
     }
 }
 
-bool update_slots(StableRange& range, const StableRange& seed, std::vector<StableSlot>& slots,
-                  const std::vector<Node>& nodes, std::span<const Edge> recorded, std::span<const Edge> edges,
-                  std::uint64_t origin, std::uint64_t limit, std::uint64_t period, std::uint64_t slack,
-                  bool profile_changed, std::ostream& report) {
+bool advance_range(StableRange& range, const StableRange& seed, const std::vector<Node>& nodes,
+                   std::uint64_t limit, const std::optional<InstructionCache>& cache, double peak_samples) {
     auto alignment = std::uint64_t{1};
-    for (const auto& node : nodes) alignment = std::max(alignment, node.section->alignment);
-    alignment = std::lcm(alignment, period);
+    double samples = 0;
+    for (const auto& node : nodes) {
+        alignment = std::max(alignment, node.section->alignment);
+        samples += node.samples;
+    }
     const auto advance = range.base > seed.base ? range.base - seed.base : 0;
-    const auto remainder = advance % alignment;
-    const auto extra = remainder == 0 ? 0 : alignment - remainder;
-    if (seed.ends.back() > limit || advance > limit - seed.ends.back() ||
-        extra > limit - seed.ends.back() - advance) {
-        return false;
+    if (seed.ends.back() > limit || advance > limit - seed.ends.back()) return false;
+    const auto room = limit - seed.ends.back() - advance;
+    auto extra = alignment_padding(advance, alignment);
+    if (extra > room) return false;
+    if (advance && cache && samples > 0) {
+        const auto period = cache->size / cache->ways;
+        const auto factor = period / std::gcd(period, alignment);
+        // A range as hot as the hottest linked section earns one way of padding.
+        const auto budget = samples / peak_samples * static_cast<double>(period);
+        if (alignment <= limit / factor) {
+            const auto preserve = alignment_padding(advance, alignment * factor);
+            if (preserve <= room && static_cast<double>(preserve - extra) <= budget) extra = preserve;
+        }
     }
     const auto shift = advance + extra;
     range.base = seed.base + shift;
     for (const auto end : seed.ends) range.ends.push_back(end + shift);
+    return true;
+}
+
+bool update_slots(StableRange& range, const StableRange& seed, std::vector<StableSlot>& slots,
+                  const std::vector<Node>& nodes, std::span<const Edge> recorded, std::span<const Edge> edges,
+                  std::uint64_t origin, std::uint64_t limit, const std::optional<InstructionCache>& cache,
+                  double peak_samples, std::uint64_t slack, bool profile_changed, std::ostream& report) {
+    if (!advance_range(range, seed, nodes, limit, cache, peak_samples)) return false;
+    const auto shift = range.base - seed.base;
 
     std::map<std::string_view, std::size_t> previous;
     for (std::size_t i = 0; i < seed.slots.size(); ++i) previous.emplace(seed.slots[i].selector, i);
@@ -785,7 +817,13 @@ bool update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
         }
     }
 
-    auto weights = cluster_weights(slots, edges);
+    // Use the current homes of each unplaced section's callers and callees,
+    // including sections placed earlier in this pass.
+    std::vector<std::vector<std::pair<std::size_t, double>>> neighbors(slots.size());
+    for (const auto& edge : edges) {
+        if (slots[edge.from].cluster == no_slot) neighbors[edge.from].emplace_back(edge.to, edge.weight);
+        if (slots[edge.to].cluster == no_slot) neighbors[edge.to].emplace_back(edge.from, edge.weight);
+    }
     ClusterSpace space(origin, range, slots);
     for (std::size_t i = 0; i < slots.size(); ++i) {
         auto& slot = slots[i];
@@ -797,20 +835,33 @@ bool update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
             slot.cluster = candidate;
             return true;
         };
-        const auto old = match[i] == no_slot ? no_slot : seed.slots[match[i]].cluster;
-        if (old != no_slot && allocate(old)) continue;
-        std::vector<std::pair<std::size_t, double>> candidates(weights[i].begin(), weights[i].end());
-        std::stable_sort(candidates.begin(), candidates.end(), [](const auto& a, const auto& b) {
-            return a.second > b.second;
+        const auto home = match[i] == no_slot ? no_slot : seed.slots[match[i]].cluster;
+        if (home != no_slot && allocate(home)) continue;
+        std::vector<double> weights(range.ends.size());
+        for (const auto& [neighbor, weight] : neighbors[i]) {
+            const auto cluster = slots[neighbor].cluster;
+            if (cluster != no_slot) weights[cluster] += weight;
+        }
+        std::vector<std::size_t> candidates(range.ends.size());
+        std::iota(candidates.begin(), candidates.end(), 0);
+        std::stable_sort(candidates.begin(), candidates.end(), [&](std::size_t a, std::size_t b) {
+            return weights[a] > weights[b];
         });
-        for (const auto& [candidate, weight] : candidates) {
-            if (candidate != old && weight > 0 && allocate(candidate)) break;
+        for (const auto candidate : candidates) {
+            if (candidate != home && allocate(candidate)) break;
         }
         if (slot.cluster != no_slot) continue;
         const auto end = range.ends.back();
-        slot.offset = align_up(origin + end, nodes[i].section->alignment) - origin;
+        const auto pad = alignment_padding(origin + end, nodes[i].section->alignment);
+        if (pad > limit - end || slot.size > limit - end - pad) return false;
+        slot.offset = end + pad;
         slot.cluster = range.ends.size();
-        range.ends.push_back(slot.offset + slot.size + (nodes[i].samples > 0 ? slack : 0));
+        const auto tail = slot.offset + slot.size;
+        const auto reserve = nodes[i].samples > 0 ? slack : 0;
+        if (reserve > limit - tail) return false;
+        range.ends.push_back(tail + reserve);
+        space.append(end, range.ends.back());
+        space.occupy(slot);
     }
 
     for (std::size_t i = 0; i < seed.slots.size(); ++i) {
@@ -905,6 +956,7 @@ bool Link::order_sections() {
     // and the sections that define each function name.
     std::unordered_map<const InputSection*, Counts> counts;
     std::unordered_map<std::string_view, std::vector<InputSection*>> functions;
+    double peak_samples = 0;
     std::set<std::pair<const InputSection*, std::string_view>> counted;
     const bool probed = !profile->probes.empty();
     for (const auto& file : files_) {
@@ -947,6 +999,7 @@ bool Link::order_sections() {
             if (!record) continue;
             auto& entry = counts[section];
             entry.samples += static_cast<double>(record->total);
+            peak_samples = std::max(peak_samples, entry.samples);
             entry.calls += static_cast<double>(record->head);
             add_targets(*record, entry.targets);
         }
@@ -1166,11 +1219,8 @@ bool Link::order_sections() {
                 const auto recorded_edges = std::span(edges).first(recorded.size());
                 const auto limit = mask(~std::uint64_t{}) - origin;
                 if (prior) {
-                    const auto period = cache ? cache->line * std::max<std::uint64_t>(cache->size /
-                                                                                     (cache->line * cache->ways), 1)
-                                              : 1;
-                    if (!update_slots(range, *prior, slots, nodes, recorded_edges, edges, origin, limit, period,
-                                      slack, current_profile != seed.profile, report)) {
+                    if (!update_slots(range, *prior, slots, nodes, recorded_edges, edges, origin, limit, cache,
+                                      peak_samples, slack, current_profile != seed.profile, report)) {
                         diagnostics_.command_error("section order seed range exceeds the address space in '" +
                                                    key.first + "'");
                         return false;

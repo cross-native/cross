@@ -1134,19 +1134,26 @@ The linker retains each surviving section's output-relative offset while
 its size and alignment fit. Shrinkage and removal free space. An unmatched
 section inherits an old slot when its bytes and relocation fingerprint
 match a single removed section and the match is unique in both directions.
-New sections try the free space of clusters in descending order of call
-weight. A grown section tries its home cluster first. If no candidate fits,
-the linker appends a cluster. A profile update can move an existing section
-into a free slot when another cluster accounts for at least 60% of its
-recorded call weight and the home cluster's share falls by at least
-20 percentage points from the seed.
+A section that outgrows its slot tries its home cluster first. Outgrown
+and new sections then try all remaining clusters in descending order of
+call weight to already placed sections. Equal weights, including zero,
+use cluster order. If no gap fits, the linker appends a cluster. Its
+reserve is available to later sections in the same link. A profile update
+can move an existing section into a free slot when another cluster
+accounts for at least 60% of its recorded call weight and the home
+cluster's share falls by at least 20 percentage points from the seed.
 
 The fixed offsets are scoped to each input section description. Keep the
 script's output section addresses, descriptions, and INCLUDE sites
 consistent across links. If an earlier description outgrows its reserve
-and reaches the next range, the linker advances that range by a multiple of
-its input alignment and one cache way's address period, when cache facts
-are available. This preserves its cache sets at the new addresses.
+and reaches the next range, the linker advances that range by the smallest
+multiple of its input alignment that clears the overlap. With cache facts,
+it can spend additional padding to preserve the range's cache sets by
+moving it by a multiple of one cache way's size. The padding budget is
+one way's size multiplied by the range's total samples divided by the
+sample count of the hottest linked code section. An unsampled range uses
+alignment alone.
+
 Stable ranges require explicit code-only input descriptions without
 `SUBALIGN`. Regenerate the fragment for changed objects before consuming
 it. The link fails if linker-generated thunks overrun a reserved slot.
