@@ -159,12 +159,14 @@ bool Link::place_sections() {
     auto candidates = included_sections();
     std::unordered_set<const InputSection*> assigned;
     // The input sections no earlier description took that a description
-    // selects, in the group it names or, by default, the group of `image`.
+    // selects from the groups visible to this layout.
     const auto select = [&](const script::InputPattern& pattern, const std::string& image,
                             std::vector<InputSection*>& sections, std::vector<InputSection*>* eligible = nullptr) {
         std::string group;
         if (script_.images) {
-            group = pattern.image_group.value_or(image_groups_.contains(image) ? image : "");
+            if (pattern.image_group) group = *pattern.image_group;
+            else if (scoped_) group = "*";
+            else if (image_groups_.contains(image)) group = image;
             if (pattern.image_group && group != "*" && !image_groups_.contains(group)) {
                 diagnostics_.error(pattern.location, "unknown group '" + group + "'");
                 return false;

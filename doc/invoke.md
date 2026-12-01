@@ -1399,8 +1399,14 @@ description with `INPUT_SECTION_FLAGS (SHF_ALLOC & !SHF_STRINGS)` to
 require allocated sections and exclude string sections. Flag masks use
 the same syntax as in GNU scripts. Use `KEEP(DESCRIPTION)` to keep an
 individual description's inputs. An optional `GROUP:` prefix selects a
-compilation group. `*:` selects every group. Without a prefix, a description selects the group named
-like its image, or the default group if no such group exists. Inputs without
+compilation group. `*:` selects every group available in the link. Inside
+a `link` scope a bare description selects that scope's inputs across all
+their compilation groups, including in `size(...)`. A layout shared by
+several scopes can use the same image name in each. Older scoped layouts
+that relied on an image name to narrow a bare selection must write the
+intended group prefix explicitly. Outside a scope the bare description
+selects the group named like its image, or the default group if no such
+group exists. Inputs without
 a group belong to the default group. An object's non-allocated, excluded
 `.cross.groups` table gives the groups of its sections and takes precedence
 over a `NAME=FILE` input prefix. For unlisted assembler-generated

@@ -26,7 +26,7 @@ struct SelectionName {
 
 // An input section description: `FILE(SECTION ...)`, possibly in KEEP.
 struct InputPattern {
-    // Image scripts: empty means the image's own group.
+    // An absent prefix selects the enclosing link scope or the image's group.
     std::optional<std::string> image_group;
     std::string file{"*"};
     std::vector<std::string> exclude_files;

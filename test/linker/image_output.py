@@ -145,6 +145,36 @@ assert b'second.code\0' in data('both.elf')
 assert data('second.bin') == data('second-copy.bin') == b'\x01\x02\x03\x04'
 assert data('header.bin') == b'\x00\x00\x40\x00\x04\x00\x04\x11\x22\x33\x44'
 
+# The same scoped layout handles both a plain input and a partial link
+# carrying its own group table, even when an embedded group names the image.
+run(linker, '-r', 'first=part.o', 'second=other.o', '-o', 'pieces.o')
+layout('pieces.ld', '''
+image first (.v = 0x1000) {
+    total = size(*(.piece));
+    contents { *(.piece) };
+    assert(first.contents.size == total, "bare measurement");
+}
+''')
+layout('shared-layout.ld', '''
+link left ("pieces.ld");
+link right ("pieces.ld");
+output joined { sections(left, "first.contents"); sections(right, "first.contents"); }
+''')
+run(linker, '-T', 'shared-layout.ld', 'left=part.o', 'right=pieces.o', '-o', 'joined=joined.bin')
+assert data('joined.bin') == bytes.fromhex('11223344 11223344 01020304')
+layout('pieces.ld', '''
+image first (.v = 0) {
+    selected { second:*(.piece) };
+    remainder { *:*(.piece) };
+}
+''')
+layout('chosen.ld', '''
+link right ("pieces.ld");
+output chosen { sections(right, "first.selected", "first.remainder"); }
+''')
+run(linker, '-T', 'chosen.ld', 'right=pieces.o', '-o', 'chosen=chosen.bin')
+assert data('chosen.bin') == bytes.fromhex('01020304 11223344')
+
 for format_name in ('pe', 'coff', 'macho', 'other'):
     layout('unsupported.ld', f'image missing [[format({format_name})]] (.v = 0) {{}}')
     run(linker, '-T', 'unsupported.ld', 'part.o', '-o', 'missing=unsupported.bin',
