@@ -643,8 +643,7 @@ bool Link::run_output_script(bool linked) {
 
 bool Link::write_sectioned_image(const std::filesystem::path& path, const script::Image& image) {
     if (image.format == Format::Elf) return write_executable(path, &image);
-    if (image.format == Format::Binary) return write_raw_image(path, image.name);
-    return write_native_image(path, image);
+    return write_raw_image(path, image.name);
 }
 
 } // namespace cross::linker

@@ -1245,11 +1245,11 @@ private:
         using F = Image::Format;
         if (name == "binary") format = F::Binary;
         else if (name == "elf") format = F::Elf;
-        else if (name == "pe") format = F::Pe;
-        else if (name == "coff") format = F::Coff;
-        else if (name == "macho") format = F::MachO;
         else if (name == "text") format = F::Text;
-        else { error(pos_, "unknown output format '" + name + "'"); return false; }
+        else {
+            error(pos_, "output format '" + name + "' is not supported by the image language yet");
+            return false;
+        }
         return expect(")");
     }
 
@@ -1514,8 +1514,6 @@ private:
                             ExpressionPtr* field = nullptr;
                             if (keyword("entry")) field = &begin.entry;
                             else if (keyword("flags")) field = &begin.flags;
-                            else if (keyword("base")) field = &begin.base;
-                            else if (keyword("subsystem")) field = &begin.subsystem;
                             else { error(pos_, "unknown image attribute"); return false; }
                             if (!expect("(")) return false;
                             *field = expression();
@@ -1526,10 +1524,7 @@ private:
                 }
                 using Format = Image::Format;
                 if (begin.format == Format::Text ||
-                    ((begin.entry || begin.flags) && begin.format == Format::Binary) ||
-                    (begin.entry && begin.format == Format::Coff) ||
-                    (begin.base && begin.format != Format::Pe && begin.format != Format::MachO) ||
-                    (begin.subsystem && begin.format != Format::Pe)) {
+                    ((begin.entry || begin.flags) && begin.format != Format::Elf)) {
                     error(start, "image attributes do not apply to this format");
                     return false;
                 }

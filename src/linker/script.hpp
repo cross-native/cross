@@ -125,15 +125,13 @@ struct Insert {
 };
 
 struct Image {
-    enum class Format : std::uint8_t { Binary, Elf, Pe, Coff, MachO, Text };
+    enum class Format : std::uint8_t { Binary, Elf, Text };
     std::string name;
     ExpressionPtr address;
     ExpressionPtr load_address;
     Format format{Format::Binary};
     ExpressionPtr entry;
     ExpressionPtr flags;
-    ExpressionPtr base;
-    ExpressionPtr subsystem;
     bool end{};
     SourceLocation location;
 };

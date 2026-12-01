@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Records, containers, link scopes, and named object formats."""
 from pathlib import Path
-import shutil
 import struct
 import subprocess
 import sys
@@ -146,36 +145,10 @@ assert b'second.code\0' in data('both.elf')
 assert data('second.bin') == data('second-copy.bin') == b'\x01\x02\x03\x04'
 assert data('header.bin') == b'\x00\x00\x40\x00\x04\x00\x04\x11\x22\x33\x44'
 
-if not mips:
-    layout('native.ld', '''
-image pe [[format(pe), base(0x400000), entry(pe.code.v), subsystem(10)]] (.v = 0x401000) {
-    code { *(.piece) };
-}
-image coff [[format(coff)]] (.v = 0) { code { *(.piece) }; }
-image macho [[format(macho), base(0x100000000), entry(macho.code.v), flags(1)]] (.v = 0x100004000) {
-    code { *(.piece) };
-}
-''')
-    run(linker, '-T', 'native.ld', 'pe=part.o', 'coff=part.o', 'macho=part.o',
-        '-o', 'pe=out.efi', '-o', 'coff=out.obj', '-o', 'macho=out.macho')
-    pe, coff, macho = map(data, ['out.efi', 'out.obj', 'out.macho'])
-    assert pe[:2] == b'MZ'
-    offset, = struct.unpack_from('<I', pe, 0x3c)
-    assert pe[offset:offset+4] == b'PE\0\0'
-    assert struct.unpack_from('<I', pe, offset + 24 + 16) == (0x1000,)
-    assert struct.unpack_from('<Q', pe, offset + 24 + 24) == (0x400000,)
-    assert struct.unpack_from('<H', pe, offset + 24 + 68) == (10,)
-    assert pe[0x200:0x204] == b'\x11\x22\x33\x44'
-    assert struct.unpack_from('<HH', coff) == (0xaa64 if arch == 'aarch64' else 0x8664, 1)
-    assert coff[20:28] == b'.code\0\0\0' and coff[60:] == pe[0x200:0x204]
-    assert struct.unpack_from('<I', macho) == (0xfeedfacf,)
-    assert struct.unpack_from('<I', macho, 12) == (2,)
-    assert struct.unpack_from('<Q', macho, 32 + 72 + 24) == (0x100004000,)
-    thread = 32 + 72 + 152
-    assert struct.unpack_from('<Q', macho, thread + 16 + (32 if arch == 'aarch64' else 16) * 8) == (0x100004000,)
-    assert macho[(0x4000 if arch == 'aarch64' else 0x1000):][:4] == pe[0x200:0x204]
-    if reader := shutil.which('llvm-readobj'):
-        run(reader, '--file-headers', '--sections', 'out.efi', 'out.obj', 'out.macho')
+for format_name in ('pe', 'coff', 'macho', 'other'):
+    layout('unsupported.ld', f'image missing [[format({format_name})]] (.v = 0) {{}}')
+    run(linker, '-T', 'unsupported.ld', 'part.o', '-o', 'missing=unsupported.bin',
+        fail=f"output format '{format_name}' is not supported by the image language yet")
 
 
 if mips:

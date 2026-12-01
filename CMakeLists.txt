@@ -123,7 +123,6 @@ add_library(cross_linker
     src/linker/layout.cpp
     src/linker/link.cpp
     src/linker/merge.cpp
-    src/linker/native_image.cpp
     src/linker/order.cpp
     src/linker/output.cpp
     src/linker/relocatable.cpp

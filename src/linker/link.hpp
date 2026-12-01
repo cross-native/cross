@@ -283,7 +283,6 @@ private:
     bool write_images();
     bool run_output_script(bool linked);
     bool write_sectioned_image(const std::filesystem::path& path, const script::Image& image);
-    bool write_native_image(const std::filesystem::path& path, const script::Image& image);
     bool read_input_symbols(const script::SymbolTable& table,
                             const std::function<void(const FileSymbol&, const InputSection*)>& add);
     void import_symbols(std::unique_ptr<InputFile> file);

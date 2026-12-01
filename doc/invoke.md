@@ -1284,26 +1284,10 @@ Gaps are zero-filled. An image with no loaded bytes writes an empty file.
 Plain `-o FILE` writes the combined ELF, including symbols for debuggers
 and the images' load segments.
 
-Put `[[format(elf)]]`, `[[format(pe)]]`, `[[format(coff)]]`, or
-`[[format(macho)]]` after an image name to select a built-in object format.
-The image still places sections in the usual way. ELF, PE, and Mach-O
-accept `entry(EXPRESSION)` for the entry address and otherwise use the
-link entry. `flags(EXPRESSION)` overrides ELF or Mach-O header flags or
-the PE/COFF file characteristics. PE also accepts `base(EXPRESSION)` and
-`subsystem(EXPRESSION)`. Its default subsystem is Windows console (3).
-Mach-O accepts `base(EXPRESSION)` for the segment containing its headers.
-An omitted base is derived from the first section address.
-
-Named ELF output is static and contains the selected image's sections and
-load segment. PE and Mach-O write fixed-address executables from statically
-linked, little-endian x86-64 or AArch64 ELF inputs. Their sections are
-placed by virtual address and must start at distinct page boundaries
-(4 KiB for PE and x86-64 Mach-O, 16 KiB for AArch64 Mach-O). The PE base
-must be aligned to 64 KiB. Both formats require an entry inside a code
-section. COFF writes an object containing the selected sections' resolved
-bytes. PE, COFF, and Mach-O use the unqualified section names, prefixed
-with `.` for PE/COFF and `__` for Mach-O. They emit no dynamic imports,
-base relocations, TLS, or symbol table.
+Put `[[format(elf)]]` after an image name to write a static ELF with the
+selected image's sections and load segment. The image places sections in
+the usual way. `entry(EXPRESSION)` overrides the link entry and
+`flags(EXPRESSION)` overrides the ELF header flags.
 
 **Containers and record outputs.** An `output NAME { ... }` block assembles
 bytes in statement order. Its format defaults to binary.
