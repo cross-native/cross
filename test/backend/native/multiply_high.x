@@ -19,6 +19,7 @@
     if (unsigned_high(0x80000000u32, 0x80000000u32) != 0x40000000u32) return 3;
     if (signed_high((-2147483647i32 - 1i32), 2147483647i32) != -1073741824i32) return 4;
     if (signed_high(-1, -1) != 0) return 5;
+    if (unsigned_high(0xa1234567u32, 0xf0e0d0c0u32) != 0x979e9352u32) return 8;
     if (scaled_high(0xffffffffu32) != 29u32) return 6;
     if (signed_scaled_high(2147483647i32) != -117440512i32) return 7;
     return 1;

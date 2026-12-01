@@ -15824,10 +15824,9 @@ private:
         });
         const bool size = options_.optimize_for == OptimizationGoal::Size ||
                           options_.optimize_for == OptimizationGoal::MinimumSize;
-        if (size) {
-            // The same high product can reach selection as a full qword
-            // product and a shift. Use the compact implicit form when the
-            // shift is its only use and both extensions can disappear.
+        if (size || options_.optimize_for == OptimizationGoal::Speed) {
+            // Recover the dword high product when a qword product and its
+            // shift have no other uses, so both forms share selection.
             std::vector<const machine::Instruction*> definitions(count);
             const auto single_definition = [&](machine::Register value, unsigned bits) {
                 return value.kind == machine::RegisterKind::Virtual && value.mode.bits == bits &&
@@ -15876,8 +15875,8 @@ private:
                 auto input = op.uses[0];
                 auto factor = constant(op.uses[1]);
                 if (!factor) {
-                    input = op.uses[1];
-                    factor = constant(op.uses[0]);
+                    factor = constant(input);
+                    if (factor) input = op.uses[1];
                 }
                 // The implicit form moves into EAX and out of EDX. The
                 // widened form extends both operands in parallel, multiplies
