@@ -20,6 +20,7 @@
 #include "common/relocation_addend.hpp"
 #include "common/sample_profile.hpp"
 #include "common/source.hpp"
+#include "common/workers.hpp"
 #include "frontend/lexer.hpp"
 #include "frontend/builtin_registry.hpp"
 #include "frontend/embed.hpp"
@@ -967,64 +968,131 @@ bool preprocess_inputs(const CompilerOptions& options, SourceManager& sources,
                        std::vector<const SourceFile*>& preprocessed_sources,
                        bool compiler) {
     const bool emit_preprocessed = !compiler || options.emit == EmitKind::Preprocess;
+    struct Input {
+        const SourceFile* source{};
+        std::vector<std::filesystem::path> dependencies;
+        std::string serialized;
+    };
     std::unordered_map<std::string, unsigned> unit_counts;
     EmbedSnapshots snapshots;
-    for (const auto& input : options.inputs) {
-        // A source unit is identified by its primary input's path as written,
-        // after -ffile-prefix-map, never by a path the compiler resolved.
-        const auto unit = mapped_source_path(options, input);
-        const SourceFile* preprocessed{};
+    const auto preprocess = [&](const auto& input, const std::string& unit,
+                                SourceManager& files, Diagnostics& messages) {
+        Input result;
         std::vector<SourceLocation> line_origins;
         std::vector<std::string> line_units;
-        std::vector<std::filesystem::path> found;
-        std::string serialized;
         if (input.extension() == ".i") {
             std::string error;
-            const auto* written = sources.load(input, error);
-            if (!written) diagnostics.command_error(error);
+            const auto* written = files.load(input, error);
+            if (!written) messages.command_error(error);
             else {
-                if (emit_preprocessed) serialized = written->text;
+                if (emit_preprocessed) result.serialized = written->text;
                 std::vector<ColumnOrigin> columns;
-                auto source = without_line_markers(sources, *written,
+                auto source = without_line_markers(files, *written,
                                                    line_origins, line_units, columns,
                                                    unit_occurrence(unit, unit_counts),
-                                                   diagnostics);
-                preprocessed = sources.add(input, std::move(source), {}, {},
-                                           line_origins, line_units, std::move(columns));
-                found.push_back(input);
+                                                   messages);
+                result.source = files.add(input, std::move(source), {}, {},
+                                          std::move(line_origins), std::move(line_units),
+                                          std::move(columns));
+                result.dependencies.push_back(input);
             }
         } else {
-            Preprocessor preprocessor(sources, diagnostics, options);
+            Preprocessor preprocessor(files, messages, options);
             auto source = preprocessor.process(input);
-            found = preprocessor.dependencies();
+            result.dependencies = preprocessor.dependencies();
             line_origins = preprocessor.output_line_locations();
             auto& columns = preprocessor.output_column_origins();
-            if (emit_preprocessed) serialized = with_line_markers(source, line_origins, columns, input);
-            line_units.assign(line_origins.size(),
-                              unit_occurrence(unit, unit_counts));
-            preprocessed = sources.add(input, std::move(source), {}, {},
-                                       line_origins, line_units,
-                                       std::move(columns));
+            if (emit_preprocessed)
+                result.serialized = with_line_markers(source, line_origins, columns, input);
+            line_units.assign(line_origins.size(), unit);
+            result.source = files.add(input, std::move(source), {}, {},
+                                      std::move(line_origins), std::move(line_units),
+                                      std::move(columns));
         }
-        if (!preprocessed) continue;
+        return result;
+    };
+    const auto publish = [&](Input result, const std::string& unit) {
+        if (!result.source) return;
         if (emit_preprocessed) {
             if (options.inputs.size() > 1)
-                serialized.insert(0, source_unit_marker(unit));
-            outputs.push_back(std::move(serialized));
+                result.serialized.insert(0, source_unit_marker(unit));
+            outputs.push_back(std::move(result.serialized));
         }
         if (diagnostics.errors() == 0) {
-            auto embedded = discover_embeds(sources, *preprocessed, line_origins,
-                options, diagnostics,
+            auto embedded = discover_embeds(sources, *result.source,
+                result.source->line_origins, options, diagnostics,
                 options.dependency_mode != DependencyMode::None ||
                 (compiler && options.emit != EmitKind::Preprocess), &snapshots);
-            preprocessed = embedded.source;
-            std::unordered_set<std::string> seen;
-            for (const auto& path : found) seen.insert(sources.identity(path));
-            for (const auto& path : embedded.dependencies)
-                if (seen.insert(path.generic_string()).second) found.push_back(path);
+            result.source = embedded.source;
+            if (!embedded.dependencies.empty()) {
+                std::unordered_set<std::string> seen;
+                for (const auto& path : result.dependencies)
+                    seen.insert(sources.identity(path));
+                for (const auto& path : embedded.dependencies)
+                    if (seen.insert(path.generic_string()).second)
+                        result.dependencies.push_back(path);
+            }
         }
-        dependencies.push_back(std::move(found));
-        preprocessed_sources.push_back(preprocessed);
+        dependencies.push_back(std::move(result.dependencies));
+        preprocessed_sources.push_back(result.source);
+    };
+    const auto serial = [&](std::size_t first) {
+        for (auto index = first; index < options.inputs.size(); ++index) {
+            const auto& input = options.inputs[index];
+            // Unit identity uses the mapped spelling of the primary input.
+            const auto unit = mapped_source_path(options, input);
+            publish(preprocess(input, input.extension() == ".i"
+                ? unit : unit_occurrence(unit, unit_counts), sources, diagnostics), unit);
+        }
+    };
+
+    const auto workers = worker_count(options.inputs.size(), options.jobs);
+    // A .i input can contain several source-unit markers and counts them locally.
+    if (!compiler || workers < 2 || diagnostics.errors() != 0 ||
+        std::ranges::any_of(options.inputs, [](const auto& input) {
+            return input.extension() == ".i";
+        })) {
+        serial(0);
+        return diagnostics.errors() == 0;
+    }
+
+    struct PendingInput {
+        std::string unit;
+        std::string occurrence;
+        Input result;
+        DiagnosticBuffer messages;
+    };
+    std::vector<PendingInput> pending(options.inputs.size());
+    for (std::size_t index = 0; index < pending.size(); ++index) {
+        auto& entry = pending[index];
+        entry.unit = mapped_source_path(options, options.inputs[index]);
+        entry.occurrence = unit_occurrence(entry.unit, unit_counts);
+    }
+    std::vector<std::unique_ptr<SourceManager>> files(workers);
+    run_jobs(workers, options.jobs, [&](std::size_t worker) {
+        auto& manager = files[worker];
+        manager = std::make_unique<SourceManager>(sources);
+        for (auto index = worker; index < pending.size(); index += workers) {
+            auto& entry = pending[index];
+            Diagnostics messages(diagnostics, entry.messages);
+            messages.defer_warning_errors(!emit_preprocessed &&
+                                          options.dependency_mode != DependencyMode::Only);
+            entry.result = preprocess(options.inputs[index], entry.occurrence, *manager, messages);
+        }
+    });
+    for (auto& manager : files) sources.retain_files(*manager);
+    for (std::size_t index = 0; index < pending.size(); ++index) {
+        if (diagnostics.errors() != 0) {
+            // An earlier error suppresses expansion of the later primary inputs.
+            unit_counts.clear();
+            for (std::size_t previous = 0; previous < index; ++previous)
+                ++unit_counts[pending[previous].unit];
+            serial(index);
+            break;
+        }
+        auto& entry = pending[index];
+        entry.messages.replay(diagnostics);
+        publish(std::move(entry.result), entry.unit);
     }
     return diagnostics.errors() == 0;
 }
@@ -1808,13 +1876,13 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         // Units order emission by their command-line positions in every group.
         program.source_units = unit_names;
         const auto group_definitions = std::make_shared<GroupTypeDefinitions>();
-        for (const auto* preprocessed_source : group.units) {
-            auto tokens = Lexer(*preprocessed_source, diagnostics).lex();
-            // One expansion path for every source unit. An unused syntax
-            // declaration cannot change procedural token-splice semantics.
-            // Parser-driven exposure keeps nested raw input behind its owner.
-            if (!validate_embeds(*preprocessed_source, diagnostics)) return false;
-            std::shared_ptr<SyntaxExecution> execution;
+        const auto read_unit = [&](const SourceFile& source, Diagnostics& messages) {
+            auto tokens = Lexer(source, messages).lex();
+            if (!validate_embeds(source, messages) || messages.errors() != 0)
+                tokens.clear();
+            return tokens;
+        };
+        const auto needs_expansion = [](const std::vector<Token>& tokens) {
             for (std::size_t at = 0; at < tokens.size(); ++at) {
                 const bool invocation = at + 2 < tokens.size() &&
                     tokens[at].kind == TokenKind::Identifier &&
@@ -1822,37 +1890,92 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                     (tokens[at + 2].is("(") || tokens[at + 2].is("[") || tokens[at + 2].is("{"));
                 // A role attribute list begins with "[["; starting the head scan
                 // at every token would be quadratic in a long statement.
-                if (!tokens[at].is("syntax") && !invocation &&
-                    !(tokens[at].is("[[") && expansion_function_head(tokens, at))) continue;
-                // Ordinary units need no expansion environment or meta budget.
-                // This scan only enables the engine; it registers nothing.
-                execution = std::make_shared<SyntaxExecution>(sources, diagnostics,
+                if (tokens[at].is("syntax") || invocation ||
+                    (tokens[at].is("[[") && expansion_function_head(tokens, at)))
+                    return true;
+            }
+            return false;
+        };
+        const auto parse_unit = [&](const SourceFile& source, std::vector<Token> tokens,
+                                    Diagnostics& messages, std::shared_ptr<GroupTypeDefinitions> definitions,
+                                    bool expand) {
+            std::shared_ptr<SyntaxExecution> execution;
+            if (expand) {
+                execution = std::make_shared<SyntaxExecution>(sources, messages,
                     program.address_bits, group.macro_size, group.macro_align,
                     program.evaluation_limits, program.evaluation_layout,
                     install_expansion_evaluation, options.mangling, canonical_abi);
-                break;
             }
-            if (diagnostics.errors() != 0) return false;
-            Parser parser(std::move(tokens), diagnostics, std::move(execution),
-                          program.address_bits);
-            parser.share_group_definitions(group_definitions, preprocessed_source->source_unit_at(1));
-            auto unit = parser.parse();
-            for (auto& record : unit.records) {
+            Parser parser(std::move(tokens), messages, std::move(execution), program.address_bits);
+            parser.share_group_definitions(std::move(definitions), source.source_unit_at(1));
+            return parser.parse();
+        };
+        const auto append = [&](Program unit) {
+            for (auto& record : unit.records)
                 if (!record.repeated) program.records.push_back(std::move(record));
-            }
-            for (auto& enumeration : unit.enumerations) {
+            for (auto& enumeration : unit.enumerations)
                 program.enumerations.push_back(std::move(enumeration));
-            }
-            for (auto& assertion : unit.static_assertions) {
+            for (auto& assertion : unit.static_assertions)
                 program.static_assertions.push_back(std::move(assertion));
-            }
             for (auto& item : unit.eval_items) program.eval_items.push_back(std::move(item));
             for (auto& type : unit.required_types) program.required_types.push_back(std::move(type));
-            for (auto& label : unit.global_labels) {
-                program.global_labels.push_back(std::move(label));
-            }
+            for (auto& label : unit.global_labels) program.global_labels.push_back(std::move(label));
             for (auto& function : unit.functions) program.functions.push_back(std::move(function));
             for (auto& object : unit.objects) program.objects.push_back(std::move(object));
+        };
+        const auto parse_serial = [&](const SourceFile& source) {
+            auto tokens = read_unit(source, diagnostics);
+            if (tokens.empty()) return false;
+            const auto expand = needs_expansion(tokens);
+            append(parse_unit(source, std::move(tokens), diagnostics, group_definitions, expand));
+            return true;
+        };
+        const auto workers = worker_count(group.units.size(), group_options.jobs);
+        if (workers < 2) {
+            for (const auto* source : group.units)
+                if (!parse_serial(*source)) return false;
+        } else {
+            // Seed the group's declarations with its first unit. Batches
+            // share the definitions already published, including header tags.
+            if (!parse_serial(*group.units.front())) return false;
+            struct PendingUnit {
+                DiagnosticBuffer messages;
+                std::vector<Token> tokens;
+                std::shared_ptr<GroupTypeDefinitions> definitions;
+                std::optional<Program> unit;
+            };
+            for (std::size_t first = 1; first < group.units.size();) {
+                const auto count = std::min(4 * workers, group.units.size() - first);
+                std::vector<PendingUnit> pending(count);
+                run_jobs(count, group_options.jobs, [&](std::size_t offset) {
+                    auto& result = pending[offset];
+                    const auto& source = *group.units[first + offset];
+                    Diagnostics messages(diagnostics, result.messages);
+                    messages.defer_warning_errors(true);
+                    result.tokens = read_unit(source, messages);
+                    if (result.tokens.empty() || needs_expansion(result.tokens)) return;
+                    result.definitions = std::make_shared<GroupTypeDefinitions>();
+                    result.definitions->prior = group_definitions.get();
+                    result.unit.emplace(parse_unit(source, std::move(result.tokens), messages,
+                                                   result.definitions, false));
+                });
+                for (std::size_t offset = 0; offset < count; ++offset) {
+                    auto& result = pending[offset];
+                    const auto& source = *group.units[first + offset];
+                    if (diagnostics.errors() != 0 || (result.unit &&
+                        !result.definitions->publish(*group_definitions, *result.unit))) {
+                        if (!parse_serial(source)) return false;
+                        continue;
+                    }
+                    result.messages.replay(diagnostics);
+                    if (result.unit) append(std::move(*result.unit));
+                    else if (!result.tokens.empty())
+                        append(parse_unit(source, std::move(result.tokens), diagnostics,
+                                          group_definitions, true));
+                    else return false;
+                }
+                first += count;
+            }
         }
         if (diagnostics.errors() != 0) return false;
         // The checkers that $::format names are Cross source built into cc. While

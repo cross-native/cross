@@ -50,7 +50,51 @@ for name, flags in {
         # Each unit's shift reuses its scale's pooled constant.
         assert assembly.count(b"%hi(.Lcross.mips.0_0.float.0)") == 2, assembly
         assert assembly.count(b"%hi(.Lcross.mips.1_0.float.0)") == 2, assembly
-    for jobs in (["-j4"], ["-j", "0"], ["-j"]):
+    for jobs in (["-j2"], ["-j8"], ["-j", "0"], ["-j"]):
         assert compile([*common, *jobs], output) == diagnostics, jobs
         assert output.with_suffix(".s").read_bytes() == assembly, jobs
         assert output.read_bytes() == obj, jobs
+
+
+def write(name, text):
+    path = work / (name + ".x")
+    path.write_text(text)
+    return path
+
+
+first = write("first", "global i32 first() { return 0; }\n")
+write("types", "struct Box { i32 item; };\ntypedef struct { i32 item; } Parcel;\n")
+left = write("left", '#include "types.x"\nglobal Parcel left(in struct Box box) {\n'
+                     '    Parcel p = { box.item }; return p;\n}\n')
+right = write("right", '#include "types.x"\nglobal i32 right(in Parcel p) { return p.item; }\n')
+conflict = write("conflict", "struct Box { i64 item; };\n")
+error = write("error", "#error broken input\n")
+later = write("later", "#define F(a, b) a + b\nglobal i32 later() { return F(1); }\n")
+output = work / "group.s"
+deps = output.with_suffix(".d")
+
+
+def group(inputs, jobs):
+    output.unlink(missing_ok=True)
+    deps.unlink(missing_ok=True)
+    result = subprocess.run(
+        [cc, *target_flags, "-S", "-O2", "-MMD", "-MF", deps, "-o", output,
+         "--print-inlining", "--print-call-interfaces", *jobs, *inputs],
+        capture_output=True, check=False,
+    )
+    files = tuple(path.read_bytes() if path.exists() else None for path in (output, deps))
+    return result.returncode, result.stdout, result.stderr, files
+
+
+for inputs, expected in [
+    ([first, left, right], None),
+    ([first, left, conflict, right], b"defined differently"),
+    ([first, error, later], b"broken input"),
+]:
+    serial = group(inputs, ["-j1"])
+    if expected is None:
+        assert serial[0] == 0, serial[2]
+    else:
+        assert serial[0] != 0 and expected in serial[2], serial[2]
+    for jobs in (["-j2"], ["-j8"], ["-j"]):
+        assert group(inputs, jobs) == serial, (inputs, jobs)

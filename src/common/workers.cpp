@@ -83,8 +83,7 @@ void run_on_compiler_stack(void (*run)(void*), void* data) {
     else work();
 }
 
-void run_jobs(std::size_t count, unsigned jobs,
-              const std::function<void(std::size_t)>& run) {
+std::size_t worker_count(std::size_t count, unsigned jobs) {
     if (jobs == 0) {
 #if defined(_WIN32)
         jobs = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
@@ -93,7 +92,13 @@ void run_jobs(std::size_t count, unsigned jobs,
 #endif
         jobs = std::max(1U, jobs);
     }
-    if (jobs == 1 || count < 2) {
+    return std::min<std::size_t>(jobs, count);
+}
+
+void run_jobs(std::size_t count, unsigned jobs,
+              const std::function<void(std::size_t)>& run) {
+    const auto workers = worker_count(count, jobs);
+    if (workers < 2) {
         for (std::size_t index = 0; index < count; ++index) run(index);
         return;
     }
@@ -115,7 +120,7 @@ void run_jobs(std::size_t count, unsigned jobs,
     Work work{[](void* data) { (*static_cast<decltype(drain)*>(data))(); },
               &drain};
     std::vector<Thread> threads;
-    const auto extra = std::min<std::size_t>(jobs, count) - 1;
+    const auto extra = workers - 1;
     threads.reserve(extra);
     for (std::size_t worker = 0; worker < extra; ++worker) {
         const auto thread = start(work);

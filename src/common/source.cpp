@@ -159,15 +159,25 @@ std::string path_identity(const std::filesystem::path& path) {
 
 const std::string& SourceManager::identity(const std::filesystem::path& path) {
     const auto [entry, inserted] = identities_.try_emplace(path.generic_string());
-    if (inserted) entry->second = path_identity(path);
+    if (inserted) {
+        if (snapshots_) {
+            const std::lock_guard lock(snapshots_->snapshot_mutex_);
+            entry->second = snapshots_->identity(path);
+        } else entry->second = path_identity(path);
+    }
     return entry->second;
 }
 
 bool SourceManager::regular_file(const std::filesystem::path& path) {
     const auto [entry, inserted] = regular_files_.try_emplace(path.generic_string());
     if (inserted) {
-        std::error_code error;
-        entry->second = std::filesystem::is_regular_file(path, error);
+        if (snapshots_) {
+            const std::lock_guard lock(snapshots_->snapshot_mutex_);
+            entry->second = snapshots_->regular_file(path);
+        } else {
+            std::error_code error;
+            entry->second = std::filesystem::is_regular_file(path, error);
+        }
     }
     return entry->second;
 }
@@ -177,6 +187,19 @@ SourceFile* SourceManager::load(const std::filesystem::path& path,
     const auto& key = identity(path);
     if (const auto found = loaded_.find(key); found != loaded_.end())
         return store(std::make_unique<SourceFile>(path, found->second->text));
+    if (snapshots_) {
+        const SourceFile* snapshot;
+        {
+            const std::lock_guard lock(snapshots_->snapshot_mutex_);
+            const auto found = snapshots_->loaded_.find(key);
+            snapshot = found != snapshots_->loaded_.end()
+                ? found->second : snapshots_->load(path, error);
+        }
+        if (!snapshot) return nullptr;
+        auto* file = store(std::make_unique<SourceFile>(path, snapshot->text));
+        loaded_.emplace(key, file);
+        return file;
+    }
     std::ifstream input(path, std::ios::binary);
     if (!input) {
         error = "cannot open input file '" + path.string() + "'";
@@ -194,6 +217,10 @@ SourceFile* SourceManager::load(const std::filesystem::path& path,
 }
 
 const SourceFile* SourceManager::line_filename(const std::string& name) {
+    if (snapshots_) {
+        const std::lock_guard lock(snapshots_->snapshot_mutex_);
+        return snapshots_->line_filename(name);
+    }
     const auto [entry, inserted] = line_filenames_.try_emplace(name);
     if (inserted) {
         auto* file = store(std::make_unique<SourceFile>(name, ""));
@@ -206,6 +233,13 @@ const SourceFile* SourceManager::line_filename(const std::string& name) {
 SourceFile* SourceManager::store(std::unique_ptr<SourceFile> file) {
     files_.push_back(std::move(file));
     return files_.back().get();
+}
+
+void SourceManager::retain_files(SourceManager& worker) {
+    files_.insert(files_.end(), std::make_move_iterator(worker.files_.begin()),
+                  std::make_move_iterator(worker.files_.end()));
+    worker.files_.clear();
+    worker.loaded_.clear();
 }
 
 const SourceFile* SourceManager::add(

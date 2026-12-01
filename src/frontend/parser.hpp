@@ -52,9 +52,13 @@ struct GroupTypeDefinitions {
         std::string tokens;
         SourceLocation location;
         std::shared_ptr<const NominalTypeIdentity> identity;
+        bool multiple{};
     };
     std::unordered_map<std::string, Definition> named;
     std::map<std::pair<std::string, std::uint64_t>, Definition> anonymous;
+    // An independent parse can use the definitions published by earlier units.
+    const GroupTypeDefinitions* prior{};
+    bool publish(GroupTypeDefinitions& group, Program& unit);
 };
 
 class Parser {

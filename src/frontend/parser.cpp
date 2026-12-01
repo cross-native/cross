@@ -3344,21 +3344,72 @@ bool Parser::repeated_group_definition(std::string_view kind, const std::string&
     }
     auto& group = *group_definitions_;
     if (!name.empty()) {
-        const auto [found, inserted] = group.named.try_emplace(
-            std::string(kind) + ' ' + name, GroupTypeDefinitions::Definition{group_unit_, tokens, location, {}});
-        if (inserted || found->second.unit == group_unit_) return false;
-        if (found->second.tokens != tokens) {
-            diagnostics_.error(location, std::string(kind == "enum" ? "enumeration '" : "record '") + name +
-                "' is defined differently in another source unit of the compilation group");
-            diagnostics_.note(found->second.location, "the other definition is here");
+        const auto key = std::string(kind) + ' ' + name;
+        const auto repeated = [&](const GroupTypeDefinitions::Definition& previous) {
+            if (previous.unit == group_unit_) return false;
+            if (previous.tokens != tokens) {
+                diagnostics_.error(location, std::string(kind == "enum" ? "enumeration '" : "record '") + name +
+                    "' is defined differently in another source unit of the compilation group");
+                diagnostics_.note(previous.location, "the other definition is here");
+            }
+            return true;
+        };
+        if (group.prior) {
+            const auto found = group.prior->named.find(key);
+            if (found != group.prior->named.end()) return repeated(found->second);
         }
-        return true;
+        const auto [found, inserted] = group.named.try_emplace(key,
+            GroupTypeDefinitions::Definition{group_unit_, tokens, location, {}});
+        if (inserted) return false;
+        found->second.multiple = true;
+        return repeated(found->second);
     }
     const auto occurrence = (*anonymous_definitions_)[tokens]++;
-    const auto [found, inserted] = group.anonymous.try_emplace({tokens, occurrence},
-        GroupTypeDefinitions::Definition{group_unit_, tokens, location, identity});
+    const auto key = std::pair{std::move(tokens), occurrence};
+    if (group.prior) {
+        const auto found = group.prior->anonymous.find(key);
+        if (found != group.prior->anonymous.end()) {
+            if (found->second.unit == group_unit_) return false;
+            identity = found->second.identity;
+            return true;
+        }
+    }
+    const auto [found, inserted] = group.anonymous.try_emplace(key,
+        GroupTypeDefinitions::Definition{group_unit_, key.first, location, identity});
     if (inserted || found->second.unit == group_unit_) return false;
     identity = found->second.identity;
+    return true;
+}
+
+bool GroupTypeDefinitions::publish(GroupTypeDefinitions& group, Program& unit) {
+    // If an earlier worker supplied an anonymous identity, parsing must use
+    // it from the start. An incompatible named definition also needs parsing
+    // in order so its diagnostic appears at the original point.
+    for (const auto& [key, definition] : anonymous) {
+        const auto found = group.anonymous.find(key);
+        if (found != group.anonymous.end() && found->second.unit != definition.unit)
+            return false;
+    }
+    std::set<std::pair<const SourceFile*, std::size_t>> repeated;
+    for (const auto& [key, definition] : named) {
+        const auto found = group.named.find(key);
+        if (found == group.named.end() || found->second.unit == definition.unit) continue;
+        if (definition.multiple || found->second.tokens != definition.tokens) return false;
+        repeated.emplace(definition.location.file, definition.location.offset);
+    }
+    // A matching named definition has the same type during parsing. Its
+    // repeated bit only decides which declaration the group publishes.
+    if (!repeated.empty()) {
+        const auto mark = [&](auto& definitions) {
+            for (auto& definition : definitions)
+                if (repeated.contains({definition.location.file, definition.location.offset}))
+                    definition.repeated = true;
+        };
+        mark(unit.records);
+        mark(unit.enumerations);
+    }
+    group.named.merge(named);
+    group.anonymous.merge(anonymous);
     return true;
 }
 

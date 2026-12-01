@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -375,6 +376,11 @@ std::string path_identity(const std::filesystem::path& path);
 
 class SourceManager {
 public:
+    SourceManager() = default;
+    // Workers own their source locations and share the invocation's file snapshots.
+    explicit SourceManager(SourceManager& snapshots) : snapshots_(&snapshots) {}
+    void retain_files(SourceManager& worker);
+
     SourceFile* load(const std::filesystem::path& path, std::string& error);
     // path_identity and the regular-file test, each asked of the file system
     // once per path: lookups dominate preprocessing on slow file systems.
@@ -399,6 +405,8 @@ private:
     // gets its own SourceFile without opening the file again.
     std::unordered_map<std::string, const SourceFile*> loaded_;
     std::uint64_t next_expansion_{};
+    SourceManager* snapshots_{};
+    std::mutex snapshot_mutex_;
 };
 
 // Apply active #line directives to a position in the written file.
