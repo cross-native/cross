@@ -37,7 +37,7 @@ namespace {
 
 unsigned type_bits(const hir::Module& module, hir::TypeId id) {
     const auto& type = module.type(id);
-    if (type.kind == hir::Type::Kind::Pointer) return 64;
+    if (type.kind == hir::Type::Kind::Pointer) return hir::pointer_bits(module, type.address_space);
     if (type.kind == hir::Type::Kind::Record && type.record) {
         const auto size = module.record(*type.record).size;
         return size <= std::numeric_limits<unsigned>::max() / 8U

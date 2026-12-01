@@ -6197,6 +6197,11 @@ const char* conversion_constraint_error(const TypePtr& source, const TypePtr& de
          (destination->pointee->kind == Type::Kind::Function));
     if (conversion == SourceConversion::Explicit && function_object_cast)
         return "explicit cast cannot convert between a function pointer and an object pointer";
+    if (source_pointer && destination_pointer &&
+        (model_address_space(source->address_space) || model_address_space(destination->address_space)) &&
+        !address_space_convertible(source->address_space, destination->address_space,
+                                  conversion == SourceConversion::Explicit))
+        return "implicit pointer conversion changes address space";
     if (source_pointer && destination_pointer && conversion == SourceConversion::Implicit &&
         compare_pointee(source->pointee, destination->pointee) == PointeeCompatibility::Incompatible)
         return "implicit pointer conversion discards qualifiers or uses incompatible pointee types";
@@ -8938,6 +8943,22 @@ public:
             fail(location, "static address initializer requires a compatible pointer, label, or address-width integer type");
             co_return std::nullopt;
         }
+        if (pointer && value.type->address_space != destination->address_space) {
+            const auto* from = model_address_space(value.type->address_space);
+            const auto* to = model_address_space(destination->address_space);
+            const auto relocatable = [&](const AddressSpaceEntry* space) {
+                return !space || (space->base == 0 && space->base_object.empty() &&
+                    space->pointer_bits == program_.address_bits &&
+                    space->byte_order.value_or(program_.evaluation_layout.byte_order) ==
+                        program_.evaluation_layout.byte_order);
+            };
+            if ((from || to) &&
+                (!address_space_convertible(value.type->address_space, destination->address_space, explicit_cast) ||
+                 !relocatable(from) || !relocatable(to))) {
+                fail(location, "static initializer cannot compute a distance from a symbolic address");
+                co_return std::nullopt;
+            }
+        }
         if (pointer)
             if (const auto embedded = embedded_pointer_conversion(program_, value.type, destination, explicit_cast)) {
                 const auto offset = embedded->path.ambiguous ? std::nullopt
@@ -11425,7 +11446,7 @@ private:
                 if (!from || !to || from->kind != Type::Kind::Pointer ||
                     to->kind != Type::Kind::Pointer || !from->pointee || !to->pointee)
                     co_return false;
-                if (from->address_space != to->address_space) co_return false;
+                if (!address_space_convertible(from->address_space, to->address_space)) co_return false;
                 if (pointer_resolver_ && direct_function(argument))
                     co_return (co_await resolve_pointer_async(clone_expr(argument), to)).has_value();
                 co_return compare_pointee(from->pointee, to->pointee) != PointeeCompatibility::Incompatible;
@@ -12301,7 +12322,7 @@ private:
             return from->address_space == to->address_space && !embedded->path.ambiguous &&
                 !embedded_conversion_qualifier_error(*embedded, from, to);
         return from->kind == Type::Kind::Pointer && to->kind == Type::Kind::Pointer &&
-            from->address_space == to->address_space &&
+            address_space_convertible(from->address_space, to->address_space, explicit_cast) &&
             (compatible_pointee(from->pointee, to->pointee) ||
              (explicit_cast && from->pointee && to->pointee));
     }
@@ -13350,6 +13371,24 @@ private:
                 value.type = clone_type(type);
                 co_return value;
             }
+        }
+        if (type->kind == Type::Kind::Pointer && value.type && value.type->kind == Type::Kind::Pointer &&
+            value.type->address_space != type->address_space && value.extra().address &&
+            value.extra().address->kind == AddressConstant::Kind::Absolute &&
+            (model_address_space(value.type->address_space) || model_address_space(type->address_space))) {
+            if (!address_space_convertible(value.type->address_space, type->address_space, explicit_cast)) {
+                fail(location, "pointer conversion changes address space");
+                co_return std::nullopt;
+            }
+            const auto bits = rebase_constant_pointer(value.extra().address->absolute,
+                program_.address_bits, value.type->address_space, type->address_space);
+            if (!bits) {
+                fail(location, "pointer distance is not representable as a translation-time constant");
+                co_return std::nullopt;
+            }
+            value.edit().address->absolute = *bits;
+            value.type = clone_type(type);
+            co_return value;
         }
         if (pointer_resolver_ && type->kind == Type::Kind::Pointer && !value.extra().string) {
             auto source = value_expression(value, location);
@@ -15693,6 +15732,8 @@ private:
                 !(co_await meta_record_effective_access_async(base, location)))) co_return std::nullopt;
             const auto size = *(co_await meta_object_size_async(base.type->pointee));
             const auto& pointer = *base.extra().meta_pointer;
+            const auto* space = model_address_space(base.type->pointee->address_space);
+            const auto order = space && space->byte_order ? *space->byte_order : program_.evaluation_layout.byte_order;
             UInt128 bits;
             for (std::size_t byte = 0; byte < size; ++byte) {
                 if (pointer.mutable_buffer) {
@@ -15709,8 +15750,7 @@ private:
                 }
                 const auto raw = pointer.mutable_buffer ? pointer.mutable_buffer->data[*index + byte]
                                                         : (*pointer.immutable)[*index + byte];
-                const auto lane = program_.evaluation_layout.byte_order == EvaluationByteOrder::Little
-                    ? byte : size - 1 - byte;
+                const auto lane = order == EvaluationByteOrder::Little ? byte : size - 1 - byte;
                 bits = bit_or(bits, shift_left(UInt128{static_cast<unsigned char>(raw)},
                                               static_cast<unsigned>(lane * 8)));
             }
@@ -16435,9 +16475,10 @@ private:
                 co_return std::nullopt;
             const auto bits = opaque ? UInt128{} : source->extra().address
                 ? source->extra().address->absolute : source->integer;
+            const auto* space = model_address_space(pointer->type->pointee->address_space);
+            const auto order = space && space->byte_order ? *space->byte_order : program_.evaluation_layout.byte_order;
             for (std::size_t byte = 0; byte < extent; ++byte) {
-                const auto lane = program_.evaluation_layout.byte_order == EvaluationByteOrder::Little
-                    ? byte : extent - 1 - byte;
+                const auto lane = order == EvaluationByteOrder::Little ? byte : extent - 1 - byte;
                 target.mutable_buffer->data[*offset + byte] = static_cast<char>(
                     shift_right(bits, static_cast<unsigned>(lane * 8)).low & 0xffU);
                 target.mutable_buffer->assigned[*offset + byte] = 0xffU;

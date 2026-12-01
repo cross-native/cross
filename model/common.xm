@@ -243,3 +243,7 @@ debug "dwarf-lines" {
     variables = false;
     types = false;
 }
+
+address_space "flat32" {
+    bits = 32;
+}

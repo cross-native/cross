@@ -382,6 +382,12 @@ public:
                         diagnostics_.error(location, *issue);
                     }
                 }
+                if (const auto* space = model_address_space(source->address_space);
+                    space && (space->pointer_bits > module_.address_bits ||
+                              !fits_unsigned(UInt128{space->base}, module_.address_bits))) {
+                    diagnostics_.error(source->address_space_location.valid() ? source->address_space_location : fallback,
+                        "address_space model '" + space->canonical_name + "' exceeds the selected address width");
+                }
                 self(self, source->pointee, fallback);
             } else if (source->kind == cross::Type::Kind::Array ||
                        source->kind == cross::Type::Kind::Vector) {
@@ -3209,7 +3215,8 @@ std::optional<TypeId> Module::common_pointer_type(TypeId left, TypeId right, con
             return id;
         }
     } traits{*this};
-    return join_pointer_types(traits, left, right, spaces).type;
+    return join_pointer_types(traits, left, right,
+        spaces ? spaces : AddressSpaceJoin{join_model_address_spaces}).type;
 }
 
 TypeId Module::pointer_to(TypeId pointee) {
@@ -4187,7 +4194,7 @@ std::optional<std::uint64_t> source_natural_size(const Module& module, const Typ
     case cross::Type::Kind::Builtin:
         return builtin_storage_size(type->builtin, module.address_bits,
                                     target.data_layout.f80_storage_bytes);
-    case cross::Type::Kind::Pointer: return (module.address_bits + 7U) / 8U;
+    case cross::Type::Kind::Pointer: return (pointer_bits(module, type->address_space) + 7U) / 8U;
     case cross::Type::Kind::Record: {
         const auto* record = module.record(type->nominal_key());
         return record && record->complete && record->size ? std::optional{record->size} : std::nullopt;
@@ -4235,11 +4242,16 @@ std::optional<std::uint64_t> layout_size(const Module& module, const TypePtr& ty
     return storage ? std::optional{storage->size} : std::nullopt;
 }
 
+unsigned pointer_bits(const Module& module, std::uint32_t address_space) {
+    if (const auto* space = model_address_space(address_space)) return space->pointer_bits;
+    return module.address_bits;
+}
+
 std::optional<std::uint64_t> natural_size(const Module& module, TypeId id,
                                           const TargetInfo& target) {
     const auto& type = module.type(id);
     if (type.kind == Type::Kind::Pointer) {
-        return (module.address_bits + 7U) / 8U;
+        return (pointer_bits(module, type.address_space) + 7U) / 8U;
     }
     if (type.kind == Type::Kind::Record) {
         if (!type.record || !module.record(*type.record).complete ||

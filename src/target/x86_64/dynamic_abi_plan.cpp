@@ -58,6 +58,8 @@ std::optional<ScalarMode> scalar_mode(const hir::Module& module,
                                       hir::TypeId id) {
     const auto& type = module.type(id);
     if (type.kind == hir::Type::Kind::Pointer) {
+        if (model_address_space(type.address_space))
+            return ScalarMode::integer(static_cast<std::uint16_t>(hir::pointer_bits(module, type.address_space)));
         return ScalarMode::pointer();
     }
     if (type.kind != hir::Type::Kind::Builtin) return std::nullopt;

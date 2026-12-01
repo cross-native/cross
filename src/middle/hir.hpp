@@ -489,6 +489,7 @@ public:
     mutable std::unordered_map<std::uint32_t, std::optional<DefinedRecords>> defined_types;
 };
 
+unsigned pointer_bits(const Module& module, std::uint32_t address_space);
 Module build(Program& program, const CompilerOptions& options,
              const TargetInfo& target, Diagnostics& diagnostics);
 ContinuationTask<Module> build_async(Program& program, const CompilerOptions& options,

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "common/byte_order.hpp"
+#include "common/uint128.hpp"
 
 #include "common/builtin_type.hpp"
 #include "common/options.hpp"
@@ -700,6 +701,11 @@ struct AddressSpaceEntry {
     bool volatile_by_default{};
     bool abi_transport{};
     bool native_lowering{};
+    std::string canonical_name{};
+    std::uint64_t base{};
+    std::string base_object{};
+    std::optional<ByteOrder> byte_order{};
+    std::string source{};
 };
 
 enum class BitFieldOrder { LeastSignificantFirst, MostSignificantFirst };
@@ -1149,6 +1155,14 @@ bool target_has_instruction(const TargetInfo& target, std::string_view name);
     const TargetInfo& target, InstructionFormId id) {
     return target.instructions.at(id.value);
 }
+// Named entries have internal IDs separate from the source numbered spaces.
+constexpr std::uint32_t first_model_address_space = std::uint32_t{1} << 31;
+const AddressSpaceEntry* model_address_space(std::string_view name);
+const AddressSpaceEntry* model_address_space(std::uint32_t id);
+bool address_space_convertible(std::uint32_t from, std::uint32_t to, bool explicit_cast = false);
+std::optional<UInt128> rebase_constant_pointer(UInt128 value, unsigned address_bits,
+                                               std::uint32_t from, std::uint32_t to);
+std::optional<std::uint32_t> join_model_address_spaces(std::uint32_t left, std::uint32_t right);
 const AddressSpaceEntry* find_address_space(const TargetInfo& target,
                                             std::uint32_t number);
 // Sets a target's instruction table to `declared`, then the registry

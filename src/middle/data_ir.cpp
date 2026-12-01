@@ -1222,7 +1222,8 @@ bool lower_initializer(Object& result, const hir::Module& module,
         const auto value_size =
             hir::natural_size(module, entity.type, subtarget.target()).value_or(0);
         const auto native = subtarget.target().data_layout.byte_order;
-        const auto order = type.byte_order.value_or(native);
+        const auto* space = model_address_space(type.address_space);
+        const auto order = (space ? space->byte_order : type.byte_order).value_or(native);
         if (value_size >= result.size) {
             if (!lower_scalar_initializer(result, module, entity, expression, subtarget, diagnostics))
                 return false;
@@ -1373,7 +1374,9 @@ bool lower_initializer(Object& result, const hir::Module& module,
         const auto offset = static_cast<unsigned>(item.offset);
         if (scalar.initializer == InitializerKind::Integer ||
             scalar.initializer == InitializerKind::Floating) {
-            const auto order = item_type.byte_order.value_or(subtarget.target().data_layout.byte_order);
+            const auto* space = model_address_space(item_type.address_space);
+            const auto order = (space ? space->byte_order : item_type.byte_order)
+                .value_or(subtarget.target().data_layout.byte_order);
             if (item.bit_width) {
                 const auto value_mask = mask_to(
                     bit_not(UInt128{}), *item.bit_width);
@@ -1766,7 +1769,7 @@ ContinuationTask<bool> normalize_generic_pointer_async(Program& program, std::un
                                       SourceLocation location, bool explicit_cast = false) {
         if (!from || from->kind != Type::Kind::Pointer || !to ||
             to->kind != Type::Kind::Pointer) return true;
-        if (from->address_space != to->address_space)
+        if (!address_space_convertible(from->address_space, to->address_space, explicit_cast))
             return reject(location, "generic pointer conversion changes address space");
         const bool from_function = from->pointee->kind == Type::Kind::Function;
         const bool to_function = to->pointee->kind == Type::Kind::Function;
@@ -1816,6 +1819,35 @@ ContinuationTask<bool> normalize_generic_pointer_async(Program& program, std::un
         co_return false;
 
     cross::AddressConstant normalized;
+    const auto* root = unparen(expression.get());
+    const auto source_type = pointer_type_of(*root);
+    const auto publish_rebased = [&](cross::AddressConstant value, std::uint32_t from,
+                                     std::uint32_t to, SourceLocation location) {
+        if (value.kind != cross::AddressConstant::Kind::Absolute)
+            return reject(location, "static initializer cannot compute a distance from a symbolic address");
+        const auto bits = rebase_constant_pointer(value.absolute, program.address_bits, from, to);
+        if (!bits) return reject(location, "pointer distance is not representable as a translation-time constant");
+        value.absolute = *bits;
+        publish(value);
+        return true;
+    };
+    if (source_type && source_type->address_space != destination->address_space &&
+        (model_address_space(source_type->address_space) || model_address_space(destination->address_space))) {
+        auto source = copy_expression(*root);
+        if (!(co_await resolve_pointer.async(source, source_type, caller, locals))) co_return false;
+        co_return publish_rebased(*source->evaluated_address, source_type->address_space,
+                                  destination->address_space, root->location);
+    }
+    if (root->kind == Expr::Kind::Cast && root->left && source_type) {
+        const auto from = pointer_type_of(*root->left);
+        if (from && from->address_space != source_type->address_space &&
+            (model_address_space(from->address_space) || model_address_space(source_type->address_space))) {
+            auto source = copy_expression(*root->left);
+            if (!(co_await resolve_pointer.async(source, from, caller, locals))) co_return false;
+            co_return publish_rebased(*source->evaluated_address, from->address_space,
+                                      source_type->address_space, root->location);
+        }
+    }
     if (has_address(*expression)) {
         const auto value = co_await address_value_async(module, scope, *expression, subtarget);
         if (!value || value->integer || value->address.kind == AddressKind::Label)

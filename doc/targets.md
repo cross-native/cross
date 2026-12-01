@@ -124,8 +124,9 @@ direct call sites can describe register arguments for entry-value recovery,
 including arguments split across registers. MIPS call-site return addresses
 account for the delay slot on targets that have one.
 
-Only address space 0 exists on the current targets, so
-`[[address_space(N)]]` with any other `N` is an error.
+The current targets register numeric address space 0. They also support
+named address spaces from the loaded models, including `flat32`. A
+nonzero numeric address space requires a corresponding target entry.
 
 On x86-64 and MIPS, a naked function can jump to a global label of another
 naked function with matching parameter and result endpoints and stack cleanup. The target's

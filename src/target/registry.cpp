@@ -356,12 +356,52 @@ bool target_has_instruction(const TargetInfo& target, std::string_view name) {
     return find_instruction(target, name) != nullptr;
 }
 
+const AddressSpaceEntry* model_address_space(std::string_view name) {
+    const auto& spaces = model_registry().address_spaces();
+    const auto entry = std::ranges::find(spaces, name, &AddressSpaceEntry::canonical_name);
+    return entry == spaces.end() ? nullptr : &*entry;
+}
+
+const AddressSpaceEntry* model_address_space(std::uint32_t id) {
+    if (id < first_model_address_space) return nullptr;
+    const auto& spaces = model_registry().address_spaces();
+    const auto index = id - first_model_address_space;
+    return index < spaces.size() ? &spaces[index] : nullptr;
+}
+
+bool address_space_convertible(std::uint32_t from, std::uint32_t to, bool explicit_cast) {
+    return from == to || (to == 0 && model_address_space(from)) ||
+        (explicit_cast && (from == 0 || model_address_space(from)) && model_address_space(to));
+}
+
+std::optional<UInt128> rebase_constant_pointer(UInt128 value, unsigned address_bits,
+                                               std::uint32_t from, std::uint32_t to) {
+    if (from == to || value == UInt128{}) return value;
+    if (const auto* space = model_address_space(from)) {
+        if (!space->base_object.empty()) return std::nullopt;
+        value = add(value, UInt128{space->base});
+        if (!fits_unsigned(value, address_bits)) return std::nullopt;
+    }
+    if (const auto* space = model_address_space(to)) {
+        if (!space->base_object.empty() || !(UInt128{space->base} < value)) return std::nullopt;
+        value = subtract(value, UInt128{space->base});
+        if (!fits_unsigned(value, space->pointer_bits)) return std::nullopt;
+    }
+    return value;
+}
+
+std::optional<std::uint32_t> join_model_address_spaces(std::uint32_t left, std::uint32_t right) {
+    if (left == right) return left;
+    if ((left == 0 || model_address_space(left)) && (right == 0 || model_address_space(right))) return 0;
+    return std::nullopt;
+}
+
 const AddressSpaceEntry* find_address_space(const TargetInfo& target,
                                             std::uint32_t number) {
     for (const auto& entry : target.address_spaces) {
         if (entry.number == number) return &entry;
     }
-    return nullptr;
+    return model_address_space(number);
 }
 
 void set_instruction_costs(TargetInfo& target,

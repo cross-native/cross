@@ -1064,7 +1064,8 @@ follows:
   unspecified.
 - `P` followed by the pointee spells a pointer, as in `PKu8` for
   `const u8 *`. A pointer into address space `N` other than 0 is `PU`, `N`,
-  `_`, and the pointee.
+  `_`, and the pointee. A named space spells `PUn`, the name's byte
+  length, `_`, the name, and the pointee, as in `PUn6_flat32u8`.
 - `Eb_` or `El_` followed by the underlying type spells a big- or
   little-endian type qualifier. A record definition with a byte order keeps
   its nominal spelling. A distinct view that inherits its order from a
@@ -1950,7 +1951,10 @@ address_space "arena32" {
 | `byte_order` | text | the target's | `big` or `little`: the order of the stored pointer's bytes. |
 
 The shipped `flat32` entry has 32 bits and base 0; on a 32-bit target its
-pointers equal native ones. An `address_space` entry contains no block.
+pointers have the native representation. An `address_space` entry contains
+no block. The source declaration for a `base_object` must name a `global`
+object of generic pointer type. Calls carry the unsigned distance at its
+declared width. Both sides use the same named entry and representation.
 
 ## Queries and inspection
 

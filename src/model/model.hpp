@@ -446,6 +446,7 @@ public:
     [[nodiscard]] const std::vector<DataBaseEntry>& data_bases() const {
         return data_bases_;
     }
+    [[nodiscard]] const std::vector<AddressSpaceEntry>& address_spaces() const { return address_spaces_; }
     [[nodiscard]] const std::vector<InitTableEntry>& init_tables() const {
         return init_tables_;
     }
@@ -467,6 +468,7 @@ private:
     std::vector<CpuEntry> cpus_;
     std::vector<DataBaseEntry> data_bases_;
     std::vector<InitTableEntry> init_tables_;
+    std::vector<AddressSpaceEntry> address_spaces_;
     std::vector<InstructionTable> instruction_tables_;
     // Instruction entries arrived since the tables were completed.
     bool instructions_pending_{};

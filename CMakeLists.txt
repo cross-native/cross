@@ -18836,6 +18836,34 @@ if(BUILD_TESTING)
 endif()
 
 if(BUILD_TESTING)
+    set(address_space_model "${CMAKE_SOURCE_DIR}/test/model/address_space.xm")
+    add_test(NAME cross_address_space_diagnostics
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DMODEL=${address_space_model}
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/address-space-diagnostics
+            -P "${CMAKE_SOURCE_DIR}/test/language/address_space.cmake")
+    set_tests_properties(cross_address_space_diagnostics PROPERTIES
+        LABELS "check.compile;diagnostics;arch.x86_64;feature.address_space")
+    add_test(NAME cross_address_space_runtime_x86_64
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DHOST_CXX=${CMAKE_CXX_COMPILER}
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/address_space.x
+            -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/address-space-x86-64
+            -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-O2;--model=${address_space_model}"
+            -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+    set_tests_properties(cross_address_space_runtime_x86_64 PROPERTIES
+        LABELS "check.runtime;arch.x86_64;backend.native;feature.address_space")
+    add_test(NAME cross_address_space_runtime_aarch64
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/address_space.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/address-space-aarch64
+            "-DFLAGS=--model=${address_space_model}"
+            -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+    set_tests_properties(cross_address_space_runtime_aarch64 PROPERTIES
+        LABELS "check.runtime;arch.aarch64;backend.native;feature.address_space"
+        SKIP_REGULAR_EXPRESSION "skipping:")
     add_test(NAME cross_byte_order_diagnostics
         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
             -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/byte-order-diagnostics
@@ -18881,6 +18909,18 @@ if(BUILD_TESTING)
                 -DMIPS_SINGLE_CASE=ON -DMIPS_CPUS=${byte_order_cpu}
                 -DMIPS_ENDIANS=${byte_order_endian} -DQEMU_CPU=${byte_order_qemu_cpu} -DEXPECTED=P
                 -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        add_test(NAME cross_address_space_runtime_mips_${byte_order_cpu}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/address_space.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/address-space-${byte_order_cpu}
+                -DMIPS_SINGLE_CASE=ON -DMIPS_CPUS=${byte_order_cpu}
+                -DMIPS_ENDIANS=${byte_order_endian} -DQEMU_CPU=${byte_order_qemu_cpu} -DEXPECTED=P
+                "-DCC_FLAGS=--model=${address_space_model}"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_address_space_runtime_mips_${byte_order_cpu} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.address_space;isa.${byte_order_cpu};endian.${byte_order_label}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
         set_tests_properties(cross_byte_order_mips_${byte_order_cpu} PROPERTIES
             LABELS "check.runtime;arch.mips;backend.native;feature.byte_order;isa.${byte_order_cpu};endian.${byte_order_label}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")

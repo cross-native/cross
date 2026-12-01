@@ -16,6 +16,8 @@ namespace {
 ScalarMode scalar_mode(const hir::Module& module, hir::TypeId id, const AbiEntry& abi) {
     const auto& type = module.type(id);
     const auto bits = type_bits(module, id);
+    if (type.kind == hir::Type::Kind::Pointer && model_address_space(type.address_space))
+        return ScalarMode::integer(static_cast<std::uint16_t>(bits));
     if (type.kind == hir::Type::Kind::Pointer ||
         (type.kind == hir::Type::Kind::Builtin && type.builtin == BuiltinType::Label)) {
         return ScalarMode::pointer(static_cast<std::uint16_t>(abi.address_bits));
@@ -49,7 +51,7 @@ std::vector<AbiValue> parameter_values(const hir::Module& module, const TargetIn
 
 unsigned type_bits(const hir::Module& module, hir::TypeId id) {
     const auto& type = module.type(id);
-    if (type.kind == hir::Type::Kind::Pointer) return module.address_bits;
+    if (type.kind == hir::Type::Kind::Pointer) return hir::pointer_bits(module, type.address_space);
     if (type.kind == hir::Type::Kind::Record && type.record) {
         const auto bytes = module.record(*type.record).size;
         return bytes <= std::numeric_limits<unsigned>::max() / 8U

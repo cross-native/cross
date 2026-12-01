@@ -28,7 +28,7 @@ namespace {
 
 unsigned type_bits(const hir::Module& module, hir::TypeId id) {
     const auto& type = module.type(id);
-    if (type.kind == hir::Type::Kind::Pointer) return module.address_bits;
+    if (type.kind == hir::Type::Kind::Pointer) return hir::pointer_bits(module, type.address_space);
     if (type.kind == hir::Type::Kind::Record && type.record) {
         return static_cast<unsigned>(std::min<std::uint64_t>(
             module.record(*type.record).size * 8U,

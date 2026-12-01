@@ -1534,7 +1534,12 @@ only by an explicit cast, which subtracts the base. A distance the width
 cannot represent is an error in translation-time evaluation and undefined at
 run time, where optional instrumentation may check it and execute
 `$::trap()`. Arithmetic, comparison, and subtraction of such pointers work on
-distances, and an access through one converts it first.
+distances, and an access through one converts it first. Conversion
+preserves null. A non-null address equal to the base has no representation
+in the space, because zero is reserved for null. Integer casts into a named
+space express distances. Static initializers can store such a distance
+directly, including in a space whose base is read at run time. An initializer
+that needs to compute a distance must be able to do so at translation time.
 
 ## Volatile access and data layout
 

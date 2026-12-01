@@ -240,6 +240,27 @@ u32 payload_length(in const struct header *packet) {
 }
 ```
 
+### Named address spaces
+
+A model can specify the width, byte order, and base of an address space.
+A pointer in that space stores a distance from the base. You can pass
+it to code that takes a generic pointer. A conversion into the space
+requires an explicit cast and the address must fit the stored distance.
+
+```x
+typedef const u32 [[address_space("flat32")]] *flat_word;
+
+u32 read_word(in flat_word p) {
+    const u32 *address = p;
+    return *address;
+}
+
+$::static_assert(sizeof(flat_word) == 4, "flat32 stores four bytes");
+```
+
+See [Compiler models](models.md#address-space-entries) for how to declare
+a space with a constant base or a global pointer object.
+
 ## Declarations and linkage
 
 At file and namespace scope, a declaration without an initializer or body

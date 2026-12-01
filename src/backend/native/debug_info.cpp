@@ -422,6 +422,7 @@ private:
             break;
         case hir::Type::Kind::Pointer:
             key = "p" + std::to_string(type.pointee->value);
+            if (type.address_space) key += ':' + std::to_string(type.address_space);
             break;
         case hir::Type::Kind::Array:
         case hir::Type::Kind::Vector:
@@ -448,7 +449,8 @@ private:
         case hir::Type::Kind::Pointer:
             die.tag = dw::tag_pointer_type;
             die.attributes.push_back({dw::at_byte_size, dw::form_data1,
-                                      "\t.byte " + std::to_string(writer_.address_bytes()) + '\n'});
+                                      "\t.byte " + std::to_string(type.address_space
+                                          ? size(id) : writer_.address_bytes()) + '\n'});
             add_type(die, *type.pointee);
             break;
         case hir::Type::Kind::Array:

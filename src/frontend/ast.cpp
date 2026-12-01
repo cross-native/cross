@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "frontend/ast.hpp"
+
+#include "target/target.hpp"
 #include "frontend/vector_constraints.hpp"
 
 #include "model/model.hpp"
@@ -536,6 +538,9 @@ std::string type_name(const TypePtr& type) {
     if (type->is_atomic) prefix += "[[atomic]] ";
     if (type->alignment) prefix += "[[aligned(" + std::to_string(type->alignment) + ")]] ";
     if (type->kind == Type::Kind::Pointer) {
+        if (const auto* space = model_address_space(type->address_space))
+            return prefix + type_name(type->pointee) + " [[address_space(\"" +
+                space->canonical_name + "\")]] *";
         return prefix + type_name(type->pointee) +
                (type->address_space == 0
                     ? " *"
@@ -626,7 +631,10 @@ std::string canonical_type_name(const TypePtr& type, TypeSpelling mode) {
     if (type->alignment) result += 'L' + std::to_string(type->alignment) + '_';
     if (type->kind == Type::Kind::Pointer) {
         result += 'P';
-        if (type->address_space != 0) {
+        if (const auto* space = model_address_space(type->address_space)) {
+            const auto& name = space->canonical_name;
+            result += "Un" + std::to_string(name.size()) + '_' + name;
+        } else if (type->address_space != 0) {
             result += "U" + std::to_string(type->address_space) + '_';
         }
         result += canonical_type_name(type->pointee, mode);
@@ -1215,7 +1223,8 @@ PointerJoinResult<TypePtr> common_pointer_type(const TypePtr& left, const TypePt
             return result;
         }
     } traits;
-    return join_pointer_types(traits, left, right, spaces);
+    return join_pointer_types(traits, left, right,
+        spaces ? spaces : AddressSpaceJoin{join_model_address_spaces});
 }
 
 TypePtr qualified_element_type(const TypePtr& container) {

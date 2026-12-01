@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "frontend/parser.hpp"
+
+#include "target/target.hpp"
 #include "frontend/name.hpp"
 #include "frontend/procedural.hpp"
 #include "frontend/semantic.hpp"
@@ -2667,7 +2669,8 @@ void Parser::apply_type_attribute(
         auto digits = attribute.arguments.front();
         digits.erase(std::remove(digits.begin(), digits.end(), '_'), digits.end());
         int base = 10;
-        if (digits.starts_with("0x") || digits.starts_with("0X")) {
+        const auto named = decode_string_literal(attribute.arguments.front());
+        if (!named && (digits.starts_with("0x") || digits.starts_with("0X"))) {
             digits.erase(0, 2);
             base = 16;
         } else if (digits.starts_with("0b") || digits.starts_with("0B")) {
@@ -2675,13 +2678,22 @@ void Parser::apply_type_attribute(
             base = 2;
         }
         std::uint32_t number{};
-        const auto parsed = std::from_chars(
-            digits.data(), digits.data() + digits.size(), number, base);
-        if (digits.empty() || parsed.ec != std::errc{} ||
-            parsed.ptr != digits.data() + digits.size()) {
-            reject(attribute.location,
-                               "address_space requires a nonnegative target registry number");
-            return;
+        if (named) {
+            const auto* entry = model_address_space(*named);
+            if (!entry) {
+                reject(attribute.location, "unknown address_space model '" + *named + "'");
+                return;
+            }
+            number = entry->number;
+        } else {
+            const auto parsed = std::from_chars(
+                digits.data(), digits.data() + digits.size(), number, base);
+            if (digits.empty() || parsed.ec != std::errc{} ||
+                parsed.ptr != digits.data() + digits.size() || number >= first_model_address_space) {
+                reject(attribute.location,
+                       "address_space requires a nonnegative target registry number");
+                return;
+            }
         }
         if (pending_address_space) {
             if (*pending_address_space)

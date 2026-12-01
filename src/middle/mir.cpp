@@ -42,7 +42,7 @@ namespace {
 
 unsigned type_bits(const hir::Module& module, hir::TypeId id) {
     const auto& type = module.type(id);
-    if (type.kind == hir::Type::Kind::Pointer) return module.address_bits;
+    if (type.kind == hir::Type::Kind::Pointer) return hir::pointer_bits(module, type.address_space);
     if (type.kind == hir::Type::Kind::Record && type.record) {
         const auto size = module.record(*type.record).size;
         return size <= std::numeric_limits<unsigned>::max() / 8U
@@ -1821,8 +1821,18 @@ private:
     ValueId indexed_address(ValueId base, ValueId index,
                             hir::TypeId pointee, SourceLocation location) {
         index = address_index(index, location);
-        const auto value = add_value(ValueKind::IndexedAddress,
-                                     hir_.pointer_to(pointee), location);
+        const auto space = hir_.type(current_.values[base.value].type).address_space;
+        const auto result_type = hir_.pointer_to(pointee, space);
+        if (model_address_space(space)) {
+            const auto uptr = *hir_.builtin(BuiltinType::Uptr);
+            const auto scale = storage_size(hir_, pointee, target_);
+            const auto delta = scale == 1 ? cast(index, uptr, location)
+                : integer_binary(BinaryOperation::Multiply, uptr, cast(index, uptr, location),
+                                 constant(UInt128{scale}, uptr, location), location);
+            return cast(integer_binary(BinaryOperation::Add, uptr, cast(base, uptr, location),
+                                       delta, location), result_type, location);
+        }
+        const auto value = add_value(ValueKind::IndexedAddress, result_type, location);
         current_.values[value.value].operands = {base, index};
         return value;
     }
@@ -1835,7 +1845,8 @@ private:
 
     ValueId decay_array_address(ValueId address, hir::TypeId array,
                                 SourceLocation location) {
-        return cast(address, hir_.pointer_to(qualified_array_element(array)), location);
+        const auto space = hir_.type(current_.values[address.value].type).address_space;
+        return cast(address, hir_.pointer_to(qualified_array_element(array), space), location);
     }
 
     const hir::RecordMember* resolve_member(hir::TypeId record_type,
@@ -2075,9 +2086,10 @@ private:
             if (!member) co_return std::nullopt;
             const auto member_type =
                 qualified_member_type(base->type, *member);
+            const auto space = hir_.type(current_.values[base->address.value].type).address_space;
             auto address = cast(
                 base->address,
-                hir_.pointer_to(*hir_.builtin(BuiltinType::U8)),
+                hir_.pointer_to(*hir_.builtin(BuiltinType::U8), space),
                 expression.location);
             if (member->offset != 0) {
                 const auto offset = constant(
@@ -2090,8 +2102,7 @@ private:
             const auto address_type = member->bit_width
                                           ? bit_field_storage_type(member_type)
                                           : member_type;
-            address = cast(address, hir_.pointer_to(address_type),
-                           expression.location);
+            address = cast(address, hir_.pointer_to(address_type, space), expression.location);
             const auto& owner = hir_.type(base->type);
             std::optional<std::uint64_t> member_offset = member->offset;
             if (base->record) {
@@ -2401,9 +2412,10 @@ private:
     }
 
     bool reverses_bytes(hir::TypeId type) const {
-        const auto order = hir_.type(type).byte_order;
-        return hir_.type(type).kind == hir::Type::Kind::Builtin &&
-            order && *order != target_.data_layout.byte_order;
+        const auto& source = hir_.type(type);
+        const auto* space = model_address_space(source.address_space);
+        const auto order = space ? space->byte_order : source.byte_order;
+        return order && *order != target_.data_layout.byte_order;
     }
 
     ValueId value_view(ValueId source, hir::TypeId type, SourceLocation location) {
@@ -2465,6 +2477,9 @@ private:
                            operation == AtomicOperation::SignalFence;
         if (!fence && !operands.empty() &&
             operands.front().value < current_.values.size()) {
+            operands.front() = access_address(operands.front(), location);
+            if (operation == AtomicOperation::CompareExchange)
+                operands[1] = access_address(operands[1], location);
             const auto& pointer = hir_.type(
                 current_.values[operands.front().value].type);
             if (pointer.kind == hir::Type::Kind::Pointer && pointer.pointee &&
@@ -2593,6 +2608,8 @@ private:
             !integer_type(hir_, current_.values[index.value].type)) {
             return std::nullopt;
         }
+        if (model_address_space(pointer.address_space))
+            return load_pointer(indexed_address(base, index, *pointer.pointee, location), location);
         if (array_type(hir_, *pointer.pointee)) {
             const auto address = indexed_address(base, index, *pointer.pointee,
                                                  location);
@@ -2626,6 +2643,7 @@ private:
     // (ManagedValue::access_record).
     std::optional<ValueId> load_pointer(ValueId address, SourceLocation location,
                                         unsigned alignment = 0, AccessPath path = {}) {
+        address = access_address(address, location);
         const auto& pointer = hir_.type(current_.values[address.value].type);
         if (pointer.kind != hir::Type::Kind::Pointer || !pointer.pointee) {
             return std::nullopt;
@@ -2673,6 +2691,7 @@ private:
     std::optional<ValueId> store_pointer(ValueId address, ValueId source,
                                          SourceLocation location,
                                          unsigned alignment = 0, AccessPath path = {}) {
+        address = access_address(address, location);
         const auto& pointer = hir_.type(current_.values[address.value].type);
         if (pointer.kind != hir::Type::Kind::Pointer || !pointer.pointee ||
             !managed_value_type(hir_, *pointer.pointee) ||
@@ -4438,10 +4457,63 @@ private:
                               type.scalable);
     }
 
+    ValueId address_space_base(const AddressSpaceEntry& space, SourceLocation location) {
+        const auto uptr = *hir_.builtin(BuiltinType::Uptr);
+        if (space.base_object.empty()) return constant(UInt128{space.base}, uptr, location);
+        const auto object = std::ranges::find(hir_.objects, space.base_object, &hir::Object::link_symbol);
+        if (object == hir_.objects.end() || object->linkage != Linkage::Global ||
+            !pointer_type(hir_, object->type) || hir_.type(object->type).address_space != 0) {
+            diagnostics_.error(location, "address_space base_object '" + space.base_object +
+                "' requires a declaration of a global generic pointer object");
+            failed_ = true;
+            return constant(UInt128{}, uptr, location);
+        }
+        return cast(load_global(*object, location), uptr, location);
+    }
+
+    ValueId convert_address_space(ValueId source, hir::TypeId destination,
+                                  SourceLocation location, bool preserve_null = true) {
+        const auto from = hir_.type(current_.values[source.value].type).address_space;
+        const auto to = hir_.type(destination).address_space;
+        if (preserve_null && null_pointer_value(source))
+            return *null_pointer_constant(destination, location);
+        if (from && to) {
+            const auto generic = hir_.pointer_to(*hir_.type(current_.values[source.value].type).pointee);
+            return cast(cast(source, generic, location), destination, location);
+        }
+        const auto* space = model_address_space(from ? from : to);
+        const auto uptr = *hir_.builtin(BuiltinType::Uptr);
+        const auto original = cast(source, uptr, location);
+        const auto base = address_space_base(*space, location);
+        auto address = space->base == 0 && space->base_object.empty() ? original
+            : integer_binary(from ? BinaryOperation::Add : BinaryOperation::Subtract,
+                             uptr, original, base, location);
+        if (preserve_null && address != original) {
+            const auto condition = booleanize(source, location);
+            const auto zero = constant(UInt128{}, uptr, location);
+            const auto select = add_value(ValueKind::Select, uptr, location);
+            current_.values[select.value].operands = {condition, address, zero};
+            address = select;
+        }
+        return cast(address, destination, location);
+    }
+
+    ValueId access_address(ValueId address, SourceLocation location) {
+        const auto pointer = hir_.type(current_.values[address.value].type);
+        if (!model_address_space(pointer.address_space) || !pointer.pointee) return address;
+        return convert_address_space(address, hir_.pointer_to(*pointer.pointee), location, false);
+    }
+
     ValueId cast(ValueId source, hir::TypeId destination, SourceLocation location) {
         const auto source_type = current_.values[source.value].type;
         if (source_type == destination) {
             return source;
+        }
+        if (pointer_type(hir_, source_type) && pointer_type(hir_, destination)) {
+            const auto from = hir_.type(source_type).address_space;
+            const auto to = hir_.type(destination).address_space;
+            if (from != to && address_space_convertible(from, to, true))
+                return convert_address_space(source, destination, location);
         }
         if (hir_.type(destination).kind == hir::Type::Kind::Builtin &&
             hir_.type(destination).builtin == BuiltinType::Bool) {
@@ -4661,7 +4733,7 @@ private:
         const auto& to = hir_.type(destination);
         if (from.kind == hir::Type::Kind::Pointer &&
             to.kind == hir::Type::Kind::Pointer && from.pointee && to.pointee &&
-            (from.address_space != to.address_space ||
+            (!address_space_convertible(from.address_space, to.address_space) ||
              !compatible_pointer_conversion(*from.pointee, *to.pointee))) {
             // A null pointer constant, such as `(void *)0`, converts to every
             // pointer type.
@@ -4940,8 +5012,8 @@ private:
                         "explicit cast cannot convert between a function pointer and an object pointer");
                     break;
                 }
-                if (source_pointer_type.address_space !=
-                    destination_pointer_type.address_space) {
+                if (!address_space_convertible(source_pointer_type.address_space,
+                    destination_pointer_type.address_space, true)) {
                     diagnostics_.error(expression.location,
                         "explicit pointer conversion changes address space");
                     break;

@@ -428,6 +428,7 @@ struct ModelDocument {
     std::vector<CpuEntry> cpus;
     std::vector<DataBaseEntry> data_bases;
     std::vector<InitTableEntry> init_tables;
+    std::vector<AddressSpaceEntry> address_spaces;
     std::vector<ModelInstruction> instructions;
 };
 
@@ -452,7 +453,7 @@ public:
             if (current_.kind != ModelTokenKind::Identifier) {
                 fail(current_.line,
                      "expected model domain: abi, mangling, optimization, "
-                     "profile, debug, cpu, data_base, init_table, or "
+                     "profile, debug, cpu, data_base, init_table, address_space, or "
                      "instruction");
                 break;
             }
@@ -463,7 +464,7 @@ public:
                 domain != "optimization" && domain != "profile" &&
                 domain != "debug" && domain != "cpu" &&
                 domain != "data_base" && domain != "init_table" &&
-                domain != "instruction") {
+                domain != "instruction" && domain != "address_space") {
                 fail(line, "unknown model domain '" + domain + "'");
                 break;
             }
@@ -516,6 +517,11 @@ public:
                 if (auto entry = make_data_base(name, *properties, line)) {
                     entry->source = position(line);
                     result.data_bases.push_back(std::move(*entry));
+                }
+            } else if (domain == "address_space") {
+                if (auto entry = make_address_space(name, *properties, line)) {
+                    entry->source = position(line);
+                    result.address_spaces.push_back(std::move(*entry));
                 }
             } else if (domain == "init_table") {
                 if (auto entry = make_init_table(name, *properties, line)) {
@@ -3355,6 +3361,47 @@ private:
         return result;
     }
 
+    std::optional<AddressSpaceEntry> make_address_space(
+        std::string name, const ModelProperties& properties, unsigned line) {
+        if (!known_properties(properties, {"bits", "base", "base_object", "byte_order"}))
+            return std::nullopt;
+        const auto bits = unsigned_property(properties, "bits");
+        if (!bits || (*bits != 8 && *bits != 16 && *bits != 32 && *bits != 64)) {
+            fail(line, "address_space requires a stored width of 8, 16, 32, or 64 bits");
+            return std::nullopt;
+        }
+        AddressSpaceEntry result;
+        result.canonical_name = std::move(name);
+        result.pointer_bits = *bits;
+        result.readable = result.writable = result.executable = true;
+        result.abi_transport = result.native_lowering = true;
+        if (const auto base = properties.find("base"); base != properties.end()) {
+            if (base->second.value.kind != ModelValue::Kind::Integer || base->second.value.negative) {
+                fail(base->second.line, "address_space base must be an unsigned integer");
+                return std::nullopt;
+            }
+            result.base = base->second.value.integer;
+        }
+        if (properties.contains("base_object")) {
+            const auto object = text_property(properties, "base_object", line);
+            if (!object || object->empty() || properties.contains("base")) {
+                fail(line, "address_space base_object requires a nonempty link name and excludes base");
+                return std::nullopt;
+            }
+            result.base_object = *object;
+        }
+        if (properties.contains("byte_order")) {
+            const auto order = text_property(properties, "byte_order", line);
+            if (order == "big") result.byte_order = ByteOrder::Big;
+            else if (order == "little") result.byte_order = ByteOrder::Little;
+            else {
+                fail(line, "address_space byte_order must be big or little");
+                return std::nullopt;
+            }
+        }
+        return result;
+    }
+
     std::optional<InitTableEntry> make_init_table(
         std::string name, const ModelProperties& properties, unsigned line) {
         if (!known_properties(properties,
@@ -3985,7 +4032,8 @@ bool ModelRegistry::load_text(std::string_view text, std::string origin,
         !unique_names(profiles_, document->profiles, "profile") ||
         !unique_names(debugs_, document->debugs, "debug") ||
         !unique_names(data_bases_, document->data_bases, "data_base") ||
-        !unique_names(init_tables_, document->init_tables, "init_table")) {
+        !unique_names(init_tables_, document->init_tables, "init_table") ||
+        !unique_names(address_spaces_, document->address_spaces, "address_space")) {
         return false;
     }
     // CPU names are unique per architecture.
@@ -4052,6 +4100,10 @@ bool ModelRegistry::load_text(std::string_view text, std::string origin,
     }
     for (auto& entry : document->init_tables) {
         init_tables_.push_back(std::move(entry));
+    }
+    for (auto& space : document->address_spaces) {
+        space.number = first_model_address_space + static_cast<std::uint32_t>(address_spaces_.size());
+        address_spaces_.push_back(std::move(space));
     }
     std::unordered_map<std::string, std::size_t> instruction_counts;
     for (const auto& entry : document->instructions) ++instruction_counts[entry.architecture];

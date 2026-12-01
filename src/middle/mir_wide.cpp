@@ -289,7 +289,7 @@ private:
 
     unsigned integer_bits(hir::TypeId id) const {
         const auto& type = module_.type(id);
-        if (type.kind == hir::Type::Kind::Pointer) return module_.address_bits;
+        if (type.kind == hir::Type::Kind::Pointer) return hir::pointer_bits(module_, type.address_space);
         if (type.kind != hir::Type::Kind::Builtin) return 0;
         switch (type.builtin) {
         case BuiltinType::Bool: case BuiltinType::I8: case BuiltinType::U8: return 8;
