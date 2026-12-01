@@ -1370,6 +1370,17 @@ nonzero power of two. `[[keep]]` keeps the section's inputs with
 `--gc-sections`. Attributes may be combined in one `[[...]]` list or written in successive
 lists.
 
+Use `[[end_at(TOP)]]` to place a section below an exclusive run-address
+limit. With `align(A)`, its start is `(TOP - body_size) & ~(A - 1)`;
+A defaults to one. For example, `[[noload, end_at(limit), align(16)]]`
+places the body within fifteen bytes of the limit. The load counter follows
+the usual alignment and load rules. Both attributes read the incoming
+counters. The linker measures the actual body at run address zero, then
+at each calculated start until the start repeats on consecutive trials.
+Each trial sees the same earlier script values. Only the settled placement
+defines symbols, emits data, or checks assertions. A section that cannot fit
+or whose start does not settle within 64 trials is an error.
+
 A section body may also contain assignments, assertions, and data
 statements, in order with the input descriptions. `.` is the current run
 address inside the section, also available as `.v`. For example,

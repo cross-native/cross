@@ -233,7 +233,7 @@ bool Link::place_sections() {
         } else if (const auto* check = std::get_if<script::Assert>(&command)) {
             if (!measure(measure, check->condition.get())) return false;
         } else if (const auto* section = std::get_if<script::OutputSection>(&command)) {
-            if (!measure(measure, section->alignment.get())) return false;
+            if (!measure(measure, section->alignment.get()) || !measure(measure, section->end_at.get())) return false;
         }
         const auto* statement = std::get_if<script::OutputSection>(&command);
         if (!statement) {
@@ -1178,7 +1178,7 @@ void Link::assign(const script::Assignment& assignment, OutputSection* section, 
     if (assignment.symbol == ".") {
         const std::uint64_t target = mask(value->value);
         if (section && target < dot_) {
-            if (final) {
+            if (final || script_.images) {
                 diagnostics_.error(assignment.location, "cannot move the location counter backwards (from " +
                                                             hex(dot_) + " to " + hex(target) + ")");
             }
@@ -1191,7 +1191,7 @@ void Link::assign(const script::Assignment& assignment, OutputSection* section, 
     }
     if (script_.images) {
         image_values_[assignment.symbol] = *value;
-        if (!assignment.exported) return;
+        if (!assignment.exported || !final) return;
     } else if (end_symbol(assignment.symbol)) found_end_ = true;
     auto& target = symbol(assignment.symbol);
     target.kind = Symbol::Kind::Defined;
@@ -1258,96 +1258,43 @@ std::optional<std::vector<std::uint8_t>> Link::fill_pattern(const script::Fill& 
     return pattern;
 }
 
-void Link::lay_out_section(Placement& placement, bool final) {
-    // GNU ld's sizing of an output section statement.
+// Solve start = align_down(ceiling - body_size(start), alignment).
+// Inputs have already been selected. Only this body's addresses are provisional.
+std::optional<std::uint64_t> Link::end_at_start(Placement& placement, std::uint64_t ceiling,
+                                                std::uint64_t alignment) {
+    const auto earlier = image_values_;
+    std::uint64_t start = 0;
+    for (unsigned pass = 0; pass < 64; ++pass) {
+        lay_out_body(placement, start, std::nullopt, false);
+        image_values_ = earlier;
+        for (const auto& item : placement.items) {
+            for (auto* input : item.sections) input->output = nullptr;
+        }
+        if (diagnostics_.errors()) return std::nullopt;
+        if (expression_failed_) break;
+        const auto size = dot_ - start;
+        if (size > ceiling) {
+            diagnostics_.error(placement.statement->end_at->location, "section does not fit below end_at address");
+            return std::nullopt;
+        }
+        const auto next = (ceiling - size) & ~(alignment - 1);
+        if (next != mask(next)) {
+            diagnostics_.error(placement.statement->end_at->location, "end_at start exceeds the address range");
+            return std::nullopt;
+        }
+        if (next == start) return start;
+        start = next;
+    }
+    diagnostics_.error(placement.statement->end_at->location, "end_at placement did not converge");
+    return std::nullopt;
+}
+
+void Link::lay_out_body(Placement& placement, std::uint64_t start, std::optional<std::uint64_t> subalign,
+                        bool final) {
     auto* output = placement.output;
     const auto* statement = placement.statement;
     const bool image = statement && !statement->image.empty();
-    placement.emitted = false;
-    if (final) placement.padding.clear();
-    const auto outer = dot_;
-    std::optional<std::uint64_t> fixed;
-    if (image) fixed = dot_;
-    if (options_.relocatable && !statement) fixed = 0;
-    if (output) {
-        for (const auto& [name, start] : options_.section_starts) {
-            if (name == output->name) fixed = start;
-        }
-    }
-    if (!fixed && statement && statement->address) {
-        if (const auto value = evaluate(*statement->address)) fixed = mask(value->value);
-    }
-    if (!output || (!placement.created && !image)) return;
-    if (fixed) dot_ = *fixed;
-    const bool alloc = output->alloc();
-    const bool loaded = (placement.attributes & script::region_loaded) != 0;
-    bool has_inputs = false;
-    for (const auto& item : placement.items) {
-        if (!item.sections.empty()) has_inputs = true;
-    }
-    std::uint64_t statement_alignment = 1;
-    if (!image && statement && statement->alignment) {
-        if (const auto value = evaluate(*statement->alignment)) statement_alignment = std::max<std::uint64_t>(value->value, 1);
-    }
-    if (image) {
-        if (statement && statement->alignment) {
-            const auto value = evaluate(*statement->alignment);
-            if (!value) return;
-            statement_alignment = value->value;
-        }
-        if (statement_alignment == 0 || (statement_alignment & (statement_alignment - 1)) != 0) {
-            diagnostics_.error(statement->location, "alignment must be a nonzero power of two");
-            return;
-        }
-        fixed = mask(align_up(dot_, statement_alignment));
-        physical_ = mask(align_up(physical_, statement_alignment));
-    }
-    std::optional<std::uint64_t> subalign;
-    if (statement && statement->subalign) {
-        if (const auto value = evaluate(*statement->subalign)) subalign = std::max<std::uint64_t>(value->value, 1);
-    }
-    // SUBALIGN replaces the alignment of the section and of its inputs.
-    std::uint64_t alignment = std::max(output->alignment, statement_alignment);
-    if (subalign && has_inputs) alignment = *subalign;
-    const std::size_t default_index = regions_.size() - 1;
-    std::size_t region = default_index;
-    if (statement && !statement->region.empty()) {
-        region = region_index(statement->region);
-    } else if (!statement && !placement.region.empty()) {
-        region = region_index(placement.region);
-    } else if (statement && !fixed && !statement->load_region.empty()) {
-        // An AT> region without >REGION or an address is also the region.
-        region = region_index(statement->load_region);
-    }
-    // A non-allocated orphan sits at address 0; a non-allocated script
-    // section without an address at its region's next address, as in GNU
-    // ld (so debugging sections need an address of 0 in scripts).
-    const bool unallocated = !alloc && has_inputs;
-    std::uint64_t start = 0;
-    std::uint64_t section_alignment = alignment;
-    if (unallocated && !fixed && !statement) {
-        start = 0;
-    } else if (!fixed) {
-        if (region == default_index && (alloc || loaded)) region = default_region(placement);
-        start = regions_[region].current;
-        if (const auto& run = regions_[region].tbss_run;
-            run && tbss(*output) && start == run->first) {
-            start = run->second;
-        }
-    } else {
-        start = *fixed;
-        section_alignment = statement_alignment;
-    }
-    placement.region_index = region;
-    const auto unaligned = start;
-    start = mask(align_up(start, section_alignment));
-    const auto delta = start - unaligned;
-    if (final && fixed && delta != 0) {
-        diagnostics_.warning(statement ? statement->location : SourceLocation{},
-                             "start of section " + output->name + " changed by " + std::to_string(delta));
-    }
     output->address = start;
-    output->alignment = alignment;
     dot_ = start;
     section_base_ = start;
     current_ = &placement;
@@ -1399,7 +1346,7 @@ void Link::lay_out_section(Placement& placement, bool final) {
             if (reserved_end) order_pad(*reserved_end);
         } else if (const auto* data = std::get_if<script::Data>(item.item)) {
             item.offset = dot_ - start;
-            if (image) {
+            if (image && final) {
                 // Fixed-width data cannot affect layout. Keep the values it
                 // already sees, and read forward addresses after placement.
                 auto& word = image_words_.emplace_back(ImageWord{&placement, &item, {}});
@@ -1411,18 +1358,19 @@ void Link::lay_out_section(Placement& placement, bool final) {
                     for (const auto& operand : expression.operands) self(self, *operand);
                 };
                 capture(capture, *data->value);
-            } else if (const auto value = evaluate_outside_section(*data->value)) {
+            } else if (!image) {
                 // GNU data operands use the absolute section, with `.` at the field.
-                item.value = value->value;
+                if (const auto value = evaluate_outside_section(*data->value)) item.value = value->value;
             }
             dot_ += data->size;
         } else if (const auto* assignment = std::get_if<script::Assignment>(item.item)) {
             const auto from = dot_;
             assign(*assignment, output, final);
             pad(from);
-            if (dot_ != from) placement.advanced = true;
+            if (dot_ != from && (!image || final)) placement.advanced = true;
             item.value = assigned_value(*assignment);
         } else if (const auto* check = std::get_if<script::Assert>(item.item)) {
+            if (image && !final) continue;
             const auto value = evaluate(*check->condition);
             if (final && value && value->value == 0) diagnostics_.error(check->location, check->message);
         } else if (const auto* pattern = std::get_if<script::Fill>(item.item)) {
@@ -1430,6 +1378,109 @@ void Link::lay_out_section(Placement& placement, bool final) {
         }
     }
     current_ = nullptr;
+}
+
+void Link::lay_out_section(Placement& placement, bool final) {
+    // GNU ld's sizing of an output section statement.
+    auto* output = placement.output;
+    const auto* statement = placement.statement;
+    const bool image = statement && !statement->image.empty();
+    placement.emitted = false;
+    if (final) placement.padding.clear();
+    const auto outer = dot_;
+    std::optional<std::uint64_t> fixed;
+    if (image) fixed = dot_;
+    if (options_.relocatable && !statement) fixed = 0;
+    if (output) {
+        for (const auto& [name, start] : options_.section_starts) {
+            if (name == output->name) fixed = start;
+        }
+    }
+    if (!fixed && statement && statement->address) {
+        if (const auto value = evaluate(*statement->address)) fixed = mask(value->value);
+    }
+    if (!output || (!placement.created && !image)) return;
+    if (fixed) dot_ = *fixed;
+    const bool alloc = output->alloc();
+    const bool loaded = (placement.attributes & script::region_loaded) != 0;
+    bool has_inputs = false;
+    for (const auto& item : placement.items) {
+        if (!item.sections.empty()) has_inputs = true;
+    }
+    std::uint64_t statement_alignment = 1;
+    if (!image && statement && statement->alignment) {
+        if (const auto value = evaluate(*statement->alignment)) statement_alignment = std::max<std::uint64_t>(value->value, 1);
+    }
+    std::optional<std::uint64_t> ceiling;
+    if (image) {
+        if (statement && statement->alignment) {
+            const auto value = evaluate(*statement->alignment);
+            if (!value) return;
+            statement_alignment = value->value;
+        }
+        if (statement_alignment == 0 || (statement_alignment & (statement_alignment - 1)) != 0) {
+            diagnostics_.error(statement->location, "alignment must be a nonzero power of two");
+            return;
+        }
+        if (statement->end_at) {
+            const auto value = evaluate(*statement->end_at);
+            if (!value) return;
+            ceiling = value->value;
+        }
+        fixed = mask(align_up(dot_, statement_alignment));
+        physical_ = mask(align_up(physical_, statement_alignment));
+    }
+    std::optional<std::uint64_t> subalign;
+    if (statement && statement->subalign) {
+        if (const auto value = evaluate(*statement->subalign)) subalign = std::max<std::uint64_t>(value->value, 1);
+    }
+    // SUBALIGN replaces the alignment of the section and of its inputs.
+    std::uint64_t alignment = std::max(output->alignment, statement_alignment);
+    if (subalign && has_inputs) alignment = *subalign;
+    const std::size_t default_index = regions_.size() - 1;
+    std::size_t region = default_index;
+    if (statement && !statement->region.empty()) {
+        region = region_index(statement->region);
+    } else if (!statement && !placement.region.empty()) {
+        region = region_index(placement.region);
+    } else if (statement && !fixed && !statement->load_region.empty()) {
+        // An AT> region without >REGION or an address is also the region.
+        region = region_index(statement->load_region);
+    }
+    // A non-allocated orphan sits at address 0; a non-allocated script
+    // section without an address at its region's next address, as in GNU
+    // ld (so debugging sections need an address of 0 in scripts).
+    const bool unallocated = !alloc && has_inputs;
+    std::uint64_t start = 0;
+    std::uint64_t section_alignment = alignment;
+    if (unallocated && !fixed && !statement) {
+        start = 0;
+    } else if (!fixed) {
+        if (region == default_index && (alloc || loaded)) region = default_region(placement);
+        start = regions_[region].current;
+        if (const auto& run = regions_[region].tbss_run;
+            run && tbss(*output) && start == run->first) {
+            start = run->second;
+        }
+    } else {
+        start = *fixed;
+        section_alignment = statement_alignment;
+    }
+    placement.region_index = region;
+    const auto unaligned = start;
+    start = mask(align_up(start, section_alignment));
+    const auto delta = start - unaligned;
+    if (final && fixed && delta != 0) {
+        diagnostics_.warning(statement ? statement->location : SourceLocation{},
+                             "start of section " + output->name + " changed by " + std::to_string(delta));
+    }
+    output->alignment = alignment;
+    if (ceiling) {
+        const auto base = end_at_start(placement, *ceiling, statement_alignment);
+        if (!base) return;
+        start = *base;
+    }
+    lay_out_body(placement, start, subalign, final);
     const auto size = dot_ - start;
     output->size = size;
     if (image) {

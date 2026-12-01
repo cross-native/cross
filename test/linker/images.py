@@ -416,6 +416,30 @@ down = assemble('.section .bss.hot,"aw",@nobits\n.balign 8\n.space 6\n'
 ''')
 run(args.linker, '-T', 'down.ld', 'tiny=' + down, '-o', 'tiny=down.bin')
 assert (root / 'down.bin').read_bytes() == bytes([9])
+# The trial base affects the counter expression. The final pass alone owns
+# the assignments, assertions, and deferred data fields.
+(root / 'end.ld').write_text('''image tiny (.v = 0x500, .p = 3) {
+ count = 0;
+ [[end_at(0x122), align(4)]] payload {
+     global start_here = .;
+     count += 1;
+     *(.a)
+     . += start_here == 0 ? 1 : 5;
+     *(.a .b)
+     u16(trailer);
+     assert(start_here > 0 && count == 1, "provisional values escaped");
+ };
+ global trailer = .v;
+ assert(tiny.payload.v == 0x114 && tiny.payload.size == 12, "aligned down");
+ assert(.p == 16 && trailer == 0x120, "final counters");
+ [[noload, end_at(trailer + size(*(.bss)))]] rest { *(.bss) };
+ assert(tiny.rest.v == trailer && .p == 16, "noload counter");
+}
+''')
+run(args.linker, '-T', 'end.ld', 'tiny=' + small, '-o', 'end.elf')
+anchored = Elf(root / 'end.elf')
+assert anchored.symbols['start_here'] == 0x114
+assert anchored.contents('tiny.payload') == bytes([1, 2, 3, 0, 0, 0, 0, 0, 4, 5]) + struct.pack(order + 'H', 0x120)
 (root / 'begin.ld').write_text('image tiny (.v = 0x102) { global begin = .v; a { *(.a) }; [[noload]] rest { *:*(*) }; }')
 run(args.linker, '--gc-sections', '-T', 'begin.ld', 'tiny=' + small, '-o', 'tiny=begin.bin')
 assert (root / 'begin.bin').read_bytes() == b''
@@ -434,6 +458,10 @@ def error(text, expected, *options):
     return run(args.linker, '-T', 'error.ld', 'combined.o', '-o', 'error.elf', *options, fail=expected)
 
 
+error('image app (.v = 0) { [[end_at(3)]] all { *:*(*) . += 4; }; }', 'does not fit below end_at')
+error('image app (.v = 0) { [[end_at(16)]] a { . += (. & 1) + 1; }; all { *:*(*) }; }',
+      'end_at placement did not converge')
+error('image app (.v = 0) { [[end_at(app.a.size)]] a { *:*(*) }; }', 'used before its definition')
 error('image app (.v = 0) {}', 'allocated input section is not placed')
 error('image app (.v = 0) { text { absent:*(.text) }; }', "unknown group 'absent'")
 error('image app (.v = 0) { .v = size(absent:*(.text)); text { *:*(*) }; }', "unknown group 'absent'")

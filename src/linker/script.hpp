@@ -101,6 +101,7 @@ struct OutputSection {
     ExpressionPtr load_address;
     ExpressionPtr alignment;
     ExpressionPtr subalign;
+    ExpressionPtr end_at;
     // (NOLOAD) gives zero-filled space; (DSECT), (COPY), (INFO), and
     // (OVERLAY) give a section without memory.
     enum class Kind : std::uint8_t { Normal, NoLoad, NoAlloc } kind{};

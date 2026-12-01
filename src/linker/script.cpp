@@ -1737,6 +1737,11 @@ private:
                         section.kind = OutputSection::Kind::NoLoad;
                     } else if (keyword("keep")) {
                         keep = true;
+                    } else if (keyword("end_at")) {
+                        if (section.end_at) { error(start, "duplicate end_at attribute"); return false; }
+                        if (!expect("(")) return false;
+                        section.end_at = expression();
+                        if (!section.end_at || !expect(")")) return false;
                     } else if (keyword("align")) {
                         if (!expect("(")) return false;
                         section.alignment = expression();

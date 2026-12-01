@@ -103,7 +103,7 @@ void each_expression(const script::Script& script, Visit visitor, bool all = fal
         } else if (const auto* section = std::get_if<script::OutputSection>(&command)) {
             for (const auto* expression :
                  {section->address.get(), section->load_address.get(), section->alignment.get(),
-                  section->subalign.get(), section->update_dot.get(),
+                  section->subalign.get(), section->update_dot.get(), section->end_at.get(),
                   section->fill ? section->fill->value.get() : nullptr}) {
                 if (expression) visit(*expression);
             }

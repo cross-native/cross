@@ -304,6 +304,8 @@ private:
     bool layout(bool final = true);
     bool layout_pass(bool final);
     void lay_out_section(Placement& placement, bool final);
+    void lay_out_body(Placement& placement, std::uint64_t start, std::optional<std::uint64_t> subalign, bool final);
+    std::optional<std::uint64_t> end_at_start(Placement& placement, std::uint64_t ceiling, std::uint64_t alignment);
     // An expression value: a plain number, an absolute address, or an
     // address in an output section (GNU ld's three kinds; inside an output
     // section a plain number assigned to a symbol is an offset in it).
