@@ -746,6 +746,7 @@ struct FunctionPlan {
     std::vector<FloatLiteral> float_literals;
     std::vector<IntegerLiteral> integer_literals;
     UnitLiterals* shared_literals{};
+    bool used_shared_literals{};
     std::string epilogue_label;
     // Whether the function's operations that may raise a trapped floating
     // exception keep their order (trap_order).
@@ -799,6 +800,10 @@ public:
     std::unordered_set<std::uint32_t> probe_branch_bases(const machine::Module& module, const BoundScheduler& scheduler);
     mir::ManagedAssembly run(machine::Module& module,
                              const std::function<BoundScheduler(Diagnostics&)>& make_scheduler);
+    // Whether the function's literals join its unit's shared pool.
+    bool shares_unit_literals(const hir::Function& entity) const {
+        return entity.section || !own_section(entity);
+    }
 
 private:
     bool branch_scratch_available(const machine::Function& function) const;
@@ -1217,8 +1222,9 @@ private:
     // Interfaces already diagnosed as unplaceable, by source position.
     std::set<std::pair<const SourceFile*, std::size_t>> unplaceable_;
     // Literals in the shared read-only section by unit, and those the active
-    // function may use.
+    // function may use. Parallel emitters use their parent's pools.
     std::unordered_map<std::uint32_t, UnitLiterals> unit_literals_;
+    std::unordered_map<std::uint32_t, UnitLiterals>* parent_literals_{};
 };
 
 } // namespace cross::mips::detail

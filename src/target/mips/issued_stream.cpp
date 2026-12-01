@@ -38,6 +38,7 @@ const FloatLiteral& FunctionPlanner::float_literal(
     const auto found = std::ranges::find_if(plan_.float_literals, matches);
     if (found != plan_.float_literals.end()) return *found;
     if (plan_.shared_literals) {
+        plan_.used_shared_literals = true;
         const auto shared =
             std::ranges::find_if(plan_.shared_literals->floats, matches);
         if (shared != plan_.shared_literals->floats.end()) return *shared;
@@ -58,6 +59,7 @@ const IntegerLiteral& FunctionPlanner::integer_literal(
     const auto found = std::ranges::find_if(plan_.integer_literals, matches);
     if (found != plan_.integer_literals.end()) return *found;
     if (plan_.shared_literals) {
+        plan_.used_shared_literals = true;
         const auto shared =
             std::ranges::find_if(plan_.shared_literals->integers, matches);
         if (shared != plan_.shared_literals->integers.end()) return *shared;

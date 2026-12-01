@@ -2824,6 +2824,9 @@ struct CachedJobs {
     native::DebugInfo& debug;
     std::vector<FunctionResult> functions;
     std::vector<unsigned char> hits;
+    // Allocated functions that drew on their unit's literal pool, emitted
+    // again together once every job has finished.
+    std::vector<std::optional<machine::Function>> pooled;
 };
 
 struct LoweringGroup {
@@ -3019,8 +3022,10 @@ private:
         group.summaries[id] = worker.summary_;
         if (fresh.errors()) { messages.replay(local); return; }
         FunctionPlan pinned(subtarget_);
-        FunctionPlanner(single, inputs.hir, inputs.target, inputs.options, fresh, pinned)
-            .select_final_frames_and_calls(function);
+        FunctionPlanner final_frames(single, inputs.hir, inputs.target, inputs.options, fresh, pinned);
+        final_frames.select_final_frames_and_calls(function);
+        std::optional<machine::Function> pooled;
+        if (final_frames.shares_unit_literals(hir_.function(body.source))) pooled = function;
         machine::Module module;
         module.functions.push_back(std::move(function));
         auto assembly = native::finish_machine_pipeline(std::move(module), jobs.backend,
@@ -3038,6 +3043,8 @@ private:
                 throw native::CacheVerificationFailure{hir_.function(body.source).link_symbol};
             }
             result = std::move(*previous);
+        } else if (result.assembly.unit_literals) {
+            jobs.pooled[index] = std::move(pooled);
         } else if (messages.empty()) {
             jobs.cache.store(key.bytes, result);
         }
@@ -25584,14 +25591,14 @@ std::optional<mir::ManagedAssembly> incremental_managed_assembly(
         subtarget.lacks_instructions() ||
         pic_model(subtarget, options) != PicModel::None ||
         std::ranges::any_of(managed.functions, [&](const auto& f) {
-            return hir.function(f.source).section ||
-                (f.interface_registers && f.interface_registers != interface_registers) ||
+            return (f.interface_registers && f.interface_registers != interface_registers) ||
                 std::ranges::any_of(f.values, [](const auto& v) { return v.patch_sink.has_value(); });
         })) return {};
     FunctionCache cache(hir, subtarget, options);
     if (!cache.active()) return {};
-    CachedJobs jobs{backend, cache, debug, std::vector<FunctionResult>(managed.functions.size()),
-                    std::vector<unsigned char>(managed.functions.size())};
+    const auto count = managed.functions.size();
+    CachedJobs jobs{backend, cache, debug, std::vector<FunctionResult>(count),
+                    std::vector<unsigned char>(count), std::vector<std::optional<machine::Function>>(count)};
     DiagnosticBuffer buffer;
     Diagnostics local(diagnostics, buffer);
     try {
@@ -25601,6 +25608,25 @@ std::optional<mir::ManagedAssembly> incremental_managed_assembly(
     }
     // The ordinary pipeline determines the order and suppression of messages.
     if (!buffer.empty()) return {};
+    // A unit's pool users see the literals of those before them in module
+    // order, as in ordinary emission. Their results are not kept.
+    std::vector<std::size_t> pooled;
+    machine::Module pool_module;
+    mir::ManagedModule pool_bodies;
+    for (std::size_t index = 0; index < count; ++index) {
+        if (!jobs.pooled[index]) continue;
+        pooled.push_back(index);
+        pool_module.functions.push_back(std::move(*jobs.pooled[index]));
+        pool_bodies.functions.push_back(managed.functions[index]);
+        pool_bodies.definitions.insert(managed.functions[index].source.value);
+    }
+    if (!pooled.empty()) {
+        auto emitted = native::finish_machine_pipeline(std::move(pool_module), backend, pool_bodies,
+                                                       hir, subtarget, options, debug, local);
+        if (!buffer.empty() || emitted.functions.size() != pooled.size()) return {};
+        for (std::size_t i = 0; i < pooled.size(); ++i)
+            jobs.functions[pooled[i]].assembly = std::move(emitted.functions[i]);
+    }
     machine::Module empty;
     auto result = emit_managed_machine_assembly(empty, managed, hir, subtarget, options, diagnostics);
     for (auto& f : jobs.functions) {

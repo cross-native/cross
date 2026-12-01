@@ -77,19 +77,25 @@ mir::ManagedAssembly FunctionPlanner::run(
         result.header += ".section .mdebug.eabi32\n.previous\n"
                          ".section .gcc_compiled_long32\n.previous\n";
     }
-    // Debug tables, named group sections and unit literal pools are
-    // populated in first-use order by the emitter.
+    // Debug tables and named group sections are populated in first-use
+    // order by the emitter. A unit's functions in shared sections draw on
+    // its literal pool in module order.
     const bool independent = !debug_ && !options_.group_sections &&
-        options_.print_machine_after.empty() && !subtarget_.lacks_instructions() &&
-        std::ranges::all_of(module.functions, [&](const auto& function) {
-            const auto& entity = hir_.function(function.source);
-            return !entity.section && own_section(entity);
-        });
+        options_.print_machine_after.empty() && !subtarget_.lacks_instructions();
     const auto jobs = independent ? options_.jobs : 1;
     std::vector<std::size_t> order(module.functions.size());
     std::iota(order.begin(), order.end(), 0);
+    native::FunctionJobs work(order);
+    std::unordered_map<std::uint32_t, std::size_t> previous;
+    for (const auto index : order) {
+        const auto& entity = hir_.function(module.functions[index].source);
+        if (!shares_unit_literals(entity)) continue;
+        unit_literals_.try_emplace(entity.unit_index);
+        const auto [last, first] = previous.try_emplace(entity.unit_index, index);
+        if (!first) work.depend(index, std::exchange(last->second, index));
+    }
     std::vector<std::optional<mir::FunctionAssembly>> emitted(order.size());
-    native::FunctionJobs(order).run(jobs, diagnostics_, [&](std::size_t index, Diagnostics& local) {
+    work.run(jobs, diagnostics_, [&](std::size_t index, Diagnostics& local) {
         auto& function = module.functions[index];
         const auto scheduler = make_scheduler(local);
         if (&local == &diagnostics_) {
@@ -97,6 +103,7 @@ mir::ManagedAssembly FunctionPlanner::run(
         } else {
             FunctionPlan plan(subtarget_);
             FunctionPlanner planner(managed_, hir_, subtarget_, options_, local, plan);
+            planner.parent_literals_ = &unit_literals_;
             emitted[index] = planner.emit_function(function, scheduler);
         }
     });
@@ -109,8 +116,10 @@ std::optional<mir::FunctionAssembly> FunctionPlanner::emit_function(
     machine::Function& function, const BoundScheduler& scheduler) {
     plan_.next_label = 0;
     const auto& entity = hir_.function(function.source);
-    plan_.shared_literals = entity.section || !own_section(entity)
-        ? &unit_literals_[entity.unit_index] : nullptr;
+    plan_.shared_literals = !shares_unit_literals(entity) ? nullptr
+        : parent_literals_ ? &parent_literals_->at(entity.unit_index)
+                           : &unit_literals_[entity.unit_index];
+    plan_.used_shared_literals = false;
     plan_.stack_usage = {};
     if (!plan_function_code(function, scheduler)) return std::nullopt;
     if (managed_fully_custom(hir_, entity)) {
@@ -170,7 +179,8 @@ std::optional<mir::FunctionAssembly> FunctionPlanner::emit_function(
     plan_.directives.str({});
     emit_literal_pools(function, out);
     emit_jump_tables(function, out);
-    return mir::FunctionAssembly{function.source, std::move(out).str(), plan_.stack_usage};
+    return mir::FunctionAssembly{function.source, std::move(out).str(), plan_.stack_usage,
+                                 plan_.used_shared_literals};
 }
 
 // The assembler temporary is outside allocation. A source or ABI can

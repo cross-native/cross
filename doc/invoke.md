@@ -201,8 +201,9 @@ lets the native compiler reuse eligible function results across builds.
 Use a directory owned by the build user. The default is off. On Linux,
 the MIPS ELF back end can reuse independently emitted managed functions
 with shipped models. User models, debug information, sample probe maps,
-shared section state and position-independent layout use ordinary
-compilation. The compiler checks each function's current inputs,
+named groups and position-independent layout use ordinary compilation, and
+so does a function in an explicit section that loads constants from the
+literal pool it shares with its unit. The compiler checks each function's current inputs,
 including its callees' allocated register summaries. Hits also supply
 stack usage and the allocated registers in call-interface reports. A
 missing, incompatible or unreadable entry triggers normal compilation.

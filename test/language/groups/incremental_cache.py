@@ -149,6 +149,23 @@ struct Packet [[byte_order("big")]]    { struct Header header; };
             assert actual == clean and not counts, (base, width, counts)
         previous = clean
 
+    # Functions in a shared section are kept unless they use their unit's
+    # literal pool, whose contents depend on the functions emitted before.
+    source.write_text("""[[noinline, section(".text_shared")]] global f64 scale(in f64 x) { return x * 1.1f64; }
+[[noinline, section(".text_shared")]] global f64 shift(in f64 x) { return x + 1.1f64; }
+[[noinline, section(".text_shared")]] global u32 plain(in u32 x) { return x + 9u32; }
+[[export]] global f64 entry(in f64 x) { return scale(x) + shift(x); }
+[[export]] global u32 count(in u32 x) { return plain(x) ^ 3u32; }
+""")
+    for goal, expected in (("-O2", [(0, 5)]), ("-Os", [(0, 5)])):
+        clean, _ = build(1, False, extra=[goal], assembly=True)
+        cold, counts = build(8, True, extra=[goal], assembly=True)
+        assert cold == clean and counts == expected, (goal, counts)
+        warm, counts = build(8, True, extra=[goal], assembly=True)
+        pooled = clean[0].count(b"%hi(.Lcross.mips.0_0.float.0)")
+        assert pooled == (2 if goal == "-Os" else 0), (goal, pooled)
+        assert warm == clean and counts == [(5 - pooled, pooled)], (goal, counts)
+
     source.write_text(original)
     for target in ("x86_64-unknown-linux-gnu", "aarch64-none-elf"):
         flags = ["-target", target, "-O2", "-fwhole-program", "-ffunction-sections", "-fstack-usage"]

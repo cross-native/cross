@@ -118,6 +118,8 @@ struct FunctionAssembly {
     hir::FunctionId function;
     std::string text;
     StackUsage stack{};
+    // The function draws on its unit's shared literal pool.
+    bool unit_literals{};
 };
 
 // Managed functions, after directives that precede every definition.
