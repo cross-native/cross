@@ -109,6 +109,24 @@ abi "x86_ref_caller" {
         results = ["rax", "rdx"];
     }
 
+    rule "promoted-record" {
+        match = ["aggregate"];
+        action = "flatten";
+        max_bits = 8;
+        applies_to = ["arguments"];
+    }
+
+    rule "promoted-field" {
+        match = ["integer"];
+        action = "direct";
+        bank = "integer";
+        max_bits = 8;
+        carrier_bits = 32;
+        promotion = "sign";
+        extension = "sign";
+        applies_to = ["arguments"];
+    }
+
     rule "small-record" {
         match = ["pair", "aggregate", "array"];
         action = "coerce";

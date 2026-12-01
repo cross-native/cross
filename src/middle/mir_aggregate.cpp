@@ -1928,7 +1928,8 @@ bool copy_records_by_units(ManagedFunction& function, hir::Module& module,
 }
 
 bool split_record_arguments(ManagedFunction& function, hir::Module& module,
-                            const Subtarget& subtarget, const RecordArgumentPieces& pieces) {
+                            const Subtarget& subtarget, const RecordArgumentPieces& pieces,
+                            bool split_memory_loads) {
     const auto& target = subtarget.target();
     const auto& entity = module.function(function.source);
     if (entity.naked || hir::manual_interface(entity) || !function.labels.empty()) return false;
@@ -1956,6 +1957,7 @@ bool split_record_arguments(ManagedFunction& function, hir::Module& module,
     // First find the record reads that can disappear. The remaining accesses
     // must all permit scalar replacement before any argument is split.
     for (const bool assemble : {false, true}) {
+        if (!assemble && split_memory_loads) continue;
         for (std::size_t call_id = 0; call_id < original_size; ++call_id) {
             const auto call = function.values[call_id];
             if (call.kind != ValueKind::Call || call.must_tail ||
@@ -1995,13 +1997,15 @@ bool split_record_arguments(ManagedFunction& function, hir::Module& module,
                     const auto layout = pieces(call, index);
                     const auto* slot = access && access->address.base == MemoryAddress::Base::Slot
                         ? &function.slots[access->address.id] : nullptr;
-                    if (sole_use && !removed.contains(id.value) && !load.is_volatile_access && slot &&
-                        !slot->source_parameter && !slot->result && !slot->is_volatile &&
-                        !volatile_storage[slot->id.value] &&
+                    const bool local = slot && !slot->source_parameter && !slot->result &&
+                        !slot->is_volatile && !volatile_storage[slot->id.value] &&
                         !slot->physical_location && !slot->live_on_return &&
                         !analysis.addressed(slot->id) && !access->address.index &&
-                        access->address.offset >= 0 && !layout.empty() &&
-                        (!assemble || scalar_slots[slot->id.value])) {
+                        access->address.offset >= 0;
+                    const bool split_load = split_memory_loads && load_kind(load.kind) &&
+                        (!slot || !slot->physical_location);
+                    if (sole_use && !removed.contains(id.value) && !load.is_volatile_access &&
+                        !layout.empty() && (split_load || (local && (!assemble || scalar_slots[slot->id.value])))) {
                         if (!assemble) {
                             scalar_reads.insert(id.value);
                             continue;
@@ -2031,12 +2035,34 @@ bool split_record_arguments(ManagedFunction& function, hir::Module& module,
                             value.operands = {left, right};
                             return add(std::move(value));
                         };
-                        ManagedValue base;
-                        base.kind = ValueKind::SlotAddress;
-                        base.type = module.pointer_to(slot->type);
-                        base.slot = slot->id;
-                        function.slots[slot->id.value].address_taken = true;
-                        const auto object = add(std::move(base));
+                        auto offset_in_object = std::uint64_t{0};
+                        auto alignment = access_alignment(function, module, target, load, load.type);
+                        ValueId object;
+                        if (!split_load || load.kind == ValueKind::Load) {
+                            auto& storage = function.slots[(split_load ? *load.slot : slot->id).value];
+                            ManagedValue base;
+                            base.kind = ValueKind::SlotAddress;
+                            base.type = module.pointer_to(storage.type);
+                            base.slot = storage.id;
+                            storage.address_taken = true;
+                            alignment = storage.minimum_alignment;
+                            if (!split_load) offset_in_object = static_cast<std::uint64_t>(access->address.offset);
+                            object = add(std::move(base));
+                        } else if (load.kind == ValueKind::PointerLoad) {
+                            object = load.operands.front();
+                        } else {
+                            ManagedValue base;
+                            if (load.kind == ValueKind::GlobalLoad) {
+                                base.kind = ValueKind::GlobalAddress;
+                                base.type = module.pointer_to(module.object(*load.object).type);
+                                base.object = load.object;
+                            } else {
+                                base.kind = ValueKind::IndexedAddress;
+                                base.type = function.values[load.operands.front().value].type;
+                                base.operands = load.operands;
+                            }
+                            object = add(std::move(base));
+                        }
                         ManagedValue bytes_pointer;
                         bytes_pointer.kind = ValueKind::Cast;
                         bytes_pointer.cast = CastOperation::Reinterpret;
@@ -2050,8 +2076,7 @@ bool split_record_arguments(ManagedFunction& function, hir::Module& module,
                             std::optional<ValueId> assembled;
                             for (unsigned at = 0; at < bytes;) {
                                 const auto width = std::bit_floor(bytes - at);
-                                const auto offset = static_cast<std::uint64_t>(access->address.offset) +
-                                                    piece.value_bit_offset / 8U + at;
+                                const auto offset = offset_in_object + piece.value_bit_offset / 8U + at;
                                 auto pointer = address;
                                 if (offset != 0) {
                                     ManagedValue indexed;
@@ -2070,7 +2095,7 @@ bool split_record_arguments(ManagedFunction& function, hir::Module& module,
                                 unit.kind = ValueKind::PointerLoad;
                                 unit.type = unsigned_type(width);
                                 unit.operands = {pointer};
-                                unit.memory_alignment = aligned_at(slot->minimum_alignment, offset);
+                                unit.memory_alignment = aligned_at(alignment, offset);
                                 auto part = add(std::move(unit));
                                 if (width != std::bit_ceil(carrier_bytes)) {
                                     ManagedValue extend;

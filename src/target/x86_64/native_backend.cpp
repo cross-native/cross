@@ -6600,7 +6600,7 @@ private:
         for (std::size_t index = 0; index < value.call_arguments.size();
              ++index) {
             const auto& argument = value.call_arguments[index];
-            if (!argument.value) continue;
+            if (!argument.value || argument.native_piece_count) continue;
             call.operands[index + 1U] = register_operand(
                 promote(*argument.value, pieces[index], call, code));
         }
@@ -7282,7 +7282,7 @@ private:
         }
     }
 
-    void select_call_arguments(machine::Instruction& call,
+    void select_call_arguments(const mir::ManagedValue& value, machine::Instruction& call,
                                const std::optional<SignatureLayout>& layout,
                                std::vector<machine::Instruction>& code) {
         if (!layout || (call.must_tail && hard_register_boundaries_)) return;
@@ -7312,6 +7312,11 @@ private:
         endpoints.reserve(arguments.size());
         for (std::size_t index = 0; index < arguments.size(); ++index) {
             const auto& argument = arguments[index];
+            if (value.call_arguments[index].native_piece_count) {
+                endpoints.push_back(std::nullopt);
+                records = storage_arguments[index] = true;
+                continue;
+            }
             if (manual_x87_input(index)) {
                 records = true;
                 endpoints.push_back(std::nullopt);
@@ -7463,8 +7468,43 @@ private:
         };
         if (records) {
             pieces_at_call.resize(arguments.size());
+            std::size_t input = value.call_signature ? 1 : 0;
             for (std::size_t index = 0; index < arguments.size(); ++index) {
                 const auto& argument = arguments[index];
+                const auto& original = value.call_arguments[index];
+                if (original.native_piece_count) {
+                    for (const auto& piece : argument.pieces) {
+                        auto carrier = reg(value.operands[input++]);
+                        const auto extend = [&](AbiExtensionKind kind, unsigned bits) {
+                            if (kind == AbiExtensionKind::None || bits <= carrier.mode.bits) return;
+                            auto step = target_instruction(kind == AbiExtensionKind::Sign ? Opcode::Sext : Opcode::Zext,
+                                                           call.location);
+                            step.inline_site = call.inline_site;
+                            step.uses = {carrier};
+                            step.operands = {register_operand(carrier)};
+                            carrier = integer_temporary({static_cast<std::uint16_t>(bits)}, call.location);
+                            step.defs = {carrier};
+                            code.push_back(std::move(step));
+                        };
+                        if (piece.extension == AbiExtensionKind::None) {
+                            extend(piece.promotion, piece.carrier_bits);
+                        } else if (piece.value_bits == piece.carrier_bits) {
+                            extend(piece.extension, 64);
+                        } else if (piece.promotion == AbiExtensionKind::Sign &&
+                                   piece.extension == AbiExtensionKind::Zero) {
+                            extend(piece.promotion, piece.carrier_bits);
+                            extend(piece.extension, 64);
+                        } else {
+                            // The only defined sign below the upper extension
+                            // is the one supplied by sign promotion.
+                            extend(piece.promotion == AbiExtensionKind::Sign
+                                ? AbiExtensionKind::Sign : AbiExtensionKind::Zero, 64);
+                        }
+                        pieces_at_call[index].push_back({&piece, carrier, {}, false});
+                    }
+                    continue;
+                }
+                input += original.value.has_value();
                 if (!storage_arguments[index]) continue;
                 const auto& operand = call.operands[index + 1];
                 if (std::holds_alternative<machine::StackSlotOperand>(operand)) {
@@ -10271,7 +10311,12 @@ private:
                     }
                 } else if (instruction.kind == machine::InstructionKind::Call) {
                     capture = select_call_result(managed_value, instruction, call_layout);
-                    select_call_arguments(instruction, call_layout, target.instructions);
+                    select_call_arguments(managed_value, instruction, call_layout, target.instructions);
+                    if (!instruction.fixed_arguments &&
+                        std::ranges::any_of(managed_value.call_arguments, [](const auto& argument) {
+                            return argument.native_piece_count != 0;
+                        }))
+                        diagnostics_.error(instruction.location, "cannot place x86-64 record argument pieces");
                     if (!instruction.fixed_arguments && call_layout &&
                         manual_plans_.find(instruction.direct_callee, instruction.call_signature)) {
                         diagnostics_.error(instruction.location,
@@ -20732,11 +20777,11 @@ std::optional<SignatureLayout> classify_abi_layout(
     return std::move(classified.layout);
 }
 
-bool record_argument_in_memory(const hir::Module& hir_module, const Subtarget& subtarget,
-                               const mir::ManagedValue& call, std::size_t index) {
+std::optional<SignatureLayout> record_call_layout(const hir::Module& hir_module,
+    const Subtarget& subtarget, const mir::ManagedValue& call) {
     const auto callee = hir::call_signature(hir_module, call.callee, call.call_signature);
     const auto* abi = callee ? abi_model(callee->abi) : nullptr;
-    if (!abi) return false;
+    if (!abi) return std::nullopt;
     std::vector<AbiValue> values;
     values.reserve(call.call_arguments.size());
     for (std::size_t argument = 0; argument < call.call_arguments.size(); ++argument) {
@@ -20748,11 +20793,14 @@ bool record_argument_in_memory(const hir::Module& hir_module, const Subtarget& s
     std::vector<AbiValue> results;
     if (!is_void(hir_module, callee->result_type))
         results.push_back(abi_value_for(hir_module, callee->result_type, *abi));
-    const auto signature = classify_abi_layout(
-        *abi, values, results,
-        callee->variadic ? std::optional<std::size_t>(callee->parameters.size())
-                         : std::nullopt,
+    return classify_abi_layout(*abi, values, results,
+        callee->variadic ? std::optional<std::size_t>(callee->parameters.size()) : std::nullopt,
         subtarget.enabled_features());
+}
+
+bool record_argument_in_memory(const hir::Module& hir_module, const Subtarget& subtarget,
+                               const mir::ManagedValue& call, std::size_t index) {
+    const auto signature = record_call_layout(hir_module, subtarget, call);
     if (!signature || index >= signature->call.arguments.size()) return false;
     const auto& location = signature->call.arguments[index];
     if (location.pieces.empty() || !location.shadows.empty()) return false;
@@ -26046,11 +26094,39 @@ std::optional<unsigned> call_transport(const hir::Module& module, const hir::Fun
     return transport_instructions(*abi, *layout);
 }
 
+bool lower_register_record_arguments(mir::ManagedFunction& function, hir::Module& module,
+                                     const Subtarget& subtarget, const CompilerOptions& options,
+                                     Diagnostics& diagnostics) {
+    if (!options.tree_sra) return false;
+    const auto pieces = [&](const mir::ManagedValue& call, std::size_t index) {
+        const auto layout = record_call_layout(module, subtarget, call);
+        if (!layout || index >= layout->call.arguments.size()) return std::vector<ValuePiece>{};
+        const auto& argument = layout->call.arguments[index];
+        if (argument.indirect || !argument.shadows.empty() ||
+            !std::ranges::all_of(argument.pieces, [](const ValuePiece& piece) {
+                if (piece.location.kind != LocationKind::Register) return false;
+                const auto* view = find_register_view(piece.location.reg);
+                return view && view->bit_offset == 0 && piece.value_bits <= view->bits &&
+                    piece.value_bits >= 8 && piece.value_bits <= 64 &&
+                    std::has_single_bit(piece.value_bits) && piece.value_bit_offset % 8 == 0 &&
+                    std::has_single_bit(piece.carrier_bits) && piece.carrier_bits <= 64 &&
+                    (view->register_class == RegisterClass::integer ||
+                     (view->register_class == RegisterClass::simd && piece.value_bits >= 32 &&
+                      piece.extension == AbiExtensionKind::None && piece.promotion == AbiExtensionKind::None));
+            })) return std::vector<ValuePiece>{};
+        auto raw = argument.pieces;
+        for (auto& piece : raw) piece.carrier_bits = piece.value_bits;
+        return raw;
+    };
+    if (!mir::split_record_arguments(function, module, subtarget, pieces, true)) return false;
+    mir::optimize_record_arguments(function, module, subtarget, options, diagnostics);
+    return true;
+}
+
 bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module& module,
                                      const Subtarget& subtarget, const CompilerOptions& options) {
-    const auto layout = stable_function_layout(module, module.function(function.source), subtarget);
-    return layout && mir::lower_record_parameters(function, module, subtarget, options,
-                                                   layout->call.arguments);
+    return mir::lower_record_parameter_storage(function, module, subtarget, options,
+        [&](const hir::Function& entity) { return stable_function_layout(module, entity, subtarget); });
 }
 
 machine::Module lower_managed_machine(const mir::ManagedModule& managed,

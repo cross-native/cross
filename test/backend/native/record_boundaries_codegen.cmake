@@ -105,3 +105,18 @@ foreach(abi x sysv_abi)
     expect_count(pass_words "(mov[a-z]+)[	 ][^
 ]*[(]%rsp[)]" 0)
 endforeach()
+
+# A later argument mutates the record. Its earlier load is held in a GPR
+# across that call, and the promoted narrow record loads directly into a GPR.
+set(SOURCE "${CMAKE_CURRENT_LIST_DIR}/record_boundaries.x")
+foreach(abi x sysv_abi ms_abi)
+    compile(x86_64-snapshot-${abi} -target x86_64-unknown-linux-gnu
+            -mabi=${abi} -fno-private-abi)
+    string(REGEX MATCH "\n(__cross_static_[0-9]+_snapshot8):\n" unused "${assembly}")
+    expect_count(${CMAKE_MATCH_1} "mov[a-z]+[\t ][^\n]*[(]%rsp[)]" 0)
+endforeach()
+set(SOURCE "${CMAKE_CURRENT_LIST_DIR}/record_transport.x")
+compile(x86_64-promoted -target x86_64-unknown-linux-gnu -mabi=sysv_abi
+        "--model=${CMAKE_CURRENT_LIST_DIR}/../../model/record_transport.y")
+expect_count(pass_promoted "movsbq[\t ]" 1)
+expect_count(pass_promoted "mov[a-z]+[\t ][^\n]*[(]%rsp[)]" 0)

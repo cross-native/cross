@@ -9,6 +9,7 @@
 // record_transport_entry returns 1 when every check holds, and otherwise
 // the number of the first that fails.
 
+struct w1 { i8 a; };
 struct w3 { u8 a; u8 b; u8 c; };
 struct w13 { u8 v[13]; };
 struct w64 { u32 v[16]; };
@@ -24,6 +25,11 @@ struct w64 { u32 v[16]; };
 }
 
 global struct w64 *source;
+
+[[abi("x86_ref_caller"), noinline]] global i32 promoted_value(in struct w1 r) {
+    return r.a;
+}
+[[noinline]] global i32 pass_promoted(in const struct w1 *p) { return promoted_value(*p); }
 
 [[abi("x86_ref_callee"), noinline]] static u32 ref_callee(in struct w64 r, in u32 k) {
     source->v[1] = 9999u32;
@@ -72,6 +78,8 @@ global struct w64 global64;
 
 [[link_name("record_transport_entry")]]
 global i32 record_transport_entry() {
+    struct w1 narrow = { -113 };
+    if (pass_promoted(&narrow) != -113) return 9;
     struct w64 r;
     fill64(&r, 2u32);
     struct w64 expect = r;

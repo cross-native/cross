@@ -263,6 +263,8 @@ public:
                 boundaries = mir::lower_record_boundaries(function, hir_module, target,
                                                           reads) ||
                              boundaries;
+                boundaries = lower_register_record_arguments(function, hir_module, subtarget,
+                                                             options, diagnostics) || boundaries;
                 boundaries = lower_record_parameter_storage(function, hir_module, subtarget,
                                                              options) || boundaries;
             }

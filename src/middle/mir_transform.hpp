@@ -228,7 +228,8 @@ using RecordArgumentFilter = std::function<bool(const ManagedValue& call, std::s
 using RecordArgumentPieces =
     std::function<std::vector<ValuePiece>(const ManagedValue& call, std::size_t index)>;
 bool split_record_arguments(ManagedFunction& function, hir::Module& module,
-                            const Subtarget& subtarget, const RecordArgumentPieces& pieces);
+                            const Subtarget& subtarget, const RecordArgumentPieces& pieces,
+                            bool split_memory_loads = false);
 // Scalar replacement and ordinary scalar cleanup after native ABI splitting.
 void optimize_record_arguments(ManagedFunction& function, hir::Module& module,
                                const Subtarget& subtarget, const CompilerOptions& options,
