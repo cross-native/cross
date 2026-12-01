@@ -544,19 +544,24 @@ std::optional<Link::Value> Link::evaluate_output(const script::Expression& expre
 
 bool Link::run_output_script(bool linked) {
     OutputState state(*this);
-    std::map<std::string, const std::filesystem::path*> requested;
-    std::set<std::filesystem::path> paths;
-    const auto reserve = [&](const std::filesystem::path& path) {
+    std::map<std::string, std::vector<const std::filesystem::path*>> requested;
+    std::map<std::filesystem::path, std::string_view> destinations;
+    const auto reserve = [&](const std::filesystem::path& path, std::string_view name) {
         std::error_code error;
-        auto canonical = std::filesystem::weakly_canonical(path, error);
-        return paths.insert(error ? path.lexically_normal() : std::move(canonical)).second;
+        auto absolute = std::filesystem::absolute(path, error);
+        if (error) absolute = path;
+        auto canonical = std::filesystem::weakly_canonical(absolute, error);
+        const auto [it, inserted] = destinations.try_emplace(error ? absolute.lexically_normal() :
+                                                            std::move(canonical), name);
+        return inserted || it->second == name;
     };
-    if (options_.executable_output) reserve(options_.output);
+    if (options_.executable_output) reserve(options_.output, {});
     for (const auto& [name, path] : options_.image_outputs) {
-        if (!reserve(path) || !requested.emplace(name, &path).second) {
-            diagnostics_.command_error("duplicate named output '" + name + "'");
+        if (!reserve(path, name)) {
+            diagnostics_.command_error("several outputs use '" + path.string() + "'");
             return false;
         }
+        requested[name].push_back(&path);
         const auto same_file = [&](const std::filesystem::path& input) {
             std::error_code error;
             return !input.empty() && std::filesystem::equivalent(path, input, error);
@@ -610,12 +615,16 @@ bool Link::run_output_script(bool linked) {
         } else if (const auto* table = std::get_if<script::SymbolTable>(&command)) {
             if (!state.make_table(*table)) return false;
         } else if (const auto* output = std::get_if<script::Output>(&command)) {
-            if (const auto path = requested.find(output->name); path != requested.end()) {
-                if (!state.render(*output, *path->second)) return false;
+            if (const auto paths = requested.find(output->name); paths != requested.end()) {
+                for (const auto* path : paths->second) {
+                    if (!state.render(*output, *path)) return false;
+                }
             }
         } else if (const auto* image = std::get_if<script::Image>(&command); image && !image->end) {
-            if (const auto path = requested.find(image->name); path != requested.end()) {
-                if (!write_sectioned_image(*path->second, *image)) return false;
+            if (const auto paths = requested.find(image->name); paths != requested.end()) {
+                for (const auto* path : paths->second) {
+                    if (!write_sectioned_image(*path, *image)) return false;
+                }
             }
         } else if (!linked) {
             if (const auto* assignment = std::get_if<script::Assignment>(&command)) {

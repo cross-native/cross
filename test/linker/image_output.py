@@ -135,14 +135,15 @@ image second [[format(binary)]] (.v = 0x9000, .p = 0) { code { *(.piece) }; }
 output header { u32be(first.start_v); u16le(first.code.size); u8(second.p); sections(first); }
 ''')
 run(linker, '-T', 'named.ld', 'first=part.o', 'second=other.o', '-o', 'first=first.elf',
-    '-o', 'second=second.bin', '-o', 'header=header.bin', '-o', 'both.elf')
+    '-o', 'second=second.bin', '-o', 'second=second-copy.bin',
+    '-o', 'header=header.bin', '-o', 'both.elf')
 elf = data('first.elf')
 assert elf[:4] == b'\x7fELF'
 assert struct.unpack_from(endian + ('I' if mips else 'Q'), elf, 24) == (0x4001,)
 assert struct.unpack_from(endian + 'I', elf, 36 if mips else 48) == (97,)
 assert b'first.code\0' in elf and b'second.code\0' not in elf
 assert b'second.code\0' in data('both.elf')
-assert data('second.bin') == b'\x01\x02\x03\x04'
+assert data('second.bin') == data('second-copy.bin') == b'\x01\x02\x03\x04'
 assert data('header.bin') == b'\x00\x00\x40\x00\x04\x00\x04\x11\x22\x33\x44'
 
 if not mips:
