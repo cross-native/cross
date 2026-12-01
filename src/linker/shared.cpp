@@ -1,0 +1,867 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "linker/link.hpp"
+
+#include "assembler/elf_writer.hpp"
+#include "target/x86_64/elf.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <cctype>
+#include <fstream>
+#include <iterator>
+#include <limits>
+
+namespace cross::linker {
+namespace {
+
+using namespace x86_64;
+
+constexpr std::uint32_t sht_dynamic = 6, sht_dynsym = 11, sht_gnu_hash = 0x6ffffff6;
+constexpr std::uint32_t sht_verdef = 0x6ffffffd, sht_verneed = 0x6ffffffe, sht_versym = 0x6fffffff;
+constexpr unsigned copy_reloc = 5, glob_dat = 6, jump_slot = 7, dtpmod64 = 16, tlsdesc = 36;
+constexpr unsigned rela_size = 24, symbol_size = 24;
+
+bool got_reference(unsigned type) {
+    switch (type) {
+    case r_x86_64_got32:
+    case r_x86_64_got64:
+    case r_x86_64_gotpcrel:
+    case r_x86_64_gotpcrel64:
+    case r_x86_64_gotpcrelx:
+    case r_x86_64_rex_gotpcrelx: return true;
+    default: return false;
+    }
+}
+
+bool direct_reference(unsigned type) {
+    return type == r_x86_64_pc32 || type == r_x86_64_pc64 ||
+           type == r_x86_64_32 || type == r_x86_64_32s || type == r_x86_64_gotoff64;
+}
+
+bool function(unsigned type) {
+    return type == elf::stt_func || type == elf::stt_gnu_ifunc;
+}
+
+std::string_view base_name(std::string_view name) {
+    return name.substr(0, name.find('@'));
+}
+
+std::uint32_t elf_hash(std::string_view name) {
+    std::uint32_t value = 0;
+    for (char byte : name) {
+        value = (value << 4) + static_cast<unsigned char>(byte);
+        value ^= (value & 0xf0000000) >> 24;
+        value &= 0x0fffffff;
+    }
+    return value;
+}
+
+std::uint32_t gnu_hash(std::string_view name) {
+    std::uint32_t value = 5381;
+    for (char byte : name) value = value * 33 + static_cast<unsigned char>(byte);
+    return value;
+}
+
+void put(std::span<std::uint8_t> bytes, std::uint64_t offset, std::uint64_t value, unsigned size) {
+    for (unsigned i = 0; i < size; ++i) bytes[offset + i] = static_cast<std::uint8_t>(value >> (8 * i));
+}
+
+void resize(InputSection& section, std::uint64_t size) {
+    section.size = size;
+    if (!section.nobits()) section.data.resize(size);
+}
+
+class VersionTokens {
+public:
+    explicit VersionTokens(std::string_view text) : rest_(text) { next(); }
+
+    std::string_view token() const { return token_; }
+    bool good() const { return good_; }
+
+    bool eat(std::string_view token) {
+        if (token_ != token) return false;
+        next();
+        return true;
+    }
+
+    std::string word() {
+        if (token_.empty() || token_ == "{" || token_ == "}" || token_ == ":" || token_ == ";") return {};
+        std::string value(token_);
+        next();
+        return value;
+    }
+
+private:
+    void next() {
+        for (;;) {
+            while (!rest_.empty() && std::isspace(static_cast<unsigned char>(rest_.front()))) rest_.remove_prefix(1);
+            if (rest_.starts_with('#')) {
+                const auto end = rest_.find('\n');
+                rest_.remove_prefix(std::min(rest_.size(), end));
+            } else if (rest_.starts_with("/*")) {
+                const auto end = rest_.find("*/", 2);
+                if (end == rest_.npos) {
+                    good_ = false;
+                    rest_ = {};
+                } else rest_.remove_prefix(end + 2);
+            } else break;
+        }
+        constexpr std::string_view delimiters = "{}:;";
+        if (rest_.empty()) {
+            token_ = {};
+        } else if (delimiters.find(rest_.front()) != delimiters.npos) {
+            token_ = rest_.substr(0, 1);
+            rest_.remove_prefix(1);
+        } else if (rest_.front() == '"') {
+            const auto end = rest_.find('"', 1);
+            if (end == rest_.npos) {
+                good_ = false;
+                token_ = rest_ = {};
+            } else {
+                token_ = rest_.substr(1, end - 1);
+                rest_.remove_prefix(end + 1);
+            }
+        } else {
+            const auto end = rest_.find_first_of("{}:; \t\r\n");
+            token_ = rest_.substr(0, end);
+            rest_.remove_prefix(token_.size());
+        }
+    }
+
+    std::string_view rest_, token_;
+    bool good_{true};
+};
+
+} // namespace
+
+Link::SharedDefinition Link::shared_definition(const Symbol& symbol) const {
+    if (symbol.defined() || (symbol.other & 3u) != elf::stv_default || symbol.hidden) return {};
+    const auto found = shared_definitions_.find(symbol.name);
+    return found == shared_definitions_.end() ? SharedDefinition{} : found->second;
+}
+
+bool Link::add_shared_object(const Input& input, std::span<const std::uint8_t> bytes, const std::string& path) {
+    if (input.static_libraries || options_.relocatable) {
+        diagnostics_.command_error(path + ": a shared object cannot be used in a static or relocatable link");
+        return false;
+    }
+    if (object_.machine != em_x86_64 || !object_.elf64 || object_.big_endian) {
+        diagnostics_.command_error(path + ": dynamic linking requires x86-64 ELF");
+        return false;
+    }
+    const auto name = input.kind == Input::Kind::Library ? std::filesystem::path(path).filename().string() : path;
+    auto library = read_shared_object(bytes, path, name, object_.machine, diagnostics_);
+    if (!library) return false;
+    if (std::ranges::any_of(shared_objects_, [&](const auto& item) { return item.name == library->name; }))
+        return true;
+
+    const auto each_name = [](const SharedObject& object, auto&& visit) {
+        for (const auto& definition : object.definitions) {
+            if (definition.default_version && visit(definition.name, definition)) return true;
+            if (!definition.version.empty() && visit(definition.name + "@" + definition.version, definition))
+                return true;
+        }
+        return false;
+    };
+    if (input.as_needed) {
+        const bool needed_by_object = each_name(*library, [&](const auto& name, const auto&) {
+            const auto* use = find(name);
+            return use && use->referenced && !use->weak && !use->defined() &&
+                   (use->other & 3u) == elf::stv_default && !use->hidden && !shared_definition(*use);
+        });
+        if (!needed_by_object) {
+            if (std::ranges::any_of(shared_objects_, [&](const auto& other) {
+                return std::ranges::find(other.needed, library->name) != other.needed.end();
+            })) return true;
+            std::set<std::string> unresolved;
+            for (const auto& other : shared_objects_) {
+                for (const auto& ref : other.references) {
+                    if (ref.weak) continue;
+                    const auto* definition = find(ref.name);
+                    if (definition && exported(*definition)) continue;
+                    auto key = ref.version.empty() ? ref.name : ref.name + "@" + ref.version;
+                    if (!shared_definitions_.contains(key)) unresolved.insert(std::move(key));
+                }
+            }
+            if (!each_name(*library, [&](const auto& name, const auto&) { return unresolved.contains(name); }))
+                return true;
+        }
+    }
+
+    // The first retained DSO providing a name wins. Regular definitions
+    // remain in the ordinary symbol table and may supersede that provider.
+    auto& retained = shared_objects_.emplace_back(std::move(*library));
+    each_name(retained, [&](const auto& key, const auto& definition) {
+        shared_definitions_.try_emplace(key, SharedDefinition{&retained, &definition});
+        return false;
+    });
+    return true;
+}
+
+bool Link::exported(const Symbol& symbol) const {
+    const auto visibility = symbol.other & 3u;
+    return symbol.defined() && !symbol.hidden && !symbol.script && symbol.file && !symbol.file->just_symbols &&
+           (visibility == elf::stv_default || visibility == elf::stv_protected);
+}
+
+bool Link::read_version_script() {
+    if (!options_.version_script) return true;
+    const auto path = options_.version_script->string();
+    const auto fail = [&](std::string message) {
+        diagnostics_.command_error(path + ": " + message);
+        return false;
+    };
+    std::ifstream input(*options_.version_script);
+    if (!input) return fail("cannot read version script");
+    const std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    VersionTokens tokens(text);
+    std::set<std::string> names;
+    while (!tokens.token().empty()) {
+        VersionNode node;
+        node.name = tokens.word();
+        if (!tokens.eat("{")) return fail("expected '{' in version script");
+        if ((node.name.empty() && !version_nodes_.empty()) || names.contains("") ||
+            !names.insert(node.name).second || version_nodes_.size() >= 0x7ffd)
+            return fail("invalid or duplicate version node '" + node.name + "'");
+        auto* patterns = &node.globals;
+        while (!tokens.eat("}")) {
+            auto pattern = tokens.word();
+            if (pattern.empty()) return fail("expected a version pattern or '}'");
+            if (tokens.eat(":")) {
+                if (pattern == "global") patterns = &node.globals;
+                else if (pattern == "local") patterns = &node.locals;
+                else return fail("expected global: or local:");
+                continue;
+            }
+            if (!tokens.eat(";")) return fail("expected ';' after version pattern");
+            patterns->push_back(std::move(pattern));
+        }
+        if (!tokens.eat(";")) {
+            node.parent = tokens.word();
+            if (node.parent.empty() || node.parent == node.name || !names.contains(node.parent) || !tokens.eat(";"))
+                return fail("invalid parent of version node '" + node.name + "'");
+        }
+        version_nodes_.push_back(std::move(node));
+    }
+    if (!tokens.good()) return fail("unterminated comment or quote in version script");
+    const auto matches = [](const auto& patterns, std::string_view name) {
+        return std::ranges::any_of(patterns, [&](const auto& pattern) { return script::glob_match(pattern, name); });
+    };
+    for (auto& symbol : symbols_) {
+        if (!exported(symbol)) continue;
+        const auto global = std::ranges::find_if(version_nodes_, [&](const auto& node) {
+            return matches(node.globals, symbol.name);
+        });
+        if (global != version_nodes_.end()) {
+            if (!global->name.empty())
+                defined_versions_[&symbol] = static_cast<std::uint16_t>(global - version_nodes_.begin() + 2);
+        } else if (std::ranges::any_of(version_nodes_, [&](const auto& node) {
+            return matches(node.locals, symbol.name);
+        })) symbol.hidden = true;
+    }
+    return true;
+}
+
+std::string Link::runtime_script(std::string script) const {
+    const auto notes = script.find("  .note.gnu.property");
+    script.insert(notes, "  .interp : { *(.interp) }\n");
+    const auto relocs = script.find("  .rela.dyn");
+    script.insert(relocs, "  .gnu.version : { *(.gnu.version) }\n"
+                          "  .gnu.version_d : { *(.gnu.version_d) }\n"
+                          "  .gnu.version_r : { *(.gnu.version_r) }\n");
+    if (options_.bind_now) {
+        const auto begin = script.find("  . = DATA_SEGMENT_RELRO_END");
+        const auto end = script.find("  .data :", begin);
+        script.replace(begin, end - begin, "  .got.plt : { *(.got.plt .igot.plt) }\n"
+                                           "  . = DATA_SEGMENT_RELRO_END(0, .);\n");
+    }
+    return script;
+}
+
+void Link::create_runtime_sections() {
+    if (files_.empty()) {
+        auto file = std::make_unique<InputFile>();
+        file->object = object_;
+        file->path = "<dynamic sections>";
+        files_.push_back(std::move(file));
+    }
+    auto* owner = files_.front().get();
+    const auto make = [&](std::string name, std::uint32_t type, std::uint64_t flags, unsigned align,
+                          unsigned entry_size = 0) {
+        auto section = std::make_unique<InputSection>();
+        section->file = owner;
+        section->name = std::move(name);
+        section->type = type;
+        section->flags = elf::shf_alloc | flags;
+        section->alignment = align;
+        section->entry_size = entry_size;
+        section->keep = true;
+        auto* result = section.get();
+        owner->sections.push_back(std::move(section));
+        return result;
+    };
+    const auto interp = options_.interpreter.value_or("/lib64/ld-linux-x86-64.so.2");
+    if (!options_.shared && !interp.empty()) {
+        runtime_.interp = make(".interp", elf::sht_progbits, 0, 1);
+        runtime_.interp->data.assign(interp.begin(), interp.end());
+        runtime_.interp->data.push_back(0);
+        runtime_.interp->size = runtime_.interp->data.size();
+    }
+    dynamic_ = make(".dynamic", sht_dynamic, elf::shf_write, 8, 16);
+    dynamic_symbols_ = make(".dynsym", sht_dynsym, 0, 8, symbol_size);
+    dynamic_strings_ = make(".dynstr", elf::sht_strtab, 0, 1);
+    sysv_hash_ = make(".hash", 5, 0, 8, 4);
+    gnu_hash_ = make(".gnu.hash", sht_gnu_hash, 0, 8);
+    dynamic_relocations_ = make(".rela.dyn", elf::sht_rela, 0, 8, rela_size);
+    runtime_.plt = make(".plt", elf::sht_progbits, elf::shf_execinstr, 16, 16);
+    runtime_.got = make(".got", elf::sht_progbits, elf::shf_write, 8, 8);
+    runtime_.gotplt = make(".got.plt", elf::sht_progbits, elf::shf_write, 8, 8);
+    runtime_.relplt = make(".rela.plt", elf::sht_rela, elf::shf_info_link, 8, rela_size);
+    runtime_.copy = make(".bss.copy", elf::sht_nobits, elf::shf_write, 1);
+    runtime_.versions = make(".gnu.version", sht_versym, 0, 2, 2);
+    runtime_.definitions = make(".gnu.version_d", sht_verdef, 0, 4);
+    runtime_.requirements = make(".gnu.version_r", sht_verneed, 0, 4);
+}
+
+bool Link::plan_runtime_relocations() {
+    const auto sections = included_sections();
+    if (property_ && property_->included() && (feature_bits_ & 1u)) plt_entry_size_ = 32;
+    const auto error = [&](const InputSection& section, const assembler::Relocation& reloc, std::string message) {
+        diagnostics_.command_error(section.location(reloc.offset) + ": " + std::move(message));
+    };
+    const auto regular = [](const InputSection& section, const assembler::Relocation& reloc) {
+        return reloc.symbol.value ? section.file->symbols[reloc.symbol.value].global : nullptr;
+    };
+
+    // Select copy relocations before processing GOT and absolute references,
+    // so all references in an executable use the same copy of a data symbol.
+    if (!options_.shared) {
+        auto& storage = *runtime_.copy;
+        for (const auto* section : sections) {
+            if (!section->alloc()) continue;
+            for (const auto& reloc : section->relocations) {
+                if (!direct_reference(reloc.type)) continue;
+                auto* symbol = regular(*section, reloc);
+                if (!symbol) continue;
+                const auto definition = shared_definition(*symbol);
+                if (!definition || function(definition.symbol->type) || definition.symbol->type == elf::stt_tls) continue;
+                if (definition.symbol->visibility == elf::stv_protected) {
+                    error(*section, reloc, "cannot copy protected shared symbol '" + symbol->name + "'");
+                    continue;
+                }
+                const auto alignment = definition.symbol->alignment;
+                const auto size = definition.symbol->size;
+                const auto maximum = std::numeric_limits<std::uint64_t>::max();
+                if (storage.size > maximum - alignment || size > maximum - alignment - storage.size) {
+                    error(*section, reloc, "copy relocation storage overflows for '" + symbol->name + "'");
+                    continue;
+                }
+                const auto offset = (storage.size + alignment - 1) & (0 - alignment);
+                storage.alignment = std::max(storage.alignment, alignment);
+                storage.size = offset + size;
+                symbol->kind = Symbol::Kind::Defined;
+                symbol->value = offset;
+                symbol->size = size;
+                symbol->type = definition.symbol->type;
+                symbol->section = &storage;
+                copy_definitions_.emplace(symbol, definition);
+                runtime_relocations_.push_back({&storage, offset, copy_reloc, symbol});
+            }
+        }
+    }
+
+    std::map<const Symbol*, std::size_t> plt_indices;
+    std::unordered_map<const Symbol*, std::uint64_t> canonical_plt;
+    std::map<std::pair<const void*, unsigned>, std::uint64_t> got_indices;
+    std::set<const Symbol*> used;
+    for (const auto& library : shared_objects_) {
+        for (const auto& ref : library.references) {
+            const auto* symbol = find(ref.name);
+            if (symbol && exported(*symbol) && (!symbol->section || symbol->section->included()))
+                used.insert(symbol);
+        }
+    }
+    for (auto* section : sections) {
+        if (!section->alloc()) continue;
+        for (auto& reloc : section->relocations) {
+            const auto original = reloc;
+            const auto index = reloc.symbol.value;
+            auto* symbol = regular(*section, reloc);
+            const auto found = symbol ? shared_definition(*symbol) : SharedDefinition{};
+            const bool preemptible = options_.shared && symbol && exported(*symbol) &&
+                                     (symbol->other & 3u) == elf::stv_default;
+            const bool imported = symbol && !symbol->defined() &&
+                                  (symbol->other & 3u) == elf::stv_default &&
+                                  (found || options_.shared || symbol->weak) && !symbol->hidden;
+            const bool dynamic = imported || preemptible;
+            const auto type = found ? found.symbol->type : symbol && symbol->defined() ? symbol->type :
+                              index ? section->file->symbols[index].type : elf::stt_notype;
+            const auto fix = [&](const InputSection* destination, std::uint64_t offset) {
+                runtime_fixups_.push_back({section, original, destination, offset});
+                reloc.type = r_x86_64_none;
+            };
+            if (reloc.type == r_x86_64_tlsdesc_call) {
+                reloc.type = r_x86_64_none;
+                continue;
+            }
+            if (reloc.type == r_x86_64_dtpoff32 || reloc.type == r_x86_64_dtpoff64) {
+                if (imported) {
+                    if (reloc.type == r_x86_64_dtpoff64) {
+                        used.insert(symbol);
+                        runtime_relocations_.push_back({section, reloc.offset, r_x86_64_dtpoff64, symbol, reloc.addend});
+                        reloc.type = r_x86_64_none;
+                    } else error(*section, reloc, "32-bit TLS module offset requires a local definition");
+                } else fix(nullptr, 0);
+                continue;
+            }
+            if ((reloc.type == r_x86_64_tpoff32 || reloc.type == r_x86_64_tpoff64) &&
+                (options_.shared || imported)) {
+                error(*section, reloc, "local-exec TLS requires a definition in the executable");
+                continue;
+            }
+
+            const bool gd = reloc.type == r_x86_64_tlsgd;
+            const bool ld = reloc.type == r_x86_64_tlsld;
+            const bool ie = reloc.type == r_x86_64_gottpoff;
+            const bool desc = reloc.type == r_x86_64_gotpc32_tlsdesc;
+            const bool got = dynamic && got_reference(reloc.type);
+            if (gd || ld || ie || desc || got) {
+                const void* key = ld ? nullptr : symbol ? static_cast<const void*>(symbol) :
+                                  index ? &section->file->symbols[index] : nullptr;
+                const auto kind = got ? r_x86_64_gotpcrel : reloc.type;
+                const auto [slot, added] = got_indices.try_emplace({key, kind}, runtime_.got->size);
+                auto* lookup = dynamic && !ld ? symbol : nullptr;
+                if (lookup) used.insert(lookup);
+                const auto offset = slot->second;
+                if (added) {
+                    resize(*runtime_.got, offset + ((gd || ld || desc) ? 16 : 8));
+                    if (got) runtime_relocations_.push_back({runtime_.got, offset, glob_dat, lookup});
+                    if (gd || ld) {
+                        runtime_relocations_.push_back({runtime_.got, offset, dtpmod64, lookup});
+                        if (gd) runtime_relocations_.push_back({runtime_.got, offset + 8, r_x86_64_dtpoff64,
+                                                               lookup, 0, lookup ? nullptr : section->file, index});
+                    }
+                    if (ie || desc) {
+                        static_tls_ |= ie;
+                        runtime_relocations_.push_back({runtime_.got, offset, ie ? r_x86_64_tpoff64 : tlsdesc,
+                                                       lookup, 0, lookup ? nullptr : section->file, index});
+                    }
+                }
+                fix(runtime_.got, offset);
+                continue;
+            }
+            if (!dynamic || reloc.type == r_x86_64_none) continue;
+
+            if (reloc.type == r_x86_64_plt32 || reloc.type == r_x86_64_pltoff64 ||
+                (direct_reference(reloc.type) && function(type))) {
+                const auto [slot, added] = plt_indices.try_emplace(symbol, plt_symbols_.size());
+                if (added) plt_symbols_.push_back(symbol);
+                used.insert(symbol);
+                const auto offset = 16 + slot->second * plt_entry_size_;
+                if (found && !position_independent() && direct_reference(reloc.type))
+                    canonical_plt.try_emplace(symbol, offset);
+                fix(runtime_.plt, offset);
+            } else if (reloc.type == r_x86_64_64) {
+                used.insert(symbol);
+                runtime_relocations_.push_back({section, reloc.offset, r_x86_64_64, symbol, reloc.addend});
+                reloc.type = r_x86_64_none;
+            } else if (reloc.type == r_x86_64_size32 || reloc.type == r_x86_64_size64) {
+                if (found) symbol->size = found.symbol->size;
+            } else if (section->name != ".eh_frame") {
+                error(*section, reloc, "relocation " + std::to_string(reloc.type) +
+                                       " cannot bind dynamically to '" + symbol->name + "'");
+            }
+        }
+    }
+    if (diagnostics_.errors()) return false;
+
+    if (!plt_symbols_.empty()) {
+        resize(*runtime_.plt, 16 + plt_symbols_.size() * plt_entry_size_);
+        resize(*runtime_.gotplt, (plt_symbols_.size() + 3) * 8);
+        resize(*runtime_.relplt, plt_symbols_.size() * rela_size);
+    }
+
+    assembler::StringTable strings;
+    for (const auto& library : shared_objects_) needed_offsets_.push_back(strings.add(library.name));
+    if (options_.shared && options_.soname) soname_offset_ = strings.add(*options_.soname);
+    if (!options_.run_paths.empty()) {
+        std::string search = options_.run_paths.front();
+        for (std::size_t i = 1; i < options_.run_paths.size(); ++i) search += ":" + options_.run_paths[i];
+        path_offset_ = strings.add(search);
+    }
+    for (const auto& symbol : symbols_) {
+        if (!symbol.defined() && used.contains(&symbol) && !canonical_plt.contains(&symbol)) {
+            const auto found = shared_definition(symbol);
+            runtime_symbols_.push_back({&symbol, found, strings.add(base_name(symbol.name))});
+        }
+    }
+    const auto first_defined = runtime_symbols_.size() + 1;
+    for (const auto& symbol : symbols_) {
+        const auto copy = copy_definitions_.find(&symbol);
+        if (copy != copy_definitions_.end()) {
+            runtime_symbols_.push_back({&symbol, copy->second, strings.add(base_name(symbol.name)), 1, true});
+        } else if (const auto plt = canonical_plt.find(&symbol); plt != canonical_plt.end()) {
+            runtime_symbols_.push_back({&symbol, shared_definition(symbol), strings.add(base_name(symbol.name)),
+                                        1, false, plt->second});
+        } else if (exported(symbol) && (options_.shared || used.contains(&symbol)) &&
+                   (!symbol.section || symbol.section->included())) {
+            const auto version = defined_versions_.find(&symbol);
+            runtime_symbols_.push_back({&symbol, {}, strings.add(symbol.name),
+                                        version == defined_versions_.end() ? std::uint16_t{1} : version->second, true});
+        }
+    }
+
+    assembler::ByteWriter verdef(false), verneed(false), versym(false);
+    unsigned next_version = 2;
+    if (!version_nodes_.empty() && !version_nodes_.front().name.empty()) {
+        const auto define = [&](const std::string& name, const std::string& parent, bool base, bool last) {
+            verdef.u16(1);                               // vd_version
+            verdef.u16(base ? 1 : 0);                    // vd_flags
+            verdef.u16(base ? 1 : next_version++);       // vd_ndx
+            verdef.u16(parent.empty() ? 1 : 2);          // vd_cnt
+            verdef.u32(elf_hash(name));                  // vd_hash
+            verdef.u32(20);                              // vd_aux
+            verdef.u32(last ? 0 : parent.empty() ? 28 : 36); // vd_next
+            verdef.u32(strings.add(name));
+            verdef.u32(parent.empty() ? 0 : 8);
+            if (!parent.empty()) {
+                verdef.u32(strings.add(parent));
+                verdef.u32(0);
+            }
+            ++runtime_.definition_count;
+        };
+        define(options_.soname.value_or(options_.output.filename().string()), {}, true, false);
+        for (const auto& node : version_nodes_)
+            define(node.name, node.parent, false, &node == &version_nodes_.back());
+    }
+
+    std::size_t last_verneed = 0;
+    for (const auto& library : shared_objects_) {
+        std::map<std::string_view, unsigned> versions;
+        for (auto& item : runtime_symbols_) {
+            const auto provider = item.provider;
+            if (provider.file != &library || provider.symbol->version.empty()) continue;
+            const auto [ver, added] = versions.try_emplace(provider.symbol->version, next_version);
+            if (added) ++next_version;
+            if (ver->second >= 0x8000) {
+                diagnostics_.command_error("too many dynamic symbol versions");
+                return false;
+            }
+            item.version = static_cast<std::uint16_t>(ver->second);
+        }
+        if (versions.empty()) continue;
+        last_verneed = verneed.size();
+        verneed.u16(1);                         // vn_version
+        verneed.u16(versions.size());           // vn_cnt
+        verneed.u32(strings.add(library.name)); // vn_file
+        verneed.u32(16);                        // vn_aux
+        verneed.u32(16 + versions.size() * 16); // vn_next, cleared on the final record
+        for (auto i = versions.begin(); i != versions.end(); ++i) {
+            verneed.u32(elf_hash(i->first));     // vna_hash
+            verneed.u16(0);                     // vna_flags
+            verneed.u16(i->second);             // vna_other
+            verneed.u32(strings.add(i->first)); // vna_name
+            verneed.u32(std::next(i) == versions.end() ? 0 : 16); // vna_next
+        }
+        ++runtime_.requirement_count;
+    }
+    if (runtime_.requirement_count) put(verneed.data(), last_verneed + 12, 0, 4);
+    const auto count = runtime_symbols_.size() + 1;
+    const auto exports = count - first_defined;
+    const auto gnu_buckets = std::max<std::size_t>(1, exports / 4);
+    const auto dynamic_name = [](const RuntimeSymbol& item) -> std::string_view {
+        return item.defined && !item.provider ? std::string_view(item.symbol->name) : base_name(item.symbol->name);
+    };
+    const auto bucket = [&](const RuntimeSymbol& item) {
+        return gnu_hash(dynamic_name(item)) % gnu_buckets;
+    };
+    std::stable_sort(runtime_symbols_.begin() + static_cast<std::ptrdiff_t>(first_defined - 1),
+                     runtime_symbols_.end(), [&](const auto& left, const auto& right) {
+                         return bucket(left) < bucket(right);
+                     });
+    if (runtime_.definition_count || runtime_.requirement_count) {
+        versym.u16(0);
+        for (const auto& item : runtime_symbols_) versym.u16(item.version);
+    }
+    const auto fill = [](InputSection& section, auto data) {
+        section.data = std::move(data);
+        section.size = section.data.size();
+    };
+    fill(*runtime_.definitions, std::move(verdef.data()));
+    fill(*runtime_.requirements, std::move(verneed.data()));
+    fill(*runtime_.versions, std::move(versym.data()));
+    fill(*dynamic_strings_, strings.data());
+
+    resize(*dynamic_symbols_, count * symbol_size);
+    resize(*dynamic_, (40 + needed_offsets_.size()) * dynamic_->entry_size);
+    const auto sysv_buckets = std::max<std::size_t>(1, count / 4);
+    std::vector<std::size_t> sysv_heads(sysv_buckets), gnu_heads(gnu_buckets);
+    resize(*sysv_hash_, (2 + sysv_buckets + count) * 4);
+    put(sysv_hash_->data, 0, sysv_buckets, 4);
+    put(sysv_hash_->data, 4, count, 4);
+    // Symbols visible to lookup, including canonical executable PLT
+    // addresses, occupy a contiguous range per GNU hash bucket.
+    constexpr unsigned shift = 6;
+    std::vector<std::uint64_t> bloom(std::bit_ceil(std::max<std::size_t>(1, exports / 8)));
+    const auto gnu_bucket_offset = 16 + bloom.size() * 8;
+    const auto chain_offset = gnu_bucket_offset + 4 * gnu_buckets;
+    resize(*gnu_hash_, chain_offset + 4 * exports);
+    put(gnu_hash_->data, 0, gnu_buckets, 4);
+    put(gnu_hash_->data, 4, first_defined, 4);
+    put(gnu_hash_->data, 8, bloom.size(), 4);
+    put(gnu_hash_->data, 12, shift, 4);
+    for (std::size_t index = count - 1; index > 0; --index) {
+        const auto& item = runtime_symbols_[index - 1];
+        runtime_symbol_indices_.emplace(item.symbol, static_cast<std::uint32_t>(index));
+        const auto name = dynamic_name(item);
+        auto& sysv_head = sysv_heads[elf_hash(name) % sysv_buckets];
+        put(sysv_hash_->data, (2 + sysv_buckets + index) * 4, sysv_head, 4);
+        sysv_head = index;
+        if (index < first_defined) continue;
+        const auto hash = gnu_hash(name);
+        bloom[(hash / 64) % bloom.size()] |=
+            (std::uint64_t{1} << (hash % 64)) | (std::uint64_t{1} << ((hash >> shift) % 64));
+        auto& gnu_head = gnu_heads[hash % gnu_buckets];
+        put(gnu_hash_->data, chain_offset + (index - first_defined) * 4, (hash & ~1u) | (gnu_head == 0), 4);
+        gnu_head = index;
+    }
+    for (std::size_t i = 0; i < bloom.size(); ++i) put(gnu_hash_->data, 16 + i * 8, bloom[i], 8);
+    for (std::size_t i = 0; i < sysv_buckets; ++i) put(sysv_hash_->data, 8 + i * 4, sysv_heads[i], 4);
+    for (std::size_t i = 0; i < gnu_buckets; ++i)
+        put(gnu_hash_->data, gnu_bucket_offset + i * 4, gnu_heads[i], 4);
+    return true;
+}
+
+void Link::write_runtime_sections() {
+    if (diagnostics_.errors()) return;
+    emitted_sections();
+    const auto present = [](const InputSection* section) {
+        return section && section->included() && section->output && section->output->index;
+    };
+    for (const auto* section : {dynamic_, dynamic_strings_, dynamic_symbols_, sysv_hash_, gnu_hash_,
+                                dynamic_relocations_, runtime_.interp, runtime_.plt, runtime_.got,
+                                runtime_.gotplt, runtime_.relplt, runtime_.versions, runtime_.definitions,
+                                runtime_.requirements, runtime_.copy}) {
+        if (section && section->size && !present(section)) {
+            diagnostics_.command_error("dynamic linking requires " + section->name);
+            return;
+        }
+    }
+    if (relatives_.size() != relative_count_) {
+        diagnostics_.command_error("internal error: dynamic relative relocation count changed after layout");
+        return;
+    }
+    const auto view = [](const InputSection& section) {
+        return std::span(section.output->data).subspan(section.offset, section.size);
+    };
+    const auto address_of = [&](const InputSection& section) { return section_address(section, 0); };
+    const auto tls_offset = [&](const InputFile& file, std::uint32_t index) {
+        return symbol_value(file, index).value - tls_base().value_or(0);
+    };
+    const auto write_displacement = [&](const InputSection& section, std::uint64_t offset, std::uint64_t value,
+                                        unsigned width, bool signed_field = true) {
+        if (offset > section.size || width > section.size - offset || section.nobits() || section.output->nobits()) {
+            diagnostics_.command_error(section.location(offset) + ": relocation lies outside its section contents");
+        } else if (width == 4 && (signed_field ? !std::in_range<std::int32_t>(static_cast<std::int64_t>(value))
+                                               : !std::in_range<std::uint32_t>(value))) {
+            diagnostics_.command_error(section.location(offset) + ": dynamic relocation target is out of range");
+        } else put(view(section), offset, value, width);
+    };
+
+    const auto* got_symbol = find("_GLOBAL_OFFSET_TABLE_");
+    const auto got_base = got_symbol && got_symbol->section ? address_of(*got_symbol->section) : 0;
+    for (const auto& fix : runtime_fixups_) {
+        const auto& source = *fix.section;
+        const auto& reloc = fix.relocation;
+        const auto type = reloc.type;
+        auto value = static_cast<std::uint64_t>(reloc.addend);
+        switch (type) {
+        case r_x86_64_dtpoff32:
+        case r_x86_64_dtpoff64:
+            value += tls_offset(*source.file, reloc.symbol.value);
+            break;
+        case r_x86_64_got32:
+        case r_x86_64_got64:
+        case r_x86_64_pltoff64:
+        case r_x86_64_gotoff64:
+            value += address_of(*fix.destination) + fix.offset - got_base;
+            break;
+        case r_x86_64_32:
+        case r_x86_64_32s:
+            if (position_independent()) {
+                diagnostics_.command_error(source.location(reloc.offset) +
+                                           ": narrow absolute function address requires a non-PIE executable");
+                continue;
+            }
+            value += address_of(*fix.destination) + fix.offset;
+            break;
+        default:
+            value += address_of(*fix.destination) + fix.offset - (address(source) + reloc.offset);
+            break;
+        }
+        const unsigned width = type == r_x86_64_pc64 || type == r_x86_64_dtpoff64 ||
+                               type == r_x86_64_got64 || type == r_x86_64_gotpcrel64 ||
+                               type == r_x86_64_pltoff64 || type == r_x86_64_gotoff64 ? 8 : 4;
+        write_displacement(source, reloc.offset, value, width, type != r_x86_64_32);
+    }
+
+    const auto dynsym = view(*dynamic_symbols_);
+    for (std::size_t index = 0; index < runtime_symbols_.size(); ++index) {
+        const auto& item = runtime_symbols_[index];
+        const auto& symbol = *item.symbol;
+        const auto* shared = item.provider.symbol;
+        const auto at = (index + 1) * symbol_size;
+        const auto type = item.plt_offset ? elf::stt_func : item.defined ? symbol.type :
+                          shared ? shared->type : symbol.type;
+        const auto binding = symbol.weak ? elf::stb_weak : elf::stb_global;
+        put(dynsym, at, item.name_offset, 4);
+        put(dynsym, at + 4, (unsigned(binding) << 4u) | type, 1);
+        put(dynsym, at + 5, item.defined ? symbol.other & 3u : 0, 1);
+        if (item.defined) {
+            const auto section = symbol.section ? symbol.section->output->index : 0xfff1;
+            auto value = symbol.section ? section_address(*symbol.section, symbol.value) : symbol.value;
+            if (type == elf::stt_tls) value -= tls_base().value_or(0);
+            put(dynsym, at + 6, section, 2);
+            put(dynsym, at + 8, value, 8);
+            put(dynsym, at + 16, symbol.size, 8);
+        } else if (item.plt_offset) put(dynsym, at + 8, address_of(*runtime_.plt) + item.plt_offset, 8);
+    }
+
+    const auto write_rela = [](std::span<std::uint8_t> bytes, std::uint64_t offset, std::uint64_t place,
+                               std::uint32_t type, std::uint32_t symbol, std::uint64_t addend) {
+        put(bytes, offset, place, 8);
+        put(bytes, offset + 8, (std::uint64_t{symbol} << 32) | type, 8);
+        put(bytes, offset + 16, addend, 8);
+    };
+    if (!plt_symbols_.empty()) {
+        const auto& plt = *runtime_.plt;
+        const auto got = view(*runtime_.gotplt);
+        const auto got_address = address_of(*runtime_.gotplt);
+        const auto code = view(plt);
+        const auto code_address = address_of(plt);
+        const auto relocs = view(*runtime_.relplt);
+        const auto displacement = [&](std::uint64_t at, std::uint64_t to) {
+            write_displacement(plt, at, to - (code_address + at + 4), 4);
+        };
+
+        put(got, 0, address_of(*dynamic_), 8);
+        put(code, 0, 0x35ff, 2);       // pushq GOTPLT[1](%rip)
+        displacement(2, got_address + 8);
+        put(code, 6, 0x25ff, 2);       // jmp *GOTPLT[2](%rip)
+        displacement(8, got_address + 16);
+        put(code, 12, 0x00401f0f, 4);  // nop
+        for (std::size_t i = 0; i < plt_symbols_.size(); ++i) {
+            const auto at = 16 + i * plt_entry_size_;
+            const auto slot = (i + 3) * 8;
+            const bool ibt = plt_entry_size_ == 32;
+            auto jump = at;
+            auto lazy = at + 6;
+            if (ibt) {
+                constexpr std::uint32_t endbr64 = 0xfa1e0ff3;
+                put(code, at, endbr64, 4);
+                put(code, at + 16, endbr64, 4);
+                std::fill_n(code.data() + at + 10, 6, 0x90);
+                jump += 4;
+                lazy = at + 20;
+            }
+            put(code, jump, 0x25ff, 2);  // jmp *slot(%rip)
+            displacement(jump + 2, got_address + slot);
+            put(code, lazy, 0x68, 1);
+            put(code, lazy + 1, runtime_.relplt->offset / rela_size + i, 4);
+            put(code, lazy + 5, 0xe9, 1);
+            displacement(lazy + 6, code_address);
+            if (ibt) put(code, lazy + 10, 0x9066, 2);
+            put(got, slot, code_address + (ibt ? at + 16 : lazy), 8);
+            write_rela(relocs, i * rela_size, got_address + slot, jump_slot,
+                       runtime_symbol_indices_.at(plt_symbols_[i]), 0);
+        }
+    }
+
+    const auto relocs = dynamic_relocations_->size ? view(*dynamic_relocations_) : std::span<std::uint8_t>{};
+    std::sort(relatives_.begin(), relatives_.end());
+    std::uint64_t at = 0;
+    for (const auto& [place, value] : relatives_) {
+        write_rela(relocs, at, place, r_x86_64_relative, 0, value);
+        at += rela_size;
+    }
+    for (const auto& reloc : runtime_relocations_) {
+        auto addend = static_cast<std::uint64_t>(reloc.addend);
+        if (reloc.tls_file) addend += tls_offset(*reloc.tls_file, reloc.tls_index);
+        const auto& section = *reloc.section;
+        const unsigned width = reloc.type == tlsdesc ? 16 : 8;
+        if (reloc.type != copy_reloc &&
+            (reloc.offset > section.size || width > section.size - reloc.offset)) {
+            diagnostics_.command_error(section.location(reloc.offset) + ": dynamic relocation lies outside its section");
+            continue;
+        }
+        if ((section.output->flags & elf::shf_write) == 0) {
+            if (!options_.allow_textrel)
+                diagnostics_.command_error(section.location(reloc.offset) +
+                                           ": dynamic relocation in read-only section '" + section.output->name + "'");
+            runtime_textrel_ = true;
+        }
+        write_rela(relocs, at, address(section) + reloc.offset, reloc.type,
+                   reloc.symbol ? runtime_symbol_indices_.at(reloc.symbol) : 0, addend);
+        at += rela_size;
+    }
+
+    const auto data = view(*dynamic_);
+    at = 0;
+    const auto tag = [&](std::uint64_t type, std::uint64_t value) {
+        put(data, at, type, 8);
+        put(data, at + 8, value, 8);
+        at += 16;
+    };
+    for (const auto offset : needed_offsets_) tag(1, offset);       // DT_NEEDED
+    if (options_.shared && options_.soname) tag(14, soname_offset_); // DT_SONAME
+    if (!options_.run_paths.empty()) tag(options_.new_dtags ? 29 : 15, path_offset_);
+    tag(4, address_of(*sysv_hash_));                  // DT_HASH
+    tag(0x6ffffef5, address_of(*gnu_hash_));           // DT_GNU_HASH
+    tag(5, address_of(*dynamic_strings_));            // DT_STRTAB
+    tag(6, address_of(*dynamic_symbols_));            // DT_SYMTAB
+    tag(10, dynamic_strings_->size);                  // DT_STRSZ
+    tag(11, symbol_size);                             // DT_SYMENT
+    if (!options_.shared) tag(21, 0);                 // DT_DEBUG
+    if (dynamic_relocations_->size) {
+        tag(7, address_of(*dynamic_relocations_));    // DT_RELA
+        tag(8, dynamic_relocations_->size);           // DT_RELASZ
+        tag(9, rela_size);                            // DT_RELAENT
+        if (relative_count_) tag(0x6ffffff9, relative_count_); // DT_RELACOUNT
+    }
+    if (const auto* relplt = output_named(".rela.plt"); relplt && relplt->index && relplt->size) {
+        if (runtime_.gotplt->size) tag(3, address_of(*runtime_.gotplt)); // DT_PLTGOT
+        tag(23, relplt->address);                     // DT_JMPREL
+        tag(2, relplt->size);                         // DT_PLTRELSZ
+        tag(20, 7);                                  // DT_PLTREL = DT_RELA
+    }
+    if (runtime_.versions->size) tag(0x6ffffff0, address_of(*runtime_.versions));
+    if (runtime_.definition_count) {
+        tag(0x6ffffffc, address_of(*runtime_.definitions)); // DT_VERDEF
+        tag(0x6ffffffd, runtime_.definition_count);        // DT_VERDEFNUM
+    }
+    if (runtime_.requirement_count) {
+        tag(0x6ffffffe, address_of(*runtime_.requirements)); // DT_VERNEED
+        tag(0x6fffffff, runtime_.requirement_count);         // DT_VERNEEDNUM
+    }
+    const auto section_tag = [&](std::string_view name, unsigned addr_tag, unsigned size_tag) {
+        if (const auto* section = output_named(name); section && section->index && section->size) {
+            tag(addr_tag, section->address);
+            if (size_tag) tag(size_tag, section->size);
+        }
+    };
+    section_tag(".init", 12, 0);
+    section_tag(".fini", 13, 0);
+    if (!options_.shared) section_tag(".preinit_array", 32, 33);
+    section_tag(".init_array", 25, 27);
+    section_tag(".fini_array", 26, 28);
+    if (runtime_textrel_) tag(22, 0);                  // DT_TEXTREL
+    const unsigned flags = (runtime_textrel_ ? 4u : 0u) | (options_.bind_now ? 8u : 0u) |
+                           (options_.shared && static_tls_ ? 16u : 0u);
+    if (flags) tag(30, flags);                        // DT_FLAGS
+    const unsigned flags_1 = (options_.pie ? 0x08000000u : 0u) | (options_.bind_now ? 1u : 0u);
+    if (flags_1) tag(0x6ffffffb, flags_1);            // DT_FLAGS_1
+    tag(0, 0);                                       // DT_NULL
+}
+
+} // namespace cross::linker

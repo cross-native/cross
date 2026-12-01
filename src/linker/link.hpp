@@ -152,7 +152,7 @@ public:
     [[nodiscard]] std::optional<std::uint64_t> tls_base() const;
     [[nodiscard]] std::uint64_t tls_alignment() const;
     [[nodiscard]] std::uint64_t tls_end() const;
-    [[nodiscard]] bool position_independent() const { return options_.pie; }
+    [[nodiscard]] bool position_independent() const { return options_.pie || options_.shared; }
     // Records a relative dynamic relocation of a field in a section.
     void add_relative(const InputSection& section, std::uint64_t offset, std::uint64_t value,
                       std::string_view what);
@@ -169,8 +169,8 @@ private:
     // Inputs and symbols (link.cpp).
     bool read_inputs(const std::set<std::string_view>& scopes);
     bool open_input(const Input& input, std::vector<std::uint8_t> bytes, const std::string& path);
-    std::optional<std::string> find_library(const std::string& name);
-    std::optional<std::string> find_script_input(const script::ScriptInput& input);
+    std::optional<std::string> find_library(const std::string& name, bool static_libraries);
+    std::optional<std::string> find_script_input(const script::ScriptInput& input, bool static_libraries);
     void require(const std::string& name, bool forced = false);
     void resolve_externs();
     bool require_archive_sources(const Archive& archive);
@@ -201,6 +201,69 @@ private:
     void create_dynamic_sections();
     void size_dynamic_relocations(std::size_t count);
     void write_dynamic_sections();
+    // Shared objects and loader relocations (shared.cpp).
+    struct SharedDefinition {
+        const SharedObject* file{};
+        const SharedSymbol* symbol{};
+        explicit operator bool() const { return symbol != nullptr; }
+    };
+    bool add_shared_object(const Input& input, std::span<const std::uint8_t> bytes, const std::string& path);
+    [[nodiscard]] SharedDefinition shared_definition(const Symbol& symbol) const;
+    [[nodiscard]] bool runtime_linkage() const { return options_.shared || !shared_objects_.empty(); }
+    [[nodiscard]] bool exported(const Symbol& symbol) const;
+    bool read_version_script();
+    void create_runtime_sections();
+    bool plan_runtime_relocations();
+    void write_runtime_sections();
+    std::string runtime_script(std::string script) const;
+    struct RuntimeSymbol {
+        const Symbol* symbol;
+        SharedDefinition provider;
+        std::uint32_t name_offset{};
+        std::uint16_t version{1};
+        bool defined{};
+        std::uint64_t plt_offset{};
+    };
+    struct RuntimeRelocation {
+        const InputSection* section;
+        std::uint64_t offset;
+        std::uint32_t type;
+        const Symbol* symbol{};
+        std::int64_t addend{};
+        const InputFile* tls_file{};
+        std::uint32_t tls_index{};
+    };
+    struct RuntimeFixup {
+        const InputSection* section;
+        assembler::Relocation relocation;
+        const InputSection* destination;
+        std::uint64_t offset;
+    };
+    struct VersionNode {
+        std::string name;
+        std::string parent;
+        std::vector<std::string> globals;
+        std::vector<std::string> locals;
+    };
+    struct RuntimeSections {
+        InputSection *interp{}, *plt{}, *got{}, *gotplt{}, *relplt{}, *copy{};
+        InputSection *versions{}, *definitions{}, *requirements{};
+        std::uint32_t definition_count{}, requirement_count{};
+    } runtime_;
+    std::deque<SharedObject> shared_objects_;
+    std::unordered_map<std::string, SharedDefinition> shared_definitions_;
+    std::unordered_map<const Symbol*, SharedDefinition> copy_definitions_;
+    std::vector<VersionNode> version_nodes_;
+    std::unordered_map<const Symbol*, std::uint16_t> defined_versions_;
+    std::vector<RuntimeSymbol> runtime_symbols_;
+    std::unordered_map<const Symbol*, std::uint32_t> runtime_symbol_indices_;
+    std::vector<RuntimeRelocation> runtime_relocations_;
+    std::vector<RuntimeFixup> runtime_fixups_;
+    std::vector<const Symbol*> plt_symbols_;
+    unsigned plt_entry_size_{16};
+    std::vector<std::uint32_t> needed_offsets_;
+    std::uint32_t soname_offset_{}, path_offset_{};
+    bool runtime_textrel_{}, static_tls_{};
     // Range-extension thunks: places a section after an included one.
     void insert_section(InputSection& after, std::unique_ptr<InputSection> section);
     void report_duplicate(const Symbol& existing, const InputFile& file, const FileSymbol& symbol);

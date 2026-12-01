@@ -46,7 +46,11 @@ void print_help() {
   -e SYMBOL, --entry=SYMBOL
                           start execution at SYMBOL (or an address)
   -L DIR                  search DIR for -l libraries and INCLUDE scripts
-  -l NAME                 link libNAME.a (or NAME with -l:NAME)
+  -l NAME                 search for libNAME.so, then libNAME.a
+                          (or the exact file name with -l:NAME)
+  -Bstatic, -Bdynamic     select the library search for following inputs
+  --as-needed, --no-as-needed
+                          keep only needed shared inputs, or keep all
   -R FILE, --just-symbols=FILE
                           use the symbol addresses of FILE, not its contents
   -b binary, --format=binary
@@ -62,7 +66,14 @@ void print_help() {
   -pie, --pie             write a position-independent executable
   -no-pie, --no-pie       write an executable for its link addresses (the
                           default)
-  --no-dynamic-linker     accepted; images name no dynamic linker
+  -shared                write an ELF shared library
+  --dynamic-linker=PATH   select the dynamic executable's interpreter
+  --no-dynamic-linker     omit the interpreter
+  -soname NAME            set a shared library's recorded name
+  --version-script=FILE   select exported symbols and assign versions
+  -rpath PATH             append the runtime library search path
+  --enable-new-dtags, --disable-new-dtags
+                          choose DT_RUNPATH (default) or DT_RPATH
   -d, -dc, -dp            allocate common symbols even with -r
   --eh-frame-hdr          write .eh_frame_hdr and PT_GNU_EH_FRAME
   --no-eh-frame-hdr       do not (the default)
@@ -80,6 +91,7 @@ void print_help() {
   -EB, -EL                select big- or little-endian output
   -z text, -z notext      reject (default) or allow PIE text relocations
   -z relro, -z norelro    enable or disable the GNU RELRO segment
+  -z now, -z lazy        resolve PLT symbols at startup or on first call
   -z max-page-size=SIZE   align loadable segments in the file to SIZE
   -s, --strip-all         omit the symbol table
   --fatal-warnings        treat warnings as errors
@@ -161,6 +173,8 @@ public:
             const std::string_view argument = argv_[index_];
             if (argument.size() < 2 || argument[0] != '-') {
                 linker::Input input;
+                input.static_libraries = static_libraries_;
+                input.as_needed = as_needed_;
                 const auto equals = argument.find('=');
                 if (equals != std::string_view::npos) {
                     input.group = argument.substr(0, equals);
@@ -186,8 +200,28 @@ public:
                 options.pie = true;
             } else if (argument == "-no-pie" || argument == "--no-pie") {
                 options.pie = false;
+            } else if (argument == "-shared" || argument == "--shared") {
+                options.shared = true;
+            } else if (argument == "-Bstatic" || argument == "-static" || argument == "-dn" ||
+                       argument == "-non_shared") {
+                static_libraries_ = true;
+            } else if (argument == "-Bdynamic" || argument == "-dy" || argument == "-call_shared") {
+                static_libraries_ = false;
+            } else if (argument == "--as-needed" || argument == "--no-as-needed") {
+                as_needed_ = argument == "--as-needed";
+            } else if (argument == "--enable-new-dtags" || argument == "--disable-new-dtags") {
+                options.new_dtags = argument == "--enable-new-dtags";
             } else if (argument == "--no-dynamic-linker") {
-                // Images never name a dynamic linker.
+                options.interpreter = "";
+            } else if ((value = take(argument, "--dynamic-linker", "-dynamic-linker"))) {
+                options.interpreter = *value;
+            } else if ((value = take(argument, "--soname", "-soname")) ||
+                       (value = take(argument, {}, "-h", true))) {
+                options.soname = *value;
+            } else if ((value = take(argument, "--version-script", {}))) {
+                options.version_script = *value;
+            } else if ((value = take(argument, "--rpath", "-rpath"))) {
+                options.run_paths.push_back(*value);
             } else if (argument == "-s" || argument == "--strip-all") {
                 options.strip_all = true;
             } else if (argument == "--gc-sections") {
@@ -306,12 +340,14 @@ public:
                 options.script = *value;
                 options.definitions_before_script = options.definitions.size();
                 options.script_position = options.inputs.size();
+                options.script_static_libraries = static_libraries_;
+                options.script_as_needed = as_needed_;
             } else if ((value = take(argument, "--entry", "-e", true))) {
                 options.entry = *value;
             } else if ((value = take(argument, "--library-path", "-L", true))) {
                 options.library_paths.emplace_back(*value);
             } else if ((value = take(argument, "--library", "-l", true))) {
-                options.inputs.push_back({linker::Input::Kind::Library, *value, {}});
+                options.inputs.push_back({linker::Input::Kind::Library, *value, {}, static_libraries_, as_needed_});
             } else if ((value = take(argument, "--just-symbols", "-R", true))) {
                 options.inputs.push_back({linker::Input::Kind::JustSymbols, *value, {}});
             } else if ((value = take(argument, "--undefined", "-u", true))) {
@@ -325,6 +361,10 @@ public:
                 }
                 if (*value == "relro" || *value == "norelro") {
                     options.relro = *value == "relro";
+                    continue;
+                }
+                if (*value == "now" || *value == "lazy") {
+                    options.bind_now = *value == "now";
                     continue;
                 }
                 const auto size = value->starts_with("max-page-size=")
@@ -425,6 +465,8 @@ private:
     int index_{};
     bool failed_{};
     bool plain_output_{};
+    bool static_libraries_{};
+    bool as_needed_{};
     std::vector<std::string> macros_;
     std::vector<std::filesystem::path> include_paths_;
     std::string cpu_;

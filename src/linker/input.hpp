@@ -15,6 +15,34 @@ namespace cross::linker {
 
 [[nodiscard]] bool is_elf(std::span<const std::uint8_t> bytes);
 [[nodiscard]] bool is_archive(std::span<const std::uint8_t> bytes);
+[[nodiscard]] bool is_shared_object(std::span<const std::uint8_t> bytes);
+
+struct SharedSymbol {
+    std::string name;
+    std::string version;
+    std::uint64_t size{};
+    std::uint64_t alignment{1};
+    std::uint8_t binding{};
+    std::uint8_t type{};
+    std::uint8_t visibility{};
+    bool default_version{};
+};
+
+struct SharedObject {
+    struct Reference {
+        std::string name;
+        std::string version;
+        bool weak{};
+    };
+    std::string name;
+    std::vector<SharedSymbol> definitions;
+    std::vector<Reference> references;
+    std::vector<std::string> needed;
+};
+
+[[nodiscard]] std::optional<SharedObject> read_shared_object(
+    std::span<const std::uint8_t> bytes, const std::string& path,
+    std::string name, std::uint16_t machine, Diagnostics& diagnostics);
 
 enum class ElfRead { Relocatable, Any, Symbols };
 

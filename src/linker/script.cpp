@@ -1211,6 +1211,7 @@ private:
             ScriptInput input;
             input.location = location(start);
             input.directory = file_.path.parent_path();
+            input.as_needed = depth > 1;
             if (name.starts_with("-l")) {
                 input.kind = ScriptInput::Kind::Library;
                 name = name.substr(2);

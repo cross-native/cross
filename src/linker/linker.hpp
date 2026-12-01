@@ -367,6 +367,8 @@ struct Input {
     Kind kind{Kind::File};
     std::string name;
     std::string group;
+    bool static_libraries{};
+    bool as_needed{};
 };
 
 // The geometry of the cache that holds a CPU's instructions.
@@ -395,6 +397,8 @@ struct Options {
     std::optional<std::filesystem::path> script;
     // How many inputs precede the script, where its INPUT and GROUP files go.
     std::size_t script_position{};
+    bool script_static_libraries{};
+    bool script_as_needed{};
     std::filesystem::path output;
     bool executable_output{true};
     std::vector<std::pair<std::string, std::filesystem::path>> image_outputs;
@@ -411,7 +415,7 @@ struct Options {
     std::size_t definitions_before_script{};
     // `-Ttext=ADDRESS` and `--section-start=NAME=ADDRESS`.
     std::vector<std::pair<std::string, std::uint64_t>> section_starts;
-    bool relro{};
+    std::optional<bool> relro;
     std::optional<std::uint64_t> page_size;
     // Output format from `-m`, `--oformat`, `-EB`, and `-EL`; the first
     // object decides what these leave open.
@@ -429,6 +433,13 @@ struct Options {
     // `-pie`: a position-independent executable, which the program or its
     // loader relocates by its relative dynamic relocations.
     bool pie{};
+    bool shared{};
+    bool bind_now{};
+    bool new_dtags{true};
+    std::optional<std::string> interpreter;
+    std::vector<std::string> run_paths;
+    std::optional<std::string> soname;
+    std::optional<std::filesystem::path> version_script;
     bool allow_textrel{};
     // `-d`: allocate common symbols in a relocatable link too.
     bool define_common{};

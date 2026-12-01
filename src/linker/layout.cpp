@@ -1851,7 +1851,7 @@ bool Link::layout(bool final) {
     };
     segment_adjust_ = false;
     relro_base_.reset();
-    relro_enabled_ = options_.relro;
+    relro_enabled_ = options_.relro.value_or(runtime_linkage());
     if (!settle()) return false;
     // GNU disables RELRO when no wildcard between the markers takes any
     // nonempty input. The offset alone must never protect ordinary data.
@@ -2043,7 +2043,7 @@ bool Link::build_segments() {
             return a->load_address < b->load_address;
         });
         const auto separate_base = !options_.script || script_.has_insert
-            ? target_->separate_code_base(options_.pie ? OutputKind::PositionIndependent : OutputKind::Executable)
+            ? target_->separate_code_base(position_independent() ? OutputKind::PositionIndependent : OutputKind::Executable)
             : std::nullopt;
         if (separate_base && !sorted.empty() && sorted.front()->address >= *separate_base &&
             sorted.front()->address - *separate_base >= page_size_) {
@@ -2096,6 +2096,13 @@ bool Link::build_segments() {
                 if ((section->flags & elf::shf_execinstr) != 0) segment.flags |= pf_x;
             }
         }
+        if (runtime_.interp && runtime_.interp->output) {
+            Segment segment;
+            segment.type = 3; // PT_INTERP precedes PT_LOAD.
+            segment.flags = pf_r;
+            segment.sections.push_back(runtime_.interp->output);
+            segments_.insert(segments_.begin(), std::move(segment));
+        }
         // PT_DYNAMIC for the output section holding .dynamic.
         if (dynamic_ && dynamic_->included() && dynamic_->output &&
             std::find(allocated.begin(), allocated.end(), dynamic_->output) != allocated.end()) {
@@ -2133,7 +2140,8 @@ bool Link::build_segments() {
         for (const auto& file : files_) {
             if (file->raw || file->just_symbols) continue;
             if (file->stack_note) notes = true;
-            if (file->stack_note ? file->executable_stack : target_->default_executable_stack()) executable = true;
+            if (file->stack_note ? file->executable_stack
+                                 : !runtime_linkage() && target_->default_executable_stack()) executable = true;
         }
         // PT_GNU_EH_FRAME for the output section holding .eh_frame_hdr.
         if (frame_header_ && frame_header_->included() && frame_header_->size != 0 && frame_header_->output &&
@@ -2151,7 +2159,7 @@ bool Link::build_segments() {
             segment.sections.push_back(property_->output);
             segments_.push_back(std::move(segment));
         }
-        if (notes) {
+        if (notes || runtime_linkage()) {
             Segment segment;
             segment.type = pt_gnu_stack;
             segment.flags = pf_r | pf_w | (executable ? pf_x : 0);
@@ -2173,7 +2181,7 @@ bool Link::build_segments() {
                 break;
             }
         }
-        if (options_.pie) {
+        if (options_.pie || runtime_linkage()) {
             const auto first = std::ranges::find(segments_, pt_load, &Segment::type);
             const auto bytes = uses_headers_size_ ? headers_size() : 64 + 56 * (segments_.size() + 1);
             if (first != segments_.end() && (first->file_header ||
@@ -2302,7 +2310,7 @@ void Link::assign_offsets() {
         offset += section->size;
     }
     for (auto& segment : segments_) {
-        if (options_.pie && segment.type == 6 && segment.sections.empty()) {
+        if ((options_.pie || runtime_linkage()) && segment.type == 6 && segment.sections.empty()) {
             const auto load = std::ranges::find_if(segments_, [&](const Segment& s) {
                 return s.type == pt_load && s.offset == 0 && s.file_size >= headers;
             });

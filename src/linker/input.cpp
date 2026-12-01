@@ -472,6 +472,158 @@ bool is_archive(std::span<const std::uint8_t> bytes) {
     return bytes.size() >= 8 && std::memcmp(bytes.data(), "!<arch>\n", 8) == 0;
 }
 
+bool is_shared_object(std::span<const std::uint8_t> bytes) {
+    return is_elf(bytes) && bytes.size() >= 20 && Reader(bytes, bytes[5] == 2).u16(16) == 3;
+}
+
+std::optional<SharedObject> read_shared_object(std::span<const std::uint8_t> bytes, const std::string& path,
+                                              std::string name, std::uint16_t machine, Diagnostics& diagnostics) {
+    constexpr auto sht_dynamic = 6u, sht_dynsym = 11u;
+    constexpr auto sht_verdef = 0x6ffffffdu, sht_verneed = 0x6ffffffeu, sht_versym = 0x6fffffffu;
+    const auto fail = [&](std::string_view message) -> std::optional<SharedObject> {
+        diagnostics.command_error(path + ": " + std::string(message));
+        return std::nullopt;
+    };
+    const Reader in(bytes, false);
+    if (!in.contains(0, 64) || bytes[4] != 2 || bytes[5] != 1 || in.u16(18) != machine)
+        return fail("shared object is incompatible with the output");
+    const auto offset = in.u64(40);
+    const auto count = in.u16(60);
+    if (!offset || !count || in.u16(58) != 64 || !in.contains(offset, count * 64))
+        return fail("invalid shared object section headers");
+    std::vector<SectionHeader> sections;
+    const SectionHeader *symbols = nullptr, *dynamic = nullptr, *versions = nullptr;
+    const SectionHeader *definitions = nullptr, *requirements = nullptr;
+    sections.reserve(count);
+    for (std::uint64_t index = 0; index < count; ++index) {
+        const auto at = offset + index * 64;
+        auto& section = sections.emplace_back();
+        section.type = static_cast<std::uint32_t>(in.u32(at + 4));
+        section.offset = in.u64(at + 24);
+        section.size = in.u64(at + 32);
+        section.link = static_cast<std::uint32_t>(in.u32(at + 40));
+        section.alignment = in.u64(at + 48);
+        section.entry_size = in.u64(at + 56);
+        if (section.type != elf::sht_nobits && !in.contains(section.offset, section.size))
+            return fail("invalid shared object section bounds");
+        switch (section.type) {
+        case sht_dynsym: symbols = &section; break;
+        case sht_dynamic: dynamic = &section; break;
+        case sht_verdef: definitions = &section; break;
+        case sht_verneed: requirements = &section; break;
+        case sht_versym: versions = &section; break;
+        }
+    }
+    const auto strings_for = [&](const SectionHeader& section) {
+        return section.link < sections.size() && sections[section.link].type == elf::sht_strtab;
+    };
+    if (!symbols || !dynamic || !strings_for(*symbols) || !strings_for(*dynamic) ||
+        symbols->entry_size != 24 || symbols->size % 24 || dynamic->size % 16)
+        return fail("invalid shared object symbol or dynamic table");
+    SharedObject result;
+    result.name = std::move(name);
+    for (std::uint64_t at = dynamic->offset; at < dynamic->offset + dynamic->size; at += 16) {
+        const auto tag = in.u64(at);
+        if (tag == 0) break;
+        if (tag == 14) { // DT_SONAME
+            result.name = string_at(bytes, sections[dynamic->link], in.u64(at + 8));
+            if (result.name.empty()) return fail("invalid shared object SONAME");
+        } else if (tag == 1) { // DT_NEEDED
+            auto needed = string_at(bytes, sections[dynamic->link], in.u64(at + 8));
+            if (needed.empty()) return fail("invalid shared object dependency name");
+            result.needed.push_back(std::move(needed));
+        }
+        if (tag == 0x6ffffffb && (in.u64(at + 8) & 0x08000000))
+            return fail("cannot link a position-independent executable as a shared object");
+    }
+    std::map<unsigned, std::string> version_names;
+    std::map<unsigned, std::string> required_names;
+    if (definitions) {
+        if (!strings_for(*definitions)) return fail("invalid version definition string table");
+        for (std::uint64_t at = 0; at < definitions->size;) {
+            const auto entry = definitions->offset + at;
+            if (definitions->size - at < 20 || in.u16(entry) != 1)
+                return fail("invalid shared object version definition");
+            const auto aux = in.u32(entry + 12);
+            if (aux > definitions->size - at || definitions->size - at - aux < 8)
+                return fail("invalid shared object version name");
+            auto v = string_at(bytes, sections[definitions->link], in.u32(entry + aux));
+            if (v.empty()) return fail("invalid shared object version name");
+            version_names.emplace(static_cast<unsigned>(in.u16(entry + 4)), std::move(v));
+            const auto next = in.u32(entry + 16);
+            if (!next) break;
+            if (next < 20 || next >= definitions->size - at)
+                return fail("invalid shared object version definition chain");
+            at += next;
+        }
+    }
+    if (requirements) {
+        if (!strings_for(*requirements)) return fail("invalid version requirement string table");
+        for (std::uint64_t at = 0; at < requirements->size;) {
+            const auto entry = requirements->offset + at;
+            if (requirements->size - at < 16 || in.u16(entry) != 1)
+                return fail("invalid shared object version requirement");
+            auto aux = in.u32(entry + 8);
+            for (std::uint64_t i = 0; i < in.u16(entry + 2); ++i) {
+                if (aux > requirements->size - at || requirements->size - at - aux < 16)
+                    return fail("invalid version requirement entry");
+                const auto item = entry + aux;
+                auto v = string_at(bytes, sections[requirements->link], in.u32(item + 8));
+                if (v.empty()) return fail("invalid required version name");
+                required_names.emplace(static_cast<unsigned>(in.u16(item + 6) & 0x7fff), std::move(v));
+                const auto next = in.u32(item + 12);
+                if (i + 1 < in.u16(entry + 2) && next < 16)
+                    return fail("invalid version requirement entries");
+                aux += next;
+            }
+            const auto next = in.u32(entry + 12);
+            if (!next) break;
+            if (next < 16 || next >= requirements->size - at)
+                return fail("invalid version requirement chain");
+            at += next;
+        }
+    }
+    const auto entries = symbols->size / 24;
+    if (versions && versions->size != 2 * entries)
+        return fail("invalid shared object symbol version table");
+    for (std::uint64_t index = 1; index < entries; ++index) {
+        const auto at = symbols->offset + index * 24;
+        const auto binding = static_cast<std::uint8_t>(in.u8(at + 4) >> 4);
+        const auto type = static_cast<std::uint8_t>(in.u8(at + 4) & 15);
+        const auto visibility = static_cast<std::uint8_t>(in.u8(at + 5) & 3);
+        if ((binding != elf::stb_global && binding != elf::stb_weak && binding != 10) ||
+            (visibility != elf::stv_default && visibility != elf::stv_protected)) continue;
+        auto symbol = string_at(bytes, sections[symbols->link], in.u32(at));
+        if (symbol.empty()) continue;
+        const auto shndx = in.u16(at + 6);
+        const auto version = versions ? in.u16(versions->offset + index * 2) : 1;
+        const auto version_index = static_cast<unsigned>(version & 0x7fff);
+        if (!shndx) {
+            const auto required = required_names.find(version_index);
+            result.references.push_back({std::move(symbol),
+                                         required == required_names.end() ? std::string{} : required->second,
+                                         binding == elf::stb_weak});
+            continue;
+        }
+        if (shndx >= sections.size() && shndx != 0xfff1) return fail("invalid dynamic symbol section");
+        if (version_index == 0) continue;
+        std::string version_name;
+        if (version_index > 1) {
+            const auto found = version_names.find(version_index);
+            // A shared object's copy-relocated definition may carry a requirement.
+            if (found == version_names.end()) continue;
+            version_name = found->second;
+        }
+        const auto value = in.u64(at + 8);
+        auto alignment = shndx < sections.size() ? sections[shndx].alignment : 1;
+        if (value) alignment = std::min(alignment, value & (0 - value));
+        if (!alignment || (alignment & (alignment - 1))) alignment = 1;
+        result.definitions.push_back({std::move(symbol), std::move(version_name), in.u64(at + 16), alignment,
+                                      binding, type, visibility, (version & 0x8000) == 0});
+    }
+    return result;
+}
+
 std::unique_ptr<InputFile> read_object(std::span<const std::uint8_t> bytes, std::string path,
                                        std::string member, ElfRead mode, BlockProfiles block_profiles,
                                        std::uint32_t absolute_relocation,

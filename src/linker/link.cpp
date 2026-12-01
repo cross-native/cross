@@ -4,6 +4,7 @@
 
 #include "common/code_address.hpp"
 #include "linker/format.hpp"
+#include "target/x86_64/elf.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -195,7 +196,7 @@ void Link::reference(Symbol& target, bool weak, InputFile* file) {
         if (!target.file) target.file = file;
     }
     target.referenced = true;
-    if (target.kind == Symbol::Kind::Lazy && !weak) {
+    if (target.kind == Symbol::Kind::Lazy && !weak && !shared_definition(target)) {
         pending_.emplace_back(target.archive, target.member);
         fetch_pending();
     }
@@ -393,12 +394,18 @@ bool Link::add_file(std::unique_ptr<InputFile> file) {
     return true;
 }
 
-std::optional<std::string> Link::find_library(const std::string& name) {
+std::optional<std::string> Link::find_library(const std::string& name, bool static_libraries) {
     std::vector<std::filesystem::path> directories = options_.library_paths;
     directories.insert(directories.end(), script_.search_directories.begin(),
                        script_.search_directories.end());
     const std::string file = name.starts_with(":") ? name.substr(1) : "lib" + name + ".a";
     for (const auto& directory : directories) {
+        if (!static_libraries && !name.starts_with(":") &&
+            (!options_.machine || *options_.machine == x86_64::em_x86_64)) {
+            const auto shared = directory / ("lib" + name + ".so");
+            std::error_code code;
+            if (std::filesystem::is_regular_file(shared, code)) return shared.string();
+        }
         const auto candidate = directory / file;
         std::error_code code;
         if (std::filesystem::is_regular_file(candidate, code)) return candidate.string();
@@ -525,7 +532,8 @@ bool Link::open_input(const Input& input, std::vector<std::uint8_t> bytes, const
             target.kind = Symbol::Kind::Lazy;
             target.archive = archive_index;
             target.member = member;
-            if (target.referenced && !target.weak) pending_.emplace_back(archive_index, member);
+            if (target.referenced && !target.weak && !shared_definition(target))
+                pending_.emplace_back(archive_index, member);
         }
         if (!require_archive_sources(archives_[archive_index])) return false;
         fetch_pending();
@@ -535,6 +543,7 @@ bool Link::open_input(const Input& input, std::vector<std::uint8_t> bytes, const
         diagnostics_.command_error(path + ": file format not recognized");
         return false;
     }
+    if (is_shared_object(bytes)) return add_shared_object(input, bytes, path);
     auto file = read_object(bytes, path, {}, ElfRead::Relocatable, block_profiles(options_),
                             target_->absolute_relocation(), diagnostics_);
     if (file && !file->has_image_groups) {
@@ -544,10 +553,10 @@ bool Link::open_input(const Input& input, std::vector<std::uint8_t> bytes, const
     return file && add_file(std::move(file));
 }
 
-std::optional<std::string> Link::find_script_input(const script::ScriptInput& input) {
+std::optional<std::string> Link::find_script_input(const script::ScriptInput& input, bool static_libraries) {
     // GNU ld's search for a file INPUT or GROUP names: the naming script's
     // directory, the current directory, then the library directories.
-    if (input.kind == script::ScriptInput::Kind::Library) return find_library(input.name);
+    if (input.kind == script::ScriptInput::Kind::Library) return find_library(input.name, static_libraries);
     std::vector<std::filesystem::path> candidates;
     const std::filesystem::path name(input.name);
     if (name.is_relative() && !input.directory.empty()) candidates.push_back(input.directory / name);
@@ -591,23 +600,25 @@ bool Link::read_inputs(const std::set<std::string_view>& scopes) {
         if (index < options_.script_position) ++script_position;
     }
     // Only an implicit script's own directory is searched first (GNU ld).
-    const auto script_inputs = [&](std::size_t first, std::size_t position, bool implicit) {
+    const auto script_inputs = [&](std::size_t first, std::size_t position, bool implicit,
+                                   bool static_libraries, bool as_needed) {
         std::vector<Request> named;
         for (std::size_t index = first; index < script_.inputs.size(); ++index) {
             auto input = script_.inputs[index];
             if (!implicit) input.directory.clear();
             const auto kind = input.kind == script::ScriptInput::Kind::Format ? Input::Kind::Format :
                               input.kind == script::ScriptInput::Kind::Library ? Input::Kind::Library : Input::Kind::File;
-            named.push_back({{kind, input.name, {}}, input});
+            named.push_back({{kind, input.name, {}, static_libraries, as_needed || input.as_needed}, input});
         }
         requests.insert(requests.begin() + static_cast<std::ptrdiff_t>(std::min(position, requests.size())),
                         named.begin(), named.end());
     };
-    script_inputs(0, script_position, false);
+    script_inputs(0, script_position, false, options_.script_static_libraries, options_.script_as_needed);
     std::vector<Loaded> loaded;
     bool ok = true;
     bool binary = false;
     std::string script_target;
+    auto input_machine = options_.machine;
     for (std::size_t index = 0; index < requests.size(); ++index) {
         auto request = requests[index];
         if (request.input.kind == Input::Kind::Format) {
@@ -624,9 +635,11 @@ bool Link::read_inputs(const std::set<std::string_view>& scopes) {
             continue;
         }
         const bool startup = request.named && request.named->kind == script::ScriptInput::Kind::Startup;
+        const bool archives_only = request.input.static_libraries ||
+                                   (input_machine && *input_machine != x86_64::em_x86_64);
         std::string path = request.input.name;
         if (request.named) {
-            const auto found = find_script_input(*request.named);
+            const auto found = find_script_input(*request.named, archives_only);
             if (!found) {
                 diagnostics_.error(request.named->location,
                                    "cannot find " + std::string(request.named->kind == script::ScriptInput::Kind::Library ? "-l" : "") +
@@ -636,7 +649,7 @@ bool Link::read_inputs(const std::set<std::string_view>& scopes) {
             }
             path = *found;
         } else if (request.input.kind == Input::Kind::Library) {
-            const auto found = find_library(request.input.name);
+            const auto found = find_library(request.input.name, archives_only);
             if (!found) {
                 diagnostics_.command_error("cannot find -l" + request.input.name);
                 ok = false;
@@ -668,9 +681,11 @@ bool Link::read_inputs(const std::set<std::string_view>& scopes) {
             for (std::size_t other = first_extern; other < script_.externs.size(); ++other) {
                 require(script_.externs[other], true);
             }
-            script_inputs(first_input, index + 1, true);
+            script_inputs(first_input, index + 1, true, request.input.static_libraries, request.input.as_needed);
             continue;
         }
+        if (!input_machine && request.input.kind != Input::Kind::Binary && bytes->size() >= 20 && is_elf(*bytes))
+            input_machine = elf_object_info(*bytes).machine;
         Loaded file{request.input, std::move(path), std::move(*bytes)};
         if (startup) loaded.insert(loaded.begin(), std::move(file));
         else loaded.push_back(std::move(file));
@@ -931,11 +946,17 @@ void Link::collect_garbage() {
     for (const auto& name : options_.undefined) mark_symbol(name);
     for (const auto& name : script_.externs) mark_symbol(name);
     for (auto* root : source_roots_) mark(root);
+    for (const auto& library : shared_objects_) {
+        for (const auto& ref : library.references) {
+            if (const auto* entry = find(ref.name); entry && exported(*entry)) mark(entry->section);
+        }
+    }
     // --gc-keep-exported: global symbols that other modules could use.
-    if (options_.keep_exported) {
+    if (options_.keep_exported || options_.shared) {
         for (const auto& entry : symbols_) {
             const auto visibility = entry.other & 3U;
             if (entry.defined() && !entry.script && entry.section &&
+                (!options_.shared || exported(entry)) &&
                 visibility != elf::stv_hidden && visibility != elf::stv_internal) {
                 mark(entry.section);
             }
@@ -1035,7 +1056,8 @@ bool Link::check_undefined() {
                 const auto index = relocation.symbol.value;
                 if (index == 0 || index >= file->symbols.size()) continue;
                 const auto* target = file->symbols[index].global;
-                if (!target || target->defined() || target->weak ||
+                if (!target || target->defined() || target->weak || shared_definition(*target) ||
+                    (options_.shared && (target->other & 3u) == elf::stv_default && !target->hidden) ||
                     target_->implicit_symbol(target->name)) {
                     continue;
                 }
@@ -1230,6 +1252,10 @@ bool Link::run() {
         diagnostics_.command_error("-r and -pie may not be used together");
         return false;
     }
+    if (options_.shared && (options_.pie || options_.relocatable)) {
+        diagnostics_.command_error("-shared cannot be combined with -r or -pie");
+        return false;
+    }
     if (options_.sample_profile && options_.relocatable) {
         diagnostics_.command_error("-r and --sample-profile may not be used together");
         return false;
@@ -1307,6 +1333,18 @@ bool Link::run() {
     if (options_.entry || script_.entry) require(options_.entry.value_or(script_.entry.value_or("")));
     for (const auto& name : script_references_) require(name);
     if (!read_inputs(scopes)) return false;
+    if (runtime_linkage()) {
+        if (object_.machine != x86_64::em_x86_64 || !object_.elf64 || object_.big_endian) {
+            diagnostics_.command_error("dynamic linking requires x86-64 ELF");
+            return false;
+        }
+        if (script_.images || scoped_ || !scopes.empty() || options_.binary_output ||
+            !options_.image_outputs.empty()) {
+            diagnostics_.command_error("dynamic linking requires a single ELF output");
+            return false;
+        }
+        if (!read_version_script()) return false;
+    }
     // A script with INSERT augments the default script instead of
     // replacing it.
     if (options_.pie && target_->relative_relocation() == 0) {
@@ -1317,8 +1355,10 @@ bool Link::run() {
     if (!script_.images && (!options_.script || script_.has_insert)) {
         const auto first = script_.commands.size();
         const auto kind = options_.relocatable ? OutputKind::Relocatable :
-                          options_.pie ? OutputKind::PositionIndependent : OutputKind::Executable;
-        const auto* source = sources_.add("<default script>", target_->default_script(kind));
+                          position_independent() ? OutputKind::PositionIndependent : OutputKind::Executable;
+        auto text = target_->default_script(kind);
+        if (runtime_linkage()) text = runtime_script(std::move(text));
+        const auto* source = sources_.add("<default script>", std::move(text));
         if (!script::parse(*source, script_, {}, sources_, diagnostics_)) return false;
         // The default relocatable script places each output at VMA zero.
         if (options_.relocatable) {
@@ -1382,7 +1422,8 @@ bool Link::run() {
     allocate_commons();
     parse_frames();
     if (options_.eh_frame_header) create_frame_header();
-    if (options_.pie) create_dynamic_sections();
+    if (runtime_linkage()) create_runtime_sections();
+    else if (options_.pie) create_dynamic_sections();
     for (auto& created : target_->create_sections(included_sections())) {
         created->keep = true;
         created->file->sections.push_back(std::move(created));
@@ -1414,16 +1455,23 @@ bool Link::run() {
         }
     }
     if (property_ && property_->included()) target_->set_gnu_features(feature_bits_);
-    relax_tls();
-    if (diagnostics_.errors() || !check_undefined()) return false;
-    target_->size_sections(included_sections());
+    if (!runtime_linkage()) {
+        relax_tls();
+        if (diagnostics_.errors() || !check_undefined()) return false;
+        target_->size_sections(included_sections());
+    }
     prune_records();
     // Editing .eh_frame may exclude trailing input sections, which keep
     // their place without contents (GNU ld's SEC_EXCLUDE).
     edit_frames(false);
     merge_sections();
+    if (runtime_linkage()) {
+        if (!plan_runtime_relocations() || !check_undefined()) return false;
+        target_->size_sections(included_sections());
+    }
     const ContextFactory factory = [this](const InputSection& section) { return context(section); };
-    if (options_.pie) size_dynamic_relocations(target_->relative_relocations(included_sections(), factory));
+    if (dynamic_) size_dynamic_relocations(position_independent() ?
+        target_->relative_relocations(included_sections(), factory) : 0);
     if (options_.sample_profile && !order_sections()) return false;
     // Lay out again until the program headers that SIZEOF_HEADERS counts,
     // the target's thunks, and the dynamic relocations settle.
@@ -1445,8 +1493,8 @@ bool Link::run() {
         }
         if (target_->add_thunks(emitted, factory, insert)) again = true;
         if (diagnostics_.errors() != 0) return false;
-        if (options_.pie) {
-            const auto count = target_->relative_relocations(included_sections(), factory);
+        if (dynamic_) {
+            const auto count = position_independent() ? target_->relative_relocations(included_sections(), factory) : 0;
             if (count != relative_count_) {
                 size_dynamic_relocations(count);
                 again = true;

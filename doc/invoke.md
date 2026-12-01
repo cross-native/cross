@@ -12,8 +12,8 @@ files, or runs it as a script ([Scripts](#scripts)). `cpp` only preprocesses,
 writing Cross to standard output or to `-o`.
 `as` assembles hand-written assembly into an object file
 ([Assembling](#assembling)) -- GNU-syntax MIPS and AArch64, or AT&T-syntax
-x86-64 -- and `ld` links x86-64, MIPS, and AArch64 ELF objects into a static executable
-([Linking](#linking)).
+x86-64. `ld` links x86-64, MIPS, and AArch64 ELF executables and x86-64
+shared libraries ([Linking](#linking)).
 `cc --help`, `cpp --help`, `as --help`, and
 `ld --help` list every option. Options of `cc`, `cpp`, and `as` taking a value
 accept it joined or separate (`-oout.s`, `-o out.s`).
@@ -1012,8 +1012,9 @@ not available.
 ## Linking
 
 `ld` links ELF relocatable objects, archives, raw binary files, and the
-symbol addresses of other images into one static ELF executable, laid out by
-a GNU ld script or an image script. It links MIPS objects of either class and byte order
+symbol addresses of other images into an ELF executable, laid out by
+a GNU ld script or an image script. It also links x86-64 ELF executables
+and shared libraries against explicitly supplied shared libraries. It links MIPS objects of either class and byte order
 (o32, n64, and EABI32, from `cc -c`, `as`, GNU as, GCC, and Clang) and
 little-endian ELF64 x86-64 and AArch64 objects. AArch64 and x86-64 also support
 static position-independent executables. x86-64 supports static address, PC-relative,
@@ -1032,7 +1033,9 @@ and runs no other program.
 | `-I DIR`, `-IDIR`, `--include-path=DIR` | Search DIR for script preprocessor `#include` files. |
 | `-T FILE`, `--script=FILE` | The linker script. Files its `INPUT` and `GROUP` commands name are linked where `-T` stands among the inputs. |
 | `-e SYMBOL`, `--entry=SYMBOL` | The entry point, a symbol or an address. Without it, `ENTRY` in the script, then `_start`, then the start of `.text` (with a warning). |
-| `-L DIR`, `-l NAME` | `-l NAME` links `libNAME.a` (`-l:NAME` links `NAME`) from the `-L` directories and the script's `SEARCH_DIR`s. |
+| `-L DIR`, `-l NAME` | Search each `-L` and `SEARCH_DIR` directory for `libNAME.so` on x86-64, then `libNAME.a`. `-l:NAME` searches for the exact file name. |
+| `-Bstatic`, `-static`, `-Bdynamic` | Select archive-only linking or allow shared inputs for the following files and libraries. |
+| `--as-needed`, `--no-as-needed` | Record a following shared input when it satisfies a strong undefined reference from an object seen so far or from a retained shared library that needs the dependency. By default record each shared input in `DT_NEEDED`. |
 | `-R FILE`, `--just-symbols=FILE` | The addresses of the global symbols that the ELF file FILE defines, without its contents. Under `--gc-sections`, a live relocation preserves the bindings of imports from the same source section. Other section-defined imports become local absolute symbols unless named as entry or required by `-u` or `EXTERN`. |
 | `-b binary`, `--format=binary` | Read the following inputs as raw data, each as a writable `.data` section with the symbols `_binary_NAME_start`, `_binary_NAME_end`, and `_binary_NAME_size`, where NAME is the path as written with each character other than a letter or digit replaced by `_`. `-b elf32-bigmips` (any ELF format) or `--format=default` ends raw input. |
 | `-u SYMBOL` | Require SYMBOL, linking an archive member that defines it. |
@@ -1040,6 +1043,13 @@ and runs no other program.
 | `-Ttext=ADDRESS`, `-Tdata=ADDRESS`, `-Tbss=ADDRESS`, `--section-start=NAME=ADDRESS` | Place an output section at ADDRESS, read as hexadecimal. |
 | `-r`, `--relocatable` | Write a relocatable object instead of an executable. |
 | `-pie`, `--pie`, `-no-pie`, `--no-pie` | Write a position-independent executable, or (the default) an executable for its link addresses. |
+| `-shared`, `--shared` | Write an x86-64 ELF shared library from PIC objects. |
+| `-soname NAME`, `--soname=NAME` | Record the shared library's name in `DT_SONAME`. |
+| `--version-script=FILE` | Assign exported symbols to version nodes and select global or local visibility with `global:` and `local:` patterns. |
+| `--dynamic-linker=PATH`, `--no-dynamic-linker` | Set or omit the interpreter of a dynamically linked executable. The x86-64 default is `/lib64/ld-linux-x86-64.so.2`. |
+| `-rpath PATH` | Add PATH to the runtime library search path. Repeat to append colon-separated paths. |
+| `--enable-new-dtags`, `--disable-new-dtags` | Record runtime search paths as `DT_RUNPATH` (the default) or `DT_RPATH`. |
+| `-z now`, `-z lazy` | Resolve dynamic PLT entries at startup or on first call (the default). |
 | `-d`, `-dc`, `-dp` | Allocate common symbols with `-r` too. |
 | `--gc-sections`, `--print-gc-sections` | Remove the sections that nothing reaches, and report each one removed. With `-r`, `-e` or `-u` must name a defined symbol, or `--gc-keep-exported` must be given. |
 | `--gc-keep-exported` | Keep the sections that define global symbols of default or protected visibility. |
@@ -1048,13 +1058,12 @@ and runs no other program.
 | `--print-export-list=FILE` | Write the whole-program export list to FILE. |
 | `-m EMULATION`, `--oformat=FORMAT`, `-EB`, `-EL` | The output class and byte order instead of the first object's: the emulations `elf32btsmip`, `elf32ltsmip`, `elf32ebmip`, `elf32elmip`, `elf64btsmip`, `elf64ltsmip`, `aarch64linux`, `aarch64elf`, and `elf_x86_64`, or the formats `elf32-bigmips`, `elf32-littlemips`, `elf32-tradbigmips`, `elf32-tradlittlemips`, their `elf64-` counterparts, `elf64-littleaarch64`, and `elf64-x86-64`. |
 | `--oformat=binary`, `--oformat binary` | Write the final link as a raw image to the ordinary output file. The first byte is at the lowest load address of a nonempty, allocated section with loadable contents. Gaps read as zero. `NOLOAD`, `NOBITS`, and nonallocated sections contribute no bytes. |
-| `-z relro`, `-z norelro` | Emit a GNU RELRO segment for protected data, or disable it (the default). The last option wins. |
+| `-z relro`, `-z norelro` | Emit or disable the GNU RELRO segment for protected data. Dynamic links enable it by default. The last option wins. |
 | `-z max-page-size=SIZE` | The alignment of loadable segments in the file: by default 4 KiB on x86-64, 64 KiB on AArch64, and on MIPS 64 KiB for ELF64, the `ts` emulations and `trad` formats, otherwise 4 KiB. |
 | `-s`, `--strip-all` | Omit the symbol table. |
 | `--fatal-warnings` | Treat warnings as errors. |
 | `--start-group`, `--end-group` | Accepted; archives are searched in any order. |
 | `-nostdlib` | Accepted; there are no default library directories. |
-| `--no-dynamic-linker` | Accepted; images name no dynamic linker. |
 | `--sample-profile=FILE` | Order hot code by the line or probe sample profile FILE ([Linking](#linking), code order). |
 | `--dump-sample-probes ELF` | Print the versioned probe map of one linked ELF image to standard output. Give this command the linked resident image or overlay ELF. |
 | `-march=CPU`, `--model=FILE` | The CPU whose instruction cache the order follows: a `cpu` model entry of the inputs' architecture, spelled as for `cc`, from the shipped models or a model file of your own. |
@@ -1549,7 +1558,8 @@ region attributes `R`, `W`, `X`, `A`, `I`, `L`, and `!`), `PHDRS`, `ENTRY`,
 directories, and the including script's directory; also inside output
 section descriptions), `INPUT` and `GROUP` (files, `-lNAME` libraries, and
 `AS_NEEDED` lists, searched in the current directory and the library
-directories), `SEARCH_DIR`, `EXTERN`, `INSERT AFTER` and `INSERT BEFORE`,
+directories). `AS_NEEDED` applies to the shared inputs in its list. The
+script also accepts `SEARCH_DIR`, `EXTERN`, `INSERT AFTER` and `INSERT BEFORE`,
 `REGION_ALIAS`, `NOCROSSREFS`, `NOCROSSREFS_TO`, `ASSERT`, `OUTPUT_ARCH`,
 `OUTPUT_FORMAT` (selects the ELF output format with `TARGET`), and assignments, also inside `PROVIDE`,
 `HIDDEN`, and `PROVIDE_HIDDEN`. `PROVIDE` and `PROVIDE_HIDDEN` supply a
@@ -1720,8 +1730,8 @@ exposes the merged note through `PT_GNU_PROPERTY`. In a BTI image, a
 range-extension veneer that would jump indirectly to an unmarked target
 jumps to a nearby `bti c` landing pad that branches directly to the target.
 
-**Position-independent executables.** With `-pie`, the output is a static
-position-independent executable (ELF type `ET_DYN`) that names no dynamic
+**Static position-independent executables.** With `-pie` and static
+inputs, the output is a position-independent executable (ELF type `ET_DYN`) that names no dynamic
 linker: the program or its loader adds the load address to the addresses
 the image holds, as static-pie startup code and Nintendo Switch homebrew
 loaders do. `ld` adds `.dynsym` (with only the null symbol), `.dynstr`,
@@ -1741,6 +1751,27 @@ table advertises text relocations. `-z text` restores the default. The
 linker writes System V and GNU hash tables linked to `.dynsym` and tags
 them with `DT_HASH` and `DT_GNU_HASH`. Its default program headers include
 `PT_PHDR` when a load segment maps the header table. AArch64 and x86-64 objects link this way.
+
+**x86-64 dynamic linking.** Supply shared libraries by path, by `-l`, or
+through a GNU `INPUT` or `GROUP` script. A retained library's SONAME becomes
+its `DT_NEEDED` name when present. The linker uses the shared object's dynamic
+symbol table and records the required symbol versions. `-pie` selects a
+position-independent dynamic executable when a shared input is retained.
+Cross adds no startup objects, runtime or libraries. Supply these inputs
+explicitly, and use the platform ABI on any Cross declaration that calls
+a system library.
+
+A shared library exports definitions of default and protected visibility.
+A version script can make definitions local and assign named versions to
+exports. A versioned import can request a specific version. The loader
+resolves callable imports through the PLT and resolves imported addresses
+through the GOT or a dynamic relocation. Direct references to shared data
+in an executable can allocate a copy initialized by the loader. The
+linker passes initializer and finalizer arrays to the loader. For PIC
+x86-64 objects it supports initial-exec, global-dynamic, local-dynamic,
+and descriptor TLS relocations. The default layout protects the GOT with
+`PT_GNU_RELRO` and leaves lazy PLT slots writable. With `-z now` it
+protects the PLT slots too. A stack note can request an executable stack.
 
 **x86-64 indirect functions.** A call or function pointer to a defined
 `STT_GNU_IFUNC` uses a callable PLT entry backed by a writable GOT slot.

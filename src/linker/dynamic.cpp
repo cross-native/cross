@@ -80,6 +80,12 @@ void Link::create_dynamic_sections() {
 }
 
 void Link::size_dynamic_relocations(std::size_t count) {
+    if (runtime_linkage()) {
+        relative_count_ = count;
+        dynamic_relocations_->size = (count + runtime_relocations_.size()) * dynamic_relocations_->entry_size;
+        dynamic_relocations_->data.resize(dynamic_relocations_->size);
+        return;
+    }
     const auto* iplt = target_->iplt_relocations();
     dynamic_->size = dynamic_->entry_size * (dynamic_tags + (options_.allow_textrel ? 2 : 0) +
                                               (iplt && iplt->size ? 3 : 0));
@@ -92,10 +98,13 @@ void Link::size_dynamic_relocations(std::size_t count) {
 void Link::add_relative(const InputSection& section, std::uint64_t offset, std::uint64_t value,
                         std::string_view what) {
     const auto* output = section.output;
-    if (!options_.allow_textrel && (!output || (output->flags & elf::shf_write) == 0)) {
-        diagnostics_.command_error(section.location(offset) + ": " + std::string(what) +
-                                   " needs a dynamic relocation in read-only section '" +
-                                   (output ? output->name : section.name) + "'");
+    if (!output || (output->flags & elf::shf_write) == 0) {
+        if (!options_.allow_textrel) {
+            diagnostics_.command_error(section.location(offset) + ": " + std::string(what) +
+                                       " needs a dynamic relocation in read-only section '" +
+                                       (output ? output->name : section.name) + "'");
+        }
+        if (runtime_linkage()) runtime_textrel_ = true;
     }
     relatives_.emplace_back(mask(address(section) + offset), value);
 }

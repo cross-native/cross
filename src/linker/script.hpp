@@ -237,6 +237,7 @@ struct ScriptInput {
     // is an implicit script.
     std::filesystem::path directory;
     SourceLocation location;
+    bool as_needed{};
 };
 
 struct CrossReferences {

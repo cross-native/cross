@@ -138,12 +138,14 @@ bool Link::write_contents() {
     }
     // The .eh_frame_hdr table reads the relocated FDEs.
     if (auto* frames = output_named(".eh_frame"); frames && frame_header_) write_frame_header(*frames);
-    if (dynamic_) write_dynamic_sections();
+    if (runtime_linkage()) write_runtime_sections();
+    else if (dynamic_) write_dynamic_sections();
     return diagnostics_.errors() == 0;
 }
 
 std::uint64_t Link::entry_address() {
     const bool named = options_.entry || script_.entry;
+    if (options_.shared && !named) return 0;
     const auto name = options_.entry.value_or(script_.entry.value_or(default_entry_symbol));
     if (const auto* target = find(name); target && target->defined()) {
         if (target->section) return section_address(*target->section, target->value);
@@ -374,6 +376,11 @@ bool Link::write_executable(const std::filesystem::path& path, const script::Ima
     link_to(gnu_hash_, dynamic_symbols_, 0);
     link_to(dynamic_symbols_, dynamic_strings_, 1);
     link_to(dynamic_relocations_, dynamic_symbols_, 0);
+    link_to(runtime_.versions, dynamic_symbols_, 0);
+    link_to(runtime_.definitions, dynamic_strings_, runtime_.definition_count);
+    link_to(runtime_.requirements, dynamic_strings_, runtime_.requirement_count);
+    link_to(runtime_.relplt, dynamic_symbols_,
+            runtime_.gotplt && runtime_.gotplt->output ? runtime_.gotplt->output->index : 0);
 
     if (const auto* rel = target_->iplt_relocations(); rel && rel->output && rel->output->index) {
         const auto* got = target_->iplt_got();
@@ -437,7 +444,7 @@ bool Link::write_executable(const std::filesystem::path& path, const script::Ima
     sections.back().data = names.data();
 
     assembler::ElfExecutable executable;
-    executable.type = options_.pie ? et_dyn : et_exec;
+    executable.type = position_independent() ? et_dyn : et_exec;
     const auto header_value = [&](const script::ExpressionPtr& field) -> std::optional<std::uint64_t> {
         if (!field) return {};
         const auto value = evaluate(*field);
