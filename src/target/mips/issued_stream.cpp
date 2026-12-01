@@ -72,7 +72,17 @@ const IntegerLiteral& FunctionPlanner::integer_literal(
 // Save the instruction's position among directives and source rows.
 void FunctionPlanner::append_word(IssuedInstruction word) {
     word.block = {plan_.emitting_block};
-    for (auto& record : plan_.hazards.append(std::move(word))) {
+    auto issued = plan_.hazards.append(std::move(word));
+    for (auto& record : issued) {
+        if (plan_.probe_map) {
+            plan_.probe_map->block(plan_.directives, std::exchange(plan_.block_probes, {}));
+            if (&record == &issued.back()) {
+                plan_.probe_map->block(plan_.directives, std::exchange(plan_.edge_probes, {}), true);
+                if (const auto* call = std::exchange(plan_.probe_call, nullptr))
+                    plan_.probe_map->call(plan_.directives, call->call_probe,
+                                          call->inline_site, call->probe_callee);
+            }
+        }
         if (debug_) debug_->row(plan_.directives, plan_.pending_location, plan_.pending_site);
         std::get<IssuedInstruction>(record).directive_offset = plan_.directives.tellp();
         if (debug_) debug_->instruction_end(plan_.directives);
@@ -1074,7 +1084,9 @@ void FunctionPlanner::emit_selected_call(const machine::Function& function, cons
             remembers = true;
         }
         if (debug_ && transfer && call.tail_transfer) debug_->call_site(plan_.directives, call.debug_call, true);
+        if (transfer && plan_.probe_map) plan_.probe_call = &call;
         issue_target(function, word);
+        plan_.probe_call = nullptr;
         if (!transfer) continue;
 
         const auto& slot = *word.delay_slot;
@@ -1282,7 +1294,11 @@ void FunctionPlanner::emit_edge_jump(
     if (jump.successor_slot) {
         const auto location = std::exchange(plan_.pending_location, slot.location);
         const auto site = std::exchange(plan_.pending_site, slot.inline_site);
+        if (jump.probe_successor && plan_.probe_map &&
+            !plan_.probe_uncovered[jump.probe_successor->value])
+            plan_.edge_probes = function.blocks[jump.probe_successor->value].probes;
         emit_successor_delay_instruction(function, slot);
+        plan_.edge_probes = {};
         plan_.pending_location = location;
         plan_.pending_site = site;
     } else {
@@ -1326,6 +1342,8 @@ void FunctionPlanner::emit_terminator(
             if (copy || planned_block.return_edge_copies) {
                 if (delay) emit_delay_slot(function, *delay);
             }
+            if (plan_.probe_map && !plan_.probe_uncovered[successor.value])
+                plan_.probe_map->block(plan_.directives, function.blocks[successor.value].probes);
             if (copy) {
                 emit_phi_edge_copies(function, layout, predecessor, successor);
                 issue_target(function, *planned_block.exit_word);
@@ -1369,7 +1387,11 @@ void FunctionPlanner::emit_terminator(
             // an ordinary word before a following control transfer.
             instruction({}, "nop");
         } else if (selected.successor_slot) {
+            if (selected.probe_successor && plan_.probe_map &&
+                !plan_.probe_uncovered[selected.probe_successor->value])
+                plan_.edge_probes = function.blocks[selected.probe_successor->value].probes;
             emit_successor_delay_instruction(function, *value.delay_slot);
+            plan_.edge_probes = {};
         } else {
             emit_delay();
         }
@@ -1668,6 +1690,23 @@ void FunctionPlanner::relax_function_branches(const machine::Function& function)
 void FunctionPlanner::build_issued_stream(const machine::Function& function,
                                     const BlockTransfers& layout) {
     const auto& entity = hir_.function(function.source);
+    plan_.probe_map.reset();
+    plan_.block_probes = {};
+    plan_.edge_probes = {};
+    if (format_ == ObjectFormat::Elf && !managed_.probe_functions.empty() &&
+        function.source.value < managed_.probe_functions.size()) {
+        if (const auto* body = managed_.find(function.source);
+            body && managed_.probe_functions[function.source.value].defined) {
+            plan_.probe_map.emplace(managed_, *body, label_prefix(function) + ".probe",
+                                    subtarget_.abi_info().address_bits / 8,
+                                    options_.profile_sample_capture);
+            plan_.probe_uncovered.assign(function.blocks.size(), false);
+            for (const auto& block : layout.blocks) {
+                for (const auto& edge : block.edges)
+                    if (edge.speculative) plan_.probe_uncovered[edge.successor.value] = true;
+            }
+        }
+    }
     if (!safe_assembly_text(function.symbol) ||
         (entity.section && !safe_assembly_text(*entity.section))) {
         diagnostics_.error(function.location,
@@ -1763,6 +1802,7 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
                                        subtarget_.abi_info().address_bits > 32);
     const auto profile_label = label_prefix(function) + ".profile";
     block_profile.begin(plan_.directives, profile_label);
+    if (plan_.probe_map) plan_.probe_map->part(plan_.directives, false);
     // A naked function has no unwind description.
     plan_.cfi = (options_.unwind_tables || options_.asynchronous_unwind_tables ||
             debug_frames_) &&
@@ -1850,6 +1890,7 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
     const auto begin_cold_part = [&] {
         emit_shared_epilogue();
         block_profile.end(plan_.directives);
+        if (plan_.probe_map) plan_.probe_map->end_part(plan_.directives);
         const auto cold_section = assembly_section_directive(
             format_, {own_section(entity) ? ".text.unlikely." + function.symbol
                                           : std::string(".text.unlikely"),
@@ -1866,6 +1907,7 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
                 << ",@function\n.ent " << cold_symbol << '\n' << cold_symbol
                 << ":\n" << frame_directive;
         block_profile.begin(plan_.directives, profile_label + ".cold");
+        if (plan_.probe_map) plan_.probe_map->part(plan_.directives, true);
         if (cfi) {
             plan_.directives << ".cfi_startproc\n";
             for (const auto& record : function.frame.program->entry_unwind)
@@ -1882,6 +1924,11 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
         const auto* found = find_block(function, block_id);
         if (found->cold && !plan_.emitting_cold) begin_cold_part();
         plan_.emitting_block = found->id.value;
+        const auto& planned = layout.block(block_id);
+        const auto* resume = planned.resume ? &*planned.resume : nullptr;
+        if (plan_.probe_map && !plan_.probe_uncovered[block_id.value] &&
+            !(resume && resume->elide_original))
+            plan_.block_probes = found->probes;
         code_label(block_label(function, found->id));
         block_profile.block(block_label(function, found->id), *found);
         for (const auto& label : function.labels) {
@@ -1911,8 +1958,6 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
             emit_frame_entry(function, *found);
             emit_gp_frame_entry(function);
         }
-        const auto& planned = layout.block(block_id);
-        const auto* resume = planned.resume ? &*planned.resume : nullptr;
         for (std::size_t index = 0;
              index < found->instructions.size(); ++index) {
             const auto& value = found->instructions[index];
@@ -2008,6 +2053,7 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
         std::erase_if(plan_.deferred_locations, [&](const DeferredLocations& deferred) {
             return deferred.block == found->id.value;
         });
+        plan_.block_probes = {};
     }
 
     emit_shared_epilogue();
@@ -2021,6 +2067,7 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
         emit_terminator(function, layout, trap, function.entry, {});
     });
     block_profile.end(plan_.directives);
+    if (plan_.probe_map) plan_.probe_map->end_part(plan_.directives);
     if (cfi) plan_.directives << ".cfi_endproc\n";
     if (debug_) {
         describe_homes(function);
@@ -2030,6 +2077,7 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
     plan_.directives << ".end " << part << "\n.size " << part << ",.-"
             << part << "\n.set reorder\n.set pop\n";
     block_profile.emit(plan_.directives);
+    if (plan_.probe_map) plan_.probe_map->emit(plan_.directives);
     plan_.active_signature.reset();
 }
 

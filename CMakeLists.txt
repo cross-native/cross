@@ -4704,6 +4704,12 @@ if(BUILD_TESTING)
     # with the first; the registers, line-table discriminators, and code
     # unchanged by -g.
     set(sample_profile_dir ${CMAKE_SOURCE_DIR}/test/target/mips)
+    add_test(NAME cross_mips_sample_probe_map
+        COMMAND "${Python3_EXECUTABLE}" "${sample_profile_dir}/probe_map.py"
+            $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_ld>
+            "${CMAKE_CURRENT_BINARY_DIR}/mips-sample-probe-map")
+    set_tests_properties(cross_mips_sample_probe_map PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.linker;feature.profile;isa.vr4300;endian.big;opt.O2")
     foreach(sample_variant hot cold)
         set(sample_flags "-O2;-fno-eval-calls;-fprofile-sample-use=${sample_profile_dir}/sample_profile_${sample_variant}.prof")
         add_test(NAME cross_mips_sample_profile_${sample_variant}

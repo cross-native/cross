@@ -1,0 +1,23 @@
+probe_entry:120:10
+ 1: 10
+ 4: 10 record_probe:10
+ 2: mix_probe:26
+  1: 10
+  2: 6
+  4: 10
+  !CrossFunctionId: @fixture/mix_probe
+  !CFGChecksum: 4343432320269753051
+ 3: mix_probe:24
+  1: 10
+  2: 4
+  4: 10
+  !CrossFunctionId: @fixture/mix_probe
+  !CFGChecksum: 4343432320269753051
+ !CrossProbeVersion: 1
+ !CrossFunctionId: probe_entry
+ !CFGChecksum: 464796985176004964
+record_probe:50:10
+ 1: 10
+ !CrossProbeVersion: 1
+ !CrossFunctionId: record_probe
+ !CFGChecksum: 5376962626551814529

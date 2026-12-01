@@ -10950,10 +10950,16 @@ std::vector<BlockId> inline_call(ManagedFunction& caller, BlockId site,
     const auto inlined_site = [&](std::optional<InlineSiteId> origin) {
         return origin ? InlineSiteId{inlined.value + 1 + origin->value} : inlined;
     };
-    caller.inline_sites.push_back({callee.source, call.location, call.inline_site});
+    caller.inline_sites.push_back({callee.source, call.location, call.inline_site, call.call_probe});
     for (const auto& nested : callee.inline_sites)
         caller.inline_sites.push_back(
-            {nested.callee, nested.location, inlined_site(nested.parent)});
+            {nested.callee, nested.location, inlined_site(nested.parent), nested.call_probe});
+    const auto copy_probes = [&](const ManagedBlock& source, ManagedBlock& block) {
+        for (auto probe : source.probes) {
+            probe.site = inlined_site(probe.site);
+            block.probes.push_back(probe);
+        }
+    };
 
     std::vector<std::optional<ValueId>> value_map(callee.values.size());
     std::vector<std::optional<SlotId>> cell_of(callee.values.size());
@@ -11191,6 +11197,9 @@ std::vector<BlockId> inline_call(ManagedFunction& caller, BlockId site,
             if (callee.values[id.value].kind != ValueKind::Parameter)
                 block.values.push_back(*value_map[id.value]);
         }
+        if (call.call_probe)
+            block.probes.push_back({call.call_probe, call.inline_site, sample::ProbeKind::InlineCall});
+        copy_probes(entry, block);
         block.terminator = remap(entry.terminator);
     }
     for (const auto& source : callee.blocks) {
@@ -11198,6 +11207,7 @@ std::vector<BlockId> inline_call(ManagedFunction& caller, BlockId site,
         ManagedBlock block;
         block.id = block_map[source.id.value];
         block.location = source.location;
+        copy_probes(source, block);
         for (const auto id : source.values) block.values.push_back(*value_map[id.value]);
         for (const auto predecessor : source.predecessors)
             block.predecessors.push_back(block_map[predecessor.value]);
@@ -11504,8 +11514,7 @@ void inline_managed_calls(ManagedModule& module,
     const auto hot_limit = static_cast<std::size_t>(options.inline_hot_limit);
     const auto cold_ws = options.inline_cold_ws_permille;
     const auto working_set_count = [&](unsigned permille) {
-        return module.sample_profile && permille
-            ? module.sample_profile->working_set_count(permille) : 0;
+        return sample_working_set_count(module, permille);
     };
     const auto cold_count = working_set_count(cold_ws);
     const auto hot_count = cold_ws == 990 ? cold_count : working_set_count(hot_limit ? 990 : 0);
@@ -25503,6 +25512,7 @@ std::pair<unsigned, unsigned> peel_completely(ManagedFunction& function,
             ManagedBlock block;
             block.id = map_block(source_id, copy);
             block.location = source.location;
+            block.probes = source.probes;
             for (const auto id : source.values) {
                 if (!phi_index.contains(id.value)) {
                     block.values.push_back(map_value(id, copy));
@@ -31146,8 +31156,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         }
         std::vector<sample::BlockCount> counts;
         if (module.sample_profile && !size_goal) {
-            const auto& entity = hir_context.function(function.source);
-            if (!module.sample_profile->find(entity.link_symbol)) {
+            if (!sample_record(module, function, hir_context)) {
                 // The sampling run never observed this function.
                 counts.resize(function.blocks.size());
             } else {

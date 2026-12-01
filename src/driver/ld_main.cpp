@@ -4,6 +4,7 @@
 #include "common/options.hpp"
 #include "frontend/preprocessor.hpp"
 #include "linker/linker.hpp"
+#include "linker/input.hpp"
 #include "linker/format.hpp"
 #include "model/model.hpp"
 #include "target/subtarget.hpp"
@@ -83,6 +84,8 @@ void print_help() {
                           accepted; archives are searched in any order
   --sample-profile=FILE   order the hot code sections by the function counts
                           of FILE, a sample profile, for the instruction cache
+  --dump-sample-probes ELF
+                          print a linked ELF image's sample probe map
   -march=CPU              follow the instruction cache of CPU's model
   --model=FILE            load a Cross model file, for its CPUs
   --print-section-order=FILE
@@ -413,6 +416,13 @@ private:
 
 int link_main(int argc, char** argv) {
     Diagnostics diagnostics(std::cerr, "ld");
+    if (argc > 1 && std::string_view(argv[1]) == "--dump-sample-probes") {
+        if (argc != 3) {
+            diagnostics.command_error("--dump-sample-probes expects one linked ELF image");
+            return 1;
+        }
+        return linker::dump_sample_probes(argv[2], std::cout, diagnostics) ? 0 : 1;
+    }
     linker::Options options;
     bool help = false;
     bool version = false;

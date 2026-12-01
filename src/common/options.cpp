@@ -910,7 +910,13 @@ std::span<const OptionDefinition> common_option_definitions() {
          "omit unobservable incoming register saves in non-returning functions"},
         {"f.profile-sample-use", {}, OptionValueKind::Text, std::string(), {}, 0, 0,
          OptionCategory::Optimization, false, OptionImplementation::Implemented,
-         "read block counts from a sample profile in LLVM's text format"},
+         "read counts from a line or Cross probe sample profile"},
+        {"f.profile-sample-capture", {}, OptionValueKind::Boolean, false, {}, 0, 0,
+         OptionCategory::CodeGeneration, false, OptionImplementation::Implemented,
+         "emit the non-allocated ELF sample probe map"},
+        {"f.profile-sample-module", {}, OptionValueKind::Text, std::string(), {}, 0, 0,
+         OptionCategory::CodeGeneration, false, OptionImplementation::Implemented,
+         "name the module for local sample probe identities"},
         {"f.shrink-wrap", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Implemented,
          "set up the frame and callee saves only on paths that need them"},
@@ -1428,6 +1434,8 @@ bool resolve_registered_options(
         : stack_reuse == "named_vars" ? StackReuse::NamedVariables
                                       : StackReuse::All;
     options.profile_sample_use = std::string(resolved_text(options, "f.profile-sample-use"));
+    options.profile_sample_capture = resolved_bool(options, "f.profile-sample-capture");
+    options.profile_sample_module = resolved_text(options, "f.profile-sample-module");
     options.unwind_model = resolved_text(options, "f.unwind-model") == "platform"
         ? UnwindModel::Platform : UnwindModel::None;
     const auto code_model = resolved_text(options, "m.cmodel", "small");

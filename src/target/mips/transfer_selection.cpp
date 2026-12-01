@@ -478,6 +478,7 @@ void FunctionPlanner::select_transfer_templates(const machine::Function& functio
                 word.uses = branch.uses;
                 selected.likely = likely;
                 selected.successor_slot = resume != nullptr;
+                if (resume && !resume->speculative) selected.probe_successor = resume->successor;
                 const auto other = truth ? no : yes;
                 if (other == yes ? yes_copies : no_copies) selected.after_slot = other;
                 auto target = truth ? yes : no;
@@ -591,6 +592,7 @@ void FunctionPlanner::select_transfer_templates(const machine::Function& functio
             slot.opcode = Opcode::Nop;
             if (resume) {
                 edge.successor_slot = true;
+                if (!resume->speculative) edge.probe_successor = resume->successor;
                 const auto& donor = function.blocks[resume->successor.value]
                                         .instructions[resume->instruction];
                 if (!resume->fused_compare) {

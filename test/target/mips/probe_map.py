@@ -1,0 +1,168 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+import collections
+import csv
+from pathlib import Path
+import struct
+import subprocess
+import sys
+
+cc, ld, output = map(lambda name: Path(name).resolve(), sys.argv[1:])
+inputs = Path(__file__).resolve().parent
+source = inputs / "probe_map.x"
+expected = inputs / "probe_map.prof"
+output.mkdir(parents=True, exist_ok=True)
+
+
+def run(*args):
+    command = tuple(map(str, args))
+    result = subprocess.run(command, cwd=output, text=True, capture_output=True)
+    assert result.returncode == 0, (command, result.stderr, result.stdout)
+    return result
+
+
+def compile_object(name, file=source, *flags, module="fixture"):
+    return run(cc, "-mprofile=vr4300-o32", "-O2", "-ffunction-sections", "-fno-eval-calls",
+               f"-fprofile-sample-module={module}", *flags, "-c", file, "-o", f"{name}.o")
+
+
+def link(name, *flags, entry="probe_entry", object_name=None):
+    return run(ld, "-m", "elf32btsmip", "-e", entry, *flags,
+               f"{object_name or name}.o", "-o", f"{name}.elf")
+
+
+def dump(name):
+    rows = run(ld, "--dump-sample-probes", f"{name}.elf").stdout.splitlines()
+    assert rows[0] == "# cross sample probes v1"
+    return list(csv.DictReader(rows[1:], delimiter="\t"))
+
+
+def loaded(name):
+    data = (output / f"{name}.elf").read_bytes()
+    assert data[4:6] == bytes((1, 2))
+    table = struct.unpack_from(">I", data, 28)[0]
+    entry_size, count = struct.unpack_from(">HH", data, 42)
+    return [(vma, lma, memory, flags, align, data[offset:offset + size])
+            for i in range(count) for kind, offset, vma, lma, size, memory, flags, align
+            in (struct.unpack_from(">8I", data, table + i * entry_size),) if kind == 1]
+
+
+def sections(name):
+    data = (output / f"{name}.elf").read_bytes()
+    table = struct.unpack_from(">I", data, 32)[0]
+    entry_size, count, strings_index = struct.unpack_from(">HHH", data, 46)
+    strings = struct.unpack_from(">I", data, table + strings_index * entry_size + 16)[0]
+    result = {}
+    for i in range(1, count):
+        name, _, flags = struct.unpack_from(">III", data, table + i * entry_size)
+        at = strings + name
+        end = data.index(0, at)
+        result[data[at:end].decode()] = flags
+    return result
+
+
+def replay(rows):
+    pcs = {}
+    for row in (inputs / "probe_map.pcs").read_text().splitlines():
+        pc, count, *_ = row.split()
+        pcs[int(pc, 16)] = int(count)
+    roots = collections.defaultdict(dict)
+    for row in rows:
+        pc, size = int(row["pc"], 16), int(row["size"])
+        root = roots[row["root"]]
+        root["identity"] = row["identity"]
+        root["checksum"] = row["checksum"]
+        if row["kind"] == "root":
+            root["total"] = sum(count for address, count in pcs.items() if pc <= address < pc + size)
+            root["head"] = pcs[pc]
+        if row["kind"] not in ("block", "call"):
+            continue
+        context = root
+        for frame in filter(None, row["path"].split(";")):
+            call, name, identity, checksum = frame.split(",")
+            context = context.setdefault("children", {}).setdefault(int(call), {
+                "name": name, "identity": identity, "checksum": checksum,
+            })
+        counts = context.setdefault("counts", collections.Counter())
+        counts[int(row["probe"]), row["target"]] += pcs[pc]
+
+    def emit(name, record, indent="", call=None):
+        if call is None:
+            yield f'{name}:{record["total"]}:{record["head"]}'
+        else:
+            yield f'{indent}{call}: {name}:{sum(record["counts"].values())}'
+        body = indent + " "
+        for (probe, target), count in sorted(record.get("counts", {}).items()):
+            yield f"{body}{probe}: {count}" + (f" {target}:{count}" if target else "")
+        for site, child in sorted(record.get("children", {}).items()):
+            yield from emit(child["name"], child, body, site)
+        if call is None:
+            yield f"{body}!CrossProbeVersion: 1"
+        yield f'{body}!CrossFunctionId: {record["identity"]}'
+        yield f'{body}!CFGChecksum: {record["checksum"]}'
+
+    return "".join(line + "\n" for name, record in sorted(roots.items()) for line in emit(name, record))
+
+
+capture = "-fprofile-sample-capture"
+use = f"-fprofile-sample-use={expected}"
+compile_object("plain", source, "-g")
+compile_object("capture", source, "-g", capture)
+link("plain")
+link("capture")
+assert loaded("plain") == loaded("capture")
+assert sections("capture") == {**sections("plain"), ".debug_cross_probes": 0}
+rows = dump("capture")
+assert replay(rows) == expected.read_text()
+assert {row["path"].split(",")[0] for row in rows if row["path"]} == {"2", "3"}
+assert any(row["mark"] == "slot" for row in rows)
+assert any(row["copy"] == "2" for row in rows)
+link("stripped", "--strip-all", object_name="capture")
+assert dump("stripped") == rows
+
+run(ld, "-m", "elf32btsmip", "-r", "capture.o", "-o", "partial.o")
+link("partial")
+assert dump("partial") == rows
+compile_object("no-slots", source, capture, "-fno-delayed-branch")
+link("no-slots")
+assert all(row["mark"] == "anchor" for row in dump("no-slots"))
+assert {row["checksum"] for row in dump("no-slots")} == {row["checksum"] for row in rows}
+
+compile_object("overlay", source, capture, module="another-image")
+link("overlay")
+assert all(",@another-image/mix_probe," in row["path"]
+           for row in dump("overlay") if row["path"])
+
+cold = inputs / "hot_cold.x"
+compile_object("cold", cold, capture, f"-fprofile-sample-use={inputs / 'hot_cold.prof'}")
+link("cold", entry="test_entry")
+cold_rows = dump("cold")
+hot_roots = {(row["identity"], row["checksum"]) for row in cold_rows if row["kind"] == "root"}
+cold_roots = {(row["identity"], row["checksum"]) for row in cold_rows if row["kind"] == "cold"}
+assert len(cold_roots) == 6 and cold_roots < hot_roots
+
+result = compile_object("profiled", source, use, "-v")
+assert "2 matched roots, 0 stale roots, 2 matched inline records" in result.stderr
+link("profiled", f"--sample-profile={expected}", "--print-section-order=order.ld")
+assert ".text.probe_entry" in (output / "order.ld").read_text()
+
+edited = output / "edited.x"
+edited.write_text(source.read_text().replace("^ 7u32", "^ 9u32"))
+result = compile_object("edited", edited, use)
+assert "stale sample probe record for probe_entry / 2 @fixture/mix_probe" in result.stderr
+assert "stale sample probe record for probe_entry / 3 @fixture/mix_probe" in result.stderr
+edited.write_text(edited.read_text().replace("record_probe(second)", "record_probe(second + 1u32)"))
+result = compile_object("changed-root", edited, use)
+assert "stale sample probe record for probe_entry (expected checksum" in result.stderr
+result = link("changed-root", f"--sample-profile={expected}")
+assert "stale sample probe record for probe_entry in changed-root.o" in result.stderr
+
+stale = output / "stale.prof"
+stale.write_text("\n".join(line.split(":")[0] + ": 0" if "!CFGChecksum" in line else line
+                           for line in expected.read_text().splitlines()) + "\n")
+result = compile_object("stale", source, "-g", f"-fprofile-sample-use={stale}")
+assert result.stderr.count("stale sample probe record") == 2
+result = link("stale", f"--sample-profile={stale}")
+assert result.stderr.count("stale sample probe record") == 2
+assert loaded("stale") == loaded("plain")

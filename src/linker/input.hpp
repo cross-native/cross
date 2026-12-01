@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <iosfwd>
 #include <span>
 #include <string>
 #include <vector>
@@ -16,6 +17,9 @@ namespace cross::linker {
 [[nodiscard]] bool is_archive(std::span<const std::uint8_t> bytes);
 
 enum class BlockProfiles { Ignore, Read, Preserve };
+
+[[nodiscard]] bool dump_sample_probes(const std::filesystem::path& path,
+                                      std::ostream& out, Diagnostics& diagnostics);
 
 // Reads an ELF file's sections, symbols, relocations, and groups. Only a
 // relocatable object is accepted unless `any_type` (for symbol files); null

@@ -178,6 +178,64 @@ All fields use the object's byte order.
 Records are aligned to the ELF address size and have no internal or
 trailing padding. A split function uses a separate record for each part.
 
+### ELF sample probe map
+
+`cc -fprofile-sample-capture` emits `.debug_cross_probes` in MIPS ELF.
+The non-allocated section uses `SHT_PROGBITS` or `SHT_MIPS_DWARF`. Each
+address field in a relocatable object has the target's absolute relocation
+to a local code label. The final image holds resolved virtual addresses.
+Each separately linked ELF contains the map for its own managed functions.
+
+Each record starts on an eight-byte boundary. Integer fields use ELF byte
+order. Address fields use the ELF class width.
+
+| Fields in order | Contents |
+| --- | --- |
+| Six `u32` | Version 1, record size including padding, kind, probe ID, flags, inline depth. |
+| ELF address, `u64`, `u32` | Anchor PC, root CFG checksum, extent in bytes. |
+| Three NUL-terminated strings | Root symbol, root logical ID, call target logical ID or an empty string. |
+| Inline frames, outermost first | `u32` parent call probe, `u64` callee CFG checksum, NUL-terminated callee symbol and logical ID. |
+| Padding | Zero bytes to the next eight-byte boundary. |
+
+Kinds 0 and 1 describe the root and its cold part, using probe ID zero
+and the extent of that part. Kinds 2, 3 and 4 are block, call and inlined
+call anchors with a positive ID and zero extent. Flag bit 0 marks a
+path-specific delay-slot anchor. Other flag bits are zero in version 1.
+Strings use the token escaping in [Probe sample text](invoke.md#probe-sample-text).
+An inlined-call anchor abbreviates the corresponding inline entry for
+inspection. Its count is also represented by the inline frame's block
+probe 1 when present.
+
+An object compiled with a probe sample profile also carries an excluded
+non-allocated `.debug_cross_probe_identity` section. It uses the same
+record framing for root and cold descriptors. The third string contains
+a decimal signature of the compiler's probe input if the root matched,
+or is empty. This section and the estimated block profile are dropped
+from final links.
+
+`ld --dump-sample-probes ELF` prints a tab-separated table headed by
+`# cross sample probes v1`, followed by the following column names.
+
+```text
+root identity checksum path kind probe pc size copy mark target
+```
+
+`path` is empty at the root. Each frame is
+`CALL,SYMBOL,ID,CHECKSUM`, with semicolons between frames. `kind` is
+`root`, `cold`, `block`, `call` or `inline-call`. `pc` is hexadecimal
+with a `0x` prefix. `size` gives the byte extent for root and cold ranges.
+The dump collapses repeated rows for the same logical probe and PC.
+`copy` numbers distinct representatives by PC starting at 1, and `mark`
+is `anchor` or `slot`. `target` is empty when the map has no direct
+callee identity.
+
+Join anchors to per-PC execution counts from the same image. Sum the
+distinct copies of a probe. Use only the branch's executed slot count
+for a `slot` row. Compute root totals over the root and cold ranges and
+use the root PC for `HEAD`. Probes without an execution-equivalent anchor
+may be absent from the map. Treat missing samples as unknown unless the
+capture establishes that those PCs were observable.
+
 ## x86-64
 
 | Triple | Format | Default ABI |

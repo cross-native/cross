@@ -5,6 +5,7 @@
 
 #include "backend/native/debug_info.hpp"
 #include "backend/native/frame_cfi.hpp"
+#include "backend/native/probe_map.hpp"
 #include "backend/native/variable_locations.hpp"
 #include "common/control_flow.hpp"
 #include "target/abi_lowering.hpp"
@@ -505,6 +506,7 @@ struct EdgeJump {
     machine::Instruction transfer;
     machine::Instruction ordinary;
     bool successor_slot{};
+    std::optional<machine::BlockId> probe_successor;
 };
 
 struct ConditionMaterialization {
@@ -563,6 +565,7 @@ struct ConditionalTransfer {
     machine::Instruction word;
     bool likely{};
     bool successor_slot{};
+    std::optional<machine::BlockId> probe_successor;
     std::optional<machine::BlockId> copy_stub;
     std::optional<machine::BlockId> after_slot;
 };
@@ -674,6 +677,11 @@ struct FunctionPlan {
     // innermost inlined call they come from.
     SourceLocation pending_location;
     std::optional<mir::InlineSiteId> pending_site;
+    std::optional<native::ProbeMap> probe_map;
+    std::vector<bool> probe_uncovered;
+    std::span<const mir::ProbeOrigin> block_probes;
+    std::span<const mir::ProbeOrigin> edge_probes;
+    const machine::Instruction* probe_call{};
     // Whether .cfi directives describe the active function, the state they
     // describe, and that of a frame program's body.
     bool cfi{};

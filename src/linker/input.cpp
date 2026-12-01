@@ -4,9 +4,13 @@
 #include "linker/inflate.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cctype>
 #include <cstring>
+#include <fstream>
 #include <map>
+#include <set>
+#include <sstream>
 #include <unordered_map>
 
 namespace cross::linker {
@@ -17,6 +21,11 @@ constexpr std::uint32_t sht_symtab_shndx = 18;
 constexpr std::uint32_t sht_llvm_addrsig = 0x6fff4c03;
 constexpr std::uint32_t sht_mips_dwarf = 0x7000001e;
 constexpr std::uint32_t grp_comdat = 1;
+constexpr std::uint64_t probe_pc = 24;
+
+bool probe_section(std::string_view name) {
+    return name == sample::probe_map_section || name == sample::probe_identity_section;
+}
 
 class Reader {
 public:
@@ -49,7 +58,8 @@ private:
 void group_descriptors(InputFile& file, std::size_t index) {
     auto& source = *file.sections[index];
     const bool unwind = source.name == ".eh_frame";
-    if (!unwind && !(file.object.machine == em_mips && source.name == ".pdr")) return;
+    const bool probes = source.name == sample::probe_map_section;
+    if (!unwind && !probes && !(file.object.machine == em_mips && source.name == ".pdr")) return;
     if (!source.image_group.empty() || source.data.empty()) return;
 
     std::vector<assembler::Relocation> relocations = source.relocations;
@@ -69,7 +79,12 @@ void group_descriptors(InputFile& file, std::size_t index) {
         std::size_t size = 32;
         std::optional<std::size_t> cie;
         bool code_record = true;
-        if (unwind) {
+        if (probes) {
+            if (!reader.contains(at, probe_pc + (file.object.elf64 ? 8 : 4)) ||
+                reader.u32(at) != sample::probe_version) return;
+            size = reader.u32(at + 4);
+            if (size <= probe_pc || size % 8 != 0) return;
+        } else if (unwind) {
             if (!reader.contains(at, 4)) return;
             size = 4ULL + reader.u32(at);
             if (size == 4) {
@@ -95,7 +110,7 @@ void group_descriptors(InputFile& file, std::size_t index) {
         while (rel < relocations.size() && relocations[rel].offset < at + size) ++rel;
         std::string_view owner;
         if (code_record) {
-            const auto pc = at + (unwind ? 8 : 0);
+            const auto pc = at + (unwind ? 8 : probes ? probe_pc : 0);
             const auto addresses = std::span(relocations).subspan(first, rel - first);
             const auto address = std::find_if(addresses.begin(), addresses.end(), [&](const auto& entry) {
                 return entry.offset == pc && entry.type != 0 && entry.symbol.value != 0;
@@ -292,6 +307,97 @@ void read_block_profile(InputFile& file, const InputSection& metadata, std::uint
     }
 }
 
+template<class Visit>
+bool read_probe_anchors(const InputFile& file, const InputSection& section, Visit visit) {
+    const auto width = file.object.elf64 ? 8U : 4U;
+    const auto header = probe_pc + width + 12;
+    const auto bytes = std::span(section.data);
+    Reader in(bytes, file.object.big_endian);
+    for (std::uint64_t at = 0; at < bytes.size();) {
+        if (!in.contains(at, header) || in.u32(at) != sample::probe_version) return false;
+        const auto size = in.u32(at + 4);
+        const auto kind = in.u32(at + 8);
+        const auto id = in.u32(at + 12);
+        const auto flags = in.u32(at + 16);
+        const auto depth = in.u32(at + 20);
+        if (size < header || size % 8 != 0 || !in.contains(at, size) ||
+            kind > static_cast<unsigned>(sample::ProbeKind::InlineCall) ||
+            (flags & ~sample::probe_anchor_slot) != 0) return false;
+        const auto end = at + size;
+        auto cursor = at + header;
+        const auto string = [&]() -> std::optional<std::string> {
+            const auto* start = reinterpret_cast<const char*>(bytes.data() + cursor);
+            const auto* stop = static_cast<const char*>(std::memchr(start, 0, end - cursor));
+            if (!stop) return std::nullopt;
+            cursor += static_cast<std::uint64_t>(stop - start) + 1;
+            std::string result(start, stop);
+            if (result.find_first_of(" \t\r\n:;,") != std::string::npos) return std::nullopt;
+            return result;
+        };
+        auto name = string(), identity = string(), target = string();
+        if (!name || name->empty() || !identity || identity->empty() || !target) return false;
+        const bool part = kind <= static_cast<unsigned>(sample::ProbeKind::Cold);
+        const auto extent = in.u32(at + probe_pc + width + 8);
+        if ((part && (id || flags || depth)) || (!part && (!id || extent))) return false;
+        sample::ProbeAnchor entry{static_cast<sample::ProbeKind>(kind), static_cast<std::uint32_t>(id),
+            {std::move(*name), std::move(*identity), in.u64(at + probe_pc + width), true},
+            {}, std::move(*target), static_cast<std::uint32_t>(flags),
+            static_cast<std::uint32_t>(extent)};
+        for (std::uint64_t n = 0; n < depth; ++n) {
+            if (end - cursor < 12) return false;
+            const auto call = in.u32(cursor);
+            const auto hash = in.u64(cursor + 4);
+            cursor += 12;
+            auto frame_name = string(), frame_id = string();
+            if (!call || !frame_name || frame_name->empty() || !frame_id || frame_id->empty()) return false;
+            entry.path.push_back({static_cast<std::uint32_t>(call),
+                                  {std::move(*frame_name), std::move(*frame_id), hash, true}});
+        }
+        if (end - cursor >= 8) return false;
+        for (; cursor < end; ++cursor)
+            if (in.u8(cursor) != 0) return false;
+        visit(at + probe_pc, in.integer(at + probe_pc, width), std::move(entry));
+        at = end;
+    }
+    return true;
+}
+
+bool read_probe_parts(InputFile& file, const InputSection& map, std::uint32_t absolute_relocation) {
+    std::unordered_map<std::uint64_t, const assembler::Relocation*> anchors;
+    for (const auto& relocation : map.relocations)
+        if (relocation.type == absolute_relocation) anchors.emplace(relocation.offset, &relocation);
+    return read_probe_anchors(file, map, [&](std::uint64_t at, std::uint64_t pc, sample::ProbeAnchor entry) {
+        if (entry.kind != sample::ProbeKind::Root && entry.kind != sample::ProbeKind::Cold) return;
+        const auto found = anchors.find(at);
+        if (found == anchors.end()) return;
+        const auto& relocation = *found->second;
+        if (relocation.symbol.value >= file.symbols.size()) return;
+        const auto& symbol = file.symbols[relocation.symbol.value];
+        if (symbol.shndx >= file.sections.size() || !file.sections[symbol.shndx]) return;
+        auto& code = *file.sections[symbol.shndx];
+        if ((code.flags & elf::shf_execinstr) == 0) return;
+        const auto addend = map.rela ? static_cast<std::uint64_t>(relocation.addend) : pc;
+        const auto offset = symbol.value + addend;
+        if (offset >= code.size) return;
+        const auto cold = entry.kind == sample::ProbeKind::Cold;
+        std::optional<std::uint64_t> signature;
+        if (map.name == sample::probe_identity_section && !entry.target.empty()) {
+            std::uint64_t value{};
+            const auto [end, error] = std::from_chars(entry.target.data(),
+                                                     entry.target.data() + entry.target.size(), value);
+            if (error == std::errc{} && end == entry.target.data() + entry.target.size()) signature = value;
+        }
+        const auto found_part = std::ranges::find_if(code.probe_parts, [&](const auto& part) {
+                return part.offset == offset && part.cold == cold &&
+                       part.function.identity == entry.root.identity &&
+                       part.function.checksum == entry.root.checksum;
+            });
+        if (found_part == code.probe_parts.end())
+            code.probe_parts.push_back({std::move(entry.root), offset, cold, signature});
+        else if (signature) found_part->profile_signature = signature;
+    });
+}
+
 } // namespace
 
 bool is_elf(std::span<const std::uint8_t> bytes) {
@@ -471,7 +577,8 @@ std::unique_ptr<InputFile> read_object(std::span<const std::uint8_t> bytes, std:
             file->cross_compiled = true;
             continue;
         }
-        const bool block_profile = name == sample::block_profile_section && header.flags == elf::shf_exclude &&
+        const bool block_profile = (name == sample::block_profile_section ||
+                                    name == sample::probe_identity_section) && header.flags == elf::shf_exclude &&
                                    block_profiles != BlockProfiles::Ignore;
         if ((header.flags & elf::shf_exclude) != 0 && name != ".cross.groups" && !block_profile) continue;
         auto section = std::make_unique<InputSection>();
@@ -482,6 +589,7 @@ std::unique_ptr<InputFile> read_object(std::span<const std::uint8_t> bytes, std:
         section->alignment = std::max<std::uint64_t>(header.alignment, 1);
         section->entry_size = header.entry_size;
         section->size = header.size;
+        section->input_address = header.address;
         constexpr std::uint64_t shf_compressed = 0x800;
         if (header.flags & shf_compressed) {
             const auto error = [&](std::string reason) { return fail(section->name + ": " + reason); };
@@ -560,6 +668,12 @@ std::unique_ptr<InputFile> read_object(std::span<const std::uint8_t> bytes, std:
     if (block_profiles == BlockProfiles::Read) {
         bool found = false;
         for (auto& section : file->sections) {
+            if (section && probe_section(section->name)) {
+                if (!read_probe_parts(*file, *section, absolute_relocation))
+                    return fail("invalid sample probe map");
+                if (section->name == sample::probe_identity_section) section.reset();
+                continue;
+            }
             if (!section || section->name != sample::block_profile_section ||
                 section->flags != elf::shf_exclude) continue;
             read_block_profile(*file, *section, absolute_relocation);
@@ -637,6 +751,77 @@ std::unique_ptr<InputFile> read_object(std::span<const std::uint8_t> bytes, std:
             if (file->sections[i]) group_descriptors(*file, i);
     }
     return file;
+}
+
+bool dump_sample_probes(const std::filesystem::path& path, std::ostream& out,
+                        Diagnostics& diagnostics) {
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) {
+        diagnostics.command_error("cannot read '" + path.string() + "'");
+        return false;
+    }
+    std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(stream)), {});
+    auto file = read_object(bytes, path.string(), {}, true, BlockProfiles::Ignore, 0, diagnostics);
+    if (!file) return false;
+    const Reader header(bytes, file->object.big_endian);
+    if (header.u16(16) != 2 && header.u16(16) != 3) {
+        diagnostics.command_error("sample probe dump requires a linked ELF image");
+        return false;
+    }
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> executable;
+    for (const auto& section : file->sections) {
+        if (section && section->alloc() && (section->flags & elf::shf_execinstr) != 0)
+            executable.emplace_back(section->input_address, section->size);
+    }
+
+    using Probe = std::tuple<std::string, std::string, std::uint64_t, std::string,
+                             sample::ProbeKind, std::uint32_t, std::string>;
+    std::map<Probe, std::map<std::uint64_t, std::pair<std::uint32_t, std::uint32_t>>> groups;
+    bool mapped = false;
+    for (const auto& section : file->sections) {
+        if (!section || section->name != sample::probe_map_section) continue;
+        mapped = true;
+        if (section->alloc() || !section->relocations.empty() ||
+            !read_probe_anchors(*file, *section, [&](std::uint64_t, std::uint64_t pc, sample::ProbeAnchor entry) {
+                // A discarded text section can leave a debug relocation tombstone.
+                if (!std::ranges::any_of(executable, [&](const auto& range) {
+                        return pc >= range.first && pc - range.first < range.second &&
+                               entry.size <= range.second - (pc - range.first);
+                    })) return;
+                std::ostringstream inline_path;
+                for (const auto& frame : entry.path) {
+                    if (inline_path.tellp() != 0) inline_path << ';';
+                    inline_path << frame.call << ',' << frame.function.name << ','
+                                << frame.function.identity << ',' << frame.function.checksum;
+                }
+                auto& [flags, size] = groups[{std::move(entry.root.name), std::move(entry.root.identity),
+                    entry.root.checksum, inline_path.str(), entry.kind, entry.probe, std::move(entry.target)}][pc];
+                flags |= entry.flags;
+                size = entry.size;
+            })) {
+            diagnostics.command_error("invalid sample probe map in '" + file->path + "'");
+            return false;
+        }
+    }
+    if (!mapped) {
+        diagnostics.command_error("no sample probe map in '" + file->path + "'");
+        return false;
+    }
+    out << "# cross sample probes v1\n"
+           "root\tidentity\tchecksum\tpath\tkind\tprobe\tpc\tsize\tcopy\tmark\ttarget\n";
+    constexpr std::array kinds{"root", "cold", "block", "call", "inline-call"};
+    for (const auto& [probe, copies] : groups) {
+        const auto& [name, identity, checksum, path, kind, id, target] = probe;
+        unsigned copy = 0;
+        for (const auto& [pc, description] : copies) {
+            const auto [flags, size] = description;
+            out << name << '\t' << identity << '\t' << checksum << '\t' << path << '\t'
+                << kinds[static_cast<unsigned>(kind)] << '\t' << id << "\t0x" << std::hex
+                << pc << std::dec << '\t' << size << '\t' << ++copy << '\t'
+                << (flags & sample::probe_anchor_slot ? "slot" : "anchor") << '\t' << target << '\n';
+        }
+    }
+    return static_cast<bool>(out);
 }
 
 std::optional<Archive> read_archive(std::vector<std::uint8_t> bytes, std::string path,

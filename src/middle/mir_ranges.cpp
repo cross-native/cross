@@ -1616,6 +1616,7 @@ private:
             ManagedBlock clone;
             clone.id = {static_cast<std::uint32_t>(function_.blocks.size())};
             clone.location = function_.blocks[original.value].location;
+            clone.probes = function_.blocks[original.value].probes;
             clone.predecessors = {previous};
             ManagedEffect entry;
             entry.location = clone.location;

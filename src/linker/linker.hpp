@@ -5,6 +5,7 @@
 #include "assembler/assembler.hpp"
 #include "common/block_profile.hpp"
 #include "common/diagnostic.hpp"
+#include "common/probe_map.hpp"
 
 #include <numeric>
 #include <cstdint>
@@ -66,6 +67,8 @@ struct InputSection {
     // A discarded section whose contents a target merged into this one.
     InputSection* combined{};
     std::vector<std::pair<std::uint64_t, std::uint64_t>> pieces;
+    std::uint64_t input_address{};
+    std::vector<sample::ProbePart> probe_parts;
 
     [[nodiscard]] bool nobits() const { return type == elf::sht_nobits; }
     [[nodiscard]] bool alloc() const { return (flags & elf::shf_alloc) != 0; }

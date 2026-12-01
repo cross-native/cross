@@ -13,6 +13,15 @@
 
 namespace cross::mir {
 
+void assign_sample_probes(ManagedModule& module, const hir::Module& hir_module,
+                          const Subtarget& subtarget, const CompilerOptions& options);
+void validate_sample_probes(const ManagedModule& module, Diagnostics& diagnostics, bool verbose);
+
+[[nodiscard]] const sample::Record* sample_record(const ManagedModule& module,
+                                                  const ManagedFunction& function,
+                                                  const hir::Module& hir_module);
+[[nodiscard]] std::uint64_t sample_working_set_count(const ManagedModule& module, unsigned permille);
+
 // Gives the code of each block a discriminator that tells it from the other
 // blocks of its function on the same written line, in block order: zero in
 // the first block, then one, two, and so on, counted apart within each

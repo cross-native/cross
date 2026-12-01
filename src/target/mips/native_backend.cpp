@@ -7135,6 +7135,7 @@ private:
             target.location = block.location;
             target.label = "mir.bb." + std::to_string(block.id.value);
             target.reachable = true;
+            target.probes = block.probes;
             if (block.id.value < counts.size()) target.count = counts[block.id.value];
             for (const auto predecessor : block.predecessors) {
                 target.predecessors.push_back({predecessor.value});
@@ -7234,6 +7235,8 @@ private:
                     instruction.has_side_effects = true;
                 }
                 instruction.inline_site = managed_value.inline_site;
+                instruction.call_probe = managed_value.call_probe;
+                instruction.probe_callee = managed_value.callee;
                 target.instructions.push_back(std::move(instruction));
                 for (auto& after : postlude_) {
                     after.inline_site = managed_value.inline_site;

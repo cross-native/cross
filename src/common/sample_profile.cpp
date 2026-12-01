@@ -69,9 +69,39 @@ std::uint64_t Record::calls_on(std::uint32_t offset, std::string_view callee) co
     return count;
 }
 
+const Record* Record::inline_probe(std::uint32_t call, const ProbeFunction& callee) const {
+    if (!callee.defined) return nullptr;
+    for (const auto& record : inlined)
+        if (record.site.offset == call && record.identity == callee.identity &&
+            record.checksum == callee.checksum) return &record;
+    return nullptr;
+}
+
+std::optional<std::uint64_t> Record::probe_call(std::uint32_t call, const ProbeFunction& callee) const {
+    if (!call) return std::nullopt;
+    auto count = this->count({call, 0});
+    if (const auto found = calls.find({call, 0}); found != calls.end()) {
+        const auto target = found->second.find(callee.identity);
+        count = target == found->second.end() ? std::nullopt : std::optional(target->second);
+    }
+    if (const auto* child = inline_probe(call, callee)) {
+        if (const auto entries = child->count({1, 0}))
+            count = count.value_or(0) + std::min(*entries, UINT64_MAX - count.value_or(0));
+    }
+    return count;
+}
+
 const Record* Profile::find(std::string_view name) const {
     const auto found = functions.find(name);
     return found == functions.end() ? nullptr : &found->second;
+}
+
+const Record* Profile::find_probe(const ProbeFunction& function) const {
+    if (!function.defined) return nullptr;
+    const auto variants = probes.find(function.identity);
+    if (variants == probes.end()) return nullptr;
+    const auto found = variants->second.find(function.checksum);
+    return found == variants->second.end() ? nullptr : &found->second;
 }
 
 namespace {
@@ -86,6 +116,10 @@ void collect_counts(const Record& record, std::vector<std::uint64_t>& counts) {
 std::uint64_t Profile::working_set_count(unsigned permille) const {
     std::vector<std::uint64_t> counts;
     for (const auto& [name, record] : functions) collect_counts(record, counts);
+    return sample::working_set_count(std::move(counts), permille);
+}
+
+std::uint64_t working_set_count(std::vector<std::uint64_t> counts, unsigned permille) {
     std::sort(counts.begin(), counts.end(), std::greater<>());
     UInt128 total;
     for (const auto count : counts) total = add(total, UInt128{count});
@@ -129,6 +163,90 @@ bool add(std::uint64_t& total, std::uint64_t value) {
     return true;
 }
 
+struct Occurrence {
+    Record record;
+    std::vector<Occurrence> children;
+    std::optional<std::uint32_t> version;
+    std::optional<std::uint64_t> checksum;
+    unsigned line{};
+    bool checksum_seen{};
+    bool bad_checksum{};
+    bool dotted{};
+};
+
+bool merge(Record& to, Record from) {
+    if (!add(to.total, from.total) || !add(to.head, from.head)) return false;
+    for (const auto& [key, count] : from.lines)
+        if (!add(to.lines[key], count)) return false;
+    for (const auto& [key, targets] : from.calls)
+        for (const auto& [name, count] : targets)
+            if (!add(to.calls[key][name], count)) return false;
+    for (auto& child : from.inlined) {
+        const auto found = std::ranges::find_if(to.inlined, [&](const Record& old) {
+            if (child.site != old.site) return false;
+            return child.identity.empty() ? child.name == old.name
+                : child.identity == old.identity && child.checksum == old.checksum;
+        });
+        if (found == to.inlined.end()) to.inlined.push_back(std::move(child));
+        else if (!merge(*found, std::move(child))) return false;
+    }
+    return true;
+}
+
+bool probe_token(std::string_view token) {
+    return !token.empty() && token.find_first_of(" \t\r\n:;,") == std::string_view::npos;
+}
+
+// A block-range estimate is usable by the linker when it was derived from
+// these same probe observations while compiling the object that holds it.
+std::uint64_t probe_signature(const Profile& profile) {
+    std::uint64_t hash = 14695981039346656037ULL;
+    const auto byte = [&](unsigned char value) { hash = (hash ^ value) * 1099511628211ULL; };
+    const auto number = [&](std::uint64_t value) {
+        for (unsigned index = 0; index < 8; ++index) {
+            byte(static_cast<unsigned char>(value));
+            value >>= 8;
+        }
+    };
+    const auto text = [&](std::string_view value) {
+        number(value.size());
+        for (char c : value) byte(static_cast<unsigned char>(c));
+    };
+    const auto record_hash = [&](auto&& self, const Record& record) -> void {
+        text(record.identity);
+        number(record.checksum);
+        number(record.site.offset);
+        number(record.head);
+        number(record.total);
+        number(record.lines.size());
+        for (const auto& [key, count] : record.lines) {
+            number(key.offset);
+            number(count);
+        }
+        number(record.calls.size());
+        for (const auto& [key, targets] : record.calls) {
+            number(key.offset);
+            number(targets.size());
+            for (const auto& [name, count] : targets) {
+                text(name);
+                number(count);
+            }
+        }
+        std::vector<const Record*> children;
+        for (const auto& child : record.inlined) children.push_back(&child);
+        std::ranges::sort(children, [](const auto* left, const auto* right) {
+            return std::tie(left->site, left->identity, left->checksum) <
+                   std::tie(right->site, right->identity, right->checksum);
+        });
+        number(children.size());
+        for (const auto* child : children) self(self, *child);
+    };
+    number(probe_version);
+    for (const auto& [identity, variants] : profile.probes)
+        for (const auto& [checksum, record] : variants) record_hash(record_hash, record);
+    return hash;
+}
+
 } // namespace
 
 std::optional<Profile> parse(std::string_view text, std::string_view path,
@@ -137,7 +255,8 @@ std::optional<Profile> parse(std::string_view text, std::string_view path,
     bool valid = true;
     // The records that a line may belong to, by depth: a body line indented
     // by d spaces belongs to the record at depth d - 1.
-    std::vector<Record*> open;
+    std::vector<Occurrence> roots;
+    std::vector<Occurrence*> open;
     unsigned number_of_line = 0;
     const auto fail = [&](std::string_view message) {
         diagnostics.file_error(std::string(path) + ":" + std::to_string(number_of_line), message);
@@ -175,12 +294,12 @@ std::optional<Profile> parse(std::string_view text, std::string_view path,
                 fail("expected a function record 'NAME:TOTAL:HEAD'");
                 continue;
             }
-            auto& record = profile.functions[std::string(name)];
-            record.name = std::string(name);
-            if (!add(record.total, *total) || !add(record.head, *head)) {
-                fail("a count overflows 64 bits");
-            }
-            open.push_back(&record);
+            auto& root = roots.emplace_back();
+            root.record.name = name;
+            root.record.total = *total;
+            root.record.head = *head;
+            root.line = number_of_line;
+            open.push_back(&root);
             continue;
         }
         if (open.empty()) {
@@ -192,10 +311,28 @@ std::optional<Profile> parse(std::string_view text, std::string_view path,
             continue;
         }
         open.resize(depth);
-        auto& parent = *open.back();
-        // LLVM's metadata lines, such as !CFGChecksum, carry nothing that
-        // Cross reads.
-        if (rest.front() == '!') continue;
+        auto& occurrence = *open.back();
+        auto& parent = occurrence.record;
+        if (rest.front() == '!') {
+            const auto colon = rest.find(':');
+            const auto key = rest.substr(0, colon);
+            const auto value = colon != std::string_view::npos && rest.substr(colon).starts_with(": ")
+                ? rest.substr(colon + 2) : std::string_view{};
+            if (key == "!CrossProbeVersion") {
+                if (depth != 1 || occurrence.version || value != "1")
+                    fail("expected one top-level '!CrossProbeVersion: 1'");
+                else occurrence.version = probe_version;
+            } else if (key == "!CrossFunctionId") {
+                if (!parent.identity.empty() || !probe_token(value))
+                    fail("expected one '!CrossFunctionId: ID' per probe record");
+                else parent.identity = value;
+            } else if (key == "!CFGChecksum") {
+                occurrence.checksum = number<std::uint64_t>(value);
+                occurrence.bad_checksum |= occurrence.checksum_seen || !occurrence.checksum;
+                occurrence.checksum_seen = true;
+            }
+            continue;
+        }
         // OFFSET[.DISCRIMINATOR]: then COUNT [NAME:COUNT ...] or NAME:TOTAL
         const auto colon = rest.find(": ");
         if (colon == std::string_view::npos) {
@@ -204,6 +341,7 @@ std::optional<Profile> parse(std::string_view text, std::string_view path,
         }
         const auto position = rest.substr(0, colon);
         const auto dot = position.find('.');
+        occurrence.dotted |= dot != std::string_view::npos;
         const auto offset = number<std::uint32_t>(position.substr(0, dot));
         const auto discriminator = dot == std::string_view::npos
             ? std::optional<std::uint32_t>(0)
@@ -245,18 +383,53 @@ std::optional<Profile> parse(std::string_view text, std::string_view path,
             fail("expected a count, or an inlined call 'NAME:TOTAL'");
             continue;
         }
-        auto found = std::find_if(parent.inlined.begin(), parent.inlined.end(),
-                                  [&](const Record& record) {
-                                      return record.site == key && record.name == call->first;
-                                  });
-        if (found == parent.inlined.end()) {
-            parent.inlined.push_back(Record{std::string(call->first), key, 0, 0, {}, {}, {}});
-            found = parent.inlined.end() - 1;
-        }
-        if (!add(found->total, call->second)) fail("a count overflows 64 bits");
-        open.push_back(&*found);
+        auto& child = occurrence.children.emplace_back();
+        child.line = number_of_line;
+        child.record.name = call->first;
+        child.record.site = key;
+        child.record.total = call->second;
+        open.push_back(&child);
     }
     if (!valid) return std::nullopt;
+
+    const auto finish = [&](auto&& self, Occurrence& item, bool probed) -> void {
+        auto& record = item.record;
+        number_of_line = item.line;
+        if (probed) {
+            if (record.identity.empty() || !item.checksum || item.bad_checksum)
+                fail("a probe record requires one function identity and CFG checksum");
+            if (item.dotted || record.lines.contains({0, 0}) ||
+                std::ranges::any_of(item.children, [](const auto& child) { return !child.record.site.offset; }))
+                fail("probe keys are positive integers without discriminators");
+            if (!probe_token(record.name) ||
+                std::ranges::any_of(record.calls, [](const auto& line) {
+                    return std::ranges::any_of(line.second, [](const auto& target) {
+                        return !probe_token(target.first);
+                    });
+                })) fail("invalid function or target token in probe record");
+            record.checksum = item.checksum.value_or(0);
+        } else if (!record.identity.empty()) {
+            fail("a Cross function identity requires a probe version on the root");
+        }
+        for (auto& child : item.children) {
+            self(self, child, probed);
+            Record occurrence;
+            occurrence.inlined.push_back(std::move(child.record));
+            number_of_line = child.line;
+            if (!merge(record, std::move(occurrence))) fail("a count overflows 64 bits");
+        }
+    };
+    for (auto& root : roots) {
+        finish(finish, root, root.version.has_value());
+        auto& record = root.record;
+        auto& destination = root.version ? profile.probes[record.identity][record.checksum]
+                                         : profile.functions[record.name];
+        number_of_line = root.line;
+        if (destination.name.empty()) destination = std::move(record);
+        else if (!merge(destination, std::move(record))) fail("a count overflows 64 bits");
+    }
+    if (!valid) return std::nullopt;
+    if (!profile.probes.empty()) profile.probe_signature = probe_signature(profile);
     return profile;
 }
 

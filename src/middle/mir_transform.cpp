@@ -1636,6 +1636,8 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
         });
 
     auto& mutable_latch = function.blocks[latch_id.value];
+    mutable_latch.probes.insert(mutable_latch.probes.end(),
+                                header_snapshot.probes.begin(), header_snapshot.probes.end());
     mutable_latch.values.insert(mutable_latch.values.end(),
                                 rotated_values.begin(),
                                 rotated_values.end());
@@ -2376,6 +2378,7 @@ bool merge_block_chains(ManagedFunction& function, bool test_only) {
                 }
             }
             forwarded.emplace(next.effect.value, head.terminator.effect);
+            head.probes.insert(head.probes.end(), next.probes.begin(), next.probes.end());
             head.terminator = next.terminator;
             for (const auto successor : head.terminator.successors) {
                 auto& block = function.blocks[successor.value];

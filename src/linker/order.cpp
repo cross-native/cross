@@ -57,7 +57,9 @@ struct Counts {
 void add_targets(const sample::Record& record, std::map<std::string_view, double>& targets) {
     for (const auto& [line, calls] : record.calls)
         for (const auto& [callee, count] : calls) targets[callee] += static_cast<double>(count);
-    for (const auto& inlined : record.inlined) add_targets(inlined, targets);
+    // Only the root's versioned identity is available in ordinary objects.
+    if (record.identity.empty())
+        for (const auto& inlined : record.inlined) add_targets(inlined, targets);
 }
 
 struct Edge {
@@ -553,6 +555,21 @@ std::uint64_t profile_fingerprint(const sample::Profile& profile) {
             hash.number(std::bit_cast<std::uint64_t>(count));
         }
     }
+    for (const auto& [identity, variants] : profile.probes) {
+        hash.text(identity);
+        for (const auto& [checksum, record] : variants) {
+            hash.number(checksum);
+            hash.number(record.total);
+            hash.number(record.head);
+            std::map<std::string_view, double> targets;
+            add_targets(record, targets);
+            hash.number(targets.size());
+            for (const auto& [target, count] : targets) {
+                hash.text(target);
+                hash.number(std::bit_cast<std::uint64_t>(count));
+            }
+        }
+    }
     return hash.value;
 }
 
@@ -889,7 +906,37 @@ bool Link::order_sections() {
     std::unordered_map<const InputSection*, Counts> counts;
     std::unordered_map<std::string_view, std::vector<InputSection*>> functions;
     std::set<std::pair<const InputSection*, std::string_view>> counted;
+    const bool probed = !profile->probes.empty();
     for (const auto& file : files_) {
+        if (probed) {
+            for (const auto& section : file->sections) {
+                if (!section || !code(*section)) continue;
+                if (section->probe_parts.empty() || !std::ranges::all_of(section->probe_parts,
+                        [&](const auto& part) {
+                            return part.profile_signature == profile->probe_signature &&
+                                   profile->find_probe(part.function);
+                        })) section->block_profile.clear();
+                for (const auto& part : section->probe_parts) {
+                    if (part.cold) continue;
+                    if (!counted.emplace(section.get(), part.function.identity).second) continue;
+                    functions[part.function.identity].push_back(section.get());
+                    const auto* record = profile->find_probe(part.function);
+                    if (!record) {
+                        if (profile->probes.contains(part.function.identity)) {
+                            diagnostics_.warning({}, "stale sample probe record for " + part.function.identity +
+                                " in " + file->name() + " (expected checksum " +
+                                std::to_string(part.function.checksum) + ")");
+                        }
+                        continue;
+                    }
+                    auto& entry = counts[section.get()];
+                    entry.samples += static_cast<double>(record->total);
+                    entry.calls += static_cast<double>(record->head);
+                    add_targets(*record, entry.targets);
+                }
+            }
+            continue;
+        }
         for (const auto& symbol : file->symbols) {
             if (symbol.type != elf::stt_func || symbol.shndx == 0 || symbol.shndx >= file->sections.size()) continue;
             auto* section = file->sections[symbol.shndx].get();
@@ -983,7 +1030,8 @@ bool Link::order_sections() {
                 const auto samples = found == counts.end() ? 0.0 : found->second.samples;
                 const auto calls = found == counts.end() ? 0.0 : found->second.calls;
                 index.emplace(section, nodes.size());
-                (samples > 0 ? hot : cold).push_back(nodes.size());
+                if (samples > 0) hot.push_back(nodes.size());
+                else if (!probed || found != counts.end()) cold.push_back(nodes.size());
                 nodes.push_back({section, samples, calls, 0});
             }
             const auto in_legacy = [&](const Node& node) { return seed.legacy.contains(selector(*node.section)); };

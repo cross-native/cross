@@ -6,6 +6,7 @@
 #include "middle/hir.hpp"
 #include "common/memory_order.hpp"
 #include "common/patch_address.hpp"
+#include "common/probe_map.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -59,6 +60,13 @@ struct InlineSite {
     hir::FunctionId callee;
     SourceLocation location;
     std::optional<InlineSiteId> parent;
+    std::uint32_t call_probe{};
+};
+
+struct ProbeOrigin {
+    std::uint32_t id{};
+    std::optional<InlineSiteId> site;
+    sample::ProbeKind kind{sample::ProbeKind::Block};
 };
 
 struct DebugVariableId {
@@ -343,6 +351,7 @@ struct ManagedValue {
     std::vector<ValueId> operands;
     std::vector<CallArgument> call_arguments;
     std::vector<PhiIncoming> incoming;
+    std::uint32_t call_probe{};
 };
 
 // A form whose only effect is its register result: the optimizer may
@@ -440,6 +449,7 @@ struct ManagedBlock {
     std::vector<BlockId> predecessors;
     ManagedTerminator terminator;
     EffectId effect;
+    std::vector<ProbeOrigin> probes{};
 };
 
 struct ManagedLabel {
@@ -484,6 +494,7 @@ struct ManagedModule {
     std::unordered_set<std::uint32_t> object_definitions;
     // The counts of -fprofile-sample-use, which sample_block_counts reads.
     std::shared_ptr<const sample::Profile> sample_profile;
+    std::vector<sample::ProbeFunction> probe_functions;
 };
 
 ManagedModule lower_managed(hir::Module& hir_module,

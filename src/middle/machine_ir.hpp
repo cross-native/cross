@@ -446,6 +446,8 @@ struct Instruction {
     // spelling so IPA and target ABI planning never reverse-map assembler
     // names. Indirect calls leave this empty.
     std::optional<hir::FunctionId> direct_callee;
+    std::uint32_t call_probe{};
+    std::optional<hir::FunctionId> probe_callee;
     std::optional<hir::TypeId> call_signature;
     // Logical source types remain attached to call operands after instruction
     // selection.  Width/register class alone cannot distinguish every
@@ -614,6 +616,7 @@ struct Block {
     std::vector<BlockId> successors;
     // With -g, the MIR blocks whose selected code the block holds.
     std::vector<mir::BlockId> origins;
+    std::vector<mir::ProbeOrigin> probes;
     // How often the block ran, from a sample profile (-fprofile-sample-use).
     std::optional<sample::BlockCount> count;
     [[nodiscard]] std::optional<std::uint64_t> sampled_executions() const {

@@ -314,6 +314,8 @@ preset, profile, or command line), and whether it is `implemented` or only
 | `-fshrink-wrap-separate`, `-fno-shrink-wrap-separate` | With `-fshrink-wrap`, save each preserved register or target save pair around the blocks that use it or call code that changes it, and restore it where they end, when the estimated frequencies of those blocks add up to less than the frame's entry and exits; the frame itself stays where `-fshrink-wrap` places it. Enabled from `-O1`, as `-fshrink-wrap` is; under `-Os` and `-Oz` a register moves only when that takes fewer instructions. MIPS and AArch64 use it for eligible fixed frames. Unwind tables keep the entry prologue. x86-64 uses whole-frame shrink-wrapping with its push-based saves. |
 | `-fstack-reuse=all\|named_vars\|none` | Let automatic objects whose lifetimes are disjoint share frame storage, as GCC does: `all` lets every object share, `named_vars` only the objects that declarations define (not temporaries such as compound literals), and `none` gives each object storage of its own. An object's lifetime ends when its block exits, and that of a local of an inlined call when the call returns. A `stack` object, and an object whose creation a `goto` or `case` label jumps past into the object's scope (as `goto` may, unless the object is variably modified), always keep their own storage, and a function that calls a `[[returns_twice]]` function shares none. DWARF location lists describe shared storage during each variable’s lifetime. The presets set `none` at `-O0` and `-Og` and `all` from `-O1`. |
 | `-fprofile-sample-use=FILE` | Read how often code ran from a sample profile ([Sample profiles](#sample-profiles)) and use those counts instead of estimates. Ordinary inlining inlines calls that ran often within `-finline-hot-limit`, and a call that never ran only where that adds nothing at the call or to the compilation group (see `-finline-callee-growth`); `-finline-cold-ws-permille` extends that limit to infrequent calls. On MIPS the counts weigh register allocation, where separately wrapped registers are saved, and the interfaces of private functions; on every target they select the blocks that `-freorder-blocks-and-partition` moves. |
+| `-fprofile-sample-capture`, `-fno-profile-sample-capture` | Emit the [ELF sample probe map](targets.md#elf-sample-probe-map) for managed functions in native MIPS output. The map is non-allocated. It can coexist with `-g` and either sample profile format. Disabled by default. |
+| `-fprofile-sample-module=ID` | Supply the logical module name used in local probe identities. Use the same ID when collecting and applying a profile, and distinct IDs for modules that share local symbol names. |
 | `-freorder-blocks`, `-fno-reorder-blocks` | Arrange native blocks in traces of fallthrough edges. With `-fprofile-sample-use`, a function with a positive entry count and no addressable labels uses inferred edge counts to keep frequently connected traces close together. Static estimates choose the fallthroughs and loop rotations within a trace. |
 | `-freorder-blocks-and-partition`, `-fno-reorder-blocks-and-partition` | Move a function's blocks with a zero sample count or a sufficiently small inferred count to a cold part after the rest of its code: a local function `NAME.cold` in a section of its own ([targets.md](targets.md#object-formats)). Enabled from `-O2`, except under `-Os` and `-Oz`; it changes nothing without `-fprofile-sample-use` or for a function without a record. The entry, blocks with source labels, and a group of connected never-run blocks that holds no more instructions than the jumps into it stay in place; on MIPS, so does never-run code that would leave a part with the `%hi` of an address but no `%lo` against it, since an o32 object pairs them in each section. The parts reach each other with jumps (MIPS `j`, x86-64 `jmp`, AArch64 `b`), and on MIPS and AArch64 a conditional branch into the other part goes through one. Currently ELF output only; MIPS keeps functions whole under `-mabicalls`, `-fpic`, `-mlong-calls`, and `-mcmodel=large`, and every target keeps `[[naked]]`, `[[cold]]`, COMDAT, and patched functions and those in a named section whole. |
 | `-fno-div-by-constant` | Keep the divide instruction for division and remainder by a constant. From `-Og`, such a divide becomes a multiplication by a fixed-point reciprocal with shifts and adds when the target prices that sequence lower; `-Os` and `-Oz` replace only a divide that a single shift or mask performs. A floating division by a power of two whose reciprocal is a normal number becomes a multiplication by that reciprocal, which rounds and raises exceptions exactly as the division does. |
@@ -391,8 +393,9 @@ NAME:TOTAL:HEAD
   more space, with offsets from `CALLEE`'s declaration line. They count only
   where the compilation inlines `CALLEE` at that call too.
 - Items on a line are separated by single spaces; empty lines, and lines that
-  begin with `!` after their indentation (LLVM's metadata), are ignored. The
-  records of a function that occurs more than once add up.
+  begin with `!` after their indentation are ignored in line records. Cross
+  reserves `!CrossProbeVersion` and `!CrossFunctionId` for probe records.
+  Multiple line records for one function add up.
 
 A malformed line is an error at its line of `FILE`. Records of functions that
 a compilation does not define, and lines that match no code, are ignored, so
@@ -418,6 +421,69 @@ never ran. Code that a compilation inlines where the profiled program called
 its function counts by the function's own record, in proportion to the
 call's count over the record's `HEAD`, and code on a line without a count of
 its own, where the profiled program inlined calls, as often as they ran.
+
+### Probe sample text
+
+Cross accepts version 1 probe records in the same indented text format.
+The version applies to the whole tree under a function header.
+
+```text
+update:50300:12000
+ 1: 12000
+ 4: 300
+ 7: helper:8000
+  1: 8000
+  2: 250
+  !CrossFunctionId: @driver.x/helper
+  !CFGChecksum: 178945021154988
+ 9: 5000 reserve:5000
+ !CrossProbeVersion: 1
+ !CrossFunctionId: update
+ !CFGChecksum: 157147195521107
+```
+
+Each numeric body key is a positive probe ID without a discriminator.
+Blocks and calls share one ID space per function. Cross numbers the
+canonical managed MIR before inlining, starting at the entry and visiting
+blocks breadth first in terminator successor order. Each block takes one
+ID followed by its calls in instruction order. An inline record's key
+names the parent call probe. The root's `HEAD` counts the physical entry.
+Probe 1 counts an inline record's entry. Counts and checksums are unsigned
+64-bit decimal integers. An omitted observation is unknown. An explicit
+zero is an observation.
+
+Each root and inline record supplies exactly one `!CrossFunctionId` and
+one `!CFGChecksum`. The version 1 checksum combines the ordered MIR CFG
+and probe sites with a normalized fingerprint of the MIR operations and
+operands. Source coordinates do not participate. The printed function
+name identifies the symbol for display. Cross matches by the logical ID
+and checksum. Call target tokens use the callee's logical ID when known.
+
+An external function's ID is its link symbol. A local function's ID has
+the form `@MODULE/SYMBOL`. The module defaults to the normalized source
+unit path relative to the compiler's working directory. For an absolute
+path outside that directory, the default is the file name. Use
+`-fprofile-sample-module=ID` to keep the identity stable when compiling
+through different directory layouts or when the default would collide.
+A named compilation group appends `@GROUP` to the module. The local symbol
+leaves out the source-unit hash of the default Cross static mangling.
+Each token component escapes bytes outside ASCII letters, digits, dot,
+underscore and hyphen as `%HH` using uppercase hex.
+
+Repeated roots add counts only when their IDs and checksums match. Inline
+records also require the same parent record and call probe. Different
+checksums remain separate variants. Cross reports stale matching IDs and
+uses available validated observations and CFG flow. The v1 working set
+uses roots and inline records validated in the current compilation group.
+A file containing probe records selects probe lookup. To use line
+attribution, pass a file containing only line records.
+
+Build the capture with `-fprofile-sample-capture`, keeping the same code
+generation flags as the executable to be measured. Keep `-g` to collect
+line records from the same build. Use `ld --dump-sample-probes ELF` for
+each resident or overlay ELF, then join the anchors to execution counts
+collected from that image. The [ELF map and dump
+format](targets.md#elf-sample-probe-map) define how to group copies.
 
 ## Debugging information
 
@@ -915,7 +981,8 @@ and runs no other program.
 | `--start-group`, `--end-group` | Accepted; archives are searched in any order. |
 | `-nostdlib` | Accepted; there are no default library directories. |
 | `--no-dynamic-linker` | Accepted; images name no dynamic linker. |
-| `--sample-profile=FILE` | Order hot code by the sample profile FILE ([Linking](#linking), code order). |
+| `--sample-profile=FILE` | Order hot code by the line or probe sample profile FILE ([Linking](#linking), code order). |
+| `--dump-sample-probes ELF` | Print the versioned probe map of one linked ELF image to standard output. Give this command the linked resident image or overlay ELF. |
 | `-march=CPU`, `--model=FILE` | The CPU whose instruction cache the order follows: a `cpu` model entry of the inputs' architecture, spelled as for `cc`, from the shipped models or a model file of your own. |
 | `--print-section-order=FILE` | Write the order to FILE as input section descriptions with a comment giving the cache interference score when cache facts are available. |
 | `--section-order-seed=FILE` | Preserve slots from a previous stable or ordinary order fragment. Omit to compute a fresh order. |
@@ -938,12 +1005,20 @@ format of `-fprofile-sample-use` ([Sample profiles](#sample-profiles)) and
 orders the code of each input section description whose sections include two
 or more that ran, as lld's `--call-graph-profile-sort` does but for the
 cache: the description's ordered sections come first, then its others in
-input order. An input section's counts are those of the functions
+input order. For a line profile, an input section's counts are those of the functions
 (`STT_FUNC` symbols) it defines, by link name, so code needs a section per
 function (`cc -ffunction-sections`); a cold part `NAME.cold` has no counts of
 its own unless the profile has a record of that name. The profile should
 cover all code that runs: a section without samples counts as code that never
 ran.
+
+For a probe profile, a managed function supplies totals, entry counts and
+direct call-target observations when a relocatable object descriptor agrees
+with its ID and checksum. `ld` reports stale descriptors. Unknown sections
+are left out of the cache gap-fill candidates. The link uses compiler
+block-range estimates only when the object records the same probe input
+signature. Capture PCs belong to their linked capture ELF and are joined
+with execution counts before producing the sample text.
 
 - Calls: the profile's call targets count the calls between functions,
   indirect ones included. The calls of a function that its callers' call

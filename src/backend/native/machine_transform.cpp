@@ -609,6 +609,8 @@ bool duplicate_branch_blocks(machine::Function& function,
                 }
                 auto& source_block = function.blocks[source];
                 source_block.instructions.back() = std::move(copy);
+                const auto& probes = function.blocks[tested].probes;
+                source_block.probes.insert(source_block.probes.end(), probes.begin(), probes.end());
                 source_block.successors = targets;
                 for (const auto successor : targets) {
                     auto& block = function.blocks[successor.value];
@@ -900,9 +902,13 @@ bool crossjump_allocated_tails(machine::Function& function,
             ReplacementMap replacements;
             const auto& kept = function.blocks[host_index].instructions;
             const auto& removed = function.blocks[other_index].instructions;
+            std::vector<std::size_t> ambiguous_calls;
             for (std::size_t i = 0; i < length; ++i) {
                 const auto& x = kept[kept.size() - length + i];
                 const auto& y = removed[removed.size() - length + i];
+                if (x.call_probe && (x.call_probe != y.call_probe ||
+                    x.inline_site != y.inline_site || x.probe_callee != y.probe_callee))
+                    ambiguous_calls.push_back(i);
                 for (std::size_t j = 0; j < y.defs.size(); ++j) {
                     if (y.defs[j].kind == machine::RegisterKind::Virtual && y.defs[j] != x.defs[j])
                         replacements[y.defs[j].id] = x.defs[j];
@@ -983,6 +989,11 @@ bool crossjump_allocated_tails(machine::Function& function,
                 }
             }
             auto& shared = function.blocks[host.value];
+            // Incoming edges from another block cannot count as visits to
+            // the host's original entry or to a different original call.
+            if (whole_left || whole_right) shared.probes.clear();
+            for (const auto i : ambiguous_calls)
+                shared.instructions[shared.instructions.size() - length + i].call_probe = 0;
             for (auto& instruction : shared.instructions) {
                 instruction.memory.reset();
                 instruction.debug_state = 0;
@@ -1163,6 +1174,7 @@ bool merge_linear_blocks(machine::Function& function,
             }
             head.instructions.pop_back();
             head.origins.insert(head.origins.end(), next.origins.begin(), next.origins.end());
+            head.probes.insert(head.probes.end(), next.probes.begin(), next.probes.end());
             head.instructions.insert(head.instructions.end(),
                                      std::make_move_iterator(next.instructions.begin()),
                                      std::make_move_iterator(next.instructions.end()));

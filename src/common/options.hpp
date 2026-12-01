@@ -228,6 +228,8 @@ struct CompilerOptions {
     StackReuse stack_reuse{StackReuse::None};
     // -fprofile-sample-use: the sample profile to read, if any.
     std::string profile_sample_use;
+    bool profile_sample_capture{};
+    std::string profile_sample_module;
     UnwindModel unwind_model{UnwindModel::None};
     CodeModel code_model{CodeModel::Small};
     bool fast_math{};

@@ -1648,6 +1648,12 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     const auto* target = target_for_triple(options.target);
     auto subtarget = resolve_subtarget(*target, options, diagnostics);
     if (!subtarget) return 1;
+    if (options.profile_sample_capture &&
+        (subtarget->object_format() != ObjectFormat::Elf || serializer(options.emit) ||
+         target->architecture != "mips")) {
+        diagnostics.command_error("-fprofile-sample-capture requires native MIPS ELF output");
+        return 1;
+    }
     const GenericAbiCanonicalizer canonical_abi =
         [&](std::string_view name) -> std::optional<std::string> {
             const auto* abi = find_abi(*target,
@@ -1949,6 +1955,10 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (!number_patch_sites(hir_module, managed_mir, raw_mir, unit_names.size(), named_groups,
                                 group_options.group_sections ? group_options.group_sections->unique : 0,
                                 diagnostics)) return false;
+        if (group_options.profile_sample_capture || (sample_profile && !sample_profile->probes.empty()))
+            mir::assign_sample_probes(managed_mir, hir_module, *subtarget, group_options);
+        managed_mir.sample_profile = sample_profile;
+        mir::validate_sample_probes(managed_mir, diagnostics, group_options.verbose);
         group.lowered.emplace(LoweredGroup{std::move(data_module), std::move(raw_mir),
                                            std::move(managed_mir)});
         return true;

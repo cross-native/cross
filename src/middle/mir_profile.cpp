@@ -7,13 +7,286 @@
 #include "common/sample_profile.hpp"
 #include "common/source.hpp"
 #include "common/uint128.hpp"
+#include "target/subtarget.hpp"
 
 #include <algorithm>
+#include <filesystem>
 #include <map>
 #include <optional>
 #include <tuple>
 
 namespace cross::mir {
+
+namespace {
+
+// The wire identity uses tokens that survive both sample text and map dumps.
+std::string probe_token(std::string_view text) {
+    constexpr std::string_view hex = "0123456789ABCDEF";
+    std::string result;
+    for (const char character : text) {
+        const auto c = static_cast<unsigned char>(character);
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+            (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-') {
+            result += static_cast<char>(c);
+        } else {
+            result += '%';
+            result += hex[c >> 4];
+            result += hex[c & 15];
+        }
+    }
+    return result;
+}
+
+std::string_view local_probe_name(std::string_view symbol) {
+    constexpr std::string_view prefix = "__cross_static_";
+    if (!symbol.starts_with(prefix)) return symbol;
+    const auto rest = symbol.substr(prefix.size());
+    const auto separator = rest.find('_');
+    if (separator == std::string_view::npos || separator == 0 ||
+        !std::ranges::all_of(rest.substr(0, separator),
+                             [](char c) { return c >= '0' && c <= '9'; }))
+        return symbol;
+    return rest.substr(separator + 1);
+}
+
+class ProbeHash {
+public:
+    void add(std::uint64_t value) {
+        for (unsigned byte = 0; byte < 8; ++byte) {
+            add_byte(static_cast<unsigned char>(value));
+            value >>= 8;
+        }
+    }
+
+    void add(std::string_view text) {
+        add(text.size());
+        for (const char c : text) add_byte(static_cast<unsigned char>(c));
+    }
+
+    [[nodiscard]] std::uint64_t value() const { return hash_; }
+
+private:
+    void add_byte(unsigned char byte) { hash_ = (hash_ ^ byte) * 1099511628211ULL; }
+    std::uint64_t hash_{14695981039346656037ULL};
+};
+
+} // namespace
+
+void assign_sample_probes(ManagedModule& module, const hir::Module& hir_module,
+                          const Subtarget& subtarget, const CompilerOptions& options) {
+    std::error_code path_error;
+    const auto cwd = std::filesystem::current_path(path_error);
+    std::map<std::string, std::string, std::less<>> modules;
+    const auto module_id = [&](const std::string& unit) -> const std::string& {
+        auto [at, inserted] = modules.try_emplace(unit);
+        if (inserted) {
+            auto path = std::filesystem::path(unit).lexically_normal();
+            if (path.is_absolute()) {
+                const auto relative = path.lexically_relative(cwd);
+                path = relative.empty() || *relative.begin() == ".." ? path.filename() : relative;
+            }
+            at->second = probe_token(options.profile_sample_module.empty()
+                ? path.generic_string() : options.profile_sample_module);
+            if (!options.group.empty()) at->second += '@' + probe_token(options.group);
+        }
+        return at->second;
+    };
+    const auto identity = [&](const auto& entity) {
+        if (entity.linkage == Linkage::Global) return probe_token(entity.link_symbol);
+        return '@' + module_id(entity.source_unit) + '/' +
+               probe_token(local_probe_name(entity.link_symbol));
+    };
+    module.probe_functions.resize(hir_module.functions.size());
+    for (const auto& function : hir_module.functions) {
+        module.probe_functions[function.id.value] = {
+            probe_token(function.link_symbol), identity(function), 0, false};
+    }
+
+    // Dense numbers are local to this reachable graph, in entry-first
+    // successor order, independent of debug locations and of other bodies.
+    std::map<std::uint32_t, std::string> type_names;
+    const auto type_name = [&](hir::TypeId id) -> const std::string& {
+        auto [at, inserted] = type_names.try_emplace(id.value);
+        if (inserted) at->second = hir::type_name(hir_module, id);
+        return at->second;
+    };
+    for (auto& function : module.functions) {
+        std::vector<BlockId> order;
+        std::vector<std::uint32_t> block_numbers(function.blocks.size());
+        const auto enqueue = [&](BlockId block) {
+            if (block_numbers[block.value]) return;
+            order.push_back(block);
+            block_numbers[block.value] = static_cast<std::uint32_t>(order.size());
+        };
+        enqueue(function.entry);
+        for (std::size_t index = 0; index < order.size(); ++index) {
+            for (const auto successor : function.blocks[order[index].value].terminator.successors)
+                enqueue(successor);
+        }
+        std::uint32_t next_probe = 0, next_value = 0, next_slot = 0;
+        std::vector<std::uint32_t> value_numbers(function.values.size());
+        std::vector<std::uint32_t> slot_numbers(function.slots.size());
+        for (const auto id : order) {
+            auto& block = function.blocks[id.value];
+            block.probes = {{++next_probe, {}}};
+            for (const auto value : block.values) {
+                value_numbers[value.value] = ++next_value;
+                auto& operation = function.values[value.value];
+                if (operation.kind == ValueKind::Call) operation.call_probe = ++next_probe;
+            }
+        }
+        const auto slot = [&](std::optional<SlotId> id) {
+            if (!id) return 0U;
+            auto& number = slot_numbers[id->value];
+            if (!number) number = ++next_slot;
+            return number;
+        };
+        ProbeHash cfg, body;
+        cfg.add(sample::probe_version);
+        body.add(sample::probe_version);
+        body.add(type_name(function.result_type));
+        cfg.add(order.size());
+        for (const auto id : order) {
+            const auto& block = function.blocks[id.value];
+            const auto& terminator = block.terminator;
+            cfg.add(block.probes.front().id);
+            cfg.add(static_cast<unsigned>(terminator.kind));
+            cfg.add(terminator.successors.size());
+            for (const auto successor : terminator.successors)
+                cfg.add(block_numbers[successor.value]);
+            body.add(terminator.value ? value_numbers[terminator.value->value] : 0);
+            body.add(terminator.in_memory);
+            body.add(terminator.memory_alignment);
+            body.add(block.values.size());
+            for (const auto value : block.values) {
+                const auto& op = function.values[value.value];
+                if (op.call_probe) {
+                    cfg.add(op.call_probe);
+                    cfg.add(op.callee ? module.probe_functions[op.callee->value].identity
+                                      : op.call_signature ? type_name(*op.call_signature) : "");
+                }
+                body.add(static_cast<unsigned>(op.kind));
+                body.add(type_name(op.type));
+                body.add(static_cast<unsigned>(op.unary));
+                body.add(static_cast<unsigned>(op.binary));
+                body.add(static_cast<unsigned>(op.cast));
+                body.add(static_cast<unsigned>(op.intrinsic));
+                body.add(static_cast<unsigned>(op.atomic));
+                body.add(static_cast<unsigned>(op.memory_order));
+                body.add(static_cast<unsigned>(op.failure_order));
+                body.add(op.integer);
+                body.add(op.integer_high);
+                body.add(op.parameter_index);
+                body.add(slot(op.slot));
+                body.add(op.is_volatile_access);
+                body.add(op.must_tail);
+                body.add(op.memory_alignment);
+                body.add(op.bit_field_region ? op.bit_field_region->width : 0);
+                body.add(op.bit_field_region ? op.bit_field_region->offset : 0);
+                body.add(op.callee ? module.probe_functions[op.callee->value].identity : "");
+                body.add(op.object ? identity(hir_module.object(*op.object)) : "");
+                body.add(op.label ? hir_module.labels[op.label->value].source_name : "");
+                if (op.kind == ValueKind::MachineInstruction)
+                    body.add(instruction_form(subtarget.target(), op.instruction_form).name);
+                body.add(op.operands.size());
+                for (const auto operand : op.operands)
+                    body.add(value_numbers[operand.value]);
+                body.add(op.call_arguments.size());
+                for (const auto& argument : op.call_arguments) {
+                    body.add(type_name(argument.type));
+                    body.add(argument.value ? value_numbers[argument.value->value] : 0);
+                    body.add(slot(argument.cell));
+                    body.add(argument.unnamed);
+                }
+                body.add(op.incoming.size());
+                for (const auto& incoming : op.incoming) {
+                    body.add(block_numbers[incoming.predecessor.value]);
+                    body.add(value_numbers[incoming.value.value]);
+                }
+            }
+            cfg.add(0); // End of the block's ordered call probes.
+        }
+        body.add(cfg.value());
+        auto& descriptor = module.probe_functions[function.source.value];
+        descriptor.checksum = body.value();
+        descriptor.defined = true;
+    }
+}
+
+const sample::Record* sample_record(const ManagedModule& module, const ManagedFunction& function,
+                                    const hir::Module& hir_module) {
+    const auto* profile = module.sample_profile.get();
+    if (!profile) return nullptr;
+    if (profile->probes.empty()) return profile->find(hir_module.function(function.source).link_symbol);
+    if (function.source.value >= module.probe_functions.size()) return nullptr;
+    return profile->find_probe(module.probe_functions[function.source.value]);
+}
+
+namespace {
+
+auto probe_descriptors(const ManagedModule& module) {
+    std::map<std::string_view, const sample::ProbeFunction*, std::less<>> available;
+    for (const auto& descriptor : module.probe_functions)
+        if (descriptor.defined) available.emplace(descriptor.identity, &descriptor);
+    return available;
+}
+
+} // namespace
+
+void validate_sample_probes(const ManagedModule& module, Diagnostics& diagnostics, bool verbose) {
+    const auto* profile = module.sample_profile.get();
+    if (!profile || profile->probes.empty()) return;
+    const auto available = probe_descriptors(module);
+    unsigned matched = 0, stale = 0, inline_matched = 0, inline_stale = 0;
+    const auto check = [&](auto&& self, const sample::Record& record, const std::string& path) -> void {
+        for (const auto& child : record.inlined) {
+            const auto found = available.find(child.identity);
+            if (found == available.end()) continue;
+            const auto frame = path + " / " + std::to_string(child.site.offset) + " " + child.identity;
+            if (child.checksum == found->second->checksum) {
+                ++inline_matched;
+                self(self, child, frame);
+            } else if (!record.inline_probe(child.site.offset, *found->second)) {
+                ++inline_stale;
+                diagnostics.warning({}, "stale sample probe record for " + frame + " (expected checksum " +
+                    std::to_string(found->second->checksum) + ", got " + std::to_string(child.checksum) + ")");
+            }
+        }
+    };
+    for (const auto& [identity, descriptor] : available) {
+        if (const auto* record = profile->find_probe(*descriptor)) {
+            ++matched;
+            check(check, *record, std::string(identity));
+        } else if (profile->probes.contains(identity)) {
+            ++stale;
+            diagnostics.warning({}, "stale sample probe record for " + std::string(identity) +
+                " (expected checksum " + std::to_string(descriptor->checksum) + ")");
+        }
+    }
+    if (verbose) {
+        diagnostics.command_note("sample probes: " + std::to_string(matched) + " matched roots, " +
+            std::to_string(stale) + " stale roots, " + std::to_string(inline_matched) +
+            " matched inline records, " + std::to_string(inline_stale) + " stale inline records");
+    }
+}
+
+std::uint64_t sample_working_set_count(const ManagedModule& module, unsigned permille) {
+    if (!module.sample_profile || !permille) return 0;
+    const auto& profile = *module.sample_profile;
+    if (profile.probes.empty()) return profile.working_set_count(permille);
+    const auto available = probe_descriptors(module);
+    std::vector<std::uint64_t> counts;
+    const auto collect = [&](auto&& self, const sample::Record& record) -> void {
+        for (const auto& [key, count] : record.lines) counts.push_back(count);
+        for (const auto& child : record.inlined) {
+            const auto found = available.find(child.identity);
+            if (found != available.end() && child.checksum == found->second->checksum) self(self, child);
+        }
+    };
+    for (const auto& [identity, descriptor] : available)
+        if (const auto* record = profile.find_probe(*descriptor)) collect(collect, *record);
+    return sample::working_set_count(std::move(counts), permille);
+}
 
 void assign_discriminators(ManagedFunction& function) {
     // An inlined call (plus one, zero outside any), a written file, and
@@ -83,13 +356,14 @@ struct Scope {
 // The scopes of the code of `function` by inlined call, resolved once.
 class Scopes {
 public:
-    Scopes(const sample::Profile& profile, const ManagedFunction& function,
+    Scopes(const ManagedModule& module, const ManagedFunction& function,
            const hir::Module& hir_module)
-        : profile_(profile), function_(function), hir_module_(hir_module),
-          record_(profile.find(hir_module.function(function.source).link_symbol)),
+        : module_(module), function_(function), hir_module_(hir_module),
+          record_(sample_record(module, function, hir_module)),
           memo_(function.inline_sites.size()) {}
 
     [[nodiscard]] bool recorded() const { return record_ != nullptr; }
+    [[nodiscard]] const sample::Record& root() const { return *record_; }
 
     std::optional<Scope> operator()(std::optional<InlineSiteId> site) {
         if (!record_) return std::nullopt;
@@ -108,6 +382,16 @@ private:
     std::optional<Scope> resolve(const InlineSite& call) {
         const auto parent = (*this)(call.parent);
         if (!parent) return std::nullopt;
+        if (!parent->record->identity.empty()) {
+            if (!call.call_probe || call.callee.value >= module_.probe_functions.size()) return std::nullopt;
+            const auto& callee = module_.probe_functions[call.callee.value];
+            if (const auto* inlined = parent->record->inline_probe(call.call_probe, callee))
+                return Scope{inlined, 0, parent->calls, parent->entries};
+            const auto* own = module_.sample_profile->find_probe(callee);
+            const auto calls = parent->record->probe_call(call.call_probe, callee);
+            if (!own || own->head == 0 || !calls) return std::nullopt;
+            return Scope{own, 0, parent->scaled(*calls), own->head};
+        }
         const auto at = profile_key(call.location, parent->declaration);
         if (!at) return std::nullopt;
         const auto& callee = hir_module_.function(call.callee).link_symbol;
@@ -115,14 +399,14 @@ private:
             return Scope{inlined, declared(call.callee), parent->calls, parent->entries};
         // The profiled program called the callee here: its own record
         // counts all of its calls, and this one takes its share.
-        const auto* own = profile_.find(callee);
+        const auto* own = module_.sample_profile->find(callee);
         if (!own || own->entries() == 0) return std::nullopt;
         return Scope{own, declared(call.callee),
                      parent->scaled(parent->record->calls_on(at->offset, callee)),
                      own->entries()};
     }
 
-    const sample::Profile& profile_;
+    const ManagedModule& module_;
     const ManagedFunction& function_;
     const hir::Module& hir_module_;
     const sample::Record* record_;
@@ -173,9 +457,14 @@ std::optional<std::uint64_t> sampled_call_count(const ManagedModule& module,
                                                 const ManagedValue& call,
                                                 const hir::Module& hir_module) {
     if (!module.sample_profile || !call.callee) return std::nullopt;
-    Scopes scopes(*module.sample_profile, function, hir_module);
+    Scopes scopes(module, function, hir_module);
     const auto code = scopes(call.inline_site);
     if (!code) return std::nullopt;
+    if (!code->record->identity.empty()) {
+        if (call.callee->value >= module.probe_functions.size()) return std::nullopt;
+        const auto count = code->record->probe_call(call.call_probe, module.probe_functions[call.callee->value]);
+        return count ? std::optional(code->scaled(*count)) : std::nullopt;
+    }
     const auto at = profile_key(call.location, code->declaration);
     if (!at) return std::nullopt;
     return code->scaled(
@@ -186,14 +475,38 @@ std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
                                                const ManagedFunction& function,
                                                const hir::Module& hir_module) {
     if (!module.sample_profile) return {};
-    Scopes scope(*module.sample_profile, function, hir_module);
+    Scopes scope(module, function, hir_module);
     if (!scope.recorded()) return {};
     const auto count = function.blocks.size();
     for (std::size_t block = 0; block < count; ++block) {
         if (function.blocks[block].id.value != block) return {};
     }
     std::vector<std::optional<std::uint64_t>> known(count);
-    for (std::size_t block = 0; block < count; ++block) {
+    if (!scope.root().identity.empty()) {
+        using Origin = std::pair<std::uint32_t, std::uint32_t>;
+        std::map<Origin, std::vector<std::size_t>> copies;
+        for (std::size_t block = 0; block < count; ++block) {
+            for (const auto& probe : function.blocks[block].probes) {
+                if (probe.kind != sample::ProbeKind::Block) continue;
+                auto& targets = copies[{probe.site ? probe.site->value + 1 : 0, probe.id}];
+                if (targets.empty() || targets.back() != block) targets.push_back(block);
+            }
+        }
+        for (const auto& [origin, blocks] : copies) {
+            const auto [site, id] = origin;
+            const auto code = scope(site ? std::optional(InlineSiteId{site - 1}) : std::nullopt);
+            if (!code) continue;
+            const auto samples = code->record->count({id, 0});
+            if (!samples) continue;
+            const auto executions = code->scaled(*samples);
+            for (std::size_t index = 0; index < blocks.size(); ++index) {
+                const auto portion = executions / blocks.size() + (index < executions % blocks.size());
+                auto& observation = known[blocks[index]];
+                observation = std::max(observation.value_or(0), portion);
+            }
+        }
+        known[function.entry.value] = scope.root().head;
+    } else for (std::size_t block = 0; block < count; ++block) {
         const auto observe = [&](SourceLocation location, std::optional<InlineSiteId> site) {
             const auto code = scope(site);
             if (!code) return;
@@ -211,7 +524,7 @@ std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
         }
         observe(value.terminator.location, value.terminator.inline_site);
     }
-    reconcile_diamond_counts(function, known);
+    if (scope.root().identity.empty()) reconcile_diamond_counts(function, known);
     const auto counts = infer_block_counts(
         count,
         [&](std::uint32_t block) -> const std::vector<BlockId>& {

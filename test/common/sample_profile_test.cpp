@@ -151,6 +151,45 @@ int main() {
                 "a count beyond 64 bits") && ok;
     ok = expect(rejects("f:1:1\n 0: 1\n  \n", "test.prof:3"), "a line of spaces only") && ok;
 
+    {
+        const auto parsed = parse(
+            "f:100:100\n 0: 100\n !CFGChecksum: ignored legacy metadata\n"
+            "f:40:10\n 1: 10\n 2: 0\n 4: g:3\n"
+            "  1: 3\n  !CrossFunctionId: @unit/g\n  !CFGChecksum: 9\n"
+            " !CrossProbeVersion: 1\n !CrossFunctionId: f\n !CFGChecksum: 7\n"
+            "f:20:5\n 1: 5\n 4: g:4\n"
+            "  1: 4\n  !CrossFunctionId: @unit/g\n  !CFGChecksum: 10\n"
+            " !CrossProbeVersion: 1\n !CrossFunctionId: f\n !CFGChecksum: 7\n"
+            "f:1:1\n 1: 1\n"
+            " !CrossProbeVersion: 1\n !CrossFunctionId: f\n !CFGChecksum: 8\n");
+        ok = expect(parsed.profile.has_value(), parsed.messages) && ok;
+        if (parsed.profile) {
+            const auto& profile = *parsed.profile;
+            const auto* root = profile.find_probe({"f", "f", 7, true});
+            const auto* other = profile.find_probe({"f", "f", 8, true});
+            ok = expect(profile.find("f") && profile.find("f")->head == 100 &&
+                            root && root->head == 15 && root->count({1, 0}) == 15 &&
+                            root->count({2, 0}) == 0 && !root->count({3, 0}) &&
+                            other && other->head == 1 && !profile.find_probe({"f", "f", 9, true}),
+                        "probe variants, legacy coexistence, explicit zero, and missing counts") && ok;
+            ok = expect(root && root->probe_call(4, {"g", "@unit/g", 9, true}) == 3 &&
+                            root->probe_call(4, {"g", "@unit/g", 10, true}) == 4 &&
+                            !root->probe_call(4, {"g", "@unit/g", 11, true}) &&
+                            !root->probe_call(4, {"g", "@other/g", 9, true}),
+                        "inline records merge only for the same caller, call, callee and checksum") && ok;
+        }
+    }
+    ok = expect(rejects("f:1:1\n !CrossProbeVersion: 2\n", "test.prof:2"),
+                "unknown probe version") && ok;
+    ok = expect(rejects("f:1:1\n !CrossProbeVersion: 1\n !CFGChecksum: 3\n", "test.prof:1"),
+                "missing probe identity") && ok;
+    ok = expect(rejects("f:1:1\n 1.0: 1\n !CrossProbeVersion: 1\n"
+                        " !CrossFunctionId: f\n !CFGChecksum: 3\n", "test.prof:1"),
+                "probe key with a discriminator") && ok;
+    ok = expect(rejects("f:1:1\n !CrossProbeVersion: 1\n !CrossFunctionId: f\n"
+                        " !CFGChecksum: 3\n !CFGChecksum: 4\n", "test.prof:1"),
+                "conflicting probe checksums") && ok;
+
     // Flow inference. A diamond whose arms ran 30 and 70 times: the join
     // and the entry follow from the arms.
     {
