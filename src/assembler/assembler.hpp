@@ -378,6 +378,7 @@ struct FixupInfo {
     std::uint32_t absolute_relocation{};
     // A PC-relative operator may also extract a field from a literal.
     bool absolute_immediate{};
+    std::int8_t absolute_bias{}; // PC-relative ELF fields measured from their end
 };
 
 struct RelocationChoice {

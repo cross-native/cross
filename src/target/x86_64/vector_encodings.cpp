@@ -1764,12 +1764,13 @@ void vector_memory(Builder& b) {
     for (const auto& [name, opcode] :
          {std::pair{std::string_view{"pcmpestrm"}, 0x60}, {"pcmpestri", 0x61},
           {"pcmpistrm", 0x62}, {"pcmpistri", 0x63}}) {
-        for (const auto w : {0U, f::w}) {
-            if (w && opcode >= 0x62) continue;
-            const auto spelling = w ? b.name(std::string(name) + "q") : name;
+        for (const auto suffix : {"", "l", "q"}) {
+            if (*suffix && opcode >= 0x62) continue;
+            const auto flags = (*suffix ? f::long_mode : 0U) | (*suffix == 'q' ? f::w : 0U);
+            const auto spelling = *suffix ? b.name(std::string(name) + suffix) : name;
             const auto op = static_cast<std::uint8_t>(opcode);
-            b.legacy(spelling, {K::Xmm, K::Xm128, K::I8}, Mp::M0F3A, P::P66, op, -1, L::RM, w);
-            b.vex(b.v(spelling), {K::Xmm, K::Xm128, K::I8}, Mp::M0F3A, P::P66, op, -1, L::RM, w);
+            b.legacy(spelling, {K::Xmm, K::Xm128, K::I8}, Mp::M0F3A, P::P66, op, -1, L::RM, flags);
+            b.vex(b.v(spelling), {K::Xmm, K::Xm128, K::I8}, Mp::M0F3A, P::P66, op, -1, L::RM, flags);
         }
     }
 }

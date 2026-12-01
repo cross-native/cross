@@ -93,6 +93,7 @@ inline constexpr std::uint32_t address_count = 1U << 25; // counter width follow
 inline constexpr std::uint32_t intel_only = 1U << 26;
 inline constexpr std::uint32_t att_only = 1U << 27;
 inline constexpr std::uint32_t broadcast16 = 1U << 28;
+inline constexpr std::uint32_t long_default32 = 1U << 29; // unsized far pointers and I/O
 } // namespace flag
 
 struct Form {

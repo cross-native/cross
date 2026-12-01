@@ -4897,7 +4897,7 @@ bool Assembler::Impl::record_elf(std::size_t section_index, Fragment& fragment, 
     if (value.absolute()) {
         if (info.absolute_relocation) {
             if (!as.object_.rela && !apply(fixup, info, value.constant, bytes, true)) return false;
-            Relocation record{place, info.absolute_relocation, {}, value.constant};
+            Relocation record{place, info.absolute_relocation, {}, value.constant + info.absolute_bias};
             record.sequence = sequence;
             record.target_addend = value.constant;
             record.absolute_target = true;

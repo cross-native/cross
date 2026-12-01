@@ -181,7 +181,7 @@ unsigned register_size(Register reg) {
 
 // An operand in either source dialect.
 struct Operand {
-    enum class Type : std::uint8_t { Register, Immediate, Memory, Target } type{};
+    enum class Type : std::uint8_t { Register, Immediate, Memory, Target, Port } type{};
     Register reg;
     // The immediate, displacement, or branch target; none for a memory
     // operand without displacement.
@@ -312,8 +312,9 @@ public:
     [[nodiscard]] std::optional<unsigned> dwarf_register(std::string_view name) const override;
     [[nodiscard]] assembler::FixupInfo fixup_info(FixupKind kind) const override {
         switch (kind.value) {
-        case fixup_pcrel1: return {1, true};
-        case fixup_branch2: return {2, true};
+        case fixup_pcrel1: return {1, true, false, r_x86_64_pc8, false, -1};
+        case fixup_branch2: return {2, true, false, r_x86_64_pc16, false, -2};
+        case fixup_pcrel4: case fixup_branch4: return {4, true, false, r_x86_64_pc32, false, -4};
         case fixup_signed4: return {4, false};
         default: return {4, true};
         }
@@ -609,6 +610,11 @@ std::optional<Operand> X86Target::parse_operand(Assembler& as, Cursor& cursor) {
         as.error(cursor.location(), "expected ')' after the memory operand");
         return std::nullopt;
     }
+    if (operand.base.cls == RegClass::Gpr16 && operand.base.number == 2 && !operand.index.valid() &&
+        !operand.expression && !segment && !operand.indirect) {
+        operand.type = Operand::Type::Port;
+        return operand;
+    }
     if (!valid_address(as, operand)) return std::nullopt;
     if (!parse_decorations(as, cursor, operand)) return std::nullopt;
     return operand;
@@ -852,6 +858,17 @@ void X86Target::rewrite_aliases(Assembler& as, Instruction& instruction) {
         immediate.location = instruction.location;
         instruction.operands.insert(instruction.operands.begin(), immediate);
     };
+    const bool vector = mnemonic.starts_with("vpclmul");
+    if (vector || mnemonic.starts_with("pclmul")) {
+        const std::string_view suffix = std::string_view(mnemonic).substr(vector ? 7 : 6);
+        for (const auto& [name, selector] : {std::pair{"lqlqdq", 0}, {"hqlqdq", 1}, {"lqhqdq", 16}, {"hqhqdq", 17}}) {
+            if (suffix == name) {
+                mnemonic = vector ? "vpclmulqdq" : "pclmulqdq";
+                prepend_immediate(selector);
+                return;
+            }
+        }
+    }
     if (!enc::forms(mnemonic).empty()) {
         // `imul $imm, %reg` multiplies the register in place.
         if (mnemonic.starts_with("imul") && instruction.operands.size() == 2 &&
@@ -970,7 +987,7 @@ bool X86Target::operand_matches(const enc::Form& form, enc::Kind kind, const Ope
     case K::Eax: return is_reg(RegClass::Gpr32) && operand.reg.number == 0;
     case K::Rax: return is_reg(RegClass::Gpr64) && operand.reg.number == 0;
     case K::Cl: return is_reg(RegClass::Gpr8) && operand.reg.number == 1;
-    case K::Dx: return is_reg(RegClass::Gpr16) && operand.reg.number == 2;
+    case K::Dx: return operand.type == Operand::Type::Port || (is_reg(RegClass::Gpr16) && operand.reg.number == 2);
     case K::St0: return is_reg(RegClass::St) && operand.reg.number == 0;
     case K::St: return is_reg(RegClass::St);
     case K::Xmm0: return is_reg(RegClass::Xmm) && operand.reg.number == 0;
@@ -990,7 +1007,8 @@ bool X86Target::operand_matches(const enc::Form& form, enc::Kind kind, const Ope
     case K::I64: return operand.type == Operand::Type::Immediate;
     case K::One: return operand.type == Operand::Type::Immediate && operand.constant && *operand.constant == 1;
     case K::Rel8:
-    case K::Rel32: return operand.type == Operand::Type::Target && !operand.indirect && plain;
+    case K::Rel32: return (operand.type == Operand::Type::Target ||
+                           (intel_syntax_ && operand.type == Operand::Type::Immediate)) && !operand.indirect && plain;
     case K::Xmm: return is_reg(RegClass::Xmm);
     case K::Ymm: return is_reg(RegClass::Ymm);
     case K::Zmm: return is_reg(RegClass::Zmm);
@@ -1080,8 +1098,10 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
                 (form.space == enc::Space::Legacy && (form.flags & fl::w)))) continue;
             if ((form.flags & fl::address_count) &&
                 ((mode_ == 64 && form.size == 16) || (mode_ != 64 && form.size == 64))) continue;
-            const bool sized = explicit_size && form.operands[0] != enc::Kind::Mem;
-            const auto default_size = instruction.operand_bits ? instruction.operand_bits : mode_;
+            const bool port = count == 1 && form.operands[0] == enc::Kind::Dx;
+            const auto default_size = instruction.operand_bits ? instruction.operand_bits :
+                                      mode_ == 64 && (form.flags & fl::long_default32) ? 32U : mode_;
+            const bool sized = explicit_size && form.operands[0] != enc::Kind::Mem && !port;
             if (!suffix && !sized && (form.flags & fl::default_size) && form.size != default_size) continue;
             if (form.space != enc::Space::Evex && (decorated || uses_high || instruction.force_evex)) continue;
             if (form.space == enc::Space::Evex) {
@@ -1775,6 +1795,7 @@ void X86Target::instruction(Assembler& as, Statement& statement) {
     }
     // Waiting x87 forms are fwait (0x9b) followed by the no-wait form.
     static const std::pair<std::string_view, std::string_view> wait_forms[] = {
+        {"feni", "fneni"}, {"fdisi", "fndisi"}, {"fsetpm", "fnsetpm"},
         {"fclex", "fnclex"}, {"finit", "fninit"}, {"fstcw", "fnstcw"},
         {"fstsw", "fnstsw"}, {"fstenv", "fnstenv"}, {"fsave", "fnsave"},
         {"fstenvs", "fnstenv"}, {"fstcww", "fnstcww"}, {"fstsww", "fnstsww"},
@@ -1789,6 +1810,10 @@ void X86Target::instruction(Assembler& as, Statement& statement) {
         }
     }
     instruction.mnemonic = mnemonic;
+    if (intel_syntax_ && mnemonic.starts_with('j')) {
+        auto probe = cursor;
+        if (consume_word(probe, "short") && !probe.at_end()) cursor = probe;
+    }
     if (intel_syntax_ && (mnemonic == "jmp" || mnemonic == "call") && consume_word(cursor, "far")) {
         consume_word(cursor, "ptr");
         instruction.mnemonic.insert(0, "l");

@@ -350,6 +350,8 @@ void integer(Table& t) {
     t.legacy("loop", {K::Rel8}, 0, Mp::One, P::None, 0xe2, -1, L::D);
     t.legacy("loope", {K::Rel8}, 0, Mp::One, P::None, 0xe1, -1, L::D);
     t.legacy("loopne", {K::Rel8}, 0, Mp::One, P::None, 0xe0, -1, L::D);
+    t.legacy("loopnz", {K::Rel8}, 0, Mp::One, P::None, 0xe0, -1, L::D);
+    t.legacy("loopz", {K::Rel8}, 0, Mp::One, P::None, 0xe1, -1, L::D);
     for (const auto size : wide_sizes) {
         const auto flags = size_flags(size) | (size == 64 ? f::long_mode : 0);
         t.legacy("lret", {}, size, Mp::One, P::None, 0xcb, -1, L::None, flags);
@@ -485,10 +487,19 @@ void integer(Table& t) {
 }
 
 void system_forms(Table& t) {
+    t.plain("rsm", Mp::M0F, P::None, 0xaa);
+    t.plain("int1", Mp::One, P::None, 0xf1);
+    t.plain("ud0", Mp::M0F, P::None, 0xff);
+    t.fixed("clzero", Mp::M0F, P::None, 0x01, 0xfc);
     for (const auto size : std::array<std::uint8_t, 3>{8, 16, 32}) {
         const auto acc = accumulator(size);
         const auto flags = size_flags(size);
         const auto wide = size != 8;
+        for (const auto& [name, imm, dx] : {std::tuple{std::string_view{"in"}, 0xe4, 0xec}, {"out", 0xe6, 0xee}}) {
+            const auto implicit = flags | f::att_only | f::default_size | f::long_default32;
+            t.legacy(name, {K::I8}, size, Mp::One, P::None, static_cast<std::uint8_t>(imm + wide), -1, L::None, implicit);
+            t.legacy(name, {K::Dx}, size, Mp::One, P::None, static_cast<std::uint8_t>(dx + wide), -1, L::None, implicit);
+        }
         t.legacy("in", {acc, K::I8}, size, Mp::One, P::None, 0xe4 + wide, -1, L::None, flags);
         t.legacy("in", {acc, K::Dx}, size, Mp::One, P::None, 0xec + wide, -1, L::None, flags);
         t.legacy("out", {K::I8, acc}, size, Mp::One, P::None, 0xe6 + wide, -1, L::None, flags);
@@ -556,9 +567,11 @@ void legacy_modes(Table& t) {
             t.legacy(name, {gpr(size), pointer}, size, one_byte ? Mp::One : Mp::M0F, P::None,
                      static_cast<std::uint8_t>(op), -1, L::RM, size_flags(size) | (one_byte ? f::legacy_mode : 0));
         }
+        t.legacy("ud0", {gpr(size), rm(size)}, size, Mp::M0F, P::None, 0xff, -1, L::RM, size_flags(size));
         t.legacy("ud1", {gpr(size), rm(size)}, size, Mp::M0F, P::None, 0xb9, -1, L::RM, size_flags(size));
-        t.legacy("ljmp", {pointer}, size, Mp::One, P::None, 0xff, 5, L::M, size_flags(size) | f::default_size);
-        t.legacy("lcall", {pointer}, size, Mp::One, P::None, 0xff, 3, L::M, size_flags(size) | f::default_size);
+        const auto far_flags = size_flags(size) | f::default_size | f::long_default32;
+        t.legacy("ljmp", {pointer}, size, Mp::One, P::None, 0xff, 5, L::M, far_flags);
+        t.legacy("lcall", {pointer}, size, Mp::One, P::None, 0xff, 3, L::M, far_flags);
         if (size == 64) continue;
         t.legacy("bound", {gpr(size), size == 16 ? K::M32 : K::M64}, size, Mp::One, P::None,
                  0x62, -1, L::RM, size_flags(size) | f::legacy_mode);
@@ -727,6 +740,9 @@ void x87(Table& t) {
     legacy("fnstsw", {K::M16}, 0xdd, 7, L::M);
     t.legacy("fnstsw", {K::Ax}, 0, Mp::One, P::None, 0xdf, 0xe0, L::None, f::fixed_modrm);
     bare("fnstsw", 0xdf, 0xe0);
+    bare("fneni", 0xdb, 0xe0);
+    bare("fndisi", 0xdb, 0xe1);
+    bare("fnsetpm", 0xdb, 0xe4);
     bare("fninit", 0xdb, 0xe3);
     bare("fnclex", 0xdb, 0xe2);
 }

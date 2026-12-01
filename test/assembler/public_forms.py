@@ -218,7 +218,26 @@ def x86():
     for name in ("vmovss", "vmovsd"):
         add(name, reg("xmm1"), reg("xmm2"), reg("xmm11"))
     add("vmovq", reg("xmm1"), reg("xmm10"))
-    compare("att", att + ["cs jnz 1f", "1:", "lock xchgq %r10,(%rax)"], triple)
+    compare(
+        "att",
+        att
+        + [
+            "cs jnz 1f",
+            "1:",
+            "lock xchgq %r10,(%rax)",
+            "inb $0x60",
+            "outl %dx",
+            "inw (%dx),%ax",
+            "outb %al,(%dx)",
+            "rsm",
+            "clzero",
+            "loopnz 1b",
+            "lcall *(%r13)",
+            "pclmulhqlqdq %xmm3,%xmm7",
+            "vpclmullqhqdq %xmm3,%xmm7,%xmm8",
+        ],
+        triple,
+    )
     compare("intel", intel + [".att_syntax prefix", "movq %rax,%rbx"], triple)
     gnu = shutil.which("x86_64-linux-gnu-as")
     if gnu:
@@ -239,6 +258,11 @@ def x86():
             "gnu-boot",
             [
                 ".code16",
+                "feni",
+                "fdisi",
+                "fsetpm",
+                "ud0 %eax,%ecx",
+                "int1",
                 "data32 push $0x123456",
                 "data32 call external",
                 "data32 jmp external",
@@ -251,6 +275,8 @@ def x86():
                 "ljmp 8,target",
                 "jmp far ptr [bx]",
                 "target: ret",
+                "call 0x1234",
+                "jmp short target",
                 ".code32",
                 "data16 jmp target",
                 "push fs",
@@ -259,6 +285,8 @@ def x86():
                 ".code64",
                 "pop gs",
                 "iret",
+                ".att_syntax",
+                "pcmpestril $3,%xmm4,%xmm1",
             ],
             triple,
             reference=[gnu],
