@@ -6194,7 +6194,8 @@ private:
 
     // The brace list of a compound literal of `type` that can initialize an
     // object of that type in place.
-    const Expr* literal_initializer(const Expr& expression, hir::TypeId type) {
+    const Expr* literal_initializer(const Expr& expression, hir::TypeId type,
+                                    hir::TypeId* resolved_type = nullptr) {
         const auto* literal = &expression;
         while (literal->kind == Expr::Kind::Parenthesized && literal->left)
             literal = literal->left.get();
@@ -6207,6 +6208,7 @@ private:
             !unqualified_representation_compatible(hir_, literal_type, type) ||
             hir::layout_size(hir_, literal_type, target_) != hir::layout_size(hir_, type, target_))
             return nullptr;
+        if (resolved_type) *resolved_type = literal_type;
         const auto* value = initializer::unbrace(*literal->left, hir_, literal_type).value;
         return !value || value == literal->left.get() ? literal->left.get() : nullptr;
     }
@@ -6221,7 +6223,8 @@ private:
         while (target->kind == Expr::Kind::Parenthesized && target->left) target = target->left.get();
         const auto type = designator_type(*target);
         if (!type) return std::nullopt;
-        const auto* initializer = literal_initializer(*expression.right, *type);
+        hir::TypeId literal_type;
+        const auto* initializer = literal_initializer(*expression.right, *type, &literal_type);
         const auto& object = hir_.type(*type);
         if (!initializer || object.is_volatile || object.is_const || object.is_atomic ||
             object.kind != hir::Type::Kind::Record) return std::nullopt;
@@ -6245,7 +6248,8 @@ private:
         // A single leading value can be streamed after the other entries
         // have been evaluated, provided those entries cannot change it.
         // Copy regions must be ordered and must not need to merge bits.
-        if (copies && (whole != plan.items.begin() || whole->replaced ||
+        if (copies && (hir_.type(literal_type).is_volatile || hir_.type(literal_type).is_atomic ||
+            whole != plan.items.begin() || whole->replaced ||
             std::ranges::any_of(whole->regions, [](const auto& region) {
                 return region.mask || region.count != 1;
             }) ||
@@ -6262,7 +6266,6 @@ private:
         const auto size = hir::layout_size(hir_, *type, target_);
         if (!size || *size == 0) return std::nullopt;
         const auto byte = *hir_.builtin(BuiltinType::U8);
-        const auto base = cast(designator->address, hir_.pointer_to(byte), expression.location);
         const auto alignment =
             designator->alignment ? designator->alignment : storage_alignment(hir_, *type, target_);
         std::optional<DesignatorAddress> source;
@@ -6287,7 +6290,6 @@ private:
             const bool same_base = from_offset && to_offset && from_offset->first == to_offset->first;
             backwards = same_base && order != UInt128{} && order < UInt128{source_size};
             if ((!distinct && !same_base) || hir_.type(source->type).is_volatile) {
-                const auto literal_type = hir_.unqualified(*type);
                 const auto temporary = compound_storage(literal_type, expression.right->location, false);
                 const auto address = slot_address(temporary, initializer->location);
                 const auto bytes = cast(address, hir_.pointer_to(byte), initializer->location);
@@ -6303,7 +6305,10 @@ private:
                     return std::optional<ValueId>{};
                 return value;
             }
+            for (auto& item : plan.items)
+                item.alignment = std::min(item.alignment, alignment);
         }
+        const auto base = cast(designator->address, hir_.pointer_to(byte), expression.location);
         if (reads) {
             if (!initialize_after_entries(base, byte, *size, alignment, plan, expression.location,
                                           source, backwards))
