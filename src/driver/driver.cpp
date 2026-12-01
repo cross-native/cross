@@ -2166,12 +2166,17 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 if (!source.empty() && link != source)
                     output.source_names.push_back({std::string(link), std::string(source), comdat});
             };
+            const auto source_spelling = [](const auto& entity) {
+                if (!entity.source_name_ordinal) return entity.source_name;
+                return entity.source_name + '.' + std::to_string(entity.source_name_ordinal);
+            };
             for (const auto& body : functions) {
                 const auto& function = hir_module.function(body.function);
                 const auto* original = &function;
                 while (original->clone_of) original = &hir_module.function(*original->clone_of);
-                if (original->source_name != original->link_symbol && !original->source_name.empty()) {
-                    const auto source = original->source_name + function.link_symbol.substr(original->link_symbol.size());
+                auto source = source_spelling(*original);
+                if (!source.empty() && source != original->link_symbol) {
+                    source += function.link_symbol.substr(original->link_symbol.size());
                     record(function.link_symbol, source, function.mergeable);
                     const auto cold = function.link_symbol + ".cold";
                     if (defines_label(body, cold)) record(cold, source + ".cold");
@@ -2184,16 +2189,18 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 }
             }
             for (const auto& function : hir_module.functions) {
-                if (!function.alias_target || function.link_symbol == function.source_name) continue;
+                if (!function.alias_target) continue;
+                const auto source = source_spelling(function);
+                if (function.link_symbol == source) continue;
                 const bool comdat = std::ranges::any_of(hir_module.functions, [&](const auto& candidate) {
                     return candidate.mergeable && candidate.link_symbol == *function.alias_target;
                 });
-                record(function.link_symbol, function.source_name, comdat);
+                record(function.link_symbol, source, comdat);
             }
             for (const auto& object : data_module.objects) {
                 const auto& entity = hir_module.object(object.source);
                 if (!entity.literal && (object.initializer != data::InitializerKind::Declaration || entity.alias_target))
-                    record(entity.link_symbol, entity.source_name);
+                    record(entity.link_symbol, source_spelling(entity));
             }
         }
         output.body = debug.finish(native::emit_module_assembly(codegen_module, std::move(functions),

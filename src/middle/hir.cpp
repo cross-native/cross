@@ -2828,10 +2828,8 @@ private:
     // each repeat takes the first free `.N` suffix, as C compilers number
     // repeated local statics.
     void number_repeated_local_names() {
-        if (!model_registry().find_mangling(options_.mangling) ||
-            !model_registry().find_mangling(options_.mangling)->local) {
-            return;
-        }
+        const auto* mangling = model_registry().find_mangling(options_.mangling);
+        const bool number_links = mangling && mangling->local;
         const auto ruled = [](const auto& entity, const auto* declaration, bool named) {
             return entity.linkage != Linkage::Global && !entity.weakref_target &&
                    declaration && !named;
@@ -2848,23 +2846,39 @@ private:
             return ruled(object, declaration, declaration &&
                 !decode_attribute_string(object_attribute(*declaration, "link_name")).empty());
         };
-        std::unordered_set<std::string> taken;
+        std::unordered_set<std::string> links, sources;
+        const auto reserve = [&](const auto& entity) {
+            if (number_links) links.insert(entity.link_symbol);
+            sources.insert(entity.source_name);
+        };
         for (const auto& function : module_.functions)
-            if (!function_ruled(function)) taken.insert(function.link_symbol);
+            if (!function_ruled(function)) reserve(function);
         for (const auto& object : module_.objects)
-            if (!object_ruled(object)) taken.insert(object.link_symbol);
-        for (const auto& label : module_.labels)
-            if (label.is_global) taken.insert(label.link_symbol);
-        const auto number = [&](std::string& symbol) {
-            auto name = symbol;
-            for (unsigned repeat = 1; !taken.insert(name).second; ++repeat)
-                name = symbol + '.' + std::to_string(repeat);
-            symbol = std::move(name);
+            if (!object_ruled(object)) reserve(object);
+        for (const auto& label : module_.labels) {
+            if (!label.is_global) continue;
+            if (number_links) links.insert(label.link_symbol);
+            sources.insert(label.qualified_name);
+        }
+        // The source key gets the same disambiguation an unmangled
+        // local link name would get in this compilation group.
+        const auto number = [](auto& names, const std::string& base) {
+            unsigned ordinal = 0;
+            auto name = base;
+            while (!names.insert(name).second) name = base + '.' + std::to_string(++ordinal);
+            return ordinal;
+        };
+        const auto number_entity = [&](auto& entity) {
+            entity.source_name_ordinal = number(sources, entity.source_name);
+            if (number_links) {
+                const auto ordinal = number(links, entity.link_symbol);
+                if (ordinal) entity.link_symbol += '.' + std::to_string(ordinal);
+            }
         };
         for (auto& function : module_.functions)
-            if (function_ruled(function)) number(function.link_symbol);
+            if (function_ruled(function)) number_entity(function);
         for (auto& object : module_.objects)
-            if (object_ruled(object)) number(object.link_symbol);
+            if (object_ruled(object)) number_entity(object);
     }
 
     void diagnose_symbol_collisions() {

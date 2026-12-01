@@ -238,6 +238,32 @@ run(linker, '-T', 'distinct-image.ld', 'combined.o', '-o', 'left=left.bin',
 assert (root / 'left.bin').read_bytes() == b'\x01'
 assert (root / 'right.bin').read_bytes() == b'\x02'
 
+for side, value in [('first', 3), ('second', 11)]:
+    write(f'numbered-{side}.x', f'''
+[[noinline]] static i32 repeated(in i32 n) {{ return n + {value}; }}
+global i32 numbered_{side}(in i32 n) {{ return repeated(n); }}
+''')
+write('numbered.ld', '''
+SECTIONS {
+    .first : { *(source("repeated")) }
+    .second : { *(source("repeated.1")) }
+}
+''')
+numbered = []
+for model in ('plain', 'itanium'):
+    run(cc, *cc_flags, *flags, '-fno-eval-calls', '-mmangling=' + model, '-c',
+        'numbered-first.x', 'numbered-second.x', '-o', 'numbered.o')
+    assert ('.cross.names' in read_elf('numbered.o')) == (model != 'plain')
+    run(linker, '--fatal-warnings', '-r', '-T', 'numbered.ld', 'numbered.o', '-o', 'numbered-r.o')
+    data = (root / 'numbered-r.o').read_bytes()
+    sections = read_elf('numbered-r.o')
+    parts = []
+    for name in ('.first', '.second'):
+        offset, size = sections[name][4:6]
+        parts.append(data[offset:offset + size])
+    numbered.append(parts)
+assert numbered[0] == numbered[1] and numbered[0][0] != numbered[0][1]
+
 prefix = {'mips': 'mips64-elf-', 'aarch64': 'aarch64-linux-gnu-', 'x86_64': 'x86_64-linux-gnu-'}[arch]
 system_as, system_ld = shutil.which(prefix + 'as'), shutil.which(prefix + 'ld')
 if system_as and system_ld:

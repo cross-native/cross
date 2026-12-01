@@ -265,6 +265,7 @@ struct Function {
     FunctionId id;
     SourceLocation location;
     std::string source_name;
+    unsigned source_name_ordinal{};
     std::string source_unit;
     // Command-line position of the source unit and, for a definition, its
     // ordinal among that unit's definitions; see label_stem.
@@ -347,6 +348,7 @@ struct Object {
     ObjectId id;
     SourceLocation location;
     std::string source_name;
+    unsigned source_name_ordinal{};
     std::string source_unit;
     // Command-line position of the source unit.
     std::uint32_t unit_index{};

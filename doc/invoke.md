@@ -171,6 +171,8 @@ definition's source name differs from its link name. The listing uses
 ordinary assembler directives. `-fno-emit-source-names` omits the table
 from either output. A definition without a record uses its link name
 as its source name, including definitions in C and older objects.
+Repeated local names within a compilation group use the same `.1`, `.2`,
+and later suffixes as unmangled link names.
 
 The `.cross.names` section is excluded from final images. In the object's
 byte order, each table starts with two 32-bit integers for version (1)
