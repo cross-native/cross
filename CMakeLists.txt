@@ -239,6 +239,7 @@ add_library(cross_middle
     src/middle/mir_memory.cpp
     src/middle/mir_memory_vectorize.cpp
     src/middle/mir_pass.cpp
+    src/middle/mir_fit_cache.cpp
     src/middle/mir_profile.cpp
     src/middle/mir_ranges.cpp
     src/middle/mir_transform.cpp

@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backend/native/call_interfaces.hpp"
+#include "middle/mir_fit_cache.hpp"
 
 #include "middle/data_ir.hpp"
 
@@ -77,6 +78,9 @@ void add(std::string& list, const std::string& item) {
 
 bool propagate_call_constants(mir::ManagedModule& managed, const hir::Module& module,
                               CallInterfaces* listing) {
+    auto observation = managed.fit_cache
+        ? mir::FitCache::Observation(*managed.fit_cache, "call-constants", managed, module)
+        : mir::FitCache::Observation{};
     if (!listing) return mir::propagate_constant_arguments(managed, module);
     std::vector<std::vector<mir::ValueId>> before;
     for (const auto& function : managed.functions) before.push_back(read_values(function));

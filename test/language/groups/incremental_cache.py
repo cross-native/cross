@@ -31,10 +31,13 @@ with tempfile.TemporaryDirectory(dir=work) as tmp:
             args.append(f"-fincremental-cache={cache}")
         stats = path / "stats"
         stats.write_text("")
+        fit_stats = path / "fit-stats"
+        fit_stats.write_text("")
         produced = subprocess.run(
             [*args, source.name, "-o", output], cwd=path, capture_output=True,
             text=True, env={**os.environ, "CROSS_INCREMENTAL_CACHE_STATS": str(stats),
-                           "CROSS_VERIFY_INCREMENTAL_CACHE": str(int(verify))})
+                           "CROSS_VERIFY_INCREMENTAL_CACHE": str(int(verify)),
+                           "CROSS_FIT_REUSE_STATS": str(fit_stats)})
         assert produced.returncode == 0, produced.stderr
         counts = [tuple(map(int, line.split())) for line in stats.read_text().splitlines()]
         assert all(checked == (hits if verify else 0) for hits, _, checked in counts)
@@ -68,6 +71,34 @@ with tempfile.TemporaryDirectory(dir=work) as tmp:
     _, counts = build(8, True, extra=fit)
     listed, listed_counts = build(8, True, extra=[*fit, "--print-call-interfaces", "--print-inlining"])
     assert listed_counts == counts and "inline-function\t" in listed[3], listed_counts
+
+    # The same caller MIR can read a different write summary. Keep the
+    # caller and source positions fixed while changing the noinline callee.
+    effects_source = """[[noinline, runtime_only]] static void handle(in u32 *p) { BODY }
+[[export]] global u32 entry(in u32 *p) {
+    u32 first = p[0];
+    handle(p);
+    return first + p[0];
+}
+[[export]] global u32 independent(in u32 value) { return value + 1u32; }
+"""
+    flags_for_fit = [*fit, "-fno-ipa-pure-const", "--print-call-interfaces", "--print-inlining"]
+
+    def disk_mir_hits():
+        rows = (path / "fit-stats").read_text().splitlines()
+        return sum(int(row.split()[12]) for row in rows if row.startswith("passes\t"))
+
+    previous = None
+    for callee in ("return;", "p[0] = 7u32;"):
+        source.write_text(effects_source.replace("BODY", callee.ljust(20)))
+        clean, _ = build(1, False, extra=flags_for_fit, assembly=True)
+        if previous is not None:
+            assert clean[0] != previous
+        previous = clean[0]
+        edited, _ = build(2, True, extra=flags_for_fit, assembly=True)
+        warm, _ = build(8, True, extra=flags_for_fit, assembly=True)
+        assert edited == warm == clean
+        assert disk_mir_hits() > 0
 
     # A different allocated clobber set invalidates the direct caller even
     # when its MIR, source coordinates and private interface stay the same.

@@ -207,8 +207,11 @@ literal pool it shares with its unit. The compiler checks each function's curren
 including its callees' allocated register summaries. Hits also supply
 stack usage and the allocated registers in call-interface reports. A
 missing, incompatible or unreadable entry triggers normal compilation.
-The largest savings come with the inlining budget, whose size trials
-can reuse the same function result.
+The inlining-budget fit reuses eligible per-function MIR pass groups
+within one compilation. With the cache enabled, whole-program MIPS ELF
+builds with shipped models can also reuse these MIR results across builds.
+The compiler checks the current MIR, type layout, profile, and group facts
+for each result. Group analyses run on the current bodies.
 The budget runs the same search with the cache enabled. Unbudgeted
 parallel rebuilds can take longer with the cache. Remove the directory
 between builds to reclaim its space.

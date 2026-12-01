@@ -847,6 +847,7 @@ const FunctionEffects* AccessAnalysis::callee_effects(const ManagedValue& call) 
         call.callee->value >= effects_->functions.size()) {
         return nullptr;
     }
+    hir::EntityReads::check_function(call.callee->value);
     const auto& effects = effects_->functions[call.callee->value];
     return effects.known ? &effects : nullptr;
 }
@@ -914,6 +915,7 @@ bool AccessAnalysis::call_writes(const ManagedValue& call, const MemoryAccess& a
     };
     if (effects->writes_other) {
         const bool named = at.base == MemoryAddress::Base::Object;
+        if (named && effects->other_objects) hir::EntityReads::check_object(at.id);
         if (named && effects->other_objects && effects_->named_objects[at.id]) {
             const auto& objects = *effects->other_objects;
             if (std::ranges::find(objects, hir::ObjectId{at.id}) != objects.end()) return true;

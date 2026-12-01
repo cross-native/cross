@@ -1,0 +1,137 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "middle/mir.hpp"
+
+#include <type_traits>
+
+namespace cross::mir {
+
+template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::ManagedFunction>
+void mir_fields(Archive& archive, T&& node) {
+    auto&& [interface_registers, inline_listing_estimate, source, location, result_type,
+        entry, parameters, slots, values, effects, blocks, body_labels, inline_sites,
+        debug_variables, debug_bindings] = node;
+    archive(interface_registers, inline_listing_estimate, source, location, result_type, entry,
+        parameters, slots, values, effects, blocks, body_labels, inline_sites, debug_variables,
+        debug_bindings);
+}
+template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::ManagedSlot>
+void mir_fields(Archive& archive, T&& node) {
+    auto&& [id, location, type, name, physical_location, is_volatile, address_taken,
+        live_on_return, minimum_alignment, source_parameter, declared, provides_storage,
+        distinct, result, rounded_alignment] = node;
+    archive(id, location, type, name, physical_location, is_volatile, address_taken,
+        live_on_return, minimum_alignment, source_parameter, declared, provides_storage,
+        distinct, result, rounded_alignment);
+}
+template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::ManagedValue>
+void mir_fields(Archive& archive, T&& node) {
+    auto&& [id, location, inline_site, type, kind, unary, binary, cast, intrinsic,
+        atomic, memory_order, failure_order, integer, integer_high, parameter_index,
+        parameter_byte_offset, parameter_address, parameter_memory, parameter_unused,
+        parameter_fields, variadic_state, slot, bit_field_region, partial_update_read,
+        lane_access, copy_out_read, callee, call_signature, label, object, patch_sink,
+        patch_initial_address, patch_id, is_volatile_access, must_tail, memory_alignment,
+        type_classes, access_record, access_offset, effect_input, effect_output,
+        instruction_form, operands, call_arguments, incoming, call_probe] = node;
+    archive(id, location, inline_site, type, kind, unary, binary, cast, intrinsic, atomic,
+        memory_order, failure_order, integer, integer_high, parameter_index,
+        parameter_byte_offset, parameter_address, parameter_memory, parameter_unused,
+        parameter_fields, variadic_state, slot, bit_field_region, partial_update_read,
+        lane_access, copy_out_read, callee, call_signature, label, object, patch_sink,
+        patch_initial_address, patch_id, is_volatile_access, must_tail, memory_alignment,
+        type_classes, access_record, access_offset, effect_input, effect_output,
+        instruction_form, operands, call_arguments, incoming, call_probe);
+}
+template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::ManagedEffect>
+void mir_fields(Archive& archive, T&& node) {
+    auto&& [id, location, kind, input, operation, incoming] = node;
+    archive(id, location, kind, input, operation, incoming);
+}
+template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::ManagedBlock>
+void mir_fields(Archive& archive, T&& node) {
+    auto&& [id, location, values, predecessors, terminator, effect, probes] = node;
+    archive(id, location, values, predecessors, terminator, effect, probes);
+}
+template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::ProbeOrigin>
+void mir_fields(Archive& archive, T&& node) {
+    auto&& [id, site, kind] = node;
+    archive(id, site, kind);
+}
+template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::ManagedTerminator>
+void mir_fields(Archive& archive, T&& node) {
+    auto&& [kind, location, value, successors, effect, inline_site, in_memory,
+        memory_alignment] = node;
+    archive(kind, location, value, successors, effect, inline_site, in_memory,
+        memory_alignment);
+}
+template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::ManagedLabel>
+void mir_fields(Archive& archive, T&& node) {
+    auto&& [label, block] = node;
+    archive(label, block);
+}
+template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::InlineSite>
+void mir_fields(Archive& archive, T&& node) {
+    auto&& [callee, location, parent, call_probe] = node;
+    archive(callee, location, parent, call_probe);
+}
+template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::DebugArgument>
+void mir_fields(Archive& archive, T&& node) {
+    auto&& [kind, value] = node;
+    archive(kind, value);
+}
+template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::DebugVariable>
+void mir_fields(Archive& archive, T&& node) {
+    auto&& [name, type, location, parameter, slot, inline_site, origin, fragment,
+        argument] = node;
+    archive(name, type, location, parameter, slot, inline_site, origin, fragment, argument);
+}
+template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::DebugBinding>
+void mir_fields(Archive& archive, T&& node) {
+    auto&& [variable, value, block, after, before] = node;
+    archive(variable, value, block, after, before);
+}
+template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::DebugFragment>
+void mir_fields(Archive& archive, T&& node) {
+    auto&& [variable, offset, extent] = node;
+    archive(variable, offset, extent);
+}
+template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::ManagedValue::BitFieldRegion>
+void mir_fields(Archive& archive, T&& node) {
+    auto&& [width, offset] = node;
+    archive(width, offset);
+}
+template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::ManagedValue::LaneAccess>
+void mir_fields(Archive& archive, T&& node) {
+    auto&& [index] = node;
+    archive(index);
+}
+template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::PhiIncoming>
+void mir_fields(Archive& archive, T&& node) {
+    auto&& [predecessor, value] = node;
+    archive(predecessor, value);
+}
+template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::CallArgument>
+void mir_fields(Archive& archive, T&& node) {
+    auto&& [value, cell, type, unnamed, in_memory, memory_alignment, native_piece_count]
+        = node;
+    archive(value, cell, type, unnamed, in_memory, memory_alignment, native_piece_count);
+}
+template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::EffectIncoming>
+void mir_fields(Archive& archive, T&& node) {
+    auto&& [predecessor, effect] = node;
+    archive(predecessor, effect);
+}
+template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::PatchSink>
+void mir_fields(Archive& archive, T&& node) {
+    auto&& [object, offset, representation, storage_bytes] = node;
+    archive(object, offset, representation, storage_bytes);
+}
+template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, data::AddressConstant>
+void mir_fields(Archive& archive, T&& node) {
+    auto&& [kind, object, function, label, addend] = node;
+    archive(kind, object, function, label, addend);
+}
+} // namespace cross::mir

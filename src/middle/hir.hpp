@@ -389,7 +389,17 @@ struct EntityReads {
     const std::set<std::uint32_t>& functions;
     const std::set<std::uint32_t>& objects;
     bool outside{};
+    const std::set<std::uint32_t>* labels{};
     static inline thread_local EntityReads* active{};
+    static void check_function(std::uint32_t id) {
+        if (active && !active->functions.contains(id)) active->outside = true;
+    }
+    static void check_object(std::uint32_t id) {
+        if (active && !active->objects.contains(id)) active->outside = true;
+    }
+    static void check_label(std::uint32_t id) {
+        if (active && active->labels && !active->labels->contains(id)) active->outside = true;
+    }
 };
 
 class Module {
@@ -452,17 +462,22 @@ public:
     [[nodiscard]] std::optional<DefinedRecords> defined_records(TypeId type,
                                                                 const TargetInfo& target) const;
     [[nodiscard]] const Function& function(FunctionId id) const {
-        if (auto* reads = EntityReads::active; reads && !reads->functions.contains(id.value))
-            reads->outside = true;
+        EntityReads::check_function(id.value);
         return functions.at(id.value);
     }
-    [[nodiscard]] Function& function(FunctionId id) { return functions.at(id.value); }
+    [[nodiscard]] Function& function(FunctionId id) {
+        EntityReads::check_function(id.value);
+        return functions.at(id.value);
+    }
     [[nodiscard]] const Function* function(const FunctionDecl& declaration) const;
     [[nodiscard]] const Object* object(const ObjectDecl& declaration) const;
     [[nodiscard]] const Object& object(ObjectId id) const {
-        if (auto* reads = EntityReads::active; reads && !reads->objects.contains(id.value))
-            reads->outside = true;
+        EntityReads::check_object(id.value);
         return objects.at(id.value);
+    }
+    [[nodiscard]] const Label& label(LabelId id) const {
+        EntityReads::check_label(id.value);
+        return labels.at(id.value);
     }
     [[nodiscard]] const Label* label(FunctionId function, NameUse name) const;
     [[nodiscard]] const Label* label(FunctionId function, const Statement& definition) const;

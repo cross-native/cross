@@ -3,6 +3,7 @@
 #pragma once
 
 #include "middle/mir_analysis.hpp"
+#include "middle/mir_fit_cache.hpp"
 
 #include <functional>
 #include <string_view>
@@ -80,7 +81,7 @@ public:
     [[nodiscard]] bool empty() const { return passes_.empty(); }
     [[nodiscard]] bool run(ManagedModule& module,
                            const PassObserver& observer = {},
-                           unsigned jobs = 1) const;
+                           unsigned jobs = 1, const FitCache::Passes* reuse = nullptr) const;
 
 private:
     struct Entry {

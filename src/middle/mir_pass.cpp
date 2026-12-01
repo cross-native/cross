@@ -84,7 +84,7 @@ void FunctionPassManager::add_serial(PassId id, FunctionPass pass) {
 }
 
 bool FunctionPassManager::run(ManagedModule& module,
-                              const PassObserver& observer, unsigned jobs) const {
+                              const PassObserver& observer, unsigned jobs, const FitCache::Passes* reuse) const {
     if (passes_.empty()) return false;
     std::atomic<bool> changed{};
     // Adjacent passes that share only read-only HIR can run as one job per
@@ -93,8 +93,7 @@ bool FunctionPassManager::run(ManagedModule& module,
         const bool serial = passes_[first].serial;
         auto last = first + 1;
         while (last < passes_.size() && passes_[last].serial == serial) ++last;
-        run_jobs(module.functions.size(), serial || observer ? 1 : jobs, [&](std::size_t index) {
-            auto& function = module.functions[index];
+        const auto run = [&](ManagedFunction& function) {
             FunctionAnalysisManager analyses(function);
             bool function_changed = false;
             for (auto at = first; at < last; ++at) {
@@ -109,8 +108,16 @@ bool FunctionPassManager::run(ManagedModule& module,
                 }
                 if (observer) observer(pass.id, function, result);
             }
-            if (function_changed) changed.store(true, std::memory_order_relaxed);
-        });
+            return function_changed;
+        };
+        if (reuse && !observer) {
+            if (reuse->cache.run(*reuse, module, jobs, serial, first, run))
+                changed.store(true, std::memory_order_relaxed);
+        } else {
+            run_jobs(module.functions.size(), serial || observer ? 1 : jobs, [&](std::size_t index) {
+                if (run(module.functions[index])) changed.store(true, std::memory_order_relaxed);
+            });
+        }
         first = last;
     }
     return changed.load(std::memory_order_relaxed);

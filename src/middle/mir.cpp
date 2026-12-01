@@ -10395,7 +10395,7 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
             label_targets.reserve(function.labels.size());
             for (const auto& label : function.labels) {
                 if (label.label.value < hir_module.labels.size() &&
-                    computed_goto_target(hir_module.labels[label.label.value]))
+                    computed_goto_target(hir_module.label(label.label)))
                     label_targets.push_back(label.block);
             }
             if (external_label_transfer(function, terminator, hir_module)) continue;
@@ -10425,7 +10425,7 @@ void narrow_indirect_branches(ManagedFunction& function,
     std::vector<bool> reachable(function.blocks.size());
     for (const auto& label : function.labels)
         reachable[label.block.value] =
-            computed_goto_target(hir_module.labels[label.label.value]);
+            computed_goto_target(hir_module.label(label.label));
     for (auto& block : function.blocks) {
         auto& terminator = block.terminator;
         if (terminator.kind != TerminatorKind::IndirectBranch) continue;
@@ -12726,7 +12726,7 @@ public:
         // is an ordinary one.
         const bool entered_by_address = std::any_of(
             function.labels.begin(), function.labels.end(), [&](const ManagedLabel& label) {
-                return computed_goto_target(hir_module.labels[label.label.value]);
+                return computed_goto_target(hir_module.label(label.label));
             });
         for (std::uint32_t index = 0; index < function.slots.size(); ++index) {
             candidates_[index] = !entered_by_address &&
@@ -31612,7 +31612,10 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 promote_scalar_slots(function, hir_context);
                 return PassResult::changed_values();
             });
-        (void)promotion.run(module, {}, options.jobs);
+        std::optional<FitCache::Passes> reuse;
+        if (module.fit_cache)
+            reuse.emplace(*module.fit_cache, hir_context, nullptr, "promotion", !data_module);
+        (void)promotion.run(module, {}, options.jobs, reuse ? &*reuse : nullptr);
     }
     std::optional<ConstantObjects> constant_objects;
     if (options.tree_ccp && data_module)
@@ -31744,9 +31747,14 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
 
     // What the calls of the group's functions may write and which pointers
     // they keep, for the memory passes of the pipeline.
-    const auto group_effects_table = options.ipa_modref
-        ? infer_group_effects(module, hir_context, subtarget.target(), options)
-        : GroupEffects{};
+    const auto group_effects_table = [&] {
+        if (!options.ipa_modref) return GroupEffects{};
+        auto observation = module.fit_cache
+            ? FitCache::Observation(*module.fit_cache, data_module ? "effects" : "cleanup-effects",
+                                    module, hir_context)
+            : FitCache::Observation{};
+        return infer_group_effects(module, hir_context, subtarget.target(), options);
+    }();
     const GroupEffects* group_effects = options.ipa_modref ? &group_effects_table : nullptr;
 
     const auto& hir_module = hir_context;
@@ -32496,7 +32504,10 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             });
     }
 
-    (void)pipeline.run(module, {}, options.jobs);
+    std::optional<FitCache::Passes> reuse;
+    if (module.fit_cache)
+        reuse.emplace(*module.fit_cache, hir_module, group_effects, "scalar", !data_module);
+    (void)pipeline.run(module, {}, options.jobs, reuse ? &*reuse : nullptr);
     if (preferred_vector_bits(subtarget, options, false, 8) >= 64) {
         run_jobs(module.functions.size(), options.jobs, [&](std::size_t index) {
             auto& function = module.functions[index];

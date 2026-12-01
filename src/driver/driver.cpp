@@ -34,6 +34,7 @@
 #include "middle/codegen_module.hpp"
 #include "middle/data_ir.hpp"
 #include "middle/mir.hpp"
+#include "middle/mir_fit_cache.hpp"
 #include "middle/mir_profile.hpp"
 #include "model/model.hpp"
 #include "target/backend.hpp"
@@ -2155,7 +2156,8 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     };
     const auto generate = [&](CompilationGroup& group, const Program& program, GroupAssembly& output,
                               Diagnostics& messages, std::vector<assembler::SymbolExtent>& sizes,
-                              std::vector<InlineBody>& bodies, mir::InlineBudgetUsage* usage = nullptr) {
+                              std::vector<InlineBody>& bodies, mir::InlineBudgetUsage* usage = nullptr,
+                              mir::FitCache* fit_cache = nullptr) {
         auto& hir_module = *group.hir;
         const auto& group_options = group.options;
         const auto* backend = target_backend_for(*target);
@@ -2163,6 +2165,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             hir_module.alias_cache_mutex = std::make_shared<std::recursive_mutex>();
         auto [data_module, raw_mir, managed_mir] = std::move(*group.lowered);
         group.lowered.reset();
+        managed_mir.fit_cache = fit_cache;
         for (auto& function : managed_mir.functions)
             function.interface_registers = backend->interface_registers();
         if (group_options.call_interfaces)
@@ -2182,9 +2185,12 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (group_options.verbose) {
             std::cerr << "cc: validating target ABI plans and managed legality\n";
         }
-        if (!backend->prepare_managed(
-                managed_mir, hir_module, *subtarget, group_options, messages)) {
-            return false;
+        {
+            auto observation = fit_cache
+                ? mir::FitCache::Observation(*fit_cache, "abi", managed_mir, hir_module)
+                : mir::FitCache::Observation{};
+            if (!backend->prepare_managed(
+                    managed_mir, hir_module, *subtarget, group_options, messages)) return false;
         }
         if (subtarget->target().round_overaligned_locals)
             mir::round_overaligned_slots(managed_mir, hir_module, *subtarget);
@@ -2343,6 +2349,8 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         };
         if (!opt.inline_group_growth || !*opt.inline_group_growth || !opt.inline_functions ||
             !target->integrated_assembler) return emit();
+        mir::FitCache fit_cache(opt, *subtarget, group.lowered->managed, group.lowered->data,
+                                sample_profile);
         // A full trial also records the listings the chosen one publishes.
         struct Observation {
             GroupAssembly assembly;
@@ -2392,8 +2400,9 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             std::ostringstream listing;
             trial.options.listing = &listing;
             Diagnostics pending(diagnostics, result.messages);
+            fit_cache.trial(budget);
             if (!generate(trial, group.program, result.assembly, pending, result.sizes, result.bodies,
-                          &result.usage))
+                          &result.usage, &fit_cache))
                 return std::nullopt;
             result.listing = std::move(listing).str();
             result.sections = trial.options.group_sections;
@@ -2486,11 +2495,16 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 options.ipa_cp_clone = false;
                 options.debug_info.reset();
                 if (options.jobs != 1) hir.alias_cache_mutex = std::make_shared<std::recursive_mutex>();
+                fit_cache.trial(*options.inline_group_growth, true);
+                module.fit_cache = &fit_cache;
                 mir::optimize_after_inlining(module, hir, *subtarget, options, quiet, &lowered.data);
                 if (sample_profile) mir::assign_discriminators(module, options.jobs);
-                if (quiet.errors() ||
-                    !backend->prepare_managed(module, hir, *subtarget, options, quiet))
-                    return std::nullopt;
+                {
+                    mir::FitCache::Observation observation(fit_cache, "abi", module, hir);
+                    if (quiet.errors() ||
+                        !backend->prepare_managed(module, hir, *subtarget, options, quiet))
+                        return std::nullopt;
+                }
                 if (target->round_overaligned_locals)
                     mir::round_overaligned_slots(module, hir, *subtarget);
                 native::DebugFiles files(options, unit_names.size() > 1, false);
@@ -2749,6 +2763,10 @@ int cc_main(int argc, char** argv) {
     int status;
     try {
         status = run_cc(argc, argv, diagnostics, options);
+    } catch (const mir::FitCacheVerificationFailure& failure) {
+        diagnostics.command_error("MIR cache verification failed for function " +
+                                  std::to_string(failure.function.value));
+        return 1;
     } catch (const native::CacheVerificationFailure& failure) {
         diagnostics.command_error("incremental cache verification failed for " + failure.function);
         return 1;

@@ -1088,7 +1088,7 @@ private:
             base_alignment = std::max(slot.minimum_alignment, static_cast<unsigned>(
                 hir::layout_alignment(module_, slot.type, target_).value_or(1)));
         } else if (address.base == MemoryAddress::Base::Object) {
-            const auto& object = module_.objects[address.id];
+            const auto& object = module_.object(hir::ObjectId{address.id});
             base_alignment = std::max(object.minimum_alignment, static_cast<unsigned>(
                 hir::layout_alignment(module_, object.type, target_).value_or(1)));
         } else {
