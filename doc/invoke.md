@@ -1025,14 +1025,16 @@ the TLS block as the thread pointer. Initial-exec loads and the psABI general-
 and local-dynamic resolver sequences relax to local-exec addressing. It accepts GNU ld's spelling of the options below,
 and runs no other program.
 
-**ELF thread-local storage.** With `-fPIC`, x86-64 and AArch64 use
-dynamic TLS descriptors. References to non-preemptible definitions bind
-locally. With `-fPIE`, definitions use local-exec and declarations of
-objects defined elsewhere use initial-exec. MIPS abicalls supports
-initial-exec for PIC and the same local-exec and initial-exec defaults
-for PIE. A supported explicit `[[tls_model("...")]]` selection takes
-precedence. Local-exec TLS requires an executable. Initial-exec in a
-shared library requires static TLS space from the loader. For an explicit
+**ELF thread-local storage.** With `-fPIC`, thread-local objects use
+initial-exec, which needs no call: a shared library then needs static TLS
+space from the loader, which glibc reserves for libraries loaded at startup
+and, in a small amount, for `dlopen`. With `-fPIE`, definitions use
+local-exec and declarations of objects defined elsewhere use initial-exec.
+An explicit `[[tls_model("global-dynamic")]]` or `local-dynamic` uses the
+TLS descriptors of x86-64 and AArch64, whose resolver the dynamic loader
+supplies; the compiler never selects them by itself, and MIPS has no
+dynamic models. A supported explicit `[[tls_model("...")]]` selection takes
+precedence. Local-exec TLS requires an executable. For an explicit
 local-dynamic access, provide a definition in the group or declare the
 symbol with non-default visibility.
 

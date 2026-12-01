@@ -89,7 +89,7 @@ def check_plt(path, interpreter, now=False):
 
 compile_unit("provider", """
 [[link_name("data_public")]] global i32 data_public = 8;
-[[thread_local, link_name("tls_public")]] global i32 tls_public = 12;
+[[thread_local, tls_model("global-dynamic"), link_name("tls_public")]] global i32 tls_public = 12;
 [[thread_local, link_name("tls_private")]] static i32 local = 4;
 [[link_name("identity"), abi("aapcs64")]] i32 identity(i32 x);
 [[link_name("answer"), abi("aapcs64")]] global i32 answer(i32 x) {

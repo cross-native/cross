@@ -9,19 +9,15 @@ namespace cross::native {
 
 enum class TlsModel { LocalExec, InitialExec, LocalDynamic, GlobalDynamic };
 
-inline bool binds_locally(const hir::Object& object, const CompilerOptions& options) {
-    return object.definition && (object.linkage != Linkage::Global ||
-        object.visibility != hir::SymbolVisibility::Default || !options.semantic_interposition);
-}
-
 inline TlsModel elf_tls_model(const hir::Object& object, const CompilerOptions& options) {
     if (object.tls_model == "local-exec") return TlsModel::LocalExec;
     if (object.tls_model == "initial-exec") return TlsModel::InitialExec;
     if (object.tls_model == "local-dynamic") return TlsModel::LocalDynamic;
     if (object.tls_model == "global-dynamic") return TlsModel::GlobalDynamic;
     if (options.pie) return object.definition ? TlsModel::LocalExec : TlsModel::InitialExec;
-    if (options.position_independent)
-        return binds_locally(object, options) ? TlsModel::LocalDynamic : TlsModel::GlobalDynamic;
+    // The dynamic models call a resolver that the loader supplies, so only
+    // an explicit selection uses them.
+    if (options.position_independent) return TlsModel::InitialExec;
     return object.definition && object.linkage != Linkage::Global ? TlsModel::LocalExec : TlsModel::InitialExec;
 }
 

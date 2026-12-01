@@ -67,7 +67,13 @@ mips = "mips-unknown-elf"
 for target in (x86, arm):
     build(target, "-fPIC", "models.x", target + ".o")
     pic = compile_unit(target, "-fPIC", "-S", "models.x", "-")
-    assert pic.lower().count("tlsdesc_call") >= 5, pic
+    # Only the explicit dynamic models call the loader's resolver.
+    ie = "@GOTTPOFF" if target == x86 else ":gottprel:"
+    for name in ("exported_tls", "private_tls", "remote_tls"):
+        assert any(ie in line and name in line for line in pic.splitlines()), pic
+    calls = [line for line in pic.splitlines() if "tlsdesc_call" in line.lower()]
+    assert calls and all("bound_tls" in line or "explicit_gd" in line or ".Lcross.tls." in line
+                         for line in calls), calls
     assert "__tls_get_addr" not in pic
     assert ".Lcross.tls." in pic
 
