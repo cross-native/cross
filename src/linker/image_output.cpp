@@ -86,6 +86,7 @@ struct Link::OutputState {
 
     Link& link;
     std::map<std::string, std::unique_ptr<Link>> scopes;
+    std::set<std::string_view> images;
     std::map<std::string, Rows> tables;
     std::map<std::string, std::uint64_t> labels;
     std::map<std::string, std::map<std::size_t, std::uint64_t>> indexed_labels;
@@ -346,16 +347,25 @@ struct Link::OutputState {
         if (scopes.contains(scope.name)) return fail(scope.location, "duplicate link '" + scope.name + "'");
         auto options = link.options_;
         options.inputs.clear();
+        bool has_inputs = false;
         for (const auto& input : link.options_.inputs) {
-            if (input.group == scope.name) options.inputs.push_back(input);
+            if (input.kind == Input::Kind::Format) {
+                options.inputs.push_back(input);
+            } else if (input.group == scope.name) {
+                options.inputs.push_back(input);
+                has_inputs = true;
+            }
         }
-        if (options.inputs.empty()) return fail(scope.location, "link '" + scope.name + "' has no inputs");
+        if (!has_inputs) return fail(scope.location, "link '" + scope.name + "' has no inputs");
         const auto parent = scope.location.file ? scope.location.file->path.parent_path() : std::filesystem::path{};
         options.script = parent / scope.layout;
         options.script_position = options.inputs.size();
         options.output.clear();
         options.image_outputs.clear();
+        options.link_maps.clear();
+        options.map.reset();
         options.executable_output = false;
+        if (scope.entry) options.entry = scope.entry;
         options.gc_sections |= scope.gc;
         for (const auto& root : scope.roots) {
             const auto found = tables.find(root);
@@ -372,8 +382,13 @@ struct Link::OutputState {
         child->scoped_ = true;
         for (const auto& name : scope.imports) {
             const auto found = scopes.find(name);
-            if (found == scopes.end()) return fail(scope.location, "unknown prior link '" + name + "'");
-            child->imports_.emplace_back(name, found->second.get());
+            if (found != scopes.end()) {
+                child->imports_.push_back({name, found->second.get(), {}});
+            } else if (images.contains(name)) {
+                child->imports_.push_back({name, &link, name});
+            } else {
+                return fail(scope.location, "unknown prior link or image '" + name + "'");
+            }
         }
         if (!child->run()) return false;
         scopes.emplace(scope.name, std::move(child));
@@ -545,8 +560,8 @@ std::optional<Link::Value> Link::evaluate_output(const script::Expression& expre
 bool Link::run_output_script(bool linked) {
     OutputState state(*this);
     std::map<std::string, std::vector<const std::filesystem::path*>> requested;
-    std::map<std::filesystem::path, std::string_view> destinations;
-    const auto reserve = [&](const std::filesystem::path& path, std::string_view name) {
+    std::map<std::filesystem::path, std::string> destinations;
+    const auto reserve = [&](const std::filesystem::path& path, const std::string& name) {
         std::error_code error;
         auto absolute = std::filesystem::absolute(path, error);
         if (error) absolute = path;
@@ -555,13 +570,11 @@ bool Link::run_output_script(bool linked) {
                                                             std::move(canonical), name);
         return inserted || it->second == name;
     };
-    if (options_.executable_output) reserve(options_.output, {});
-    for (const auto& [name, path] : options_.image_outputs) {
+    const auto claim = [&](const std::filesystem::path& path, const std::string& name) {
         if (!reserve(path, name)) {
             diagnostics_.command_error("several outputs use '" + path.string() + "'");
             return false;
         }
-        requested[name].push_back(&path);
         const auto same_file = [&](const std::filesystem::path& input) {
             std::error_code error;
             return !input.empty() && std::filesystem::equivalent(path, input, error);
@@ -579,13 +592,22 @@ bool Link::run_output_script(bool linked) {
             diagnostics_.command_error("input file is the same as output '" + path.string() + "'");
             return false;
         }
+        return true;
+    };
+    if (options_.executable_output) reserve(options_.output, {});
+    if (options_.map && *options_.map != "-" && !claim(*options_.map, "-Map")) return false;
+    for (const auto& [name, path] : options_.image_outputs) {
+        if (!claim(path, name)) return false;
+        requested[name].push_back(&path);
+    }
+    std::map<std::string, std::vector<const std::filesystem::path*>> maps;
+    for (const auto& [name, path] : options_.link_maps) {
+        if (path != "-" && !claim(path, "-Map " + name)) return false;
+        maps[name].push_back(&path);
     }
     std::set<std::string> declared;
     std::set<std::string_view> groups;
     for (const auto& command : script_.commands) {
-        if (const auto* scope = std::get_if<script::LinkScope>(&command)) {
-            groups.insert(scope->name);
-        }
         const std::string* name = nullptr;
         SourceLocation location;
         if (const auto* output = std::get_if<script::Output>(&command)) {
@@ -594,12 +616,16 @@ bool Link::run_output_script(bool linked) {
         } else if (const auto* image = std::get_if<script::Image>(&command); image && !image->end) {
             name = &image->name;
             location = image->location;
+        } else if (const auto* scope = std::get_if<script::LinkScope>(&command)) {
+            groups.insert(scope->name);
+            name = &scope->name;
+            location = scope->location;
         }
         if (name && !declared.insert(*name).second)
             return state.fail(location, "duplicate output '" + *name + "'");
     }
     for (const auto& input : options_.inputs) {
-        if (!groups.empty() && !groups.contains(input.group) && input.kind != Input::Kind::Format) {
+        if (!linked && !groups.empty() && !groups.contains(input.group) && input.kind != Input::Kind::Format) {
             diagnostics_.command_error("input '" + input.name + "' has no link scope");
             return false;
         }
@@ -609,9 +635,35 @@ bool Link::run_output_script(bool linked) {
         diagnostics_.command_error("unknown image '" + name + "' in -o");
         return false;
     }
+    for (const auto& [name, paths] : maps) {
+        if (groups.contains(name)) continue;
+        diagnostics_.command_error("unknown link scope '" + name + "' in -Map");
+        return false;
+    }
     for (const auto& command : script_.commands) {
         if (const auto* scope = std::get_if<script::LinkScope>(&command)) {
             if (!state.make_scope(*scope)) return false;
+            auto& child = *state.scopes.at(scope->name);
+            const auto safe = [&](const std::filesystem::path& path) {
+                for (const auto& file : child.files_) {
+                    std::error_code error;
+                    if (std::filesystem::equivalent(path, file->path, error))
+                        return state.fail(scope->location, "input file is the same as output '" + path.string() + "'");
+                }
+                return true;
+            };
+            if (const auto paths = requested.find(scope->name); paths != requested.end()) {
+                for (const auto* path : paths->second) {
+                    if (!safe(*path) || !child.write_executable(*path)) return false;
+                }
+            }
+            if (const auto paths = maps.find(scope->name); paths != maps.end()) {
+                for (const auto* path : paths->second) {
+                    if (*path != "-" && !safe(*path)) return false;
+                    child.write_map(*path);
+                    if (diagnostics_.errors()) return false;
+                }
+            }
         } else if (const auto* table = std::get_if<script::SymbolTable>(&command)) {
             if (!state.make_table(*table)) return false;
         } else if (const auto* output = std::get_if<script::Output>(&command)) {
@@ -620,7 +672,11 @@ bool Link::run_output_script(bool linked) {
                     if (!state.render(*output, *path)) return false;
                 }
             }
-        } else if (const auto* image = std::get_if<script::Image>(&command); image && !image->end) {
+        } else if (const auto* image = std::get_if<script::Image>(&command)) {
+            if (image->end) {
+                state.images.insert(image->name);
+                continue;
+            }
             if (const auto paths = requested.find(image->name); paths != requested.end()) {
                 for (const auto* path : paths->second) {
                     if (!write_sectioned_image(*path, *image)) return false;

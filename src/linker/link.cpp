@@ -580,7 +580,7 @@ void Link::require(const std::string& name, bool forced) {
     if (!target.defined()) reference(target, false, nullptr);
 }
 
-bool Link::read_inputs() {
+bool Link::read_inputs(const std::set<std::string_view>& scopes) {
     struct Request {
         Input input;
         // A file a script names, searched for as GNU ld does.
@@ -594,7 +594,13 @@ bool Link::read_inputs() {
     // The command line, with the main script's INPUT and GROUP files at the
     // script's position and each implicit script's files after it.
     std::vector<Request> requests;
-    for (const auto& input : options_.inputs) requests.push_back({input, std::nullopt});
+    std::size_t script_position = 0;
+    for (std::size_t index = 0; index < options_.inputs.size(); ++index) {
+        const auto& input = options_.inputs[index];
+        if (input.kind != Input::Kind::Format && scopes.contains(input.group)) continue;
+        requests.push_back({input, std::nullopt});
+        if (index < options_.script_position) ++script_position;
+    }
     // Only an implicit script's own directory is searched first (GNU ld).
     const auto script_inputs = [&](std::size_t first, std::size_t position, bool implicit) {
         std::vector<Request> named;
@@ -608,7 +614,7 @@ bool Link::read_inputs() {
         requests.insert(requests.begin() + static_cast<std::ptrdiff_t>(std::min(position, requests.size())),
                         named.begin(), named.end());
     };
-    script_inputs(0, options_.script_position, false);
+    script_inputs(0, script_position, false);
     std::vector<Loaded> loaded;
     bool ok = true;
     bool binary = false;
@@ -757,17 +763,17 @@ bool Link::read_inputs() {
     for (auto& item : loaded) {
         if (!open_input(item.input, std::move(item.bytes), item.path)) ok = false;
     }
-    for (const auto& [name, link] : imports_) {
+    for (const auto& [name, link, image] : imports_) {
         if (link->object_.machine != object_.machine || link->object_.elf64 != object_.elf64 ||
             link->object_.big_endian != object_.big_endian) {
-            diagnostics_.command_error("link '" + name + "' has incompatible symbol addresses");
+            diagnostics_.command_error("link '" + std::string(name) + "' has incompatible symbol addresses");
             return false;
         }
         auto file = std::make_unique<InputFile>();
         file->path = name;
         file->object = link->object_;
         std::uint32_t first_global = 0;
-        for (auto& entry : link->executable_symbols(link->emitted_sections(), first_global)) {
+        for (auto& entry : link->executable_symbols(link->emitted_sections(image), first_global, image)) {
             file->symbols.push_back({std::move(entry.name), entry.value, entry.size, entry.type,
                                      entry.binding, entry.other, entry.section});
         }
@@ -1273,12 +1279,22 @@ bool Link::run() {
     const bool has_layout = std::ranges::any_of(script_.commands, [](const auto& command) {
         return std::holds_alternative<script::Image>(command);
     });
-    const bool has_scopes = std::ranges::any_of(script_.commands, [](const auto& command) {
-        return std::holds_alternative<script::LinkScope>(command);
-    });
-    if (script_.images && (has_scopes || !has_layout)) {
-        if (scoped_ || has_layout || options_.relocatable || options_.binary_output || options_.executable_output) {
-            diagnostics_.command_error("an output script without image layout requires named -o outputs");
+    std::set<std::string_view> scopes;
+    for (const auto& command : script_.commands) {
+        if (const auto* scope = std::get_if<script::LinkScope>(&command)) scopes.insert(scope->name);
+    }
+    if (!options_.link_maps.empty() && scopes.empty()) {
+        diagnostics_.command_error("named -Map outputs require link scopes");
+        return false;
+    }
+    if (!scopes.empty() && (scoped_ || options_.relocatable || options_.binary_output)) {
+        diagnostics_.command_error("link scopes require a final ELF or image output script");
+        return false;
+    }
+    if (script_.images && !has_layout) {
+        if (scoped_ || options_.relocatable || options_.binary_output ||
+            options_.executable_output || options_.map) {
+            diagnostics_.command_error("an output script without image layout requires named outputs");
             return false;
         }
         return run_output_script(false);
@@ -1301,7 +1317,7 @@ bool Link::run() {
     for (const auto& name : script_.externs) require(name, true);
     if (options_.entry || script_.entry) require(options_.entry.value_or(script_.entry.value_or("")));
     for (const auto& name : script_references_) require(name);
-    if (!read_inputs()) return false;
+    if (!read_inputs(scopes)) return false;
     // A script with INSERT augments the default script instead of
     // replacing it.
     if (options_.pie && target_->relative_relocation() == 0) {
@@ -1460,13 +1476,13 @@ bool Link::run() {
     if (diagnostics_.errors() || !write_contents() ||
         (options_.fatal_warnings && diagnostics_.warnings())) return false;
     if (scoped_) return true;
-    if (!write_images()) return false;
+    if ((!scopes.empty() || !options_.image_outputs.empty()) && !run_output_script(true)) return false;
     if (options_.executable_output) {
         if (options_.binary_output) {
             if (!write_raw_image(options_.output, std::nullopt)) return false;
         } else if (!write_executable(options_.output)) return false;
     }
-    if (options_.map) write_map();
+    if (options_.map) write_map(*options_.map);
     return diagnostics_.errors() == 0 && write_export_list(exports) && write_stable_order();
 }
 

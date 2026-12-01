@@ -333,3 +333,40 @@ layout('early-address.ld', slots.replace('global first_word = .;', 'global first
 run(linker, '-T', 'early-address.ld', 'slots.o', '-o', 'slots=bad.bin', fail="section defining 'slot_entry' has not been placed")
 layout('noload-data.ld', 'image slots (.v = 0) { [[noload]] unusable { u8(1); }; }')
 run(linker, '-T', 'noload-data.ld', 'slots.o', '-o', 'slots=bad.bin', fail='data statements require a loadable section')
+
+layout('mixed.ld', '''
+image base [[format(binary)]] (.v = 0x4000, .p = 0) {
+    text { *(.text.entry .text.bridge) };
+    [[noload]] extra { *(.extra) };
+    global base_end = base.text.v + base.text.size;
+}
+link helper [[imports(base), gc_sections, entry(launch_addon)]] ("addon.ld");
+link worker [[gc_sections, entry("bridge")]] ("core.ld");
+symbols scoped [[from("base", "helper", "worker"), name("base_end", "launch_addon", "bridge"), sort(name)]];
+output mixed {
+    sections(base);
+    sections(helper);
+    u8(scoped.count);
+}
+''')
+run(linker, '-T', 'mixed.ld', '-e', 'launch', 'base=core.o', 'helper=addon.o', 'worker=core.o',
+    '-o', 'mixed-base.elf', '-o', 'helper=helper.elf', '-o', 'worker=worker.elf',
+    '-Map', 'helper=helper.map', '-Map=worker=worker.map', '-o', 'mixed=mixed.bin')
+assert data('mixed.bin') == data('raw.bin') + struct.pack(endian + 'I', 0x4004) + b'\x06'
+assert b'base.text\0' in data('mixed-base.elf') and b'launch_addon\0' not in data('mixed-base.elf')
+assert b'base.text\0' not in data('helper.elf') and b'launch_addon\0' in data('helper.elf')
+assert b'addon.o' in data('helper.map') and b'core.o' not in data('helper.map')
+assert b'core.o' in data('worker.map') and b'addon.o' not in data('worker.map')
+entry_size = 'I' if mips else 'Q'
+assert struct.unpack_from(endian + entry_size, data('helper.elf'), 24) == (0x4000,)
+assert struct.unpack_from(endian + entry_size, data('worker.elf'), 24) == (0x4000,)
+assert b'launch\0' not in data('worker.elf') and b'bridge\0' in data('worker.elf')
+run(linker, '-T', 'mixed.ld', 'base=core.o', 'helper=addon.o', 'worker=core.o', '-Map', 'helper=only.map')
+assert data('only.map') == data('helper.map')
+run(linker, '-T', 'compose.ld', 'core=core.o', 'addon=addon.o', '-o', 'core=core-scope.elf',
+    '-Map', 'addon=addon-scope.map')
+assert b'.program\0' in data('core-scope.elf') and b'.data' in data('addon-scope.map')
+run(linker, '-T', 'compose.ld', 'core=core.o', 'addon=addon.o', '-Map', 'missing=missing.map',
+    fail="unknown link scope 'missing' in -Map")
+run(linker, '-T', 'compose.ld', 'core=core.o', 'addon=addon.o', '-o', 'core=collision.elf',
+    '-Map', 'core=collision.elf', fail="several outputs use 'collision.elf'")

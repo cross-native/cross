@@ -146,6 +146,7 @@ struct Image {
 struct LinkScope {
     std::string name;
     std::string layout;
+    std::optional<std::string> entry;
     std::vector<std::string> imports;
     std::vector<std::string> roots;
     std::vector<std::pair<std::string, ExpressionPtr>> definitions;

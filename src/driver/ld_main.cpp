@@ -243,7 +243,16 @@ public:
             } else if (argument == "-M" || argument == "--print-map") {
                 options.map = "-";
             } else if ((value = take(argument, "-Map", "--Map"))) {
-                options.map = *value;
+                const auto equals = value->find('=');
+                if (equals == std::string::npos) {
+                    options.map = *value;
+                } else {
+                    if (equals == 0 || equals + 1 == value->size()) {
+                        diagnostics_.command_error("scope map expects NAME=FILE");
+                        return false;
+                    }
+                    options.link_maps.emplace_back(value->substr(0, equals), value->substr(equals + 1));
+                }
             } else if ((value = take(argument, "-Ttext", "--Ttext"))) {
                 if (!section_start(options, ".text", *value)) return false;
             } else if ((value = take(argument, "-Tdata", "--Tdata"))) {
@@ -327,7 +336,7 @@ public:
             }
             if (failed_) return false;
         }
-        options.executable_output = plain_output_ || options.image_outputs.empty();
+        options.executable_output = plain_output_ || (options.image_outputs.empty() && options.link_maps.empty());
         for (const auto& model : models_) {
             if (!model_registry().load_file(model, diagnostics_)) return false;
         }

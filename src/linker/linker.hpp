@@ -402,6 +402,7 @@ struct Options {
     std::function<const SourceFile*(const std::filesystem::path&, SourceManager&, Diagnostics&)> process_script;
     std::optional<std::string> entry;
     std::optional<std::filesystem::path> map;
+    std::vector<std::pair<std::string, std::filesystem::path>> link_maps;
     std::optional<std::filesystem::path> export_list;
     std::vector<std::string> undefined;
     // `--defsym NAME=EXPRESSION`, as script assignments.

@@ -167,7 +167,7 @@ public:
 
 private:
     // Inputs and symbols (link.cpp).
-    bool read_inputs();
+    bool read_inputs(const std::set<std::string_view>& scopes);
     bool open_input(const Input& input, std::vector<std::uint8_t> bytes, const std::string& path);
     std::optional<std::string> find_library(const std::string& name);
     std::optional<std::string> find_script_input(const script::ScriptInput& input);
@@ -288,13 +288,17 @@ private:
                                                      std::uint32_t& first_global,
                                                      std::optional<std::string_view> image = {});
     bool write_executable(const std::filesystem::path& path, const script::Image* image = nullptr);
-    bool write_images();
     bool run_output_script(bool linked);
     bool write_sectioned_image(const std::filesystem::path& path, const script::Image& image);
     bool read_input_symbols(const script::SymbolTable& table,
                             const std::function<void(const FileSymbol&, const InputSection*)>& add);
     void import_symbols(std::unique_ptr<InputFile> file);
-    std::vector<std::pair<std::string, Link*>> imports_;
+    struct Import {
+        std::string_view name;
+        Link* link;
+        std::optional<std::string_view> image;
+    };
+    std::vector<Import> imports_;
     bool scoped_{};
     struct OutputState;
     OutputState* output_state_{};
@@ -304,7 +308,7 @@ private:
     bool check_unplaced();
     bool write_relocatable();
     std::string map_expression(const script::Expression& expression);
-    void write_map();
+    void write_map(const std::filesystem::path& path);
     void relax_tls();
     void finish_tls();
     std::uint64_t entry_address();

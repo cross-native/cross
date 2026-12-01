@@ -162,11 +162,6 @@ std::uint64_t Link::entry_address() {
     return fallback;
 }
 
-bool Link::write_images() {
-    if (options_.image_outputs.empty()) return true;
-    return run_output_script(true);
-}
-
 bool Link::write_raw_image(const std::filesystem::path& path, std::optional<std::string_view> image) {
     std::vector<const OutputSection*> sections;
     for (const auto& step : steps_) {
@@ -360,7 +355,7 @@ bool Link::write_executable(const std::filesystem::path& path, const script::Ima
         if (output->nobits()) {
             section.size = output->size;
         } else {
-            section.data = image ? output->data : std::move(output->data);
+            section.data = (image || scoped_) ? output->data : std::move(output->data);
         }
         sections.push_back(std::move(section));
     }
@@ -536,7 +531,7 @@ std::string Link::map_expression(const script::Expression& expression) {
     return {};
 }
 
-void Link::write_map() {
+void Link::write_map(const std::filesystem::path& path) {
     std::ostringstream out;
     // Addresses take the target's width, as in GNU ld's map.
     const int width = object_.elf64 ? 16 : 8;
@@ -645,13 +640,13 @@ void Link::write_map() {
         }
     }
     const auto text = out.str();
-    if (*options_.map == "-") {
+    if (path == "-") {
         std::cout << text;
         return;
     }
-    std::ofstream file(*options_.map, std::ios::binary | std::ios::trunc);
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
     file << text;
-    if (!file) diagnostics_.command_error("cannot write '" + options_.map->string() + "'");
+    if (!file) diagnostics_.command_error("cannot write '" + path.string() + "'");
 }
 
 } // namespace cross::linker

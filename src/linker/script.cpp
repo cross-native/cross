@@ -1456,6 +1456,18 @@ private:
             do {
                 if (keyword("gc_sections")) {
                     scope.gc = true;
+                } else if (keyword("entry")) {
+                    if (scope.entry) {
+                        error(pos_, "duplicate link entry");
+                        return false;
+                    }
+                    if (!expect("(")) return false;
+                    scope.entry = symbol_name();
+                    if (!scope.entry || scope.entry->empty()) {
+                        error(pos_, "expected an entry symbol");
+                        return false;
+                    }
+                    if (!expect(")")) return false;
                 } else if (const bool imports = keyword("imports"); imports || keyword("roots")) {
                     auto& names = imports ? scope.imports : scope.roots;
                     if (!expect("(")) return false;

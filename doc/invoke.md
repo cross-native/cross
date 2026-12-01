@@ -999,7 +999,7 @@ and runs no other program.
 | `--gc-sections`, `--print-gc-sections` | Remove the sections that nothing reaches, and report each one removed. With `-r`, `-e` or `-u` must name a defined symbol, or `--gc-keep-exported` must be given. |
 | `--gc-keep-exported` | Keep the sections that define global symbols of default or protected visibility. |
 | `--eh-frame-hdr`, `--no-eh-frame-hdr` | Write, or do not write (the default), an `.eh_frame_hdr` search table and its `PT_GNU_EH_FRAME` header. |
-| `-Map FILE`, `-M` | Write a link map to FILE, or to standard output. It lists input patterns and script assignment expressions with the final symbol values. |
+| `-Map FILE`, `-M`, `-Map NAME=FILE` | Write a link map to FILE, to standard output, or to FILE for link scope NAME. It lists input patterns and script assignment expressions with the final symbol values. |
 | `--print-export-list=FILE` | Write the whole-program export list to FILE. |
 | `-m EMULATION`, `--oformat=FORMAT`, `-EB`, `-EL` | The output class and byte order instead of the first object's: the emulations `elf32btsmip`, `elf32ltsmip`, `elf32ebmip`, `elf32elmip`, `elf64btsmip`, `elf64ltsmip`, `aarch64linux`, `aarch64elf`, and `elf_x86_64`, or the formats `elf32-bigmips`, `elf32-littlemips`, `elf32-tradbigmips`, `elf32-tradlittlemips`, their `elf64-` counterparts, `elf64-littleaarch64`, and `elf64-x86-64`. |
 | `--oformat=binary`, `--oformat binary` | Write the final link as a raw image to the ordinary output file. The first byte is at the lowest load address of a nonempty, allocated section with loadable contents. Gaps read as zero. `NOLOAD`, `NOBITS`, and nonallocated sections contribute no bytes. |
@@ -1466,18 +1466,27 @@ output index {
   bytes. At the start of each BLOCK-row block it gives zero. The
   `suffix(BLOCK, LIMIT)` statement writes the rest of the truncated name.
 
-**Link scopes.** An output-only script can reuse existing GNU layouts.
-A declaration such as `link kernel ("kernel.ld");` links the
-`kernel=FILE` inputs using that layout in its own symbol namespace. Use
-`-L` to supply GNU script include search paths. `imports(OTHER, ...)`
-takes addresses from already linked scopes as `-R` would.
-`gc_sections` enables section GC in the scope and `roots(TABLE, ...)`
-uses the selected name records as `EXTERN` roots.
+**Link scopes.** `link NAME ("layout.ld");` links the `NAME=FILE` inputs
+using that GNU or image layout in a separate symbol namespace. A script
+can contain both images and scopes. The top-level images place inputs
+whose command-line groups do not name a scope. Use `-L` for the GNU
+`INCLUDE` search path.
+
+`[[imports(OTHER, ...)]]` takes addresses from earlier scopes or
+images as `-R` would. Top-level images share their own link and symbol
+namespace. `gc_sections` enables collection in the scope and
+`roots(TABLE, ...)` uses the selected records as `EXTERN` roots.
 `define(NAME, EXPR)` supplies a `--defsym` value after the layout.
-Scopes are linked in declaration order in the same invocation. They
-expose their placed sections and resolved symbols to subsequent output
-and symbol declarations. Use named `-o NAME=FILE` outputs with
-scope-based scripts.
+`entry(SYMBOL)` gives a scope its own entry and GC root, overriding `-e`
+and the layout's `ENTRY` for that scope. Quote the name when necessary.
+Without the attribute, the scope uses the normal `-e` and `ENTRY` rules.
+
+Scopes are linked in declaration order in the same invocation, exposing
+their sections and symbols to subsequent `output` and `symbols`
+declarations. `-o NAME=FILE` writes a scope's ELF and `-Map NAME=FILE`
+writes its map from the same link. Scope, image, and output names share a
+namespace. Plain `-o FILE` and `-Map FILE` select the top-level image link
+when the script has one.
 
 **GNU linker scripts.** The accepted commands are `SECTIONS`, `MEMORY` (with
 region attributes `R`, `W`, `X`, `A`, `I`, `L`, and `!`), `PHDRS`, `ENTRY`,

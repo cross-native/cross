@@ -484,7 +484,7 @@ bool Link::write_relocatable() {
         diagnostics_.command_error("cannot write '" + options_.output.string() + "'");
         return false;
     }
-    if (options_.map) write_map();
+    if (options_.map) write_map(*options_.map);
     return diagnostics_.errors() == 0;
 }
 
