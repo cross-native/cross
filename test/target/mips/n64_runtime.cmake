@@ -139,7 +139,10 @@ execute_process(
     OUTPUT_VARIABLE qemu_stdout
     ERROR_VARIABLE qemu_stderr
     TIMEOUT ${RUNTIME_TIMEOUT})
-if(NOT qemu_status EQUAL 0 OR NOT qemu_stdout MATCHES "(^|[\r\n])P[\r\n]")
+if(NOT DEFINED N64_EXPECTED)
+    set(N64_EXPECTED P)
+endif()
+if(NOT qemu_status EQUAL 0 OR NOT qemu_stdout MATCHES "(^|[\r\n])${N64_EXPECTED}[\r\n]")
     message(FATAL_ERROR
-        "${N64_QEMU_CPU} n64 execution did not report success (status ${qemu_status})\n${qemu_stdout}\n${qemu_stderr}")
+        "${N64_QEMU_CPU} n64 execution did not report ${N64_EXPECTED} (status ${qemu_status})\n${qemu_stdout}\n${qemu_stderr}")
 endif()

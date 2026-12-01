@@ -12774,27 +12774,55 @@ if(BUILD_TESTING)
             -P "${CMAKE_SOURCE_DIR}/test/middle/bounds_trap.cmake")
     set_tests_properties(cross_runtime_bounds_trap PROPERTIES
         LABELS "check.runtime;check.compile;arch.x86_64;arch.mips;backend.native;middle;feature.array;feature.array_bounds;opt.O0;opt.O2;opt.O3")
+    set(bounds_source ${CMAKE_SOURCE_DIR}/test/middle/bounds_trap.x)
+    set(bounds_loops_source ${CMAKE_SOURCE_DIR}/test/middle/bounds_trap_loops.x)
+    add_test(NAME cross_runtime_bounds_trap_loops
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DHOST_CXX=${CMAKE_CXX_COMPILER} -DSOURCE=${bounds_loops_source}
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-bounds-trap-loops
+            -P "${CMAKE_SOURCE_DIR}/test/middle/bounds_trap_loops.cmake")
+    set_tests_properties(cross_runtime_bounds_trap_loops PROPERTIES
+        LABELS "check.runtime;check.codegen;arch.x86_64;backend.native;middle;feature.array_bounds;opt.O0;opt.O2;opt.O3;opt.Os;opt.Oz")
     foreach(level O0 O2)
-        foreach(case bounds_ok bounds_past bounds_negative bounds_outer bounds_vla bounds_out bounds_inout)
-            if(case STREQUAL "bounds_ok")
-                set(bounds_expected P)
-            else()
-                set(bounds_expected T)
-            endif()
-            add_test(NAME cross_runtime_bounds_trap_mips_${case}_${level}
-                COMMAND "${CMAKE_COMMAND}"
-                    -DCC=$<TARGET_FILE:cross_cc>
-                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/bounds_trap.x
-                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
-                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-bounds-trap-mips-${case}-${level}
-                    -DEXPECTED=${bounds_expected}
-                    "-DCC_FLAGS=-${level};-fbounds-trap;-DCASE=${case}"
-                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
-            set_tests_properties(cross_runtime_bounds_trap_mips_${case}_${level} PROPERTIES
-                LABELS "check.runtime;arch.mips;backend.native;middle;feature.array;feature.array_bounds;opt.${level}"
-                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        foreach(abi o32 x32 eabi32 n64)
+            foreach(endian big little)
+                foreach(case bounds_ok bounds_past bounds_negative bounds_member
+                             bounds_inner bounds_outer bounds_write bounds_one_past
+                             bounds_vla bounds_out bounds_inout loops_ok loops_forward
+                             loops_backward loops_strided loops_wrapping loops_nested loops_early)
+                    if(case MATCHES "^loops_")
+                        set(source ${bounds_loops_source})
+                    else()
+                        set(source ${bounds_source})
+                    endif()
+                    if(case MATCHES "_ok$")
+                        set(expected P)
+                    else()
+                        set(expected T)
+                    endif()
+                    set(name cross_runtime_bounds_trap_mips_${abi}_${endian}_${case}_${level})
+                    add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc> -DSTARTUP_AS=$<TARGET_FILE:cross_as>
+                        -DSOURCE=${source} -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                        -DEXPECTED=${expected} -DCASE=${case} -DLEVEL=${level}
+                        -DABI=${abi} -DENDIAN=${endian}
+                        -P "${CMAKE_SOURCE_DIR}/test/middle/bounds_trap_mips.cmake")
+                    set_tests_properties(${name} PROPERTIES
+                        LABELS "check.runtime;arch.mips;backend.native;middle;feature.array_bounds;profile.${abi};endian.${endian};opt.${level}"
+                        SKIP_REGULAR_EXPRESSION "skipping MIPS")
+                endforeach()
+            endforeach()
         endforeach()
     endforeach()
+    add_test(NAME cross_runtime_bounds_trap_aarch64
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+            -DSOURCE=${bounds_loops_source} "-DFLAGS=-fbounds-trap -DCASE=loops_ok -Dtest_entry=test_main"
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-bounds-trap-aarch64
+            -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+    set_tests_properties(cross_runtime_bounds_trap_aarch64 PROPERTIES
+        LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.array_bounds;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping: qemu-system-aarch64")
     # Profile floating environments: speculation, evaluation, and traps.
     set(floating_environment ${CMAKE_SOURCE_DIR}/test/middle/floating_environment)
     add_test(NAME cross_floating_environment_speculation

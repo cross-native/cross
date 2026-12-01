@@ -155,8 +155,11 @@ foreach(endian IN LISTS MIPS_ENDIANS)
                 -march=mips3 ${STARTUP_AS_FLAGS} "${STARTUP}" -o "${out}.start.o"
                 RESULT_VARIABLE s)
         else()
+            if(NOT DEFINED STARTUP_CPU)
+                set(STARTUP_CPU mips3)
+            endif()
             execute_process(COMMAND "${LLVM_MC}" --filetype=obj --triple=${arch}-unknown-elf
-                --mcpu=mips3 --mattr=+noabicalls,-fp64 "${STARTUP}" -o "${out}.start.o"
+                --mcpu=${STARTUP_CPU} --mattr=+noabicalls,-fp64 "${STARTUP}" -o "${out}.start.o"
                 RESULT_VARIABLE s)
         endif()
         if(NOT s EQUAL 0)
