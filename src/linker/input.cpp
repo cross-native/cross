@@ -53,6 +53,68 @@ private:
     bool big_;
 };
 
+bool read_source_names(InputFile& file, const InputSection& section, std::uint32_t absolute_relocation) {
+    if (section.type != elf::sht_progbits || section.flags != elf::shf_exclude) return false;
+    const unsigned width = file.object.elf64 ? 8 : 4;
+    const Reader table(section.data, file.object.big_endian);
+    std::map<std::uint64_t, const assembler::Relocation*> references;
+    for (const auto& relocation : section.relocations)
+        if (!references.emplace(relocation.offset, &relocation).second) return false;
+    // A system assembler can use a section and addend for any local
+    // reference. Same-address symbols are distinguished by their spelling.
+    using Location = std::tuple<std::uint32_t, std::uint64_t, std::string_view>;
+    std::multimap<Location, FileSymbol*> definitions;
+    for (auto& symbol : file.symbols)
+        if (symbol.named_definition())
+            definitions.emplace(Location{symbol.shndx, symbol.value, symbol.name}, &symbol);
+    const auto string_at = [&](std::uint64_t& at) -> std::string_view {
+        if (at >= section.data.size()) return {};
+        const auto* start = reinterpret_cast<const char*>(section.data.data() + at);
+        const auto limit = static_cast<std::size_t>(section.data.size() - at);
+        const auto length = strnlen(start, limit);
+        if (length == limit) return {};
+        at += length + 1;
+        return {start, length};
+    };
+    for (std::uint64_t at = 0; at < section.data.size();) {
+        if (!table.contains(at, 8) || table.u32(at) != 1) return false;
+        const auto count = table.u32(at + 4);
+        at += 8;
+        for (std::uint64_t index = 0; index < count; ++index) {
+            if (!table.contains(at, width)) return false;
+            const auto found = references.find(at);
+            if (found == references.end()) return false;
+            const auto& relocation = *found->second;
+            const auto addend = section.rela ? static_cast<std::uint64_t>(relocation.addend)
+                                             : table.integer(at, width);
+            at += width;
+            const auto link = string_at(at);
+            const auto source = string_at(at);
+            if (link.empty() || source.empty()) return false;
+            at = (at + width - 1) / width * width;
+            if (at > section.data.size()) return false;
+            // A partial link may have discarded the definition.
+            if (relocation.type == 0) continue;
+            if (relocation.type != absolute_relocation || relocation.symbol.value >= file.symbols.size())
+                return false;
+            auto& reference = file.symbols[relocation.symbol.value];
+            if (!reference.shndx || reference.shndx >= file.sections.size() ||
+                !file.sections[reference.shndx]) continue;
+            auto value = reference.value + addend;
+            if (width == 4) value = static_cast<std::uint32_t>(value);
+            FileSymbol* symbol = &reference;
+            if (!reference.named_definition() || reference.name != link || reference.value != value) {
+                const auto [first, last] = definitions.equal_range(Location{reference.shndx, value, link});
+                if (first == last || std::next(first) != last) continue;
+                symbol = first->second;
+            }
+            if (!symbol->source_name.empty() && symbol->source_name != source) return false;
+            if (source != link) symbol->source_name = source;
+        }
+    }
+    return true;
+}
+
 // Assemblers collect records from multiple text sections in a single
 // .eh_frame or .pdr. The relocation on the initial PC identifies the code
 // even when section names repeat and the records use REL addends.
@@ -537,34 +599,6 @@ std::unique_ptr<InputFile> read_object(std::span<const std::uint8_t> bytes, std:
         }
     }
 
-    bool named_sources = false;
-    for (const auto& header : headers) {
-        if (section_name(header) != assembler::source_names_section) continue;
-        if (named_sources || !symtab || header.link != *symtab || header.type != elf::sht_progbits ||
-            header.flags != elf::shf_exclude || header.size < 8 || in.u32(header.offset) != 1) {
-            return fail("invalid .cross.names header");
-        }
-        named_sources = true;
-        const auto records = in.u32(header.offset + 4);
-        const auto strings = 8 + records * 8;
-        if (strings >= header.size) return fail("invalid .cross.names bounds");
-        for (std::uint64_t i = 0; i < records; ++i) {
-            const auto record = header.offset + 8 + i * 8;
-            const auto symbol = in.u32(record);
-            const auto offset = strings + in.u32(record + 4);
-            if (!symbol || symbol >= file->symbols.size() || offset >= header.size)
-                return fail("invalid .cross.names record");
-            auto& entry = file->symbols[symbol];
-            if (!entry.source_name.empty() || entry.type == elf::stt_section || entry.shndx == 0)
-                return fail("invalid .cross.names symbol");
-            const auto* begin = reinterpret_cast<const char*>(bytes.data() + header.offset + offset);
-            const auto limit = static_cast<std::size_t>(header.size - offset);
-            const auto length = strnlen(begin, limit);
-            if (length == 0 || length == limit) return fail("invalid .cross.names string");
-            entry.source_name.assign(begin, length);
-        }
-    }
-
     // Sections.
     file->sections.resize(count);
     for (std::uint64_t index = 1; index < count; ++index) {
@@ -609,7 +643,8 @@ std::unique_ptr<InputFile> read_object(std::span<const std::uint8_t> bytes, std:
         const bool block_profile = (name == sample::block_profile_section ||
                                     name == sample::probe_identity_section) && header.flags == elf::shf_exclude &&
                                    block_profiles != BlockProfiles::Ignore;
-        if ((header.flags & elf::shf_exclude) != 0 && name != ".cross.groups" && !block_profile) continue;
+        if ((header.flags & elf::shf_exclude) != 0 && name != ".cross.groups" &&
+            name != ".cross.names" && !block_profile) continue;
         auto section = std::make_unique<InputSection>();
         section->file = file.get();
         section->name = std::move(name);
@@ -647,12 +682,6 @@ std::unique_ptr<InputFile> read_object(std::span<const std::uint8_t> bytes, std:
                 file->sections[section]->group = static_cast<std::uint32_t>(index);
             }
         }
-    }
-
-    for (const auto& symbol : file->symbols) {
-        if (symbol.source_name.empty() || symbol.shndx >= file->sections.size()) continue;
-        if (auto* section = file->sections[symbol.shndx].get())
-            section->source_names.push_back(symbol.source_name);
     }
 
     // Relocations.
@@ -699,6 +728,16 @@ std::unique_ptr<InputFile> read_object(std::span<const std::uint8_t> bytes, std:
             relocation.symbol = assembler::SymbolId{static_cast<std::uint32_t>(symbol)};
             target->relocations.push_back(relocation);
         }
+    }
+    for (auto& section : file->sections) {
+        if (!section || section->name != ".cross.names") continue;
+        if (!read_source_names(*file, *section, absolute_relocation)) return fail("invalid .cross.names table");
+        section.reset();
+    }
+    for (const auto& symbol : file->symbols) {
+        if (!symbol.named_definition() || symbol.shndx >= file->sections.size()) continue;
+        if (auto* section = file->sections[symbol.shndx].get())
+            section->source_names.emplace_back(symbol.source());
     }
     if (block_profiles == BlockProfiles::Read) {
         bool found = false;

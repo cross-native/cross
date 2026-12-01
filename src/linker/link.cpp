@@ -463,9 +463,9 @@ bool Link::require_archive_sources(const Archive& archive) {
                                 target_->absolute_relocation(), diagnostics_);
         if (!file) return false;
         for (const auto& entry : file->symbols) {
-            if (entry.shndx == 0 || entry.binding == elf::stb_local || entry.source_name.empty()) continue;
+            if (!entry.named_definition() || entry.binding == elf::stb_local) continue;
             if (std::ranges::any_of(script_.extern_selectors, [&](const auto& selector) {
-                return selector.source && script::glob_match(selector.pattern, entry.source_name);
+                return selector.source && script::glob_match(selector.pattern, entry.source());
             })) requested.insert(entry.name);
         }
     }
@@ -479,10 +479,10 @@ void Link::resolve_externs() {
         if (selector.source) {
             for (const auto& file : files_) {
                 for (const auto& entry : file->symbols) {
-                    if (entry.source_name.empty() || !script::glob_match(selector.pattern, entry.source_name))
+                    if (!entry.named_definition() || !script::glob_match(selector.pattern, entry.source()))
                         continue;
                     if (entry.global) {
-                        if (!entry.global->defined() || entry.global->source_name != entry.source_name) continue;
+                        if (!entry.global->defined() || entry.global->source() != entry.source()) continue;
                         script_.externs.push_back(entry.name);
                         entry.global->forced_undefined = true;
                     } else if (entry.shndx < file->sections.size()) {
@@ -886,7 +886,7 @@ void Link::allocate_commons() {
         section->size = (section->size + alignment - 1) / alignment * alignment;
         entry.kind = Symbol::Kind::Defined;
         entry.section = section;
-        if (!entry.source_name.empty()) section->source_names.push_back(entry.source_name);
+        section->source_names.emplace_back(entry.source());
         entry.value = section->size;
         section->size += entry.size;
     }

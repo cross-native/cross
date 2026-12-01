@@ -7,9 +7,9 @@
 # put the hot loop on the sets of code that runs elsewhere in the output
 # section and none for two ways, call targets of the profile, sections named
 # by file where their names repeat, the same layout with the order that
-# --print-section-order writes included by GNU ld and by the Cross ld (which
-# reads that file as empty while it writes it), deterministic output, both
-# byte orders, and diagnostics.
+# --print-section-order writes included by Cross ld (which reads that file
+# as empty while it writes it), equivalence with GNU section selectors,
+# deterministic output, both byte orders, and diagnostics.
 
 cmake_minimum_required(VERSION 3.20)
 
@@ -26,6 +26,23 @@ function(expect_file label path text)
     if(NOT contents STREQUAL text)
         message(FATAL_ERROR "${label}: ${path} is\n${contents}\nexpected\n${text}")
     endif()
+endfunction()
+
+# These fixtures pair each function with .text.FUNCTION unless listed below.
+# Give GNU ld the equivalent literal selectors for independent layout checks.
+function(gnu_order_script script fragment output)
+    file(READ "${fragment}" contents)
+    foreach(pair IN LISTS ARGN)
+        string(REPLACE "=" ";" fields "${pair}")
+        list(GET fields 0 name)
+        list(GET fields 1 section)
+        string(REPLACE "source(\"${name}\")" "${section}" contents "${contents}")
+    endforeach()
+    string(REGEX REPLACE [[source\("([^"]+)"\)]] [[.text.\1]] contents "${contents}")
+    file(WRITE "${output}.order" "${contents}")
+    file(READ "${script}" contents)
+    string(REPLACE "INCLUDE ${fragment}" "INCLUDE ${output}.order" contents "${contents}")
+    file(WRITE "${output}" "${contents}")
 endfunction()
 
 function(expect_symbols label image)
@@ -70,7 +87,7 @@ foreach(endian big little)
         endif()
         run_checked("${cpu} ${endian}" ${link} ${profile} ${march} --print-section-order=${out}/${cpu}.order
                     -o "${out}/${cpu}.elf")
-        expect_file("${cpu} ${endian}" "${out}/${cpu}.order" "${header}${score}*(.text.main)\n*(.text.hot_a)\n")
+        expect_file("${cpu} ${endian}" "${out}/${cpu}.order" "${header}${score}*(source(\"main\"))\n*(source(\"hot_a\"))\n")
         expect_symbols("${cpu} ${endian}" "${out}/${cpu}.elf" main=80001000 hot_a=80001020)
     endforeach()
     # Direct mapped, hot_a would share sets 0-3 with vec_handler: cold_c
@@ -78,7 +95,7 @@ foreach(endian big little)
     run_checked("direct ${endian}" ${link} ${profile} -march=tiny-direct ${model}
                 --print-section-order=${out}/direct.order -o "${out}/direct.elf")
     expect_file("direct ${endian}" "${out}/direct.order"
-                "${header}${zero}*(.text.cold_c)\n*(.text.main)\n*(.text.hot_a)\n")
+                "${header}${zero}*(source(\"cold_c\"))\n*(source(\"main\"))\n*(source(\"hot_a\"))\n")
     expect_symbols("direct ${endian}" "${out}/direct.elf" cold_c=80001000 main=80001080 hot_a=800010a0
                    cold_a=80001100 vec_handler=80001200)
 
@@ -131,7 +148,7 @@ foreach(endian big little)
                     ${profile} -march=tiny-direct ${model} --print-section-order=${out}/blocks.order
                     -o "${out}/blocks.elf")
         expect_file("block order ${block_object}" "${out}/blocks.order"
-                    "${header}/* cache interference score = 125 */\n*(.text.cold_c)\n*(.text.main)\n*(.text.hot_a)\n")
+                    "${header}/* cache interference score = 125 */\n*(source(\"cold_c\"))\n*(source(\"main\"))\n*(source(\"hot_a\"))\n")
         expect_symbols("block placement ${block_object}" "${out}/blocks.elf" main=80001080 hot_a=800010a0)
         run_checked("Cross final sections ${endian}" "${LLVM_READELF}" -SW "${out}/blocks.elf")
         if(run_stdout MATCHES "debug_cross_block_profile")
@@ -161,14 +178,15 @@ foreach(endian big little)
                     -march=tiny-direct ${model} --print-section-order=${out}/include.order
                     -o "${out}/include.elf")
         expect_file("include ${pass} ${endian}" "${out}/include.order"
-                    "/* .text: include.ld:5 */\n${zero}*(.text.cold_c)\n*(.text.main)\n*(.text.hot_a)\n")
+                    "/* .text: include.ld:5 */\n${zero}*(source(\"cold_c\"))\n*(source(\"main\"))\n*(source(\"hot_a\"))\n")
         expect_symbols("include ${pass} ${endian}" "${out}/include.elf" main=80001080 hot_a=800010a0)
     endforeach()
-    # Both linkers lay out the script with the order included alike.
+    # The generated source selectors give the same layout as GNU section selectors.
     run_checked("included ${endian}" "${LD}" -T "${out}/include.ld" "${out}/loop.o" -o "${out}/included.elf")
     expect_symbols("included ${endian}" "${out}/included.elf" cold_c=80001000 main=80001080 hot_a=800010a0)
     if(GNU_LD)
-        run_checked("GNU ld ${endian}" "${GNU_LD}" ${gnu_endian} -T "${out}/include.ld" "${out}/loop.o"
+        gnu_order_script("${out}/include.ld" "${out}/include.order" "${out}/include-gnu.ld")
+        run_checked("GNU ld ${endian}" "${GNU_LD}" ${gnu_endian} -T "${out}/include-gnu.ld" "${out}/loop.o"
                     -o "${out}/included-gnu.elf")
         same_as_gnu("included ${endian}" "${out}/included.elf" "${out}/included-gnu.elf")
     endif()
@@ -186,10 +204,10 @@ foreach(name chain targets)
                 --sample-profile=${sources}/cache_order_${name}.prof --print-section-order=${out}/${name}.order
                 -o "${out}/${name}.elf")
 endforeach()
-set(tail "*(.text.a)\n*(.text.b)\n*(.text.c)\n${out}/chain.o(.text.helper)\n*(.text.other)\n${out}/other.o(.text.helper)\n")
+set(tail "*(source(\"a\"))\n*(source(\"b\"))\n*(source(\"c\"))\n${out}/chain.o(source(\"helper\"))\n*(source(\"other\"))\n${out}/other.o(source(\"helper\"))\n")
 set(header "/* .text: <default script>:7 */\n")
-expect_file("chain" "${out}/chain.order" "${header}*(.text.cb)\n*(.text.main)\n*(.text.disp)\n${tail}")
-expect_file("targets" "${out}/targets.order" "${header}*(.text.main)\n*(.text.disp)\n*(.text.cb)\n${tail}")
+expect_file("chain" "${out}/chain.order" "${header}*(source(\"cb\"))\n*(source(\"main\"))\n*(source(\"disp\"))\n${tail}")
+expect_file("targets" "${out}/targets.order" "${header}*(source(\"main\"))\n*(source(\"disp\"))\n*(source(\"cb\"))\n${tail}")
 
 set(out "${OUTPUT}/placement")
 file(MAKE_DIRECTORY "${out}")
@@ -262,7 +280,18 @@ run_checked("adjacent descriptions included" "${LD}" -T "${out}/adjacent.ld" "${
             -o "${out}/adjacent-included.elf")
 same_as_gnu("adjacent descriptions included" "${out}/adjacent.elf" "${out}/adjacent-included.elf")
 if(GNU_LD)
-    run_checked("adjacent descriptions GNU ld" "${GNU_LD}" -EB -T "${out}/adjacent.ld" "${out}/placement.o"
+    set(gnu_names first=.text.shift.first second=.text.shift.second outside=.outside)
+    foreach(name root middle bystander leaf)
+        list(APPEND gnu_names "${name}=.text.depth.${name}")
+    endforeach()
+    foreach(rank RANGE 1 7)
+        list(APPEND gnu_names "depth_space${rank}=.text.depth.space${rank}")
+    endforeach()
+    foreach(rank RANGE 1 4)
+        list(APPEND gnu_names "shift_space${rank}=.text.shift.space${rank}")
+    endforeach()
+    gnu_order_script("${out}/adjacent.ld" "${out}/adjacent.order" "${out}/adjacent-gnu.ld" ${gnu_names})
+    run_checked("adjacent descriptions GNU ld" "${GNU_LD}" -EB -T "${out}/adjacent-gnu.ld" "${out}/placement.o"
                 -o "${out}/adjacent-gnu.elf")
     same_as_gnu("adjacent descriptions GNU ld" "${out}/adjacent.elf" "${out}/adjacent-gnu.elf")
 endif()

@@ -101,27 +101,6 @@ std::vector<std::uint8_t> MergedStringTable::data(std::uint32_t prefix) const {
     return bytes;
 }
 
-ElfSection write_source_names(std::span<const SourceName> entries, std::uint32_t name,
-                              std::uint32_t symtab, bool big_endian) {
-    ByteWriter data(big_endian);
-    StringTable strings;
-    data.u32(1);
-    data.u32(entries.size());
-    for (const auto& entry : entries) {
-        data.u32(entry.symbol);
-        data.u32(strings.add(entry.name));
-    }
-    data.bytes(strings.data());
-    ElfSection section;
-    section.name = name;
-    section.type = elf::sht_progbits;
-    section.flags = elf::shf_exclude;
-    section.alignment = 4;
-    section.link = symtab;
-    section.data = std::move(data.data());
-    return section;
-}
-
 std::vector<std::uint8_t> write_elf(const ObjectInfo& object,
                                     std::uint32_t flags,
                                     std::span<const ElfSection> sections,

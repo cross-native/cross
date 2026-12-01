@@ -166,12 +166,20 @@ the ELF objects that will be compiled as a group, and add
 Pass the original objects or archives of those objects to the trial link so
 the linker can distinguish Cross output from C and assembly inputs.
 
-ELF objects produced by `cc -c` carry source names for emitted
-definitions. `-fno-emit-source-names` omits this metadata.
-Ordinary `cc -S` keeps assembly portable. When assembling the listing
-with Cross `as`, use `-S -femit-source-names` to carry the names through
-that step. The linker preserves the names of surviving symbols in `ld -r`
-output.
+For ELF targets, `cc -S` and `cc -c` emit a source-name table when a
+definition's source name differs from its link name. The listing uses
+ordinary assembler directives. `-fno-emit-source-names` omits the table
+from either output. A definition without a record uses its link name
+as its source name, including definitions in C and older objects.
+
+The `.cross.names` section is excluded from final images. In the object's
+byte order, each table starts with two 32-bit integers for version (1)
+and record count. Each record contains an address-sized absolute
+relocation to the definition, its NUL-terminated link and source names
+in that order, and zero padding to the next address-width boundary.
+The link spelling distinguishes symbols at the same section offset.
+Partial links can concatenate tables. The linker consumes the records
+without keeping their referenced sections alive during garbage collection.
 
 The default linker entry `_start` is kept automatically. Export a custom
 entry selected by the linker script or `ld -e`. References between the
@@ -1074,10 +1082,11 @@ with execution counts before producing the sample text.
 The order depends only on the inputs, the script, the profile, and the
 cache, and is the same on every host. `--print-section-order=FILE` writes
 one input section description per line. It writes `*(source("NAME"))`
-when source-name metadata identifies that section. It uses section
-names for other inputs and qualifies ambiguous names with an input
-file when that resolves the ambiguity. Exact section names containing
-`::` are quoted. Seeds accept both source and link selectors. Link
+when a defined function or object identifies the section, including
+symbols whose link and source names are the same. It qualifies ambiguous
+names with an input file when that identifies one section, and writes
+literal section names for other sections. Exact section names containing
+`::` are quoted. Seeds accept both source and literal section selectors. Link
 profiles accept source names for function and call-target records, with
 link names taking precedence at a function's profile lookup.
 Each description's order follows a comment naming its output section

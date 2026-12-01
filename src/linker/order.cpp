@@ -589,7 +589,9 @@ std::uint64_t profile_fingerprint(const sample::Profile& profile) {
     return hash.value;
 }
 
-std::uint64_t section_fingerprint(const InputSection& section) {
+using OrderNames = std::unordered_map<const InputSection*, std::set<std::string_view>>;
+
+std::uint64_t section_fingerprint(const InputSection& section, const OrderNames& source_names) {
     StableHash hash;
     for (auto value : section.data) hash.byte(value);
     for (const auto& relocation : section.relocations) {
@@ -600,8 +602,15 @@ std::uint64_t section_fingerprint(const InputSection& section) {
         const auto& target = section.file->symbols[relocation.symbol.value];
         const auto& sections = section.file->sections;
         const auto* defined = target.shndx < sections.size() ? sections[target.shndx].get() : nullptr;
-        const std::string_view name = defined == &section ? std::string_view{} :
-                                      target.name.empty() && defined ? defined->name : target.name;
+        std::string_view name;
+        if (defined != &section) {
+            if (target.type == elf::stt_section && defined) {
+                const auto source = source_names.find(defined);
+                name = source == source_names.end() ? std::string_view(defined->name) : *source->second.begin();
+            } else {
+                name = target.global && target.global->defined() ? target.global->source() : target.source();
+            }
+        }
         hash.text(name);
         hash.number(target.value);
     }
@@ -1047,6 +1056,22 @@ bool Link::order_sections() {
             if (matches.empty() || matches.back() != section) matches.push_back(section);
         }
     }
+    OrderNames order_names;
+    const auto identifies_section = [](std::uint8_t type) {
+        return type == elf::stt_func || type == elf::stt_gnu_ifunc ||
+               type == elf::stt_object || type == elf::stt_tls;
+    };
+    for (const auto& file : files_) {
+        for (const auto& symbol : file->symbols) {
+            if (!symbol.named_definition() || !identifies_section(symbol.type) ||
+                symbol.shndx >= file->sections.size()) continue;
+            const auto* section = file->sections[symbol.shndx].get();
+            if (section && section->included()) order_names[section].insert(symbol.source());
+        }
+    }
+    for (const auto& symbol : symbols_)
+        if (symbol.common_index && symbol.section && symbol.section->included() &&
+            identifies_section(symbol.type)) order_names[symbol.section].insert(symbol.source());
     std::string fragment;
     std::ostringstream report;
     std::uint64_t padding = 0, bytes = 0;
@@ -1066,7 +1091,10 @@ bool Link::order_sections() {
         return input + "(" + script_name(section.name) + ")";
     };
     const auto selector = [&](const InputSection& section) {
-        for (const auto& source : section.source_names) {
+        const auto found = order_names.find(&section);
+        if (found == order_names.end()) return link_selector(section);
+        for (const auto source : found->second) {
+            if (source.find_first_of("*?[\"\r\n") != std::string_view::npos) continue;
             const auto& matches = sources.at(source);
             const bool unique = matches.size() == 1;
             if (!unique && std::ranges::count_if(matches, [&](const auto* other) {
@@ -1258,7 +1286,7 @@ bool Link::order_sections() {
                         return false;
                     }
                     auto& slot = slots.emplace_back(StableSlot{
-                        std::move(name), 0, node.section->size, section_fingerprint(*node.section), no_slot});
+                        std::move(name), 0, node.section->size, section_fingerprint(*node.section, order_names), no_slot});
                     slot.link_selector = link_selector(*node.section);
                 }
                 report << "# range\t" << std::quoted(key.first) << '\t' << key.second << '\n';

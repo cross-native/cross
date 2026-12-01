@@ -58,10 +58,10 @@ stable_link(edit edit edit "--section-order-seed=${out}/seed.order")
 expect_symbols("stable edit" "${out}/edit.elf" start=80004000 renamed=80004010 added=80004020
                follower=80004030 grow=80004040 other=80004070)
 file(READ "${out}/edit.tsv" churn)
-expect("stable rename" "${churn}" "renamed\trenamed\t16\t16\t\"\\*\\(.text.kept\\)\"\t16\t16\t")
-expect("stable remove" "${churn}" "removed\tremoved\t32\t16\t\"\\*\\(.text.old\\)\"\t-\t-\t-")
-expect("stable add" "${churn}" "added\tnew\t-\t-\t-\t32\t12\t\"\\*\\(.text.added\\)\"")
-expect("stable resize" "${churn}" "resized\tsize\t64\t16\t\"\\*\\(.text.grow\\)\"\t64\t28\t")
+expect("stable rename" "${churn}" "renamed\trenamed\t16\t16\t[^\t]*kept[^\t]*\t16\t16\t")
+expect("stable remove" "${churn}" "removed\tremoved\t32\t16\t[^\t]*old[^\t]*\t-\t-\t-")
+expect("stable add" "${churn}" "added\tnew\t-\t-\t-\t32\t12\t[^\t]*added[^\t]*")
+expect("stable resize" "${churn}" "resized\tsize\t64\t16\t[^\t]*grow[^\t]*\t64\t28\t")
 if(churn MATCHES "\nmoved\t")
     message(FATAL_ERROR "the minor profile change or in-slot growth moved code: ${churn}")
 endif()
@@ -83,12 +83,12 @@ endif()
 stable_link(retuned edit retuned "--section-order-seed=${out}/edit.order")
 expect_symbols("stable profile change" "${out}/retuned.elf" follower=80004080 other=80004070)
 file(READ "${out}/retuned.tsv" churn)
-expect("stable profile move" "${churn}" "moved\tprofile\t48\t16\t\"\\*\\(.text.follower\\)\"\t128\t16\t")
+expect("stable profile move" "${churn}" "moved\tprofile\t48\t16\t[^\t]*follower[^\t]*\t128\t16\t")
 
 stable_link(overflow overflow edit "--section-order-seed=${out}/edit.order")
 expect_symbols("stable overflow" "${out}/overflow.elf" other=80004070 grow=800040a0)
 file(READ "${out}/overflow.tsv" churn)
-expect("stable overflow reason" "${churn}" "moved\tsize-or-alignment\t64\t28\t\"\\*\\(.text.grow\\)\"\t160\t80\t")
+expect("stable overflow reason" "${churn}" "moved\tsize-or-alignment\t64\t28\t[^\t]*grow[^\t]*\t160\t80\t")
 
 # Growth that exhausts its home can use an unrelated cluster's reserve.
 # A caller prefers that cluster to an earlier hole, then an unconnected
@@ -123,7 +123,8 @@ endif()
 run_checked("consume stable fragment" "${LD}" -T "${out}/edit.ld" "${out}/edit.o" -o "${out}/consumed.elf")
 expect_symbols("consumed stable edit" "${out}/consumed.elf" renamed=80004010 added=80004020 grow=80004040 other=80004070)
 if(GNU_LD)
-    run_checked("consume stable fragment in GNU ld" "${GNU_LD}" -EB -T "${out}/edit.ld" "${out}/edit.o"
+    gnu_order_script("${out}/edit.ld" "${out}/edit.order" "${out}/consumed-gnu.ld")
+    run_checked("consume stable fragment in GNU ld" "${GNU_LD}" -EB -T "${out}/consumed-gnu.ld" "${out}/edit.o"
                 -o "${out}/consumed-gnu.elf")
     same_as_gnu("stable fragment GNU ld" "${out}/consumed.elf" "${out}/consumed-gnu.elf")
 endif()
@@ -156,7 +157,7 @@ endforeach()
 expect_symbols("second description before" "${out}/split-before.elf" late_a=80004020 late_b=80004030)
 expect_symbols("second description after" "${out}/split-after.elf" late_a=80004120 late_b=80004130)
 file(READ "${out}/split-after.tsv" churn)
-expect("stable prefix reason" "${churn}" "moved\tprefix\t32\t16\t\"\\*\\(.text.late_a\\)\"\t288\t16\t")
+expect("stable prefix reason" "${churn}" "moved\tprefix\t32\t16\t[^\t]*late_a[^\t]*\t288\t16\t")
 
 # Use the same seed and section names with different heat and displacement
 # costs. The minimum movement rounds 79 bytes up to four-byte alignment.

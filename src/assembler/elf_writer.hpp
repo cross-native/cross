@@ -88,17 +88,6 @@ struct ElfSection {
     std::optional<std::uint64_t> offset;
 };
 
-inline constexpr std::string_view source_names_section = ".cross.names";
-
-struct SourceName {
-    std::uint32_t symbol;
-    std::string_view name;
-};
-
-// Version, entry count, (symbol index, string offset) pairs, then strings.
-ElfSection write_source_names(std::span<const SourceName> entries, std::uint32_t name,
-                              std::uint32_t symtab, bool big_endian);
-
 struct ElfSegment {
     std::uint32_t type{};
     std::uint32_t flags{};

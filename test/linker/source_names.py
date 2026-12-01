@@ -53,6 +53,7 @@ namespace orbit {
     [[noinline]] global i32 compute(i32 n) { return helper(n) * 7; }
 }
 [[link_name("probe_start")]] global i32 launch(i32 n) { return orbit::compute(n); }
+[[link_name("discarded_code")]] global i32 forgotten() { return 42; }
 ''')
 write('image.ld', '''
 extern(source("orbit::compute"), optional(source("orbit::gone")));
@@ -126,26 +127,38 @@ for model in ('plain', 'cross', 'simple', 'itanium', 'msvc'):
     for name in ('orbit::helper', 'orbit::compute', 'launch'):
         assert f'*(source("{name}"))' in fragment, (model, fragment)
     if model != 'plain':
+        assert fragment == (root / 'plain.order').read_text(), (model, fragment)
         assert '\nremoved\t' not in (root / report).read_text()
     write('reuse.ld', 'ENTRY(probe_start)\n_gp = 0x80008000; SECTIONS { .text 0x80000400 : { INCLUDE ' + order +
           ' *(.text*) } .data : { *(.data* .sdata*) } }\n')
     run(linker, '-T', 'reuse.ld', obj, '-o', model + '-reuse.elf')
 
-run(cc, *cc_flags, *flags, '-S', 'unit.x', '-o', 'plain.s')
-assert '.cross_source_name' not in (root / 'plain.s').read_text()
-run(cc, *cc_flags, *flags, '-S', '-femit-source-names', 'unit.x', '-o', 'names.s')
-assert '.cross_source_name' in (root / 'names.s').read_text()
+write('unrenamed.x', 'namespace orbit { global i32 constant() { return 19; } }\n')
+run(cc, *cc_flags, *flags, '-mmangling=plain', '-S', 'unrenamed.x', '-o', 'plain.s')
+assert '.cross.names' not in (root / 'plain.s').read_text()
+run(cc, *cc_flags, *flags, '-mmangling=plain', '-c', 'unrenamed.x', '-o', 'unrenamed.o')
+assert '.cross.names' not in read_elf('unrenamed.o')
+run(cc, *cc_flags, *flags, '-mmangling=itanium', '-S', 'unit.x', '-o', 'names.s')
+assert '.section .cross.names,"e",@progbits' in (root / 'names.s').read_text()
 run(assembler, '-target', target, *as_flags, 'names.s', '-o', 'names.o')
 assert '.cross.names' in read_elf('names.o')
+if not mips:
+    assert (root / 'names.o').read_bytes() == (root / 'itanium.o').read_bytes()
+run(linker, '-T', 'image.ld', '-e', 'probe_start', 'names.o', '-o', 'names.elf')
+assert all(read_elf('names.elf')['test.' + name][5] for name in ('local', 'public', 'values'))
+run(cc, *cc_flags, *flags, '-mmangling=itanium', '-S', '-fno-emit-source-names',
+    'unit.x', '-o', 'disabled.s')
+assert (root / 'names.s').read_text().split('.section .cross.names,')[0] == (root / 'disabled.s').read_text()
 run(cc, *cc_flags, *flags, '-c', '-mmangling=plain', '-fno-emit-source-names', 'unit.x', '-o', 'disabled.o')
 assert '.cross.names' not in read_elf('disabled.o')
+run(linker, '--gc-sections', '-T', 'gnu.ld', 'itanium.o', '-o', 'gc.elf')
+assert b'discarded_code\0' not in (root / 'gc.elf').read_bytes()
 write('link-counts.prof', 'orbit::helper:2700:339\norbit::compute:44:17\nprobe_start:500:11\n')
 run(linker, '-T', 'gnu.ld', '--sample-profile=link-counts.prof',
     '--print-section-order=link.order', 'disabled.o', '-o', 'link-order.elf')
-assert '*(".text.orbit::compute")' in (root / 'link.order').read_text()
+assert '*(source("orbit::compute"))' in (root / 'link.order').read_text()
 # Import a fragment from a linker that emitted namespaced section names bare.
-write('legacy.order', (root / 'link.order').read_text().replace('".text.orbit::helper"', '.text.orbit::helper')
-      .replace('".text.orbit::compute"', '.text.orbit::compute'))
+write('legacy.order', '*(.text.orbit::helper)\n*(.text.orbit::compute)\n*(.text.probe_start)\n')
 run(linker, '-T', 'gnu.ld', '--sample-profile=link-counts.prof',
     '--print-section-order=legacy-seed.order', '--section-order-seed=legacy.order',
     'plain.o', '-o', 'legacy-seed.elf')
@@ -184,13 +197,29 @@ if ar := shutil.which('ar'):
     assert read_elf('archive.elf')['.text'][5] > 0
 
 # Distinct local symbols can have the same link name after a partial link.
-# The symbol index must keep their source identities distinct.
+# The section and offset keep their source identities distinct.
+width = 4 if mips else 8
+align = 2 if mips else 3
 for file, byte in [('left', 1), ('right', 2)]:
     write(file + '.s', f'''\
 .section .unique.{file},"a",@progbits
+.type same_local,@object
 same_local:
+.type alternate,@object
+.set alternate,same_local
 .byte {byte}
-.cross_source_name "same_local", "{file}::slot"
+.section .cross.names,"e",@progbits
+.p2align {align}
+.4byte 1
+.4byte 2
+.{width}byte same_local
+.asciz "same_local"
+.asciz "{file}::slot"
+.p2align {align}
+.{width}byte alternate
+.asciz "alternate"
+.asciz "{file}::alias"
+.p2align {align}
 ''')
     run(assembler, '-target', target, *as_flags, file + '.s', '-o', file + '.o')
 write('distinct.ld', '''
@@ -201,10 +230,44 @@ SECTIONS {
 ''')
 run(linker, '-r', '-T', 'distinct.ld', 'left.o', 'right.o', '-o', 'combined.o')
 write('distinct-image.ld', '''
-image left (.v = 0x80000400, .p = 0) { data { *(source("left::slot")) }; }
+image left (.v = 0x80000400, .p = 0) { data { *(source("left::slot") source("left::alias")) }; }
 image right (.v = 0x80000401, .p = 1) { data { *(source("right::slot")) }; }
 ''')
 run(linker, '-T', 'distinct-image.ld', 'combined.o', '-o', 'left=left.bin',
     '-o', 'right=right.bin')
 assert (root / 'left.bin').read_bytes() == b'\x01'
 assert (root / 'right.bin').read_bytes() == b'\x02'
+
+prefix = {'mips': 'mips64-elf-', 'aarch64': 'aarch64-linux-gnu-', 'x86_64': 'x86_64-linux-gnu-'}[arch]
+system_as, system_ld = shutil.which(prefix + 'as'), shutil.which(prefix + 'ld')
+if system_as and system_ld:
+    system_flags = ['-32', '-march=vr4300'] if mips else []
+    run(system_as, *system_flags, 'names.s', '-o', 'system.o')
+    for side in ('left', 'right'):
+        run(system_as, *system_flags, side + '.s', '-o', side + '-system.o')
+    run(system_ld, '-r', 'left-system.o', 'right-system.o', '-o', 'system-r.o')
+    assert read_elf('system-r.o')['.cross.names'][6] == 0
+    run(linker, '--fatal-warnings', '-T', 'distinct-image.ld', 'system-r.o',
+        '-o', 'left=system-left.bin', '-o', 'right=system-right.bin')
+    assert (root / 'system-left.bin').read_bytes() == b'\x01'
+    assert (root / 'system-right.bin').read_bytes() == b'\x02'
+    run(system_ld, '-r', 'system.o', '-o', 'system-unit-r.o')
+    run(linker, '-T', 'image.ld', '-e', 'probe_start', 'system-unit-r.o', '-o', 'system.elf')
+    assert all(read_elf('system.elf')['test.' + name][5] for name in ('local', 'public', 'values'))
+
+if arch == 'x86_64':
+    fixture = Path(__file__).resolve().parents[1] / 'middle/call_cloning.x'
+    run(cc, *cc_flags, '-O3', '-ffunction-sections', '-mmangling=itanium', '-c', fixture, '-o', 'clone.o')
+    write('part.ld', 'SECTIONS { .part : { *(source("clone_target.const.0_1")) } }\n')
+    run(linker, '--fatal-warnings', '-r', '-T', 'part.ld', 'clone.o', '-o', 'clone-r.o')
+    assert read_elf('clone-r.o')['.part'][5] > 0
+
+if mips:
+    fixture = Path(__file__).resolve().parents[1] / 'target/mips/hot_cold.x'
+    profile = fixture.with_suffix('.prof').read_text().split('cold_calls:', 1)[0]
+    write('cold.prof', profile.replace('cold_returns:', '_Z12cold_returnsjj:'))
+    run(cc, *cc_flags, *flags, '-mmangling=itanium', '-fprofile-sample-use=cold.prof',
+        '-c', fixture, '-o', 'cold.o')
+    write('part.ld', 'SECTIONS { .part : { *(source("cold_returns.cold")) } }\n')
+    run(linker, '--fatal-warnings', '-r', '-T', 'part.ld', 'cold.o', '-o', 'cold-r.o')
+    assert read_elf('cold-r.o')['.part'][5] > 0

@@ -112,7 +112,13 @@ bool Link::write_relocatable() {
     assembler::ByteWriter symtab(object_.big_endian);
     assembler::StringTable strings;
     std::uint32_t count = 0;
-    std::vector<assembler::SourceName> source_names;
+    struct SourceName {
+        std::uint32_t section_symbol;
+        std::uint64_t offset;
+        std::string_view link;
+        std::string_view source;
+    };
+    std::vector<SourceName> source_names;
     const auto add_symbol = [&](std::string_view name, std::uint64_t value, std::uint64_t size,
                                 std::uint8_t binding, std::uint8_t type, std::uint8_t other,
                                 std::uint32_t shndx) {
@@ -150,9 +156,9 @@ bool Link::write_relocatable() {
             if (entry.binding != elf::stb_local || entry.type == elf::stt_section) continue;
             std::uint32_t shndx = shn_abs;
             std::uint64_t value = entry.value;
+            const InputSection* section = nullptr;
             if (entry.type != elf::stt_file && entry.shndx != shn_abs) {
-                const auto* section = entry.shndx < file->sections.size() ? file->sections[entry.shndx].get()
-                                                                          : nullptr;
+                section = entry.shndx < file->sections.size() ? file->sections[entry.shndx].get() : nullptr;
                 if (!section || !section->included()) continue;
                 shndx = section->output->index;
                 value += section->offset;
@@ -169,7 +175,8 @@ bool Link::write_relocatable() {
             const auto symbol = add_symbol(entry.name, value, entry.size, elf::stb_local,
                                            entry.type, entry.other, shndx);
             local_index[{file.get(), index}] = symbol;
-            if (!entry.source_name.empty()) source_names.push_back({symbol, entry.source_name});
+            if (section && !entry.source_name.empty())
+                source_names.push_back({section_symbol.at(section->output), value, entry.name, entry.source_name});
         }
     }
     std::uint32_t first_global = count;
@@ -204,7 +211,8 @@ bool Link::write_relocatable() {
             const auto binding = entry.hidden ? elf::stb_local : entry.weak ? elf::stb_weak : elf::stb_global;
             const auto symbol = add_symbol(entry.name, value, size, binding, entry.type, entry.other, shndx);
             global_index[&entry] = symbol;
-            if (shndx && !entry.source_name.empty()) source_names.push_back({symbol, entry.source_name});
+            if (entry.section && shndx && !entry.source_name.empty())
+                source_names.push_back({section_symbol.at(entry.section->output), value, entry.name, entry.source_name});
         }
     }
 
@@ -359,6 +367,43 @@ bool Link::write_relocatable() {
         table.data = std::move(relocations[output]);
         sections.push_back(std::move(table));
     }
+    const unsigned width = wide ? 8 : 4;
+    const auto append_reference = [&](assembler::ByteWriter& references, std::uint64_t at,
+                                      std::uint32_t symbol, std::uint64_t addend) {
+        const auto type = target_->absolute_relocation();
+        if (wide) {
+            references.u64(at);
+            if (object_.machine == em_mips) {
+                references.u32(symbol);
+                references.u32(object_.big_endian ? type : type << 24U);
+            } else references.u64((std::uint64_t{symbol} << 32U) | type);
+            if (object_.rela) references.u64(addend);
+        } else {
+            references.u32(at);
+            references.u32((std::uint64_t{symbol} << 8U) | type);
+            if (object_.rela) references.u32(addend);
+        }
+    };
+    const auto append_table = [&](std::string_view name, std::uint32_t index,
+                                  assembler::ByteWriter& data, assembler::ByteWriter& references) {
+        assembler::ElfSection metadata;
+        metadata.name = names.add(name);
+        metadata.type = elf::sht_progbits;
+        metadata.flags = elf::shf_exclude;
+        metadata.alignment = width;
+        metadata.data = std::move(data.data());
+        sections.push_back(std::move(metadata));
+        assembler::ElfSection table;
+        table.name = names.add((object_.rela ? ".rela" : ".rel") + std::string(name));
+        table.type = object_.rela ? elf::sht_rela : elf::sht_rel;
+        table.flags = elf::shf_info_link;
+        table.alignment = width;
+        table.entry_size = entry_size;
+        table.link = symtab_index;
+        table.info = index;
+        table.data = std::move(references.data());
+        sections.push_back(std::move(table));
+    };
     if (image_groups) {
         std::vector<std::string> group_names(image_groups_.begin(), image_groups_.end());
         std::sort(group_names.begin(), group_names.end());
@@ -367,7 +412,6 @@ bool Link::write_relocatable() {
         const auto entries = std::count_if(order.begin(), order.end(), [](const auto* output) {
             return !output->image.empty();
         });
-        const unsigned width = wide ? 8 : 4;
         const auto first = align_up(16 + group_names.size() * 4, width);
         data.u32(1);
         data.u32(group_names.size());
@@ -381,41 +425,11 @@ bool Link::write_relocatable() {
             const auto group = std::find(group_names.begin(), group_names.end(), output->image) - group_names.begin();
             data.u32(static_cast<std::uint64_t>(group));
             data.align(width);
-            const auto at = data.size();
+            append_reference(references, data.size(), section_symbol[output], 0);
             data.integer(0, width);
-            const auto symbol = section_symbol[output];
-            const auto type = target_->absolute_relocation();
-            if (wide) {
-                references.u64(at);
-                if (object_.machine == em_mips) {
-                    references.u32(symbol);
-                    references.u32(object_.big_endian ? type : type << 24U);
-                } else references.u64((std::uint64_t{symbol} << 32U) | type);
-                if (object_.rela) references.u64(0);
-            } else {
-                references.u32(at);
-                references.u32((std::uint64_t{symbol} << 8U) | type);
-                if (object_.rela) references.u32(0);
-            }
         }
         data.bytes(group_strings.data());
-        assembler::ElfSection metadata;
-        metadata.name = names.add(".cross.groups");
-        metadata.type = elf::sht_progbits;
-        metadata.flags = elf::shf_exclude;
-        metadata.alignment = width;
-        metadata.data = std::move(data.data());
-        sections.push_back(std::move(metadata));
-        assembler::ElfSection group_relocations;
-        group_relocations.name = names.add(object_.rela ? ".rela.cross.groups" : ".rel.cross.groups");
-        group_relocations.type = object_.rela ? elf::sht_rela : elf::sht_rel;
-        group_relocations.flags = elf::shf_info_link;
-        group_relocations.alignment = width;
-        group_relocations.entry_size = entry_size;
-        group_relocations.link = symtab_index;
-        group_relocations.info = image_table_index;
-        group_relocations.data = std::move(references.data());
-        sections.push_back(std::move(group_relocations));
+        append_table(".cross.groups", image_table_index, data, references);
     }
     assembler::ElfSection table;
     table.name = names.add(".symtab");
@@ -438,8 +452,19 @@ bool Link::write_relocatable() {
     sections.push_back(std::move(section_names));
     const auto names_index = static_cast<std::uint32_t>(sections.size());
     if (!source_names.empty()) {
-        sections.push_back(assembler::write_source_names(source_names, names.add(assembler::source_names_section),
-                                                         symtab_index, object_.big_endian));
+        assembler::ByteWriter data(object_.big_endian), references(object_.big_endian);
+        data.u32(1);
+        data.u32(source_names.size());
+        for (const auto& name : source_names) {
+            append_reference(references, data.size(), name.section_symbol, name.offset);
+            data.integer(object_.rela ? 0 : name.offset, width);
+            for (const auto text : {name.link, name.source}) {
+                data.data().insert(data.data().end(), text.begin(), text.end());
+                data.u8(0);
+            }
+            data.align(width);
+        }
+        append_table(".cross.names", names_index + 1, data, references);
     }
     sections[names_index - 1].data = names.data();
 

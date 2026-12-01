@@ -89,6 +89,10 @@ struct FileSymbol {
     // The global symbol of a non-local file symbol.
     Symbol* global{};
     std::string source_name{};
+    [[nodiscard]] std::string_view source() const { return source_name.empty() ? name : source_name; }
+    [[nodiscard]] bool named_definition() const {
+        return shndx && !name.empty() && type != elf::stt_section && type != elf::stt_file;
+    }
 };
 
 struct Group {
@@ -166,6 +170,7 @@ struct Symbol {
     bool referenced{};
     bool forced_undefined{}; // -u or EXTERN
     bool hidden{};
+    [[nodiscard]] std::string_view source() const { return source_name.empty() ? name : source_name; }
     [[nodiscard]] bool defined() const {
         return kind == Kind::Defined || kind == Kind::Common;
     }

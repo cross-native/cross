@@ -1379,6 +1379,26 @@ std::string group_table(const std::vector<std::unique_ptr<CompilationGroup>>& gr
     return table.str();
 }
 
+std::string source_name_table(const std::vector<std::pair<std::string, std::string>>& names,
+                              unsigned address_bytes) {
+    if (names.empty()) return {};
+    const auto align = std::countr_zero(address_bytes);
+    std::ostringstream table;
+    table << ".section .cross.names,\"e\",@progbits\n.p2align " << align
+          << "\n.4byte 1\n.4byte " << names.size() << '\n';
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        const auto& [link, source] = names[i];
+        const auto anchor = ".Lcross.name." + std::to_string(i);
+        // A local reference stays with the definition when a partial link
+        // resolves a global symbol to a different input.
+        table << ".set " << anchor << ',' << assembly_symbol(ObjectFormat::Elf, link) << '\n'
+              << (address_bytes == 8 ? ".8byte " : ".4byte ") << anchor << '\n'
+              << ".asciz " << std::quoted(link) << "\n.asciz " << std::quoted(source)
+              << "\n.p2align " << align << '\n';
+    }
+    return table.str();
+}
+
 // A global symbol may be defined by one group only, as by one object.
 bool check_group_symbols(const std::vector<std::unique_ptr<CompilationGroup>>& groups,
                          Diagnostics& diagnostics) {
@@ -1973,6 +1993,10 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     };
     std::vector<InlineBody> inline_bodies;
     std::vector<assembler::SymbolExtent> extents;
+    const auto defines_label = [&](const mir::FunctionAssembly& body, std::string_view name) {
+        const auto label = assembly_symbol(subtarget->object_format(), name) + ":\n";
+        return body.text.starts_with(label) || body.text.find('\n' + label) != std::string::npos;
+    };
     const auto append_extent = [&](const hir::Function& entity, const mir::FunctionAssembly& body,
                                    std::vector<assembler::SymbolExtent>& sizes) {
         const auto& name = entity.link_symbol;
@@ -1982,7 +2006,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             // An unrelated function is allowed to use this link name. Look
             // for the partition's definition in its owner's assembly.
             const auto cold = name + ".cold";
-            if (body.text.find('\n' + assembly_symbol(format, cold) + ":\n") != std::string::npos)
+            if (defines_label(body, cold))
                 sizes.push_back({cold, {}});
         } else {
             sizes.push_back({format == ObjectFormat::MachO ? "_" + name : name,
@@ -1993,6 +2017,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         std::string header;
         std::string body;
         std::string stack_usage;
+        std::vector<std::pair<std::string, std::string>> source_names;
     };
     const auto generate = [&](CompilationGroup& group, const Program& program, GroupAssembly& output,
                               Diagnostics& messages, std::vector<assembler::SymbolExtent>& sizes,
@@ -2125,6 +2150,37 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         }
         if (group_options.stack_usage && messages.errors() == 0)
             output.stack_usage = native::stack_usage_report(hir_module, group_options, functions);
+        if (subtarget->object_format() == ObjectFormat::Elf &&
+            resolved_bool(group_options, "f.emit-source-names")) {
+            const auto record = [&](std::string_view link, std::string_view source) {
+                if (!source.empty() && link != source)
+                    output.source_names.emplace_back(link, source);
+            };
+            for (const auto& body : functions) {
+                const auto& function = hir_module.function(body.function);
+                const auto* original = &function;
+                while (original->clone_of) original = &hir_module.function(*original->clone_of);
+                if (original->source_name != original->link_symbol && !original->source_name.empty()) {
+                    const auto source = original->source_name + function.link_symbol.substr(original->link_symbol.size());
+                    record(function.link_symbol, source);
+                    const auto cold = function.link_symbol + ".cold";
+                    if (defines_label(body, cold)) record(cold, source + ".cold");
+                }
+                for (const auto id : function.labels) {
+                    const auto& label = hir_module.labels[id.value];
+                    if (label.is_global && label.link_symbol != label.qualified_name &&
+                        defines_label(body, label.link_symbol))
+                        record(label.link_symbol, label.qualified_name);
+                }
+            }
+            for (const auto& function : hir_module.functions)
+                if (function.alias_target) record(function.link_symbol, function.source_name);
+            for (const auto& object : data_module.objects) {
+                const auto& entity = hir_module.object(object.source);
+                if (!entity.literal && (object.initializer != data::InitializerKind::Declaration || entity.alias_target))
+                    record(entity.link_symbol, entity.source_name);
+            }
+        }
         output.body = debug.finish(native::emit_module_assembly(codegen_module, std::move(functions),
                                                          *subtarget, group_options, messages));
         output.header = std::move(managed.header) + debug_files.directives();
@@ -2406,6 +2462,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     std::string header;
     std::string assembly;
     std::string stack_usage;
+    std::vector<std::pair<std::string, std::string>> source_names;
     if (options.whole_program) {
         std::unordered_set<std::string> exports;
         if (!read_whole_program_exports(options, exports, diagnostics)) return 1;
@@ -2428,6 +2485,8 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (const auto& sections = groups[index]->options.group_sections)
             assembly += group_preamble(*sections);
         assembly += output.body;
+        source_names.insert(source_names.end(), std::make_move_iterator(output.source_names.begin()),
+                            std::make_move_iterator(output.source_names.end()));
     }
     const auto output = options.output.value_or(default_output(options));
     if (serializer(options.emit)) {
@@ -2438,23 +2497,6 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         }
         write_named_outputs();
         return diagnostics.errors() == 0 ? 0 : 1;
-    }
-    if (subtarget->object_format() == ObjectFormat::Elf && resolved_bool(options, "f.emit-source-names")) {
-        std::ostringstream names;
-        const auto record = [&](const std::string& link, const std::string& source) {
-            if (!link.empty() && !source.empty())
-                names << ".cross_source_name " << std::quoted(link) << ", " << std::quoted(source) << '\n';
-        };
-        for (const auto& group : groups) {
-            for (const auto& function : group->hir->functions)
-                if (function.definition || function.alias_target) record(function.link_symbol, function.source_name);
-            for (const auto& object : group->hir->objects)
-                if (!object.literal && (object.definition || object.provides_storage || object.alias_target))
-                    record(object.link_symbol, object.source_name);
-            for (const auto& label : group->hir->labels)
-                if (label.is_global && label.definition) record(label.link_symbol, label.qualified_name);
-        }
-        assembly += names.str();
     }
     if (named_groups != 0) assembly += group_table(groups, subtarget->abi_info().address_bits / 8);
     assembly = std::move(header) + std::move(assembly);
@@ -2470,6 +2512,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         assembly += assembler::elf::cross_compiled_section;
         assembly += ",\"e\",@progbits\n";
     }
+    assembly += source_name_table(source_names, subtarget->abi_info().address_bits / 8);
     if (diagnostics.errors() != 0) return 1;
     if (options.emit == EmitKind::Assembly) {
         std::string error;

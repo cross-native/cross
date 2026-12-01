@@ -319,7 +319,6 @@ struct Assembler::Impl {
     Position previous{};
     bool has_subsections{};
     std::unordered_map<std::string, SymbolId> symbol_map;
-    std::unordered_map<std::string, std::string> source_names;
     std::unordered_map<std::uint64_t, std::uint64_t> local_label_instances;
     std::vector<bool> resolving;
 
@@ -2085,20 +2084,6 @@ void Assembler::Impl::directive(Statement& statement) {
     const auto expect_end = [&]() {
         if (!cursor.at_end()) as.error(cursor.location(), "unexpected text after directive");
     };
-    if (name == ".cross_source_name" && as.object_.format == Format::Elf) {
-        const auto link = cursor.string_literal(as.diagnostics());
-        const auto source = link && cursor.consume(",") ? cursor.string_literal(as.diagnostics()) : std::nullopt;
-        if (!link || !source || link->empty() || source->empty() ||
-            link->find('\0') != std::string::npos || source->find('\0') != std::string::npos) {
-            as.error(statement.location, "expected link and source name strings");
-            return;
-        }
-        expect_end();
-        const auto [it, inserted] = source_names.try_emplace(*link, *source);
-        if (!inserted && it->second != *source)
-            as.error(statement.location, "conflicting source names for '" + *link + "'");
-        return;
-    }
     using Binding = Symbol::Binding;
     if (name == ".byte") return data(statement, 1);
     if (name == ".2byte" || name == ".short" || name == ".half" ||
@@ -5142,7 +5127,6 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
     }
 
     std::vector<ElfSection> output(symtab_index + (mips_o32 ? 2 : 0));
-    if (!source_names.empty()) output.reserve(output.size() + 1);
     for (const auto index : sections) {
         if (as.sections_[index].type == elf::sht_nobits) continue;
         auto& data = output[section_index[index] - 1].data;
@@ -5214,7 +5198,6 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
         }
         return Resolved{0, 0, nullptr};
     };
-    std::vector<SourceName> emitted_names;
     const auto emit_symbol = [&](std::size_t index, std::uint8_t binding) {
         const auto& symbol = as.symbols_[index];
         const auto resolved = resolve(symbol);
@@ -5242,10 +5225,6 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
         }
         const auto name = symbol.type != elf::stt_section ? strings.add(symbol.name) :
             mips_o32 ? strings.add(as.section(*symbol.section).name) : 0U;
-        if (resolved->shndx && type != elf::stt_section) {
-            if (const auto source = source_names.find(symbol.name); source != source_names.end())
-                emitted_names.push_back({count, source->second});
-        }
         symbol_index[index] = count++;
         symbol_entry(name, resolved->value, size, static_cast<std::uint8_t>((binding << 4U) | type),
                      static_cast<std::uint8_t>(symbol.visibility | symbol.other), resolved->shndx);
@@ -5413,14 +5392,6 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
     symtab_section.info = first_global;
     symtab_section.data = std::move(symtab.data());
     strtab.name = names.add(".strtab");
-    if (!emitted_names.empty()) {
-        if (output.size() + 1 >= 0xff00) {
-            as.error({}, "the source name table exceeds the ELF section index limit");
-            return {};
-        }
-        output.push_back(write_source_names(emitted_names, names.add(source_names_section),
-                                            symtab_index, big));
-    }
     if (mips_o32) {
         const auto offsets = strings.merge_suffixes();
         auto bytes = std::span(symtab_section.data);
@@ -5428,7 +5399,7 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
             auto field = bytes.subspan(i, 4);
             as.write_integer(field, offsets.at(static_cast<std::uint32_t>(as.read_integer(field))));
         }
-        auto& shstrtab = output[symtab_index + 1];
+        auto& shstrtab = output.back();
         shstrtab.type = elf::sht_strtab;
         shstrtab.name = names.add(".shstrtab");
         const auto section_offsets = names.merge_suffixes();
