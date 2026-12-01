@@ -14024,6 +14024,16 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/native/aggregate_copies_codegen.cmake")
     set_tests_properties(cross_aggregate_copies_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.aarch64;arch.mips;middle;backend.native;feature.records;feature.initializer;feature.optimization;isa.vr4300;profile.o32;profile.n64;opt.O1;opt.O2")
+    foreach(level O2 O3 Os Oz)
+        set(test_name cross_x86_64_multiply_high_${level})
+        add_test(NAME ${test_name} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/multiply_high.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${test_name} -DLEVEL=${level}
+            -P "${CMAKE_SOURCE_DIR}/test/backend/native/multiply_high.cmake")
+        set_tests_properties(${test_name} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;feature.optimization;opt.${level}")
+    endforeach()
     # Records at call and return boundaries: x86-64 under SysV and the Cross
     # ABI, o32 on R3000 and VR4300, x32, n64 and x64 in both byte orders,
     # the custom transports of test/model/record_transport.y on x86-64 and

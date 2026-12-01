@@ -15805,7 +15805,7 @@ private:
 
     void widen_dword_high_products() {
         if (!options_.machine_combine || !allocates_registers() ||
-            options_.optimize_for != OptimizationGoal::Speed) return;
+            !subtarget_.has_instruction(Instruction::Imulq)) return;
 
         const auto count = current_.virtual_registers.size();
         const auto reads = allocated_value_reads(current_);
@@ -15822,6 +15822,42 @@ private:
                 constants[op.defs.front().id] = static_cast<std::uint32_t>(
                     std::get<machine::ImmediateOperand>(op.operands.front()).value);
         });
+        const bool size = options_.optimize_for == OptimizationGoal::Size ||
+                          options_.optimize_for == OptimizationGoal::MinimumSize;
+        if (size) {
+            // The same high product can reach selection as a full qword
+            // product and a shift. Use the compact implicit form when the
+            // shift is its only use and both extensions can disappear.
+            std::vector<const machine::Instruction*> definitions(count);
+            const auto single_definition = [&](machine::Register value, unsigned bits) {
+                return value.kind == machine::RegisterKind::Virtual && value.mode.bits == bits &&
+                    reads[value.id] == 1 && !debug_bound[value.id] ? definitions[value.id] : nullptr;
+            };
+            for (auto& block : current_.blocks) {
+                for (auto& op : block.instructions) {
+                    if (op.opcode == Opcode::Trunc && !op.patch && op.defs.front().mode.bits == 32) {
+                        const auto* shift = single_definition(op.uses.front(), 64);
+                        if (shift && (shift->opcode == Opcode::ShrUImm || shift->opcode == Opcode::ShrSImm) &&
+                            std::get<machine::ImmediateOperand>(shift->operands[1]).value == 32) {
+                            const auto* mul = single_definition(shift->uses.front(), 64);
+                            if (mul && mul->opcode == Opcode::Mul && !mul->patch) {
+                                const auto* left = single_definition(mul->uses[0], 64);
+                                const auto* right = single_definition(mul->uses[1], 64);
+                                if (left && right && left->opcode == right->opcode &&
+                                    (left->opcode == Opcode::Sext || left->opcode == Opcode::Zext) &&
+                                    left->uses.front().mode.bits == 32 && right->uses.front().mode.bits == 32) {
+                                    op.opcode = left->opcode == Opcode::Sext ? Opcode::Mulhs : Opcode::Mulhu;
+                                    op.uses = {left->uses.front(), right->uses.front()};
+                                    op.operands = {register_operand(op.uses[0]), register_operand(op.uses[1])};
+                                }
+                            }
+                        }
+                    }
+                    for (const auto def : op.defs)
+                        if (def.kind == machine::RegisterKind::Virtual) definitions[def.id] = &op;
+                }
+            }
+        }
         for (auto& block : current_.blocks) {
             std::vector<machine::Instruction> code;
             std::unordered_set<const machine::Instruction*> fused_shifts;
@@ -15843,7 +15879,23 @@ private:
                     input = op.uses[1];
                     factor = constant(op.uses[0]);
                 }
-                if (!factor) {
+                // The implicit form moves into EAX and out of EDX. The
+                // widened form extends both operands in parallel, multiplies
+                // in a chosen register and shifts down to the low dword.
+                const auto fixed = sign ? Instruction::Imull : Instruction::Mull;
+                const auto move = subtarget_.latency(Instruction::Movl);
+                const auto wide_cost = subtarget_.latency(Instruction::Imulq) + move + 1;
+                const auto fixed_cost = subtarget_.latency(fixed) + 2 * move;
+                const bool immediate = factor &&
+                    (sign || *factor <= std::numeric_limits<std::int32_t>::max());
+                // For size count the shortest encodings. With an imm8 the
+                // widened form can save the materialized constant.
+                const bool short_immediate = immediate &&
+                    (*factor <= 127 || (sign && *factor >= 0xffffff80U));
+                const bool widen = options_.optimize_for == OptimizationGoal::Speed
+                    ? wide_cost <= fixed_cost
+                    : size && short_immediate && !sign;
+                if (!widen) {
                     code.push_back(std::move(op));
                     continue;
                 }
@@ -15881,13 +15933,14 @@ private:
                 const auto product = temp();
                 const auto high = temp();
                 emit(sign ? Opcode::Sext : Opcode::Zext, extended, {input});
-                if (sign || *factor <= std::numeric_limits<std::int32_t>::max()) {
+                if (immediate) {
                     const auto multiplier = sign
                         ? static_cast<std::uint64_t>(static_cast<std::int32_t>(*factor)) : *factor;
                     emit(Opcode::MulImm, product, {extended}, multiplier);
                 } else {
                     const auto multiplier = temp();
-                    emit(Opcode::Constant, multiplier, {}, *factor);
+                    if (factor) emit(Opcode::Constant, multiplier, {}, *factor);
+                    else emit(sign ? Opcode::Sext : Opcode::Zext, multiplier, {op.uses[1]});
                     emit(Opcode::Mul, product, {extended, multiplier});
                 }
                 emit(shift_opcode, high, {product}, amount);

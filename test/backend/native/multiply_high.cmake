@@ -1,0 +1,26 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+cmake_minimum_required(VERSION 3.20)
+set(CC_FLAGS -target x86_64-unknown-linux-gnu -${LEVEL})
+set(ENTRY multiply_high_entry)
+set(EXPECTED 1)
+set(RUNNER "${CMAKE_CURRENT_LIST_DIR}/../../support/native_entry.cpp")
+include("${CMAKE_CURRENT_LIST_DIR}/../../support/run_native.cmake")
+
+execute_process(COMMAND "${CC}" ${CC_FLAGS} -S "${SOURCE}" -o "${OUTPUT}.s"
+    COMMAND_ERROR_IS_FATAL ANY)
+file(READ "${OUTPUT}.s" assembly)
+foreach(function unsigned_high signed_high)
+    string(FIND "${assembly}" "\n${function}:\n" start)
+    string(FIND "${assembly}" "\n.size ${function}," end)
+    math(EXPR length "${end} - ${start}")
+    string(SUBSTRING "${assembly}" ${start} ${length} body)
+    if(LEVEL MATCHES "^O[23]$")
+        set(multiply "imulq")
+    else()
+        set(multiply "i?mull")
+    endif()
+    if(NOT body MATCHES "[\t ]${multiply}[\t ]")
+        message(FATAL_ERROR "${LEVEL} ${function} expected ${multiply}\n${body}")
+    endif()
+endforeach()
