@@ -496,15 +496,19 @@ private:
             MemoryUnit unit;
             BlockId block;
         };
+        std::vector<bool> scalar_reads(function_.slots.size());
         std::vector<std::vector<FloatingRead>> floating_fields(function_.slots.size());
-        if (target_.cost_model.floating_copy_access) {
-            for (const auto& value : function_.values) {
-                if (!placed[value.id.value] || !load_kind(value.kind) ||
-                    !floating_copy_type(module_, value.type)) continue;
-                const auto access = analysis.access(value);
-                if (!access || access->address.base != MemoryAddress::Base::Slot ||
-                    access->address.index || access->address.offset < 0 ||
-                    !record(function_.slots[access->address.id].type)) continue;
+        for (const auto& value : function_.values) {
+            if (!placed[value.id.value] || !load_kind(value.kind)) continue;
+            const auto kind = module_.type(value.type).kind;
+            if (kind != hir::Type::Kind::Builtin && kind != hir::Type::Kind::Pointer) continue;
+            const auto access = analysis.access(value);
+            if (!access || access->address.base != MemoryAddress::Base::Slot ||
+                access->address.index || access->address.offset < 0 ||
+                !record(function_.slots[access->address.id].type)) continue;
+            if (!value.is_volatile_access && access->size <= 8)
+                scalar_reads[access->address.id] = true;
+            if (target_.cost_model.floating_copy_access && floating_copy_type(module_, value.type)) {
                 floating_fields[access->address.id].push_back({{
                     static_cast<std::uint64_t>(access->address.offset),
                     static_cast<unsigned>(access->size), false, true}, *placed[value.id.value]});
@@ -553,8 +557,8 @@ private:
                 }
                 const auto source = analysis.access(value);
                 const auto load_alignment = alignment(value, value.type);
-                // Keep copies between promotable locals in integer cells.
-                // Leave large transfers to the target's normal copy plan.
+                // Integer cells can feed scalar reads of the destination.
+                // Values only ever copied whole can still use wide units.
                 const auto local = [&](const std::optional<MemoryAccess>& access) {
                     return access && access->address.base == MemoryAddress::Base::Slot && !access->address.index &&
                         local_scalar_record(module_, function_.slots[access->address.id], analysis);
@@ -562,7 +566,8 @@ private:
                 const bool scalar_copy = function_.labels.empty() &&
                     size <= limits[0] * (subtarget_.integer_register_bits() / 8U) && local(source) &&
                     std::ranges::all_of(copy.stores, [&](ValueId store) {
-                        return local(analysis.access(function_.values[store.value]));
+                        const auto dest = analysis.access(function_.values[store.value]);
+                        return local(dest) && scalar_reads[dest->address.id];
                     });
                 copy.units = source && source->address.base == MemoryAddress::Base::Slot
                     ? source_units(block, position, *source, size, load_alignment,

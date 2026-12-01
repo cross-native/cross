@@ -106,3 +106,8 @@ expect_count(cleared_field "(ldr|str|ldp|stp)[ ]+q[0-9]" 0)
 compile(x86-no-allocation -target x86_64-unknown-linux-gnu -O1 -fno-register-allocation)
 expect_count(cleared_field "movdqu[\t ]+%xmm" 2)
 expect_count(cleared_field "[a-z]+[\t ][^\n]*%xmm[^\n]*%rsp" 0)
+
+# A record swapped whole in a loop keeps its wide portion in a register.
+set(SOURCE "${CMAKE_CURRENT_LIST_DIR}/record_phi_copies.x")
+compile(aarch64-whole-copies -target aarch64-none-elf)
+expect_count("\"rotate::<struct Bytes<19uptr>>\"" "(ldr|ldur|str|stur) q[0-9]+, \\[sp" 0)
