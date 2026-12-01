@@ -230,6 +230,64 @@ global struct fspan fspan_values;
     return sum0 + sum1 + sum2 + sum3 + sum4 + sum5 + sum6 + sum7 + sum8 + sum9;
 }
 
+// Live integer accumulators also occupy the registers that could home
+// floating spills. Moving the weight by hand makes the loop spill.
+[[noinline]] global f32 weight_at_spill_limit(in const f32 *x, in const u32 *y,
+                                            in u32 count, in const f32 *weight) {
+    f32 f0 = 0.0f32, f1 = 1.0f32, f2 = 2.0f32, f3 = 3.0f32;
+    f32 f4 = 4.0f32, f5 = 5.0f32, f6 = 6.0f32, f7 = 7.0f32;
+    f32 f8 = 8.0f32, f9 = 9.0f32, f10 = 10.0f32, f11 = 11.0f32;
+    f32 f12 = 12.0f32;
+    u32 acc0 = 0, acc1 = 1, acc2 = 2, acc3 = 3;
+    u32 acc4 = 4, acc5 = 5, acc6 = 6, acc7 = 7;
+    u32 acc8 = 8, acc9 = 9, acc10 = 10, acc11 = 11;
+    u32 acc12 = 12, acc13 = 13, acc14 = 14, acc15 = 15;
+    u32 acc16 = 16, acc17 = 17;
+#ifdef TEST_FORCE_HOIST
+    const f32 factor = *weight;
+#endif
+    for (u32 i = 0; i < count; ++i) {
+#ifndef TEST_FORCE_HOIST
+        const f32 factor = *weight;
+#endif
+        f0 += x[i * 13 + 0] * factor;
+        f1 += x[i * 13 + 1] * factor;
+        f2 += x[i * 13 + 2] * factor;
+        f3 += x[i * 13 + 3] * factor;
+        f4 += x[i * 13 + 4] * factor;
+        f5 += x[i * 13 + 5] * factor;
+        f6 += x[i * 13 + 6] * factor;
+        f7 += x[i * 13 + 7] * factor;
+        f8 += x[i * 13 + 8] * factor;
+        f9 += x[i * 13 + 9] * factor;
+        f10 += x[i * 13 + 10] * factor;
+        f11 += x[i * 13 + 11] * factor;
+        f12 += x[i * 13 + 12] * factor;
+        acc0 += y[i * 18 + 0];
+        acc1 += y[i * 18 + 1];
+        acc2 += y[i * 18 + 2];
+        acc3 += y[i * 18 + 3];
+        acc4 += y[i * 18 + 4];
+        acc5 += y[i * 18 + 5];
+        acc6 += y[i * 18 + 6];
+        acc7 += y[i * 18 + 7];
+        acc8 += y[i * 18 + 8];
+        acc9 += y[i * 18 + 9];
+        acc10 += y[i * 18 + 10];
+        acc11 += y[i * 18 + 11];
+        acc12 += y[i * 18 + 12];
+        acc13 += y[i * 18 + 13];
+        acc14 += y[i * 18 + 14];
+        acc15 += y[i * 18 + 15];
+        acc16 += y[i * 18 + 16];
+        acc17 += y[i * 18 + 17];
+    }
+    return f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 +
+           f10 + f11 + f12 + (f32)(acc0 + acc1 + acc2 + acc3 + acc4 + acc5 +
+               acc6 + acc7 + acc8 + acc9 + acc10 + acc11 + acc12 + acc13 +
+               acc14 + acc15 + acc16 + acc17);
+}
+
 [[noinline]] global void fill() {
     for (i32 i = 0; i < 8; i++) {
         items[i].value = i * 3 - 5;
@@ -302,6 +360,12 @@ global u32 test_entry() {
     if ($::runtime(weight_under_pressure(values, 2, &weight)) != 465.0f32) return 33u32;
     if ($::runtime(weight_under_pressure(values, 0, (f32 *)broken)) != 45.0f32)
         return 34u32;
+    f32 samples[26];
+    u32 counts[36];
+    for (u32 i = 0; i < 26u32; ++i) samples[i] = 1.0f32;
+    for (u32 i = 0; i < 36u32; ++i) counts[i] = 1u32;
+    if ($::runtime(weight_at_spill_limit(samples, counts, 2, &weight)) != 319.0f32)
+        return 35u32;
     return 0u32;
 }
 
