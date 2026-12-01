@@ -314,7 +314,7 @@ bool FunctionPlanner::reads_gp(const machine::Function& function, const machine:
         const auto* symbol = std::get_if<machine::SymbolOperand>(&value.operands.front());
         if (!symbol) return false;
         if (const auto* object = thread_local_object(hir_, *symbol)) {
-            return initial_exec(pic_, *object);
+            return initial_exec(pic_, options_, *object);
         }
         return got_symbol(pic_, hir_, *symbol);
     }

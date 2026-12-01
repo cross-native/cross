@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backend/native/data_emitter.hpp"
+#include "backend/native/tls.hpp"
 
 #include "backend/native/call_interfaces.hpp"
 #include "common/diagnostic.hpp"
@@ -77,7 +78,9 @@ public:
             const Subtarget& subtarget, const CompilerOptions& options,
             Diagnostics& diagnostics)
         : module_(module), options_(options), diagnostics_(diagnostics),
-          format_(subtarget.object_format()) {
+          format_(subtarget.object_format()),
+          descriptor_tls_(subtarget.target().architecture == "x86-64" ||
+                          subtarget.target().architecture == "aarch64") {
         // A section is one input to a linker, so when it holds a retained
         // object, each of its pieces carries the retention flag.
         for (const auto& object : module_.data().objects) {
@@ -640,6 +643,11 @@ private:
                  << (entity.linkage == Linkage::Global ? "2" : "3")
                  << "; .type 0; .endef\n";
         }
+        if (format_ == ObjectFormat::Elf && descriptor_tls_ && object.is_thread_local &&
+            needs_local_tls_alias(entity, options_)) {
+            const auto alias = local_tls_alias(entity);
+            out_ << ".type " << alias << ",@tls_object\n" << alias << ":\n";
+        }
         out_ << name << ":\n";
         emit_initializer(object);
         if (format_ == ObjectFormat::Elf) {
@@ -658,6 +666,7 @@ private:
     const CompilerOptions& options_;
     Diagnostics& diagnostics_;
     ObjectFormat format_;
+    bool descriptor_tls_;
     using StringKey = std::tuple<std::uint32_t, std::uint32_t, std::string_view>;
     std::map<StringKey, std::string> strings_;
     std::set<std::string> retained_sections_;

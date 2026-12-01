@@ -13192,6 +13192,12 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/native/merge_strings_sections.cmake")
     set_tests_properties(cross_merge_strings_sections PROPERTIES
         LABELS "check.compile;arch.mips;arch.x86_64;backend.native;feature.object")
+    add_test(NAME cross_linker_tls_defaults
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/tls_defaults.py"
+                $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_ld>
+                "${CMAKE_CURRENT_BINARY_DIR}/linker-tls-defaults")
+    set_tests_properties(cross_linker_tls_defaults PROPERTIES
+        LABELS "check.runtime;arch.x86_64;arch.aarch64;arch.mips;feature.linker;feature.pic;feature.tls")
     add_test(NAME cross_x86_64_linker_dynamic
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/dynamic.py"
                 $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_ld>

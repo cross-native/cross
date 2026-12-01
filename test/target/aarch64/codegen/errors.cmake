@@ -79,8 +79,8 @@ set(FLAGS -mno-fp)
 unsupported(nofp_aapcs 1 27 "the AArch64 ABI 'aapcs64' cannot place this function's parameters and result"
 "[[abi(\"aapcs64\")]] global f128 root(in f128 x) { return x; }")
 set(FLAGS "")
-unsupported(tls 1 54 "TLS model 'global-dynamic' requires a hidden resolver call"
-"[[thread_local, tls_model(\"global-dynamic\")]] static u32 slot = 1u32;
+unsupported(tls 1 46 "local-dynamic TLS needs a definition in this module or non-default visibility"
+"[[thread_local, tls_model(\"local-dynamic\")]] u32 slot;
 global u32 read() {
     return slot;
 }

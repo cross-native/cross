@@ -624,7 +624,7 @@ private:
 
     Address tls(R result, machine::SymbolOperand symbol, const hir::Object& object) {
         const auto at = address_reg(1), tp = address_reg(3);
-        const bool initial = initial_exec(pic_, object);
+        const bool initial = initial_exec(pic_, options_, object);
         const auto addend = symbol.addend;
         if (initial) {
             symbol.addend = 0;

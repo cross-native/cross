@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/aarch64/selection.hpp"
+#include "backend/native/tls.hpp"
 
 #include "backend/native/function_jobs.hpp"
 #include "backend/native/machine_transform.hpp"
@@ -2998,14 +2999,21 @@ private:
 
     void thread_local_address(Register to, hir::ObjectId id) {
         const auto& object = hir_.object(id);
+        const auto model = native::elf_tls_model(object, options_);
         const machine::SymbolOperand symbol{object.link_symbol, 0, false, id};
         const auto tp = new_register(64);
         define(Opcode::ReadThreadPointer, tp, {}, {});
-        const bool local_exec = object.tls_model.empty()
-            ? object.definition && object.linkage != Linkage::Global
-            : object.tls_model == "local-exec";
+        if (native::uses_tls_descriptor(model)) {
+            const auto result = gpr(0, 64);
+            auto& resolve = define(Opcode::TlsDescriptor, result, {}, {});
+            resolve.operands = {symbol};
+            resolve.clobbers = {gpr(1, 64), gpr(link_register, 64), flags_register()};
+            resolve.may_load = resolve.has_side_effects = true;
+            define(Opcode::Add, to, {tp, result}, {});
+            return;
+        }
         const auto intermediate = new_register(64);
-        if (local_exec) {
+        if (model == native::TlsModel::LocalExec) {
             const auto add = [&](Opcode opcode, Register dst, Register src) {
                 auto& word = define(opcode, dst, {src}, {});
                 word.operands.push_back(symbol);

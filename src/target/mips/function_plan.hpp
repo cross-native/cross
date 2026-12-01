@@ -167,7 +167,7 @@ bool got_symbol(PicModel pic, const hir::Module& module,
                 const machine::SymbolOperand& symbol);
 const hir::Object* thread_local_object(const hir::Module& module,
                                        const machine::SymbolOperand& symbol);
-bool initial_exec(PicModel pic, const hir::Object& object);
+bool initial_exec(PicModel pic, const CompilerOptions& options, const hir::Object& object);
 bool binds_variadic_state(const hir::Function& entity);
 bool binds_variadic_kind(const hir::Function& entity, const AbiEntry& abi,
                          AbiVariadicStateKind kind);

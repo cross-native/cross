@@ -36,8 +36,9 @@ bool returns_twice_or_interrupt(const hir::Function& entity) {
 bool makes_calls(const machine::Function& function, bool include_tails) {
     return std::ranges::any_of(function.blocks, [&](const auto& block) {
         return std::ranges::any_of(block.instructions, [&](const auto& instruction) {
-            return instruction.kind == machine::InstructionKind::Call &&
-                   (include_tails || (!instruction.must_tail && !instruction.tail_transfer));
+            return instruction.opcode == Opcode::TlsDescriptor ||
+                   (instruction.kind == machine::InstructionKind::Call &&
+                    (include_tails || (!instruction.must_tail && !instruction.tail_transfer)));
         });
     });
 }

@@ -427,6 +427,18 @@ private:
             absolute_address(instruction.defs.front(), instruction.operands.front());
             keep_ = false;
             return;
+        case Opcode::TlsDescriptor: {
+            const auto x0 = gpr(0, 64), x1 = gpr(1, 64);
+            const auto symbol = instruction.operands.front();
+            debug_anchor();
+            word(Opcode::AdrpTlsDescriptor, {x0}, {}, {symbol});
+            word(Opcode::LoadTlsDescriptor, {x1}, {x0}, {symbol});
+            word(Opcode::AddTlsDescriptor, {x0}, {x0}, {symbol});
+            instruction.opcode = Opcode::CallTlsDescriptor;
+            instruction.uses = {x0, x1};
+            instruction.debug_continuation = true;
+            return;
+        }
         case Opcode::LoadTprel: {
             if (model_ == CodeModel::Tiny) {
                 instruction.opcode = Opcode::LoadTprelLiteral;

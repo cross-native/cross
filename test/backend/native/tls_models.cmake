@@ -62,9 +62,9 @@ execute_process(
     OUTPUT_VARIABLE stdout
     ERROR_VARIABLE stderr
 )
-if(status EQUAL 0 OR NOT stderr MATCHES "hidden resolver call" OR
-   NOT stderr MATCHES "tls_model requires thread_local")
-    message(FATAL_ERROR "expected standalone TLS diagnostics\n${stdout}\n${stderr}")
+if(status EQUAL 0 OR NOT stderr MATCHES "tls_model requires thread_local" OR
+   stderr MATCHES "error: TLS model 'global-dynamic'")
+    message(FATAL_ERROR "expected an error only for the missing thread_local\n${stdout}\n${stderr}")
 endif()
 
 execute_process(

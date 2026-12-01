@@ -117,13 +117,13 @@ public:
         }
         for (const auto& object : hir_module.objects) {
             if (!object.is_thread_local) continue;
-            if (object.tls_model == "local-dynamic" ||
-                object.tls_model == "global-dynamic") {
-                diagnostics.error(
-                    object.location,
-                    "TLS model '" + object.tls_model +
-                        "' requires a hidden resolver call; standalone Cross supports call-free static TLS models instead");
-                continue;
+            if (object.tls_model == "local-dynamic" && (!object.definition || object.alias_target) &&
+                object.visibility == hir::SymbolVisibility::Default) {
+                diagnostics.error(object.location, "local-dynamic TLS needs a definition in this module or non-default visibility");
+            }
+            if (subtarget.object_format() != ObjectFormat::Elf &&
+                (object.tls_model == "local-dynamic" || object.tls_model == "global-dynamic")) {
+                diagnostics.error(object.location, "dynamic TLS models require ELF");
             }
             if (subtarget.object_format() == ObjectFormat::MachO) {
                 diagnostics.error(

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "target/x86_64/native_backend.hpp"
+#include "backend/native/tls.hpp"
 #include "middle/mir_analysis.hpp"
 #include "middle/mir_profile.hpp"
 #include "middle/mir_transform.hpp"
@@ -1485,7 +1486,7 @@ bool safe_assembly_text(std::string_view text);
 
 enum class SymbolAddress {
     Rip, Absolute, GotRip, MachOGot, ElfGot, ElfGotOffset, ElfPltOffset,
-    ElfInitialExec, ElfLocalExec, CoffTls, CoffFarTls,
+    ElfInitialExec, ElfLocalExec, ElfTlsDescriptor, CoffTls, CoffFarTls,
 };
 
 enum class ThreadSegment { Fs, Gs };
@@ -3129,6 +3130,15 @@ private:
         } else if (kind == SymbolAddress::ElfLocalExec) {
             segment_access(Op::SegmentMovq, ThreadSegment::Fs, 0, dest);
             relocation(Op::RelocLeaq, symbol, R::ThreadOffset, dest, dest);
+        } else if (kind == SymbolAddress::ElfTlsDescriptor) {
+            const auto rax = gpr("rax", 64);
+            auto& resolve = step(Op::TlsDescriptor);
+            resolve.operands = {std::move(symbol)};
+            resolve.defs = {rax};
+            resolve.clobbers = {flags()};
+            resolve.may_load = resolve.has_side_effects = true;
+            segment_access(Op::SegmentAddq, ThreadSegment::Fs, 0, rax);
+            if (dest.id != rax.id) move(Op::SimdMovq, rax, dest);
         } else if (kind == SymbolAddress::ElfInitialExec) {
             relocation(Op::RelocMovq, symbol, R::GotThreadOffset, dest);
             segment_access(Op::SegmentAddq, ThreadSegment::Fs, 0, dest);
@@ -8425,6 +8435,7 @@ private:
             append_fixed_clobber(instruction, "r10", machine::i64);
             append_fixed_clobber(instruction, "r11", machine::i64);
         }
+        declare_tls_descriptor(instruction, symbol);
         declare_home_staging(instruction);
     }
 
@@ -8433,6 +8444,7 @@ private:
     // itself may take R10 as its scratch.
     void declare_symbol_access_scratch(machine::Instruction& instruction,
                                        const machine::SymbolOperand& symbol) {
+        declare_tls_descriptor(instruction, symbol);
         if ((symbol.object && hir_.object(*symbol.object).is_thread_local) ||
             options_.position_independent ||
             options_.code_model == CodeModel::Medium ||
@@ -8442,6 +8454,15 @@ private:
                 append_fixed_clobber(instruction, "r10", machine::i64);
             }
         }
+    }
+
+    void declare_tls_descriptor(machine::Instruction& instruction, const machine::SymbolOperand& symbol) {
+        if (subtarget_.object_format() != ObjectFormat::Elf || !symbol.object) return;
+        const auto& object = hir_.object(*symbol.object);
+        if (!object.is_thread_local || !native::uses_tls_descriptor(native::elf_tls_model(object, options_))) return;
+        append_fixed_clobber(instruction, "rax", machine::i64);
+        instruction.clobbers.push_back(machine::Register::physical_register(flags_storage, machine::i64));
+        instruction.may_load = true;
     }
 
     // An instruction that stages home-resident values through `scratch`
@@ -22447,6 +22468,7 @@ private:
                 }
             }
             for (const auto& instruction : block.instructions) {
+                if (resolves_tls_descriptor(instruction)) result[block.id.value] = true;
                 if (!phi_instruction(instruction) ||
                     (instruction.opcode != Opcode::Vphi &&
                      instruction.defs.front().mode.bits <= 64)) {
@@ -22763,8 +22785,10 @@ private:
         if (const auto* object = symbol_object(symbol); object && object->is_thread_local) {
             if (format_ == ObjectFormat::Coff)
                 return absolute_data_model() ? SymbolAddress::CoffFarTls : SymbolAddress::CoffTls;
-            return tls_model(*object) == "local-exec" ? SymbolAddress::ElfLocalExec
-                                                      : SymbolAddress::ElfInitialExec;
+            const auto model = native::elf_tls_model(*object, options_);
+            if (native::uses_tls_descriptor(model)) return SymbolAddress::ElfTlsDescriptor;
+            return model == native::TlsModel::LocalExec ? SymbolAddress::ElfLocalExec
+                                                        : SymbolAddress::ElfInitialExec;
         }
         if (global_requires_got(symbol))
             return elf_large_pic_model() ? SymbolAddress::ElfGot :
@@ -23194,13 +23218,6 @@ private:
         return object && object->is_thread_local;
     }
 
-    std::string_view tls_model(const hir::Object& object) const {
-        if (!object.tls_model.empty()) return object.tls_model;
-        return object.definition && object.linkage != Linkage::Global
-                   ? std::string_view("local-exec")
-                   : std::string_view("initial-exec");
-    }
-
     bool externally_preemptible(const hir::Object& object) const {
         if (object.linkage == Linkage::Static ||
             options_.direct_external_data) {
@@ -23333,11 +23350,20 @@ private:
         return *blocks_by_id_[id.value];
     }
 
+    bool resolves_tls_descriptor(const machine::Instruction& instruction) const {
+        if (instruction.opcode == Opcode::TlsDescriptor) return true;
+        if (format_ != ObjectFormat::Elf || instruction.operands.empty()) return false;
+        const auto* symbol = std::get_if<machine::SymbolOperand>(&instruction.operands.front());
+        return symbol && thread_local_symbol(*symbol) &&
+               native::uses_tls_descriptor(native::elf_tls_model(*symbol_object(*symbol), options_));
+    }
+
     bool has_calls(const machine::Function& function) const {
         for (const auto& candidate : function.blocks) {
             for (std::size_t index = 0; index < candidate.instructions.size(); ++index) {
                 const auto& value = candidate.instructions[index];
-                if (value.kind == machine::InstructionKind::Call && !value.tail_transfer) return true;
+                if ((value.kind == machine::InstructionKind::Call && !value.tail_transfer) ||
+                    resolves_tls_descriptor(value)) return true;
             }
         }
         return false;
@@ -25459,6 +25485,16 @@ private:
             instruction(std::string(mnemonic) + suffix(dest.mode.bits),
                 address + "), " + register_name(canonical_storage_view({dest.id})->storage_name,
                                                dest.mode.bits));
+            return;
+        }
+        if (selected == Opcode::TlsDescriptor) {
+            auto operand = std::get<machine::SymbolOperand>(value.operands.front());
+            const auto& object = hir_.object(*operand.object);
+            if (native::needs_local_tls_alias(object, options_)) operand.name = native::local_tls_alias(object);
+            const auto name = symbol_with_addend(operand);
+            instruction("leaq", name + "@TLSDESC(%rip), %rax");
+            output_ << "\t.reloc ., R_X86_64_TLSDESC_CALL, " << name << '\n';
+            instruction("call", "*(%rax)");
             return;
         }
         if (selected >= Opcode::RelocLeaq && selected <= Opcode::SegmentAddq) {

@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/aarch64/emission.hpp"
+#include "backend/native/tls.hpp"
 
 #include "backend/native/block_profile.hpp"
 
@@ -517,6 +518,23 @@ private:
             line("ldr " + def(64) + ", [" + operand(0, 64) + ", :got_lo12:" +
                  symbol(std::get<machine::SymbolOperand>(instruction.operands[1])) + "]");
             return;
+        case Opcode::AdrpTlsDescriptor:
+        case Opcode::LoadTlsDescriptor:
+        case Opcode::AddTlsDescriptor:
+        case Opcode::CallTlsDescriptor: {
+            auto reference = std::get<machine::SymbolOperand>(instruction.operands.front());
+            const auto& object = hir_.object(*reference.object);
+            if (native::needs_local_tls_alias(object, options_)) reference.name = native::local_tls_alias(object);
+            const auto target = symbol(reference);
+            if (opcode == Opcode::AdrpTlsDescriptor) line("adrp x0, :tlsdesc:" + target);
+            else if (opcode == Opcode::LoadTlsDescriptor) line("ldr x1, [x0, :tlsdesc_lo12:" + target + "]");
+            else if (opcode == Opcode::AddTlsDescriptor) line("add x0, x0, :tlsdesc_lo12:" + target);
+            else {
+                line(".reloc ., R_AARCH64_TLSDESC_CALL, " + target);
+                line("blr x1");
+            }
+            return;
+        }
         case Opcode::ReadThreadPointer:
             line("mrs " + def(64) + ", tpidr_el0");
             return;

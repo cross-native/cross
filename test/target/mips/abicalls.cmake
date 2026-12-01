@@ -112,7 +112,7 @@ expect(o32-pic "${assembly}"
     "\tlw\t\\$at,%gottprel\\(tls_counter\\)\\(\\$gp\\)\n\\.set push\n\\.set mips32r2\n\trdhwr\t\\$v1,\\$29\n\\.set pop\n"
     "%gottprel\\(partner_tls\\)" "%gottprel\\(${static}tls_bytes\\)"
     "\tlui\t\\$at,%tprel_hi\\(tls_table\\)\n" "%tprel_lo\\(tls_table\\)"
-    "%tprel_hi\\(${static}tls_seed\\)"
+    "%gottprel\\(${static}tls_seed\\)"
     "\\.section \"\\.tdata\",\"awT\",@progbits" "\\.section \"\\.tbss\",\"awT\",@nobits")
 reject(o32-pic "${assembly}" "\\.option pic0" "\tjal\t" "%hi\\(exported\\)")
 

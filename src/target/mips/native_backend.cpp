@@ -1427,15 +1427,13 @@ const hir::Object* thread_local_object(const hir::Module& module,
     return object.is_thread_local ? &object : nullptr;
 }
 
-// The TLS model of an access: initial-exec loads the offset of the object
-// from the thread pointer from the GOT, local-exec has the linker give it.
-// As on x86-64, objects default to local-exec when the group defines them
-// without global and to initial-exec otherwise; without -mabicalls there is
-// no GOT and the program is one static module, so every access is
-// local-exec, as GCC makes it.
-bool initial_exec(PicModel pic, const hir::Object& object) {
+// Abicalls supplies the GOT that initial-exec needs. PIC uses this model
+// until the target can lower the dynamic TLS resolver ABI.
+bool initial_exec(PicModel pic, const CompilerOptions& options, const hir::Object& object) {
     if (pic == PicModel::None) return false;
     if (!object.tls_model.empty()) return object.tls_model == "initial-exec";
+    if (options.pie) return !object.definition;
+    if (options.position_independent) return true;
     return !(object.definition && object.linkage != Linkage::Global);
 }
 

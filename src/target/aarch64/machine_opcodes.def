@@ -43,6 +43,11 @@ X(AddTprelLow, "aarch64.add.tprel.low")
 X(LoadTprel, "aarch64.load.tprel")
 X(AdrpTprelGot, "aarch64.adrp.tprel.got")
 X(LoadTprelGot, "aarch64.load.tprel.got")
+X(TlsDescriptor, "aarch64.tlsdesc")
+X(AdrpTlsDescriptor, "aarch64.adrp.tlsdesc")
+X(LoadTlsDescriptor, "aarch64.load.tlsdesc")
+X(AddTlsDescriptor, "aarch64.add.tlsdesc")
+X(CallTlsDescriptor, "aarch64.call.tlsdesc")
 X(Adr, "aarch64.adr")
 // Integer operations on w or x registers by the mode of their result. Add,
 // sub, and, orr, eor, bic, orn, and eon may shift their second register:
