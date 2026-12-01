@@ -1154,6 +1154,22 @@ one way's size multiplied by the range's total samples divided by the
 sample count of the hottest linked code section. An unsampled range uses
 alignment alone.
 
+To give one range room to grow before the following range, advance the
+location counter between their descriptions when generating the fresh
+seed. For example, use this script with `--defsym=range_reserve=512` on
+that first link. Omit the symbol on seeded updates and fragment links.
+The seed records the following range's start, so later growth can use
+the gap before that range has to move.
+
+```text
+.text : {
+    INCLUDE order.ld
+    *(.text.main.*)
+    . += DEFINED(range_reserve) ? range_reserve : 0;
+    *(.text.aux.*)
+}
+```
+
 Stable ranges require explicit code-only input descriptions without
 `SUBALIGN`. Regenerate the fragment for changed objects before consuming
 it. The link fails if linker-generated thunks overrun a reserved slot.
