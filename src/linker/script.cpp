@@ -91,7 +91,7 @@ public:
             if (!failed_) error(0, "expected SYMBOL=EXPRESSION");
             return false;
         }
-        if (script_.images) assignment->exported = true;
+        if (script_.images) assignment->defines_symbol = true;
         script_.commands.emplace_back(std::move(*assignment));
         return !failed_;
     }
@@ -1060,11 +1060,12 @@ private:
                 items.emplace_back(std::move(*item));
                 continue;
             }
-            const bool exported = keyword("global");
+            const bool hidden = declaration("hidden");
+            const bool defines_symbol = hidden || keyword("global");
             auto name = symbol_name();
             auto op = name ? assignment_operator() : std::nullopt;
             if (op) {
-                if (*name == ".v" || *name == ".p" || (*name == "." && exported)) {
+                if (*name == ".v" || *name == ".p" || (*name == "." && defines_symbol)) {
                     error(start, "use '.' to move the location counter in a section body");
                     return false;
                 }
@@ -1074,7 +1075,8 @@ private:
                 assignment.symbol = std::move(*name);
                 assignment.op = std::move(*op);
                 assignment.value = std::move(value);
-                assignment.exported = exported;
+                assignment.defines_symbol = defines_symbol;
+                assignment.hidden = hidden;
                 assignment.location = location(start);
                 items.emplace_back(std::move(assignment));
                 continue;
@@ -1724,13 +1726,14 @@ private:
                 script_.commands.push_back(std::move(*check));
                 continue;
             }
-            const bool exported = keyword("global");
+            const bool hidden = declaration("hidden");
+            const bool defines_symbol = hidden || keyword("global");
             OutputSection section;
             section.image = image;
             section.location = location(start);
             bool keep = false;
             bool attributes = false;
-            while (!exported && consume("[[")) {
+            while (!defines_symbol && consume("[[")) {
                 attributes = true;
                 do {
                     if (keyword("noload")) {
@@ -1759,7 +1762,7 @@ private:
             else name = image_identifier();
             if (failed_) return false;
             if (!attributes && consume("=")) {
-                if ((name == ".v" || name == ".p") && (image.empty() || exported)) {
+                if ((name == ".v" || name == ".p") && (image.empty() || defines_symbol)) {
                     error(start, "counter assignment requires an image body");
                     return false;
                 }
@@ -1767,13 +1770,14 @@ private:
                 assignment.location = location(start);
                 assignment.symbol = std::move(name);
                 assignment.op = "=";
-                assignment.exported = exported;
+                assignment.defines_symbol = defines_symbol;
+                assignment.hidden = hidden;
                 assignment.value = expression();
                 if (!assignment.value || !expect(";")) return false;
                 script_.commands.push_back(std::move(assignment));
                 continue;
             }
-            if (exported || image.empty()) { error(start, "expected an assignment or image"); return false; }
+            if (defines_symbol || image.empty()) { error(start, "expected an assignment or image"); return false; }
             section.name = image + "." + name;
             if (!expect("{") || !image_section_items(section, keep) || !expect(";")) return false;
             script_.commands.push_back(std::move(section));

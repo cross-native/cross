@@ -69,7 +69,7 @@ struct Assignment {
     bool provide{};
     mutable bool active{};
     bool hidden{};
-    bool exported{};
+    bool defines_symbol{};
     SourceLocation location;
 };
 

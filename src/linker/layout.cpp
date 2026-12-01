@@ -1191,7 +1191,7 @@ void Link::assign(const script::Assignment& assignment, OutputSection* section, 
     }
     if (script_.images) {
         image_values_[assignment.symbol] = *value;
-        if (!assignment.exported || !final) return;
+        if (!assignment.defines_symbol || !final) return;
     } else if (end_symbol(assignment.symbol)) found_end_ = true;
     auto& target = symbol(assignment.symbol);
     target.kind = Symbol::Kind::Defined;

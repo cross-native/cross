@@ -804,7 +804,7 @@ void Link::define_assignment(Symbol& target, const script::Assignment& assignmen
 
 void Link::define_script_symbols(bool provides) {
     each_assignment(script_, [&](const script::Assignment& assignment) {
-        if (script_.images && !assignment.exported) return;
+        if (script_.images && !assignment.defines_symbol) return;
         if (assignment.symbol == ".") return;
         auto& target = symbol(assignment.symbol);
         if (assignment.provide) {

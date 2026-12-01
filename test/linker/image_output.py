@@ -371,6 +371,42 @@ run(linker, '-T', 'compose.ld', 'core=core.o', 'addon=addon.o', '-Map', 'missing
 run(linker, '-T', 'compose.ld', 'core=core.o', 'addon=addon.o', '-o', 'core=collision.elf',
     '-Map', 'core=collision.elf', fail="several outputs use 'collision.elf'")
 
+# Both scopes can use their own section markers in relocations. An
+# unconditional assignment in the importing layout also shadows an export.
+assemble('marker', '.section .marks,"a",@progbits\n.long edge,shared_value\n')
+layout('provider.ld', '''
+hidden private_value = 7;
+global shared_value = 0xa0;
+image provider (.v = 0x9000) {
+    hidden = 3;
+    hidden { hidden edge = .; *(.marks) };
+    assert(hidden == 3, "ordinary value named hidden");
+}
+''')
+layout('consumer.ld', '''
+assert(!DEFINED(edge) && !DEFINED(private_value), "scope-local definitions escaped");
+global shared_value = 0xb0;
+image consumer (.v = 0x7000) {
+    hidden edge = .v;
+    marks { *(.marks) };
+}
+''')
+layout('visibility.ld', '''
+link provider ("provider.ld");
+link consumer [[imports(provider)]] ("consumer.ld");
+symbols locals [[from("provider"), name("edge", "private_value"), where(binding == 0)]];
+symbols exports [[from("provider"), name("shared_value"), where(binding == 1)]];
+output addresses {
+    assert(locals.count == 2 && exports.count == 1, "ELF symbol bindings");
+    sections(provider, "provider.hidden"); sections(consumer, "consumer.marks");
+}
+''')
+run(linker, '-T', 'visibility.ld', 'provider=marker.o', 'consumer=marker.o',
+    '-o', 'addresses=addresses.bin', '-o', 'consumer=consumer.elf', '-Map', 'provider=provider.map')
+assert data('addresses.bin') == struct.pack(endian + '4I', 0x9000, 0xa0, 0x7000, 0xb0)
+assert b'edge = ' in data('provider.map') and b'private_value = ' in data('provider.map')
+assert b'private_value\0' not in data('consumer.elf')
+
 layout('executable-symbols.ld', r'''
 symbols saved [[inputs, from("linked"), section(".program"), code, name("bridge*"), sort(address)]];
 symbols unresolved [[inputs, from("linked"), undefined, name("bridge")]];

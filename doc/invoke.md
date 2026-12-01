@@ -1432,10 +1432,18 @@ An image script can use `extern(source("NAME"));` or
 below for the common selection rules.
 
 The other statements, also allowed outside images except counter assignments,
-are `NAME = EXPRESSION;`, `global NAME = EXPRESSION;`, and
+are `NAME = EXPRESSION;`, `global NAME = EXPRESSION;`,
+`hidden NAME = EXPRESSION;`, and
 `assert(EXPRESSION, "message");`. Plain assignments define script values;
 `global` also defines a symbol visible to objects and in the ELF symbol
-table. A run address in a section carries its section through assignments,
+table. `hidden` defines a symbol usable by objects in the same link, listed
+in the map and bound locally in the ELF. An importing scope receives only
+global and weak symbols. An unconditional symbol assignment in the
+importing layout takes precedence over an imported definition. A GNU
+`PROVIDE` or `PROVIDE_HIDDEN` keeps an existing imported value. A name
+declared `hidden` remains local across reassignments in the same link.
+
+A run address in a section carries its section through assignments,
 addition or subtraction of a numeric offset, and `align`. This includes
 `.` inside a section, a placed section's `.v` field, and `.v` just after a
 nonempty section. The exported symbol uses that section, including at its
