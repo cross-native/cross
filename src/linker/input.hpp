@@ -16,17 +16,18 @@ namespace cross::linker {
 [[nodiscard]] bool is_elf(std::span<const std::uint8_t> bytes);
 [[nodiscard]] bool is_archive(std::span<const std::uint8_t> bytes);
 
+enum class ElfRead { Relocatable, Any, Symbols };
+
 enum class BlockProfiles { Ignore, Read, Preserve };
 
 [[nodiscard]] bool dump_sample_probes(const std::filesystem::path& path,
                                       std::ostream& out, Diagnostics& diagnostics);
 
-// Reads an ELF file's sections, symbols, relocations, and groups. Only a
-// relocatable object is accepted unless `any_type` (for symbol files); null
-// after a diagnostic.
+// Reads an ELF file. Symbols mode reads the symbol table and section names
+// and flags, without contents or relocations. Null after a diagnostic.
 [[nodiscard]] std::unique_ptr<InputFile> read_object(std::span<const std::uint8_t> bytes,
                                                      std::string path, std::string member,
-                                                     bool any_type, BlockProfiles block_profiles,
+                                                     ElfRead mode, BlockProfiles block_profiles,
                                                      std::uint32_t absolute_relocation,
                                                      Diagnostics& diagnostics);
 

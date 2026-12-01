@@ -37,9 +37,11 @@ constexpr std::array emulations{
 void print_help() {
     std::cout << R"(Usage: ld [options] file ...
   -o FILE                 write the output to FILE (default a.out)
-  -o NAME=FILE            write image NAME as raw bytes (repeatable)
+  -o NAME=FILE            write named image, link scope, or output NAME (repeatable)
   NAME=FILE               read FILE in input group NAME
   -D NAME[=VALUE]         define a script preprocessor macro
+  -I DIR, --include-path=DIR
+                          search DIR for preprocessor #include files
   -T FILE, --script=FILE  lay out the output with linker script FILE
   -e SYMBOL, --entry=SYMBOL
                           start execution at SYMBOL (or an address)
@@ -66,6 +68,7 @@ void print_help() {
   --no-eh-frame-hdr       do not (the default)
   -nostdlib               accepted; there are no default library directories
   -Map FILE, -M           write a link map to FILE, or to standard output
+  -Map NAME=FILE         write the map of link scope NAME
   --print-export-list=FILE
                           write Cross link names used by outside inputs
   -m EMULATION            select the output: elf32btsmip, elf32ltsmip,
@@ -295,6 +298,8 @@ public:
                     }
                     options.image_outputs.emplace_back(value->substr(0, equals), value->substr(equals + 1));
                 }
+            } else if ((value = take(argument, "--include-path", "-I", true))) {
+                include_paths_.emplace_back(*value);
             } else if ((value = take(argument, {}, "-D", true))) {
                 macros_.push_back(*value);
             } else if ((value = take(argument, "--script", "-T", true))) {
@@ -346,11 +351,13 @@ public:
                 return instruction_cache(machine, cpu, cache, diagnostics);
             };
         }
-        options.process_script = [macros = macros_](const std::filesystem::path& path,
-                                                     SourceManager& sources, Diagnostics& diagnostics) {
+        options.process_script = [macros = macros_, includes = include_paths_](
+                                     const std::filesystem::path& path, SourceManager& sources,
+                                     Diagnostics& diagnostics) {
             CompilerOptions preprocessing;
             preprocessing.macro_definitions = macros;
-            Preprocessor cpp(sources, diagnostics, preprocessing);
+            preprocessing.include_paths = includes;
+            Preprocessor cpp(sources, diagnostics, preprocessing, Preprocessor::Dialect::LinkerScript);
             auto text = cpp.process(path);
             if (diagnostics.errors() != 0) return static_cast<const SourceFile*>(nullptr);
             return sources.add(path, std::move(text), {}, {}, cpp.output_line_locations(), {},
@@ -419,6 +426,7 @@ private:
     bool failed_{};
     bool plain_output_{};
     std::vector<std::string> macros_;
+    std::vector<std::filesystem::path> include_paths_;
     std::string cpu_;
     std::vector<std::filesystem::path> models_;
 };

@@ -206,14 +206,16 @@ std::optional<std::string> single_string_literal(std::string_view text) {
     return std::nullopt;
 }
 
-bool valid_macro_name(std::string_view text) {
+bool valid_macro_name(std::string_view text, Preprocessor::Dialect dialect) {
+    const bool dollars = dialect == Preprocessor::Dialect::LinkerScript;
     if (text.starts_with("$::")) text.remove_prefix(3);
     for (;;) {
         if (text.empty() || !(std::isalpha(static_cast<unsigned char>(text.front())) ||
-                              text.front() == '_')) return false;
+                              text.front() == '_' || (dollars && text.front() == '$'))) return false;
         std::size_t end = 1;
         while (end < text.size() &&
-               (std::isalnum(static_cast<unsigned char>(text[end])) || text[end] == '_')) ++end;
+               (std::isalnum(static_cast<unsigned char>(text[end])) || text[end] == '_' ||
+                (dollars && text[end] == '$'))) ++end;
         text.remove_prefix(end);
         if (text.empty()) return true;
         if (!text.starts_with("::")) return false;
@@ -250,8 +252,8 @@ std::string quote_source_filename(std::string_view name, bool in_comment) {
 }
 
 Preprocessor::Preprocessor(SourceManager& sources, Diagnostics& diagnostics,
-                           const CompilerOptions& options)
-    : sources_(sources), diagnostics_(diagnostics), options_(options) {
+                           const CompilerOptions& options, Dialect dialect)
+    : sources_(sources), diagnostics_(diagnostics), options_(options), dialect_(dialect) {
     install_predefined_macros();
     define_command_line_macros();
 }
@@ -309,7 +311,7 @@ void Preprocessor::define_command_line_macros() {
     for (const auto& definition : options_.macro_definitions) {
         const auto equals = definition.find('=');
         const auto name = definition.substr(0, equals);
-        if (!valid_macro_name(name) || name.starts_with("$::")) {
+        if (!valid_macro_name(name, dialect_) || name.starts_with("$::")) {
             diagnostics_.command_error("-D requires a non-builtin macro name");
             continue;
         }
@@ -317,7 +319,7 @@ void Preprocessor::define_command_line_macros() {
             equals == std::string::npos ? "1" : definition.substr(equals + 1);
     }
     for (const auto& name : options_.macro_undefinitions) {
-        if (!valid_macro_name(name) || name.starts_with("$::"))
+        if (!valid_macro_name(name, dialect_) || name.starts_with("$::"))
             diagnostics_.command_error("-U requires a non-builtin macro name");
         else macros_.erase(name);
     }
@@ -674,7 +676,7 @@ std::vector<Preprocessor::Token> Preprocessor::expand_tokens(
             const bool parenthesized = operand < tokens.size() && tokens[operand].text == "(";
             if (parenthesized) operand = next(operand + 1);
             end = next(operand + 1);
-            if (operand >= tokens.size() || !valid_macro_name(tokens[operand].text) ||
+            if (operand >= tokens.size() || !valid_macro_name(tokens[operand].text, dialect_) ||
                 (parenthesized && (end == tokens.size() || tokens[end].text != ")"))) {
                 diagnostics_.error(*condition, "defined requires a macro name, optionally parenthesized");
                 return tokenize("0");
@@ -909,7 +911,7 @@ std::string Preprocessor::expand_macros(std::vector<PreprocessingLine> lines) {
             bool selected = false;
             if (active) {
                 if (command.name == "if") selected = evaluate();
-                else if (!valid_macro_name(command.operand)) {
+                else if (!valid_macro_name(command.operand, dialect_)) {
                     diagnostics_.error(location, "#" + command.name + " requires exactly one macro name");
                 } else {
                     selected = macros_.contains(command.operand);
@@ -1002,7 +1004,7 @@ std::string Preprocessor::expand_macros(std::vector<PreprocessingLine> lines) {
             const auto& definition = command.operand;
             auto cursor = name_end(definition, 0);
             const auto name = definition.substr(0, cursor);
-            if (!valid_macro_name(name) || name.starts_with("$::")) {
+            if (!valid_macro_name(name, dialect_) || name.starts_with("$::")) {
                 diagnostics_.error(location, "#define requires a non-builtin macro name");
                 continue;
             }
@@ -1030,7 +1032,7 @@ std::string Preprocessor::expand_macros(std::vector<PreprocessingLine> lines) {
             continue;
         }
         if (command.name == "undef") {
-            if (!valid_macro_name(command.operand) || command.operand.starts_with("$::"))
+            if (!valid_macro_name(command.operand, dialect_) || command.operand.starts_with("$::"))
                 diagnostics_.error(location, "#undef requires a non-builtin macro name");
             else macros_.erase(command.operand);
             continue;

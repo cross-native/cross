@@ -473,7 +473,7 @@ bool is_archive(std::span<const std::uint8_t> bytes) {
 }
 
 std::unique_ptr<InputFile> read_object(std::span<const std::uint8_t> bytes, std::string path,
-                                       std::string member, bool any_type, BlockProfiles block_profiles,
+                                       std::string member, ElfRead mode, BlockProfiles block_profiles,
                                        std::uint32_t absolute_relocation,
                                        Diagnostics& diagnostics) {
     auto file = std::make_unique<InputFile>();
@@ -496,7 +496,9 @@ std::unique_ptr<InputFile> read_object(std::span<const std::uint8_t> bytes, std:
     file->object.elf64 = wide;
     file->object.big_endian = big;
     file->object.machine = static_cast<std::uint16_t>(in.u16(18));
-    if (!any_type && type != 1) return fail("not a relocatable object");
+    if (mode == ElfRead::Relocatable && type != 1) return fail("not a relocatable object");
+    if (mode == ElfRead::Symbols && type != 1 && type != 2 && type != 3)
+        return fail("expected an ELF object or executable");
     std::uint64_t section_offset = wide ? in.u64(40) : in.u32(32);
     file->flags = static_cast<std::uint32_t>(in.u32(wide ? 48 : 36));
     const auto entry_size = in.u16(wide ? 58 : 46);
@@ -599,8 +601,19 @@ std::unique_ptr<InputFile> read_object(std::span<const std::uint8_t> bytes, std:
         }
     }
 
-    // Sections.
     file->sections.resize(count);
+    if (mode == ElfRead::Symbols) {
+        for (std::uint64_t index = 1; index < count; ++index) {
+            const auto& header = headers[index];
+            auto section = std::make_unique<InputSection>();
+            section->name = section_name(header);
+            section->flags = header.flags;
+            file->sections[index] = std::move(section);
+        }
+        return file;
+    }
+
+    // Sections.
     for (std::uint64_t index = 1; index < count; ++index) {
         const auto& header = headers[index];
         switch (header.type) {
@@ -835,7 +848,7 @@ bool dump_sample_probes(const std::filesystem::path& path, std::ostream& out,
         return false;
     }
     std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(stream)), {});
-    auto file = read_object(bytes, path.string(), {}, true, BlockProfiles::Ignore, 0, diagnostics);
+    auto file = read_object(bytes, path.string(), {}, ElfRead::Any, BlockProfiles::Ignore, 0, diagnostics);
     if (!file) return false;
     const Reader header(bytes, file->object.big_endian);
     if (header.u16(16) != 2 && header.u16(16) != 3) {

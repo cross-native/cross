@@ -35,8 +35,9 @@ std::string quote_source_filename(std::string_view name, bool in_comment = false
 
 class Preprocessor {
 public:
+    enum class Dialect { Cross, LinkerScript };
     Preprocessor(SourceManager& sources, Diagnostics& diagnostics,
-                 const CompilerOptions& options);
+                 const CompilerOptions& options, Dialect dialect = Dialect::Cross);
     std::string process(const std::filesystem::path& input);
     const std::vector<std::filesystem::path>& dependencies() const { return dependencies_; }
     const std::vector<SourceLocation>& output_line_locations() const {
@@ -111,6 +112,7 @@ private:
     SourceManager& sources_;
     Diagnostics& diagnostics_;
     const CompilerOptions& options_;
+    Dialect dialect_;
     std::unordered_map<std::string, Macro> macros_;
     std::unordered_set<std::string> pragma_once_files_;
     std::unordered_set<std::string> already_included_;

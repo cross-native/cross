@@ -985,6 +985,7 @@ and runs no other program.
 | `-o NAME=FILE` | Write image NAME as raw bytes. Repeat to write several images; combine with plain `-o FILE` to write the ELF executable too. |
 | `NAME=FILE` | Read FILE in compilation group NAME when it has no `.cross.groups` table. |
 | `-D NAME[=VALUE]`, `-DNAME[=VALUE]` | Define a script preprocessor macro, with value 1 when omitted. |
+| `-I DIR`, `-IDIR`, `--include-path=DIR` | Search DIR for script preprocessor `#include` files. |
 | `-T FILE`, `--script=FILE` | The linker script. Files its `INPUT` and `GROUP` commands name are linked where `-T` stands among the inputs. |
 | `-e SYMBOL`, `--entry=SYMBOL` | The entry point, a symbol or an address. Without it, `ENTRY` in the script, then `_start`, then the start of `.text` (with a warning). |
 | `-L DIR`, `-l NAME` | `-l NAME` links `libNAME.a` (`-l:NAME` links `NAME`) from the `-L` directories and the script's `SEARCH_DIR`s. |
@@ -1225,11 +1226,14 @@ even when an object also defines it.
 
 **Image scripts.** Scripts pass through the in-process Cross preprocessor,
 which supports `#include`, `#define`, and `#if`, with command-line definitions
-from `-D`. After preprocessing, a script containing an `image`, `output`,
-`symbols`, or `link` declaration uses the image language. Other scripts use
-the GNU language below. Diagnostics retain
-the source locations of included and expanded text. The default scripts use
-the GNU language.
+from `-D`. Use `-I DIR`, `-IDIR`, or `--include-path=DIR` to add include
+search directories in command-line order. A quoted `#include` also
+searches the including file's directory first. Script identifiers and
+preprocessor macro names can contain `$`. After preprocessing, a script
+containing an `image`, `output`, `symbols`, or `link` declaration uses the
+image language. Other scripts and the default layouts use the GNU language
+below. Diagnostics retain the source locations of included and expanded
+text.
 
 ```text
 #include "memmap.h"
@@ -1436,8 +1440,11 @@ output index {
 - `defined` is the default. `undefined` selects undefined symbols.
   By default the source is the linked symbol table, including local
   symbols and excluding file and section records. `[[inputs]]` reads
-  the command-line ELF object symbol tables before resolution, so an
-  undefined symbol is visible even when another object defines it.
+  the regular symbol tables of command-line ELF objects and executables,
+  using the address or section offset recorded in each file. A stripped
+  executable without a regular symbol table contributes no records.
+  Inputs are read without resolving one input against another, so an
+  undefined symbol in an object remains visible when another defines it.
 - `from("GLOB", ...)` matches image names, link-scope names, or
   command-line group names with `inputs`. `section("GLOB", ...)` matches
   the symbol's section. `name("GLOB", ...)` admits names matching a

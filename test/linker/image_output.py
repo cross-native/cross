@@ -370,3 +370,41 @@ run(linker, '-T', 'compose.ld', 'core=core.o', 'addon=addon.o', '-Map', 'missing
     fail="unknown link scope 'missing' in -Map")
 run(linker, '-T', 'compose.ld', 'core=core.o', 'addon=addon.o', '-o', 'core=collision.elf',
     '-Map', 'core=collision.elf', fail="several outputs use 'collision.elf'")
+
+layout('executable-symbols.ld', r'''
+symbols saved [[inputs, from("linked"), section(".program"), code, name("bridge*"), sort(address)]];
+symbols unresolved [[inputs, from("linked"), undefined, name("bridge")]];
+output saved [[format(text)]] {
+    assert(unresolved.count == 0, "executable resolves the bridge");
+    records(saved) {
+        text(name); text(" "); hex(address); text(" "); decimal(size); text(" "); decimal(binding); text("\n");
+    }
+}
+''')
+run(linker, '-T', 'executable-symbols.ld', 'linked=worker.elf', 'unselected=addon.o', '-o', 'saved=saved.txt')
+assert data('saved.txt') == b'bridge 4000 4 1\nbridged 4008 4 0\n'
+
+(root / 'script-include').mkdir(exist_ok=True)
+(root / 'script-include/nested').mkdir(exist_ok=True)
+layout('script-include/nested/address.h', '''
+#ifndef script$address
+#define script$address
+#define $SLOT ($BASE + 0x10)
+#endif
+''')
+layout('script-include/memory.h', '#include "nested/address.h"\n#define $BODY code$ { *(.piece) };\n')
+layout('preprocessed.ld', '''
+#include <memory.h>
+#if defined(script$address) && $BASE == 0x4000
+image $cartridge (.v = $SLOT) {
+    $BODY
+    global end$ = .v;
+    assert(end$ == 0x4014, "macro computed the base");
+}
+#endif
+output $header { u32be($cartridge.code$.v); sections($cartridge); }
+''')
+for include in (('-I', 'script-include'), ('-Iscript-include',), ('--include-path=script-include',)):
+    run(linker, *include, '-D$BASE=0x4000', '-T', 'preprocessed.ld', '$cartridge=part.o',
+        '-o', '$header=preprocessed.bin')
+    assert data('preprocessed.bin') == b'\0\0\x40\x10\x11\x22\x33\x44'

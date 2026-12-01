@@ -11,8 +11,12 @@
 namespace cross::linker::script {
 namespace {
 
+bool image_name_start(char c) {
+    return std::isalpha(static_cast<unsigned char>(c)) || c == '_' || c == '$';
+}
+
 bool symbol_start(char c) {
-    return std::isalpha(static_cast<unsigned char>(c)) || c == '_' || c == '.' || c == '$';
+    return image_name_start(c) || c == '.';
 }
 
 bool symbol_char(char c) {
@@ -64,8 +68,7 @@ public:
             if (symbol_start(peek())) {
                 const auto name = symbol_name();
                 if (braces == 0 && (name == "image" || name == "link" || name == "symbols" || name == "output")) {
-                    const auto next = peek();
-                    if (std::isalpha(static_cast<unsigned char>(next)) || next == '_') {
+                    if (image_name_start(peek())) {
                         image_ = true;
                         break;
                     }
@@ -1378,9 +1381,9 @@ private:
     std::string image_identifier() {
         skip();
         const auto start = pos_;
-        if (pos_ < text_.size() && (std::isalpha(static_cast<unsigned char>(text_[pos_])) || text_[pos_] == '_')) {
+        if (pos_ < text_.size() && image_name_start(text_[pos_])) {
             ++pos_;
-            while (pos_ < text_.size() && (std::isalnum(static_cast<unsigned char>(text_[pos_])) || text_[pos_] == '_')) ++pos_;
+            while (pos_ < text_.size() && symbol_char(text_[pos_]) && text_[pos_] != '.') ++pos_;
         }
         if (start == pos_) error(start, "expected a name");
         return text_.substr(start, pos_ - start);
@@ -1631,8 +1634,7 @@ private:
     bool declaration(std::string_view name) {
         const auto start = pos_;
         if (!keyword(name)) return false;
-        const auto next = peek();
-        if (std::isalpha(static_cast<unsigned char>(next)) || next == '_') return true;
+        if (image_name_start(peek())) return true;
         pos_ = start;
         return false;
     }

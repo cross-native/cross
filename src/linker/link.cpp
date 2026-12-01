@@ -217,7 +217,7 @@ void Link::fetch_pending() {
                                        "): archive member is not an ELF object");
             continue;
         }
-        auto file = read_object(bytes, archive.path, member.name, false, block_profiles(options_),
+        auto file = read_object(bytes, archive.path, member.name, ElfRead::Relocatable, block_profiles(options_),
                                 target_->absolute_relocation(), diagnostics_);
         if (file) {
             if (!file->has_image_groups) {
@@ -429,18 +429,7 @@ bool Link::read_input_symbols(const script::SymbolTable& table,
             }))) continue;
         auto bytes = read_file(input.name, diagnostics_);
         if (!bytes) return false;
-        if (!is_elf(*bytes) || bytes->size() < 20) {
-            diagnostics_.error(table.location, "symbol input '" + input.name + "' is not an ELF object");
-            return false;
-        }
-        const auto info = elf_object_info(*bytes);
-        const auto factory = lookup_(info.machine);
-        if (!factory) {
-            diagnostics_.error(table.location, "unsupported machine in symbol input '" + input.name + "'");
-            return false;
-        }
-        auto file = read_object(*bytes, input.name, {}, false, BlockProfiles::Ignore,
-                                factory(info)->absolute_relocation(), diagnostics_);
+        auto file = read_object(*bytes, input.name, {}, ElfRead::Symbols, BlockProfiles::Ignore, 0, diagnostics_);
         if (!file) return false;
         for (const auto& entry : file->symbols) {
             const auto* section = entry.shndx < file->sections.size() ? file->sections[entry.shndx].get() : nullptr;
@@ -459,7 +448,7 @@ bool Link::require_archive_sources(const Archive& archive) {
         if (member.loaded) continue;
         const auto bytes = std::span(archive.bytes).subspan(member.offset, member.size);
         if (!is_elf(bytes)) continue;
-        auto file = read_object(bytes, archive.path, member.name, false, BlockProfiles::Ignore,
+        auto file = read_object(bytes, archive.path, member.name, ElfRead::Relocatable, BlockProfiles::Ignore,
                                 target_->absolute_relocation(), diagnostics_);
         if (!file) return false;
         for (const auto& entry : file->symbols) {
@@ -511,7 +500,7 @@ bool Link::open_input(const Input& input, std::vector<std::uint8_t> bytes, const
         return add_file(std::move(file));
     }
     if (input.kind == Input::Kind::JustSymbols) {
-        auto file = read_object(bytes, path, {}, true, BlockProfiles::Ignore,
+        auto file = read_object(bytes, path, {}, ElfRead::Any, BlockProfiles::Ignore,
                                 target_->absolute_relocation(), diagnostics_);
         if (!file) return false;
         if (file->object.elf64 != object_.elf64 || file->object.machine != object_.machine) {
@@ -546,7 +535,7 @@ bool Link::open_input(const Input& input, std::vector<std::uint8_t> bytes, const
         diagnostics_.command_error(path + ": file format not recognized");
         return false;
     }
-    auto file = read_object(bytes, path, {}, false, block_profiles(options_),
+    auto file = read_object(bytes, path, {}, ElfRead::Relocatable, block_profiles(options_),
                             target_->absolute_relocation(), diagnostics_);
     if (file && !file->has_image_groups) {
         file->fallback_group = input.group;

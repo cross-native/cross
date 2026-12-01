@@ -12,7 +12,7 @@ int main(int argc, char** argv) {
     std::ifstream stream(argv[1], std::ios::binary);
     std::vector<std::uint8_t> bytes(std::istreambuf_iterator<char>(stream), {});
     cross::Diagnostics diagnostics(std::cerr);
-    const auto input = cross::linker::read_object(bytes, argv[1], {}, false,
+    const auto input = cross::linker::read_object(bytes, argv[1], {}, cross::linker::ElfRead::Relocatable,
                                                  cross::linker::BlockProfiles::Ignore,
                                                  std::stoul(argv[2]), diagnostics);
     if (!input) return 1;
