@@ -89,9 +89,10 @@ inline constexpr std::uint32_t vsib = 1U << 21;          // memory operand uses 
 inline constexpr std::uint32_t operand32 = 1U << 22;    // 0x66 in 16-bit mode
 inline constexpr std::uint32_t legacy_mode = 1U << 23;  // only outside long mode
 inline constexpr std::uint32_t long_mode = 1U << 24;
+inline constexpr std::uint32_t address_count = 1U << 25; // counter width follows address size
 inline constexpr std::uint32_t intel_only = 1U << 26;
 inline constexpr std::uint32_t att_only = 1U << 27;
-inline constexpr std::uint32_t address_count = 1U << 25; // counter width follows address size
+inline constexpr std::uint32_t broadcast16 = 1U << 28;
 } // namespace flag
 
 struct Form {

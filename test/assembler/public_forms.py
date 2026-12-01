@@ -180,6 +180,16 @@ def x86():
         reg("zmm22"),
         ("64(%rax){1to16}", "dword ptr [rax+64]{1to16}"),
     )
+    for vector, width, lanes in [("xmm", "xmmword", 4), ("ymm", "ymmword", 8), ("zmm", "zmmword", 16)]:
+        dst = (f"%{vector}17{{%k3}}{{z}}", f"{vector}17{{k3}}{{z}}")
+        src = reg(vector + "18")
+        broadcast = (f"64(%r13){{1to{lanes}}}", f"dword ptr [r13+64]{{1to{lanes}}}")
+        add("valignd", dst, src, broadcast, imm(2))
+        add("vpexpandb", dst, mem(width, 64))
+        add("vpcompressb", (f"64(%r13){{%k3}}", f"{width} ptr [r13+64]{{k3}}"), src)
+        add("vfpclassps", ("%k2{%k3}", "k2{k3}"), broadcast, imm(7), att_name="vfpclassps" + vector[0])
+        add("vcvtps2qq", dst, (f"64(%r13){{1to{lanes // 2}}}", f"dword ptr [r13+64]{{1to{lanes // 2}}}"))
+    add("vcmpph", ("%k1{%k2}", "k1{k2}"), reg("zmm19"), ("64(%rax){1to32}", "word ptr [rax+64]{1to32}"), imm(6))
     add("mov", reg("eax"), ("$external+4", "OFFSET external+4"))
     add("mov", reg("rcx"), ("external+8(%rip)", "qword ptr [rip+external+8]"))
     add("call", ("external", "external"))
@@ -196,6 +206,8 @@ def x86():
         ("fsub %st,%st(3)", "fsubr st(3),st"),
         ("fldl (%rax)", "fld qword ptr [rax]"),
         ("fstpt (%rax)", "fstp tbyte ptr [rax]"),
+        ("vminps {sae},%zmm19,%zmm18,%zmm17{%k3}{z}", "vminps zmm17{k3}{z},zmm18,zmm19,{sae}"),
+        ("vaddps {rd-sae},%zmm19,%zmm18,%zmm17{%k3}{z}", "vaddps zmm17{k3}{z},zmm18,zmm19,{rd-sae}"),
         ("iretq", "iretq"),
         ("sysretq", "sysretq"),
     ]:

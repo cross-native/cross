@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/x86_64/encodings.hpp"
 
+#include <algorithm>
 #include <deque>
 #include <initializer_list>
 #include <string>
@@ -1064,6 +1065,605 @@ void avx512(Builder& b) {
     }
 }
 
+// Additional AVX-512 forms in the 0F, 0F38 and 0F3A opcode maps.
+void evex_extensions(Builder& b) {
+    struct Opcode { std::string_view name; std::uint8_t opcode; };
+    b.evex("valignd", {K::Xmm, K::Xmm, K::Xm128, K::I8}, Mp::M0F3A, P::P66, 0x03, -1, L::RVM, f::mask | f::zero | f::broadcast32, T::Full);
+    b.evex("valignd", {K::Ymm, K::Ymm, K::Ym256, K::I8}, Mp::M0F3A, P::P66, 0x03, -1, L::RVM, f::mask | f::zero | f::broadcast32 | f::l256, T::Full);
+    b.evex("valignd", {K::Zmm, K::Zmm, K::Zm512, K::I8}, Mp::M0F3A, P::P66, 0x03, -1, L::RVM, f::mask | f::zero | f::broadcast32 | f::l512, T::Full);
+    b.evex("valignq", {K::Xmm, K::Xmm, K::Xm128, K::I8}, Mp::M0F3A, P::P66, 0x03, -1, L::RVM, f::w | f::mask | f::zero | f::broadcast64, T::Full);
+    b.evex("valignq", {K::Ymm, K::Ymm, K::Ym256, K::I8}, Mp::M0F3A, P::P66, 0x03, -1, L::RVM, f::w | f::mask | f::zero | f::broadcast64 | f::l256, T::Full);
+    b.evex("valignq", {K::Zmm, K::Zmm, K::Zm512, K::I8}, Mp::M0F3A, P::P66, 0x03, -1, L::RVM, f::w | f::mask | f::zero | f::broadcast64 | f::l512, T::Full);
+    b.evex("vbroadcastf32x2", {K::Ymm, K::Xm64}, Mp::M0F38, P::P66, 0x19, -1, L::RM, f::mask | f::zero | f::element64 | f::l256, T::Tuple1Scalar);
+    b.evex("vbroadcastf32x2", {K::Zmm, K::Xm64}, Mp::M0F38, P::P66, 0x19, -1, L::RM, f::mask | f::zero | f::element64 | f::l512, T::Tuple1Scalar);
+    for (const auto& [name, opcode] : {
+        Opcode{"vbroadcastf32x4", 0x1a},
+        Opcode{"vbroadcasti32x4", 0x5a},
+    }) {
+        b.evex(name, {K::Ymm, K::M128}, Mp::M0F38, P::P66, opcode, -1, L::RM, f::mask | f::zero | f::l256, T::Mem128);
+        b.evex(name, {K::Zmm, K::M128}, Mp::M0F38, P::P66, opcode, -1, L::RM, f::mask | f::zero | f::l512, T::Mem128);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vbroadcastf32x8", 0x1b},
+        Opcode{"vbroadcasti32x8", 0x5b},
+    }) {
+        b.evex(name, {K::Zmm, K::M256}, Mp::M0F38, P::P66, opcode, -1, L::RM, f::mask | f::zero | f::l512, T::HalfMem);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vbroadcastf64x2", 0x1a},
+        Opcode{"vbroadcasti64x2", 0x5a},
+    }) {
+        b.evex(name, {K::Ymm, K::M128}, Mp::M0F38, P::P66, opcode, -1, L::RM, f::w | f::mask | f::zero | f::l256, T::Mem128);
+        b.evex(name, {K::Zmm, K::M128}, Mp::M0F38, P::P66, opcode, -1, L::RM, f::w | f::mask | f::zero | f::l512, T::Mem128);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vbroadcastf64x4", 0x1b},
+        Opcode{"vbroadcasti64x4", 0x5b},
+    }) {
+        b.evex(name, {K::Zmm, K::M256}, Mp::M0F38, P::P66, opcode, -1, L::RM, f::w | f::mask | f::zero | f::l512, T::HalfMem);
+    }
+    b.evex("vbroadcasti32x2", {K::Xmm, K::Xm64}, Mp::M0F38, P::P66, 0x59, -1, L::RM, f::mask | f::zero | f::element64, T::Tuple1Scalar);
+    b.evex("vbroadcasti32x2", {K::Ymm, K::Xm64}, Mp::M0F38, P::P66, 0x59, -1, L::RM, f::mask | f::zero | f::element64 | f::l256, T::Tuple1Scalar);
+    b.evex("vbroadcasti32x2", {K::Zmm, K::Xm64}, Mp::M0F38, P::P66, 0x59, -1, L::RM, f::mask | f::zero | f::element64 | f::l512, T::Tuple1Scalar);
+    b.evex("vcmpph", {K::K, K::Xmm, K::Xm128, K::I8}, Mp::M0F3A, P::None, 0xc2, -1, L::RVM, f::mask | f::broadcast16, T::Full);
+    b.evex("vcmpph", {K::K, K::Ymm, K::Ym256, K::I8}, Mp::M0F3A, P::None, 0xc2, -1, L::RVM, f::mask | f::broadcast16 | f::l256, T::Full);
+    b.evex("vcmpph", {K::K, K::Zmm, K::Zm512, K::I8}, Mp::M0F3A, P::None, 0xc2, -1, L::RVM, f::mask | f::broadcast16 | f::sae | f::l512, T::Full);
+    b.evex("vcmpsh", {K::K, K::Xmm, K::Xm16, K::I8}, Mp::M0F3A, P::PF3, 0xc2, -1, L::RVM, f::mask | f::element16 | f::sae, T::Tuple1Scalar);
+    for (const auto& [name, opcode] : {
+        Opcode{"vcompresspd", 0x8a},
+        Opcode{"vpcompressq", 0x8b},
+    }) {
+        b.evex(name, {K::Xm128, K::Xmm}, Mp::M0F38, P::P66, opcode, -1, L::MR, f::w | f::mask | f::zero | f::element64, T::Tuple1Scalar);
+        b.evex(name, {K::Ym256, K::Ymm}, Mp::M0F38, P::P66, opcode, -1, L::MR, f::w | f::mask | f::zero | f::element64 | f::l256, T::Tuple1Scalar);
+        b.evex(name, {K::Zm512, K::Zmm}, Mp::M0F38, P::P66, opcode, -1, L::MR, f::w | f::mask | f::zero | f::element64 | f::l512, T::Tuple1Scalar);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vcompressps", 0x8a},
+        Opcode{"vpcompressd", 0x8b},
+    }) {
+        b.evex(name, {K::Xm128, K::Xmm}, Mp::M0F38, P::P66, opcode, -1, L::MR, f::mask | f::zero | f::element32, T::Tuple1Scalar);
+        b.evex(name, {K::Ym256, K::Ymm}, Mp::M0F38, P::P66, opcode, -1, L::MR, f::mask | f::zero | f::element32 | f::l256, T::Tuple1Scalar);
+        b.evex(name, {K::Zm512, K::Zmm}, Mp::M0F38, P::P66, opcode, -1, L::MR, f::mask | f::zero | f::element32 | f::l512, T::Tuple1Scalar);
+    }
+    b.evex("vcvtdq2pd", {K::Xmm, K::Xm64}, Mp::M0F, P::PF3, 0xe6, -1, L::RM, f::mask | f::zero | f::broadcast32, T::Half);
+    b.evex("vcvtdq2pd", {K::Ymm, K::Xm128}, Mp::M0F, P::PF3, 0xe6, -1, L::RM, f::mask | f::zero | f::broadcast32 | f::l256, T::Half);
+    b.evex("vcvtne2ps2bf16", {K::Xmm, K::Xmm, K::Xm128}, Mp::M0F38, P::PF2, 0x72, -1, L::RVM, f::mask | f::zero | f::broadcast32, T::Full);
+    b.evex("vcvtne2ps2bf16", {K::Ymm, K::Ymm, K::Ym256}, Mp::M0F38, P::PF2, 0x72, -1, L::RVM, f::mask | f::zero | f::broadcast32 | f::l256, T::Full);
+    b.evex("vcvtne2ps2bf16", {K::Zmm, K::Zmm, K::Zm512}, Mp::M0F38, P::PF2, 0x72, -1, L::RVM, f::mask | f::zero | f::broadcast32 | f::l512, T::Full);
+    b.evex("vcvtneps2bf16", {K::Xmm, K::Xm128}, Mp::M0F38, P::PF3, 0x72, -1, L::RM, f::mask | f::zero | f::broadcast32, T::Full);
+    b.evex("vcvtneps2bf16", {K::Xmm, K::Ym256}, Mp::M0F38, P::PF3, 0x72, -1, L::RM, f::mask | f::zero | f::broadcast32 | f::l256, T::Full);
+    b.evex("vcvtneps2bf16", {K::Ymm, K::Zm512}, Mp::M0F38, P::PF3, 0x72, -1, L::RM, f::mask | f::zero | f::broadcast32 | f::l512, T::Full);
+    b.evex("vcvtpd2ps", {K::Xmm, K::Xm128}, Mp::M0F, P::P66, 0x5a, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64, T::Full);
+    b.evex("vcvtpd2ps", {K::Xmm, K::Ym256}, Mp::M0F, P::P66, 0x5a, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64 | f::l256, T::Full);
+    for (const auto& [name, opcode] : {
+        Opcode{"vcvtpd2qq", 0x7b},
+        Opcode{"vcvtpd2uqq", 0x79},
+    }) {
+        b.evex(name, {K::Xmm, K::Xm128}, Mp::M0F, P::P66, opcode, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64, T::Full);
+        b.evex(name, {K::Ymm, K::Ym256}, Mp::M0F, P::P66, opcode, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64 | f::l256, T::Full);
+        b.evex(name, {K::Zmm, K::Zm512}, Mp::M0F, P::P66, opcode, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64 | f::rounding | f::l512, T::Full);
+    }
+    b.evex("vcvtph2ps", {K::Xmm, K::Xm64}, Mp::M0F38, P::P66, 0x13, -1, L::RM, f::mask | f::zero | f::element64, T::Tuple1Scalar);
+    b.evex("vcvtph2ps", {K::Ymm, K::Xm128}, Mp::M0F38, P::P66, 0x13, -1, L::RM, f::mask | f::zero | f::l256, T::Mem128);
+    b.evex("vcvtps2ph", {K::Xm64, K::Xmm, K::I8}, Mp::M0F3A, P::P66, 0x1d, -1, L::MR, f::mask | f::zero | f::element64, T::Tuple1Scalar);
+    b.evex("vcvtps2ph", {K::Xm128, K::Ymm, K::I8}, Mp::M0F3A, P::P66, 0x1d, -1, L::MR, f::mask | f::zero | f::l256, T::Mem128);
+    b.evex("vcvtps2udq", {K::Xmm, K::Xm128}, Mp::M0F, P::None, 0x79, -1, L::RM, f::mask | f::zero | f::broadcast32, T::Full);
+    b.evex("vcvtps2udq", {K::Ymm, K::Ym256}, Mp::M0F, P::None, 0x79, -1, L::RM, f::mask | f::zero | f::broadcast32 | f::l256, T::Full);
+    b.evex("vcvtps2udq", {K::Zmm, K::Zm512}, Mp::M0F, P::None, 0x79, -1, L::RM, f::mask | f::zero | f::broadcast32 | f::rounding | f::l512, T::Full);
+    for (const auto& [name, opcode] : {
+        Opcode{"vcvtps2qq", 0x7b},
+        Opcode{"vcvtps2uqq", 0x79},
+    }) {
+        b.evex(name, {K::Xmm, K::Xm64}, Mp::M0F, P::P66, opcode, -1, L::RM, f::mask | f::zero | f::broadcast32, T::Half);
+        b.evex(name, {K::Ymm, K::Xm128}, Mp::M0F, P::P66, opcode, -1, L::RM, f::mask | f::zero | f::broadcast32 | f::l256, T::Half);
+        b.evex(name, {K::Zmm, K::Ym256}, Mp::M0F, P::P66, opcode, -1, L::RM, f::mask | f::zero | f::broadcast32 | f::rounding | f::l512, T::Half);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vcvtpd2udq", 0x79},
+        Opcode{"vcvtqq2ps", 0x5b},
+    }) {
+        b.evex(name, {K::Xmm, K::Xm128}, Mp::M0F, P::None, opcode, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64, T::Full);
+        b.evex(name, {K::Xmm, K::Ym256}, Mp::M0F, P::None, opcode, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64 | f::l256, T::Full);
+        b.evex(name, {K::Ymm, K::Zm512}, Mp::M0F, P::None, opcode, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64 | f::rounding | f::l512, T::Full);
+    }
+    b.evex("vcvtsd2usi", {K::R32, K::Xm64}, Mp::M0F, P::PF2, 0x79, -1, L::RM, f::element64 | f::rounding, T::Tuple1Scalar);
+    b.evex("vcvtsd2usi", {K::R64, K::Xm64}, Mp::M0F, P::PF2, 0x79, -1, L::RM, f::w | f::element64 | f::rounding, T::Tuple1Scalar);
+    b.evex("vcvtss2usi", {K::R32, K::Xm32}, Mp::M0F, P::PF3, 0x79, -1, L::RM, f::element32 | f::rounding, T::Tuple1Scalar);
+    b.evex("vcvtss2usi", {K::R64, K::Xm32}, Mp::M0F, P::PF3, 0x79, -1, L::RM, f::w | f::element32 | f::rounding, T::Tuple1Scalar);
+    b.evex("vcvttpd2dq", {K::Xmm, K::Xm128}, Mp::M0F, P::P66, 0xe6, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64, T::Full);
+    b.evex("vcvttpd2dq", {K::Xmm, K::Ym256}, Mp::M0F, P::P66, 0xe6, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64 | f::l256, T::Full);
+    b.evex("vcvttpd2dq", {K::Ymm, K::Zm512}, Mp::M0F, P::P66, 0xe6, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64 | f::sae | f::l512, T::Full);
+    b.evex("vcvttpd2udq", {K::Xmm, K::Xm128}, Mp::M0F, P::None, 0x78, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64, T::Full);
+    b.evex("vcvttpd2udq", {K::Xmm, K::Ym256}, Mp::M0F, P::None, 0x78, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64 | f::l256, T::Full);
+    b.evex("vcvttpd2udq", {K::Ymm, K::Zm512}, Mp::M0F, P::None, 0x78, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64 | f::sae | f::l512, T::Full);
+    for (const auto& [name, opcode] : {
+        Opcode{"vcvttpd2qq", 0x7a},
+        Opcode{"vcvttpd2uqq", 0x78},
+    }) {
+        b.evex(name, {K::Xmm, K::Xm128}, Mp::M0F, P::P66, opcode, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64, T::Full);
+        b.evex(name, {K::Ymm, K::Ym256}, Mp::M0F, P::P66, opcode, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64 | f::l256, T::Full);
+        b.evex(name, {K::Zmm, K::Zm512}, Mp::M0F, P::P66, opcode, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64 | f::sae | f::l512, T::Full);
+    }
+    b.evex("vcvttps2udq", {K::Xmm, K::Xm128}, Mp::M0F, P::None, 0x78, -1, L::RM, f::mask | f::zero | f::broadcast32, T::Full);
+    b.evex("vcvttps2udq", {K::Ymm, K::Ym256}, Mp::M0F, P::None, 0x78, -1, L::RM, f::mask | f::zero | f::broadcast32 | f::l256, T::Full);
+    b.evex("vcvttps2udq", {K::Zmm, K::Zm512}, Mp::M0F, P::None, 0x78, -1, L::RM, f::mask | f::zero | f::broadcast32 | f::sae | f::l512, T::Full);
+    for (const auto& [name, opcode] : {
+        Opcode{"vcvttps2qq", 0x7a},
+        Opcode{"vcvttps2uqq", 0x78},
+    }) {
+        b.evex(name, {K::Xmm, K::Xm64}, Mp::M0F, P::P66, opcode, -1, L::RM, f::mask | f::zero | f::broadcast32, T::Half);
+        b.evex(name, {K::Ymm, K::Xm128}, Mp::M0F, P::P66, opcode, -1, L::RM, f::mask | f::zero | f::broadcast32 | f::l256, T::Half);
+        b.evex(name, {K::Zmm, K::Ym256}, Mp::M0F, P::P66, opcode, -1, L::RM, f::mask | f::zero | f::broadcast32 | f::sae | f::l512, T::Half);
+    }
+    b.evex("vcvttsd2usi", {K::R32, K::Xm64}, Mp::M0F, P::PF2, 0x78, -1, L::RM, f::element64 | f::sae, T::Tuple1Scalar);
+    b.evex("vcvttsd2usi", {K::R64, K::Xm64}, Mp::M0F, P::PF2, 0x78, -1, L::RM, f::w | f::element64 | f::sae, T::Tuple1Scalar);
+    b.evex("vcvttss2usi", {K::R32, K::Xm32}, Mp::M0F, P::PF3, 0x78, -1, L::RM, f::element32 | f::sae, T::Tuple1Scalar);
+    b.evex("vcvttss2usi", {K::R64, K::Xm32}, Mp::M0F, P::PF3, 0x78, -1, L::RM, f::w | f::element32 | f::sae, T::Tuple1Scalar);
+    b.evex("vcvtudq2pd", {K::Xmm, K::Xm64}, Mp::M0F, P::PF3, 0x7a, -1, L::RM, f::mask | f::zero | f::broadcast32, T::Half);
+    b.evex("vcvtudq2pd", {K::Ymm, K::Xm128}, Mp::M0F, P::PF3, 0x7a, -1, L::RM, f::mask | f::zero | f::broadcast32 | f::l256, T::Half);
+    b.evex("vcvtudq2pd", {K::Zmm, K::Ym256}, Mp::M0F, P::PF3, 0x7a, -1, L::RM, f::mask | f::zero | f::broadcast32 | f::rounding | f::l512, T::Half);
+    b.evex("vcvtudq2ps", {K::Xmm, K::Xm128}, Mp::M0F, P::PF2, 0x7a, -1, L::RM, f::mask | f::zero | f::broadcast32, T::Full);
+    b.evex("vcvtudq2ps", {K::Ymm, K::Ym256}, Mp::M0F, P::PF2, 0x7a, -1, L::RM, f::mask | f::zero | f::broadcast32 | f::l256, T::Full);
+    b.evex("vcvtudq2ps", {K::Zmm, K::Zm512}, Mp::M0F, P::PF2, 0x7a, -1, L::RM, f::mask | f::zero | f::broadcast32 | f::rounding | f::l512, T::Full);
+    for (const auto& [name, opcode] : {
+        Opcode{"vcvtqq2pd", 0xe6},
+        Opcode{"vcvtuqq2pd", 0x7a},
+    }) {
+        b.evex(name, {K::Xmm, K::Xm128}, Mp::M0F, P::PF3, opcode, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64, T::Full);
+        b.evex(name, {K::Ymm, K::Ym256}, Mp::M0F, P::PF3, opcode, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64 | f::l256, T::Full);
+        b.evex(name, {K::Zmm, K::Zm512}, Mp::M0F, P::PF3, opcode, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64 | f::rounding | f::l512, T::Full);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vcvtpd2dq", 0xe6},
+        Opcode{"vcvtuqq2ps", 0x7a},
+    }) {
+        b.evex(name, {K::Xmm, K::Xm128}, Mp::M0F, P::PF2, opcode, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64, T::Full);
+        b.evex(name, {K::Xmm, K::Ym256}, Mp::M0F, P::PF2, opcode, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64 | f::l256, T::Full);
+        b.evex(name, {K::Ymm, K::Zm512}, Mp::M0F, P::PF2, opcode, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64 | f::rounding | f::l512, T::Full);
+    }
+    b.evex("vcvtusi2sd", {K::Xmm, K::Xmm, K::Rm32}, Mp::M0F, P::PF2, 0x7b, -1, L::RVM, f::element32 | f::rounding, T::Tuple1Scalar);
+    b.evex("vcvtusi2sd", {K::Xmm, K::Xmm, K::Rm64}, Mp::M0F, P::PF2, 0x7b, -1, L::RVM, f::w | f::element64 | f::rounding, T::Tuple1Scalar);
+    b.evex("vcvtusi2ss", {K::Xmm, K::Xmm, K::Rm32}, Mp::M0F, P::PF3, 0x7b, -1, L::RVM, f::element32 | f::rounding, T::Tuple1Scalar);
+    b.evex("vcvtusi2ss", {K::Xmm, K::Xmm, K::Rm64}, Mp::M0F, P::PF3, 0x7b, -1, L::RVM, f::w | f::element64 | f::rounding, T::Tuple1Scalar);
+    b.evex("vdbpsadbw", {K::Xmm, K::Xmm, K::Xm128, K::I8}, Mp::M0F3A, P::P66, 0x42, -1, L::RVM, f::mask | f::zero, T::FullMem);
+    b.evex("vdbpsadbw", {K::Ymm, K::Ymm, K::Ym256, K::I8}, Mp::M0F3A, P::P66, 0x42, -1, L::RVM, f::mask | f::zero | f::l256, T::FullMem);
+    b.evex("vdbpsadbw", {K::Zmm, K::Zmm, K::Zm512, K::I8}, Mp::M0F3A, P::P66, 0x42, -1, L::RVM, f::mask | f::zero | f::l512, T::FullMem);
+    b.evex("vdpbf16ps", {K::Xmm, K::Xmm, K::Xm128}, Mp::M0F38, P::PF3, 0x52, -1, L::RVM, f::mask | f::zero | f::broadcast32, T::Full);
+    b.evex("vdpbf16ps", {K::Ymm, K::Ymm, K::Ym256}, Mp::M0F38, P::PF3, 0x52, -1, L::RVM, f::mask | f::zero | f::broadcast32 | f::l256, T::Full);
+    b.evex("vdpbf16ps", {K::Zmm, K::Zmm, K::Zm512}, Mp::M0F38, P::PF3, 0x52, -1, L::RVM, f::mask | f::zero | f::broadcast32 | f::l512, T::Full);
+    for (const auto& [name, opcode] : {
+        Opcode{"vexp2pd", 0xc8},
+        Opcode{"vrcp28pd", 0xca},
+        Opcode{"vrsqrt28pd", 0xcc},
+    }) {
+        b.evex(name, {K::Zmm, K::Zm512}, Mp::M0F38, P::P66, opcode, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64 | f::sae | f::l512, T::Full);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vexp2ps", 0xc8},
+        Opcode{"vrcp28ps", 0xca},
+        Opcode{"vrsqrt28ps", 0xcc},
+    }) {
+        b.evex(name, {K::Zmm, K::Zm512}, Mp::M0F38, P::P66, opcode, -1, L::RM, f::mask | f::zero | f::broadcast32 | f::sae | f::l512, T::Full);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vexpandpd", 0x88},
+        Opcode{"vpexpandq", 0x89},
+    }) {
+        b.evex(name, {K::Xmm, K::Xm128}, Mp::M0F38, P::P66, opcode, -1, L::RM, f::w | f::mask | f::zero | f::element64, T::Tuple1Scalar);
+        b.evex(name, {K::Ymm, K::Ym256}, Mp::M0F38, P::P66, opcode, -1, L::RM, f::w | f::mask | f::zero | f::element64 | f::l256, T::Tuple1Scalar);
+        b.evex(name, {K::Zmm, K::Zm512}, Mp::M0F38, P::P66, opcode, -1, L::RM, f::w | f::mask | f::zero | f::element64 | f::l512, T::Tuple1Scalar);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vexpandps", 0x88},
+        Opcode{"vpexpandd", 0x89},
+    }) {
+        b.evex(name, {K::Xmm, K::Xm128}, Mp::M0F38, P::P66, opcode, -1, L::RM, f::mask | f::zero | f::element32, T::Tuple1Scalar);
+        b.evex(name, {K::Ymm, K::Ym256}, Mp::M0F38, P::P66, opcode, -1, L::RM, f::mask | f::zero | f::element32 | f::l256, T::Tuple1Scalar);
+        b.evex(name, {K::Zmm, K::Zm512}, Mp::M0F38, P::P66, opcode, -1, L::RM, f::mask | f::zero | f::element32 | f::l512, T::Tuple1Scalar);
+    }
+    b.evex("vextractps", {K::M32, K::Xmm, K::I8}, Mp::M0F3A, P::P66, 0x17, -1, L::MR, f::element32, T::Tuple1Scalar);
+    b.evex("vextractps", {K::R64, K::Xmm, K::I8}, Mp::M0F3A, P::P66, 0x17, -1, L::MR, f::element32, T::Tuple1Scalar);
+    b.evex("vextractps", {K::Rm32, K::Xmm, K::I8}, Mp::M0F3A, P::P66, 0x17, -1, L::MR, f::element32, T::Tuple1Scalar);
+    b.evex("vfpclasspd", {K::K, K::Xm128, K::I8}, Mp::M0F3A, P::P66, 0x66, -1, L::RM, f::w | f::mask | f::broadcast64, T::Full);
+    b.evex("vfpclasspd", {K::K, K::Ym256, K::I8}, Mp::M0F3A, P::P66, 0x66, -1, L::RM, f::w | f::mask | f::broadcast64 | f::l256, T::Full);
+    b.evex("vfpclasspd", {K::K, K::Zm512, K::I8}, Mp::M0F3A, P::P66, 0x66, -1, L::RM, f::w | f::mask | f::broadcast64 | f::l512, T::Full);
+    b.evex("vfpclassph", {K::K, K::Xm128, K::I8}, Mp::M0F3A, P::None, 0x66, -1, L::RM, f::mask | f::broadcast16, T::Full);
+    b.evex("vfpclassph", {K::K, K::Ym256, K::I8}, Mp::M0F3A, P::None, 0x66, -1, L::RM, f::mask | f::broadcast16 | f::l256, T::Full);
+    b.evex("vfpclassph", {K::K, K::Zm512, K::I8}, Mp::M0F3A, P::None, 0x66, -1, L::RM, f::mask | f::broadcast16 | f::l512, T::Full);
+    b.evex("vfpclassps", {K::K, K::Xm128, K::I8}, Mp::M0F3A, P::P66, 0x66, -1, L::RM, f::mask | f::broadcast32, T::Full);
+    b.evex("vfpclassps", {K::K, K::Ym256, K::I8}, Mp::M0F3A, P::P66, 0x66, -1, L::RM, f::mask | f::broadcast32 | f::l256, T::Full);
+    b.evex("vfpclassps", {K::K, K::Zm512, K::I8}, Mp::M0F3A, P::P66, 0x66, -1, L::RM, f::mask | f::broadcast32 | f::l512, T::Full);
+    b.evex("vfpclasssd", {K::K, K::Xm64, K::I8}, Mp::M0F3A, P::P66, 0x67, -1, L::RM, f::w | f::mask | f::element64, T::Tuple1Scalar);
+    b.evex("vfpclasssh", {K::K, K::Xm16, K::I8}, Mp::M0F3A, P::None, 0x67, -1, L::RM, f::mask | f::element16, T::Tuple1Scalar);
+    b.evex("vfpclassss", {K::K, K::Xm32, K::I8}, Mp::M0F3A, P::P66, 0x67, -1, L::RM, f::mask | f::element32, T::Tuple1Scalar);
+    b.evex("vgetexppd", {K::Xmm, K::Xm128}, Mp::M0F38, P::P66, 0x42, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64, T::Full);
+    b.evex("vgetexppd", {K::Ymm, K::Ym256}, Mp::M0F38, P::P66, 0x42, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64 | f::l256, T::Full);
+    b.evex("vgetexppd", {K::Zmm, K::Zm512}, Mp::M0F38, P::P66, 0x42, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64 | f::sae | f::l512, T::Full);
+    b.evex("vgetexpps", {K::Xmm, K::Xm128}, Mp::M0F38, P::P66, 0x42, -1, L::RM, f::mask | f::zero | f::broadcast32, T::Full);
+    b.evex("vgetexpps", {K::Ymm, K::Ym256}, Mp::M0F38, P::P66, 0x42, -1, L::RM, f::mask | f::zero | f::broadcast32 | f::l256, T::Full);
+    b.evex("vgetexpps", {K::Zmm, K::Zm512}, Mp::M0F38, P::P66, 0x42, -1, L::RM, f::mask | f::zero | f::broadcast32 | f::sae | f::l512, T::Full);
+    for (const auto& [name, opcode] : {
+        Opcode{"vgetexpsd", 0x43},
+        Opcode{"vrcp28sd", 0xcb},
+        Opcode{"vrsqrt28sd", 0xcd},
+    }) {
+        b.evex(name, {K::Xmm, K::Xmm, K::Xm64}, Mp::M0F38, P::P66, opcode, -1, L::RVM, f::w | f::mask | f::zero | f::element64 | f::sae, T::Tuple1Scalar);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vgetexpss", 0x43},
+        Opcode{"vrcp28ss", 0xcb},
+        Opcode{"vrsqrt28ss", 0xcd},
+    }) {
+        b.evex(name, {K::Xmm, K::Xmm, K::Xm32}, Mp::M0F38, P::P66, opcode, -1, L::RVM, f::mask | f::zero | f::element32 | f::sae, T::Tuple1Scalar);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vgetmantph", 0x26},
+        Opcode{"vreduceph", 0x56},
+        Opcode{"vrndscaleph", 0x08},
+    }) {
+        b.evex(name, {K::Xmm, K::Xm128, K::I8}, Mp::M0F3A, P::None, opcode, -1, L::RM, f::mask | f::zero | f::broadcast16, T::Full);
+        b.evex(name, {K::Ymm, K::Ym256, K::I8}, Mp::M0F3A, P::None, opcode, -1, L::RM, f::mask | f::zero | f::broadcast16 | f::l256, T::Full);
+        b.evex(name, {K::Zmm, K::Zm512, K::I8}, Mp::M0F3A, P::None, opcode, -1, L::RM, f::mask | f::zero | f::broadcast16 | f::sae | f::l512, T::Full);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vgetmantsh", 0x27},
+        Opcode{"vreducesh", 0x57},
+        Opcode{"vrndscalesh", 0x0a},
+    }) {
+        b.evex(name, {K::Xmm, K::Xmm, K::Xm16, K::I8}, Mp::M0F3A, P::None, opcode, -1, L::RVM, f::mask | f::zero | f::element16 | f::sae, T::Tuple1Scalar);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vinsertf32x8", 0x1a},
+        Opcode{"vinserti32x8", 0x3a},
+    }) {
+        b.evex(name, {K::Zmm, K::Zmm, K::Ym256, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RVM, f::mask | f::zero | f::l512, T::HalfMem);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vinsertf64x2", 0x18},
+        Opcode{"vinserti64x2", 0x38},
+    }) {
+        b.evex(name, {K::Ymm, K::Ymm, K::Xm128, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RVM, f::w | f::mask | f::zero | f::l256, T::Mem128);
+        b.evex(name, {K::Zmm, K::Zmm, K::Xm128, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RVM, f::w | f::mask | f::zero | f::l512, T::Mem128);
+    }
+    b.evex("vmovddup", {K::Xmm, K::Xm64}, Mp::M0F, P::PF2, 0x12, -1, L::RM, f::w | f::mask | f::zero | f::element64, T::Tuple1Scalar);
+    b.evex("vmovddup", {K::Ymm, K::Ym256}, Mp::M0F, P::PF2, 0x12, -1, L::RM, f::w | f::mask | f::zero | f::l256, T::FullMem);
+    b.evex("vmovddup", {K::Zmm, K::Zm512}, Mp::M0F, P::PF2, 0x12, -1, L::RM, f::w | f::mask | f::zero | f::l512, T::FullMem);
+    for (const auto& [name, opcode] : {
+        Opcode{"vmovhlps", 0x12},
+        Opcode{"vmovlhps", 0x16},
+    }) {
+        b.evex(name, {K::Xmm, K::Xmm, K::Xmm}, Mp::M0F, P::None, opcode, -1, L::RVM, f::element8, T::Tuple1Scalar);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vmovhpd", 0x16},
+        Opcode{"vmovlpd", 0x12},
+    }) {
+        b.evex(name, {K::Xmm, K::Xmm, K::M64}, Mp::M0F, P::P66, opcode, -1, L::RVM, f::w | f::element64, T::Tuple1Scalar);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vmovhpd", 0x17},
+        Opcode{"vmovlpd", 0x13},
+    }) {
+        b.evex(name, {K::M64, K::Xmm}, Mp::M0F, P::P66, opcode, -1, L::MR, f::w | f::element64, T::Tuple1Scalar);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vmovhps", 0x16},
+        Opcode{"vmovlps", 0x12},
+    }) {
+        b.evex(name, {K::Xmm, K::Xmm, K::M64}, Mp::M0F, P::None, opcode, -1, L::RVM, f::element64, T::Tuple1Scalar);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vmovhps", 0x17},
+        Opcode{"vmovlps", 0x13},
+    }) {
+        b.evex(name, {K::M64, K::Xmm}, Mp::M0F, P::None, opcode, -1, L::MR, f::element64, T::Tuple1Scalar);
+    }
+    b.evex("vmovntdq", {K::M128, K::Xmm}, Mp::M0F, P::P66, 0xe7, -1, L::MR, 0, T::FullMem);
+    b.evex("vmovntdq", {K::M256, K::Ymm}, Mp::M0F, P::P66, 0xe7, -1, L::MR, f::l256, T::FullMem);
+    b.evex("vmovntdq", {K::M512, K::Zmm}, Mp::M0F, P::P66, 0xe7, -1, L::MR, f::l512, T::FullMem);
+    b.evex("vmovntdqa", {K::Xmm, K::M128}, Mp::M0F38, P::P66, 0x2a, -1, L::RM, 0, T::FullMem);
+    b.evex("vmovntdqa", {K::Ymm, K::M256}, Mp::M0F38, P::P66, 0x2a, -1, L::RM, f::l256, T::FullMem);
+    b.evex("vmovntdqa", {K::Zmm, K::M512}, Mp::M0F38, P::P66, 0x2a, -1, L::RM, f::l512, T::FullMem);
+    b.evex("vmovntpd", {K::M128, K::Xmm}, Mp::M0F, P::P66, 0x2b, -1, L::MR, f::w, T::FullMem);
+    b.evex("vmovntpd", {K::M256, K::Ymm}, Mp::M0F, P::P66, 0x2b, -1, L::MR, f::w | f::l256, T::FullMem);
+    b.evex("vmovntpd", {K::M512, K::Zmm}, Mp::M0F, P::P66, 0x2b, -1, L::MR, f::w | f::l512, T::FullMem);
+    b.evex("vmovntps", {K::M128, K::Xmm}, Mp::M0F, P::None, 0x2b, -1, L::MR, 0, T::FullMem);
+    b.evex("vmovntps", {K::M256, K::Ymm}, Mp::M0F, P::None, 0x2b, -1, L::MR, f::l256, T::FullMem);
+    b.evex("vmovntps", {K::M512, K::Zmm}, Mp::M0F, P::None, 0x2b, -1, L::MR, f::l512, T::FullMem);
+    b.evex("vmovsd", {K::Xmm, K::Xmm, K::Xmm}, Mp::M0F, P::PF2, 0x11, -1, L::MVR, f::w | f::mask | f::zero | f::element8, T::Tuple1Scalar);
+    b.evex("vmovss", {K::Xmm, K::Xmm, K::Xmm}, Mp::M0F, P::PF3, 0x11, -1, L::MVR, f::mask | f::zero | f::element8, T::Tuple1Scalar);
+    for (const auto& [name, opcode] : {
+        Opcode{"vpblendmb", 0x66},
+        Opcode{"vpermi2b", 0x75},
+        Opcode{"vpermt2b", 0x7d},
+    }) {
+        b.evex(name, {K::Xmm, K::Xmm, K::Xm128}, Mp::M0F38, P::P66, opcode, -1, L::RVM, f::mask | f::zero, T::FullMem);
+        b.evex(name, {K::Ymm, K::Ymm, K::Ym256}, Mp::M0F38, P::P66, opcode, -1, L::RVM, f::mask | f::zero | f::l256, T::FullMem);
+        b.evex(name, {K::Zmm, K::Zmm, K::Zm512}, Mp::M0F38, P::P66, opcode, -1, L::RVM, f::mask | f::zero | f::l512, T::FullMem);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vpblendmw", 0x66},
+        Opcode{"vpermi2w", 0x75},
+        Opcode{"vpermt2w", 0x7d},
+    }) {
+        b.evex(name, {K::Xmm, K::Xmm, K::Xm128}, Mp::M0F38, P::P66, opcode, -1, L::RVM, f::w | f::mask | f::zero, T::FullMem);
+        b.evex(name, {K::Ymm, K::Ymm, K::Ym256}, Mp::M0F38, P::P66, opcode, -1, L::RVM, f::w | f::mask | f::zero | f::l256, T::FullMem);
+        b.evex(name, {K::Zmm, K::Zmm, K::Zm512}, Mp::M0F38, P::P66, opcode, -1, L::RVM, f::w | f::mask | f::zero | f::l512, T::FullMem);
+    }
+    b.evex("vpcompressb", {K::Xm128, K::Xmm}, Mp::M0F38, P::P66, 0x63, -1, L::MR, f::mask | f::zero | f::element8, T::Tuple1Scalar);
+    b.evex("vpcompressb", {K::Ym256, K::Ymm}, Mp::M0F38, P::P66, 0x63, -1, L::MR, f::mask | f::zero | f::element8 | f::l256, T::Tuple1Scalar);
+    b.evex("vpcompressb", {K::Zm512, K::Zmm}, Mp::M0F38, P::P66, 0x63, -1, L::MR, f::mask | f::zero | f::element8 | f::l512, T::Tuple1Scalar);
+    b.evex("vpcompressw", {K::Xm128, K::Xmm}, Mp::M0F38, P::P66, 0x63, -1, L::MR, f::w | f::mask | f::zero | f::element16, T::Tuple1Scalar);
+    b.evex("vpcompressw", {K::Ym256, K::Ymm}, Mp::M0F38, P::P66, 0x63, -1, L::MR, f::w | f::mask | f::zero | f::element16 | f::l256, T::Tuple1Scalar);
+    b.evex("vpcompressw", {K::Zm512, K::Zmm}, Mp::M0F38, P::P66, 0x63, -1, L::MR, f::w | f::mask | f::zero | f::element16 | f::l512, T::Tuple1Scalar);
+    for (const auto& [name, opcode] : {
+        Opcode{"vpermpd", 0x16},
+        Opcode{"vpermq", 0x36},
+    }) {
+        b.evex(name, {K::Ymm, K::Ymm, K::Ym256}, Mp::M0F38, P::P66, opcode, -1, L::RVM, f::w | f::mask | f::zero | f::broadcast64 | f::l256, T::Full);
+        b.evex(name, {K::Zmm, K::Zmm, K::Zm512}, Mp::M0F38, P::P66, opcode, -1, L::RVM, f::w | f::mask | f::zero | f::broadcast64 | f::l512, T::Full);
+    }
+    b.evex("vpexpandb", {K::Xmm, K::Xm128}, Mp::M0F38, P::P66, 0x62, -1, L::RM, f::mask | f::zero | f::element8, T::Tuple1Scalar);
+    b.evex("vpexpandb", {K::Ymm, K::Ym256}, Mp::M0F38, P::P66, 0x62, -1, L::RM, f::mask | f::zero | f::element8 | f::l256, T::Tuple1Scalar);
+    b.evex("vpexpandb", {K::Zmm, K::Zm512}, Mp::M0F38, P::P66, 0x62, -1, L::RM, f::mask | f::zero | f::element8 | f::l512, T::Tuple1Scalar);
+    b.evex("vpexpandw", {K::Xmm, K::Xm128}, Mp::M0F38, P::P66, 0x62, -1, L::RM, f::w | f::mask | f::zero | f::element16, T::Tuple1Scalar);
+    b.evex("vpexpandw", {K::Ymm, K::Ym256}, Mp::M0F38, P::P66, 0x62, -1, L::RM, f::w | f::mask | f::zero | f::element16 | f::l256, T::Tuple1Scalar);
+    b.evex("vpexpandw", {K::Zmm, K::Zm512}, Mp::M0F38, P::P66, 0x62, -1, L::RM, f::w | f::mask | f::zero | f::element16 | f::l512, T::Tuple1Scalar);
+    b.evex("vpextrb", {K::M8, K::Xmm, K::I8}, Mp::M0F3A, P::P66, 0x14, -1, L::MR, f::element8, T::Tuple1Scalar);
+    b.evex("vpextrb", {K::R32, K::Xmm, K::I8}, Mp::M0F3A, P::P66, 0x14, -1, L::MR, f::element8, T::Tuple1Scalar);
+    b.evex("vpextrb", {K::R64, K::Xmm, K::I8}, Mp::M0F3A, P::P66, 0x14, -1, L::MR, f::element8, T::Tuple1Scalar);
+    b.evex("vpextrd", {K::Rm32, K::Xmm, K::I8}, Mp::M0F3A, P::P66, 0x16, -1, L::MR, f::element32, T::Tuple1Scalar);
+    b.evex("vpextrq", {K::Rm64, K::Xmm, K::I8}, Mp::M0F3A, P::P66, 0x16, -1, L::MR, f::w | f::element64, T::Tuple1Scalar);
+    b.evex("vpextrw", {K::R32, K::Xmm, K::I8}, Mp::M0F, P::P66, 0xc5, -1, L::RM, f::element8, T::Tuple1Scalar);
+    b.evex("vpextrw", {K::R64, K::Xmm, K::I8}, Mp::M0F, P::P66, 0xc5, -1, L::RM, f::element8, T::Tuple1Scalar);
+    b.evex("vpextrw", {K::M16, K::Xmm, K::I8}, Mp::M0F3A, P::P66, 0x15, -1, L::MR, f::element16, T::Tuple1Scalar);
+    b.evex("vpextrw", {K::R32, K::Xmm, K::I8}, Mp::M0F3A, P::P66, 0x15, -1, L::MR, f::element16, T::Tuple1Scalar);
+    b.evex("vpextrw", {K::R64, K::Xmm, K::I8}, Mp::M0F3A, P::P66, 0x15, -1, L::MR, f::element16, T::Tuple1Scalar);
+    b.evex("vpinsrb", {K::Xmm, K::Xmm, K::M8, K::I8}, Mp::M0F3A, P::P66, 0x20, -1, L::RVM, f::element8, T::Tuple1Scalar);
+    b.evex("vpinsrb", {K::Xmm, K::Xmm, K::R32, K::I8}, Mp::M0F3A, P::P66, 0x20, -1, L::RVM, f::element8, T::Tuple1Scalar);
+    b.evex("vpinsrb", {K::Xmm, K::Xmm, K::R64, K::I8}, Mp::M0F3A, P::P66, 0x20, -1, L::RVM, f::element8, T::Tuple1Scalar);
+    b.evex("vpinsrd", {K::Xmm, K::Xmm, K::Rm32, K::I8}, Mp::M0F3A, P::P66, 0x22, -1, L::RVM, f::element32, T::Tuple1Scalar);
+    b.evex("vpinsrq", {K::Xmm, K::Xmm, K::Rm64, K::I8}, Mp::M0F3A, P::P66, 0x22, -1, L::RVM, f::w | f::element64, T::Tuple1Scalar);
+    b.evex("vpinsrw", {K::Xmm, K::Xmm, K::M16, K::I8}, Mp::M0F, P::P66, 0xc4, -1, L::RVM, f::element16, T::Tuple1Scalar);
+    b.evex("vpinsrw", {K::Xmm, K::Xmm, K::R32, K::I8}, Mp::M0F, P::P66, 0xc4, -1, L::RVM, f::element16, T::Tuple1Scalar);
+    b.evex("vpinsrw", {K::Xmm, K::Xmm, K::R64, K::I8}, Mp::M0F, P::P66, 0xc4, -1, L::RVM, f::element16, T::Tuple1Scalar);
+    for (const auto& [name, opcode] : {
+        Opcode{"vpmovb2m", 0x29},
+        Opcode{"vpmovd2m", 0x39},
+    }) {
+        b.evex(name, {K::K, K::Xmm}, Mp::M0F38, P::PF3, opcode, -1, L::RM, f::element8, T::Tuple1Scalar);
+        b.evex(name, {K::K, K::Ymm}, Mp::M0F38, P::PF3, opcode, -1, L::RM, f::element8 | f::l256, T::Tuple1Scalar);
+        b.evex(name, {K::K, K::Zmm}, Mp::M0F38, P::PF3, opcode, -1, L::RM, f::element8 | f::l512, T::Tuple1Scalar);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vpbroadcastmw2d", 0x3a},
+        Opcode{"vpmovm2b", 0x28},
+        Opcode{"vpmovm2d", 0x38},
+    }) {
+        b.evex(name, {K::Xmm, K::K}, Mp::M0F38, P::PF3, opcode, -1, L::RM, f::element8, T::Tuple1Scalar);
+        b.evex(name, {K::Ymm, K::K}, Mp::M0F38, P::PF3, opcode, -1, L::RM, f::element8 | f::l256, T::Tuple1Scalar);
+        b.evex(name, {K::Zmm, K::K}, Mp::M0F38, P::PF3, opcode, -1, L::RM, f::element8 | f::l512, T::Tuple1Scalar);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vpbroadcastmb2q", 0x2a},
+        Opcode{"vpmovm2q", 0x38},
+        Opcode{"vpmovm2w", 0x28},
+    }) {
+        b.evex(name, {K::Xmm, K::K}, Mp::M0F38, P::PF3, opcode, -1, L::RM, f::w | f::element8, T::Tuple1Scalar);
+        b.evex(name, {K::Ymm, K::K}, Mp::M0F38, P::PF3, opcode, -1, L::RM, f::w | f::element8 | f::l256, T::Tuple1Scalar);
+        b.evex(name, {K::Zmm, K::K}, Mp::M0F38, P::PF3, opcode, -1, L::RM, f::w | f::element8 | f::l512, T::Tuple1Scalar);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vpmovdb", 0x31},
+        Opcode{"vpmovqw", 0x34},
+        Opcode{"vpmovsdb", 0x21},
+        Opcode{"vpmovsqw", 0x24},
+        Opcode{"vpmovusdb", 0x11},
+        Opcode{"vpmovusqw", 0x14},
+    }) {
+        b.evex(name, {K::Xm32, K::Xmm}, Mp::M0F38, P::PF3, opcode, -1, L::MR, f::mask | f::zero | f::element32, T::Tuple1Scalar);
+        b.evex(name, {K::Xm64, K::Ymm}, Mp::M0F38, P::PF3, opcode, -1, L::MR, f::mask | f::zero | f::element64 | f::l256, T::Tuple1Scalar);
+        b.evex(name, {K::Xm128, K::Zmm}, Mp::M0F38, P::PF3, opcode, -1, L::MR, f::mask | f::zero | f::l512, T::Mem128);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vpmovqb", 0x32},
+        Opcode{"vpmovsqb", 0x22},
+        Opcode{"vpmovusqb", 0x12},
+    }) {
+        b.evex(name, {K::Xm16, K::Xmm}, Mp::M0F38, P::PF3, opcode, -1, L::MR, f::mask | f::zero | f::element16, T::Tuple1Scalar);
+        b.evex(name, {K::Xm32, K::Ymm}, Mp::M0F38, P::PF3, opcode, -1, L::MR, f::mask | f::zero | f::element32 | f::l256, T::Tuple1Scalar);
+        b.evex(name, {K::Xm64, K::Zmm}, Mp::M0F38, P::PF3, opcode, -1, L::MR, f::mask | f::zero | f::element64 | f::l512, T::Tuple1Scalar);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vpmovdw", 0x33},
+        Opcode{"vpmovqd", 0x35},
+        Opcode{"vpmovsdw", 0x23},
+        Opcode{"vpmovsqd", 0x25},
+        Opcode{"vpmovswb", 0x20},
+        Opcode{"vpmovusdw", 0x13},
+        Opcode{"vpmovusqd", 0x15},
+        Opcode{"vpmovuswb", 0x10},
+        Opcode{"vpmovwb", 0x30},
+    }) {
+        b.evex(name, {K::Xm64, K::Xmm}, Mp::M0F38, P::PF3, opcode, -1, L::MR, f::mask | f::zero | f::element64, T::Tuple1Scalar);
+        b.evex(name, {K::Xm128, K::Ymm}, Mp::M0F38, P::PF3, opcode, -1, L::MR, f::mask | f::zero | f::l256, T::Mem128);
+        b.evex(name, {K::Ym256, K::Zmm}, Mp::M0F38, P::PF3, opcode, -1, L::MR, f::mask | f::zero | f::l512, T::HalfMem);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vpmovq2m", 0x39},
+        Opcode{"vpmovw2m", 0x29},
+    }) {
+        b.evex(name, {K::K, K::Xmm}, Mp::M0F38, P::PF3, opcode, -1, L::RM, f::w | f::element8, T::Tuple1Scalar);
+        b.evex(name, {K::K, K::Ymm}, Mp::M0F38, P::PF3, opcode, -1, L::RM, f::w | f::element8 | f::l256, T::Tuple1Scalar);
+        b.evex(name, {K::K, K::Zmm}, Mp::M0F38, P::PF3, opcode, -1, L::RM, f::w | f::element8 | f::l512, T::Tuple1Scalar);
+    }
+    b.evex("vprold", {K::Xmm, K::Xm128, K::I8}, Mp::M0F, P::P66, 0x72, 1, L::VM, f::mask | f::zero | f::broadcast32, T::Full);
+    b.evex("vprold", {K::Ymm, K::Ym256, K::I8}, Mp::M0F, P::P66, 0x72, 1, L::VM, f::mask | f::zero | f::broadcast32 | f::l256, T::Full);
+    b.evex("vprold", {K::Zmm, K::Zm512, K::I8}, Mp::M0F, P::P66, 0x72, 1, L::VM, f::mask | f::zero | f::broadcast32 | f::l512, T::Full);
+    b.evex("vprolq", {K::Xmm, K::Xm128, K::I8}, Mp::M0F, P::P66, 0x72, 1, L::VM, f::w | f::mask | f::zero | f::broadcast64, T::Full);
+    b.evex("vprolq", {K::Ymm, K::Ym256, K::I8}, Mp::M0F, P::P66, 0x72, 1, L::VM, f::w | f::mask | f::zero | f::broadcast64 | f::l256, T::Full);
+    b.evex("vprolq", {K::Zmm, K::Zm512, K::I8}, Mp::M0F, P::P66, 0x72, 1, L::VM, f::w | f::mask | f::zero | f::broadcast64 | f::l512, T::Full);
+    b.evex("vprord", {K::Xmm, K::Xm128, K::I8}, Mp::M0F, P::P66, 0x72, 0, L::VM, f::mask | f::zero | f::broadcast32, T::Full);
+    b.evex("vprord", {K::Ymm, K::Ym256, K::I8}, Mp::M0F, P::P66, 0x72, 0, L::VM, f::mask | f::zero | f::broadcast32 | f::l256, T::Full);
+    b.evex("vprord", {K::Zmm, K::Zm512, K::I8}, Mp::M0F, P::P66, 0x72, 0, L::VM, f::mask | f::zero | f::broadcast32 | f::l512, T::Full);
+    b.evex("vprorq", {K::Xmm, K::Xm128, K::I8}, Mp::M0F, P::P66, 0x72, 0, L::VM, f::w | f::mask | f::zero | f::broadcast64, T::Full);
+    b.evex("vprorq", {K::Ymm, K::Ym256, K::I8}, Mp::M0F, P::P66, 0x72, 0, L::VM, f::w | f::mask | f::zero | f::broadcast64 | f::l256, T::Full);
+    b.evex("vprorq", {K::Zmm, K::Zm512, K::I8}, Mp::M0F, P::P66, 0x72, 0, L::VM, f::w | f::mask | f::zero | f::broadcast64 | f::l512, T::Full);
+    for (const auto& [name, opcode] : {
+        Opcode{"vblendmps", 0x65},
+        Opcode{"vpblendmd", 0x64},
+        Opcode{"vpermi2d", 0x76},
+        Opcode{"vpermi2ps", 0x77},
+        Opcode{"vpermt2d", 0x7e},
+        Opcode{"vpermt2ps", 0x7f},
+        Opcode{"vprolvd", 0x15},
+        Opcode{"vprorvd", 0x14},
+    }) {
+        b.evex(name, {K::Xmm, K::Xmm, K::Xm128}, Mp::M0F38, P::P66, opcode, -1, L::RVM, f::mask | f::zero | f::broadcast32, T::Full);
+        b.evex(name, {K::Ymm, K::Ymm, K::Ym256}, Mp::M0F38, P::P66, opcode, -1, L::RVM, f::mask | f::zero | f::broadcast32 | f::l256, T::Full);
+        b.evex(name, {K::Zmm, K::Zmm, K::Zm512}, Mp::M0F38, P::P66, opcode, -1, L::RVM, f::mask | f::zero | f::broadcast32 | f::l512, T::Full);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vblendmpd", 0x65},
+        Opcode{"vpblendmq", 0x64},
+        Opcode{"vpermi2pd", 0x77},
+        Opcode{"vpermi2q", 0x76},
+        Opcode{"vpermt2pd", 0x7f},
+        Opcode{"vpermt2q", 0x7e},
+        Opcode{"vpmadd52huq", 0xb5},
+        Opcode{"vpmadd52luq", 0xb4},
+        Opcode{"vpmultishiftqb", 0x83},
+        Opcode{"vprolvq", 0x15},
+        Opcode{"vprorvq", 0x14},
+    }) {
+        b.evex(name, {K::Xmm, K::Xmm, K::Xm128}, Mp::M0F38, P::P66, opcode, -1, L::RVM, f::w | f::mask | f::zero | f::broadcast64, T::Full);
+        b.evex(name, {K::Ymm, K::Ymm, K::Ym256}, Mp::M0F38, P::P66, opcode, -1, L::RVM, f::w | f::mask | f::zero | f::broadcast64 | f::l256, T::Full);
+        b.evex(name, {K::Zmm, K::Zmm, K::Zm512}, Mp::M0F38, P::P66, opcode, -1, L::RVM, f::w | f::mask | f::zero | f::broadcast64 | f::l512, T::Full);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vpshldw", 0x70},
+        Opcode{"vpshrdw", 0x72},
+    }) {
+        b.evex(name, {K::Xmm, K::Xmm, K::Xm128, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RVM, f::w | f::mask | f::zero, T::FullMem);
+        b.evex(name, {K::Ymm, K::Ymm, K::Ym256, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RVM, f::w | f::mask | f::zero | f::l256, T::FullMem);
+        b.evex(name, {K::Zmm, K::Zmm, K::Zm512, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RVM, f::w | f::mask | f::zero | f::l512, T::FullMem);
+    }
+    b.evex("vpshufbitqmb", {K::K, K::Xmm, K::Xm128}, Mp::M0F38, P::P66, 0x8f, -1, L::RVM, f::mask, T::FullMem);
+    b.evex("vpshufbitqmb", {K::K, K::Ymm, K::Ym256}, Mp::M0F38, P::P66, 0x8f, -1, L::RVM, f::mask | f::l256, T::FullMem);
+    b.evex("vpshufbitqmb", {K::K, K::Zmm, K::Zm512}, Mp::M0F38, P::P66, 0x8f, -1, L::RVM, f::mask | f::l512, T::FullMem);
+    b.evex("vpsraq", {K::Xmm, K::Xm128, K::I8}, Mp::M0F, P::P66, 0x72, 4, L::VM, f::w | f::mask | f::zero | f::broadcast64, T::Full);
+    b.evex("vpsraq", {K::Ymm, K::Ym256, K::I8}, Mp::M0F, P::P66, 0x72, 4, L::VM, f::w | f::mask | f::zero | f::broadcast64 | f::l256, T::Full);
+    b.evex("vpsraq", {K::Zmm, K::Zm512, K::I8}, Mp::M0F, P::P66, 0x72, 4, L::VM, f::w | f::mask | f::zero | f::broadcast64 | f::l512, T::Full);
+    b.evex("vptestnmb", {K::K, K::Xmm, K::Xm128}, Mp::M0F38, P::PF3, 0x26, -1, L::RVM, f::mask, T::FullMem);
+    b.evex("vptestnmb", {K::K, K::Ymm, K::Ym256}, Mp::M0F38, P::PF3, 0x26, -1, L::RVM, f::mask | f::l256, T::FullMem);
+    b.evex("vptestnmb", {K::K, K::Zmm, K::Zm512}, Mp::M0F38, P::PF3, 0x26, -1, L::RVM, f::mask | f::l512, T::FullMem);
+    b.evex("vptestnmw", {K::K, K::Xmm, K::Xm128}, Mp::M0F38, P::PF3, 0x26, -1, L::RVM, f::w | f::mask, T::FullMem);
+    b.evex("vptestnmw", {K::K, K::Ymm, K::Ym256}, Mp::M0F38, P::PF3, 0x26, -1, L::RVM, f::w | f::mask | f::l256, T::FullMem);
+    b.evex("vptestnmw", {K::K, K::Zmm, K::Zm512}, Mp::M0F38, P::PF3, 0x26, -1, L::RVM, f::w | f::mask | f::l512, T::FullMem);
+    for (const auto& [name, opcode] : {
+        Opcode{"vfixupimmpd", 0x54},
+        Opcode{"vrangepd", 0x50},
+    }) {
+        b.evex(name, {K::Xmm, K::Xmm, K::Xm128, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RVM, f::w | f::mask | f::zero | f::broadcast64, T::Full);
+        b.evex(name, {K::Ymm, K::Ymm, K::Ym256, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RVM, f::w | f::mask | f::zero | f::broadcast64 | f::l256, T::Full);
+        b.evex(name, {K::Zmm, K::Zmm, K::Zm512, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RVM, f::w | f::mask | f::zero | f::broadcast64 | f::sae | f::l512, T::Full);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vfixupimmps", 0x54},
+        Opcode{"vrangeps", 0x50},
+    }) {
+        b.evex(name, {K::Xmm, K::Xmm, K::Xm128, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RVM, f::mask | f::zero | f::broadcast32, T::Full);
+        b.evex(name, {K::Ymm, K::Ymm, K::Ym256, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RVM, f::mask | f::zero | f::broadcast32 | f::l256, T::Full);
+        b.evex(name, {K::Zmm, K::Zmm, K::Zm512, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RVM, f::mask | f::zero | f::broadcast32 | f::sae | f::l512, T::Full);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vrcp14pd", 0x4c},
+        Opcode{"vrsqrt14pd", 0x4e},
+    }) {
+        b.evex(name, {K::Xmm, K::Xm128}, Mp::M0F38, P::P66, opcode, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64, T::Full);
+        b.evex(name, {K::Ymm, K::Ym256}, Mp::M0F38, P::P66, opcode, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64 | f::l256, T::Full);
+        b.evex(name, {K::Zmm, K::Zm512}, Mp::M0F38, P::P66, opcode, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64 | f::l512, T::Full);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vrcp14ps", 0x4c},
+        Opcode{"vrsqrt14ps", 0x4e},
+    }) {
+        b.evex(name, {K::Xmm, K::Xm128}, Mp::M0F38, P::P66, opcode, -1, L::RM, f::mask | f::zero | f::broadcast32, T::Full);
+        b.evex(name, {K::Ymm, K::Ym256}, Mp::M0F38, P::P66, opcode, -1, L::RM, f::mask | f::zero | f::broadcast32 | f::l256, T::Full);
+        b.evex(name, {K::Zmm, K::Zm512}, Mp::M0F38, P::P66, opcode, -1, L::RM, f::mask | f::zero | f::broadcast32 | f::l512, T::Full);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vrcp14sd", 0x4d},
+        Opcode{"vrsqrt14sd", 0x4f},
+    }) {
+        b.evex(name, {K::Xmm, K::Xmm, K::Xm64}, Mp::M0F38, P::P66, opcode, -1, L::RVM, f::w | f::mask | f::zero | f::element64, T::Tuple1Scalar);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vrcp14ss", 0x4d},
+        Opcode{"vrsqrt14ss", 0x4f},
+    }) {
+        b.evex(name, {K::Xmm, K::Xmm, K::Xm32}, Mp::M0F38, P::P66, opcode, -1, L::RVM, f::mask | f::zero | f::element32, T::Tuple1Scalar);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vgetmantpd", 0x26},
+        Opcode{"vreducepd", 0x56},
+        Opcode{"vrndscalepd", 0x09},
+    }) {
+        b.evex(name, {K::Xmm, K::Xm128, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64, T::Full);
+        b.evex(name, {K::Ymm, K::Ym256, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64 | f::l256, T::Full);
+        b.evex(name, {K::Zmm, K::Zm512, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RM, f::w | f::mask | f::zero | f::broadcast64 | f::sae | f::l512, T::Full);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vgetmantps", 0x26},
+        Opcode{"vreduceps", 0x56},
+        Opcode{"vrndscaleps", 0x08},
+    }) {
+        b.evex(name, {K::Xmm, K::Xm128, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RM, f::mask | f::zero | f::broadcast32, T::Full);
+        b.evex(name, {K::Ymm, K::Ym256, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RM, f::mask | f::zero | f::broadcast32 | f::l256, T::Full);
+        b.evex(name, {K::Zmm, K::Zm512, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RM, f::mask | f::zero | f::broadcast32 | f::sae | f::l512, T::Full);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vfixupimmsd", 0x55},
+        Opcode{"vgetmantsd", 0x27},
+        Opcode{"vrangesd", 0x51},
+        Opcode{"vreducesd", 0x57},
+        Opcode{"vrndscalesd", 0x0b},
+    }) {
+        b.evex(name, {K::Xmm, K::Xmm, K::Xm64, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RVM, f::w | f::mask | f::zero | f::element64 | f::sae, T::Tuple1Scalar);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vfixupimmss", 0x55},
+        Opcode{"vgetmantss", 0x27},
+        Opcode{"vrangess", 0x51},
+        Opcode{"vreducess", 0x57},
+        Opcode{"vrndscaless", 0x0a},
+    }) {
+        b.evex(name, {K::Xmm, K::Xmm, K::Xm32, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RVM, f::mask | f::zero | f::element32 | f::sae, T::Tuple1Scalar);
+    }
+    b.evex("vscalefpd", {K::Xmm, K::Xmm, K::Xm128}, Mp::M0F38, P::P66, 0x2c, -1, L::RVM, f::w | f::mask | f::zero | f::broadcast64, T::Full);
+    b.evex("vscalefpd", {K::Ymm, K::Ymm, K::Ym256}, Mp::M0F38, P::P66, 0x2c, -1, L::RVM, f::w | f::mask | f::zero | f::broadcast64 | f::l256, T::Full);
+    b.evex("vscalefpd", {K::Zmm, K::Zmm, K::Zm512}, Mp::M0F38, P::P66, 0x2c, -1, L::RVM, f::w | f::mask | f::zero | f::broadcast64 | f::rounding | f::l512, T::Full);
+    b.evex("vscalefps", {K::Xmm, K::Xmm, K::Xm128}, Mp::M0F38, P::P66, 0x2c, -1, L::RVM, f::mask | f::zero | f::broadcast32, T::Full);
+    b.evex("vscalefps", {K::Ymm, K::Ymm, K::Ym256}, Mp::M0F38, P::P66, 0x2c, -1, L::RVM, f::mask | f::zero | f::broadcast32 | f::l256, T::Full);
+    b.evex("vscalefps", {K::Zmm, K::Zmm, K::Zm512}, Mp::M0F38, P::P66, 0x2c, -1, L::RVM, f::mask | f::zero | f::broadcast32 | f::rounding | f::l512, T::Full);
+    b.evex("vscalefsd", {K::Xmm, K::Xmm, K::Xm64}, Mp::M0F38, P::P66, 0x2d, -1, L::RVM, f::w | f::mask | f::zero | f::element64 | f::rounding, T::Tuple1Scalar);
+    b.evex("vscalefss", {K::Xmm, K::Xmm, K::Xm32}, Mp::M0F38, P::P66, 0x2d, -1, L::RVM, f::mask | f::zero | f::element32 | f::rounding, T::Tuple1Scalar);
+    for (const auto& [name, opcode] : {
+        Opcode{"vshuff32x4", 0x23},
+        Opcode{"vshufi32x4", 0x43},
+    }) {
+        b.evex(name, {K::Ymm, K::Ymm, K::Ym256, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RVM, f::mask | f::zero | f::broadcast32 | f::l256, T::Full);
+        b.evex(name, {K::Zmm, K::Zmm, K::Zm512, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RVM, f::mask | f::zero | f::broadcast32 | f::l512, T::Full);
+    }
+    for (const auto& [name, opcode] : {
+        Opcode{"vshuff64x2", 0x23},
+        Opcode{"vshufi64x2", 0x43},
+    }) {
+        b.evex(name, {K::Ymm, K::Ymm, K::Ym256, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RVM, f::w | f::mask | f::zero | f::broadcast64 | f::l256, T::Full);
+        b.evex(name, {K::Zmm, K::Zmm, K::Zm512, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RVM, f::w | f::mask | f::zero | f::broadcast64 | f::l512, T::Full);
+    }
+}
+
 void mmx(Builder& b) {
     struct Binary { std::string_view name; std::uint8_t opcode; };
     static constexpr Binary m0f[] = {
@@ -1215,6 +1815,27 @@ void vector_forms(std::vector<Form>& forms, std::deque<std::string>& names) {
     bit_manipulation(b);
     mmx(b);
     vector_memory(b);
+    evex_extensions(b);
+    // GNU vector-length suffixes distinguish memory inputs whose destination
+    // alone does not determine the width.
+    static constexpr std::string_view width_aliases[] = {
+        "vcvtpd2ps", "vcvtqq2ps", "vcvttpd2udq", "vcvtpd2udq", "vcvtuqq2ps",
+        "vcvttpd2dq", "vcvtpd2dq", "vcvtneps2bf16", "vfpclassps", "vfpclasspd", "vfpclassph",
+    };
+    const auto count = forms.size();
+    for (std::size_t i = 0; i < count; ++i) {
+        auto alias = forms[i];
+        if (alias.space == Space::Legacy) continue;
+        char suffix;
+        if (std::find(std::begin(width_aliases), std::end(width_aliases), alias.mnemonic) != std::end(width_aliases))
+            suffix = alias.flags & f::l512 ? 'z' : alias.flags & f::l256 ? 'y' : 'x';
+        else if (alias.mnemonic == "vcvtusi2ss" || alias.mnemonic == "vcvtusi2sd")
+            suffix = alias.flags & f::w ? 'q' : 'l';
+        else continue;
+        alias.mnemonic = b.name(std::string(alias.mnemonic) + suffix);
+        alias.flags |= f::att_only;
+        forms.push_back(alias);
+    }
 }
 
 } // namespace cross::x86_64::encoding

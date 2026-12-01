@@ -964,7 +964,7 @@ bool X86Target::operand_matches(const enc::Form& form, enc::Kind kind, const Ope
     case K::M80:
     case K::M128:
     case K::M256:
-    case K::M512: return memory && plain;
+    case K::M512: return memory;
     case K::Al: return is_reg(RegClass::Gpr8) && operand.reg.number == 0;
     case K::Ax: return is_reg(RegClass::Gpr16) && operand.reg.number == 0;
     case K::Eax: return is_reg(RegClass::Gpr32) && operand.reg.number == 0;
@@ -1101,17 +1101,16 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
                 for (unsigned index = 0; index < count && fits; ++index) {
                     const auto* operand = intel[index];
                     if (operand->mask != 0 && (index != 0 || (form.flags & enc::flag::mask) == 0)) fits = false;
-                    if (operand->zeroing && (index != 0 || (form.flags & enc::flag::zero) == 0)) fits = false;
+                    if (operand->zeroing && (index != 0 || operand->type != Operand::Type::Register ||
+                                             (form.flags & enc::flag::zero) == 0)) fits = false;
                     if (operand->broadcast != 0) {
                         const unsigned element =
                             (form.flags & enc::flag::broadcast32) != 0   ? 32
                             : (form.flags & enc::flag::broadcast64) != 0 ? 64
-                                                                         : 0;
-                        const unsigned length = (form.flags & enc::flag::l512) != 0   ? 512
-                                                : (form.flags & enc::flag::l256) != 0 ? 256
-                                                                                      : 128;
-                        if (element == 0 || operand->type == Operand::Type::Register ||
-                            operand->broadcast != length / element) {
+                            : (form.flags & enc::flag::broadcast16) != 0 ? 16 : 0;
+                        const auto width = memory_width(form, form.operands[index], 0);
+                        if (!element || operand->type == Operand::Type::Register ||
+                            operand->broadcast != width / element) {
                             fits = false;
                         }
                     }
@@ -1193,7 +1192,7 @@ unsigned compressed_scale(const enc::Form& form, const Operand& memory, unsigned
     using T = enc::Tuple;
     const unsigned element = (form.flags & enc::flag::element64) != 0 || (form.flags & enc::flag::broadcast64) != 0
                                  ? 8
-                             : (form.flags & enc::flag::element16) != 0 ? 2
+                             : (form.flags & (enc::flag::element16 | enc::flag::broadcast16)) != 0 ? 2
                              : (form.flags & enc::flag::element8) != 0  ? 1
                                                                         : 4;
     switch (form.tuple) {
@@ -1292,7 +1291,7 @@ bool X86Target::encode_memory(Assembler& as, Encoded& out, unsigned reg_field, c
         disp_bytes = 4;
     } else if (displacement == 0 && !is_ebp && !force_disp32) {
         mode = 0;
-    } else if (!force_disp32 && evex && scale_bytes > 1 &&
+    } else if (!force_disp32 && evex && scale_bytes &&
                displacement % static_cast<std::int64_t>(scale_bytes) == 0 &&
                displacement / static_cast<std::int64_t>(scale_bytes) >= -128 &&
                displacement / static_cast<std::int64_t>(scale_bytes) <= 127) {
@@ -1575,9 +1574,10 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
             // EVEX. The register fields split across P1 (bits 3 and 4) and,
             // for vvvv, P2 and P3 (bit 4).
             const bool broadcast = memory && memory->broadcast != 0;
-            const unsigned ll = instruction.rounding >= 0 && instruction.rounding != rounding_sae_only
-                                    ? static_cast<unsigned>(instruction.rounding)
-                                    : length;
+            // With EVEX.b on a register form, LL carries rounding control.
+            // SAE without an explicit rounding direction has LL=0.
+            const unsigned ll = instruction.rounding < 0 ? length : instruction.rounding == rounding_sae_only
+                                    ? 0U : static_cast<unsigned>(instruction.rounding);
             const unsigned mask = intel.empty() ? 0 : intel[0]->mask;
             const unsigned zeroing = (!intel.empty() && intel[0]->zeroing) ? 1U : 0U;
             const unsigned b_bit = broadcast || instruction.rounding >= 0 ? 1U : 0U;
