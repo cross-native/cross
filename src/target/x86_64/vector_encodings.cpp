@@ -331,6 +331,13 @@ void float_conversions(Builder& b) {
         b.vex(b.v(name), {K::Xmm, K::Xm128}, Mp::M0F, prefix, 0xe6, -1, L::RM);
         b.vex(b.v(name), {K::Xmm, K::Ym256}, Mp::M0F, prefix, 0xe6, -1, L::RM, f::l256);
     }
+    for (const auto& [name, prefix, opcode] :
+         {std::tuple{std::string_view{"vcvtpd2ps"}, P::P66, 0x5a}, {"vcvtpd2dq", P::PF2, 0xe6},
+          {"vcvttpd2dq", P::P66, 0xe6}}) {
+        for (const bool wide : {false, true})
+            b.vex(b.name(std::string(name) + (wide ? "y" : "x")), {K::Xmm, wide ? K::Ym256 : K::Xm128},
+                  Mp::M0F, prefix, static_cast<std::uint8_t>(opcode), -1, L::RM, wide ? f::l256 : 0);
+    }
     // Integer to scalar float: the AT&T suffix (l, q) names the integer.
     for (const auto& [name, prefix] : {std::pair{std::string_view{"cvtsi2ss"}, P::PF3},
                                        std::pair{std::string_view{"cvtsi2sd"}, P::PF2}}) {
@@ -662,6 +669,11 @@ void integer_simd(Builder& b) {
     b.legacy("pextrw", {K::R64, K::Xmm, K::I8}, Mp::M0F, P::P66, 0xc5, -1, L::RM);
     b.legacy("pextrw", {K::M16, K::Xmm, K::I8}, Mp::M0F3A, P::P66, 0x15, -1, L::MR);
     b.vex("vpextrw", {K::R32, K::Xmm, K::I8}, Mp::M0F, P::P66, 0xc5, -1, L::RM);
+    b.vex("vpextrw", {K::R64, K::Xmm, K::I8}, Mp::M0F, P::P66, 0xc5, -1, L::RM);
+    b.vex("vpextrw", {K::M16, K::Xmm, K::I8}, Mp::M0F3A, P::P66, 0x15, -1, L::MR);
+    b.legacy("pinsrw", {K::Mm, K::R64, K::I8}, Mp::M0F, P::None, 0xc4, -1, L::RM);
+    b.legacy("pinsrw", {K::Xmm, K::R64, K::I8}, Mp::M0F, P::P66, 0xc4, -1, L::RM);
+    b.vex("vpinsrw", {K::Xmm, K::Xmm, K::R64, K::I8}, Mp::M0F, P::P66, 0xc4, -1, L::RVM);
     b.legacy("pinsrw", {K::Xmm, K::R32, K::I8}, Mp::M0F, P::P66, 0xc4, -1, L::RM);
     b.legacy("pinsrw", {K::Xmm, K::M16, K::I8}, Mp::M0F, P::P66, 0xc4, -1, L::RM);
     b.vex("vpinsrw", {K::Xmm, K::Xmm, K::R32, K::I8}, Mp::M0F, P::P66, 0xc4, -1, L::RVM);
@@ -675,7 +687,11 @@ void integer_simd(Builder& b) {
     for (const auto& [name, opcode, memory, w] :
          {Element{"pextrb", 0x14, K::M8, 0}, Element{"pextrd", 0x16, K::M32, 0}, Element{"pextrq", 0x16, K::M64, f::w},
           Element{"extractps", 0x17, K::M32, 0}}) {
-        const auto destination = w != 0 ? K::Rm64 : K::Rm32;
+        if (name == "pextrb" || name == "extractps") {
+            b.legacy(name, {K::R64, K::Xmm, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::MR);
+            b.vex(b.v(name), {K::R64, K::Xmm, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::MR);
+        }
+        const auto destination = w != 0 ? K::Rm64 : memory == K::M8 ? K::R32 : K::Rm32;
         b.legacy(name, {destination, K::Xmm, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::MR, w);
         if (memory == K::M8) b.legacy(name, {K::M8, K::Xmm, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::MR);
         b.vex(b.v(name), {destination, K::Xmm, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::MR, w);
@@ -683,7 +699,11 @@ void integer_simd(Builder& b) {
     }
     for (const auto& [name, opcode, memory, w] :
          {Element{"pinsrb", 0x20, K::M8, 0}, Element{"pinsrd", 0x22, K::M32, 0}, Element{"pinsrq", 0x22, K::M64, f::w}}) {
-        const auto source = w != 0 ? K::Rm64 : K::Rm32;
+        if (memory == K::M8) {
+            b.legacy(name, {K::Xmm, K::R64, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RM);
+            b.vex(b.v(name), {K::Xmm, K::Xmm, K::R64, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RVM);
+        }
+        const auto source = w != 0 ? K::Rm64 : memory == K::M8 ? K::R32 : K::Rm32;
         b.legacy(name, {K::Xmm, source, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RM, w);
         if (memory == K::M8) b.legacy(name, {K::Xmm, K::M8, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RM);
         b.vex(b.v(name), {K::Xmm, K::Xmm, source, K::I8}, Mp::M0F3A, P::P66, opcode, -1, L::RVM, w);
@@ -1044,6 +1064,116 @@ void avx512(Builder& b) {
     }
 }
 
+void mmx(Builder& b) {
+    struct Binary { std::string_view name; std::uint8_t opcode; };
+    static constexpr Binary m0f[] = {
+        {"packsswb", 0x63}, {"pcmpgtb", 0x64}, {"pcmpgtw", 0x65}, {"pcmpgtd", 0x66},
+        {"packuswb", 0x67}, {"punpckhbw", 0x68}, {"punpckhwd", 0x69}, {"punpckhdq", 0x6a},
+        {"packssdw", 0x6b}, {"pcmpeqb", 0x74}, {"pcmpeqw", 0x75}, {"pcmpeqd", 0x76},
+        {"psrlw", 0xd1}, {"psrld", 0xd2}, {"psrlq", 0xd3}, {"paddq", 0xd4},
+        {"pmullw", 0xd5}, {"psubusb", 0xd8}, {"psubusw", 0xd9}, {"pminub", 0xda},
+        {"pand", 0xdb}, {"paddusb", 0xdc}, {"paddusw", 0xdd}, {"pmaxub", 0xde},
+        {"pandn", 0xdf}, {"pavgb", 0xe0}, {"psraw", 0xe1}, {"psrad", 0xe2},
+        {"pavgw", 0xe3}, {"pmulhuw", 0xe4}, {"pmulhw", 0xe5}, {"psubsb", 0xe8},
+        {"psubsw", 0xe9}, {"pminsw", 0xea}, {"por", 0xeb}, {"paddsb", 0xec},
+        {"paddsw", 0xed}, {"pmaxsw", 0xee}, {"pxor", 0xef}, {"psllw", 0xf1},
+        {"pslld", 0xf2}, {"psllq", 0xf3}, {"pmuludq", 0xf4}, {"pmaddwd", 0xf5},
+        {"psadbw", 0xf6}, {"psubb", 0xf8}, {"psubw", 0xf9}, {"psubd", 0xfa},
+        {"psubq", 0xfb}, {"paddb", 0xfc}, {"paddw", 0xfd}, {"paddd", 0xfe},
+    };
+    for (const auto& [name, opcode] : m0f)
+        b.legacy(name, {K::Mm, K::Mmm64}, Mp::M0F, P::None, opcode, -1, L::RM);
+    static constexpr Binary m0f38[] = {
+        {"pshufb", 0x00}, {"phaddw", 0x01}, {"phaddd", 0x02}, {"phaddsw", 0x03},
+        {"pmaddubsw", 0x04}, {"phsubw", 0x05}, {"phsubd", 0x06}, {"phsubsw", 0x07},
+        {"psignb", 0x08}, {"psignw", 0x09}, {"psignd", 0x0a}, {"pmulhrsw", 0x0b},
+        {"pabsb", 0x1c}, {"pabsw", 0x1d}, {"pabsd", 0x1e},
+    };
+    for (const auto& [name, opcode] : m0f38)
+        b.legacy(name, {K::Mm, K::Mmm64}, Mp::M0F38, P::None, opcode, -1, L::RM);
+    b.legacy("cvtpi2ps", {K::Xmm, K::Mmm64}, Mp::M0F, P::None, 0x2a, -1, L::RM);
+    b.legacy("cvtpi2pd", {K::Xmm, K::Mmm64}, Mp::M0F, P::P66, 0x2a, -1, L::RM);
+    b.legacy("cvttps2pi", {K::Mm, K::Xm64}, Mp::M0F, P::None, 0x2c, -1, L::RM);
+    b.legacy("cvttpd2pi", {K::Mm, K::Xm128}, Mp::M0F, P::P66, 0x2c, -1, L::RM);
+    b.legacy("cvtps2pi", {K::Mm, K::Xm64}, Mp::M0F, P::None, 0x2d, -1, L::RM);
+    b.legacy("cvtpd2pi", {K::Mm, K::Xm128}, Mp::M0F, P::P66, 0x2d, -1, L::RM);
+    b.legacy("punpcklbw", {K::Mm, K::Mmm32}, Mp::M0F, P::None, 0x60, -1, L::RM);
+    b.legacy("punpcklwd", {K::Mm, K::Mmm32}, Mp::M0F, P::None, 0x61, -1, L::RM);
+    b.legacy("punpckldq", {K::Mm, K::Mmm32}, Mp::M0F, P::None, 0x62, -1, L::RM);
+    b.legacy("movd", {K::Mm, K::Rm32}, Mp::M0F, P::None, 0x6e, -1, L::RM);
+    b.legacy("movq", {K::Mm, K::R64}, Mp::M0F, P::None, 0x6e, -1, L::RM, f::w);
+    b.legacy("movq", {K::Mm, K::Mmm64}, Mp::M0F, P::None, 0x6f, -1, L::RM);
+    b.legacy("pshufw", {K::Mm, K::Mmm64, K::I8}, Mp::M0F, P::None, 0x70, -1, L::RM);
+    b.legacy("psrlw", {K::Mm, K::I8}, Mp::M0F, P::None, 0x71, 2, L::M);
+    b.legacy("psraw", {K::Mm, K::I8}, Mp::M0F, P::None, 0x71, 4, L::M);
+    b.legacy("psllw", {K::Mm, K::I8}, Mp::M0F, P::None, 0x71, 6, L::M);
+    b.legacy("psrld", {K::Mm, K::I8}, Mp::M0F, P::None, 0x72, 2, L::M);
+    b.legacy("psrad", {K::Mm, K::I8}, Mp::M0F, P::None, 0x72, 4, L::M);
+    b.legacy("pslld", {K::Mm, K::I8}, Mp::M0F, P::None, 0x72, 6, L::M);
+    b.legacy("psrlq", {K::Mm, K::I8}, Mp::M0F, P::None, 0x73, 2, L::M);
+    b.legacy("psllq", {K::Mm, K::I8}, Mp::M0F, P::None, 0x73, 6, L::M);
+    b.legacy("movd", {K::Rm32, K::Mm}, Mp::M0F, P::None, 0x7e, -1, L::MR);
+    b.legacy("movq", {K::R64, K::Mm}, Mp::M0F, P::None, 0x7e, -1, L::MR, f::w);
+    b.legacy("movq", {K::Mmm64, K::Mm}, Mp::M0F, P::None, 0x7f, -1, L::MR);
+    b.legacy("pinsrw", {K::Mm, K::R32, K::I8}, Mp::M0F, P::None, 0xc4, -1, L::RM);
+    b.legacy("pinsrw", {K::Mm, K::M16, K::I8}, Mp::M0F, P::None, 0xc4, -1, L::RM);
+    b.legacy("pextrw", {K::R32, K::Mm, K::I8}, Mp::M0F, P::None, 0xc5, -1, L::RM);
+    b.legacy("pextrw", {K::R64, K::Mm, K::I8}, Mp::M0F, P::None, 0xc5, -1, L::RM);
+    b.legacy("movq2dq", {K::Xmm, K::Mm}, Mp::M0F, P::PF3, 0xd6, -1, L::RM);
+    b.legacy("movdq2q", {K::Mm, K::Xmm}, Mp::M0F, P::PF2, 0xd6, -1, L::RM);
+    b.legacy("pmovmskb", {K::R32, K::Mm}, Mp::M0F, P::None, 0xd7, -1, L::RM);
+    b.legacy("pmovmskb", {K::R64, K::Mm}, Mp::M0F, P::None, 0xd7, -1, L::RM);
+    b.legacy("movntq", {K::M64, K::Mm}, Mp::M0F, P::None, 0xe7, -1, L::MR);
+    b.legacy("palignr", {K::Mm, K::Mmm64, K::I8}, Mp::M0F3A, P::None, 0x0f, -1, L::RM);
+    b.legacy("maskmovq", {K::Mm, K::Mm}, Mp::M0F, P::None, 0xf7, -1, L::RM);
+}
+
+void vector_memory(Builder& b) {
+    b.legacy("maskmovdqu", {K::Xmm, K::Xmm}, Mp::M0F, P::P66, 0xf7, -1, L::RM);
+    b.vex("vmaskmovdqu", {K::Xmm, K::Xmm}, Mp::M0F, P::P66, 0xf7, -1, L::RM);
+    b.vex("vldmxcsr", {K::M32}, Mp::M0F, P::None, 0xae, 2, L::M);
+    b.vex("vstmxcsr", {K::M32}, Mp::M0F, P::None, 0xae, 3, L::M);
+    for (const bool wide : {false, true}) {
+        const auto reg = wide ? K::Ymm : K::Xmm;
+        const auto mem = wide ? K::M256 : K::M128;
+        const auto length = wide ? f::l256 : 0;
+        b.vex("vmovntps", {mem, reg}, Mp::M0F, P::None, 0x2b, -1, L::MR, length);
+        b.vex("vmovntpd", {mem, reg}, Mp::M0F, P::P66, 0x2b, -1, L::MR, length);
+        b.vex("vmovntdq", {mem, reg}, Mp::M0F, P::P66, 0xe7, -1, L::MR, length);
+        b.vex("vmovntdqa", {reg, mem}, Mp::M0F38, P::P66, 0x2a, -1, L::RM, length);
+        b.vex("vlddqu", {reg, mem}, Mp::M0F, P::PF2, 0xf0, -1, L::RM, length);
+        struct MaskMove { std::string_view name; std::uint8_t load, store; unsigned w; };
+        for (const auto& [name, load, store, w] :
+             {MaskMove{"vmaskmovps", 0x2c, 0x2e, 0}, MaskMove{"vmaskmovpd", 0x2d, 0x2f, 0},
+              MaskMove{"vpmaskmovd", 0x8c, 0x8e, 0}, MaskMove{"vpmaskmovq", 0x8c, 0x8e, f::w}}) {
+            b.vex(name, {reg, reg, mem}, Mp::M0F38, P::P66, load, -1, L::RVM, length | w);
+            b.vex(name, {mem, reg, reg}, Mp::M0F38, P::P66, store, -1, L::MVR, length | w);
+        }
+        struct Gather { std::string_view name; std::uint8_t op; bool index64, data64; };
+        for (const auto& [name, op, index64, data64] :
+             {Gather{"vpgatherdd", 0x90, false, false}, Gather{"vpgatherdq", 0x90, false, true},
+              Gather{"vpgatherqd", 0x91, true, false}, Gather{"vpgatherqq", 0x91, true, true},
+              Gather{"vgatherdps", 0x92, false, false}, Gather{"vgatherdpd", 0x92, false, true},
+              Gather{"vgatherqps", 0x93, true, false}, Gather{"vgatherqpd", 0x93, true, true}}) {
+            const auto vector = index64 && !data64 ? K::Xmm : reg;
+            const auto index = wide && (index64 || !data64) ? K::VsibY : K::VsibX;
+            b.vex(name, {vector, index, vector}, Mp::M0F38, P::P66, op, -1, L::RMV,
+                  length | (data64 ? f::w : 0));
+        }
+    }
+    for (const auto& [name, opcode] :
+         {std::pair{std::string_view{"pcmpestrm"}, 0x60}, {"pcmpestri", 0x61},
+          {"pcmpistrm", 0x62}, {"pcmpistri", 0x63}}) {
+        for (const auto w : {0U, f::w}) {
+            if (w && opcode >= 0x62) continue;
+            const auto spelling = w ? b.name(std::string(name) + "q") : name;
+            const auto op = static_cast<std::uint8_t>(opcode);
+            b.legacy(spelling, {K::Xmm, K::Xm128, K::I8}, Mp::M0F3A, P::P66, op, -1, L::RM, w);
+            b.vex(b.v(spelling), {K::Xmm, K::Xm128, K::I8}, Mp::M0F3A, P::P66, op, -1, L::RM, w);
+        }
+    }
+}
+
 void bit_manipulation(Builder& b) {
     // BMI1, BMI2: VEX forms on general registers.
     for (const auto size : {32U, 64U}) {
@@ -1083,6 +1213,8 @@ void vector_forms(std::vector<Form>& forms, std::deque<std::string>& names) {
     fused_multiply_add(b);
     avx512(b);
     bit_manipulation(b);
+    mmx(b);
+    vector_memory(b);
 }
 
 } // namespace cross::x86_64::encoding

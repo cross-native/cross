@@ -578,15 +578,15 @@ std::optional<OperandType> operand_type(std::string_view name) {
     if (name == "fpr64") return fpr(Id::Fpr64, 64);
     if (name == "cpr") return fpr(Id::Cpr, 32);
     if (name == "cpr64") return fpr(Id::Cpr64, 64);
-    if (name == "fcc") {
-        auto result = number(Id::Fcc, 7);
+    if (name == "fcc" || name == "cc2") {
+        auto result = number(name == "fcc" ? Id::Fcc : Id::Cp2Condition, 7);
         result.exposable = true;
-        result.immediate_prefix = "$fcc";
-        result.required_features = {"hard-float"};
+        result.immediate_prefix = name == "fcc" ? "$fcc" : "$cc";
+        if (name == "fcc") result.required_features = {"hard-float"};
         return result;
     }
-    if (name == "cp0" || name == "hwr" || name == "fcr") {
-        auto result = number(name == "cp0" ? Id::Cp0 : name == "hwr" ? Id::Hwr : Id::Fcr, 31);
+    if (name == "cp0" || name == "cp2" || name == "hwr" || name == "fcr") {
+        auto result = number(name == "cp0" ? Id::Cp0 : name == "cp2" ? Id::Cp2 : name == "hwr" ? Id::Hwr : Id::Fcr, 31);
         result.exposable = true;
         result.immediate_prefix = "$";
         if (name == "fcr") result.required_features = {"hard-float"};

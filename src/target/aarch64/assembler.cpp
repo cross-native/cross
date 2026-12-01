@@ -917,7 +917,7 @@ public:
         if (field == Field::Pool128) return {16, false, false};
         return {4, pc_relative(field), field == Field::Page21};
     }
-    void code_padding(std::span<std::uint8_t> bytes) const override {
+    void code_padding(std::span<std::uint8_t> bytes, std::uint8_t) const override {
         // Zeros up to a word, then NOPs, as LLVM MC pads.
         const auto zeros = bytes.size() % 4;
         std::fill(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(zeros),

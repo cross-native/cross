@@ -8672,6 +8672,17 @@ if(BUILD_TESTING)
     # object format, Win64 unwind tables, the as tool, and diagnostics.
     find_program(CROSS_LLVM_MC NAMES llvm-mc)
     if(CROSS_LLVM_MC)
+        find_program(CROSS_AS_READOBJ NAMES llvm-readobj)
+        if(Python3_Interpreter_FOUND AND CROSS_AS_READOBJ)
+            foreach(arch x86_64 mips aarch64)
+                add_test(NAME cross_${arch}_assembler_public_forms
+                    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/assembler/public_forms.py"
+                            "${arch}" $<TARGET_FILE:cross_as> "${CROSS_LLVM_MC}" "${CROSS_AS_READOBJ}"
+                            "${CMAKE_CURRENT_BINARY_DIR}/public-assembler-${arch}")
+                set_tests_properties(cross_${arch}_assembler_public_forms PROPERTIES
+                    LABELS "feature.assembler;arch.${arch};check.compile" SKIP_RETURN_CODE 77)
+            endforeach()
+        endif()
         foreach(case encodings relaxation relocations)
             add_test(NAME cross_x86_64_assembler_${case}
                 COMMAND "${CMAKE_COMMAND}"

@@ -690,7 +690,7 @@ fail when a header is deleted.
 
 `as` reads the assembly `cc -S` emits, and writes one relocatable object from
 all its inputs (`-` reads standard input). The target selects the syntax and
-object format: GNU-syntax MIPS into ELF, AT&T-syntax x86-64 into ELF,
+object format: GNU-syntax MIPS into ELF, AT&T or Intel x86-64 syntax into ELF,
 COFF/PE, or Mach-O as the triple names (`x86_64-unknown-linux-gnu`,
 `x86_64-w64-windows-gnu`, `x86_64-apple-darwin`), or GNU-syntax A64 into
 little-endian ELF64 (`aarch64-unknown-linux-gnu`, `aarch64-none-elf`).
@@ -742,6 +742,13 @@ in `.altmacro` mode, an argument `%expr` passes the expression's decimal
 value, `<text>` passes text, parameters may be named without a backslash, and
 `LOCAL` names labels unique to an expansion.
 
+For ELF output on all three targets, `.reloc offset, type[, expression]`
+emits an explicit relocation. A constant offset counts from the start of
+the current section. A label or `.` with an optional displacement selects a
+location after layout. Use a target relocation name such as `R_X86_64_PC32`,
+`R_AARCH64_ABS64`, or `R_MIPS_32`. The expression supplies the symbol and
+addend. Omitting it requests a relocation against symbol zero.
+
 For MIPS, `as` reads the GNU as dialect of GCC output and hand-written
 assembly and writes the object GNU as writes for embedded MIPS ELF. The MIPS
 directives are `.set` (`push`, `pop`, `reorder`, `noreorder`, `at`, `noat`,
@@ -752,8 +759,7 @@ directives are `.set` (`push`, `pop`, `reorder`, `noreorder`, `at`, `noat`,
 `singlefloat`, `doublefloat`), `.abicalls`, `.option pic0` and `pic2`, the
 PIC directives `.cpload`, `.cprestore`, `.cpsetup`, `.cplocal`, `.cpreturn`,
 and `.cpadd`, `.gpword` and `.gpdword`, `.dtprelword`, `.dtpreldword`,
-`.tprelword`, and `.tpreldword`, `.reloc` with `R_MIPS_JALR` or
-`R_MIPS_NONE` at `.` or a label of the current section, `.ent`, `.end`,
+`.tprelword`, and `.tpreldword`, `.ent`, `.end`,
 `.frame`, `.mask`, `.fmask`, and `.nan`. As in GNU as, `.set mipsN` selects
 the model's CPU of that name, dropping a CPU extension such as Allegrex's,
 and also sets 64-bit general and floating-point registers for a 64-bit ISA
@@ -777,8 +783,12 @@ removes rejected there, with multiply-accumulate, `mul`,
 `ext`, `ins`, `seb`, `seh`, traps, `pref`, every rounding conversion and FPU
 comparison, and the Allegrex instructions (`clz`, `clo`, `max`, `min`,
 `bitrev`, `wsbw`, `mfic`, `mtic`, `movn`, `movz`, and its own
-multiply-accumulate encodings); coprocessor 2, MIPS16, and microMIPS are not in it, and a model
-may add instructions. As in GNU as, a condition code operand, `$fcc0` too,
+multiply-accumulate encodings). Coprocessor 2 supports register and control
+transfers, word and doubleword memory transfers, conditional branches
+(including the likely and condition-code forms), and `cop2 function`, subject
+to the selected ISA. For example, `mfc2 $2,$5,3` selects register 5, select
+3. Release 6 uses an 11-bit signed displacement for COP2 memory transfers.
+MIPS16 and microMIPS are unsupported. A model may add instructions. As in GNU as, a condition code operand, `$fcc0` too,
 needs MIPS IV or MIPS32, and a `sync` type or a coprocessor 0 register
 select MIPS32 or MIPS64. A floating-point register may be written `$N` in a
 load, store, or move (`lwc1 $4, 0($5)`, `mtc1 $2, $6`), where it counts in
@@ -893,24 +903,42 @@ allocated `.reginfo`, register masks of every operand, no `.gnu.attributes` or
 empty `.pdr`, and data that does not align itself; there `.set mipsN` changes
 only the ISA level of the selected CPU.
 
-For an x86-64 target `as` reads AT&T syntax: operand order source then
-destination, `%` registers, `$` immediates, `disp(base, index, scale)` memory
-with `%rip`-relative and absolute forms, `b`/`w`/`l`/`q` operand-size suffixes,
-and `symbol@PLT`, `@GOTPCREL`, `@GOTTPOFF`, `@TPOFF`, `@tlsgd`, `@SECREL32`,
-and the other relocation specifiers. It encodes the integer, x87, SSE through
-AVX-512 (VEX and EVEX, with `{%k}` masks, `{z}`, `{1toN}` broadcasts, and
-`{rn-sae}` rounding), and BMI instructions the backend selects, choosing the
-same encodings as LLVM MC where several are equivalent, including two-byte VEX
-prefixes, the NOP forms that pad alignment, and the short or near branch a
-layout pass selects. Short branches whose targets move out of reach relax to
-their near forms. Objects carry `.cfi_*` tables (`.eh_frame` and
-`.debug_frame`), `.loc`/`.file` line tables, and the relocations each format
-needs; Win64 `.seh_*` directives produce `.pdata` and `.xdata`, and Mach-O
-objects honor `.subsections_via_symbols`. In Mach-O assembly,
-`.data_region` and `.end_data_region` mark inline data. An optional
-`jt8`, `jt16`, or `jt32` identifies the width of jump-table entries. Only 64-bit AT&T syntax is
-accepted: Intel syntax, `.code16` and `.code32`, the APX and AVX10 encodings,
-and `.reloc` are rejected, and an unknown mnemonic is an error.
+On x86-64, the default is 64-bit AT&T syntax. Source operands precede the
+destination, registers take `%`, immediates take `$`, and memory uses
+`disp(base,index,scale)`. The suffixes `b`, `w`, `l`, and `q` select the
+operand size. Switch to Intel order (destination first) with
+`.intel_syntax noprefix`. Registers then use their bare names. In
+`.intel_syntax prefix` they require `%`. Use `.att_syntax` to switch back.
+
+In Intel syntax, `mov rax, QWORD PTR fs:[rbx+rcx*8-16]` loads from memory.
+A size qualifier such as `BYTE PTR`, `WORD PTR`, `DWORD PTR`, `QWORD PTR`,
+`TBYTE PTR`, `XMMWORD PTR`, `YMMWORD PTR`, or `ZMMWORD PTR` distinguishes
+operand widths when the other operands leave them ambiguous. Use
+`[rip+symbol]` for RIP-relative memory and `OFFSET symbol` for an immediate
+symbol address. Relocation specifiers include `@PLT`, `@GOTPCREL`,
+`@GOTTPOFF`, `@TPOFF`, `@tlsgd`, and `@SECREL32` where the object format
+supports them.
+
+Both dialects use the same instruction table. It includes integer and string
+operations, port I/O, interrupts, descriptor tables, segment, control and
+debug register transfers, x87, MMX, SSE through AVX2, FMA, and selected
+AVX-512 forms with mask, zeroing, broadcast, and rounding operands. It also
+includes BMI1 and BMI2, MOVBE, CRC32, AES-NI, PCLMULQDQ, SHA, RDRAND,
+RDSEED, and the XSAVE family. Prefixes include `lock`, `rep`, `repe`,
+`repne`, and segment overrides. APX and AVX10 are unsupported.
+
+Use `.code16`, `.code32`, and `.code64` to mix instruction modes within an
+x86-64 object. These directives set the default operand and address sizes
+at the instruction. For example, in `.code16`, `movl (%eax),%ecx` needs both
+size overrides. The 16-bit addresses include `(%bx,%si)` and `(%bp,%di)`.
+REX registers require 64-bit mode. Local jumps relax to a near form if the
+short displacement overflows.
+
+Objects carry call frame tables, line tables, and the relocations of their
+format. Win64 `.seh_*` directives produce `.pdata` and `.xdata`. Mach-O
+honors `.subsections_via_symbols`, and `.data_region` and `.end_data_region`
+mark inline data. An optional `jt8`, `jt16`, or `jt32` identifies the width
+of jump-table entries.
 
 For an AArch64 target `as` reads the A64 syntax of GNU as and LLVM MC: `//`
 comments, and `#` comments only at the start of a line; `#` before an

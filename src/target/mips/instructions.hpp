@@ -24,6 +24,8 @@ enum class OperandTypeId : std::uint16_t {
     Cpr64,
     Fcc,
     Cp0,
+    Cp2,
+    Cp2Condition,
     // A hardware register of RDHWR.
     Hwr,
     Fcr,

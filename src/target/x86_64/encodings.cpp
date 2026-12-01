@@ -95,11 +95,11 @@ K accumulator(unsigned size) {
     return size == 8 ? K::Al : size == 16 ? K::Ax : size == 32 ? K::Eax : K::Rax;
 }
 std::uint32_t size_flags(unsigned size) {
-    return size == 16 ? f::operand16 : size == 64 ? f::w : 0;
+    return size == 16 ? f::operand16 : size == 64 ? f::w : size == 32 ? f::operand32 : 0;
 }
 
-constexpr unsigned integer_sizes[] = {8, 16, 32, 64};
-constexpr unsigned wide_sizes[] = {16, 32, 64};
+constexpr std::uint8_t integer_sizes[] = {8, 16, 32, 64};
+constexpr std::uint8_t wide_sizes[] = {16, 32, 64};
 
 void integer(Table& t) {
     // Two-operand arithmetic: short immediate, accumulator, immediate, then
@@ -142,6 +142,17 @@ void integer(Table& t) {
         t.legacy("test", {gpr(size), rm(size)}, s, Mp::One, P::None,
                  static_cast<std::uint8_t>(0x84 + wide), -1, L::RM, flags);
 
+        for (const auto name : {"mov", "movabs"}) {
+            const auto mode = std::string_view(name) == "mov" ? f::legacy_mode : 0;
+            t.legacy(name, {accumulator(size), K::Moffs}, s, Mp::One, P::None, 0xa0 + wide,
+                     -1, L::A, flags | mode);
+            t.legacy(name, {K::Moffs, accumulator(size)}, s, Mp::One, P::None, 0xa2 + wide,
+                     -1, L::A, flags | mode);
+        }
+        if (size == 16 || size == 32) {
+            t.legacy("inc", {gpr(size)}, s, Mp::One, P::None, 0x40, -1, L::O, flags | f::legacy_mode);
+            t.legacy("dec", {gpr(size)}, s, Mp::One, P::None, 0x48, -1, L::O, flags | f::legacy_mode);
+        }
         t.legacy("mov", {rm(size), gpr(size)}, s, Mp::One, P::None,
                  static_cast<std::uint8_t>(0x88 + wide), -1, L::MR, flags);
         t.legacy("mov", {gpr(size), rm(size)}, s, Mp::One, P::None,
@@ -241,8 +252,8 @@ void integer(Table& t) {
         t.legacy("tzcnt", {gpr(size), rm(size)}, s, Mp::M0F, P::PF3, 0xbc, -1, L::RM, flags);
         t.legacy("lzcnt", {gpr(size), rm(size)}, s, Mp::M0F, P::PF3, 0xbd, -1, L::RM, flags);
         t.legacy("popcnt", {gpr(size), rm(size)}, s, Mp::M0F, P::PF3, 0xb8, -1, L::RM, flags);
-        t.legacy("movbe", {gpr(size), rm(size)}, s, Mp::M0F38, P::None, 0xf0, -1, L::RM, flags);
-        t.legacy("movbe", {rm(size), gpr(size)}, s, Mp::M0F38, P::None, 0xf1, -1, L::MR, flags);
+        t.legacy("movbe", {gpr(size), size == 16 ? K::M16 : size == 32 ? K::M32 : K::M64}, s, Mp::M0F38, P::None, 0xf0, -1, L::RM, flags);
+        t.legacy("movbe", {size == 16 ? K::M16 : size == 32 ? K::M32 : K::M64, gpr(size)}, s, Mp::M0F38, P::None, 0xf1, -1, L::MR, flags);
         for (const auto& [condition, code] : conditions) {
             t.legacy(t.name("cmov" + std::string(condition)), {gpr(size), rm(size)}, s, Mp::M0F, P::None,
                      static_cast<std::uint8_t>(0x40 + code), -1, L::RM, flags);
@@ -265,11 +276,11 @@ void integer(Table& t) {
         t.legacy("movdiri", {size == 32 ? K::M32 : K::M64, gpr(size)}, s, Mp::M0F38, P::None, 0xf9, -1,
                  L::MR, flags);
     }
-    t.legacy("crc32b", {K::R32, K::Rm8}, 0, Mp::M0F38, P::PF2, 0xf0, -1, L::RM);
-    t.legacy("crc32b", {K::R64, K::Rm8}, 0, Mp::M0F38, P::PF2, 0xf0, -1, L::RM, f::w);
-    t.legacy("crc32w", {K::R32, K::Rm16}, 0, Mp::M0F38, P::PF2, 0xf1, -1, L::RM, f::operand16);
-    t.legacy("crc32l", {K::R32, K::Rm32}, 0, Mp::M0F38, P::PF2, 0xf1, -1, L::RM);
-    t.legacy("crc32q", {K::R64, K::Rm64}, 0, Mp::M0F38, P::PF2, 0xf1, -1, L::RM, f::w);
+    t.legacy("crc32", {K::R32, K::Rm8}, 8, Mp::M0F38, P::PF2, 0xf0, -1, L::RM);
+    t.legacy("crc32", {K::R64, K::Rm8}, 8, Mp::M0F38, P::PF2, 0xf0, -1, L::RM, f::w);
+    t.legacy("crc32", {K::R32, K::Rm16}, 16, Mp::M0F38, P::PF2, 0xf1, -1, L::RM, f::operand16);
+    t.legacy("crc32", {K::R32, K::Rm32}, 32, Mp::M0F38, P::PF2, 0xf1, -1, L::RM, f::operand32);
+    t.legacy("crc32", {K::R64, K::Rm64}, 64, Mp::M0F38, P::PF2, 0xf1, -1, L::RM, f::w);
 
     // Zero and sign extension. The AT&T names carry both sizes.
     struct Extend {
@@ -303,48 +314,47 @@ void integer(Table& t) {
           Extend{"movsx", K::R64, K::Rm8, Mp::M0F, 0xbe, f::w},
           Extend{"movsx", K::R32, K::Rm16, Mp::M0F, 0xbf, 0},
           Extend{"movsx", K::R64, K::Rm16, Mp::M0F, 0xbf, f::w}}) {
-        t.legacy(name, {destination, source}, 0, map, P::None, opcode, -1, L::RM, flags);
+        t.legacy(name, {destination, source}, 0, map, P::None, opcode, -1, L::RM,
+                 flags | (destination == K::R32 ? f::operand32 : 0));
     }
 
     // Control transfer.
     for (const auto& [condition, code] : conditions) {
         t.legacy(t.name("j" + std::string(condition)), {K::Rel8}, 0, Mp::One, P::None,
                  static_cast<std::uint8_t>(0x70 + code), -1, L::D, f::relaxable);
-        t.legacy(t.name("set" + std::string(condition)), {K::Rm8}, 0, Mp::M0F, P::None,
+        t.legacy(t.name("set" + std::string(condition)), {K::Rm8}, 8, Mp::M0F, P::None,
                  static_cast<std::uint8_t>(0x90 + code), 0, L::M);
     }
     t.legacy("jmp", {K::Rel8}, 0, Mp::One, P::None, 0xeb, -1, L::D, f::relaxable);
-    t.legacy("jmp", {K::Rm64}, 64, Mp::One, P::None, 0xff, 4, L::M);
-    t.legacy("call", {K::Rel32}, 64, Mp::One, P::None, 0xe8, -1, L::D);
-    t.legacy("call", {K::Rm64}, 64, Mp::One, P::None, 0xff, 2, L::M);
-    t.legacy("jrcxz", {K::Rel8}, 0, Mp::One, P::None, 0xe3, -1, L::D);
+    for (const auto size : wide_sizes) {
+        const auto mode = size == 32 ? f::legacy_mode : size == 64 ? f::long_mode : 0U;
+        const auto flags = mode | f::default_size | (size == 64 ? 0 : size_flags(size));
+        t.legacy("jmp", {rm(size)}, size, Mp::One, P::None, 0xff, 4, L::M, flags);
+        t.legacy("call", {K::Rel32}, size, Mp::One, P::None, 0xe8, -1, L::D, flags);
+        t.legacy("call", {rm(size)}, size, Mp::One, P::None, 0xff, 2, L::M, flags);
+        t.legacy("ret", {}, size, Mp::One, P::None, 0xc3, -1, L::None, flags);
+        t.legacy("ret", {K::I16}, size, Mp::One, P::None, 0xc2, -1, L::None, flags);
+        t.legacy("push", {gpr(size)}, size, Mp::One, P::None, 0x50, -1, L::O, flags);
+        t.legacy("pop", {gpr(size)}, size, Mp::One, P::None, 0x58, -1, L::O, flags);
+        t.legacy("push", {rm(size)}, size, Mp::One, P::None, 0xff, 6, L::M, flags);
+        t.legacy("pop", {rm(size)}, size, Mp::One, P::None, 0x8f, 0, L::M, flags);
+        t.legacy("push", {K::S8}, size, Mp::One, P::None, 0x6a, -1, L::None, flags);
+        t.legacy("push", {immediate(size)}, size, Mp::One, P::None, 0x68, -1, L::None, flags);
+        t.legacy("enter", {K::I16, K::I8}, size, Mp::One, P::None, 0xc8, -1, L::None, flags);
+        t.plain("leave", Mp::One, P::None, 0xc9, flags, size);
+        t.plain("pushf", Mp::One, P::None, 0x9c, flags, size);
+        t.plain("popf", Mp::One, P::None, 0x9d, flags, size);
+        t.legacy(size == 16 ? "jcxz" : size == 32 ? "jecxz" : "jrcxz", {K::Rel8}, size,
+                 Mp::One, P::None, 0xe3, -1, L::D, f::address_count);
+    }
     t.legacy("loop", {K::Rel8}, 0, Mp::One, P::None, 0xe2, -1, L::D);
     t.legacy("loope", {K::Rel8}, 0, Mp::One, P::None, 0xe1, -1, L::D);
     t.legacy("loopne", {K::Rel8}, 0, Mp::One, P::None, 0xe0, -1, L::D);
-    t.legacy("ret", {}, 64, Mp::One, P::None, 0xc3, -1, L::None);
-    t.legacy("ret", {K::I16}, 64, Mp::One, P::None, 0xc2, -1, L::None);
-    t.legacy("ret", {}, 16, Mp::One, P::None, 0xc3, -1, L::None, f::operand16 | f::no_rex_w_default);
-    t.legacy("ret", {K::I16}, 16, Mp::One, P::None, 0xc2, -1, L::None, f::operand16 | f::no_rex_w_default);
-    t.legacy("lret", {}, 32, Mp::One, P::None, 0xcb, -1, L::None);
-    t.legacy("lret", {}, 64, Mp::One, P::None, 0xcb, -1, L::None, f::w);
-    t.legacy("push", {K::R64}, 64, Mp::One, P::None, 0x50, -1, L::O);
-    t.legacy("push", {K::Rm64}, 64, Mp::One, P::None, 0xff, 6, L::M);
-    t.legacy("push", {K::S8}, 64, Mp::One, P::None, 0x6a, -1, L::None);
-    t.legacy("push", {K::S32}, 64, Mp::One, P::None, 0x68, -1, L::None);
-    t.legacy("push", {K::R16}, 16, Mp::One, P::None, 0x50, -1, L::O, f::operand16 | f::no_rex_w_default);
-    t.legacy("push", {K::Rm16}, 16, Mp::One, P::None, 0xff, 6, L::M, f::operand16 | f::no_rex_w_default);
-    t.legacy("push", {K::S8}, 16, Mp::One, P::None, 0x6a, -1, L::None, f::operand16 | f::no_rex_w_default);
-    t.legacy("push", {K::I16}, 16, Mp::One, P::None, 0x68, -1, L::None, f::operand16 | f::no_rex_w_default);
-    t.legacy("pop", {K::R64}, 64, Mp::One, P::None, 0x58, -1, L::O);
-    t.legacy("pop", {K::Rm64}, 64, Mp::One, P::None, 0x8f, 0, L::M);
-    t.legacy("pop", {K::R16}, 16, Mp::One, P::None, 0x58, -1, L::O, f::operand16 | f::no_rex_w_default);
-    t.legacy("pop", {K::Rm16}, 16, Mp::One, P::None, 0x8f, 0, L::M, f::operand16 | f::no_rex_w_default);
-    t.legacy("enter", {K::I16, K::I8}, 64, Mp::One, P::None, 0xc8, -1, L::None);
-    t.plain("leave", Mp::One, P::None, 0xc9, 0, 64);
-    t.plain("pushf", Mp::One, P::None, 0x9c, 0, 64);
-    t.plain("popf", Mp::One, P::None, 0x9d, 0, 64);
-    t.plain("pushfq", Mp::One, P::None, 0x9c);
-    t.plain("popfq", Mp::One, P::None, 0x9d);
+    for (const auto size : wide_sizes) {
+        const auto flags = size_flags(size) | (size == 64 ? f::long_mode : 0);
+        t.legacy("lret", {}, size, Mp::One, P::None, 0xcb, -1, L::None, flags);
+        t.legacy("lret", {K::I16}, size, Mp::One, P::None, 0xca, -1, L::None, flags);
+    }
 
     t.legacy("cmpxchg8b", {K::M64}, 0, Mp::M0F, P::None, 0xc7, 1, L::M, f::lock_ok);
     t.legacy("cmpxchg16b", {K::M128}, 0, Mp::M0F, P::None, 0xc7, 1, L::M, f::w | f::lock_ok);
@@ -353,14 +363,14 @@ void integer(Table& t) {
     for (const auto& [name, opcode, flags] :
          {std::tuple{std::string_view{"cbtw"}, std::uint8_t{0x98}, f::operand16},
           std::tuple{std::string_view{"cbw"}, std::uint8_t{0x98}, f::operand16},
-          std::tuple{std::string_view{"cwtl"}, std::uint8_t{0x98}, 0U},
-          std::tuple{std::string_view{"cwde"}, std::uint8_t{0x98}, 0U},
+          std::tuple{std::string_view{"cwtl"}, std::uint8_t{0x98}, f::operand32},
+          std::tuple{std::string_view{"cwde"}, std::uint8_t{0x98}, f::operand32},
           std::tuple{std::string_view{"cltq"}, std::uint8_t{0x98}, f::w},
           std::tuple{std::string_view{"cdqe"}, std::uint8_t{0x98}, f::w},
           std::tuple{std::string_view{"cwtd"}, std::uint8_t{0x99}, f::operand16},
           std::tuple{std::string_view{"cwd"}, std::uint8_t{0x99}, f::operand16},
-          std::tuple{std::string_view{"cltd"}, std::uint8_t{0x99}, 0U},
-          std::tuple{std::string_view{"cdq"}, std::uint8_t{0x99}, 0U},
+          std::tuple{std::string_view{"cltd"}, std::uint8_t{0x99}, f::operand32},
+          std::tuple{std::string_view{"cdq"}, std::uint8_t{0x99}, f::operand32},
           std::tuple{std::string_view{"cqto"}, std::uint8_t{0x99}, f::w},
           std::tuple{std::string_view{"cqo"}, std::uint8_t{0x99}, f::w}}) {
         t.plain(name, Mp::One, P::None, opcode, flags);
@@ -373,11 +383,26 @@ void integer(Table& t) {
     };
     for (const auto& [name, opcode] :
          {StringOp{"movs", 0xa4}, StringOp{"cmps", 0xa6}, StringOp{"stos", 0xaa},
-          StringOp{"lods", 0xac}, StringOp{"scas", 0xae}}) {
-        t.plain(t.name(std::string(name) + "b"), Mp::One, P::None, opcode);
-        t.plain(t.name(std::string(name) + "w"), Mp::One, P::None, static_cast<std::uint8_t>(opcode + 1), f::operand16);
-        t.plain(t.name(std::string(name) + "l"), Mp::One, P::None, static_cast<std::uint8_t>(opcode + 1));
-        t.plain(t.name(std::string(name) + "q"), Mp::One, P::None, static_cast<std::uint8_t>(opcode + 1), f::w);
+          StringOp{"lods", 0xac}, StringOp{"scas", 0xae}, StringOp{"ins", 0x6c}, StringOp{"outs", 0x6e}}) {
+        for (const auto size : integer_sizes) {
+            if (size == 64 && (name == "ins" || name == "outs")) continue;
+            const auto flags = size_flags(size);
+            const auto op = static_cast<std::uint8_t>(opcode + (size != 8));
+            const auto acc = accumulator(size);
+            const auto add = [&](std::string_view spelling) {
+                t.plain(spelling, Mp::One, P::None, op, flags, size);
+                const auto source = name == "movs" || name == "lods" || name == "outs" ? K::SourceIndex :
+                                    name == "cmps" || name == "scas" ? K::DestIndex : name == "ins" ? K::Dx : acc;
+                const auto dest = name == "cmps" ? K::SourceIndex : name == "outs" ? K::Dx :
+                                  name == "lods" || name == "scas" ? acc : K::DestIndex;
+                if (name == "stos" || name == "scas" || name == "lods")
+                    t.legacy(spelling, {name == "lods" ? K::SourceIndex : K::DestIndex}, size,
+                             Mp::One, P::None, op, -1, L::None, flags);
+                t.legacy(spelling, {dest, source}, size, Mp::One, P::None, op, -1, L::None, flags);
+            };
+            add(t.name(std::string(name) + (size == 8 ? "b" : size == 16 ? "w" : size == 32 ? "l" : "q")));
+            if (size == 32) add(t.name(std::string(name) + "d"));
+        }
     }
 
     // Flags, synchronization, and system instructions.
@@ -391,6 +416,7 @@ void integer(Table& t) {
           std::pair{std::string_view{"wait"}, std::uint8_t{0x9b}}, std::pair{std::string_view{"fwait"}, std::uint8_t{0x9b}}}) {
         t.plain(name, Mp::One, P::None, opcode);
     }
+    t.legacy("int", {K::Three}, 0, Mp::One, P::None, 0xcc, -1, L::None);
     t.legacy("int", {K::I8}, 0, Mp::One, P::None, 0xcd, -1, L::None);
     t.legacy("nop", {K::Rm16}, 16, Mp::M0F, P::None, 0x1f, 0, L::M, f::operand16);
     t.legacy("nop", {K::Rm32}, 32, Mp::M0F, P::None, 0x1f, 0, L::M);
@@ -420,7 +446,7 @@ void integer(Table& t) {
     t.fixed("serialize", Mp::M0F, P::None, 0x01, 0xe8);
     t.fixed("clac", Mp::M0F, P::None, 0x01, 0xca);
     t.fixed("stac", Mp::M0F, P::None, 0x01, 0xcb);
-    t.fixed("swapgs", Mp::M0F, P::None, 0x01, 0xf8);
+    t.fixed("swapgs", Mp::M0F, P::None, 0x01, 0xf8, f::long_mode);
     t.fixed("endbr64", Mp::M0F, P::PF3, 0x1e, 0xfa);
     t.fixed("endbr32", Mp::M0F, P::PF3, 0x1e, 0xfb);
     // Implicit-register spellings of monitor and mwait.
@@ -458,10 +484,119 @@ void integer(Table& t) {
     }
 }
 
+void system_forms(Table& t) {
+    for (const auto size : std::array<std::uint8_t, 3>{8, 16, 32}) {
+        const auto acc = accumulator(size);
+        const auto flags = size_flags(size);
+        const auto wide = size != 8;
+        t.legacy("in", {acc, K::I8}, size, Mp::One, P::None, 0xe4 + wide, -1, L::None, flags);
+        t.legacy("in", {acc, K::Dx}, size, Mp::One, P::None, 0xec + wide, -1, L::None, flags);
+        t.legacy("out", {K::I8, acc}, size, Mp::One, P::None, 0xe6 + wide, -1, L::None, flags);
+        t.legacy("out", {K::Dx, acc}, size, Mp::One, P::None, 0xee + wide, -1, L::None, flags);
+    }
+    for (const auto size : wide_sizes) {
+        const auto flags = size_flags(size);
+        const auto r = gpr(size);
+        if (size != 16) {
+            const auto mode = size == 64 ? f::long_mode : f::legacy_mode;
+            for (const auto special : {K::Control, K::Debug}) {
+                const auto op = static_cast<std::uint8_t>(special == K::Control ? 0x20 : 0x21);
+                t.legacy("mov", {r, special}, size, Mp::M0F, P::None, op, -1, L::MR, mode);
+                t.legacy("mov", {special, r}, size, Mp::M0F, P::None, op + 2, -1, L::RM, mode);
+            }
+        }
+        t.legacy("mov", {r, K::Seg}, size, Mp::One, P::None, 0x8c, -1, L::MR, flags);
+        t.legacy("mov", {K::Seg, r}, size, Mp::One, P::None, 0x8e, -1, L::RM, size == 64 ? f::w : 0);
+        for (const auto& [name, op] : {std::pair{"lar", 2}, {"lsl", 3}}) {
+            t.legacy(name, {r, K::Rm16}, size, Mp::M0F, P::None, static_cast<std::uint8_t>(op), -1, L::RM, flags);
+            t.legacy(name, {r, r}, size, Mp::M0F, P::None, static_cast<std::uint8_t>(op), -1, L::RM, flags);
+        }
+        for (const auto& [name, digit] : {std::pair{"sgdt", 0}, {"sidt", 1}, {"lgdt", 2}, {"lidt", 3}}) {
+            const auto mode = size == 64 ? f::long_mode : f::legacy_mode | flags;
+            t.legacy(name, {K::Mem}, size, Mp::M0F, P::None, 1, static_cast<std::int16_t>(digit), L::M, mode | f::default_size);
+        }
+        for (const auto& [name, digit] : {std::pair{"sldt", 0}, {"str", 1}, {"smsw", 4}}) {
+            const auto op = static_cast<std::uint8_t>(digit == 4 ? 1 : 0);
+            t.legacy(name, {r}, size, Mp::M0F, P::None, op, static_cast<std::int16_t>(digit), L::M, flags);
+            if (size == 16) t.legacy(name, {K::M16}, size, Mp::M0F, P::None, op, static_cast<std::int16_t>(digit), L::M);
+        }
+        t.plain("iret", Mp::One, P::None, 0xcf, flags, size);
+    }
+    t.legacy("mov", {K::M16, K::Seg}, 16, Mp::One, P::None, 0x8c, -1, L::MR);
+    t.legacy("mov", {K::Seg, K::M16}, 16, Mp::One, P::None, 0x8e, -1, L::RM);
+    for (const auto& [name, digit] : {std::pair{"lldt", 2}, {"ltr", 3}, {"verr", 4}, {"verw", 5}})
+        t.legacy(name, {K::Rm16}, 16, Mp::M0F, P::None, 0, static_cast<std::int16_t>(digit), L::M);
+    t.legacy("lmsw", {K::Rm16}, 16, Mp::M0F, P::None, 1, 6, L::M);
+    t.legacy("invlpg", {K::Mem}, 0, Mp::M0F, P::None, 1, 7, L::M);
+    t.plain("sysretl", Mp::M0F, P::None, 0x07);
+    t.plain("sysenter", Mp::M0F, P::None, 0x34);
+    t.plain("sysexitl", Mp::M0F, P::None, 0x35);
+    t.plain("sysexit", Mp::M0F, P::None, 0x35);
+    t.plain("sysexitq", Mp::M0F, P::None, 0x35, f::w);
+}
+
+void legacy_modes(Table& t) {
+    for (const auto size : wide_sizes) {
+        const auto mode = size == 64 ? f::long_mode : size == 32 ? f::legacy_mode : 0;
+        const auto flags = (size == 64 ? 0 : size_flags(size)) | mode | f::default_size;
+        for (auto seg : {K::Es, K::Cs, K::Ss, K::Ds, K::Fs, K::Gs}) {
+            const unsigned index = unsigned(seg) - unsigned(K::Es);
+            if (index < 4 && size == 64) continue;
+            const auto map = index < 4 ? Mp::One : Mp::M0F;
+            const auto push = static_cast<std::uint8_t>(index < 4 ? 6 + 8 * index : 0xa0 + 8 * (index - 4));
+            const auto modes = flags | (index < 4 ? f::legacy_mode : 0);
+            t.legacy("push", {seg}, size, map, P::None, push, -1, L::None, modes);
+            if (seg != K::Cs) t.legacy("pop", {seg}, size, map, P::None, push + 1, -1, L::None, modes);
+        }
+        const auto pointer = size == 64 ? K::M80 : size == 32 ? K::M48 : K::M32;
+        for (const auto& [name, op, one_byte] :
+             {std::tuple{std::string_view{"lss"}, 0xb2, false}, {"lfs", 0xb4, false},
+              {"lgs", 0xb5, false}, {"lds", 0xc5, true}, {"les", 0xc4, true}}) {
+            if (one_byte && size == 64) continue;
+            t.legacy(name, {gpr(size), pointer}, size, one_byte ? Mp::One : Mp::M0F, P::None,
+                     static_cast<std::uint8_t>(op), -1, L::RM, size_flags(size) | (one_byte ? f::legacy_mode : 0));
+        }
+        t.legacy("ud1", {gpr(size), rm(size)}, size, Mp::M0F, P::None, 0xb9, -1, L::RM, size_flags(size));
+        t.legacy("ljmp", {pointer}, size, Mp::One, P::None, 0xff, 5, L::M, size_flags(size) | f::default_size);
+        t.legacy("lcall", {pointer}, size, Mp::One, P::None, 0xff, 3, L::M, size_flags(size) | f::default_size);
+        if (size == 64) continue;
+        t.legacy("bound", {gpr(size), size == 16 ? K::M32 : K::M64}, size, Mp::One, P::None,
+                 0x62, -1, L::RM, size_flags(size) | f::legacy_mode);
+        const auto legacy = size_flags(size) | f::legacy_mode | f::default_size;
+        t.plain("pusha", Mp::One, P::None, 0x60, legacy, size);
+        t.plain("popa", Mp::One, P::None, 0x61, legacy, size);
+        for (const auto& [name, op] : {std::pair{std::string_view{"ljmp"}, 0xea}, {"lcall", 0x9a}}) {
+            t.legacy(name, {immediate(size), K::I16}, size, Mp::One, P::None,
+                     static_cast<std::uint8_t>(op), -1, L::None, legacy);
+        }
+    }
+    t.legacy("arpl", {K::Rm16, K::R16}, 16, Mp::One, P::None, 0x63, -1, L::MR, f::legacy_mode);
+    for (const auto& [name, opcode] :
+         {std::pair{std::string_view{"aaa"}, 0x37}, {"aas", 0x3f}, {"daa", 0x27}, {"das", 0x2f},
+          {"into", 0xce}}) t.plain(name, Mp::One, P::None, static_cast<std::uint8_t>(opcode), f::legacy_mode);
+    t.plain("xlatb", Mp::One, P::None, 0xd7);
+    t.plain("salc", Mp::One, P::None, 0xd6, f::legacy_mode);
+    t.plain("xlat", Mp::One, P::None, 0xd7);
+    t.fixed("aad", Mp::One, P::None, 0xd5, 10, f::legacy_mode);
+    t.fixed("aam", Mp::One, P::None, 0xd4, 10, f::legacy_mode);
+    t.legacy("aad", {K::I8}, 0, Mp::One, P::None, 0xd5, -1, L::None, f::legacy_mode);
+    t.legacy("aam", {K::I8}, 0, Mp::One, P::None, 0xd4, -1, L::None, f::legacy_mode);
+}
+
 void x87(Table& t) {
     const auto legacy = [&](std::string_view name, std::initializer_list<K> operands, std::uint8_t opcode,
                             std::int16_t digit, L layout, std::uint32_t flags = 0) {
-        t.legacy(name, operands, 0, Mp::One, P::None, opcode, digit, layout, flags);
+        const auto bits = name == "fnstsw" || name == "fnstcw" || name == "fldcw" ? 16 : 0;
+        t.legacy(name, operands, static_cast<std::uint8_t>(bits), Mp::One, P::None, opcode, digit, layout, flags);
+        if (layout == L::M && (operands.begin()[0] == K::M16 || operands.begin()[0] == K::M32 ||
+                               operands.begin()[0] == K::M64 || operands.begin()[0] == K::M80)) {
+            std::string_view base = name;
+            if (base.ends_with("ll")) base.remove_suffix(2);
+            else if (base.ends_with('s') || base.ends_with('l') || base.ends_with('q') || base.ends_with('t'))
+                base.remove_suffix(1);
+            if (base != name)
+                t.legacy(base, operands, 0, Mp::One, P::None, opcode, digit, layout, flags | f::intel_only);
+        }
     };
     // Register forms put the stack index into the ModRM byte `digit`.
     const auto stack = [&](std::string_view name, std::initializer_list<K> operands, std::uint8_t opcode,
@@ -486,10 +621,18 @@ void x87(Table& t) {
         legacy(t.name("fi" + std::string(name) + "s"), {K::M16}, 0xde, digit, L::M);
         legacy(t.name("fi" + std::string(name) + "l"), {K::M32}, 0xda, digit, L::M);
         stack(t.name(base), {K::St0, K::St}, 0xd8, modrm);
-        stack(t.name(base), {K::St, K::St0}, 0xdc, modrm);
-        stack(t.name(base + "p"), {K::St, K::St0}, 0xde, modrm);
-        stack(t.name(base + "p"), {K::St}, 0xde, modrm);
-        bare(t.name(base + "p"), 0xde, static_cast<std::uint8_t>(modrm + 1));
+        const auto reverse = digit >= 4 ? 8U : 0U;
+        const auto stack_form = [&](std::string_view spelling, std::initializer_list<K> operands,
+                                    std::uint8_t op, std::uint8_t byte) {
+            t.legacy(spelling, operands, 0, Mp::One, P::None, op, byte, L::None,
+                     f::fixed_modrm | (reverse ? f::att_only : 0));
+            if (reverse) t.legacy(spelling, operands, 0, Mp::One, P::None, op,
+                                  static_cast<std::int16_t>(byte ^ reverse), L::None, f::fixed_modrm | f::intel_only);
+        };
+        stack_form(t.name(base), {K::St, K::St0}, 0xdc, modrm);
+        stack_form(t.name(base + "p"), {K::St, K::St0}, 0xde, modrm);
+        stack_form(t.name(base + "p"), {K::St}, 0xde, modrm);
+        stack_form(t.name(base + "p"), {}, 0xde, static_cast<std::uint8_t>(modrm + 1));
     }
     legacy("fcoms", {K::M32}, 0xd8, 2, L::M);
     legacy("fcoml", {K::M64}, 0xdc, 2, L::M);
@@ -550,6 +693,13 @@ void x87(Table& t) {
     legacy("fisttpq", {K::M64}, 0xdd, 1, L::M);
     stack("fxch", {K::St}, 0xd9, 0xc8);
     bare("fxch", 0xd9, 0xc9);
+    legacy("fbld", {K::M80}, 0xdf, 4, L::M);
+    legacy("fbstp", {K::M80}, 0xdf, 6, L::M);
+    legacy("ficoms", {K::M16}, 0xde, 2, L::M);
+    legacy("ficomps", {K::M16}, 0xde, 3, L::M);
+    legacy("ficoml", {K::M32}, 0xda, 2, L::M);
+    legacy("ficompl", {K::M32}, 0xda, 3, L::M);
+    stack("ffreep", {K::St}, 0xdf, 0xc0);
     stack("ffree", {K::St}, 0xdd, 0xc0);
     for (const auto& [name, modrm] :
          {std::pair{std::string_view{"fchs"}, std::uint8_t{0xe0}}, std::pair{std::string_view{"fabs"}, std::uint8_t{0xe1}},
@@ -596,6 +746,8 @@ const Index& index() {
     static const Index table = [] {
         Table t;
         integer(t);
+        system_forms(t);
+        legacy_modes(t);
         x87(t);
         static std::deque<std::string> vector_names;
         vector_forms(t.forms, vector_names);

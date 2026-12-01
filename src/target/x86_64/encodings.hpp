@@ -29,8 +29,9 @@ enum class Kind : std::uint8_t {
     Xmm, Ymm, Zmm, Xm8, Xm16, Xm32, Xm64, Xm128, Ym256, Zm512,
     // AVX-512 mask registers, alone or with memory.
     K, Km8, Km16, Km32, Km64,
-    // x87 stack registers, MMX registers, segment registers.
-    St, Mm, Mmm64, Seg,
+    St, Mm, Mmm64, Seg, Control, Debug, Three, Moffs, Mmm32,
+    // Vector-indexed memory, fixed segment and string operands, far pointer.
+    VsibX, VsibY, Es, Cs, Ss, Ds, Fs, Gs, SourceIndex, DestIndex, M48,
 };
 
 enum class Space : std::uint8_t { Legacy, Vex, Evex };
@@ -49,6 +50,7 @@ enum class Layout : std::uint8_t {
     VM,    // vvvv = 0, rm = 1, reg = digit
     MVR,   // rm = 0, vvvv = 1, reg = 2
     RVMR,  // reg = 0, vvvv = 1, rm = 2, register 3 in imm8[7:4]
+    A,     // accumulator and absolute offset without ModRM
     D,     // operand 0 is a relative branch target
     // A register in ModRM.rm alone with a fixed ModRM.reg (`/digit`) and
     // mod = 3, such as 0F 01 F9 (rdtscp): encoded through `digit` and the
@@ -77,13 +79,19 @@ inline constexpr std::uint32_t reverse = 1U << 11;       // VEX: use the store f
 inline constexpr std::uint32_t fixed_modrm = 1U << 12;   // `digit` is the whole ModRM byte
 inline constexpr std::uint32_t element16 = 1U << 13;     // EVEX scalar element of 16 bits
 inline constexpr std::uint32_t element8 = 1U << 14;      // EVEX scalar element of 8 bits
-inline constexpr std::uint32_t no_rex_w_default = 1U << 15;
+inline constexpr std::uint32_t default_size = 1U << 15;  // use mode width for unsized operands
 inline constexpr std::uint32_t element32 = 1U << 16;     // EVEX scalar or tuple element of 32 bits
 inline constexpr std::uint32_t element64 = 1U << 17;     // EVEX scalar or tuple element of 64 bits
 inline constexpr std::uint32_t lock_ok = 1U << 18;       // the form accepts a lock prefix
 inline constexpr std::uint32_t rev_only = 1U << 19;      // only the 2-byte VEX choice selects it
 inline constexpr std::uint32_t relaxable = 1U << 20;     // a short branch with a long form
 inline constexpr std::uint32_t vsib = 1U << 21;          // memory operand uses a vector index
+inline constexpr std::uint32_t operand32 = 1U << 22;    // 0x66 in 16-bit mode
+inline constexpr std::uint32_t legacy_mode = 1U << 23;  // only outside long mode
+inline constexpr std::uint32_t long_mode = 1U << 24;
+inline constexpr std::uint32_t intel_only = 1U << 26;
+inline constexpr std::uint32_t att_only = 1U << 27;
+inline constexpr std::uint32_t address_count = 1U << 25; // counter width follows address size
 } // namespace flag
 
 struct Form {

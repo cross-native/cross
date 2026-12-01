@@ -132,9 +132,6 @@ enum : std::uint16_t {
     fixup_dtprel64,
     fixup_tprel32,
     fixup_tprel64,
-    // .reloc with a relocation that has no field.
-    fixup_none,
-    fixup_jalr,
     // The n64 `jal` macro's GOT load: %call16, or %got_disp for a symbol
     // that turns out local.
     fixup_call16_or_disp,
@@ -753,7 +750,7 @@ public:
 
     [[nodiscard]] assembler::FixupInfo fixup_info(FixupKind kind) const override {
         switch (kind.value) {
-        case fixup_none: case fixup_jalr: case fixup_jalr_hint: return {0, false};
+        case fixup_jalr_hint: return {0, false};
         case fixup_gprel64: case fixup_dtprel64: case fixup_tprel64: return {8, false};
         default: {
             // LDPC counts from its doubleword, which only a linker knows.
@@ -770,18 +767,7 @@ public:
 
     void instruction(Assembler& as, Statement& statement) override;
     bool directive(Assembler& as, Statement& statement) override;
-    void label(Assembler& as, SymbolId id) override {
-        // A `.reloc` at this label applies here.
-        for (auto pending = pending_relocs_.begin(); pending != pending_relocs_.end();) {
-            if (pending->label == id) {
-                as.add_fixup(FixupKind{pending->kind}, pending->expression, pending->location);
-                pending = pending_relocs_.erase(pending);
-            } else {
-                ++pending;
-            }
-        }
-        labels_.push_back(id);
-    }
+    void label(Assembler&, SymbolId id) override { labels_.push_back(id); }
     void flush(Assembler& as) override;
     void finish(Assembler& as) override;
     bool apply_fixup(Assembler& as, const assembler::Fixup& fixup, std::int64_t value,
@@ -789,6 +775,8 @@ public:
     std::optional<assembler::RelocationChoice> relocation(
         Assembler& as, const assembler::Fixup& fixup, const assembler::Value& value,
         const assembler::Symbol& symbol, const assembler::Section* symbol_section) const override;
+    bool explicit_rel_addend(const Assembler& as, std::span<std::uint8_t> contents,
+                             const assembler::Relocation& record) const override;
     void order_relocations(const Assembler& as, std::span<std::uint8_t> contents,
                    std::vector<assembler::Relocation>& relocations) const override;
     // GNU as keeps relocations in the order of their fixups and moves each
@@ -841,7 +829,7 @@ private:
     // GNU as reads it as a coprocessor register: such an operand counts in
     // no FPR mask, hazard, or pairing rule, which `numeric_fpr_` records.
     std::optional<unsigned> fpr(Assembler& as, Cursor& cursor, bool numeric = false);
-    std::optional<unsigned> condition_code(Cursor& cursor);
+    std::optional<unsigned> condition_code(Cursor& cursor, std::string_view prefix = "$fcc");
     bool comma(Assembler& as, Cursor& cursor);
     std::optional<Immediate> immediate(Assembler& as, Cursor& cursor);
     // A 16-bit field's value: in range, or a fixup for a relocation
@@ -975,7 +963,6 @@ private:
     void pic_directive(Assembler& as, std::string_view name, Statement& statement);
     // .gpword and the other relocated data directives.
     void relocated_data(Assembler& as, std::string_view name, Statement& statement);
-    void reloc_directive(Assembler& as, Statement& statement);
     // GNU as's SVR4 PIC forms of `j` and `jal` to a symbol.
     void pic_jump(Assembler& as, bool call, Statement& statement);
 
@@ -1018,14 +1005,6 @@ private:
     std::optional<unsigned> cpreturn_register_;
     // The targets of %got relocations of local symbols.
     mutable std::unordered_set<std::uint32_t> local_got16_;
-    // `.reloc` relocations at labels defined later.
-    struct PendingReloc {
-        SymbolId label{};
-        std::uint16_t kind{};
-        ExpressionId expression{};
-        SourceLocation location;
-    };
-    std::vector<PendingReloc> pending_relocs_;
     // The GOT load and its two possible tails, selected before layout.
     struct PicAddress {
         ExpressionId address;
@@ -1147,15 +1126,16 @@ std::optional<unsigned> MipsTarget::fpr(Assembler& as, Cursor& cursor, bool nume
     return std::nullopt;
 }
 
-std::optional<unsigned> MipsTarget::condition_code(Cursor& cursor) {
+std::optional<unsigned> MipsTarget::condition_code(Cursor& cursor, std::string_view prefix) {
     cursor.skip_space();
     const auto rest = cursor.rest();
-    if (!rest.starts_with("$fcc") || rest.size() < 5 || rest[4] < '0' || rest[4] > '7' ||
-        (rest.size() > 5 && std::isalnum(static_cast<unsigned char>(rest[5])) != 0)) {
+    const auto digit = prefix.size();
+    if (!rest.starts_with(prefix) || rest.size() <= digit || rest[digit] < '0' || rest[digit] > '7' ||
+        (rest.size() > digit + 1 && std::isalnum(static_cast<unsigned char>(rest[digit + 1])) != 0)) {
         return std::nullopt;
     }
-    cursor.set_position(cursor.position() + 5);
-    return static_cast<unsigned>(rest[4] - '0');
+    cursor.set_position(cursor.position() + digit + 1);
+    return static_cast<unsigned>(rest[digit] - '0');
 }
 
 bool MipsTarget::comma(Assembler& as, Cursor& cursor) {
@@ -1929,16 +1909,19 @@ bool MipsTarget::parse_operand(Assembler& as, Cursor& cursor, const ModelInstruc
         value.value = *number;
         return true;
     }
-    case OperandTypeId::Fcc: {
-        const auto cc = condition_code(cursor);
+    case OperandTypeId::Fcc:
+    case OperandTypeId::Cp2Condition: {
+        const std::string prefix(operand.type.immediate_prefix);
+        const auto cc = condition_code(cursor, prefix);
         if (!cc) {
-            as.error(cursor.location(), "expected a condition code register $fcc0-$fcc7");
+            as.error(cursor.location(), "expected a condition code register " + prefix + "0-" + prefix + "7");
             return false;
         }
         value.value = *cc;
         return true;
     }
     case OperandTypeId::Cp0:
+    case OperandTypeId::Cp2:
     case OperandTypeId::Hwr: {
         const auto rest = cursor.rest();
         std::optional<unsigned> number;
@@ -1950,7 +1933,8 @@ bool MipsTarget::parse_operand(Assembler& as, Cursor& cursor, const ModelInstruc
         if (!number) {
             as.error(value.location, id == OperandTypeId::Cp0
                                          ? "expected a coprocessor 0 register $0-$31"
-                                         : "expected a hardware register $0-$31");
+                                         : id == OperandTypeId::Cp2 ? "expected a coprocessor 2 register $0-$31"
+                                                                    : "expected a hardware register $0-$31");
             return false;
         }
         cursor.set_position(cursor.position() + end);
@@ -2212,7 +2196,8 @@ bool MipsTarget::emit(Assembler& as, const Form& form, const std::vector<Operand
             if (!operand.numeric) use_fpr(static_cast<unsigned>(operand.value), true);
             break;
         case OperandTypeId::Cp0:
-            if (!model_.gnu) cpr_mask_[0] |= 1U << (static_cast<unsigned>(operand.value) & 31U);
+        case OperandTypeId::Cp2:
+            if (!model_.gnu) cpr_mask_[type_id(entry.operands[term.operand]) == OperandTypeId::Cp2 ? 2 : 0] |= 1U << (static_cast<unsigned>(operand.value) & 31U);
             break;
         default: break;
         }
@@ -3122,8 +3107,8 @@ bool MipsTarget::directive(Assembler& as, Statement& statement) {
         return true;
     }
     if (name == ".reloc") {
-        reloc_directive(as, statement);
-        return true;
+        flush(as);
+        return false;
     }
     if (name == ".nan") {
         const auto mode = cursor.identifier();
@@ -3591,50 +3576,6 @@ void MipsTarget::pic_jump(Assembler& as, bool call, Statement& statement) {
     gp_stack_access(as, "lw", gp, frame_register_, *cprestore_offset_, location);
 }
 
-// `.reloc OFFSET, NAME, EXPRESSION` for the relocations without a field,
-// R_MIPS_NONE and the R_MIPS_JALR hint of a call; OFFSET is `.` or a label
-// of the current section.
-void MipsTarget::reloc_directive(Assembler& as, Statement& statement) {
-    auto& cursor = statement.operands;
-    cursor.skip_space();
-    const auto location = cursor.location();
-    const auto offset = as.parse_expression(cursor);
-    if (!offset || !comma(as, cursor)) return;
-    cursor.skip_space();
-    const auto type_location = cursor.location();
-    const auto type = cursor.identifier();
-    if (!type || (*type != "R_MIPS_JALR" && *type != "R_MIPS_NONE")) {
-        as.error(type_location, ".reloc supports R_MIPS_JALR and R_MIPS_NONE");
-        return;
-    }
-    const auto kind = *type == "R_MIPS_JALR" ? fixup_jalr : fixup_none;
-    if (!comma(as, cursor)) return;
-    const auto expression = as.parse_expression(cursor);
-    if (!expression) return;
-    if (!cursor.at_end()) {
-        as.error(cursor.location(), "unexpected text after .reloc");
-        return;
-    }
-    flush(as);
-    const auto& place = as.expression(*offset);
-    if (place.kind != assembler::Expression::Kind::Symbol || place.specifier != 0) {
-        as.error(location, "the .reloc offset must be '.' or a label");
-        return;
-    }
-    const auto& label = as.symbol(place.symbol);
-    if (!label.defined()) {
-        pending_relocs_.push_back({place.symbol, kind, *expression, location});
-        return;
-    }
-    if (!label.section || *label.section != as.current_section()) {
-        as.error(location, "the .reloc offset must be in the current section");
-        return;
-    }
-    auto& fragment = as.section(*label.section).fragments[label.fragment];
-    fragment.fixups.push_back({label.fragment, static_cast<std::uint32_t>(label.offset),
-                               FixupKind{kind}, *expression, location});
-}
-
 void MipsTarget::gnu_attribute(Assembler& as, Statement& statement) {
     auto& cursor = statement.operands;
     auto probe = cursor;
@@ -3678,10 +3619,6 @@ bool MipsTarget::small_symbol(const Assembler& as, const assembler::Symbol& symb
 }
 
 void MipsTarget::finish(Assembler& as) {
-    for (const auto& pending : pending_relocs_) {
-        as.error(pending.location, "the .reloc offset '" + as.symbol(pending.label).name +
-                                       "' is not defined");
-    }
     for (const auto& macro : small_addresses_) {
         const auto& symbol = as.symbol(macro.symbol);
         const bool small = small_symbol(as, symbol);
@@ -3814,7 +3751,7 @@ void MipsTarget::finish(Assembler& as) {
 bool MipsTarget::apply_fixup(Assembler& as, const assembler::Fixup& fixup, std::int64_t value,
                              std::span<std::uint8_t> bytes, bool relocated) const {
     const auto kind = fixup.kind.value;
-    if (kind == fixup_none || kind == fixup_jalr || kind == fixup_jalr_hint) return true;
+    if (kind == fixup_jalr_hint) return true;
     if (kind >= fixup_got16 && !relocated) {
         as.error(fixup.location, "this relocation operator needs a symbol");
         return false;
@@ -4005,7 +3942,6 @@ std::optional<assembler::RelocationChoice> MipsTarget::relocation(
         case fixup_dtprel64: type = r_mips_tls_dtprel64; break;
         case fixup_tprel32: type = r_mips_tls_tprel32; break;
         case fixup_tprel64: type = r_mips_tls_tprel64; break;
-        case fixup_none: type = r_mips_none; break;
         case fixup_call16_or_disp:
             type = local_symbol(symbol) ? r_mips_got_disp : r_mips_call16;
             break;
@@ -4018,13 +3954,69 @@ std::optional<assembler::RelocationChoice> MipsTarget::relocation(
         const bool entry = kind == fixup_call16 || kind == fixup_got_disp ||
                            kind == fixup_got_hi16 || kind == fixup_got_lo16 ||
                            kind == fixup_call_hi16 || kind == fixup_call_lo16;
-        const bool keep = tls_fixup(kind) || kind == fixup_jalr ||
+        const bool keep = tls_fixup(kind) ||
                           (kind == fixup_jalr_hint && !model_.elf64) || (!model_.gnu && entry) ||
                           (kind == fixup_got16 && merge && !model_.elf64);
         return assembler::RelocationChoice{type, keep};
     }
     as.error(fixup.location, "this operand must be absolute; use a relocation operator such as %lo");
     return std::nullopt;
+}
+
+bool MipsTarget::explicit_rel_addend(const Assembler& as, std::span<std::uint8_t> contents,
+                                     const assembler::Relocation& record) const {
+    unsigned bytes = 4;
+    unsigned bits = 16;
+    unsigned shift = 0;
+    unsigned position = 0;
+    bool signed_field = false;
+    auto addend = static_cast<std::uint64_t>(record.addend);
+    switch (record.type) {
+    case r_mips_none: case r_mips_jalr: case 51: case 126: case 127:
+        // Dynamic GLOB_DAT, COPY and JUMP_SLOT records have no in-place addend.
+        return true;
+    case r_mips_64: case r_mips_sub: bytes = 8; bits = 64; break;
+    case r_mips_32: case 3: case r_mips_gprel32: case 32: case r_mips_tls_dtpmod32:
+    case r_mips_tls_dtprel32: case r_mips_tls_tprel32: case r_mips_pc32: case 249: bits = 32; break;
+    case 16: case 17: // SHIFT5 and SHIFT6 add into the shamt field.
+        if (record.addend < 0 || record.addend >= (record.type == 16 ? 32 : 64)) return false;
+        bits = 5; position = 6; break;
+    case r_mips_26: bits = 26; shift = 2; break;
+    case r_mips_pc16: shift = 2; signed_field = true; break;
+    case r_mips_pc26_s2: bits = 26; shift = 2; signed_field = true; break;
+    case r_mips_pc21_s2: bits = 21; shift = 2; signed_field = true; break;
+    case r_mips_pc18_s3: bits = 18; shift = 3; signed_field = true; break;
+    case r_mips_pc19_s2: bits = 19; shift = 2; signed_field = true; break;
+    case r_mips_hi16: case r_mips_pchi16: case r_mips_got_hi16: case r_mips_call_hi16:
+    case r_mips_tls_dtprel_hi16: case r_mips_tls_tprel_hi16: addend += 0x8000; shift = 16; break;
+    case r_mips_higher: addend += 0x80008000; shift = 32; break;
+    case r_mips_highest: addend += 0x800080008000ULL; shift = 48; break;
+    case r_mips_16: case r_mips_gprel16: case r_mips_literal: case r_mips_got16:
+    case r_mips_call16: case r_mips_got_disp: case r_mips_got_page: case r_mips_got_ofst:
+    case r_mips_tls_gd: case r_mips_tls_ldm: case r_mips_tls_gottprel: signed_field = true; break;
+    case r_mips_lo16: case r_mips_got_lo16: case r_mips_call_lo16: case r_mips_pclo16:
+    case r_mips_tls_dtprel_lo16: case r_mips_tls_tprel_lo16: break;
+    default: return false;
+    }
+    if (record.offset > contents.size() || bytes > contents.size() - record.offset) return false;
+    auto field = contents.subspan(record.offset, bytes);
+    const auto old = as.read_integer(field);
+    const auto mask = UINT64_MAX >> (64 - bits);
+    const auto base = (old >> position) & mask;
+    if (signed_field) {
+        const auto limit = std::int64_t{1} << (bits - 1);
+        const auto signed_base = base < static_cast<std::uint64_t>(limit) ? static_cast<std::int64_t>(base)
+                                : static_cast<std::int64_t>(base) - 2 * limit;
+        const auto delta = record.addend >> shift;
+        if (delta < -limit - signed_base || delta >= limit - signed_base) return false;
+    }
+    auto result = (old & ~(mask << position)) | (((base + (addend >> shift)) & mask) << position);
+    if (record.type == r_mips_64) {
+        // Embedded o32 BFD writes a sign-extended 32-bit address in this field.
+        result = static_cast<std::uint64_t>(static_cast<std::int32_t>(result));
+    }
+    as.write_integer(field, result);
+    return true;
 }
 
 void MipsTarget::order_relocations(const Assembler& as, std::span<std::uint8_t> contents,

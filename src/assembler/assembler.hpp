@@ -257,6 +257,7 @@ struct Fragment {
     std::uint64_t max_skip{};
     std::uint8_t fill{};
     bool code_fill{};
+    std::uint8_t code_mode{};
     // Leb, Fill (byte count), and Org (target offset) operands.
     ExpressionId expression{};
     bool is_signed{};
@@ -456,7 +457,8 @@ public:
         return std::nullopt;
     }
     // Fills alignment padding in code sections.
-    virtual void code_padding(std::span<std::uint8_t> bytes) const {
+    virtual std::uint8_t code_mode() const { return 0; }
+    virtual void code_padding(std::span<std::uint8_t> bytes, std::uint8_t) const {
         std::fill(bytes.begin(), bytes.end(), std::uint8_t{0});
     }
 
@@ -488,6 +490,9 @@ public:
     virtual std::optional<RelocationChoice> relocation(
         Assembler& assembler, const Fixup& fixup, const Value& value,
         const Symbol& symbol, const Section* symbol_section) const = 0;
+    // Adds a .reloc addend to the field of an ELF REL object.
+    virtual bool explicit_rel_addend(const Assembler&, std::span<std::uint8_t>,
+                                     const Relocation&) const { return false; }
     // Orders one section's REL relocations, which arrive in the order their
     // fixups were created; by default by offset.
     virtual void order_relocations(const Assembler&, std::span<std::uint8_t>,

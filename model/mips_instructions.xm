@@ -1998,6 +1998,276 @@ instruction "cache" {
     builtin = "cache";
 }
 
+instruction "mfc2" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "rd:cp2"];
+    encoding = "010010 00000 rt:5 rd:5 00000000 000";
+    writes = ["rt"];
+    hazards = ["from-coprocessor", "coprocessor"];
+}
+
+instruction "mfc2/select" {
+    architecture = "mips";
+    mnemonic = "mfc2";
+    operands = ["rt:gpr32", "rd:cp2", "sel:uimm3"];
+    encoding = "010010 00000 rt:5 rd:5 00000000 sel:3";
+    features = ["mips32", "mips64"];
+    writes = ["rt"];
+    hazards = ["from-coprocessor", "coprocessor"];
+}
+
+instruction "mtc2" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "rd:cp2"];
+    encoding = "010010 00100 rt:5 rd:5 00000000 000";
+    reads = ["rt"];
+    hazards = ["to-coprocessor", "coprocessor", "condition-write"];
+}
+
+instruction "mtc2/select" {
+    architecture = "mips";
+    mnemonic = "mtc2";
+    operands = ["rt:gpr32", "rd:cp2", "sel:uimm3"];
+    encoding = "010010 00100 rt:5 rd:5 00000000 sel:3";
+    features = ["mips32", "mips64"];
+    reads = ["rt"];
+    hazards = ["to-coprocessor", "coprocessor", "condition-write"];
+}
+
+instruction "cfc2" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "rd:cp2"];
+    encoding = "010010 00010 rt:5 rd:5 00000000 000";
+    writes = ["rt"];
+    hazards = ["from-coprocessor", "coprocessor"];
+}
+
+instruction "ctc2" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "rd:cp2"];
+    encoding = "010010 00110 rt:5 rd:5 00000000 000";
+    reads = ["rt"];
+    hazards = ["to-coprocessor", "coprocessor", "condition-write"];
+}
+
+instruction "dmfc2" {
+    architecture = "mips";
+    operands = ["rt:gpr64", "rd:cp2"];
+    encoding = "010010 00001 rt:5 rd:5 00000000 000";
+    features = ["mips3"];
+    writes = ["rt"];
+    hazards = ["from-coprocessor", "coprocessor"];
+}
+
+instruction "dmfc2/select" {
+    architecture = "mips";
+    mnemonic = "dmfc2";
+    operands = ["rt:gpr64", "rd:cp2", "sel:uimm3"];
+    encoding = "010010 00001 rt:5 rd:5 00000000 sel:3";
+    features = ["mips64"];
+    writes = ["rt"];
+    hazards = ["from-coprocessor", "coprocessor"];
+}
+
+instruction "dmtc2" {
+    architecture = "mips";
+    operands = ["rt:gpr64", "rd:cp2"];
+    encoding = "010010 00101 rt:5 rd:5 00000000 000";
+    features = ["mips3"];
+    reads = ["rt"];
+    hazards = ["to-coprocessor", "coprocessor", "condition-write"];
+}
+
+instruction "dmtc2/select" {
+    architecture = "mips";
+    mnemonic = "dmtc2";
+    operands = ["rt:gpr64", "rd:cp2", "sel:uimm3"];
+    encoding = "010010 00101 rt:5 rd:5 00000000 sel:3";
+    features = ["mips64"];
+    reads = ["rt"];
+    hazards = ["to-coprocessor", "coprocessor", "condition-write"];
+}
+
+instruction "lwc2" {
+    architecture = "mips";
+    operands = ["rt:cp2", "address:mem32"];
+    encoding = "110010 address.base:5 rt:5 address.offset:16";
+    excludes = ["mips32r6", "mips64r6"];
+    reads = ["memory"];
+    hazards = ["load", "coprocessor-load", "coprocessor"];
+}
+
+instruction "lwc2/r6" {
+    architecture = "mips";
+    mnemonic = "lwc2";
+    operands = ["rt:cp2", "address:mem32_simm11"];
+    encoding = "010010 01010 rt:5 address.base:5 address.offset:11";
+    features = ["mips32r6", "mips64r6"];
+    reads = ["memory"];
+    hazards = ["load", "coprocessor-load", "coprocessor"];
+}
+
+instruction "swc2" {
+    architecture = "mips";
+    operands = ["rt:cp2", "address:mem32"];
+    encoding = "111010 address.base:5 rt:5 address.offset:16";
+    excludes = ["mips32r6", "mips64r6"];
+    writes = ["memory"];
+    hazards = ["coprocessor"];
+}
+
+instruction "swc2/r6" {
+    architecture = "mips";
+    mnemonic = "swc2";
+    operands = ["rt:cp2", "address:mem32_simm11"];
+    encoding = "010010 01011 rt:5 address.base:5 address.offset:11";
+    features = ["mips32r6", "mips64r6"];
+    writes = ["memory"];
+    hazards = ["coprocessor"];
+}
+
+instruction "ldc2" {
+    architecture = "mips";
+    operands = ["rt:cp2", "address:mem64"];
+    encoding = "110110 address.base:5 rt:5 address.offset:16";
+    features = ["mips2"];
+    excludes = ["mips32r6", "mips64r6"];
+    reads = ["memory"];
+    hazards = ["load", "coprocessor-load", "coprocessor"];
+}
+
+instruction "ldc2/r6" {
+    architecture = "mips";
+    mnemonic = "ldc2";
+    operands = ["rt:cp2", "address:mem64_simm11"];
+    encoding = "010010 01110 rt:5 address.base:5 address.offset:11";
+    features = ["mips32r6", "mips64r6"];
+    reads = ["memory"];
+    hazards = ["load", "coprocessor-load", "coprocessor"];
+}
+
+instruction "sdc2" {
+    architecture = "mips";
+    operands = ["rt:cp2", "address:mem64"];
+    encoding = "111110 address.base:5 rt:5 address.offset:16";
+    features = ["mips2"];
+    excludes = ["mips32r6", "mips64r6"];
+    writes = ["memory"];
+    hazards = ["coprocessor"];
+}
+
+instruction "sdc2/r6" {
+    architecture = "mips";
+    mnemonic = "sdc2";
+    operands = ["rt:cp2", "address:mem64_simm11"];
+    encoding = "010010 01111 rt:5 address.base:5 address.offset:11";
+    features = ["mips32r6", "mips64r6"];
+    writes = ["memory"];
+    hazards = ["coprocessor"];
+}
+
+instruction "bc2f" {
+    architecture = "mips";
+    operands = ["target:branch"];
+    encoding = "010010 01000 000 00 target:16";
+    excludes = ["mips32r6", "mips64r6"];
+    hazards = ["coprocessor", "condition-read"];
+    control = "branch";
+    delay_slot = true;
+}
+
+instruction "bc2f/cc" {
+    architecture = "mips";
+    mnemonic = "bc2f";
+    operands = ["cc:cc2", "target:branch"];
+    encoding = "010010 01000 cc:3 00 target:16";
+    features = ["mips4", "mips32", "mips64"];
+    excludes = ["mips32r6", "mips64r6"];
+    hazards = ["coprocessor", "condition-read"];
+    control = "branch";
+    delay_slot = true;
+}
+
+instruction "bc2fl" {
+    architecture = "mips";
+    operands = ["target:branch"];
+    encoding = "010010 01000 000 10 target:16";
+    features = ["mips2"];
+    excludes = ["mips32r6", "mips64r6"];
+    hazards = ["coprocessor", "condition-read"];
+    control = "branch";
+    delay_slot = true;
+    likely = true;
+}
+
+instruction "bc2fl/cc" {
+    architecture = "mips";
+    mnemonic = "bc2fl";
+    operands = ["cc:cc2", "target:branch"];
+    encoding = "010010 01000 cc:3 10 target:16";
+    features = ["mips4", "mips32", "mips64"];
+    excludes = ["mips32r6", "mips64r6"];
+    hazards = ["coprocessor", "condition-read"];
+    control = "branch";
+    delay_slot = true;
+    likely = true;
+}
+
+instruction "bc2t" {
+    architecture = "mips";
+    operands = ["target:branch"];
+    encoding = "010010 01000 000 01 target:16";
+    excludes = ["mips32r6", "mips64r6"];
+    hazards = ["coprocessor", "condition-read"];
+    control = "branch";
+    delay_slot = true;
+}
+
+instruction "bc2t/cc" {
+    architecture = "mips";
+    mnemonic = "bc2t";
+    operands = ["cc:cc2", "target:branch"];
+    encoding = "010010 01000 cc:3 01 target:16";
+    features = ["mips4", "mips32", "mips64"];
+    excludes = ["mips32r6", "mips64r6"];
+    hazards = ["coprocessor", "condition-read"];
+    control = "branch";
+    delay_slot = true;
+}
+
+instruction "bc2tl" {
+    architecture = "mips";
+    operands = ["target:branch"];
+    encoding = "010010 01000 000 11 target:16";
+    features = ["mips2"];
+    excludes = ["mips32r6", "mips64r6"];
+    hazards = ["coprocessor", "condition-read"];
+    control = "branch";
+    delay_slot = true;
+    likely = true;
+}
+
+instruction "bc2tl/cc" {
+    architecture = "mips";
+    mnemonic = "bc2tl";
+    operands = ["cc:cc2", "target:branch"];
+    encoding = "010010 01000 cc:3 11 target:16";
+    features = ["mips4", "mips32", "mips64"];
+    excludes = ["mips32r6", "mips64r6"];
+    hazards = ["coprocessor", "condition-read"];
+    control = "branch";
+    delay_slot = true;
+    likely = true;
+}
+
+instruction "cop2" {
+    architecture = "mips";
+    operands = ["operation:uimm25"];
+    encoding = "010010 1 operation:25";
+    hazards = ["coprocessor", "condition-write"];
+    volatile = true;
+}
+
 instruction "mfc0" {
     architecture = "mips";
     operands = ["rt:gpr32", "rd:cp0"];

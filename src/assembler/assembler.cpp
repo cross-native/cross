@@ -4,6 +4,7 @@
 
 #include "assembler/coff_writer.hpp"
 #include "assembler/elf_writer.hpp"
+#include "assembler/elf_relocation_names.hpp"
 #include "assembler/macho_writer.hpp"
 
 #include <algorithm>
@@ -412,6 +413,17 @@ struct Assembler::Impl {
     std::optional<std::size_t> open_frame;
     bool eh_frame{true};
     bool debug_frame{};
+
+    struct ExplicitRelocation {
+        SectionId section;
+        ExpressionId offset;
+        std::uint32_t type;
+        ExpressionId value;
+        SourceLocation location;
+    };
+    std::vector<ExplicitRelocation> explicit_relocations;
+    void parse_reloc(Statement& statement);
+    bool resolve_reloc(const ExplicitRelocation& directive, SectionId& section, Relocation& record);
 
     // Output relocations per section.
     std::vector<std::vector<Relocation>> relocations;
@@ -855,6 +867,7 @@ void Assembler::emit_alignment(std::uint64_t alignment,
     fragment.max_skip = max_skip;
     fragment.fill = fill.value_or(0);
     fragment.code_fill = !fill && current.code;
+    fragment.code_mode = target_.code_mode();
     append_fragment(current, std::move(fragment));
 }
 
@@ -2075,6 +2088,71 @@ void Assembler::Impl::repeat(Statement& statement) {
 // ---------------------------------------------------------------------------
 // Directives
 
+void Assembler::Impl::parse_reloc(Statement& statement) {
+    auto& cursor = statement.operands;
+    const auto offset = as.parse_expression(cursor);
+    if (!offset) return;
+    const auto name = cursor.consume(",") ? cursor.identifier() : std::nullopt;
+    std::string spelling(name.value_or(""));
+    for (auto& ch : spelling) if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
+    const auto type = named_relocation(as.object_.machine, spelling, as.object_.elf64);
+    if (!type) {
+        as.error(cursor.location(), "expected a relocation type for this ELF target");
+        return;
+    }
+    auto value = cursor.consume(",") ? as.parse_expression(cursor)
+                                     : std::optional{as.constant(0, cursor.location())};
+    if (!value) return;
+    if (!cursor.at_end()) {
+        as.error(cursor.location(), "unexpected text after relocation");
+        return;
+    }
+    explicit_relocations.push_back({as.current_section(), *offset, *type, *value, statement.location});
+}
+
+bool Assembler::Impl::resolve_reloc(const ExplicitRelocation& directive, SectionId& section,
+                                    Relocation& record) {
+    const auto place = as.evaluate(directive.offset, true);
+    const auto value = as.evaluate(directive.value, true);
+    if (!place || !value) return false;
+    section = directive.section;
+    record.offset = static_cast<std::uint64_t>(place->constant);
+    if (place->subtract || (place->add && !as.symbol(*place->add).section)) {
+        as.error(directive.location, "relocation offset must identify a location in a section");
+        return false;
+    }
+    if (place->add) {
+        const auto& label = as.symbol(*place->add);
+        section = *label.section;
+        record.offset += address(label);
+    }
+    if (record.offset > as.sections_[section.value].size) {
+        as.error(directive.location, "relocation offset outside section");
+        return false;
+    }
+    if (value->subtract || value->specifier) {
+        as.error(directive.location, "expected a symbol plus an absolute relocation addend");
+        return false;
+    }
+    record.type = directive.type;
+    record.addend = value->constant;
+    record.absolute_target = !value->add;
+    if (value->add) {
+        record.symbol = *value->add;
+        const auto& target = as.symbol(record.symbol);
+        if (target.temporary) {
+            if (!target.section) {
+                as.error(directive.location, "undefined local relocation target");
+                return false;
+            }
+            record.addend += static_cast<std::int64_t>(address(target));
+            record.symbol = as.sections_[target.section->value].symbol;
+        }
+        as.symbol(record.symbol).used_in_relocation = true;
+    }
+    return true;
+}
+
 void Assembler::Impl::directive(Statement& statement) {
     if (as.target_.directive(as, statement)) return;
     const auto name = lower(statement.name);
@@ -2085,6 +2163,7 @@ void Assembler::Impl::directive(Statement& statement) {
         if (!cursor.at_end()) as.error(cursor.location(), "unexpected text after directive");
     };
     using Binding = Symbol::Binding;
+    if (name == ".reloc" && as.object_.format == Format::Elf) return parse_reloc(statement);
     if (name == ".byte") return data(statement, 1);
     if (name == ".2byte" || name == ".short" || name == ".half" ||
         name == ".hword" || name == ".value") return data(statement, 2);
@@ -5056,7 +5135,7 @@ std::vector<std::uint8_t> Assembler::section_contents(SectionId id) const {
             const auto start = data.size();
             data.insert(data.end(), fragment.size, fragment.code_fill ? 0 : fragment.fill);
             if (fragment.code_fill) {
-                target_.code_padding(std::span(data.data() + start, fragment.size));
+                target_.code_padding(std::span(data.data() + start, fragment.size), fragment.code_mode);
             }
             break;
         }
@@ -5105,6 +5184,17 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
         return section_rank(a, false) < section_rank(b, false);
     });
 
+    // Resolve offsets after relaxation and subsection layout. Keep explicit
+    // records out of the target's instruction-fixup pairing pass.
+    struct Direct { Relocation record; SourceLocation location; };
+    std::map<std::size_t, std::vector<Direct>> direct;
+    for (const auto& directive : explicit_relocations) {
+        SectionId section;
+        Relocation record;
+        if (!resolve_reloc(directive, section, record)) return {};
+        direct[section.value].push_back({record, directive.location});
+    }
+
     // Section header indices: null, .strtab, then each section preceded by
     // its group and followed by its relocations, then .symtab.
     std::vector<std::uint32_t> section_index(as.sections_.size());
@@ -5117,7 +5207,7 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
             group_index[section.group->value] = next++;
         }
         section_index[index] = next++;
-        if (!relocations[index].empty()) relocation_index[index] = next++;
+        if (!relocations[index].empty() || direct.contains(index)) relocation_index[index] = next++;
     }
     const auto symtab_index = next;
     if (symtab_index + (mips_o32 ? 2 : 0) >= 0xff00) {
@@ -5133,6 +5223,24 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
         data = as.section_contents(SectionId{static_cast<std::uint32_t>(index)});
         if (!as.object_.rela && !relocations[index].empty())
             as.target_.order_relocations(as, data, relocations[index]);
+    }
+
+    for (const auto& [index, directives] : direct) {
+        auto& records = relocations[index];
+        auto& data = output[section_index[index] - 1].data;
+        std::vector<Relocation> merged;
+        merged.reserve(records.size() + directives.size());
+        auto ordinary = records.begin();
+        for (const auto& [record, location] : directives) {
+            if (!as.object_.rela && !as.target_.explicit_rel_addend(as, data, record)) {
+                as.error(location, "explicit relocation field or addend out of range");
+                return {};
+            }
+            while (ordinary != records.end() && ordinary->offset <= record.offset) merged.push_back(*ordinary++);
+            merged.push_back(record);
+        }
+        merged.insert(merged.end(), ordinary, records.end());
+        records = std::move(merged);
     }
 
     // Symbols: locals in creation order, preceded by file symbols, then

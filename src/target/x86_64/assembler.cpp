@@ -79,6 +79,7 @@ constexpr SpecifierName specifier_names[] = {
 enum : std::uint16_t {
     fixup_pcrel1 = FixupKind::target_base,
     fixup_pcrel4,
+    fixup_branch2,
     // A rel32 to a plain symbol: ELF PLT32.
     fixup_branch4,
     fixup_riprel4,
@@ -178,7 +179,7 @@ unsigned register_size(Register reg) {
     }
 }
 
-// One parsed AT&T operand.
+// An operand in either source dialect.
 struct Operand {
     enum class Type : std::uint8_t { Register, Immediate, Memory, Target } type{};
     Register reg;
@@ -192,6 +193,7 @@ struct Operand {
     Register index;
     std::uint8_t scale{1};
     bool indirect{};
+    unsigned memory_bits{};
     // AVX-512 decorations.
     std::uint8_t mask{};
     bool zeroing{};
@@ -202,6 +204,7 @@ struct Operand {
 
 // Rounding control of an AVX-512 instruction: {rn,rd,ru,rz}-sae or {sae}.
 constexpr int rounding_sae_only = 4;
+constexpr std::array<std::uint8_t, 6> segment_prefix{0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65};
 
 struct Instruction {
     std::string mnemonic;
@@ -211,8 +214,9 @@ struct Instruction {
     bool lock{};
     bool rep{};
     bool repne{};
-    bool data16{};
-    bool address32{};
+    unsigned operand_bits{};
+    unsigned address_bits{};
+    Register segment;
     bool rex64{};
     bool notrack{};
     bool force_vex3{};
@@ -309,6 +313,7 @@ public:
     [[nodiscard]] assembler::FixupInfo fixup_info(FixupKind kind) const override {
         switch (kind.value) {
         case fixup_pcrel1: return {1, true};
+        case fixup_branch2: return {2, true};
         case fixup_signed4: return {4, false};
         default: return {4, true};
         }
@@ -320,7 +325,8 @@ public:
         }
         return std::nullopt;
     }
-    void code_padding(std::span<std::uint8_t> bytes) const override;
+    std::uint8_t code_mode() const override { return mode_; }
+    void code_padding(std::span<std::uint8_t> bytes, std::uint8_t mode) const override;
 
     void instruction(Assembler& as, Statement& statement) override;
     bool directive(Assembler& as, Statement& statement) override;
@@ -348,6 +354,9 @@ private:
 
     bool parse_operands(Assembler& as, Cursor& cursor, Instruction& instruction);
     std::optional<Operand> parse_operand(Assembler& as, Cursor& cursor);
+    std::optional<Operand> intel_operand(Assembler& as, Cursor& cursor);
+    bool valid_address(Assembler& as, const Operand& operand) const;
+    bool starts_register(Cursor cursor) const;
     std::optional<Register> parse_register(Assembler& as, Cursor& cursor);
     bool parse_decorations(Assembler& as, Cursor& cursor, Operand& operand);
     void rewrite_aliases(Assembler& as, Instruction& instruction);
@@ -358,7 +367,7 @@ private:
                 std::vector<const Operand*> operands);
     bool encode_memory(Assembler& as, Encoded& out, unsigned reg_field, const Operand& memory,
                        FixupKind rip_kind, FixupKind disp_kind, bool force_disp32, bool evex,
-                       unsigned scale_bytes, unsigned trailing_bytes);
+                       unsigned scale_bytes, unsigned trailing_bytes, unsigned address_bits);
     void emit(Assembler& as, const Encoded& encoded, SourceLocation location);
     void emit_branch(Assembler& as, const Instruction& instruction, const enc::Form& form,
                      const Operand& target);
@@ -370,6 +379,9 @@ private:
     assembler::SectionId unwind_section(Assembler& as, bool pdata, assembler::SectionId text);
 
     Model model_;
+    std::uint8_t mode_{64};
+    bool intel_syntax_{};
+    bool register_prefix_{true};
     std::vector<UnwindFrame> frames_;
     std::optional<std::size_t> open_frame_;
     // Unique unwind sections per text section, by text section.
@@ -396,7 +408,22 @@ std::optional<unsigned> X86Target::dwarf_register(std::string_view text) const {
     }
 }
 
-void X86Target::code_padding(std::span<std::uint8_t> bytes) const {
+void X86Target::code_padding(std::span<std::uint8_t> bytes, std::uint8_t mode) const {
+    if (mode == 16) {
+        static constexpr std::uint8_t nops[][4] = {
+            {0x90}, {0x66, 0x90}, {0x8d, 0x74, 0}, {0x8d, 0xb4, 0, 0},
+        };
+        while (!bytes.empty()) {
+            const auto length = std::min<std::size_t>(bytes.size(), 4);
+            std::copy_n(nops[length - 1], length, bytes.begin());
+            bytes = bytes.subspan(length);
+        }
+        return;
+    }
+    if (mode == 32) {
+        std::fill(bytes.begin(), bytes.end(), 0x90);
+        return;
+    }
     // The no-op sequences LLVM MC uses for x86-64, up to 15 bytes each
     // (longer ones repeat the 0x66 prefix).
     static constexpr std::array<std::array<std::uint8_t, 10>, 10> nops{{
@@ -422,9 +449,15 @@ void X86Target::code_padding(std::span<std::uint8_t> bytes) const {
     }
 }
 
+bool X86Target::starts_register(Cursor cursor) const {
+    if (register_prefix_) return cursor.peek() == '%';
+    const auto name = cursor.identifier();
+    return name && parse_register_name(*name).has_value();
+}
+
 std::optional<Register> X86Target::parse_register(Assembler& as, Cursor& cursor) {
     const auto location = cursor.location();
-    if (!cursor.consume("%")) return std::nullopt;
+    if (register_prefix_ && !cursor.consume("%")) return std::nullopt;
     const auto name = cursor.identifier();
     if (!name) {
         as.error(location, "expected a register name after '%'");
@@ -456,7 +489,7 @@ bool X86Target::parse_decorations(Assembler& as, Cursor& cursor, Operand& operan
         const auto location = cursor.location();
         cursor.consume("{");
         cursor.skip_space();
-        if (cursor.peek() == '%') {
+        if (starts_register(cursor)) {
             const auto reg = parse_register(as, cursor);
             if (!reg) return false;
             if (reg->cls != RegClass::Mask || reg->number == 0) {
@@ -501,7 +534,7 @@ std::optional<Operand> X86Target::parse_operand(Assembler& as, Cursor& cursor) {
     if (cursor.consume("*")) operand.indirect = true;
     cursor.skip_space();
     std::optional<Register> segment;
-    if (cursor.peek() == '%') {
+    if (starts_register(cursor)) {
         const auto reg = parse_register(as, cursor);
         if (!reg) return std::nullopt;
         if (cursor.peek() == ':') {
@@ -533,7 +566,7 @@ std::optional<Operand> X86Target::parse_operand(Assembler& as, Cursor& cursor) {
         auto probe = cursor;
         probe.consume("(");
         const char next = probe.peek();
-        base_follows = next == '%' || next == ',';
+        base_follows = starts_register(probe) || next == ',';
     }
     if (!base_follows) {
         const auto expression = as.parse_expression(cursor);
@@ -550,13 +583,13 @@ std::optional<Operand> X86Target::parse_operand(Assembler& as, Cursor& cursor) {
     cursor.consume("(");
     operand.type = Operand::Type::Memory;
     if (segment) operand.segment = *segment;
-    if (cursor.peek() == '%') {
+    if (starts_register(cursor)) {
         const auto base = parse_register(as, cursor);
         if (!base) return std::nullopt;
         operand.base = *base;
     }
     if (cursor.consume(",")) {
-        if (cursor.peek() == '%') {
+        if (starts_register(cursor)) {
             const auto index = parse_register(as, cursor);
             if (!index) return std::nullopt;
             operand.index = *index;
@@ -576,31 +609,168 @@ std::optional<Operand> X86Target::parse_operand(Assembler& as, Cursor& cursor) {
         as.error(cursor.location(), "expected ')' after the memory operand");
         return std::nullopt;
     }
-    const auto valid_base = [](Register reg) {
-        return reg.cls == RegClass::Gpr64 || reg.cls == RegClass::Gpr32 || reg.cls == RegClass::Rip;
+    if (!valid_address(as, operand)) return std::nullopt;
+    if (!parse_decorations(as, cursor, operand)) return std::nullopt;
+    return operand;
+}
+
+bool X86Target::valid_address(Assembler& as, const Operand& operand) const {
+    const auto valid_base = [&](Register reg) {
+        return reg.cls == RegClass::Gpr32 || (mode_ == 64 && (reg.cls == RegClass::Gpr64 || reg.cls == RegClass::Rip)) ||
+               (mode_ != 64 && reg.cls == RegClass::Gpr16);
     };
     if (operand.base.valid() && !valid_base(operand.base)) {
         as.error(operand.location, "invalid base register");
-        return std::nullopt;
+        return false;
     }
     if (operand.index.valid()) {
         const bool vector = operand.index.cls == RegClass::Xmm || operand.index.cls == RegClass::Ymm ||
                             operand.index.cls == RegClass::Zmm;
-        if (!vector && ((operand.index.cls != RegClass::Gpr64 && operand.index.cls != RegClass::Gpr32) ||
+        if (!vector && ((!valid_base(operand.index) || operand.index.cls == RegClass::Rip) ||
                         operand.index.number == 4)) {
             as.error(operand.location, "invalid index register");
-            return std::nullopt;
+            return false;
         }
         if (operand.base.cls == RegClass::Rip) {
             as.error(operand.location, "%rip cannot be used with an index register");
-            return std::nullopt;
+            return false;
         }
     }
     if (operand.base.valid() && operand.index.valid() && !(operand.index.cls == RegClass::Xmm ||
         operand.index.cls == RegClass::Ymm || operand.index.cls == RegClass::Zmm) &&
         operand.base.cls != operand.index.cls) {
         as.error(operand.location, "base and index registers must have the same size");
-        return std::nullopt;
+        return false;
+    }
+    if (mode_ != 64 && ((operand.base.valid() && operand.base.number >= 8) ||
+                        (operand.index.valid() && operand.index.number >= 8))) {
+        as.error(operand.location, "extended address register requires 64-bit mode");
+        return false;
+    }
+    return true;
+}
+
+namespace {
+
+bool consume_word(Cursor& cursor, std::string_view word) {
+    auto probe = cursor;
+    const auto name = probe.identifier();
+    if (!name || lower(*name) != word) return false;
+    cursor = probe;
+    return true;
+}
+
+} // namespace
+
+std::optional<Operand> X86Target::intel_operand(Assembler& as, Cursor& cursor) {
+    Operand operand;
+    cursor.skip_space();
+    operand.location = cursor.location();
+    static constexpr std::pair<std::string_view, unsigned> sizes[] = {
+        {"byte", 8}, {"word", 16}, {"dword", 32}, {"fword", 48}, {"qword", 64}, {"tbyte", 80},
+        {"xmmword", 128}, {"oword", 128}, {"ymmword", 256}, {"zmmword", 512},
+    };
+    for (const auto& [name, width] : sizes) {
+        auto probe = cursor;
+        if (consume_word(probe, name) && consume_word(probe, "ptr")) {
+            cursor = probe;
+            operand.memory_bits = width;
+            break;
+        }
+    }
+    const bool offset = consume_word(cursor, "offset");
+    if (offset) {
+        auto probe = cursor;
+        if (consume_word(probe, "flat") && probe.consume(":")) cursor = probe;
+    }
+    if (!offset && starts_register(cursor)) {
+        const auto reg = parse_register(as, cursor);
+        if (!reg) return std::nullopt;
+        if (reg->cls == RegClass::Segment && cursor.consume(":")) {
+            operand.segment = *reg;
+        } else {
+            if (operand.memory_bits) {
+                as.error(operand.location, "expected memory after PTR");
+                return std::nullopt;
+            }
+            operand.type = Operand::Type::Register;
+            operand.reg = *reg;
+            if (!parse_decorations(as, cursor, operand)) return std::nullopt;
+            return operand;
+        }
+    }
+    if (cursor.peek() != '[') {
+        operand.expression = as.parse_expression(cursor);
+        if (!operand.expression) return std::nullopt;
+        operand.constant = as.constant_now(*operand.expression);
+        operand.type = offset || (operand.constant && !operand.memory_bits && !operand.segment.valid())
+                           ? Operand::Type::Immediate : Operand::Type::Target;
+    }
+    if (cursor.consume("[")) {
+        operand.type = Operand::Type::Memory;
+        bool subtract = cursor.consume("-");
+        do {
+            cursor.skip_space();
+            const auto rest = cursor.rest();
+            std::size_t end = 0;
+            unsigned depth = 0;
+            for (; end < rest.size(); ++end) {
+                const auto ch = rest[end];
+                if (!depth && (ch == '+' || ch == '-' || ch == ']')) break;
+                if (ch == '(') ++depth;
+                if (ch == ')' && depth) --depth;
+            }
+            Cursor term(rest.substr(0, end), cursor.location());
+            cursor.set_position(cursor.position() + end);
+            if (starts_register(term)) {
+                const auto reg = parse_register(as, term);
+                if (!reg) return std::nullopt;
+                const bool scaled = term.consume("*");
+                if (subtract || (operand.index.valid() && (operand.base.valid() || scaled))) {
+                    as.error(operand.location, "invalid register term in memory address");
+                    return std::nullopt;
+                }
+                if (scaled || operand.base.valid() || reg->cls == RegClass::Xmm ||
+                    reg->cls == RegClass::Ymm || reg->cls == RegClass::Zmm) {
+                    operand.index = *reg;
+                    if (scaled) {
+                        const auto scale = as.parse_absolute(term);
+                        if (!scale || (*scale != 1 && *scale != 2 && *scale != 4 && *scale != 8)) {
+                            as.error(operand.location, "scale factor must be 1, 2, 4, or 8");
+                            return std::nullopt;
+                        }
+                        operand.scale = static_cast<std::uint8_t>(*scale);
+                    } else if (reg->number == 4 && reg->cls == operand.base.cls) {
+                        std::swap(operand.index, operand.base);
+                    }
+                } else {
+                    operand.base = *reg;
+                }
+            } else {
+                const auto expr = as.parse_expression(term);
+                if (!expr) return std::nullopt;
+                if (subtract || operand.expression) {
+                    const auto left = operand.expression ? *operand.expression : as.constant(0, operand.location);
+                    operand.expression = as.binary(subtract ? assembler::Operator::Subtract : assembler::Operator::Add,
+                                                   left, *expr);
+                } else {
+                    operand.expression = expr;
+                }
+            }
+            if (!term.at_end()) {
+                as.error(term.location(), "unexpected text in memory address");
+                return std::nullopt;
+            }
+            subtract = cursor.consume("-");
+        } while (subtract || cursor.consume("+"));
+        if (!cursor.consume("]")) {
+            as.error(cursor.location(), "expected ']' after memory address");
+            return std::nullopt;
+        }
+        if (!valid_address(as, operand)) return std::nullopt;
+        if (operand.expression) operand.constant = as.constant_now(*operand.expression);
+    } else if (operand.segment.valid() || operand.memory_bits) {
+        operand.type = Operand::Type::Memory;
     }
     if (!parse_decorations(as, cursor, operand)) return std::nullopt;
     return operand;
@@ -625,9 +795,15 @@ bool X86Target::parse_operands(Assembler& as, Cursor& cursor, Instruction& instr
             instruction.rounding = static_cast<int>(found - names.begin());
             cursor.set_position(cursor.position() + close + 1);
         } else {
-            auto operand = parse_operand(as, cursor);
+            auto operand = intel_syntax_ ? intel_operand(as, cursor) : parse_operand(as, cursor);
             if (!operand) return false;
             instruction.operands.push_back(*operand);
+        }
+        if (intel_syntax_ && instruction.operands.size() == 1 &&
+            (instruction.mnemonic == "call" || instruction.mnemonic == "jmp" ||
+             instruction.mnemonic == "lcall" || instruction.mnemonic == "ljmp") && cursor.consume(":")) {
+            if (instruction.mnemonic.front() != 'l') instruction.mnemonic.insert(0, "l");
+            continue;
         }
         if (cursor.consume(",")) continue;
         if (!cursor.at_end()) {
@@ -727,6 +903,27 @@ void X86Target::rewrite_aliases(Assembler& as, Instruction& instruction) {
     }
 }
 
+unsigned memory_width(const enc::Form& form, enc::Kind kind, unsigned broadcast) {
+    using K = enc::Kind;
+    unsigned width = 0;
+    switch (kind) {
+    case K::Rm8: case K::M8: case K::Xm8: case K::Km8: width = 8; break;
+    case K::Rm16: case K::M16: case K::Xm16: case K::Km16: width = 16; break;
+    case K::Mmm32: case K::Rm32: case K::M32: case K::Xm32: case K::Km32: width = 32; break;
+    case K::Rm64: case K::M64: case K::Xm64: case K::Km64: case K::Mmm64: width = 64; break;
+    case K::M48: width = 48; break;
+    case K::M80: width = 80; break;
+    case K::M128: case K::Xm128: width = 128; break;
+    case K::M256: case K::Ym256: width = 256; break;
+    case K::M512: case K::Zm512: width = 512; break;
+    case K::Moffs: case K::SourceIndex: case K::DestIndex: width = form.size; break;
+    case K::VsibX: case K::VsibY: width = (form.flags & enc::flag::w) ? 64 : 32; break;
+    default: break;
+    }
+    if (broadcast) width /= broadcast;
+    return width;
+}
+
 bool X86Target::operand_matches(const enc::Form& form, enc::Kind kind, const Operand& operand,
                                 const Instruction& instruction) const {
     using K = enc::Kind;
@@ -743,6 +940,11 @@ bool X86Target::operand_matches(const enc::Form& form, enc::Kind kind, const Ope
         if (!operand.constant) return true;
         return *operand.constant >= low && *operand.constant <= high;
     };
+    const bool vector_index = operand.index.cls == RegClass::Xmm || operand.index.cls == RegClass::Ymm ||
+                              operand.index.cls == RegClass::Zmm;
+    if (vector_index && kind != K::VsibX && kind != K::VsibY) return false;
+    if (memory && operand.memory_bits && kind != K::Mem &&
+        memory_width(form, kind, operand.broadcast) != operand.memory_bits) return false;
     switch (kind) {
     case K::None: return false;
     case K::R8: return gpr8();
@@ -758,6 +960,7 @@ bool X86Target::operand_matches(const enc::Form& form, enc::Kind kind, const Ope
     case K::M16:
     case K::M32:
     case K::M64:
+    case K::M48:
     case K::M80:
     case K::M128:
     case K::M256:
@@ -804,7 +1007,21 @@ bool X86Target::operand_matches(const enc::Form& form, enc::Kind kind, const Ope
     case K::Km32:
     case K::Km64: return is_reg(RegClass::Mask) || (memory && plain);
     case K::Mm: return is_reg(RegClass::Mmx);
+    case K::SourceIndex: case K::DestIndex:
+        return memory && register_size(operand.base) && operand.base.number == (kind == K::SourceIndex ? 6 : 7) &&
+               !operand.index.valid() && !operand.expression &&
+               (kind == K::SourceIndex || !operand.segment.valid() || operand.segment.number == 0);
+    case K::Es: case K::Cs: case K::Ss: case K::Ds: case K::Fs: case K::Gs:
+        return is_reg(RegClass::Segment) && operand.reg.number == unsigned(kind) - unsigned(K::Es);
+    case K::VsibX: return memory && operand.index.cls == RegClass::Xmm;
+    case K::VsibY: return memory && operand.index.cls == RegClass::Ymm;
+    case K::Mmm32:
     case K::Mmm64: return is_reg(RegClass::Mmx) || (memory && plain);
+    case K::Control: return is_reg(RegClass::Control);
+    case K::Debug: return is_reg(RegClass::Debug);
+    case K::Three: return operand.type == Operand::Type::Immediate && operand.constant == 3;
+    case K::Moffs: return memory && !operand.base.valid() && !operand.index.valid() &&
+                          (!operand.memory_bits || operand.memory_bits == form.size);
     case K::Seg: return is_reg(RegClass::Segment);
     }
     (void)instruction;
@@ -848,11 +1065,24 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
     unsigned first_size = 0;
     bool size_pinned = false;
     bool ambiguous = false;
+    unsigned inferred_memory_size = 0;
+    const bool explicit_size = std::any_of(intel.begin(), intel.end(), [](const Operand* op) {
+        return op->memory_bits || (op->type == Operand::Type::Register && register_size(op->reg));
+    });
     for (const auto& [forms, suffix] : candidates) {
         for (const auto& form : forms) {
             if (form.operand_count() != count || (form.flags & enc::flag::rev_only) != 0) continue;
             if (suffix != 0 && form.size != suffix) continue;
-            if (suffix == 0 && (form.flags & enc::flag::no_rex_w_default) != 0) continue;
+            namespace fl = enc::flag;
+            if (form.flags & (intel_syntax_ ? fl::att_only : fl::intel_only)) continue;
+            if (mode_ == 64 && (form.flags & fl::legacy_mode)) continue;
+            if (mode_ != 64 && ((form.flags & fl::long_mode) ||
+                (form.space == enc::Space::Legacy && (form.flags & fl::w)))) continue;
+            if ((form.flags & fl::address_count) &&
+                ((mode_ == 64 && form.size == 16) || (mode_ != 64 && form.size == 64))) continue;
+            const bool sized = explicit_size && form.operands[0] != enc::Kind::Mem;
+            const auto default_size = instruction.operand_bits ? instruction.operand_bits : mode_;
+            if (!suffix && !sized && (form.flags & fl::default_size) && form.size != default_size) continue;
             if (form.space != enc::Space::Evex && (decorated || uses_high || instruction.force_evex)) continue;
             if (form.space == enc::Space::Evex) {
                 if (instruction.rounding >= 0) {
@@ -893,6 +1123,16 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
                 ok = operand_matches(form, form.operands[index], *intel[index], instruction);
             }
             if (!ok) continue;
+            if (intel_syntax_ && !suffix) {
+                for (unsigned i = 0; i < count; ++i) {
+                    if (intel[i]->memory_bits || (!intel[i]->memory() && intel[i]->type != Operand::Type::Target))
+                        continue;
+                    const auto width = memory_width(form, form.operands[i], intel[i]->broadcast);
+                    if (!width) continue;
+                    if (inferred_memory_size && inferred_memory_size != width) ambiguous = true;
+                    inferred_memory_size = width;
+                }
+            }
             // The accumulator exchange cannot name %eax: 0x90 is nop.
             if (form.opcode == 0x90 && form.layout == enc::Layout::O && form.size == 32) {
                 const bool accumulator_twice = std::all_of(intel.begin(), intel.end(), [](const Operand* operand) {
@@ -920,8 +1160,24 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
     }
     if (ambiguous) {
         as.error(instruction.location, "ambiguous operand size for '" + instruction.mnemonic +
-                                           "'; add a b, w, l, or q suffix");
+                                       (intel_syntax_ ? "'; specify the memory width with PTR"
+                                                      : "'; add a b, w, l, or q suffix"));
         return nullptr;
+    }
+    // Use the same mnemonic's store form when putting the extended source
+    // in ModRM.reg saves a VEX prefix byte.
+    if ((first->flags & enc::flag::reverse) && !instruction.force_vex3 &&
+        intel.back()->type == Operand::Type::Register && intel.back()->reg.number >= 8 &&
+        intel.front()->reg.number < 8) {
+        const auto layout = first->layout == enc::Layout::RVM ? enc::Layout::MVR : enc::Layout::MR;
+        for (const auto& other : enc::forms(first->mnemonic)) {
+            if (other.space != first->space || other.layout != layout || other.operand_count() != count ||
+                ((other.flags ^ first->flags) & enc::flag::l256)) continue;
+            bool fits = true;
+            for (unsigned i = 0; i < count && fits; ++i)
+                fits = operand_matches(other, other.operands[i], *intel[i], instruction);
+            if (fits) return &other;
+        }
     }
     return first;
 }
@@ -963,7 +1219,7 @@ unsigned compressed_scale(const enc::Form& form, const Operand& memory, unsigned
 
 bool X86Target::encode_memory(Assembler& as, Encoded& out, unsigned reg_field, const Operand& memory,
                               FixupKind rip_kind, FixupKind disp_kind, bool force_disp32,
-                              bool evex, unsigned scale_bytes, unsigned trailing_bytes) {
+                              bool evex, unsigned scale_bytes, unsigned trailing_bytes, unsigned address_bits) {
     const bool rip = memory.base.cls == RegClass::Rip;
     const bool has_base = memory.base.valid() && !rip;
     const bool has_index = memory.index.valid();
@@ -982,6 +1238,29 @@ bool X86Target::encode_memory(Assembler& as, Encoded& out, unsigned reg_field, c
             out.bytes.push_back(static_cast<std::uint8_t>(displacement >> (8 * byte)));
         }
     };
+    if (address_bits == 16) {
+        int base = has_base ? memory.base.number : -1;
+        int index = has_index ? memory.index.number : -1;
+        if (index >= 0 && (base < 0 || base > index)) std::swap(base, index);
+        const bool absolute = base < 0;
+        const int rm = absolute ? 6 : index < 0 ? (base == 3 ? 7 : base == 5 ? 6 :
+                                                   base == 6 ? 4 : base == 7 ? 5 : -1)
+                        : (base == 3 || base == 5) && (index == 6 || index == 7)
+                            ? (base == 5 ? 2 : 0) + (index == 7) : -1;
+        if (rm < 0 || memory.scale != 1 || (has_index && !has_base)) {
+            as.error(memory.location, "invalid 16-bit addressing combination");
+            return false;
+        }
+        const unsigned mod = absolute ? 0 : symbolic ? 2 : displacement == 0 && rm != 6 ? 0 :
+                                           displacement >= -128 && displacement <= 127 ? 1 : 2;
+        out.bytes.push_back(modrm(mod, reg_field, static_cast<unsigned>(rm)));
+        const unsigned bytes = absolute || mod == 2 ? 2 : mod;
+        if (symbolic) out.fixups.push_back({static_cast<std::uint32_t>(out.bytes.size()),
+                                            assembler::fixup::data2, *memory.expression});
+        for (unsigned i = 0; i < bytes; ++i)
+            out.bytes.push_back(static_cast<std::uint8_t>(displacement >> (8 * i)));
+        return true;
+    }
     if (rip) {
         out.bytes.push_back(modrm(0, reg_field, 5));
         // A RIP-relative field is measured from the end of the instruction,
@@ -990,9 +1269,13 @@ bool X86Target::encode_memory(Assembler& as, Encoded& out, unsigned reg_field, c
         return true;
     }
     if (!has_base && !has_index) {
-        out.bytes.push_back(modrm(0, reg_field, 4));
-        out.bytes.push_back(modrm(0, 4, 5));
-        emit_disp32(disp_kind, 0);
+        if (mode_ == 64) {
+            out.bytes.push_back(modrm(0, reg_field, 4));
+            out.bytes.push_back(modrm(0, 4, 5));
+        } else {
+            out.bytes.push_back(modrm(0, reg_field, 5));
+        }
+        emit_disp32(mode_ == 64 ? disp_kind : assembler::fixup::data4, 0);
         return true;
     }
     const unsigned base_num = has_base ? memory.base.number : 5;
@@ -1001,7 +1284,7 @@ bool X86Target::encode_memory(Assembler& as, Encoded& out, unsigned reg_field, c
     unsigned disp_bytes = 0;
     bool compressed = false;
     const bool is_ebp = (base_num & 7U) == 5;
-    if (symbolic) {
+    if (symbolic && has_base) {
         mode = 2;
         disp_bytes = 4;
     } else if (!has_base) {
@@ -1090,12 +1373,13 @@ Roles assign_roles(const enc::Form& form, const std::vector<const Operand*>& int
     case L::VM: roles.vvvv = at(0); roles.rm = at(1); break;
     case L::MVR: roles.rm = at(0); roles.vvvv = at(1); roles.reg = at(2); break;
     case L::RVMR: roles.reg = at(0); roles.vvvv = at(1); roles.rm = at(2); roles.imm_reg = at(3); break;
+    case L::A: roles.rm = form.operands[0] == enc::Kind::Moffs ? at(0) : at(1); break;
     case L::D: break;
     }
     for (unsigned index = 0; index < intel.size(); ++index) {
         // The implicit shift count $1 is encoded in the opcode, not emitted.
         if (intel[index]->type == Operand::Type::Immediate && intel[index] != roles.imm_reg &&
-            form.operands[index] != enc::Kind::One) {
+            form.operands[index] != enc::Kind::One && form.operands[index] != enc::Kind::Three) {
             roles.immediates.push_back(intel[index]);
         }
     }
@@ -1140,6 +1424,18 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
             memory = rm_operand;
         }
     }
+    for (unsigned i = 0; i < intel.size(); ++i) {
+        const auto kind = form.operands[i];
+        if (kind == enc::Kind::SourceIndex || kind == enc::Kind::DestIndex) {
+            const auto bits = register_size(intel[i]->base);
+            if (instruction.address_bits && instruction.address_bits != bits) {
+                as.error(intel[i]->location, "string operands must have the same address size");
+                return;
+            }
+            instruction.address_bits = bits;
+            if (kind == enc::Kind::SourceIndex && intel[i]->segment.valid()) instruction.segment = intel[i]->segment;
+        }
+    }
     if (roles.opcode_reg) rm_reg = number(roles.opcode_reg);
     unsigned vvvv = roles.vvvv ? number(roles.vvvv) : 0;
     unsigned index_reg = (memory && memory->index.valid()) ? memory->index.number : 0;
@@ -1147,15 +1443,7 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
                             ? memory->base.number
                             : 0;
 
-    // VEX two-operand register moves: when the rm register is extended but
-    // the reg is not, re-encode with the reverse (store) opcode so a
-    // two-byte VEX prefix fits, as LLVM MC does.
-    std::uint8_t opcode = form.opcode;
-    if (vex && (form.flags & fl::reverse) != 0 && !rm_is_memory && roles.reg && roles.rm &&
-        rm_reg >= 8 && reg < 8 && !instruction.force_vex3 && form.layout == L::RM) {
-        std::swap(reg, rm_reg);
-        opcode = form.opcode == 0x6f ? 0x7f : static_cast<std::uint8_t>(form.opcode + 1);
-    }
+    const std::uint8_t opcode = form.opcode;
     // A commutable VEX op on the 0F map whose rm register is extended but
     // vvvv is not swaps the two, so a two-byte VEX prefix fits.
     if (vex && (form.flags & fl::commute) != 0 && form.map == enc::Map::M0F && !w &&
@@ -1171,17 +1459,28 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
 
     Encoded out;
     // Prefixes from the statement.
-    if (instruction.lock) out.bytes.push_back(0xf0);
     if (instruction.rep) out.bytes.push_back(0xf3);
     if (instruction.repne) out.bytes.push_back(0xf2);
     if (instruction.notrack) out.bytes.push_back(0x3e);
-    if (memory && memory->segment.valid()) {
-        static constexpr std::array<std::uint8_t, 6> overrides{0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65};
-        out.bytes.push_back(overrides[memory->segment.number]);
+    const auto segment = memory && memory->segment.valid() ? memory->segment : instruction.segment;
+    const auto emit_segment = [&] {
+        if (!segment.valid()) return;
+        out.bytes.push_back(segment_prefix[segment.number]);
+    };
+    if (memory) emit_segment();
+    unsigned address_bits = instruction.address_bits ? instruction.address_bits : mode_;
+    if (memory) {
+        const auto base_or_index = memory->base.valid() ? memory->base : memory->index;
+        if (const auto bits = register_size(base_or_index)) {
+            if (instruction.address_bits && instruction.address_bits != bits) {
+                as.error(memory->location, "address-size prefix conflicts with address registers");
+                return;
+            }
+            address_bits = bits;
+        }
     }
-    if (memory && (memory->base.cls == RegClass::Gpr32 || memory->index.cls == RegClass::Gpr32)) {
-        out.bytes.push_back(0x67);
-    }
+    if (address_bits != mode_) out.bytes.push_back(0x67);
+    if (!memory) emit_segment();
 
     const auto map_prefix = [&](enc::Prefix prefix) -> std::optional<std::uint8_t> {
         switch (prefix) {
@@ -1210,7 +1509,9 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
     };
 
     if (!vex && !evex) {
-        if (operand16 || instruction.data16) out.bytes.push_back(0x66);
+        if ((operand16 && mode_ != 16) || ((form.flags & fl::operand32) && mode_ == 16) ||
+            instruction.operand_bits) out.bytes.push_back(0x66);
+        if (instruction.lock) out.bytes.push_back(0xf0);
         if (const auto prefix = map_prefix(form.prefix)) out.bytes.push_back(*prefix);
         // REX.
         const bool needs_rex_8bit = [&]() {
@@ -1225,8 +1526,12 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
         const bool has_high8 = std::any_of(intel.begin(), intel.end(), [](const Operand* operand) {
             return operand->type == Operand::Type::Register && operand->reg.cls == RegClass::Gpr8High;
         });
-        const unsigned rex = (w ? 8U : 0U) | (rex_r << 2U) | (rex_x << 1U) | rex_b;
+        const unsigned rex = (w || instruction.rex64 ? 8U : 0U) | (rex_r << 2U) | (rex_x << 1U) | rex_b;
         if (rex != 0 || needs_rex_8bit || instruction.rex64) {
+            if (mode_ != 64) {
+                as.error(instruction.location, "REX prefix requires 64-bit mode");
+                return;
+            }
             if (has_high8) {
                 as.error(instruction.location, "cannot use a high 8-bit register with a REX prefix");
                 return;
@@ -1253,8 +1558,7 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
         const unsigned mm = map_mm(form.map);
         const unsigned length = (form.flags & fl::l512) != 0 ? 2U : (form.flags & fl::l256) != 0 ? 1U : 0U;
         if (vex) {
-            const bool two_byte = !evex && mm == 1 && !w && rex_x == 0 && rex_b == 0 &&
-                                  !instruction.force_vex3 && (form.flags & fl::rev_only) == 0;
+            const bool two_byte = mm == 1 && !w && !rex_x && !rex_b && !instruction.force_vex3;
             if (two_byte) {
                 out.bytes.push_back(0xc5);
                 out.bytes.push_back(static_cast<std::uint8_t>(((rex_r ? 0U : 1U) << 7U) |
@@ -1304,7 +1608,16 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
     if (roles.imm_reg) trailing += 1;
 
     // ModRM / SIB / displacement.
-    if (form.layout != L::None && form.layout != L::O) {
+    if (form.layout == L::A) {
+        const unsigned bytes = address_bits / 8;
+        if (!memory->constant && memory->expression) {
+            const auto kind = bytes == 2 ? assembler::fixup::data2 : bytes == 4 ? assembler::fixup::data4 :
+                                                                                  assembler::fixup::data8;
+            out.fixups.push_back({static_cast<std::uint32_t>(out.bytes.size()), kind, *memory->expression});
+        }
+        for (unsigned i = 0; i < bytes; ++i)
+            out.bytes.push_back(static_cast<std::uint8_t>(memory->constant.value_or(0) >> (8 * i)));
+    } else if (form.layout != L::None && form.layout != L::O) {
         if (rm_is_memory) {
             FixupKind rip_kind{fixup_riprel4};
             if (memory->expression) {
@@ -1318,8 +1631,8 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
             const unsigned vector_length = (form.flags & fl::l512) != 0 ? 2U
                                            : (form.flags & fl::l256) != 0 ? 1U : 0U;
             const unsigned scale = evex ? compressed_scale(form, *memory, 16U << vector_length) : 0U;
-            encode_memory(as, out, reg, *memory, rip_kind, FixupKind{fixup_signed4},
-                          instruction.force_disp32, evex, scale, trailing);
+            if (!encode_memory(as, out, reg, *memory, rip_kind, FixupKind{fixup_signed4},
+                          instruction.force_disp32, evex, scale, trailing, address_bits)) return;
         } else {
             out.bytes.push_back(modrm(3, reg, rm_reg));
         }
@@ -1334,7 +1647,7 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
         FixupKind fixup = bytes == 1 ? FixupKind{assembler::fixup::data1}
                           : bytes == 2 ? FixupKind{assembler::fixup::data2}
                           : bytes == 8 ? FixupKind{assembler::fixup::data8}
-                          : FixupKind{fixup_signed4};
+                          : is_signed ? FixupKind{fixup_signed4} : assembler::fixup::data4;
         if (immediate->constant) {
             for (unsigned byte = 0; byte < bytes; ++byte) {
                 out.bytes.push_back(static_cast<std::uint8_t>(*immediate->constant >> (8 * byte)));
@@ -1343,7 +1656,7 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
             out.fixups.push_back({static_cast<std::uint32_t>(out.bytes.size()), fixup, *immediate->expression});
             for (unsigned byte = 0; byte < bytes; ++byte) out.bytes.push_back(0);
         }
-        (void)is_signed;
+
     }
     if (roles.imm_reg) {
         out.bytes.push_back(static_cast<std::uint8_t>((number(roles.imm_reg) & 0xfU) << 4U));
@@ -1376,39 +1689,30 @@ void X86Target::emit_branch(Assembler& as, const Instruction& instruction, const
     }
     as.begin_instruction();
     const bool relaxable = (form.flags & fl::relaxable) != 0;
-    // The short form in `bytes`, with a one-byte PC-relative field.
-    std::vector<std::uint8_t> short_bytes;
-    std::uint32_t short_fixup = 0;
-    std::vector<std::uint8_t> long_bytes;
-    std::uint32_t long_fixup = 0;
+    const auto width = instruction.operand_bits ? instruction.operand_bits : relaxable ? mode_ : form.size;
+    const bool short_only = !relaxable && form.operands[0] == enc::Kind::Rel8;
+    if (instruction.rep) as.emit_integer(0xf3, 1);
+    if (instruction.repne) as.emit_integer(0xf2, 1);
+    if (instruction.segment.valid()) as.emit_integer(segment_prefix[instruction.segment.number], 1);
+    if ((form.flags & fl::address_count) ? form.size != mode_ : short_only && instruction.address_bits)
+        as.emit_integer(0x67, 1);
+    if (!short_only && (width == 16) != (mode_ == 16)) as.emit_integer(0x66, 1);
+    if (instruction.rex64) as.emit_integer(0x48, 1);
+    const unsigned near_bytes = width == 16 ? 2 : 4;
+    const auto near_kind = FixupKind{width == 16 ? fixup_branch2 : mode_ == 64 ? fixup_branch4 : fixup_pcrel4};
     if (relaxable) {
-        short_bytes.push_back(form.opcode);
-        short_fixup = static_cast<std::uint32_t>(short_bytes.size());
-        short_bytes.push_back(0);
-        // The near form: E9 rel32 for jmp, 0F 8x rel32 for jcc.
-        if (form.opcode == 0xeb) {
-            long_bytes = {0xe9, 0, 0, 0, 0};
-            long_fixup = 1;
-        } else {
-            long_bytes = {0x0f, static_cast<std::uint8_t>(0x80 + (form.opcode - 0x70)), 0, 0, 0, 0};
-            long_fixup = 2;
-        }
-        as.emit_relaxable(std::move(short_bytes), short_fixup, FixupKind{fixup_pcrel1}, std::move(long_bytes),
-                          long_fixup, FixupKind{fixup_branch4}, *target.expression, instruction.location);
+        std::vector<std::uint8_t> near;
+        if (form.opcode == 0xeb) near.push_back(0xe9);
+        else near = {0x0f, static_cast<std::uint8_t>(form.opcode + 0x10)};
+        const auto field = static_cast<std::uint32_t>(near.size());
+        near.resize(field + near_bytes);
+        as.emit_relaxable({form.opcode, 0}, 1, FixupKind{fixup_pcrel1}, std::move(near),
+                          field, near_kind, *target.expression, instruction.location);
         return;
     }
-    // call rel32, jmp rel32 (jrcxz/loop are relaxable-less but short only).
-    std::vector<std::uint8_t> bytes{form.opcode};
-    as.emit_bytes(bytes);
-    if (form.operands[0] == enc::Kind::Rel8) {
-        as.add_fixup(FixupKind{fixup_pcrel1}, *target.expression, instruction.location);
-        const std::array<std::uint8_t, 1> zero{};
-        as.emit_bytes(zero);
-    } else {
-        as.add_fixup(FixupKind{fixup_branch4}, *target.expression, instruction.location);
-        const std::array<std::uint8_t, 4> zero{};
-        as.emit_bytes(zero);
-    }
+    as.emit_integer(form.opcode, 1);
+    as.add_fixup(short_only ? FixupKind{fixup_pcrel1} : near_kind, *target.expression, instruction.location);
+    as.emit_integer(0, short_only ? 1 : near_bytes);
 }
 
 void X86Target::instruction(Assembler& as, Statement& statement) {
@@ -1422,15 +1726,31 @@ void X86Target::instruction(Assembler& as, Statement& statement) {
         if (mnemonic == "lock") instruction.lock = true;
         else if (mnemonic == "rep" || mnemonic == "repe" || mnemonic == "repz") instruction.rep = true;
         else if (mnemonic == "repne" || mnemonic == "repnz") instruction.repne = true;
-        else if (mnemonic == "data16") instruction.data16 = true;
+        else if (mnemonic == "data16" || mnemonic == "data32") instruction.operand_bits = mnemonic == "data16" ? 16 : 32;
         else if (mnemonic == "notrack") instruction.notrack = true;
         else if (mnemonic == "rex.w" || mnemonic == "rex64") instruction.rex64 = true;
-        else if (mnemonic == "data32" || mnemonic == "addr32") instruction.address32 = true;
+        else if (mnemonic == "addr32") instruction.address_bits = 32;
+        else if (mnemonic == "addr16") instruction.address_bits = 16;
+        else if (auto reg = parse_register_name(mnemonic); reg && reg->cls == RegClass::Segment)
+            instruction.segment = *reg;
         else if (mnemonic == "{vex3}" || mnemonic == "{vex}") instruction.force_vex3 = true;
         else if (mnemonic == "{evex}") instruction.force_evex = true;
         else if (mnemonic == "{disp32}") instruction.force_disp32 = true;
         else prefix = false;
         if (!prefix) break;
+        if ((instruction.operand_bits == 16 && mode_ == 16) || (instruction.operand_bits == 32 && mode_ != 16) ||
+            instruction.address_bits == mode_) {
+            as.error(instruction.location, "redundant size prefix for the current instruction mode");
+            return;
+        }
+        if (instruction.address_bits == 16 && mode_ == 64) {
+            as.error(instruction.location, "16-bit addressing is unavailable in 64-bit mode");
+            return;
+        }
+        if (instruction.rex64 && mode_ != 64) {
+            as.error(instruction.location, "REX prefix requires 64-bit mode");
+            return;
+        }
         cursor.skip_space();
         if (cursor.at_end()) {
             // A standalone prefix: emit the lone byte (lock/rep/data16).
@@ -1438,7 +1758,11 @@ void X86Target::instruction(Assembler& as, Statement& statement) {
             if (instruction.lock) out.bytes.push_back(0xf0);
             if (instruction.rep) out.bytes.push_back(0xf3);
             if (instruction.repne) out.bytes.push_back(0xf2);
-            if (instruction.data16) out.bytes.push_back(0x66);
+            if (instruction.operand_bits) out.bytes.push_back(0x66);
+            if (instruction.segment.valid()) out.bytes.push_back(segment_prefix[instruction.segment.number]);
+            if (instruction.notrack) out.bytes.push_back(0x3e);
+            if (instruction.address_bits) out.bytes.push_back(0x67);
+            if (instruction.rex64) out.bytes.push_back(0x48);
             if (!out.bytes.empty()) emit(as, out, instruction.location);
             return;
         }
@@ -1453,7 +1777,7 @@ void X86Target::instruction(Assembler& as, Statement& statement) {
     static const std::pair<std::string_view, std::string_view> wait_forms[] = {
         {"fclex", "fnclex"}, {"finit", "fninit"}, {"fstcw", "fnstcw"},
         {"fstsw", "fnstsw"}, {"fstenv", "fnstenv"}, {"fsave", "fnsave"},
-        {"fstenvs", "fnstenv"},
+        {"fstenvs", "fnstenv"}, {"fstcww", "fnstcww"}, {"fstsww", "fnstsww"},
     };
     for (const auto& [waiting, bare] : wait_forms) {
         if (mnemonic == waiting) {
@@ -1465,11 +1789,50 @@ void X86Target::instruction(Assembler& as, Statement& statement) {
         }
     }
     instruction.mnemonic = mnemonic;
+    if (intel_syntax_ && (mnemonic == "jmp" || mnemonic == "call") && consume_word(cursor, "far")) {
+        consume_word(cursor, "ptr");
+        instruction.mnemonic.insert(0, "l");
+    }
     if (!parse_operands(as, cursor, instruction)) return;
+    const bool far_immediate = intel_syntax_ && instruction.operands.size() == 2 &&
+                               (instruction.mnemonic == "ljmp" || instruction.mnemonic == "lcall");
+    if (far_immediate) {
+        for (auto& operand : instruction.operands)
+            if (operand.type == Operand::Type::Target) operand.type = Operand::Type::Immediate;
+    }
+    // Alias expansion operates on source-first operands.
+    if ((intel_syntax_ && !far_immediate) || mnemonic.starts_with("enter") || mnemonic.starts_with("bound")) {
+        std::reverse(instruction.operands.begin(), instruction.operands.end());
+    }
+    if (intel_syntax_) {
+        static constexpr std::pair<std::string_view, std::string_view> aliases[] = {
+            {"iretd", "iretl"}, {"retf", "lret"}, {"pushfd", "pushfl"}, {"popfd", "popfl"},
+            {"pushad", "pushal"}, {"popad", "popal"},
+        };
+        for (const auto& [from, to] : aliases)
+            if (mnemonic == from) instruction.mnemonic = to;
+        if (mnemonic == "retf") instruction.mnemonic += mode_ == 16 ? "w" : "l";
+    }
+    if (mnemonic == "iret" || mnemonic == "lret") instruction.mnemonic += mode_ == 16 ? "w" : "l";
+    for (const auto& operand : instruction.operands) {
+        if (mode_ != 64 && operand.type == Operand::Type::Register &&
+            (operand.reg.cls == RegClass::Gpr64 || operand.reg.number >= 8 ||
+             (operand.reg.cls == RegClass::Gpr8 && operand.reg.number >= 4))) {
+            as.error(operand.location, "register requires 64-bit mode");
+            return;
+        }
+    }
     rewrite_aliases(as, instruction);
     std::vector<const Operand*> intel;
     const auto* form = match(as, instruction, intel);
     if (!form) return;
+    if (instruction.lock && (!(form->flags & enc::flag::lock_ok) ||
+        std::none_of(intel.begin(), intel.end(), [](const Operand* operand) {
+            return operand->memory() || operand->type == Operand::Type::Target;
+        }))) {
+        as.error(instruction.location, "lock requires an instruction that modifies memory");
+        return;
+    }
     encode(as, instruction, *form, intel);
 }
 
@@ -1477,7 +1840,7 @@ bool X86Target::apply_fixup(Assembler& as, const assembler::Fixup& fixup, std::i
                             std::span<std::uint8_t> bytes, bool relocated) const {
     const auto size = bytes.size();
     const bool pc_relative = fixup.kind == FixupKind{fixup_pcrel1} || fixup.kind == FixupKind{fixup_pcrel4} ||
-                             fixup.kind == FixupKind{fixup_branch4} || riprel(fixup.kind.value);
+                             fixup.kind == FixupKind{fixup_branch2} || fixup.kind == FixupKind{fixup_branch4} || riprel(fixup.kind.value);
     auto field = value;
     if (!relocated && pc_relative) {
         // The field is measured from the end of the instruction.
@@ -1602,8 +1965,11 @@ std::optional<assembler::RelocationChoice> X86Target::relocation(
         }
         break;
     case data4_pc.value: return choice(r_x86_64_pc32);
-    case fixup_pcrel4: return choice(r_x86_64_pc32, -4);
+    case fixup_pcrel4: return choice(specifier == spec_plt ? r_x86_64_plt32 : r_x86_64_pc32, -4);
     case fixup_pcrel1: return choice(r_x86_64_pc8, -1);
+    case fixup_branch2:
+        if (specifier == spec_none) return choice(r_x86_64_pc16, -2);
+        break;
     case fixup_branch4:
         if (specifier == spec_plt) return choice(r_x86_64_plt32, value.constant - 4);
         return choice(r_x86_64_plt32, -4);
@@ -1903,10 +2269,17 @@ void X86Target::emit_unwind_info(Assembler& as, UnwindFrame& frame) {
 bool X86Target::directive(Assembler& as, Statement& statement) {
     const auto name = lower(statement.name);
     if (name.starts_with(".seh_")) return seh_directive(as, name, statement);
-    if (name == ".code64" || name == ".code32" || name == ".intel_syntax" || name == ".att_syntax") {
-        if (name == ".code32" || (name == ".intel_syntax")) {
-            as.error(statement.location, "only 64-bit AT&T syntax is supported");
-        }
+    if (name == ".code64" || name == ".code32" || name == ".code16") {
+        if (!statement.operands.at_end()) as.error(statement.operands.location(), "unexpected text after code mode");
+        mode_ = name == ".code64" ? 64 : name == ".code32" ? 32 : 16;
+        return true;
+    }
+    if (name == ".intel_syntax" || name == ".att_syntax") {
+        intel_syntax_ = name == ".intel_syntax";
+        register_prefix_ = !intel_syntax_;
+        if (consume_word(statement.operands, "prefix")) register_prefix_ = true;
+        else if (consume_word(statement.operands, "noprefix")) register_prefix_ = false;
+        if (!statement.operands.at_end()) as.error(statement.operands.location(), "expected prefix or noprefix");
         return true;
     }
     if (name == ".value") {
