@@ -15862,6 +15862,18 @@ if(BUILD_TESTING)
                     LABELS "check.compile;check.runtime;arch.x86_64;backend.native;feature.floating;feature.control;abi.${operand_abi};isa.${simd_isa};opt.O3")
             endforeach()
         endforeach()
+        foreach(pair_abi sysv win64 cross)
+            foreach(pair_arch x86-64 x86-64-v3)
+                set(pair_test cross_x86_64_register_pairs_${pair_abi}_${pair_arch})
+                add_test(NAME ${pair_test}
+                    COMMAND "${Python3_EXECUTABLE}"
+                            "${CMAKE_SOURCE_DIR}/test/target/x86_64/register_pairs.py"
+                            $<TARGET_FILE:cross_cc> "${CMAKE_CXX_COMPILER}" ${pair_abi} ${pair_arch}
+                            "${CMAKE_CURRENT_BINARY_DIR}/${pair_test}")
+                set_tests_properties(${pair_test} PROPERTIES SKIP_RETURN_CODE 77
+                    LABELS "check.runtime;check.codegen;arch.x86_64;backend.native;feature.abi;opt.O2")
+            endforeach()
+        endforeach()
         foreach(save_level O1 O2)
             add_test(NAME cross_x86_64_simd_save_cost_${save_level}
                 COMMAND "${CMAKE_COMMAND}"

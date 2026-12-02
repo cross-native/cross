@@ -1699,6 +1699,13 @@ public:
         } else if (value_.opcode == Op::Fselect && value_.uses.size() == 1 &&
                    value_.defs.front().mode.bits == 64) {
             select_double_constant();
+        } else if (value_.opcode == Op::PairShl || value_.opcode == Op::PairShrS ||
+                   value_.opcode == Op::PairShrU) {
+            shift_words(value_.opcode == Op::PairShl, value_.opcode == Op::PairShrS);
+        } else if (value_.opcode == Op::PairAdd || value_.opcode == Op::PairSub) {
+            const bool add = value_.opcode == Op::PairAdd;
+            wide_form(add ? Op::SimdAddq : Op::SimdSubq, {r(value_.uses[2])}, r(value_.defs[0]), true);
+            wide_form(add ? Op::SimdAdcq : Op::SimdSbbq, {r(value_.uses[3])}, r(value_.defs[1]), true);
         } else if (vector_memory() || wide_control()) {
         } else if (value_.opcode == Op::ExtractField) {
             const auto target = value_.defs.front();
@@ -5861,47 +5868,52 @@ private:
         store_halves(target, low, high);
     }
 
-    void wide_shift(machine::Register left,
-                       machine::Register right,
-                       machine::Register target) {
+    void shift_words(bool left, bool arithmetic) {
         const auto rax = gpr("rax", 64);
         const auto rdx = gpr("rdx", 64);
-        const auto rcx = gpr("rcx", 64);
         const auto cl = gpr("rcx", 8);
-        const auto r11 = gpr("r11", 64);
-        load_halves(left, rax, rdx);
-        // A 128-bit count's high half is irrelevant and must not replace %rdx.
-        if (right.mode.bits == 128)
-            load_halves(right, rcx, r11);
-        else
-            load_integer(right, rcx);
         const auto large = new_label();
         const auto done = new_label();
         wide_form(Op::SimdTestb, {imm(64), r(cl)});
         branch(Op::FlagsNe, large);
-        if (value_.opcode == Opcode::Shl) {
+        if (left) {
             wide_form(Op::SimdShldq, {r(cl), r(rax)}, r(rdx), true);
             wide_form(Op::SimdShlq, {r(cl)}, r(rax), true);
         } else {
             wide_form(Op::SimdShrdq, {r(cl), r(rdx)}, r(rax), true);
-            wide_form(value_.opcode == Op::ShrS ? Op::SimdSarq : Op::SimdShrq, {r(cl)}, r(rdx), true);
+            wide_form(arithmetic ? Op::SimdSarq : Op::SimdShrq, {r(cl)}, r(rdx), true);
         }
         jump(done);
         place_label(large);
-        if (value_.opcode == Opcode::Shl) {
+        if (left) {
             wide_form(Op::SimdMovq, {r(rax)}, r(rdx));
             wide_form(Op::SimdShlq, {r(cl)}, r(rdx), true);
             wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
         } else {
             wide_form(Op::SimdMovq, {r(rdx)}, r(rax));
-            wide_form(value_.opcode == Op::ShrS ? Op::SimdSarq : Op::SimdShrq, {r(cl)}, r(rax), true);
-            if (value_.opcode == Opcode::ShrS) {
+            wide_form(arithmetic ? Op::SimdSarq : Op::SimdShrq, {r(cl)}, r(rax), true);
+            if (arithmetic) {
                 wide_form(Op::SimdSarq, {imm(63)}, r(rdx), true);
             } else {
                 wide_form(Op::SimdXorq, {r(rdx)}, r(rdx), true);
             }
         }
         place_label(done);
+    }
+
+    void wide_shift(machine::Register left,
+                    machine::Register right,
+                    machine::Register target) {
+        const auto rax = gpr("rax", 64);
+        const auto rdx = gpr("rdx", 64);
+        const auto rcx = gpr("rcx", 64);
+        load_halves(left, rax, rdx);
+        // Only the low seven bits of a wide count affect the result.
+        if (right.mode.bits == 128)
+            form(Op::SimdMovq, {slot(right, 64)}, r(rcx)).uses.push_back(right);
+        else
+            load_integer(right, rcx);
+        shift_words(value_.opcode == Op::Shl, value_.opcode == Op::ShrS);
         store_halves(target, rax, rdx);
     }
 
@@ -16683,6 +16695,10 @@ private:
             switch (decode_opcode(op.opcode)) {
             case Opcode::Trunc:
                 return op.defs.front().mode.bits <= 64 && is_wide(op.uses.front());
+            case Opcode::Zext: case Opcode::Sext:
+                return is_wide(op.defs.front()) && op.uses.front().mode.bits <= 64;
+            case Opcode::Shl: case Opcode::ShrS: case Opcode::ShrU:
+            case Opcode::Add: case Opcode::Sub:
             case Opcode::Constant:
             case Opcode::Phi:
             case Opcode::And: case Opcode::Or: case Opcode::Xor:
@@ -16774,6 +16790,27 @@ private:
                     const auto& value = std::get<machine::ImmediateOperand>(op.operands.front());
                     emit(Opcode::Constant, dst[0], {}, value.value);
                     emit(Opcode::Constant, dst[1], {}, value.high);
+                } else if (opcode == Opcode::Zext || opcode == Opcode::Sext) {
+                    const auto input = op.uses.front();
+                    if (input.mode.bits == 64) copy(dst[0], input);
+                    else emit(opcode, dst[0], {input});
+                    if (opcode == Opcode::Sext) emit(Opcode::ShrSImm, dst[1], {dst[0]}, 63);
+                    else emit(Opcode::Constant, dst[1], {}, 0);
+                } else if (opcode == Opcode::Shl || opcode == Opcode::ShrS || opcode == Opcode::ShrU ||
+                           opcode == Opcode::Add || opcode == Opcode::Sub) {
+                    const bool shift = opcode == Opcode::Shl || opcode == Opcode::ShrS || opcode == Opcode::ShrU;
+                    const auto left = pair(op.uses[0]);
+                    const auto right = op.uses[1];
+                    auto step = target_instruction(opcode == Opcode::Shl ? Opcode::PairShl :
+                        opcode == Opcode::ShrS ? Opcode::PairShrS : opcode == Opcode::ShrU ? Opcode::PairShrU :
+                        opcode == Opcode::Add ? Opcode::PairAdd : Opcode::PairSub, op.location);
+                    step.inline_site = op.inline_site;
+                    step.debug_state = op.debug_state;
+                    step.defs = {dst[0], dst[1]};
+                    step.uses = {left[0], left[1], is_wide(right) ? pair(right)[0] : right};
+                    if (!shift) step.uses.push_back(pair(right)[1]);
+                    for (const auto use : step.uses) step.operands.push_back(register_operand(use));
+                    code.push_back(std::move(step));
                 } else if (opcode == Opcode::Phi) {
                     for (unsigned i = 0; i < 2; ++i) {
                         auto phi = op;
@@ -17321,6 +17358,27 @@ private:
         for (auto& block : current_.blocks) {
             std::vector<machine::Instruction> selected;
             for (auto& operation : block.instructions) {
+                const auto pair_op = operation.opcode;
+                const bool pair_shift = pair_op == Opcode::PairShl || pair_op == Opcode::PairShrS ||
+                                        pair_op == Opcode::PairShrU;
+                if (pair_shift || pair_op == Opcode::PairAdd || pair_op == Opcode::PairSub) {
+                    const auto results = operation.defs;
+                    const std::array inputs{"rax", "rdx", "rcx", "r11"};
+                    for (std::size_t i = 0; i < operation.uses.size(); ++i) {
+                        const auto from = operation.uses[i];
+                        const auto fixed = fixed_gpr(inputs[i], from.mode);
+                        selected.push_back(integer_copy(operation, fixed, from, true));
+                        operation.uses[i] = fixed;
+                    }
+                    operation.operands.clear();
+                    operation.defs = {operation.uses[0], operation.uses[1]};
+                    operation.ties = {{0, 0}, {1, 1}};
+                    operation.clobbers = {flags};
+                    selected.push_back(operation);
+                    for (unsigned i = 0; i < 2; ++i)
+                        selected.push_back(integer_copy(operation, results[i], operation.defs[i], true));
+                    continue;
+                }
                 if (operation.opcode == Opcode::MemoryCopy ||
                     operation.opcode == Opcode::MemoryFill) {
                     const bool copy = operation.opcode == Opcode::MemoryCopy;
