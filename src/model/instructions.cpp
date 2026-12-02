@@ -368,6 +368,7 @@ public:
             {"pair_first", Register::PairFirst}, {"pair_second", Register::PairSecond},
             {"move_source", Register::MoveSource}, {"nonzero", Register::Nonzero},
             {"cp0", Register::Cp0}, {"cp1", Register::Cp1}, {"cp2", Register::Cp2},
+            {"fcc", Register::Fcc}, {"tied_gpr", Register::TiedGpr},
         };
         constexpr std::pair<std::string_view, Field> fields[] = {
             {"u", Field::Unsigned}, {"s", Field::Signed}, {"shift", Field::WordShift},
@@ -377,16 +378,18 @@ public:
             {"branch", Field::Branch}, {"pcaddr", Field::PcAddress},
             {"jump", Field::Jump}, {"exchange", Field::Exchange}, {"pcrel", Field::PcRelative},
             {"save", Field::FrameSave}, {"restore", Field::FrameRestore},
-            {"reglist", Field::RegisterList},
+            {"reglist", Field::RegisterList}, {"index", Field::Index},
+            {"onebased", Field::OneBased}, {"length", Field::Length},
         };
         Operand codec;
         std::string_view type = operand.type_name;
         const auto reg_width = [](Register reg) {
             switch (reg) {
             case Register::Compact: case Register::Store: case Register::MoveSource:
-            case Register::PairFirst: return 3U;
+            case Register::PairFirst: case Register::Fcc: return 3U;
             case Register::None: case Register::Zero: case Register::Stack: case Register::Global:
-            case Register::Return: case Register::Pc: case Register::PairSecond: return 0U;
+            case Register::Return: case Register::Pc: case Register::PairSecond:
+            case Register::TiedGpr: return 0U;
             default: return 5U;
             }
         };
@@ -421,7 +424,8 @@ public:
             const auto scale_at = type.find('x');
             const auto width = integer_text(type.substr(0, scale_at));
             const auto scale = scale_at == type.npos ? 1 : integer_text(type.substr(scale_at + 1)).value_or(0);
-            if (!width || *width < 1 || *width > 26 ||
+            if (!width || *width < 0 || *width > 26 ||
+                (*width == 0 && (!codec.memory || field != "u" || scale != 1)) ||
                 (scale != 1 && scale != 2 && scale != 4 && scale != 8)) return false;
             codec.bits = static_cast<unsigned>(*width);
             codec.scale = static_cast<unsigned>(std::countr_zero(static_cast<unsigned>(scale)));
@@ -448,6 +452,14 @@ public:
             case Field::PcAddress:
                 if (mode != mips::IsaMode::Mips16 || (scale != 4 && scale != 8) ||
                     (codec.bits != 5 && codec.bits != 8 && codec.bits != 16)) return false;
+                break;
+            case Field::Index:
+                if (!codec.memory || codec.bits != 5 || scale != 1) return false;
+                break;
+            case Field::PcRelative:
+                if (mode != mips::IsaMode::MicroMips ||
+                    ((scale != 4 || (codec.bits != 19 && codec.bits != 23)) &&
+                     (scale != 8 || codec.bits != 18))) return false;
                 break;
             case Field::Jump: case Field::Exchange:
                 if (codec.bits != 26 ||
@@ -724,10 +736,6 @@ public:
                 continue;
             }
             auto& field = group.field;
-            if (entry_.compressed && (field.terms.size() != 1 || field.terms.front().negative ||
-                                      field.constant != 0)) {
-                return fail(line, "a compressed MIPS field must name one operand or operand part");
-            }
             field.shift = next;
             field.width = group.width;
             for (const auto& item : field.terms) placed[item.operand * 3 + item.part] = true;
@@ -747,6 +755,7 @@ public:
                 minimum += field.constant;
                 maximum += field.constant;
                 if (operand.type.kind != OperandKind::Label &&
+                    (!entry_.compressed || field.constant == 0) &&
                     !fits_field(minimum, maximum, field.width)) {
                     return fail(line, "field '" + group.spelling + "' cannot hold the values " +
                                           std::to_string(minimum) + " to " +
@@ -796,8 +805,11 @@ public:
                     const auto field = std::ranges::find_if(entry_.fields, [&](const ModelField& f) {
                         return mentions(f, index, part);
                     });
-                    const auto width = field == entry_.fields.end() ? 0U : field->width;
-                    if (width == bits && others == (bits != 0)) continue;
+                    if (field == entry_.fields.end() && bits == 0) continue;
+                    if (bits != 0 && std::ranges::all_of(entry_.fields, [&](const ModelField& f) {
+                            return !mentions(f, index, part) || f.width == bits ||
+                                   f.terms.size() > 1 || f.constant != 0;
+                        })) continue;
                 }
                 if (!tiled || covered != bits ||
                     static_cast<std::size_t>(others) != pieces.size()) {
@@ -896,12 +908,18 @@ public:
                     return fail(line, "a microMIPS register list must precede one memory operand");
             }
 
+            if ((f == Field::FrameSave || f == Field::FrameRestore || f == Field::RegisterList) &&
+                std::ranges::any_of(entry_.fields, [](const ModelField& field) {
+                    return field.terms.size() != 1 || field.constant != 0 || field.terms.front().negative;
+                })) return fail(line, "register list encodings require individual operand fields");
+
             // Resolved and ELF fixups insert their bits at ISA-defined positions.
             const auto part = operand.memory ? 2U : 0U;
             const auto at = [&](unsigned bit) -> std::optional<unsigned> {
                 for (const auto& field : entry_.fields) {
+                    if (field.terms.size() != 1 || field.constant != 0) continue;
                     const auto& term = field.terms.front();
-                    if (term.operand == index && term.part == part &&
+                    if (!term.negative && term.operand == index && term.part == part &&
                         bit >= field.low && bit - field.low < field.width)
                         return field.shift + bit - field.low;
                 }
@@ -2362,6 +2380,27 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
         reader.fail(reader.line("likely"), "only a 'branch' can be likely");
     }
     if (reader.failed() || !maker.hazard_facts() || !maker.constraints()) return std::nullopt;
+    if (entry.compressed) {
+        using mips::compressed::Register;
+        for (unsigned index = 0; index < entry.compressed->operands.size(); ++index) {
+            if (entry.compressed->operands[index].reg != Register::TiedGpr) continue;
+            const bool tied = std::ranges::any_of(entry.constraints, [&](const ModelConstraint& relation) {
+                if (relation.comparison != ModelConstraint::Comparison::Equal ||
+                    relation.constant != relation.bound || relation.terms.size() != 2) return false;
+                const auto& first = relation.terms[0];
+                const auto& second = relation.terms[1];
+                if (first.negative == second.negative) return false;
+                const auto reg = entry.compressed->operands[first.operand == index
+                    ? second.operand : first.operand].reg;
+                return (first.operand == index || second.operand == index) &&
+                       (reg == Register::Gpr || reg == Register::Nonzero);
+            });
+            if (!tied) {
+                reader.fail(reader.line("operands"), "a tied GPR needs an equality constraint with a GPR");
+                return std::nullopt;
+            }
+        }
+    }
     if (const auto operation = reader.text("operation")) {
         const auto found = std::ranges::find(instruction_operations, *operation,
                                             &std::pair<std::string_view, InstructionOperation>::first);

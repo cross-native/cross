@@ -1410,9 +1410,14 @@ cpu "mips32r3" {
     inherits = "mips32r2";
 }
 
+cpu "isa-release5" {
+    architecture = "mips";
+    features = ["mips-release5"];
+}
+
 cpu "mips32r5" {
     architecture = "mips";
-    inherits = "mips32r2";
+    inherits = ["mips32r2", "isa-release5"];
 }
 
 cpu "mips64" {
@@ -1432,7 +1437,7 @@ cpu "mips64r3" {
 
 cpu "mips64r5" {
     architecture = "mips";
-    inherits = "mips64r2";
+    inherits = ["mips64r2", "isa-release5"];
 }
 
 # Scalar reservations from GCC 16, gcc/config/mips/i6400.md.

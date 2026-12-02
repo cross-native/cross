@@ -837,10 +837,10 @@ or `.mips16 symbol` and `.micromips symbol` to mark a function explicitly.
 
 MIPS16e has short and EXTEND forms, including PC-relative addresses and loads
 and stack frame instructions. The suffixes `.t` and `.e` select short or
-extended operands. microMIPS supports a subset of the integer, floating-point,
-memory, and control-transfer instructions in Releases 3 and 5, and a subset
-of microMIPS32 Release 6. The width suffixes `16` and `32` precede any format
-suffix. `.set insn32` selects word encodings. In `.set noreorder`, place a
+extended operands. microMIPS has integer, floating-point, memory, coprocessor,
+privileged, and cache instructions for Releases 3, 5, and 6. The assembler
+selects the microMIPS32 or microMIPS64 forms for the current ISA. The width
+suffixes `16` and `32` precede any format suffix. `.set insn32` selects word encodings. In `.set noreorder`, place a
 halfword in the delay slot of `jals`, `jalrs`, and `bals`, and a word in
 the delay slot of the long-slot calls. Bare `nop` adapts to these slots.
 The compiler emits standard MIPS code.
@@ -2024,7 +2024,9 @@ unwind tables the same way, without sharing CIEs.
 `_TLS_DTPREL_HI16`, `_TLS_DTPREL_LO16`, `_TLS_TPREL32`, `_TLS_TPREL64`,
 `_TLS_DTPREL32`, and `_TLS_DTPREL64`. Static MIPS links also resolve the
 MIPS16 and microMIPS jump, branch, and immediate relocations emitted by
-`as`. Addresses of compressed functions carry the ISA bit in bit zero.
+`as`. These include microMIPS scaled PC-relative and short GP-relative fields
+and n64 microMIPS `GPREL16/SUB/HI16` and `GPREL16/SUB/LO16` records.
+Addresses of compressed functions carry the ISA bit in bit zero.
 In pre-Release 6 code, direct calls that can change encoding are rewritten
 to `jalx`. Cross-mode transfers that cannot use `jalx` are diagnosed.
 MIPS16 and microMIPS objects require separate links. As in GNU ld,

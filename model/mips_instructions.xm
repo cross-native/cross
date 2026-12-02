@@ -6736,7 +6736,6 @@ instruction "micromips/move" {
     architecture = "mips";
     mnemonic = "move";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:gpr", "rs:gpr"];
     encoding = "000011 rd:5 rs:5";
 }
@@ -6754,7 +6753,6 @@ instruction "micromips/addu" {
     architecture = "mips";
     mnemonic = "addu";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:compact", "rs:compact", "rt:compact"];
     encoding = "000001 rd:3 rt:3 rs:3 0";
 }
@@ -6763,7 +6761,6 @@ instruction "micromips/subu" {
     architecture = "mips";
     mnemonic = "subu";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:compact", "rs:compact", "rt:compact"];
     encoding = "000001 rd:3 rt:3 rs:3 1";
 }
@@ -6808,7 +6805,6 @@ instruction "micromips/li" {
     architecture = "mips";
     mnemonic = "li";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:compact", "imm:microli7"];
     encoding = "111011 rd:3 imm:7";
 }
@@ -6817,7 +6813,6 @@ instruction "micromips/andi" {
     architecture = "mips";
     mnemonic = "andi";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:compact", "rs:compact", "imm:microand4"];
     encoding = "001011 rd:3 rs:3 imm:4";
 }
@@ -6826,7 +6821,6 @@ instruction "micromips/addius5" {
     architecture = "mips";
     mnemonic = "addius5";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:gpr", "imm:s4"];
     encoding = "010011 rd:5 imm:4 0";
 }
@@ -6835,7 +6829,6 @@ instruction "micromips/addiusp" {
     architecture = "mips";
     mnemonic = "addiusp";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["imm:microstack9x4"];
     encoding = "010011 imm:9 1";
 }
@@ -6844,7 +6837,6 @@ instruction "micromips/addiur1sp" {
     architecture = "mips";
     mnemonic = "addiur1sp";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:compact", "imm:u6x4"];
     encoding = "011011 rd:3 imm:6 1";
 }
@@ -6853,7 +6845,6 @@ instruction "micromips/addiur2" {
     architecture = "mips";
     mnemonic = "addiur2";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:compact", "rs:compact", "imm:microadd3"];
     encoding = "011011 rd:3 rs:3 imm:3 0";
 }
@@ -6862,7 +6853,6 @@ instruction "micromips/sll" {
     architecture = "mips";
     mnemonic = "sll";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:compact", "rs:compact", "imm:microshift3"];
     encoding = "001001 rd:3 rs:3 imm:3 0";
 }
@@ -6871,7 +6861,6 @@ instruction "micromips/srl" {
     architecture = "mips";
     mnemonic = "srl";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:compact", "rs:compact", "imm:microshift3"];
     encoding = "001001 rd:3 rs:3 imm:3 1";
 }
@@ -6880,7 +6869,6 @@ instruction "micromips/lbu" {
     architecture = "mips";
     mnemonic = "lbu";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:compact", "address:mem(compact,microbyte4)"];
     encoding = "000010 rd:3 address.base:3 address.offset:4";
 }
@@ -6889,7 +6877,6 @@ instruction "micromips/lhu" {
     architecture = "mips";
     mnemonic = "lhu";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:compact", "address:mem(compact,u4x2)"];
     encoding = "001010 rd:3 address.base:3 address.offset:4";
 }
@@ -6898,7 +6885,6 @@ instruction "micromips/lw" {
     architecture = "mips";
     mnemonic = "lw";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:compact", "address:mem(compact,u4x4)"];
     encoding = "011010 rd:3 address.base:3 address.offset:4";
 }
@@ -6907,7 +6893,6 @@ instruction "micromips/sb" {
     architecture = "mips";
     mnemonic = "sb";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:store", "address:mem(compact,u4)"];
     encoding = "100010 rd:3 address.base:3 address.offset:4";
 }
@@ -6916,7 +6901,6 @@ instruction "micromips/sh" {
     architecture = "mips";
     mnemonic = "sh";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:store", "address:mem(compact,u4x2)"];
     encoding = "101010 rd:3 address.base:3 address.offset:4";
 }
@@ -6925,7 +6909,6 @@ instruction "micromips/sw" {
     architecture = "mips";
     mnemonic = "sw";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:store", "address:mem(compact,u4x4)"];
     encoding = "111010 rd:3 address.base:3 address.offset:4";
 }
@@ -6934,7 +6917,6 @@ instruction "micromips/lw/compact-gp-s7x4" {
     architecture = "mips";
     mnemonic = "lw";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:compact", "address:mem(gp,s7x4)"];
     encoding = "011001 rd:3 address.offset:7";
 }
@@ -6943,7 +6925,6 @@ instruction "micromips/lw/gpr-sp-u5x4" {
     architecture = "mips";
     mnemonic = "lw";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:gpr", "address:mem(sp,u5x4)"];
     encoding = "010010 rd:5 address.offset:5";
 }
@@ -6952,7 +6933,6 @@ instruction "micromips/sw/gpr-sp-u5x4" {
     architecture = "mips";
     mnemonic = "sw";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:gpr", "address:mem(sp,u5x4)"];
     encoding = "110010 rd:5 address.offset:5";
 }
@@ -7134,7 +7114,7 @@ instruction "micromips/addiupc" {
     mnemonic = "addiupc";
     isa_mode = "micromips";
     excludes = ["mips32r6", "mips64r6"];
-    operands = ["rd:compact", "imm:s23x4"];
+    operands = ["rd:compact", "imm:pcrel23x4"];
     encoding = "011110 rd:3 imm:23";
 }
 
@@ -8073,7 +8053,6 @@ instruction "micromips/add.s" {
     architecture = "mips";
     mnemonic = "add.s";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:fpr", "rs:fpr", "rt:fpr"];
     encoding = "010101 rt:5 rs:5 rd:5 00000110000";
 }
@@ -8082,7 +8061,6 @@ instruction "micromips/add.d" {
     architecture = "mips";
     mnemonic = "add.d";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:fpr64", "rs:fpr64", "rt:fpr64"];
     encoding = "010101 rt:5 rs:5 rd:5 00100110000";
 }
@@ -8091,7 +8069,6 @@ instruction "micromips/sub.s" {
     architecture = "mips";
     mnemonic = "sub.s";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:fpr", "rs:fpr", "rt:fpr"];
     encoding = "010101 rt:5 rs:5 rd:5 00001110000";
 }
@@ -8100,7 +8077,6 @@ instruction "micromips/sub.d" {
     architecture = "mips";
     mnemonic = "sub.d";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:fpr64", "rs:fpr64", "rt:fpr64"];
     encoding = "010101 rt:5 rs:5 rd:5 00101110000";
 }
@@ -8109,7 +8085,6 @@ instruction "micromips/mul.s" {
     architecture = "mips";
     mnemonic = "mul.s";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:fpr", "rs:fpr", "rt:fpr"];
     encoding = "010101 rt:5 rs:5 rd:5 00010110000";
 }
@@ -8118,7 +8093,6 @@ instruction "micromips/mul.d" {
     architecture = "mips";
     mnemonic = "mul.d";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:fpr64", "rs:fpr64", "rt:fpr64"];
     encoding = "010101 rt:5 rs:5 rd:5 00110110000";
 }
@@ -8127,7 +8101,6 @@ instruction "micromips/div.s" {
     architecture = "mips";
     mnemonic = "div.s";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:fpr", "rs:fpr", "rt:fpr"];
     encoding = "010101 rt:5 rs:5 rd:5 00011110000";
 }
@@ -8136,7 +8109,6 @@ instruction "micromips/div.d" {
     architecture = "mips";
     mnemonic = "div.d";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:fpr64", "rs:fpr64", "rt:fpr64"];
     encoding = "010101 rt:5 rs:5 rd:5 00111110000";
 }
@@ -8145,7 +8117,6 @@ instruction "micromips/abs.s" {
     architecture = "mips";
     mnemonic = "abs.s";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:fpr", "rs:fpr"];
     encoding = "010101 rd:5 rs:5 0000001101111011";
 }
@@ -8154,7 +8125,6 @@ instruction "micromips/abs.d" {
     architecture = "mips";
     mnemonic = "abs.d";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:fpr64", "rs:fpr64"];
     encoding = "010101 rd:5 rs:5 0010001101111011";
 }
@@ -8163,7 +8133,6 @@ instruction "micromips/mov.s" {
     architecture = "mips";
     mnemonic = "mov.s";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:fpr", "rs:fpr"];
     encoding = "010101 rd:5 rs:5 0000000001111011";
 }
@@ -8172,7 +8141,6 @@ instruction "micromips/mov.d" {
     architecture = "mips";
     mnemonic = "mov.d";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:fpr64", "rs:fpr64"];
     encoding = "010101 rd:5 rs:5 0010000001111011";
 }
@@ -8181,7 +8149,6 @@ instruction "micromips/neg.s" {
     architecture = "mips";
     mnemonic = "neg.s";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:fpr", "rs:fpr"];
     encoding = "010101 rd:5 rs:5 0000101101111011";
 }
@@ -8190,7 +8157,6 @@ instruction "micromips/neg.d" {
     architecture = "mips";
     mnemonic = "neg.d";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:fpr64", "rs:fpr64"];
     encoding = "010101 rd:5 rs:5 0010101101111011";
 }
@@ -8199,7 +8165,6 @@ instruction "micromips/sqrt.s" {
     architecture = "mips";
     mnemonic = "sqrt.s";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:fpr", "rs:fpr"];
     encoding = "010101 rd:5 rs:5 0000101000111011";
 }
@@ -8208,7 +8173,6 @@ instruction "micromips/sqrt.d" {
     architecture = "mips";
     mnemonic = "sqrt.d";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:fpr64", "rs:fpr64"];
     encoding = "010101 rd:5 rs:5 0100101000111011";
 }
@@ -8217,7 +8181,6 @@ instruction "micromips/cvt.w.s" {
     architecture = "mips";
     mnemonic = "cvt.w.s";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:fpr", "rs:fpr"];
     encoding = "010101 rd:5 rs:5 0000100100111011";
 }
@@ -8226,7 +8189,6 @@ instruction "micromips/cvt.w.d" {
     architecture = "mips";
     mnemonic = "cvt.w.d";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:fpr64", "rs:fpr64"];
     encoding = "010101 rd:5 rs:5 0100100100111011";
 }
@@ -8235,7 +8197,6 @@ instruction "micromips/cvt.l.s" {
     architecture = "mips";
     mnemonic = "cvt.l.s";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:fpr", "rs:fpr"];
     encoding = "010101 rd:5 rs:5 0000000100111011";
 }
@@ -8244,7 +8205,6 @@ instruction "micromips/cvt.l.d" {
     architecture = "mips";
     mnemonic = "cvt.l.d";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:fpr64", "rs:fpr64"];
     encoding = "010101 rd:5 rs:5 0100000100111011";
 }
@@ -8253,7 +8213,6 @@ instruction "micromips/trunc.w.s" {
     architecture = "mips";
     mnemonic = "trunc.w.s";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:fpr", "rs:fpr"];
     encoding = "010101 rd:5 rs:5 0010101100111011";
 }
@@ -8262,7 +8221,6 @@ instruction "micromips/trunc.w.d" {
     architecture = "mips";
     mnemonic = "trunc.w.d";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:fpr64", "rs:fpr64"];
     encoding = "010101 rd:5 rs:5 0110101100111011";
 }
@@ -8271,7 +8229,6 @@ instruction "micromips/trunc.l.s" {
     architecture = "mips";
     mnemonic = "trunc.l.s";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:fpr", "rs:fpr"];
     encoding = "010101 rd:5 rs:5 0010001100111011";
 }
@@ -8280,7 +8237,6 @@ instruction "micromips/trunc.l.d" {
     architecture = "mips";
     mnemonic = "trunc.l.d";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:fpr64", "rs:fpr64"];
     encoding = "010101 rd:5 rs:5 0110001100111011";
 }
@@ -8289,7 +8245,6 @@ instruction "micromips/mfc1" {
     architecture = "mips";
     mnemonic = "mfc1";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:gpr", "rs:fpr"];
     encoding = "010101 rd:5 rs:5 0010000000111011";
 }
@@ -8298,7 +8253,6 @@ instruction "micromips/mtc1" {
     architecture = "mips";
     mnemonic = "mtc1";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:gpr", "rs:fpr"];
     encoding = "010101 rd:5 rs:5 0010100000111011";
 }
@@ -8307,7 +8261,6 @@ instruction "micromips/mfhc1" {
     architecture = "mips";
     mnemonic = "mfhc1";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:gpr", "rs:fpr"];
     encoding = "010101 rd:5 rs:5 0011000000111011";
 }
@@ -8316,7 +8269,6 @@ instruction "micromips/mthc1" {
     architecture = "mips";
     mnemonic = "mthc1";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["rd:gpr", "rs:fpr"];
     encoding = "010101 rd:5 rs:5 0011100000111011";
 }
@@ -8474,7 +8426,6 @@ instruction "micromips/lwm/reglist5-gpr-s12" {
     architecture = "mips";
     mnemonic = "lwm";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["regs:reglist5", "address:mem(gpr,s12)"];
     encoding = "001000 regs:5 address.base:5 0101 address.offset:12";
 }
@@ -8492,9 +8443,32 @@ instruction "micromips/swm/reglist5-gpr-s12" {
     architecture = "mips";
     mnemonic = "swm";
     isa_mode = "micromips";
-    excludes = ["mips32r6", "mips64r6"];
     operands = ["regs:reglist5", "address:mem(gpr,s12)"];
     encoding = "001000 regs:5 address.base:5 1101 address.offset:12";
+}
+
+instruction "micromips/lwsp" {
+    architecture = "mips";
+    mnemonic = "lwsp";
+    alias = "micromips/lw/gpr-sp-u5x4";
+}
+
+instruction "micromips/swsp" {
+    architecture = "mips";
+    mnemonic = "swsp";
+    alias = "micromips/sw/gpr-sp-u5x4";
+}
+
+instruction "micromips/lwgp" {
+    architecture = "mips";
+    mnemonic = "lwgp";
+    alias = "micromips/lw/compact-gp-s7x4";
+}
+
+instruction "micromips/lapc" {
+    architecture = "mips";
+    mnemonic = "lapc";
+    alias = "micromips/addiupc";
 }
 
 # microMIPS Release 6, MD00582 rev. 6.04 and MD00594 rev. 6.05.
@@ -8530,7 +8504,7 @@ instruction "micromips-r6/addiupc" {
     mnemonic = "addiupc";
     isa_mode = "micromips";
     features = ["mips32r6", "mips64r6"];
-    operands = ["rd:gpr", "imm:s19x4"];
+    operands = ["rd:gpr", "imm:pcrel19x4"];
     encoding = "011110 rd:5 00 imm:19";
 }
 
@@ -8539,7 +8513,7 @@ instruction "micromips-r6/lapc" {
     mnemonic = "lapc";
     isa_mode = "micromips";
     features = ["mips32r6", "mips64r6"];
-    operands = ["rd:gpr", "imm:s19x4"];
+    operands = ["rd:gpr", "imm:pcrel19x4"];
     encoding = "011110 rd:5 00 imm:19";
 }
 
@@ -8548,7 +8522,7 @@ instruction "micromips-r6/lwpc" {
     mnemonic = "lwpc";
     isa_mode = "micromips";
     features = ["mips32r6", "mips64r6"];
-    operands = ["rd:gpr", "imm:s19x4"];
+    operands = ["rd:gpr", "imm:pcrel19x4"];
     encoding = "011110 rd:5 01 imm:19";
 }
 
@@ -8570,9 +8544,9 @@ instruction "micromips-r6/aluipc" {
     encoding = "011110 rd:5 11111 imm:16";
 }
 
-instruction "micromips-r6/bc" {
+instruction "micromips-r6/bc16" {
     architecture = "mips";
-    mnemonic = "bc";
+    mnemonic = "bc16";
     isa_mode = "micromips";
     features = ["mips32r6", "mips64r6"];
     operands = ["target:branch10x2"];
@@ -8580,9 +8554,9 @@ instruction "micromips-r6/bc" {
     encoding = "110011 target:10";
 }
 
-instruction "micromips-r6/beqzc" {
+instruction "micromips-r6/beqzc16" {
     architecture = "mips";
-    mnemonic = "beqzc";
+    mnemonic = "beqzc16";
     isa_mode = "micromips";
     features = ["mips32r6", "mips64r6"];
     operands = ["rd:compact", "target:branch7x2"];
@@ -8590,9 +8564,9 @@ instruction "micromips-r6/beqzc" {
     encoding = "100011 rd:3 target:7";
 }
 
-instruction "micromips-r6/bnezc" {
+instruction "micromips-r6/bnezc16" {
     architecture = "mips";
-    mnemonic = "bnezc";
+    mnemonic = "bnezc16";
     isa_mode = "micromips";
     features = ["mips32r6", "mips64r6"];
     operands = ["rd:compact", "target:branch7x2"];
@@ -8661,9 +8635,9 @@ instruction "micromips-r6/jialc" {
     encoding = "10100000000 rd:5 imm:16";
 }
 
-instruction "micromips-r6/jrc" {
+instruction "micromips-r6/jrc16" {
     architecture = "mips";
-    mnemonic = "jrc";
+    mnemonic = "jrc16";
     isa_mode = "micromips";
     features = ["mips32r6", "mips64r6"];
     operands = ["rd:gpr"];
@@ -8671,9 +8645,9 @@ instruction "micromips-r6/jrc" {
     encoding = "010001 rd:5 00011";
 }
 
-instruction "micromips-r6/jalrc" {
+instruction "micromips-r6/jalrc16" {
     architecture = "mips";
-    mnemonic = "jalrc";
+    mnemonic = "jalrc16";
     isa_mode = "micromips";
     features = ["mips32r6", "mips64r6"];
     operands = ["rd:gpr"];
@@ -8744,4 +8718,4778 @@ instruction "micromips-r6/jalrc.hb/gpr-gpr" {
     control = "jump";
     writes = ["ra"];
     encoding = "000000 rd:5 rs:5 0001111100111100";
+}
+# MD00582 6.04 pp. 129–143 and MD00594 6.05 pp. 143–157.
+
+instruction "micromips-r6/blezalc" {
+    architecture = "mips";
+    mnemonic = "blezalc";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:nonzero", "target:branch16x2"];
+    control = "branch";
+    writes = ["ra"];
+    encoding = "110000 rt:5 00000 target:16";
+}
+
+instruction "micromips-r6/bgezalc" {
+    architecture = "mips";
+    mnemonic = "bgezalc";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:nonzero", "target:branch16x2"];
+    control = "branch";
+    writes = ["ra"];
+    encoding = "110000 rt:5 rt:5 target:16";
+}
+
+instruction "micromips-r6/bgtzalc" {
+    architecture = "mips";
+    mnemonic = "bgtzalc";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:nonzero", "target:branch16x2"];
+    control = "branch";
+    writes = ["ra"];
+    encoding = "111000 rt:5 00000 target:16";
+}
+
+instruction "micromips-r6/bltzalc" {
+    architecture = "mips";
+    mnemonic = "bltzalc";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:nonzero", "target:branch16x2"];
+    control = "branch";
+    writes = ["ra"];
+    encoding = "111000 rt:5 rt:5 target:16";
+}
+
+instruction "micromips-r6/beqzalc" {
+    architecture = "mips";
+    mnemonic = "beqzalc";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:nonzero", "target:branch16x2"];
+    control = "branch";
+    writes = ["ra"];
+    encoding = "011101 rt:5 00000 target:16";
+}
+
+instruction "micromips-r6/bnezalc" {
+    architecture = "mips";
+    mnemonic = "bnezalc";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:nonzero", "target:branch16x2"];
+    control = "branch";
+    writes = ["ra"];
+    encoding = "011111 rt:5 00000 target:16";
+}
+
+instruction "micromips-r6/blezc" {
+    architecture = "mips";
+    mnemonic = "blezc";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:nonzero", "target:branch16x2"];
+    control = "branch";
+    encoding = "111101 rt:5 00000 target:16";
+}
+
+instruction "micromips-r6/bgezc" {
+    architecture = "mips";
+    mnemonic = "bgezc";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:nonzero", "target:branch16x2"];
+    control = "branch";
+    encoding = "111101 rt:5 rt:5 target:16";
+}
+
+instruction "micromips-r6/bgtzc" {
+    architecture = "mips";
+    mnemonic = "bgtzc";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:nonzero", "target:branch16x2"];
+    control = "branch";
+    encoding = "110101 rt:5 00000 target:16";
+}
+
+instruction "micromips-r6/bltzc" {
+    architecture = "mips";
+    mnemonic = "bltzc";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:nonzero", "target:branch16x2"];
+    control = "branch";
+    encoding = "110101 rt:5 rt:5 target:16";
+}
+
+instruction "micromips-r6/bgec" {
+    architecture = "mips";
+    mnemonic = "bgec";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rs:nonzero", "rt:nonzero", "target:branch16x2"];
+    constraints = ["rs-rt != 0"];
+    control = "branch";
+    encoding = "111101 rt:5 rs:5 target:16";
+}
+
+instruction "micromips-r6/bltc" {
+    architecture = "mips";
+    mnemonic = "bltc";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rs:nonzero", "rt:nonzero", "target:branch16x2"];
+    constraints = ["rs-rt != 0"];
+    control = "branch";
+    encoding = "110101 rt:5 rs:5 target:16";
+}
+
+instruction "micromips-r6/bgeuc" {
+    architecture = "mips";
+    mnemonic = "bgeuc";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rs:nonzero", "rt:nonzero", "target:branch16x2"];
+    constraints = ["rs-rt != 0"];
+    control = "branch";
+    encoding = "110000 rt:5 rs:5 target:16";
+}
+
+instruction "micromips-r6/bltuc" {
+    architecture = "mips";
+    mnemonic = "bltuc";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rs:nonzero", "rt:nonzero", "target:branch16x2"];
+    constraints = ["rs-rt != 0"];
+    control = "branch";
+    encoding = "111000 rt:5 rs:5 target:16";
+}
+
+instruction "micromips-r6/blec" {
+    architecture = "mips";
+    mnemonic = "blec";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:nonzero", "rs:nonzero", "target:branch16x2"];
+    constraints = ["rs-rt != 0"];
+    control = "branch";
+    encoding = "111101 rt:5 rs:5 target:16";
+}
+
+instruction "micromips-r6/bgtc" {
+    architecture = "mips";
+    mnemonic = "bgtc";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:nonzero", "rs:nonzero", "target:branch16x2"];
+    constraints = ["rs-rt != 0"];
+    control = "branch";
+    encoding = "110101 rt:5 rs:5 target:16";
+}
+
+instruction "micromips-r6/bleuc" {
+    architecture = "mips";
+    mnemonic = "bleuc";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:nonzero", "rs:nonzero", "target:branch16x2"];
+    constraints = ["rs-rt != 0"];
+    control = "branch";
+    encoding = "110000 rt:5 rs:5 target:16";
+}
+
+instruction "micromips-r6/bgtuc" {
+    architecture = "mips";
+    mnemonic = "bgtuc";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:nonzero", "rs:nonzero", "target:branch16x2"];
+    constraints = ["rs-rt != 0"];
+    control = "branch";
+    encoding = "111000 rt:5 rs:5 target:16";
+}
+
+instruction "micromips-r6/beqc" {
+    architecture = "mips";
+    mnemonic = "beqc";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rs:nonzero", "rt:nonzero", "target:branch16x2"];
+    constraints = ["rs-rt < 0"];
+    control = "branch";
+    encoding = "011101 rt:5 rs:5 target:16";
+}
+
+instruction "micromips-r6/beqc/swapped" {
+    architecture = "mips";
+    mnemonic = "beqc";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rs:nonzero", "rt:nonzero", "target:branch16x2"];
+    constraints = ["rt-rs < 0"];
+    control = "branch";
+    encoding = "011101 rs:5 rt:5 target:16";
+}
+
+instruction "micromips-r6/bnec" {
+    architecture = "mips";
+    mnemonic = "bnec";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rs:nonzero", "rt:nonzero", "target:branch16x2"];
+    constraints = ["rs-rt < 0"];
+    control = "branch";
+    encoding = "011111 rt:5 rs:5 target:16";
+}
+
+instruction "micromips-r6/bnec/swapped" {
+    architecture = "mips";
+    mnemonic = "bnec";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rs:nonzero", "rt:nonzero", "target:branch16x2"];
+    constraints = ["rt-rs < 0"];
+    control = "branch";
+    encoding = "011111 rs:5 rt:5 target:16";
+}
+
+instruction "micromips-r6/bovc" {
+    architecture = "mips";
+    mnemonic = "bovc";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "rs:gpr", "target:branch16x2"];
+    constraints = ["rs-rt >= 0"];
+    control = "branch";
+    encoding = "011101 rt:5 rs:5 target:16";
+}
+
+instruction "micromips-r6/bovc/swapped" {
+    architecture = "mips";
+    mnemonic = "bovc";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "rs:gpr", "target:branch16x2"];
+    constraints = ["rt-rs >= 0"];
+    control = "branch";
+    encoding = "011101 rs:5 rt:5 target:16";
+}
+
+instruction "micromips-r6/bnvc" {
+    architecture = "mips";
+    mnemonic = "bnvc";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "rs:gpr", "target:branch16x2"];
+    constraints = ["rs-rt >= 0"];
+    control = "branch";
+    encoding = "011111 rt:5 rs:5 target:16";
+}
+
+instruction "micromips-r6/bnvc/swapped" {
+    architecture = "mips";
+    mnemonic = "bnvc";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "rs:gpr", "target:branch16x2"];
+    constraints = ["rt-rs >= 0"];
+    control = "branch";
+    encoding = "011111 rs:5 rt:5 target:16";
+}
+
+instruction "micromips-r6/bc1eqzc" {
+    architecture = "mips";
+    mnemonic = "bc1eqzc";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["ft:fpr", "target:branch16x2"];
+    control = "branch";
+    encoding = "010000 01000 ft:5 target:16";
+}
+
+instruction "micromips-r6/bc1nezc" {
+    architecture = "mips";
+    mnemonic = "bc1nezc";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["ft:fpr", "target:branch16x2"];
+    control = "branch";
+    encoding = "010000 01001 ft:5 target:16";
+}
+
+instruction "micromips-r6/bc2eqzc" {
+    architecture = "mips";
+    mnemonic = "bc2eqzc";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["ft:cp2", "target:branch16x2"];
+    control = "branch";
+    encoding = "010000 01010 ft:5 target:16";
+}
+
+instruction "micromips-r6/bc2nezc" {
+    architecture = "mips";
+    mnemonic = "bc2nezc";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["ft:cp2", "target:branch16x2"];
+    control = "branch";
+    encoding = "010000 01011 ft:5 target:16";
+}
+
+# MD00594 6.05 pp. 283 and 303.
+
+instruction "micromips-r6/ldpc" {
+    architecture = "mips";
+    mnemonic = "ldpc";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rt:gpr", "target:pcrel18x8"];
+    encoding = "011110 rt:5 110 target:18";
+}
+
+instruction "micromips-r6/lwupc" {
+    architecture = "mips";
+    mnemonic = "lwupc";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rt:gpr", "target:pcrel19x4"];
+    encoding = "011110 rt:5 10 target:19";
+}
+
+# Recoded microMIPS, MD00582 5.03 chapters 5 and 6 and MD00594 5.04 chapters 5 and 7.
+
+instruction "micromips/ssnop" {
+    architecture = "mips";
+    mnemonic = "ssnop";
+    isa_mode = "micromips";
+    encoding = "00000000000000000000100000000000";
+}
+
+instruction "micromips/ehb" {
+    architecture = "mips";
+    mnemonic = "ehb";
+    isa_mode = "micromips";
+    encoding = "00000000000000000001100000000000";
+}
+
+instruction "micromips/pause" {
+    architecture = "mips";
+    mnemonic = "pause";
+    isa_mode = "micromips";
+    encoding = "00000000000000000010100000000000";
+}
+
+instruction "micromips/movn" {
+    architecture = "mips";
+    mnemonic = "movn";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 00000011000";
+}
+
+instruction "micromips/movz" {
+    architecture = "mips";
+    mnemonic = "movz";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 00001011000";
+}
+
+instruction "micromips/madd" {
+    architecture = "mips";
+    mnemonic = "madd";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 1100101100 111100";
+}
+
+instruction "micromips/maddu" {
+    architecture = "mips";
+    mnemonic = "maddu";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 1101101100 111100";
+}
+
+instruction "micromips/msub" {
+    architecture = "mips";
+    mnemonic = "msub";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 1110101100 111100";
+}
+
+instruction "micromips/msubu" {
+    architecture = "mips";
+    mnemonic = "msubu";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 1111101100 111100";
+}
+
+instruction "micromips/teq" {
+    architecture = "mips";
+    mnemonic = "teq";
+    isa_mode = "micromips";
+    operands = ["rs:gpr", "rt:gpr"];
+    control = "trap";
+    encoding = "000000 rt:5 rs:5 0000 000000 111100";
+}
+
+instruction "micromips/teq/code" {
+    architecture = "mips";
+    mnemonic = "teq";
+    isa_mode = "micromips";
+    operands = ["rs:gpr", "rt:gpr", "code:u4"];
+    control = "trap";
+    encoding = "000000 rt:5 rs:5 code:4 000000 111100";
+}
+
+instruction "micromips/tge" {
+    architecture = "mips";
+    mnemonic = "tge";
+    isa_mode = "micromips";
+    operands = ["rs:gpr", "rt:gpr"];
+    control = "trap";
+    encoding = "000000 rt:5 rs:5 0000 001000 111100";
+}
+
+instruction "micromips/tge/code" {
+    architecture = "mips";
+    mnemonic = "tge";
+    isa_mode = "micromips";
+    operands = ["rs:gpr", "rt:gpr", "code:u4"];
+    control = "trap";
+    encoding = "000000 rt:5 rs:5 code:4 001000 111100";
+}
+
+instruction "micromips/tgeu" {
+    architecture = "mips";
+    mnemonic = "tgeu";
+    isa_mode = "micromips";
+    operands = ["rs:gpr", "rt:gpr"];
+    control = "trap";
+    encoding = "000000 rt:5 rs:5 0000 010000 111100";
+}
+
+instruction "micromips/tgeu/code" {
+    architecture = "mips";
+    mnemonic = "tgeu";
+    isa_mode = "micromips";
+    operands = ["rs:gpr", "rt:gpr", "code:u4"];
+    control = "trap";
+    encoding = "000000 rt:5 rs:5 code:4 010000 111100";
+}
+
+instruction "micromips/tlt" {
+    architecture = "mips";
+    mnemonic = "tlt";
+    isa_mode = "micromips";
+    operands = ["rs:gpr", "rt:gpr"];
+    control = "trap";
+    encoding = "000000 rt:5 rs:5 0000 100000 111100";
+}
+
+instruction "micromips/tlt/code" {
+    architecture = "mips";
+    mnemonic = "tlt";
+    isa_mode = "micromips";
+    operands = ["rs:gpr", "rt:gpr", "code:u4"];
+    control = "trap";
+    encoding = "000000 rt:5 rs:5 code:4 100000 111100";
+}
+
+instruction "micromips/tltu" {
+    architecture = "mips";
+    mnemonic = "tltu";
+    isa_mode = "micromips";
+    operands = ["rs:gpr", "rt:gpr"];
+    control = "trap";
+    encoding = "000000 rt:5 rs:5 0000 101000 111100";
+}
+
+instruction "micromips/tltu/code" {
+    architecture = "mips";
+    mnemonic = "tltu";
+    isa_mode = "micromips";
+    operands = ["rs:gpr", "rt:gpr", "code:u4"];
+    control = "trap";
+    encoding = "000000 rt:5 rs:5 code:4 101000 111100";
+}
+
+instruction "micromips/tne" {
+    architecture = "mips";
+    mnemonic = "tne";
+    isa_mode = "micromips";
+    operands = ["rs:gpr", "rt:gpr"];
+    control = "trap";
+    encoding = "000000 rt:5 rs:5 0000 110000 111100";
+}
+
+instruction "micromips/tne/code" {
+    architecture = "mips";
+    mnemonic = "tne";
+    isa_mode = "micromips";
+    operands = ["rs:gpr", "rt:gpr", "code:u4"];
+    control = "trap";
+    encoding = "000000 rt:5 rs:5 code:4 110000 111100";
+}
+
+instruction "micromips/tlti" {
+    architecture = "mips";
+    mnemonic = "tlti";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rs:gpr", "imm:s16"];
+    control = "trap";
+    encoding = "010000 01000 rs:5 imm:16";
+}
+
+instruction "micromips/tgei" {
+    architecture = "mips";
+    mnemonic = "tgei";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rs:gpr", "imm:s16"];
+    control = "trap";
+    encoding = "010000 01001 rs:5 imm:16";
+}
+
+instruction "micromips/tltiu" {
+    architecture = "mips";
+    mnemonic = "tltiu";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rs:gpr", "imm:s16"];
+    control = "trap";
+    encoding = "010000 01010 rs:5 imm:16";
+}
+
+instruction "micromips/tgeiu" {
+    architecture = "mips";
+    mnemonic = "tgeiu";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rs:gpr", "imm:s16"];
+    control = "trap";
+    encoding = "010000 01011 rs:5 imm:16";
+}
+
+instruction "micromips/tnei" {
+    architecture = "mips";
+    mnemonic = "tnei";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rs:gpr", "imm:s16"];
+    control = "trap";
+    encoding = "010000 01100 rs:5 imm:16";
+}
+
+instruction "micromips/teqi" {
+    architecture = "mips";
+    mnemonic = "teqi";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rs:gpr", "imm:s16"];
+    control = "trap";
+    encoding = "010000 01110 rs:5 imm:16";
+}
+
+instruction "micromips/lwl" {
+    architecture = "mips";
+    mnemonic = "lwl";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s12)"];
+    encoding = "011000 rt:5 a.base:5 0000 a.offset:12";
+}
+
+instruction "micromips/lwr" {
+    architecture = "mips";
+    mnemonic = "lwr";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s12)"];
+    encoding = "011000 rt:5 a.base:5 0001 a.offset:12";
+}
+
+instruction "micromips/swl" {
+    architecture = "mips";
+    mnemonic = "swl";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s12)"];
+    encoding = "011000 rt:5 a.base:5 1000 a.offset:12";
+}
+
+instruction "micromips/swr" {
+    architecture = "mips";
+    mnemonic = "swr";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s12)"];
+    encoding = "011000 rt:5 a.base:5 1001 a.offset:12";
+}
+
+instruction "micromips/ldl" {
+    architecture = "mips";
+    mnemonic = "ldl";
+    isa_mode = "micromips";
+    gp64 = true;
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s12)"];
+    encoding = "011000 rt:5 a.base:5 0100 a.offset:12";
+}
+
+instruction "micromips/ldr" {
+    architecture = "mips";
+    mnemonic = "ldr";
+    isa_mode = "micromips";
+    gp64 = true;
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s12)"];
+    encoding = "011000 rt:5 a.base:5 0101 a.offset:12";
+}
+
+instruction "micromips/sdl" {
+    architecture = "mips";
+    mnemonic = "sdl";
+    isa_mode = "micromips";
+    gp64 = true;
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s12)"];
+    encoding = "011000 rt:5 a.base:5 1100 a.offset:12";
+}
+
+instruction "micromips/sdr" {
+    architecture = "mips";
+    mnemonic = "sdr";
+    isa_mode = "micromips";
+    gp64 = true;
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s12)"];
+    encoding = "011000 rt:5 a.base:5 1101 a.offset:12";
+}
+
+instruction "micromips/lld" {
+    architecture = "mips";
+    mnemonic = "lld";
+    isa_mode = "micromips";
+    gp64 = true;
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s12)"];
+    encoding = "011000 rt:5 a.base:5 0111 a.offset:12";
+}
+
+instruction "micromips/scd" {
+    architecture = "mips";
+    mnemonic = "scd";
+    isa_mode = "micromips";
+    gp64 = true;
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s12)"];
+    encoding = "011000 rt:5 a.base:5 1111 a.offset:12";
+}
+
+instruction "micromips/ldp" {
+    architecture = "mips";
+    mnemonic = "ldp";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rt:gpr", "a:mem(gpr,s12)"];
+    encoding = "001000 rt:5 a.base:5 0100 a.offset:12";
+}
+
+instruction "micromips/sdp" {
+    architecture = "mips";
+    mnemonic = "sdp";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rt:gpr", "a:mem(gpr,s12)"];
+    encoding = "001000 rt:5 a.base:5 1100 a.offset:12";
+}
+
+instruction "micromips/ldm" {
+    architecture = "mips";
+    mnemonic = "ldm";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rt:reglist5", "a:mem(gpr,s12)"];
+    encoding = "001000 rt:5 a.base:5 0111 a.offset:12";
+}
+
+instruction "micromips/sdm" {
+    architecture = "mips";
+    mnemonic = "sdm";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rt:reglist5", "a:mem(gpr,s12)"];
+    encoding = "001000 rt:5 a.base:5 1111 a.offset:12";
+}
+
+instruction "micromips/dsll32" {
+    architecture = "mips";
+    mnemonic = "dsll32";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rt:gpr", "rs:gpr", "sa:u5"];
+    encoding = "010110 rt:5 rs:5 sa:5 00 000 001000";
+}
+
+instruction "micromips/dsllv" {
+    architecture = "mips";
+    mnemonic = "dsllv";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rd:gpr", "rt:gpr", "rs:gpr"];
+    encoding = "010110 rt:5 rs:5 rd:5 00 000 010000";
+}
+
+instruction "micromips/dsrl32" {
+    architecture = "mips";
+    mnemonic = "dsrl32";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rt:gpr", "rs:gpr", "sa:u5"];
+    encoding = "010110 rt:5 rs:5 sa:5 00 001 001000";
+}
+
+instruction "micromips/dsrlv" {
+    architecture = "mips";
+    mnemonic = "dsrlv";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rd:gpr", "rt:gpr", "rs:gpr"];
+    encoding = "010110 rt:5 rs:5 rd:5 00 001 010000";
+}
+
+instruction "micromips/dsra32" {
+    architecture = "mips";
+    mnemonic = "dsra32";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rt:gpr", "rs:gpr", "sa:u5"];
+    encoding = "010110 rt:5 rs:5 sa:5 00 010 001000";
+}
+
+instruction "micromips/dsrav" {
+    architecture = "mips";
+    mnemonic = "dsrav";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rd:gpr", "rt:gpr", "rs:gpr"];
+    encoding = "010110 rt:5 rs:5 rd:5 00 010 010000";
+}
+
+instruction "micromips/drotr32" {
+    architecture = "mips";
+    mnemonic = "drotr32";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rt:gpr", "rs:gpr", "sa:u5"];
+    encoding = "010110 rt:5 rs:5 sa:5 00 011 001000";
+}
+
+instruction "micromips/drotrv" {
+    architecture = "mips";
+    mnemonic = "drotrv";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rd:gpr", "rt:gpr", "rs:gpr"];
+    encoding = "010110 rt:5 rs:5 rd:5 00 011 010000";
+}
+
+instruction "micromips/dsbh" {
+    architecture = "mips";
+    mnemonic = "dsbh";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rt:gpr", "rs:gpr"];
+    encoding = "010110 rt:5 rs:5 0111101100 111100";
+}
+
+instruction "micromips/dshd" {
+    architecture = "mips";
+    mnemonic = "dshd";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rt:gpr", "rs:gpr"];
+    encoding = "010110 rt:5 rs:5 1111101100 111100";
+}
+
+instruction "micromips/dmult" {
+    architecture = "mips";
+    mnemonic = "dmult";
+    isa_mode = "micromips";
+    gp64 = true;
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rs:gpr", "rt:gpr"];
+    encoding = "010110 rt:5 rs:5 1000101100 111100";
+}
+
+instruction "micromips/dmultu" {
+    architecture = "mips";
+    mnemonic = "dmultu";
+    isa_mode = "micromips";
+    gp64 = true;
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rs:gpr", "rt:gpr"];
+    encoding = "010110 rt:5 rs:5 1001101100 111100";
+}
+
+instruction "micromips/ddiv" {
+    architecture = "mips";
+    mnemonic = "ddiv";
+    isa_mode = "micromips";
+    gp64 = true;
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["z:zero", "rs:gpr", "rt:gpr"];
+    encoding = "010110 rt:5 rs:5 1010101100 111100";
+}
+
+instruction "micromips/ddivu" {
+    architecture = "mips";
+    mnemonic = "ddivu";
+    isa_mode = "micromips";
+    gp64 = true;
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["z:zero", "rs:gpr", "rt:gpr"];
+    encoding = "010110 rt:5 rs:5 1011101100 111100";
+}
+
+instruction "micromips/daddi" {
+    architecture = "mips";
+    mnemonic = "daddi";
+    isa_mode = "micromips";
+    gp64 = true;
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "rs:gpr", "imm:s10"];
+    encoding = "010110 rt:5 rs:5 imm:10 011100";
+}
+
+instruction "micromips/ext" {
+    architecture = "mips";
+    mnemonic = "ext";
+    isa_mode = "micromips";
+    operands = ["rt:gpr", "rs:gpr", "pos:u5", "size:length5"];
+    constraints = ["pos >= 0", "pos <= 31", "pos+size <= 32"];
+    encoding = "000000 rt:5 rs:5 size-1:5 pos:5 101100";
+}
+
+instruction "micromips/ins" {
+    architecture = "mips";
+    mnemonic = "ins";
+    isa_mode = "micromips";
+    operands = ["rt:gpr", "rs:gpr", "pos:u5", "size:length5"];
+    constraints = ["pos >= 0", "pos <= 31", "pos+size <= 32"];
+    encoding = "000000 rt:5 rs:5 pos+size-1:5 pos:5 001100";
+}
+
+instruction "micromips/dext" {
+    architecture = "mips";
+    mnemonic = "dext";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rt:gpr", "rs:gpr", "pos:u5", "size:length5"];
+    constraints = ["pos >= 0", "pos <= 31", "pos+size <= 64", "size <= 32"];
+    encoding = "010110 rt:5 rs:5 size-1:5 pos:5 101100";
+}
+
+instruction "micromips/dextm" {
+    architecture = "mips";
+    mnemonic = "dextm";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rt:gpr", "rs:gpr", "pos:u5", "size:length6"];
+    constraints = ["pos >= 0", "pos <= 31", "pos+size <= 64", "size >= 33"];
+    encoding = "010110 rt:5 rs:5 size-33:5 pos:5 100100";
+}
+
+instruction "micromips/dextu" {
+    architecture = "mips";
+    mnemonic = "dextu";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rt:gpr", "rs:gpr", "pos:u6", "size:length5"];
+    constraints = ["pos >= 32", "pos <= 63", "pos+size <= 64"];
+    encoding = "010110 rt:5 rs:5 size-1:5 pos-32:5 010100";
+}
+
+instruction "micromips/dins" {
+    architecture = "mips";
+    mnemonic = "dins";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rt:gpr", "rs:gpr", "pos:u5", "size:length6"];
+    constraints = ["pos >= 0", "pos <= 31", "pos+size <= 32"];
+    encoding = "010110 rt:5 rs:5 pos+size-1:5 pos:5 001100";
+}
+
+instruction "micromips/dinsm" {
+    architecture = "mips";
+    mnemonic = "dinsm";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rt:gpr", "rs:gpr", "pos:u5", "size:length6"];
+    constraints = ["pos >= 0", "pos <= 31", "pos+size <= 64", "pos+size >= 33"];
+    encoding = "010110 rt:5 rs:5 pos+size-33:5 pos:5 000100";
+}
+
+instruction "micromips/dinsu" {
+    architecture = "mips";
+    mnemonic = "dinsu";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rt:gpr", "rs:gpr", "pos:u6", "size:length5"];
+    constraints = ["pos >= 32", "pos <= 63", "pos+size <= 64"];
+    encoding = "010110 rt:5 rs:5 pos+size-33:5 pos-32:5 110100";
+}
+
+instruction "micromips/lwxs" {
+    architecture = "mips";
+    mnemonic = "lwxs";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rd:gpr", "a:mem(gpr,index5)"];
+    encoding = "000000 a.offset:5 a.base:5 rd:5 00100011000";
+}
+
+instruction "micromips/mfhc0" {
+    architecture = "mips";
+    mnemonic = "mfhc0";
+    isa_mode = "micromips";
+    features = ["mips-release5", "mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "rs:cp0"];
+    privileged = true;
+    encoding = "000000 rt:5 rs:5 00000 00011 110100";
+}
+
+instruction "micromips/mfhc0/sel" {
+    architecture = "mips";
+    mnemonic = "mfhc0";
+    isa_mode = "micromips";
+    features = ["mips-release5", "mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "rs:cp0", "sel:u3"];
+    privileged = true;
+    encoding = "000000 rt:5 rs:5 00 sel:3 00011 110100";
+}
+
+instruction "micromips/mthc0" {
+    architecture = "mips";
+    mnemonic = "mthc0";
+    isa_mode = "micromips";
+    features = ["mips-release5", "mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "rs:cp0"];
+    privileged = true;
+    encoding = "000000 rt:5 rs:5 00000 01011 110100";
+}
+
+instruction "micromips/mthc0/sel" {
+    architecture = "mips";
+    mnemonic = "mthc0";
+    isa_mode = "micromips";
+    features = ["mips-release5", "mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "rs:cp0", "sel:u3"];
+    privileged = true;
+    encoding = "000000 rt:5 rs:5 00 sel:3 01011 110100";
+}
+
+instruction "micromips/mfc0" {
+    architecture = "mips";
+    mnemonic = "mfc0";
+    isa_mode = "micromips";
+    operands = ["rt:gpr", "rs:cp0"];
+    privileged = true;
+    encoding = "000000 rt:5 rs:5 00000 00011 111100";
+}
+
+instruction "micromips/mfc0/sel" {
+    architecture = "mips";
+    mnemonic = "mfc0";
+    isa_mode = "micromips";
+    operands = ["rt:gpr", "rs:cp0", "sel:u3"];
+    privileged = true;
+    encoding = "000000 rt:5 rs:5 00 sel:3 00011 111100";
+}
+
+instruction "micromips/mtc0" {
+    architecture = "mips";
+    mnemonic = "mtc0";
+    isa_mode = "micromips";
+    operands = ["rt:gpr", "rs:cp0"];
+    privileged = true;
+    encoding = "000000 rt:5 rs:5 00000 01011 111100";
+}
+
+instruction "micromips/mtc0/sel" {
+    architecture = "mips";
+    mnemonic = "mtc0";
+    isa_mode = "micromips";
+    operands = ["rt:gpr", "rs:cp0", "sel:u3"];
+    privileged = true;
+    encoding = "000000 rt:5 rs:5 00 sel:3 01011 111100";
+}
+
+instruction "micromips/dmfc0" {
+    architecture = "mips";
+    mnemonic = "dmfc0";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rt:gpr", "rs:cp0"];
+    privileged = true;
+    encoding = "010110 rt:5 rs:5 00000 00011 111100";
+}
+
+instruction "micromips/dmfc0/sel" {
+    architecture = "mips";
+    mnemonic = "dmfc0";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rt:gpr", "rs:cp0", "sel:u3"];
+    privileged = true;
+    encoding = "010110 rt:5 rs:5 00 sel:3 00011 111100";
+}
+
+instruction "micromips/dmtc0" {
+    architecture = "mips";
+    mnemonic = "dmtc0";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rt:gpr", "rs:cp0"];
+    privileged = true;
+    encoding = "010110 rt:5 rs:5 00000 01011 111100";
+}
+
+instruction "micromips/dmtc0/sel" {
+    architecture = "mips";
+    mnemonic = "dmtc0";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rt:gpr", "rs:cp0", "sel:u3"];
+    privileged = true;
+    encoding = "010110 rt:5 rs:5 00 sel:3 01011 111100";
+}
+
+instruction "micromips/di" {
+    architecture = "mips";
+    mnemonic = "di";
+    isa_mode = "micromips";
+    privileged = true;
+    encoding = "000000 0000000000 0100011101 111100";
+}
+
+instruction "micromips/di/gpr" {
+    architecture = "mips";
+    mnemonic = "di";
+    isa_mode = "micromips";
+    operands = ["rs:gpr"];
+    privileged = true;
+    encoding = "000000 00000 rs:5 0100011101 111100";
+}
+
+instruction "micromips/ei" {
+    architecture = "mips";
+    mnemonic = "ei";
+    isa_mode = "micromips";
+    privileged = true;
+    encoding = "000000 0000000000 0101011101 111100";
+}
+
+instruction "micromips/ei/gpr" {
+    architecture = "mips";
+    mnemonic = "ei";
+    isa_mode = "micromips";
+    operands = ["rs:gpr"];
+    privileged = true;
+    encoding = "000000 00000 rs:5 0101011101 111100";
+}
+
+instruction "micromips/rdpgpr" {
+    architecture = "mips";
+    mnemonic = "rdpgpr";
+    isa_mode = "micromips";
+    operands = ["rt:gpr", "rs:gpr"];
+    privileged = true;
+    encoding = "000000 rt:5 rs:5 1110000101 111100";
+}
+
+instruction "micromips/wrpgpr" {
+    architecture = "mips";
+    mnemonic = "wrpgpr";
+    isa_mode = "micromips";
+    operands = ["rt:gpr", "rs:gpr"];
+    privileged = true;
+    encoding = "000000 rt:5 rs:5 1111000101 111100";
+}
+
+instruction "micromips/tlbp" {
+    architecture = "mips";
+    mnemonic = "tlbp";
+    isa_mode = "micromips";
+    privileged = true;
+    encoding = "000000 0000000000 0000001101 111100";
+}
+
+instruction "micromips/tlbr" {
+    architecture = "mips";
+    mnemonic = "tlbr";
+    isa_mode = "micromips";
+    privileged = true;
+    encoding = "000000 0000000000 0001001101 111100";
+}
+
+instruction "micromips/tlbwi" {
+    architecture = "mips";
+    mnemonic = "tlbwi";
+    isa_mode = "micromips";
+    privileged = true;
+    encoding = "000000 0000000000 0010001101 111100";
+}
+
+instruction "micromips/tlbwr" {
+    architecture = "mips";
+    mnemonic = "tlbwr";
+    isa_mode = "micromips";
+    privileged = true;
+    encoding = "000000 0000000000 0011001101 111100";
+}
+
+instruction "micromips/eret" {
+    architecture = "mips";
+    mnemonic = "eret";
+    isa_mode = "micromips";
+    privileged = true;
+    encoding = "000000 0000000000 1111001101 111100";
+}
+
+instruction "micromips/deret" {
+    architecture = "mips";
+    mnemonic = "deret";
+    isa_mode = "micromips";
+    privileged = true;
+    encoding = "000000 0000000000 1110001101 111100";
+}
+
+instruction "micromips/wait" {
+    architecture = "mips";
+    mnemonic = "wait";
+    isa_mode = "micromips";
+    privileged = true;
+    encoding = "000000 0000000000 1001001101 111100";
+}
+
+instruction "micromips/wait/code" {
+    architecture = "mips";
+    mnemonic = "wait";
+    isa_mode = "micromips";
+    operands = ["code:u10"];
+    privileged = true;
+    encoding = "000000 code:10 1001001101 111100";
+}
+
+instruction "micromips/eretnc" {
+    architecture = "mips";
+    mnemonic = "eretnc";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    features = ["mips-release5"];
+    privileged = true;
+    encoding = "000000 0000000001 1111001101 111100";
+}
+
+instruction "micromips/lbe" {
+    architecture = "mips";
+    mnemonic = "lbe";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    features = ["mips-release5"];
+    operands = ["rt:gpr", "a:mem(gpr,s9)"];
+    privileged = true;
+    encoding = "011000 rt:5 a.base:5 0110 100 a.offset:9";
+}
+
+instruction "micromips/lbue" {
+    architecture = "mips";
+    mnemonic = "lbue";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    features = ["mips-release5"];
+    operands = ["rt:gpr", "a:mem(gpr,s9)"];
+    privileged = true;
+    encoding = "011000 rt:5 a.base:5 0110 000 a.offset:9";
+}
+
+instruction "micromips/lhe" {
+    architecture = "mips";
+    mnemonic = "lhe";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    features = ["mips-release5"];
+    operands = ["rt:gpr", "a:mem(gpr,s9)"];
+    privileged = true;
+    encoding = "011000 rt:5 a.base:5 0110 101 a.offset:9";
+}
+
+instruction "micromips/lhue" {
+    architecture = "mips";
+    mnemonic = "lhue";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    features = ["mips-release5"];
+    operands = ["rt:gpr", "a:mem(gpr,s9)"];
+    privileged = true;
+    encoding = "011000 rt:5 a.base:5 0110 001 a.offset:9";
+}
+
+instruction "micromips/lwe" {
+    architecture = "mips";
+    mnemonic = "lwe";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    features = ["mips-release5"];
+    operands = ["rt:gpr", "a:mem(gpr,s9)"];
+    privileged = true;
+    encoding = "011000 rt:5 a.base:5 0110 111 a.offset:9";
+}
+
+instruction "micromips/lle" {
+    architecture = "mips";
+    mnemonic = "lle";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    features = ["mips-release5"];
+    operands = ["rt:gpr", "a:mem(gpr,s9)"];
+    privileged = true;
+    encoding = "011000 rt:5 a.base:5 0110 110 a.offset:9";
+}
+
+instruction "micromips/lwle" {
+    architecture = "mips";
+    mnemonic = "lwle";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    features = ["mips-release5"];
+    operands = ["rt:gpr", "a:mem(gpr,s9)"];
+    privileged = true;
+    encoding = "011000 rt:5 a.base:5 0110 010 a.offset:9";
+}
+
+instruction "micromips/lwre" {
+    architecture = "mips";
+    mnemonic = "lwre";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    features = ["mips-release5"];
+    operands = ["rt:gpr", "a:mem(gpr,s9)"];
+    privileged = true;
+    encoding = "011000 rt:5 a.base:5 0110 011 a.offset:9";
+}
+
+instruction "micromips/sbe" {
+    architecture = "mips";
+    mnemonic = "sbe";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    features = ["mips-release5"];
+    operands = ["rt:gpr", "a:mem(gpr,s9)"];
+    privileged = true;
+    encoding = "011000 rt:5 a.base:5 1010 100 a.offset:9";
+}
+
+instruction "micromips/she" {
+    architecture = "mips";
+    mnemonic = "she";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    features = ["mips-release5"];
+    operands = ["rt:gpr", "a:mem(gpr,s9)"];
+    privileged = true;
+    encoding = "011000 rt:5 a.base:5 1010 101 a.offset:9";
+}
+
+instruction "micromips/swe" {
+    architecture = "mips";
+    mnemonic = "swe";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    features = ["mips-release5"];
+    operands = ["rt:gpr", "a:mem(gpr,s9)"];
+    privileged = true;
+    encoding = "011000 rt:5 a.base:5 1010 111 a.offset:9";
+}
+
+instruction "micromips/sce" {
+    architecture = "mips";
+    mnemonic = "sce";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    features = ["mips-release5"];
+    operands = ["rt:gpr", "a:mem(gpr,s9)"];
+    privileged = true;
+    encoding = "011000 rt:5 a.base:5 1010 110 a.offset:9";
+}
+
+instruction "micromips/swle" {
+    architecture = "mips";
+    mnemonic = "swle";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    features = ["mips-release5"];
+    operands = ["rt:gpr", "a:mem(gpr,s9)"];
+    privileged = true;
+    encoding = "011000 rt:5 a.base:5 1010 000 a.offset:9";
+}
+
+instruction "micromips/swre" {
+    architecture = "mips";
+    mnemonic = "swre";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    features = ["mips-release5"];
+    operands = ["rt:gpr", "a:mem(gpr,s9)"];
+    privileged = true;
+    encoding = "011000 rt:5 a.base:5 1010 001 a.offset:9";
+}
+
+instruction "micromips/prefe" {
+    architecture = "mips";
+    mnemonic = "prefe";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    features = ["mips-release5"];
+    operands = ["rt:u5", "a:mem(gpr,s9)"];
+    privileged = true;
+    encoding = "011000 rt:5 a.base:5 1010 010 a.offset:9";
+}
+
+instruction "micromips/cachee" {
+    architecture = "mips";
+    mnemonic = "cachee";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    features = ["mips-release5"];
+    operands = ["rt:u5", "a:mem(gpr,s9)"];
+    privileged = true;
+    encoding = "011000 rt:5 a.base:5 1010 011 a.offset:9";
+}
+
+instruction "micromips/lwc2" {
+    architecture = "mips";
+    mnemonic = "lwc2";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rt:cp2", "a:mem(gpr,s12)"];
+    encoding = "001000 rt:5 a.base:5 0000 a.offset:12";
+}
+
+instruction "micromips/swc2" {
+    architecture = "mips";
+    mnemonic = "swc2";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rt:cp2", "a:mem(gpr,s12)"];
+    encoding = "001000 rt:5 a.base:5 1000 a.offset:12";
+}
+
+instruction "micromips/ldc2" {
+    architecture = "mips";
+    mnemonic = "ldc2";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rt:cp2", "a:mem(gpr,s12)"];
+    encoding = "001000 rt:5 a.base:5 0010 a.offset:12";
+}
+
+instruction "micromips/sdc2" {
+    architecture = "mips";
+    mnemonic = "sdc2";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rt:cp2", "a:mem(gpr,s12)"];
+    encoding = "001000 rt:5 a.base:5 1010 a.offset:12";
+}
+
+instruction "micromips/mfc2" {
+    architecture = "mips";
+    mnemonic = "mfc2";
+    isa_mode = "micromips";
+    operands = ["rt:gpr", "impl:u5"];
+    encoding = "000000 rt:5 impl:5 0100110100 111100";
+}
+
+instruction "micromips/mfc2/cp2" {
+    architecture = "mips";
+    mnemonic = "mfc2";
+    isa_mode = "micromips";
+    operands = ["rt:gpr", "impl:cp2"];
+    encoding = "000000 rt:5 impl:5 0100110100 111100";
+}
+
+instruction "micromips/mtc2" {
+    architecture = "mips";
+    mnemonic = "mtc2";
+    isa_mode = "micromips";
+    operands = ["rt:gpr", "impl:u5"];
+    encoding = "000000 rt:5 impl:5 0101110100 111100";
+}
+
+instruction "micromips/mtc2/cp2" {
+    architecture = "mips";
+    mnemonic = "mtc2";
+    isa_mode = "micromips";
+    operands = ["rt:gpr", "impl:cp2"];
+    encoding = "000000 rt:5 impl:5 0101110100 111100";
+}
+
+instruction "micromips/mfhc2" {
+    architecture = "mips";
+    mnemonic = "mfhc2";
+    isa_mode = "micromips";
+    operands = ["rt:gpr", "impl:u5"];
+    encoding = "000000 rt:5 impl:5 1000110100 111100";
+}
+
+instruction "micromips/mfhc2/cp2" {
+    architecture = "mips";
+    mnemonic = "mfhc2";
+    isa_mode = "micromips";
+    operands = ["rt:gpr", "impl:cp2"];
+    encoding = "000000 rt:5 impl:5 1000110100 111100";
+}
+
+instruction "micromips/mthc2" {
+    architecture = "mips";
+    mnemonic = "mthc2";
+    isa_mode = "micromips";
+    operands = ["rt:gpr", "impl:u5"];
+    encoding = "000000 rt:5 impl:5 1001110100 111100";
+}
+
+instruction "micromips/mthc2/cp2" {
+    architecture = "mips";
+    mnemonic = "mthc2";
+    isa_mode = "micromips";
+    operands = ["rt:gpr", "impl:cp2"];
+    encoding = "000000 rt:5 impl:5 1001110100 111100";
+}
+
+instruction "micromips/cfc2" {
+    architecture = "mips";
+    mnemonic = "cfc2";
+    isa_mode = "micromips";
+    operands = ["rt:gpr", "impl:u5"];
+    encoding = "000000 rt:5 impl:5 1100110100 111100";
+}
+
+instruction "micromips/cfc2/cp2" {
+    architecture = "mips";
+    mnemonic = "cfc2";
+    isa_mode = "micromips";
+    operands = ["rt:gpr", "impl:cp2"];
+    encoding = "000000 rt:5 impl:5 1100110100 111100";
+}
+
+instruction "micromips/ctc2" {
+    architecture = "mips";
+    mnemonic = "ctc2";
+    isa_mode = "micromips";
+    operands = ["rt:gpr", "impl:u5"];
+    encoding = "000000 rt:5 impl:5 1101110100 111100";
+}
+
+instruction "micromips/ctc2/cp2" {
+    architecture = "mips";
+    mnemonic = "ctc2";
+    isa_mode = "micromips";
+    operands = ["rt:gpr", "impl:cp2"];
+    encoding = "000000 rt:5 impl:5 1101110100 111100";
+}
+
+instruction "micromips/dmfc2" {
+    architecture = "mips";
+    mnemonic = "dmfc2";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rt:gpr", "impl:u5"];
+    encoding = "000000 rt:5 impl:5 0110110100 111100";
+}
+
+instruction "micromips/dmfc2/cp2" {
+    architecture = "mips";
+    mnemonic = "dmfc2";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rt:gpr", "impl:cp2"];
+    encoding = "000000 rt:5 impl:5 0110110100 111100";
+}
+
+instruction "micromips/dmtc2" {
+    architecture = "mips";
+    mnemonic = "dmtc2";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rt:gpr", "impl:u5"];
+    encoding = "000000 rt:5 impl:5 0111110100 111100";
+}
+
+instruction "micromips/dmtc2/cp2" {
+    architecture = "mips";
+    mnemonic = "dmtc2";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rt:gpr", "impl:cp2"];
+    encoding = "000000 rt:5 impl:5 0111110100 111100";
+}
+
+instruction "micromips/cop2" {
+    architecture = "mips";
+    mnemonic = "cop2";
+    isa_mode = "micromips";
+    operands = ["func:u23"];
+    encoding = "000000 func:23 010";
+}
+
+instruction "micromips/bc1f" {
+    architecture = "mips";
+    mnemonic = "bc1f";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["target:branch16x2"];
+    control = "branch";
+    delay_slot_size = "either";
+    encoding = "010000 11100 00000 target:16";
+}
+
+instruction "micromips/bc1f/cc" {
+    architecture = "mips";
+    mnemonic = "bc1f";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "target:branch16x2"];
+    control = "branch";
+    delay_slot_size = "either";
+    encoding = "010000 11100 cc:3 00 target:16";
+}
+
+instruction "micromips/bc1t" {
+    architecture = "mips";
+    mnemonic = "bc1t";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["target:branch16x2"];
+    control = "branch";
+    delay_slot_size = "either";
+    encoding = "010000 11101 00000 target:16";
+}
+
+instruction "micromips/bc1t/cc" {
+    architecture = "mips";
+    mnemonic = "bc1t";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "target:branch16x2"];
+    control = "branch";
+    delay_slot_size = "either";
+    encoding = "010000 11101 cc:3 00 target:16";
+}
+
+instruction "micromips/bc2f" {
+    architecture = "mips";
+    mnemonic = "bc2f";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["target:branch16x2"];
+    control = "branch";
+    delay_slot_size = "either";
+    encoding = "010000 10100 00000 target:16";
+}
+
+instruction "micromips/bc2f/cc" {
+    architecture = "mips";
+    mnemonic = "bc2f";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "target:branch16x2"];
+    control = "branch";
+    delay_slot_size = "either";
+    encoding = "010000 10100 cc:3 00 target:16";
+}
+
+instruction "micromips/bc2t" {
+    architecture = "mips";
+    mnemonic = "bc2t";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["target:branch16x2"];
+    control = "branch";
+    delay_slot_size = "either";
+    encoding = "010000 10101 00000 target:16";
+}
+
+instruction "micromips/bc2t/cc" {
+    architecture = "mips";
+    mnemonic = "bc2t";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "target:branch16x2"];
+    control = "branch";
+    delay_slot_size = "either";
+    encoding = "010000 10101 cc:3 00 target:16";
+}
+
+instruction "micromips/jr.hb" {
+    architecture = "mips";
+    mnemonic = "jr.hb";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rs:gpr"];
+    control = "jump";
+    delay_slot_size = "either";
+    encoding = "000000 00000 rs:5 0001111100 111100";
+}
+
+# Floating point operations, MD00594 5.04 §§5.5 and 7.3.
+
+instruction "micromips/cfc1" {
+    architecture = "mips";
+    mnemonic = "cfc1";
+    isa_mode = "micromips";
+    operands = ["rt:gpr", "fs:cp1"];
+    encoding = "010101 rt:5 fs:5 00 01000000 111011";
+}
+
+instruction "micromips/ctc1" {
+    architecture = "mips";
+    mnemonic = "ctc1";
+    isa_mode = "micromips";
+    operands = ["rt:gpr", "fs:cp1"];
+    encoding = "010101 rt:5 fs:5 00 01100000 111011";
+}
+
+instruction "micromips/dmfc1" {
+    architecture = "mips";
+    mnemonic = "dmfc1";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rt:gpr", "fs:fpr64"];
+    encoding = "010101 rt:5 fs:5 00 10010000 111011";
+}
+
+instruction "micromips/dmtc1" {
+    architecture = "mips";
+    mnemonic = "dmtc1";
+    isa_mode = "micromips";
+    gp64 = true;
+    operands = ["rt:gpr", "fs:fpr64"];
+    encoding = "010101 rt:5 fs:5 00 10110000 111011";
+}
+
+instruction "micromips/floor.l.s" {
+    architecture = "mips";
+    mnemonic = "floor.l.s";
+    isa_mode = "micromips";
+    operands = ["ft:fpr64", "fs:fpr"];
+    encoding = "010101 ft:5 fs:5 00 00001100 111011";
+}
+
+instruction "micromips/floor.l.d" {
+    architecture = "mips";
+    mnemonic = "floor.l.d";
+    isa_mode = "micromips";
+    operands = ["ft:fpr64", "fs:fpr64"];
+    encoding = "010101 ft:5 fs:5 01 00001100 111011";
+}
+
+instruction "micromips/floor.w.s" {
+    architecture = "mips";
+    mnemonic = "floor.w.s";
+    isa_mode = "micromips";
+    operands = ["ft:fpr", "fs:fpr"];
+    encoding = "010101 ft:5 fs:5 00 00101100 111011";
+}
+
+instruction "micromips/floor.w.d" {
+    architecture = "mips";
+    mnemonic = "floor.w.d";
+    isa_mode = "micromips";
+    operands = ["ft:fpr", "fs:fpr64"];
+    encoding = "010101 ft:5 fs:5 01 00101100 111011";
+}
+
+instruction "micromips/ceil.l.s" {
+    architecture = "mips";
+    mnemonic = "ceil.l.s";
+    isa_mode = "micromips";
+    operands = ["ft:fpr64", "fs:fpr"];
+    encoding = "010101 ft:5 fs:5 00 01001100 111011";
+}
+
+instruction "micromips/ceil.l.d" {
+    architecture = "mips";
+    mnemonic = "ceil.l.d";
+    isa_mode = "micromips";
+    operands = ["ft:fpr64", "fs:fpr64"];
+    encoding = "010101 ft:5 fs:5 01 01001100 111011";
+}
+
+instruction "micromips/ceil.w.s" {
+    architecture = "mips";
+    mnemonic = "ceil.w.s";
+    isa_mode = "micromips";
+    operands = ["ft:fpr", "fs:fpr"];
+    encoding = "010101 ft:5 fs:5 00 01101100 111011";
+}
+
+instruction "micromips/ceil.w.d" {
+    architecture = "mips";
+    mnemonic = "ceil.w.d";
+    isa_mode = "micromips";
+    operands = ["ft:fpr", "fs:fpr64"];
+    encoding = "010101 ft:5 fs:5 01 01101100 111011";
+}
+
+instruction "micromips/round.l.s" {
+    architecture = "mips";
+    mnemonic = "round.l.s";
+    isa_mode = "micromips";
+    operands = ["ft:fpr64", "fs:fpr"];
+    encoding = "010101 ft:5 fs:5 00 11001100 111011";
+}
+
+instruction "micromips/round.l.d" {
+    architecture = "mips";
+    mnemonic = "round.l.d";
+    isa_mode = "micromips";
+    operands = ["ft:fpr64", "fs:fpr64"];
+    encoding = "010101 ft:5 fs:5 01 11001100 111011";
+}
+
+instruction "micromips/round.w.s" {
+    architecture = "mips";
+    mnemonic = "round.w.s";
+    isa_mode = "micromips";
+    operands = ["ft:fpr", "fs:fpr"];
+    encoding = "010101 ft:5 fs:5 00 11101100 111011";
+}
+
+instruction "micromips/round.w.d" {
+    architecture = "mips";
+    mnemonic = "round.w.d";
+    isa_mode = "micromips";
+    operands = ["ft:fpr", "fs:fpr64"];
+    encoding = "010101 ft:5 fs:5 01 11101100 111011";
+}
+
+instruction "micromips/recip.s" {
+    architecture = "mips";
+    mnemonic = "recip.s";
+    isa_mode = "micromips";
+    operands = ["ft:fpr", "fs:fpr"];
+    encoding = "010101 ft:5 fs:5 00 01001000 111011";
+}
+
+instruction "micromips/recip.d" {
+    architecture = "mips";
+    mnemonic = "recip.d";
+    isa_mode = "micromips";
+    operands = ["ft:fpr64", "fs:fpr64"];
+    encoding = "010101 ft:5 fs:5 01 01001000 111011";
+}
+
+instruction "micromips/rsqrt.s" {
+    architecture = "mips";
+    mnemonic = "rsqrt.s";
+    isa_mode = "micromips";
+    operands = ["ft:fpr", "fs:fpr"];
+    encoding = "010101 ft:5 fs:5 00 00001000 111011";
+}
+
+instruction "micromips/rsqrt.d" {
+    architecture = "mips";
+    mnemonic = "rsqrt.d";
+    isa_mode = "micromips";
+    operands = ["ft:fpr64", "fs:fpr64"];
+    encoding = "010101 ft:5 fs:5 01 00001000 111011";
+}
+
+instruction "micromips/cvt.d.s" {
+    architecture = "mips";
+    mnemonic = "cvt.d.s";
+    isa_mode = "micromips";
+    operands = ["ft:fpr64", "fs:fpr"];
+    encoding = "010101 ft:5 fs:5 0 00 1001101 111011";
+}
+
+instruction "micromips/cvt.d.w" {
+    architecture = "mips";
+    mnemonic = "cvt.d.w";
+    isa_mode = "micromips";
+    operands = ["ft:fpr64", "fs:fpr"];
+    encoding = "010101 ft:5 fs:5 0 01 1001101 111011";
+}
+
+instruction "micromips/cvt.d.l" {
+    architecture = "mips";
+    mnemonic = "cvt.d.l";
+    isa_mode = "micromips";
+    operands = ["ft:fpr64", "fs:fpr64"];
+    encoding = "010101 ft:5 fs:5 0 10 1001101 111011";
+}
+
+instruction "micromips/cvt.s.d" {
+    architecture = "mips";
+    mnemonic = "cvt.s.d";
+    isa_mode = "micromips";
+    operands = ["ft:fpr", "fs:fpr64"];
+    encoding = "010101 ft:5 fs:5 0 00 1101101 111011";
+}
+
+instruction "micromips/cvt.s.w" {
+    architecture = "mips";
+    mnemonic = "cvt.s.w";
+    isa_mode = "micromips";
+    operands = ["ft:fpr", "fs:fpr"];
+    encoding = "010101 ft:5 fs:5 0 01 1101101 111011";
+}
+
+instruction "micromips/cvt.s.l" {
+    architecture = "mips";
+    mnemonic = "cvt.s.l";
+    isa_mode = "micromips";
+    operands = ["ft:fpr", "fs:fpr64"];
+    encoding = "010101 ft:5 fs:5 0 10 1101101 111011";
+}
+
+instruction "micromips/lwxc1" {
+    architecture = "mips";
+    mnemonic = "lwxc1";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["ft:fpr", "a:mem(gpr,index5)"];
+    encoding = "010101 a.offset:5 a.base:5 ft:5 00 001001000";
+}
+
+instruction "micromips/swxc1" {
+    architecture = "mips";
+    mnemonic = "swxc1";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["ft:fpr", "a:mem(gpr,index5)"];
+    encoding = "010101 a.offset:5 a.base:5 ft:5 00 010001000";
+}
+
+instruction "micromips/ldxc1" {
+    architecture = "mips";
+    mnemonic = "ldxc1";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["ft:fpr64", "a:mem(gpr,index5)"];
+    encoding = "010101 a.offset:5 a.base:5 ft:5 00 011001000";
+}
+
+instruction "micromips/sdxc1" {
+    architecture = "mips";
+    mnemonic = "sdxc1";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["ft:fpr64", "a:mem(gpr,index5)"];
+    encoding = "010101 a.offset:5 a.base:5 ft:5 00 100001000";
+}
+
+instruction "micromips/luxc1" {
+    architecture = "mips";
+    mnemonic = "luxc1";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["ft:fpr64", "a:mem(gpr,index5)"];
+    encoding = "010101 a.offset:5 a.base:5 ft:5 00 101001000";
+}
+
+instruction "micromips/suxc1" {
+    architecture = "mips";
+    mnemonic = "suxc1";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["ft:fpr64", "a:mem(gpr,index5)"];
+    encoding = "010101 a.offset:5 a.base:5 ft:5 00 110001000";
+}
+
+instruction "micromips/prefx" {
+    architecture = "mips";
+    mnemonic = "prefx";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["ft:u5", "a:mem(gpr,index5)"];
+    encoding = "010101 a.offset:5 a.base:5 ft:5 00 110100000";
+}
+
+instruction "micromips/madd.s" {
+    architecture = "mips";
+    mnemonic = "madd.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fr:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 fr:5 000001";
+}
+
+instruction "micromips/madd.d" {
+    architecture = "mips";
+    mnemonic = "madd.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fr:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 fr:5 001001";
+}
+
+instruction "micromips/madd.ps" {
+    architecture = "mips";
+    mnemonic = "madd.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fr:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 fr:5 010001";
+}
+
+instruction "micromips/msub.s" {
+    architecture = "mips";
+    mnemonic = "msub.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fr:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 fr:5 100001";
+}
+
+instruction "micromips/msub.d" {
+    architecture = "mips";
+    mnemonic = "msub.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fr:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 fr:5 101001";
+}
+
+instruction "micromips/msub.ps" {
+    architecture = "mips";
+    mnemonic = "msub.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fr:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 fr:5 110001";
+}
+
+instruction "micromips/nmadd.s" {
+    architecture = "mips";
+    mnemonic = "nmadd.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fr:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 fr:5 000010";
+}
+
+instruction "micromips/nmadd.d" {
+    architecture = "mips";
+    mnemonic = "nmadd.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fr:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 fr:5 001010";
+}
+
+instruction "micromips/nmadd.ps" {
+    architecture = "mips";
+    mnemonic = "nmadd.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fr:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 fr:5 010010";
+}
+
+instruction "micromips/nmsub.s" {
+    architecture = "mips";
+    mnemonic = "nmsub.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fr:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 fr:5 100010";
+}
+
+instruction "micromips/nmsub.d" {
+    architecture = "mips";
+    mnemonic = "nmsub.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fr:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 fr:5 101010";
+}
+
+instruction "micromips/nmsub.ps" {
+    architecture = "mips";
+    mnemonic = "nmsub.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fr:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 fr:5 110010";
+}
+
+instruction "micromips/movf" {
+    architecture = "mips";
+    mnemonic = "movf";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "rs:gpr", "cc:fcc"];
+    encoding = "010101 rt:5 rs:5 cc:3 0000101 111011";
+}
+
+instruction "micromips/movt" {
+    architecture = "mips";
+    mnemonic = "movt";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "rs:gpr", "cc:fcc"];
+    encoding = "010101 rt:5 rs:5 cc:3 0100101 111011";
+}
+
+instruction "micromips/movf.s" {
+    architecture = "mips";
+    mnemonic = "movf.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["ft:fpr", "fs:fpr", "cc:fcc"];
+    encoding = "010101 ft:5 fs:5 cc:3 00 00 000100000";
+}
+
+instruction "micromips/movt.s" {
+    architecture = "mips";
+    mnemonic = "movt.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["ft:fpr", "fs:fpr", "cc:fcc"];
+    encoding = "010101 ft:5 fs:5 cc:3 00 00 001100000";
+}
+
+instruction "micromips/movn.s" {
+    architecture = "mips";
+    mnemonic = "movn.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "rt:gpr"];
+    encoding = "010101 rt:5 fs:5 fd:5 0 00 00111000";
+}
+
+instruction "micromips/movz.s" {
+    architecture = "mips";
+    mnemonic = "movz.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "rt:gpr"];
+    encoding = "010101 rt:5 fs:5 fd:5 0 00 01111000";
+}
+
+instruction "micromips/c.f.s" {
+    architecture = "mips";
+    mnemonic = "c.f.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 000 0 00 0000 111100";
+}
+
+instruction "micromips/c.f.s/cc" {
+    architecture = "mips";
+    mnemonic = "c.f.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 00 0000 111100";
+}
+
+instruction "micromips/c.un.s" {
+    architecture = "mips";
+    mnemonic = "c.un.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 000 0 00 0001 111100";
+}
+
+instruction "micromips/c.un.s/cc" {
+    architecture = "mips";
+    mnemonic = "c.un.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 00 0001 111100";
+}
+
+instruction "micromips/c.eq.s" {
+    architecture = "mips";
+    mnemonic = "c.eq.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 000 0 00 0010 111100";
+}
+
+instruction "micromips/c.eq.s/cc" {
+    architecture = "mips";
+    mnemonic = "c.eq.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 00 0010 111100";
+}
+
+instruction "micromips/c.ueq.s" {
+    architecture = "mips";
+    mnemonic = "c.ueq.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 000 0 00 0011 111100";
+}
+
+instruction "micromips/c.ueq.s/cc" {
+    architecture = "mips";
+    mnemonic = "c.ueq.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 00 0011 111100";
+}
+
+instruction "micromips/c.olt.s" {
+    architecture = "mips";
+    mnemonic = "c.olt.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 000 0 00 0100 111100";
+}
+
+instruction "micromips/c.olt.s/cc" {
+    architecture = "mips";
+    mnemonic = "c.olt.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 00 0100 111100";
+}
+
+instruction "micromips/c.ult.s" {
+    architecture = "mips";
+    mnemonic = "c.ult.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 000 0 00 0101 111100";
+}
+
+instruction "micromips/c.ult.s/cc" {
+    architecture = "mips";
+    mnemonic = "c.ult.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 00 0101 111100";
+}
+
+instruction "micromips/c.ole.s" {
+    architecture = "mips";
+    mnemonic = "c.ole.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 000 0 00 0110 111100";
+}
+
+instruction "micromips/c.ole.s/cc" {
+    architecture = "mips";
+    mnemonic = "c.ole.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 00 0110 111100";
+}
+
+instruction "micromips/c.ule.s" {
+    architecture = "mips";
+    mnemonic = "c.ule.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 000 0 00 0111 111100";
+}
+
+instruction "micromips/c.ule.s/cc" {
+    architecture = "mips";
+    mnemonic = "c.ule.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 00 0111 111100";
+}
+
+instruction "micromips/c.sf.s" {
+    architecture = "mips";
+    mnemonic = "c.sf.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 000 0 00 1000 111100";
+}
+
+instruction "micromips/c.sf.s/cc" {
+    architecture = "mips";
+    mnemonic = "c.sf.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 00 1000 111100";
+}
+
+instruction "micromips/c.ngle.s" {
+    architecture = "mips";
+    mnemonic = "c.ngle.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 000 0 00 1001 111100";
+}
+
+instruction "micromips/c.ngle.s/cc" {
+    architecture = "mips";
+    mnemonic = "c.ngle.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 00 1001 111100";
+}
+
+instruction "micromips/c.seq.s" {
+    architecture = "mips";
+    mnemonic = "c.seq.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 000 0 00 1010 111100";
+}
+
+instruction "micromips/c.seq.s/cc" {
+    architecture = "mips";
+    mnemonic = "c.seq.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 00 1010 111100";
+}
+
+instruction "micromips/c.ngl.s" {
+    architecture = "mips";
+    mnemonic = "c.ngl.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 000 0 00 1011 111100";
+}
+
+instruction "micromips/c.ngl.s/cc" {
+    architecture = "mips";
+    mnemonic = "c.ngl.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 00 1011 111100";
+}
+
+instruction "micromips/c.lt.s" {
+    architecture = "mips";
+    mnemonic = "c.lt.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 000 0 00 1100 111100";
+}
+
+instruction "micromips/c.lt.s/cc" {
+    architecture = "mips";
+    mnemonic = "c.lt.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 00 1100 111100";
+}
+
+instruction "micromips/c.nge.s" {
+    architecture = "mips";
+    mnemonic = "c.nge.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 000 0 00 1101 111100";
+}
+
+instruction "micromips/c.nge.s/cc" {
+    architecture = "mips";
+    mnemonic = "c.nge.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 00 1101 111100";
+}
+
+instruction "micromips/c.le.s" {
+    architecture = "mips";
+    mnemonic = "c.le.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 000 0 00 1110 111100";
+}
+
+instruction "micromips/c.le.s/cc" {
+    architecture = "mips";
+    mnemonic = "c.le.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 00 1110 111100";
+}
+
+instruction "micromips/c.ngt.s" {
+    architecture = "mips";
+    mnemonic = "c.ngt.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 000 0 00 1111 111100";
+}
+
+instruction "micromips/c.ngt.s/cc" {
+    architecture = "mips";
+    mnemonic = "c.ngt.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 00 1111 111100";
+}
+
+instruction "micromips/movf.d" {
+    architecture = "mips";
+    mnemonic = "movf.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["ft:fpr64", "fs:fpr64", "cc:fcc"];
+    encoding = "010101 ft:5 fs:5 cc:3 00 01 000100000";
+}
+
+instruction "micromips/movt.d" {
+    architecture = "mips";
+    mnemonic = "movt.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["ft:fpr64", "fs:fpr64", "cc:fcc"];
+    encoding = "010101 ft:5 fs:5 cc:3 00 01 001100000";
+}
+
+instruction "micromips/movn.d" {
+    architecture = "mips";
+    mnemonic = "movn.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "rt:gpr"];
+    encoding = "010101 rt:5 fs:5 fd:5 0 01 00111000";
+}
+
+instruction "micromips/movz.d" {
+    architecture = "mips";
+    mnemonic = "movz.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "rt:gpr"];
+    encoding = "010101 rt:5 fs:5 fd:5 0 01 01111000";
+}
+
+instruction "micromips/c.f.d" {
+    architecture = "mips";
+    mnemonic = "c.f.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 01 0000 111100";
+}
+
+instruction "micromips/c.f.d/cc" {
+    architecture = "mips";
+    mnemonic = "c.f.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 01 0000 111100";
+}
+
+instruction "micromips/c.un.d" {
+    architecture = "mips";
+    mnemonic = "c.un.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 01 0001 111100";
+}
+
+instruction "micromips/c.un.d/cc" {
+    architecture = "mips";
+    mnemonic = "c.un.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 01 0001 111100";
+}
+
+instruction "micromips/c.eq.d" {
+    architecture = "mips";
+    mnemonic = "c.eq.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 01 0010 111100";
+}
+
+instruction "micromips/c.eq.d/cc" {
+    architecture = "mips";
+    mnemonic = "c.eq.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 01 0010 111100";
+}
+
+instruction "micromips/c.ueq.d" {
+    architecture = "mips";
+    mnemonic = "c.ueq.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 01 0011 111100";
+}
+
+instruction "micromips/c.ueq.d/cc" {
+    architecture = "mips";
+    mnemonic = "c.ueq.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 01 0011 111100";
+}
+
+instruction "micromips/c.olt.d" {
+    architecture = "mips";
+    mnemonic = "c.olt.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 01 0100 111100";
+}
+
+instruction "micromips/c.olt.d/cc" {
+    architecture = "mips";
+    mnemonic = "c.olt.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 01 0100 111100";
+}
+
+instruction "micromips/c.ult.d" {
+    architecture = "mips";
+    mnemonic = "c.ult.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 01 0101 111100";
+}
+
+instruction "micromips/c.ult.d/cc" {
+    architecture = "mips";
+    mnemonic = "c.ult.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 01 0101 111100";
+}
+
+instruction "micromips/c.ole.d" {
+    architecture = "mips";
+    mnemonic = "c.ole.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 01 0110 111100";
+}
+
+instruction "micromips/c.ole.d/cc" {
+    architecture = "mips";
+    mnemonic = "c.ole.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 01 0110 111100";
+}
+
+instruction "micromips/c.ule.d" {
+    architecture = "mips";
+    mnemonic = "c.ule.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 01 0111 111100";
+}
+
+instruction "micromips/c.ule.d/cc" {
+    architecture = "mips";
+    mnemonic = "c.ule.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 01 0111 111100";
+}
+
+instruction "micromips/c.sf.d" {
+    architecture = "mips";
+    mnemonic = "c.sf.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 01 1000 111100";
+}
+
+instruction "micromips/c.sf.d/cc" {
+    architecture = "mips";
+    mnemonic = "c.sf.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 01 1000 111100";
+}
+
+instruction "micromips/c.ngle.d" {
+    architecture = "mips";
+    mnemonic = "c.ngle.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 01 1001 111100";
+}
+
+instruction "micromips/c.ngle.d/cc" {
+    architecture = "mips";
+    mnemonic = "c.ngle.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 01 1001 111100";
+}
+
+instruction "micromips/c.seq.d" {
+    architecture = "mips";
+    mnemonic = "c.seq.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 01 1010 111100";
+}
+
+instruction "micromips/c.seq.d/cc" {
+    architecture = "mips";
+    mnemonic = "c.seq.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 01 1010 111100";
+}
+
+instruction "micromips/c.ngl.d" {
+    architecture = "mips";
+    mnemonic = "c.ngl.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 01 1011 111100";
+}
+
+instruction "micromips/c.ngl.d/cc" {
+    architecture = "mips";
+    mnemonic = "c.ngl.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 01 1011 111100";
+}
+
+instruction "micromips/c.lt.d" {
+    architecture = "mips";
+    mnemonic = "c.lt.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 01 1100 111100";
+}
+
+instruction "micromips/c.lt.d/cc" {
+    architecture = "mips";
+    mnemonic = "c.lt.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 01 1100 111100";
+}
+
+instruction "micromips/c.nge.d" {
+    architecture = "mips";
+    mnemonic = "c.nge.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 01 1101 111100";
+}
+
+instruction "micromips/c.nge.d/cc" {
+    architecture = "mips";
+    mnemonic = "c.nge.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 01 1101 111100";
+}
+
+instruction "micromips/c.le.d" {
+    architecture = "mips";
+    mnemonic = "c.le.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 01 1110 111100";
+}
+
+instruction "micromips/c.le.d/cc" {
+    architecture = "mips";
+    mnemonic = "c.le.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 01 1110 111100";
+}
+
+instruction "micromips/c.ngt.d" {
+    architecture = "mips";
+    mnemonic = "c.ngt.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 01 1111 111100";
+}
+
+instruction "micromips/c.ngt.d/cc" {
+    architecture = "mips";
+    mnemonic = "c.ngt.d";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 01 1111 111100";
+}
+
+instruction "micromips/movf.ps" {
+    architecture = "mips";
+    mnemonic = "movf.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["ft:fpr64", "fs:fpr64", "cc:fcc"];
+    encoding = "010101 ft:5 fs:5 cc:3 00 10 000100000";
+}
+
+instruction "micromips/movt.ps" {
+    architecture = "mips";
+    mnemonic = "movt.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["ft:fpr64", "fs:fpr64", "cc:fcc"];
+    encoding = "010101 ft:5 fs:5 cc:3 00 10 001100000";
+}
+
+instruction "micromips/movn.ps" {
+    architecture = "mips";
+    mnemonic = "movn.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "rt:gpr"];
+    encoding = "010101 rt:5 fs:5 fd:5 0 10 00111000";
+}
+
+instruction "micromips/movz.ps" {
+    architecture = "mips";
+    mnemonic = "movz.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "rt:gpr"];
+    encoding = "010101 rt:5 fs:5 fd:5 0 10 01111000";
+}
+
+instruction "micromips/c.f.ps" {
+    architecture = "mips";
+    mnemonic = "c.f.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 10 0000 111100";
+}
+
+instruction "micromips/c.f.ps/cc" {
+    architecture = "mips";
+    mnemonic = "c.f.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 10 0000 111100";
+}
+
+instruction "micromips/c.un.ps" {
+    architecture = "mips";
+    mnemonic = "c.un.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 10 0001 111100";
+}
+
+instruction "micromips/c.un.ps/cc" {
+    architecture = "mips";
+    mnemonic = "c.un.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 10 0001 111100";
+}
+
+instruction "micromips/c.eq.ps" {
+    architecture = "mips";
+    mnemonic = "c.eq.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 10 0010 111100";
+}
+
+instruction "micromips/c.eq.ps/cc" {
+    architecture = "mips";
+    mnemonic = "c.eq.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 10 0010 111100";
+}
+
+instruction "micromips/c.ueq.ps" {
+    architecture = "mips";
+    mnemonic = "c.ueq.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 10 0011 111100";
+}
+
+instruction "micromips/c.ueq.ps/cc" {
+    architecture = "mips";
+    mnemonic = "c.ueq.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 10 0011 111100";
+}
+
+instruction "micromips/c.olt.ps" {
+    architecture = "mips";
+    mnemonic = "c.olt.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 10 0100 111100";
+}
+
+instruction "micromips/c.olt.ps/cc" {
+    architecture = "mips";
+    mnemonic = "c.olt.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 10 0100 111100";
+}
+
+instruction "micromips/c.ult.ps" {
+    architecture = "mips";
+    mnemonic = "c.ult.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 10 0101 111100";
+}
+
+instruction "micromips/c.ult.ps/cc" {
+    architecture = "mips";
+    mnemonic = "c.ult.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 10 0101 111100";
+}
+
+instruction "micromips/c.ole.ps" {
+    architecture = "mips";
+    mnemonic = "c.ole.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 10 0110 111100";
+}
+
+instruction "micromips/c.ole.ps/cc" {
+    architecture = "mips";
+    mnemonic = "c.ole.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 10 0110 111100";
+}
+
+instruction "micromips/c.ule.ps" {
+    architecture = "mips";
+    mnemonic = "c.ule.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 10 0111 111100";
+}
+
+instruction "micromips/c.ule.ps/cc" {
+    architecture = "mips";
+    mnemonic = "c.ule.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 10 0111 111100";
+}
+
+instruction "micromips/c.sf.ps" {
+    architecture = "mips";
+    mnemonic = "c.sf.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 10 1000 111100";
+}
+
+instruction "micromips/c.sf.ps/cc" {
+    architecture = "mips";
+    mnemonic = "c.sf.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 10 1000 111100";
+}
+
+instruction "micromips/c.ngle.ps" {
+    architecture = "mips";
+    mnemonic = "c.ngle.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 10 1001 111100";
+}
+
+instruction "micromips/c.ngle.ps/cc" {
+    architecture = "mips";
+    mnemonic = "c.ngle.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 10 1001 111100";
+}
+
+instruction "micromips/c.seq.ps" {
+    architecture = "mips";
+    mnemonic = "c.seq.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 10 1010 111100";
+}
+
+instruction "micromips/c.seq.ps/cc" {
+    architecture = "mips";
+    mnemonic = "c.seq.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 10 1010 111100";
+}
+
+instruction "micromips/c.ngl.ps" {
+    architecture = "mips";
+    mnemonic = "c.ngl.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 10 1011 111100";
+}
+
+instruction "micromips/c.ngl.ps/cc" {
+    architecture = "mips";
+    mnemonic = "c.ngl.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 10 1011 111100";
+}
+
+instruction "micromips/c.lt.ps" {
+    architecture = "mips";
+    mnemonic = "c.lt.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 10 1100 111100";
+}
+
+instruction "micromips/c.lt.ps/cc" {
+    architecture = "mips";
+    mnemonic = "c.lt.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 10 1100 111100";
+}
+
+instruction "micromips/c.nge.ps" {
+    architecture = "mips";
+    mnemonic = "c.nge.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 10 1101 111100";
+}
+
+instruction "micromips/c.nge.ps/cc" {
+    architecture = "mips";
+    mnemonic = "c.nge.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 10 1101 111100";
+}
+
+instruction "micromips/c.le.ps" {
+    architecture = "mips";
+    mnemonic = "c.le.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 10 1110 111100";
+}
+
+instruction "micromips/c.le.ps/cc" {
+    architecture = "mips";
+    mnemonic = "c.le.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 10 1110 111100";
+}
+
+instruction "micromips/c.ngt.ps" {
+    architecture = "mips";
+    mnemonic = "c.ngt.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 000 0 10 1111 111100";
+}
+
+instruction "micromips/c.ngt.ps/cc" {
+    architecture = "mips";
+    mnemonic = "c.ngt.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["cc:fcc", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 cc:3 0 10 1111 111100";
+}
+
+instruction "micromips/add.ps" {
+    architecture = "mips";
+    mnemonic = "add.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 01000110000";
+}
+
+instruction "micromips/sub.ps" {
+    architecture = "mips";
+    mnemonic = "sub.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 01001110000";
+}
+
+instruction "micromips/mul.ps" {
+    architecture = "mips";
+    mnemonic = "mul.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 01010110000";
+}
+
+instruction "micromips/pll.ps" {
+    architecture = "mips";
+    mnemonic = "pll.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 00010000000";
+}
+
+instruction "micromips/plu.ps" {
+    architecture = "mips";
+    mnemonic = "plu.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 00011000000";
+}
+
+instruction "micromips/pul.ps" {
+    architecture = "mips";
+    mnemonic = "pul.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 00100000000";
+}
+
+instruction "micromips/puu.ps" {
+    architecture = "mips";
+    mnemonic = "puu.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 00101000000";
+}
+
+instruction "micromips/abs.ps" {
+    architecture = "mips";
+    mnemonic = "abs.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["ft:fpr64", "fs:fpr64"];
+    encoding = "010101 ft:5 fs:5 0 10 0001101 111011";
+}
+
+instruction "micromips/mov.ps" {
+    architecture = "mips";
+    mnemonic = "mov.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["ft:fpr64", "fs:fpr64"];
+    encoding = "010101 ft:5 fs:5 0 10 0000001 111011";
+}
+
+instruction "micromips/neg.ps" {
+    architecture = "mips";
+    mnemonic = "neg.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["ft:fpr64", "fs:fpr64"];
+    encoding = "010101 ft:5 fs:5 0 10 0101101 111011";
+}
+
+instruction "micromips/cvt.s.pl" {
+    architecture = "mips";
+    mnemonic = "cvt.s.pl";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["ft:fpr", "fs:fpr64"];
+    encoding = "010101 ft:5 fs:5 00 10000100 111011";
+}
+
+instruction "micromips/cvt.s.pu" {
+    architecture = "mips";
+    mnemonic = "cvt.s.pu";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["ft:fpr", "fs:fpr64"];
+    encoding = "010101 ft:5 fs:5 00 10100100 111011";
+}
+
+instruction "micromips/cvt.ps.s" {
+    architecture = "mips";
+    mnemonic = "cvt.ps.s";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 00110000000";
+}
+
+instruction "micromips/alnv.ps" {
+    architecture = "mips";
+    mnemonic = "alnv.ps";
+    isa_mode = "micromips";
+    excludes = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64", "rs:gpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 rs:5 011001";
+}
+
+# MD00582 6.04 chapter 5 and MD00594 6.05 chapter 5.
+
+instruction "micromips-r6/mul" {
+    architecture = "mips";
+    mnemonic = "mul";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 00000011000";
+}
+
+instruction "micromips-r6/muh" {
+    architecture = "mips";
+    mnemonic = "muh";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 00001011000";
+}
+
+instruction "micromips-r6/mulu" {
+    architecture = "mips";
+    mnemonic = "mulu";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 00010011000";
+}
+
+instruction "micromips-r6/muhu" {
+    architecture = "mips";
+    mnemonic = "muhu";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 00011011000";
+}
+
+instruction "micromips-r6/div" {
+    architecture = "mips";
+    mnemonic = "div";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 00100011000";
+}
+
+instruction "micromips-r6/mod" {
+    architecture = "mips";
+    mnemonic = "mod";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 00101011000";
+}
+
+instruction "micromips-r6/divu" {
+    architecture = "mips";
+    mnemonic = "divu";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 00110011000";
+}
+
+instruction "micromips-r6/modu" {
+    architecture = "mips";
+    mnemonic = "modu";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 00111011000";
+}
+
+instruction "micromips-r6/dmul" {
+    architecture = "mips";
+    mnemonic = "dmul";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "010110 rt:5 rs:5 rd:5 00000011000";
+}
+
+instruction "micromips-r6/dmuh" {
+    architecture = "mips";
+    mnemonic = "dmuh";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "010110 rt:5 rs:5 rd:5 00001011000";
+}
+
+instruction "micromips-r6/dmulu" {
+    architecture = "mips";
+    mnemonic = "dmulu";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "010110 rt:5 rs:5 rd:5 00010011000";
+}
+
+instruction "micromips-r6/dmuhu" {
+    architecture = "mips";
+    mnemonic = "dmuhu";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "010110 rt:5 rs:5 rd:5 00011011000";
+}
+
+instruction "micromips-r6/ddiv" {
+    architecture = "mips";
+    mnemonic = "ddiv";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "010110 rt:5 rs:5 rd:5 00100011000";
+}
+
+instruction "micromips-r6/dmod" {
+    architecture = "mips";
+    mnemonic = "dmod";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "010110 rt:5 rs:5 rd:5 00101011000";
+}
+
+instruction "micromips-r6/ddivu" {
+    architecture = "mips";
+    mnemonic = "ddivu";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "010110 rt:5 rs:5 rd:5 00110011000";
+}
+
+instruction "micromips-r6/dmodu" {
+    architecture = "mips";
+    mnemonic = "dmodu";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "010110 rt:5 rs:5 rd:5 00111011000";
+}
+
+instruction "micromips-r6/align" {
+    architecture = "mips";
+    mnemonic = "align";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr", "sa:u2"];
+    encoding = "000000 rt:5 rs:5 rd:5 sa:2 000011111";
+}
+
+instruction "micromips-r6/dalign" {
+    architecture = "mips";
+    mnemonic = "dalign";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr", "sa:u3"];
+    encoding = "010110 rt:5 rs:5 rd:5 sa:3 00011100";
+}
+
+instruction "micromips-r6/lsa" {
+    architecture = "mips";
+    mnemonic = "lsa";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr", "sa:onebased2"];
+    encoding = "000000 rt:5 rs:5 rd:5 sa:2 000001111";
+}
+
+instruction "micromips-r6/dlsa" {
+    architecture = "mips";
+    mnemonic = "dlsa";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr", "sa:onebased2"];
+    encoding = "010110 rt:5 rs:5 rd:5 sa:2 100000100";
+}
+
+instruction "micromips-r6/bitswap" {
+    architecture = "mips";
+    mnemonic = "bitswap";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rd:gpr", "rs:gpr"];
+    encoding = "000000 rs:5 rd:5 0000101100 111100";
+}
+
+instruction "micromips-r6/dbitswap" {
+    architecture = "mips";
+    mnemonic = "dbitswap";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rd:gpr", "rs:gpr"];
+    encoding = "010110 rs:5 rd:5 0000101100 111100";
+}
+
+instruction "micromips-r6/clo" {
+    architecture = "mips";
+    mnemonic = "clo";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rd:gpr", "rs:gpr"];
+    encoding = "000000 rd:5 rs:5 0100101100 111100";
+}
+
+instruction "micromips-r6/clz" {
+    architecture = "mips";
+    mnemonic = "clz";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rd:gpr", "rs:gpr"];
+    encoding = "000000 rd:5 rs:5 0101101100 111100";
+}
+
+instruction "micromips-r6/dclo" {
+    architecture = "mips";
+    mnemonic = "dclo";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rd:gpr", "rs:gpr"];
+    encoding = "010110 rd:5 rs:5 0100101100 111100";
+}
+
+instruction "micromips-r6/dclz" {
+    architecture = "mips";
+    mnemonic = "dclz";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rd:gpr", "rs:gpr"];
+    encoding = "010110 rd:5 rs:5 0101101100 111100";
+}
+
+instruction "micromips-r6/wsbh" {
+    architecture = "mips";
+    mnemonic = "wsbh";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rd:gpr", "rs:gpr"];
+    encoding = "000000 rd:5 rs:5 0111101100 111100";
+}
+
+instruction "micromips-r6/dahi" {
+    architecture = "mips";
+    mnemonic = "dahi";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rs:gpr", "imm:s16"];
+    encoding = "010000 10001 rs:5 imm:16";
+}
+
+instruction "micromips-r6/dahi/explicit" {
+    architecture = "mips";
+    mnemonic = "dahi";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rs:gpr", "dup:tied_gpr", "imm:s16"];
+    constraints = ["rs-dup == 0"];
+    encoding = "010000 10001 rs:5 imm:16";
+}
+
+instruction "micromips-r6/dati" {
+    architecture = "mips";
+    mnemonic = "dati";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rs:gpr", "imm:s16"];
+    encoding = "010000 10000 rs:5 imm:16";
+}
+
+instruction "micromips-r6/dati/explicit" {
+    architecture = "mips";
+    mnemonic = "dati";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rs:gpr", "dup:tied_gpr", "imm:s16"];
+    constraints = ["rs-dup == 0"];
+    encoding = "010000 10000 rs:5 imm:16";
+}
+
+instruction "micromips-r6/daui" {
+    architecture = "mips";
+    mnemonic = "daui";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rt:gpr", "rs:gpr", "imm:s16"];
+    encoding = "111100 rt:5 rs:5 imm:16";
+}
+
+instruction "micromips-r6/daddiu" {
+    architecture = "mips";
+    mnemonic = "daddiu";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rt:gpr", "rs:gpr", "imm:s16"];
+    encoding = "010111 rt:5 rs:5 imm:16";
+}
+
+instruction "micromips-r6/ld" {
+    architecture = "mips";
+    mnemonic = "ld";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s16)"];
+    encoding = "110111 rt:5 a.base:5 a.offset:16";
+}
+
+instruction "micromips-r6/sd" {
+    architecture = "mips";
+    mnemonic = "sd";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s16)"];
+    encoding = "110110 rt:5 a.base:5 a.offset:16";
+}
+
+instruction "micromips-r6/lwp" {
+    architecture = "mips";
+    mnemonic = "lwp";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s12)"];
+    encoding = "001000 rt:5 a.base:5 0001 a.offset:12";
+}
+
+instruction "micromips-r6/swp" {
+    architecture = "mips";
+    mnemonic = "swp";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s12)"];
+    encoding = "001000 rt:5 a.base:5 1001 a.offset:12";
+}
+
+instruction "micromips-r6/ll" {
+    architecture = "mips";
+    mnemonic = "ll";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s9)"];
+    encoding = "011000 rt:5 a.base:5 0011 000 a.offset:9";
+}
+
+instruction "micromips-r6/sc" {
+    architecture = "mips";
+    mnemonic = "sc";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s9)"];
+    encoding = "011000 rt:5 a.base:5 1011 000 a.offset:9";
+}
+
+instruction "micromips-r6/lwu" {
+    architecture = "mips";
+    mnemonic = "lwu";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s12)"];
+    encoding = "011000 rt:5 a.base:5 1110 a.offset:12";
+}
+
+instruction "micromips-r6/lld" {
+    architecture = "mips";
+    mnemonic = "lld";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s12)"];
+    encoding = "011000 rt:5 a.base:5 0111 a.offset:12";
+}
+
+instruction "micromips-r6/scd" {
+    architecture = "mips";
+    mnemonic = "scd";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s9)"];
+    encoding = "011000 rt:5 a.base:5 1111 000 a.offset:9";
+}
+
+instruction "micromips-r6/lldp" {
+    architecture = "mips";
+    mnemonic = "lldp";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rt:gpr", "rd:gpr", "a:mem(gpr,u0)"];
+    encoding = "011000 rt:5 a.base:5 0101 000 rd:5 0000";
+}
+
+instruction "micromips-r6/scdp" {
+    architecture = "mips";
+    mnemonic = "scdp";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rt:gpr", "rd:gpr", "a:mem(gpr,u0)"];
+    encoding = "011000 rt:5 a.base:5 1101 000 rd:5 0000";
+}
+
+instruction "micromips-r6/dadd" {
+    architecture = "mips";
+    mnemonic = "dadd";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "010110 rt:5 rs:5 rd:5 00 100 010000";
+}
+
+instruction "micromips-r6/daddu" {
+    architecture = "mips";
+    mnemonic = "daddu";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "010110 rt:5 rs:5 rd:5 00 101 010000";
+}
+
+instruction "micromips-r6/dsub" {
+    architecture = "mips";
+    mnemonic = "dsub";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "010110 rt:5 rs:5 rd:5 00 110 010000";
+}
+
+instruction "micromips-r6/dsubu" {
+    architecture = "mips";
+    mnemonic = "dsubu";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "010110 rt:5 rs:5 rd:5 00 111 010000";
+}
+
+instruction "micromips-r6/dsll" {
+    architecture = "mips";
+    mnemonic = "dsll";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rt:gpr", "rs:gpr", "sa:u5"];
+    encoding = "010110 rt:5 rs:5 sa:5 00 000 000000";
+}
+
+instruction "micromips-r6/dsrl" {
+    architecture = "mips";
+    mnemonic = "dsrl";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rt:gpr", "rs:gpr", "sa:u5"];
+    encoding = "010110 rt:5 rs:5 sa:5 00 001 000000";
+}
+
+instruction "micromips-r6/dsra" {
+    architecture = "mips";
+    mnemonic = "dsra";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rt:gpr", "rs:gpr", "sa:u5"];
+    encoding = "010110 rt:5 rs:5 sa:5 00 010 000000";
+}
+
+instruction "micromips-r6/drotr" {
+    architecture = "mips";
+    mnemonic = "drotr";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rt:gpr", "rs:gpr", "sa:u5"];
+    encoding = "010110 rt:5 rs:5 sa:5 00 011 000000";
+}
+
+instruction "micromips-r6/pref" {
+    architecture = "mips";
+    mnemonic = "pref";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["hint:u5", "a:mem(gpr,s12)"];
+    encoding = "011000 hint:5 a.base:5 0010 a.offset:12";
+}
+
+instruction "micromips-r6/cache" {
+    architecture = "mips";
+    mnemonic = "cache";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["hint:u5", "a:mem(gpr,s12)"];
+    encoding = "001000 hint:5 a.base:5 0110 a.offset:12";
+}
+
+instruction "micromips-r6/rdhwr" {
+    architecture = "mips";
+    mnemonic = "rdhwr";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "rs:cp0", "sel:u3"];
+    encoding = "000000 rt:5 rs:5 00 sel:3 0 0111000000";
+}
+
+instruction "micromips-r6/rdhwr/no-sel" {
+    architecture = "mips";
+    mnemonic = "rdhwr";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "rs:cp0"];
+    encoding = "000000 rt:5 rs:5 000000 0111000000";
+}
+
+instruction "micromips-r6/dvp" {
+    architecture = "mips";
+    mnemonic = "dvp";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr"];
+    privileged = true;
+    encoding = "000000 rt:5 00000 0001100101 111100";
+}
+
+instruction "micromips-r6/evp" {
+    architecture = "mips";
+    mnemonic = "evp";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr"];
+    privileged = true;
+    encoding = "000000 rt:5 00000 0011100101 111100";
+}
+
+# Release 6 POOL16C rearrangements, MD00594 6.05 §5.4.
+
+instruction "micromips-r6/not/short" {
+    architecture = "mips";
+    mnemonic = "not";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:compact", "rs:compact"];
+    encoding = "010001 rt:3 rs:3 0000";
+}
+
+instruction "micromips-r6/xor/short" {
+    architecture = "mips";
+    mnemonic = "xor";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:compact", "rs:compact"];
+    encoding = "010001 rt:3 rs:3 1000";
+}
+
+instruction "micromips-r6/and/short" {
+    architecture = "mips";
+    mnemonic = "and";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:compact", "rs:compact"];
+    encoding = "010001 rt:3 rs:3 0001";
+}
+
+instruction "micromips-r6/or/short" {
+    architecture = "mips";
+    mnemonic = "or";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:compact", "rs:compact"];
+    encoding = "010001 rt:3 rs:3 1001";
+}
+
+instruction "micromips-r6/lwm/short" {
+    architecture = "mips";
+    mnemonic = "lwm";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:reglist2", "a:mem(sp,u4x4)"];
+    encoding = "010001 rt:2 a.offset:4 0010";
+}
+
+instruction "micromips-r6/swm/short" {
+    architecture = "mips";
+    mnemonic = "swm";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:reglist2", "a:mem(sp,u4x4)"];
+    encoding = "010001 rt:2 a.offset:4 1010";
+}
+
+instruction "micromips-r6/movep" {
+    architecture = "mips";
+    mnemonic = "movep";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rd:pair_first", "re:pair_second", "rs:move_source", "rt:move_source"];
+    encoding = "010001 rd:3 rt:3 rs[2] 1 rs[1:0]";
+}
+
+instruction "micromips-r6/break16" {
+    architecture = "mips";
+    mnemonic = "break16";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["code:u4"];
+    encoding = "010001 code:4 011011";
+}
+
+instruction "micromips-r6/break16/zero" {
+    architecture = "mips";
+    mnemonic = "break16";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    encoding = "010001 0000 011011";
+}
+
+instruction "micromips-r6/sdbbp16" {
+    architecture = "mips";
+    mnemonic = "sdbbp16";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["code:u4"];
+    encoding = "010001 code:4 111011";
+}
+
+instruction "micromips-r6/sdbbp16/zero" {
+    architecture = "mips";
+    mnemonic = "sdbbp16";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    encoding = "010001 0000 111011";
+}
+
+instruction "micromips-r6/seleqz" {
+    architecture = "mips";
+    mnemonic = "seleqz";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 00101000000";
+}
+
+instruction "micromips-r6/selnez" {
+    architecture = "mips";
+    mnemonic = "selnez";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 00110000000";
+}
+
+instruction "micromips-r6/crc32b" {
+    architecture = "mips";
+    mnemonic = "crc32b";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "rs:gpr", "input:tied_gpr"];
+    constraints = ["rt-input == 0"];
+    encoding = "000000 rt:5 rs:5 00 0000 0000110000";
+}
+
+instruction "micromips-r6/crc32h" {
+    architecture = "mips";
+    mnemonic = "crc32h";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "rs:gpr", "input:tied_gpr"];
+    constraints = ["rt-input == 0"];
+    encoding = "000000 rt:5 rs:5 01 0000 0000110000";
+}
+
+instruction "micromips-r6/crc32w" {
+    architecture = "mips";
+    mnemonic = "crc32w";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "rs:gpr", "input:tied_gpr"];
+    constraints = ["rt-input == 0"];
+    encoding = "000000 rt:5 rs:5 10 0000 0000110000";
+}
+
+instruction "micromips-r6/crc32d" {
+    architecture = "mips";
+    mnemonic = "crc32d";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rt:gpr", "rs:gpr", "input:tied_gpr"];
+    constraints = ["rt-input == 0"];
+    encoding = "000000 rt:5 rs:5 11 0000 0000110000";
+}
+
+instruction "micromips-r6/crc32cb" {
+    architecture = "mips";
+    mnemonic = "crc32cb";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "rs:gpr", "input:tied_gpr"];
+    constraints = ["rt-input == 0"];
+    encoding = "000000 rt:5 rs:5 00 0000 0000111000";
+}
+
+instruction "micromips-r6/crc32ch" {
+    architecture = "mips";
+    mnemonic = "crc32ch";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "rs:gpr", "input:tied_gpr"];
+    constraints = ["rt-input == 0"];
+    encoding = "000000 rt:5 rs:5 01 0000 0000111000";
+}
+
+instruction "micromips-r6/crc32cw" {
+    architecture = "mips";
+    mnemonic = "crc32cw";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "rs:gpr", "input:tied_gpr"];
+    constraints = ["rt-input == 0"];
+    encoding = "000000 rt:5 rs:5 10 0000 0000111000";
+}
+
+instruction "micromips-r6/crc32cd" {
+    architecture = "mips";
+    mnemonic = "crc32cd";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rt:gpr", "rs:gpr", "input:tied_gpr"];
+    constraints = ["rt-input == 0"];
+    encoding = "000000 rt:5 rs:5 11 0000 0000111000";
+}
+
+instruction "micromips-r6/sigrie" {
+    architecture = "mips";
+    mnemonic = "sigrie";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["code:u16"];
+    control = "trap";
+    encoding = "000000 0000 code:16 111111";
+}
+
+instruction "micromips-r6/llwp" {
+    architecture = "mips";
+    mnemonic = "llwp";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "rd:gpr", "a:mem(gpr,u0)"];
+    encoding = "011000 rt:5 a.base:5 0001 000 rd:5 0000";
+}
+
+instruction "micromips-r6/scwp" {
+    architecture = "mips";
+    mnemonic = "scwp";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "rd:gpr", "a:mem(gpr,u0)"];
+    encoding = "011000 rt:5 a.base:5 1001 000 rd:5 0000";
+}
+
+instruction "micromips-r6/llwpe" {
+    architecture = "mips";
+    mnemonic = "llwpe";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "rd:gpr", "a:mem(gpr,u0)"];
+    encoding = "011000 rt:5 a.base:5 0110 010 rd:5 0000";
+}
+
+instruction "micromips-r6/scwpe" {
+    architecture = "mips";
+    mnemonic = "scwpe";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "rd:gpr", "a:mem(gpr,u0)"];
+    encoding = "011000 rt:5 a.base:5 1010 000 rd:5 0000";
+}
+
+instruction "micromips-r6/tlbinv/word" {
+    architecture = "mips";
+    mnemonic = "tlbinv";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    privileged = true;
+    encoding = "000000 0000000000 0100001101 111100";
+}
+
+instruction "micromips-r6/tlbinvf/word" {
+    architecture = "mips";
+    mnemonic = "tlbinvf";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    privileged = true;
+    encoding = "000000 0000000000 0101001101 111100";
+}
+
+instruction "micromips-r6/eretnc/word" {
+    architecture = "mips";
+    mnemonic = "eretnc";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    privileged = true;
+    encoding = "000000 0000000001 1111001101 111100";
+}
+
+instruction "micromips-r6/sdbbp/word" {
+    architecture = "mips";
+    mnemonic = "sdbbp";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    encoding = "000000 0000000000 1101101101 111100";
+}
+
+instruction "micromips-r6/sdbbp/code" {
+    architecture = "mips";
+    mnemonic = "sdbbp";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["code:u10"];
+    encoding = "000000 code:10 1101101101 111100";
+}
+
+instruction "micromips-r6/ginvi" {
+    architecture = "mips";
+    mnemonic = "ginvi";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rs:gpr"];
+    privileged = true;
+    encoding = "000000 00000 rs:5 011 00 00101 111100";
+}
+
+instruction "micromips-r6/ginvt" {
+    architecture = "mips";
+    mnemonic = "ginvt";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rs:gpr", "type:u2"];
+    privileged = true;
+    encoding = "000000 00000 rs:5 011 10 type:2 101 111100";
+}
+
+instruction "micromips-r6/synci" {
+    architecture = "mips";
+    mnemonic = "synci";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["a:mem(gpr,s16)"];
+    encoding = "010000 01100 a.base:5 a.offset:16";
+}
+
+instruction "micromips-r6/lbe" {
+    architecture = "mips";
+    mnemonic = "lbe";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s9)"];
+    privileged = true;
+    encoding = "011000 rt:5 a.base:5 0110 100 a.offset:9";
+}
+
+instruction "micromips-r6/lbue" {
+    architecture = "mips";
+    mnemonic = "lbue";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s9)"];
+    privileged = true;
+    encoding = "011000 rt:5 a.base:5 0110 000 a.offset:9";
+}
+
+instruction "micromips-r6/lhe" {
+    architecture = "mips";
+    mnemonic = "lhe";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s9)"];
+    privileged = true;
+    encoding = "011000 rt:5 a.base:5 0110 101 a.offset:9";
+}
+
+instruction "micromips-r6/lhue" {
+    architecture = "mips";
+    mnemonic = "lhue";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s9)"];
+    privileged = true;
+    encoding = "011000 rt:5 a.base:5 0110 001 a.offset:9";
+}
+
+instruction "micromips-r6/lwe" {
+    architecture = "mips";
+    mnemonic = "lwe";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s9)"];
+    privileged = true;
+    encoding = "011000 rt:5 a.base:5 0110 111 a.offset:9";
+}
+
+instruction "micromips-r6/lle" {
+    architecture = "mips";
+    mnemonic = "lle";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s9)"];
+    privileged = true;
+    encoding = "011000 rt:5 a.base:5 0110 110 a.offset:9";
+}
+
+instruction "micromips-r6/sbe" {
+    architecture = "mips";
+    mnemonic = "sbe";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s9)"];
+    privileged = true;
+    encoding = "011000 rt:5 a.base:5 1010 100 a.offset:9";
+}
+
+instruction "micromips-r6/she" {
+    architecture = "mips";
+    mnemonic = "she";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s9)"];
+    privileged = true;
+    encoding = "011000 rt:5 a.base:5 1010 101 a.offset:9";
+}
+
+instruction "micromips-r6/swe" {
+    architecture = "mips";
+    mnemonic = "swe";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s9)"];
+    privileged = true;
+    encoding = "011000 rt:5 a.base:5 1010 111 a.offset:9";
+}
+
+instruction "micromips-r6/sce" {
+    architecture = "mips";
+    mnemonic = "sce";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:gpr", "a:mem(gpr,s9)"];
+    privileged = true;
+    encoding = "011000 rt:5 a.base:5 1010 110 a.offset:9";
+}
+
+instruction "micromips-r6/prefe" {
+    architecture = "mips";
+    mnemonic = "prefe";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:u5", "a:mem(gpr,s9)"];
+    privileged = true;
+    encoding = "011000 rt:5 a.base:5 1010 010 a.offset:9";
+}
+
+instruction "micromips-r6/cachee" {
+    architecture = "mips";
+    mnemonic = "cachee";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:u5", "a:mem(gpr,s9)"];
+    privileged = true;
+    encoding = "011000 rt:5 a.base:5 1010 011 a.offset:9";
+}
+
+instruction "micromips-r6/lwc2" {
+    architecture = "mips";
+    mnemonic = "lwc2";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:cp2", "a:mem(gpr,s11)"];
+    encoding = "001000 rt:5 a.base:5 0000 0 a.offset:11";
+}
+
+instruction "micromips-r6/swc2" {
+    architecture = "mips";
+    mnemonic = "swc2";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["rt:cp2", "a:mem(gpr,s11)"];
+    encoding = "001000 rt:5 a.base:5 1000 0 a.offset:11";
+}
+
+instruction "micromips-r6/ldc2" {
+    architecture = "mips";
+    mnemonic = "ldc2";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rt:cp2", "a:mem(gpr,s11)"];
+    encoding = "001000 rt:5 a.base:5 0010 0 a.offset:11";
+}
+
+instruction "micromips-r6/sdc2" {
+    architecture = "mips";
+    mnemonic = "sdc2";
+    isa_mode = "micromips";
+    gp64 = true;
+    features = ["mips64r6"];
+    operands = ["rt:cp2", "a:mem(gpr,s11)"];
+    encoding = "001000 rt:5 a.base:5 1010 0 a.offset:11";
+}
+
+instruction "micromips-r6/class.s" {
+    architecture = "mips";
+    mnemonic = "class.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr"];
+    encoding = "010101 fs:5 fd:5 00000 00 001100000";
+}
+
+instruction "micromips-r6/rint.s" {
+    architecture = "mips";
+    mnemonic = "rint.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr"];
+    encoding = "010101 fs:5 fd:5 00000 00 000100000";
+}
+
+instruction "micromips-r6/sel.s" {
+    architecture = "mips";
+    mnemonic = "sel.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 00 010111000";
+}
+
+instruction "micromips-r6/seleqz.s" {
+    architecture = "mips";
+    mnemonic = "seleqz.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 00 000111000";
+}
+
+instruction "micromips-r6/selnez.s" {
+    architecture = "mips";
+    mnemonic = "selnez.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 00 001111000";
+}
+
+instruction "micromips-r6/maddf.s" {
+    architecture = "mips";
+    mnemonic = "maddf.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 00 110111000";
+}
+
+instruction "micromips-r6/msubf.s" {
+    architecture = "mips";
+    mnemonic = "msubf.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 00 111111000";
+}
+
+instruction "micromips-r6/max.s" {
+    architecture = "mips";
+    mnemonic = "max.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 00 000001011";
+}
+
+instruction "micromips-r6/maxa.s" {
+    architecture = "mips";
+    mnemonic = "maxa.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 00 000101011";
+}
+
+instruction "micromips-r6/min.s" {
+    architecture = "mips";
+    mnemonic = "min.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 00 000000011";
+}
+
+instruction "micromips-r6/mina.s" {
+    architecture = "mips";
+    mnemonic = "mina.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 00 000100011";
+}
+
+instruction "micromips-r6/cmp.af.s" {
+    architecture = "mips";
+    mnemonic = "cmp.af.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 00000 000101";
+}
+
+instruction "micromips-r6/cmp.un.s" {
+    architecture = "mips";
+    mnemonic = "cmp.un.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 00001 000101";
+}
+
+instruction "micromips-r6/cmp.eq.s" {
+    architecture = "mips";
+    mnemonic = "cmp.eq.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 00010 000101";
+}
+
+instruction "micromips-r6/cmp.ueq.s" {
+    architecture = "mips";
+    mnemonic = "cmp.ueq.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 00011 000101";
+}
+
+instruction "micromips-r6/cmp.lt.s" {
+    architecture = "mips";
+    mnemonic = "cmp.lt.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 00100 000101";
+}
+
+instruction "micromips-r6/cmp.ult.s" {
+    architecture = "mips";
+    mnemonic = "cmp.ult.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 00101 000101";
+}
+
+instruction "micromips-r6/cmp.le.s" {
+    architecture = "mips";
+    mnemonic = "cmp.le.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 00110 000101";
+}
+
+instruction "micromips-r6/cmp.ule.s" {
+    architecture = "mips";
+    mnemonic = "cmp.ule.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 00111 000101";
+}
+
+instruction "micromips-r6/cmp.saf.s" {
+    architecture = "mips";
+    mnemonic = "cmp.saf.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 01000 000101";
+}
+
+instruction "micromips-r6/cmp.sun.s" {
+    architecture = "mips";
+    mnemonic = "cmp.sun.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 01001 000101";
+}
+
+instruction "micromips-r6/cmp.seq.s" {
+    architecture = "mips";
+    mnemonic = "cmp.seq.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 01010 000101";
+}
+
+instruction "micromips-r6/cmp.sueq.s" {
+    architecture = "mips";
+    mnemonic = "cmp.sueq.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 01011 000101";
+}
+
+instruction "micromips-r6/cmp.slt.s" {
+    architecture = "mips";
+    mnemonic = "cmp.slt.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 01100 000101";
+}
+
+instruction "micromips-r6/cmp.sult.s" {
+    architecture = "mips";
+    mnemonic = "cmp.sult.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 01101 000101";
+}
+
+instruction "micromips-r6/cmp.sle.s" {
+    architecture = "mips";
+    mnemonic = "cmp.sle.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 01110 000101";
+}
+
+instruction "micromips-r6/cmp.sule.s" {
+    architecture = "mips";
+    mnemonic = "cmp.sule.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 01111 000101";
+}
+
+instruction "micromips-r6/cmp.or.s" {
+    architecture = "mips";
+    mnemonic = "cmp.or.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 10001 000101";
+}
+
+instruction "micromips-r6/cmp.une.s" {
+    architecture = "mips";
+    mnemonic = "cmp.une.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 10010 000101";
+}
+
+instruction "micromips-r6/cmp.ne.s" {
+    architecture = "mips";
+    mnemonic = "cmp.ne.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 10011 000101";
+}
+
+instruction "micromips-r6/cmp.sor.s" {
+    architecture = "mips";
+    mnemonic = "cmp.sor.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 11001 000101";
+}
+
+instruction "micromips-r6/cmp.sune.s" {
+    architecture = "mips";
+    mnemonic = "cmp.sune.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 11010 000101";
+}
+
+instruction "micromips-r6/cmp.sne.s" {
+    architecture = "mips";
+    mnemonic = "cmp.sne.s";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr", "fs:fpr", "ft:fpr"];
+    encoding = "010101 ft:5 fs:5 fd:5 11011 000101";
+}
+
+instruction "micromips-r6/class.d" {
+    architecture = "mips";
+    mnemonic = "class.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64"];
+    encoding = "010101 fs:5 fd:5 00000 01 001100000";
+}
+
+instruction "micromips-r6/rint.d" {
+    architecture = "mips";
+    mnemonic = "rint.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64"];
+    encoding = "010101 fs:5 fd:5 00000 01 000100000";
+}
+
+instruction "micromips-r6/sel.d" {
+    architecture = "mips";
+    mnemonic = "sel.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 01 010111000";
+}
+
+instruction "micromips-r6/seleqz.d" {
+    architecture = "mips";
+    mnemonic = "seleqz.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 01 000111000";
+}
+
+instruction "micromips-r6/selnez.d" {
+    architecture = "mips";
+    mnemonic = "selnez.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 01 001111000";
+}
+
+instruction "micromips-r6/maddf.d" {
+    architecture = "mips";
+    mnemonic = "maddf.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 01 110111000";
+}
+
+instruction "micromips-r6/msubf.d" {
+    architecture = "mips";
+    mnemonic = "msubf.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 01 111111000";
+}
+
+instruction "micromips-r6/max.d" {
+    architecture = "mips";
+    mnemonic = "max.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 01 000001011";
+}
+
+instruction "micromips-r6/maxa.d" {
+    architecture = "mips";
+    mnemonic = "maxa.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 01 000101011";
+}
+
+instruction "micromips-r6/min.d" {
+    architecture = "mips";
+    mnemonic = "min.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 01 000000011";
+}
+
+instruction "micromips-r6/mina.d" {
+    architecture = "mips";
+    mnemonic = "mina.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 01 000100011";
+}
+
+instruction "micromips-r6/cmp.af.d" {
+    architecture = "mips";
+    mnemonic = "cmp.af.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 00000 010101";
+}
+
+instruction "micromips-r6/cmp.un.d" {
+    architecture = "mips";
+    mnemonic = "cmp.un.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 00001 010101";
+}
+
+instruction "micromips-r6/cmp.eq.d" {
+    architecture = "mips";
+    mnemonic = "cmp.eq.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 00010 010101";
+}
+
+instruction "micromips-r6/cmp.ueq.d" {
+    architecture = "mips";
+    mnemonic = "cmp.ueq.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 00011 010101";
+}
+
+instruction "micromips-r6/cmp.lt.d" {
+    architecture = "mips";
+    mnemonic = "cmp.lt.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 00100 010101";
+}
+
+instruction "micromips-r6/cmp.ult.d" {
+    architecture = "mips";
+    mnemonic = "cmp.ult.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 00101 010101";
+}
+
+instruction "micromips-r6/cmp.le.d" {
+    architecture = "mips";
+    mnemonic = "cmp.le.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 00110 010101";
+}
+
+instruction "micromips-r6/cmp.ule.d" {
+    architecture = "mips";
+    mnemonic = "cmp.ule.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 00111 010101";
+}
+
+instruction "micromips-r6/cmp.saf.d" {
+    architecture = "mips";
+    mnemonic = "cmp.saf.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 01000 010101";
+}
+
+instruction "micromips-r6/cmp.sun.d" {
+    architecture = "mips";
+    mnemonic = "cmp.sun.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 01001 010101";
+}
+
+instruction "micromips-r6/cmp.seq.d" {
+    architecture = "mips";
+    mnemonic = "cmp.seq.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 01010 010101";
+}
+
+instruction "micromips-r6/cmp.sueq.d" {
+    architecture = "mips";
+    mnemonic = "cmp.sueq.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 01011 010101";
+}
+
+instruction "micromips-r6/cmp.slt.d" {
+    architecture = "mips";
+    mnemonic = "cmp.slt.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 01100 010101";
+}
+
+instruction "micromips-r6/cmp.sult.d" {
+    architecture = "mips";
+    mnemonic = "cmp.sult.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 01101 010101";
+}
+
+instruction "micromips-r6/cmp.sle.d" {
+    architecture = "mips";
+    mnemonic = "cmp.sle.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 01110 010101";
+}
+
+instruction "micromips-r6/cmp.sule.d" {
+    architecture = "mips";
+    mnemonic = "cmp.sule.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 01111 010101";
+}
+
+instruction "micromips-r6/cmp.or.d" {
+    architecture = "mips";
+    mnemonic = "cmp.or.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 10001 010101";
+}
+
+instruction "micromips-r6/cmp.une.d" {
+    architecture = "mips";
+    mnemonic = "cmp.une.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 10010 010101";
+}
+
+instruction "micromips-r6/cmp.ne.d" {
+    architecture = "mips";
+    mnemonic = "cmp.ne.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 10011 010101";
+}
+
+instruction "micromips-r6/cmp.sor.d" {
+    architecture = "mips";
+    mnemonic = "cmp.sor.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 11001 010101";
+}
+
+instruction "micromips-r6/cmp.sune.d" {
+    architecture = "mips";
+    mnemonic = "cmp.sune.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 11010 010101";
+}
+
+instruction "micromips-r6/cmp.sne.d" {
+    architecture = "mips";
+    mnemonic = "cmp.sne.d";
+    isa_mode = "micromips";
+    features = ["mips32r6", "mips64r6"];
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "010101 ft:5 fs:5 fd:5 11011 010101";
 }

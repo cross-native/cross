@@ -1780,20 +1780,26 @@ byte order. `extend = true` marks a 32-bit MIPS16 form with the five-bit
 can be `"short"` (16 bits), `"long"` (32 bits), or `"either"`.
 Omitting it gives no delay slot.
 
-A compressed operand has a name and a type. An encoding field names
-one operand or memory operand part, in full or by bit slice. Operands
-with fixed values omit their fields. A memory type `mem(BASE,OFFSET)`
-takes `offset(base)` or `(base)`. The encoding names those fields
-as `.offset` and `.base`.
+A compressed operand has a name and a type. An encoding field names an
+operand or memory operand part, in full or by bit slice, or uses an
+integer expression over the encoded values. Operands with fixed values
+omit their fields. Assembly constraints use register numbers and the
+values before immediate encoding. A memory type `mem(BASE,OFFSET)` takes
+`offset(base)` or `(base)`. The encoding names those fields as `.offset`
+and `.base`.
 
 | Type | Assembler operand and field value |
 | --- | --- |
 | `gpr`, `nonzero`, `split_gpr` | A general register. `nonzero` excludes register zero. The field value is the register number, also when slices split it. |
+| `tied_gpr` | A general register constrained to equal another GPR operand, with no separate field. |
+| `fcc` | An FP condition code written `$fcc0` through `$fcc7`. |
 | `fpr`, `fpr64`, `cp0`, `cp1`, `cp2` | A floating-point or coprocessor register. `fpr64` requires an even register when the FPRs are 32 bits. |
 | `compact`, `store`, `move_source` | The encoded index in register sets (16, 17, 2–7), (0, 17, 2–7), and (0, 17, 2, 3, 16, 18, 19, 20), respectively. |
 | `pair_first`, `pair_second` | The first two operands of a microMIPS move pair. The first holds the index of the ordered pair in the ISA's move-pair map. |
 | `zero`, `sp`, `gp`, `ra`, `pc` | One fixed register, with no field. |
 | `uN`, `sN` | An unsigned or signed N-bit immediate. A suffix `x2`, `x4`, or `x8` divides the byte value by that scale before encoding and requires exact divisibility. |
+| `onebasedN`, `lengthN` | A value from 1 through 2 to the power N. `onebasedN` subtracts one before encoding. A `lengthN` field uses an expression over the length, such as `size-1:5`. |
+| `mem(gpr,index5)`, `mem(gpr,u0)` | An indexed address `$index($base)` or a base-only address `($base)`. The index occupies `.offset` as a register number. |
 | `shift3`, `microshift3` | The shift counts 1 through 8, with 8 encoded as zero. |
 | `microbyte4`, `microli7`, `microand4`, `microadd3`, `microstack9x4` | The immediate maps of the microMIPS short forms. The first two encode −1 as all ones. The others encode the ISA's AND mask, add, and stack-adjustment sets. |
 | `branchNx2`, `pcaddrNx4`, `pcaddrNx8`, `pcrelNx4`, `pcrelNx8` | PC-relative operands. The encoding uses the ISA's field positions and PC base for the operand. |

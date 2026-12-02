@@ -460,6 +460,7 @@ const SubtargetTable subtargets{
         // Partial word loads forward the merge operand before the GPR is
         // available for ordinary reads.
         {"load-merge-forwarding", false, false, {"mips1"}, {}},
+        {"mips-release5", false, false, {}, {}, {{"mips32r2", "mips64r2"}}},
     },
 };
 

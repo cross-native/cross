@@ -116,3 +116,42 @@ for endian, target, emulation in (
              error="fits the operands", march="mips32r6")
     assemble(".set mips16\n.set noreorder\njal ext\nli.e $2,900\n", target, obj,
              error="extended instruction in a MIPS16 delay slot", fatal_warnings=True)
+
+    prefix = ".text\n.set noreorder\n.set micromips\n"
+    assemble(prefix + "beqc $3,$10,target\nbltzalc $2,target\nbc1eqzc $f4,target\n"
+             "bgezalc $3,target\ntarget: nop\n", target, obj, march="mips32r6")
+    assert elf(obj)[3][".text"][1] == halfwords(
+        endian, 0x7543, 6, 0xe042, 4, 0x4104, 2, 0xc063, 0, 0, 0)
+    assemble(prefix + "bgeuc $3,$3,target\ntarget: nop\n", target, obj,
+             error="fits the operands", march="mips32r6")
+
+    script.write_text("""
+ENTRY(_start)
+SECTIONS {
+    .text 0x80100000 : { *(.text) }
+    .data 0x80100080 : { _gp = . + 16; *(.data) }
+}
+""")
+    data = directory / "data.o"
+    assemble(".data\n.globl item\n.type item,@object\nitem: .word 55\n",
+             target, data, march="mips32r5")
+    body = ".globl _start\n_start:\nnop16\n"
+    for source in (
+        "addiupc $2,item+4\nlw16 $3,%gp_rel(item)($gp)\n",
+        "a: addiupc $2,0\n.reloc a,R_MICROMIPS_PC23_S2,item+4\n"
+        "b: lw16 $3,0($gp)\n.reloc b,R_MICROMIPS_GPREL7_S2,item\n",
+    ):
+        assemble(prefix + body + source, target, obj, march="mips32r5")
+        relocations = elf(obj)[3][".rel.text"][1]
+        assert [info & 255 for _, info in struct.iter_unpack(endian + "II", relocations)] == [173, 172]
+        run([linker, "-m", emulation, "-T", script, obj, data, "-o", image])
+        assert elf(image)[3][".text"][1] == halfwords(endian, 0x0c00, 0x7900, 33, 0x65fc)
+    # Restore the layout for the next byte order's interworking checks.
+    script.write_text("""
+ENTRY(_start)
+SECTIONS {
+    . = 0x80100000;
+    .text : { *(.text) }
+    .data : { *(.data) }
+}
+""")

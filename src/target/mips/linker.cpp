@@ -143,6 +143,13 @@ std::string relocation_name(std::uint32_t type) {
     case r_micromips_pc16_s1: return "R_MICROMIPS_PC16_S1";
     case r_micromips_pc21_s1: return "R_MICROMIPS_PC21_S1";
     case r_micromips_pc26_s1: return "R_MICROMIPS_PC26_S1";
+    case r_micromips_pc23_s2: return "R_MICROMIPS_PC23_S2";
+    case r_micromips_pc19_s2: return "R_MICROMIPS_PC19_S2";
+    case r_micromips_pc18_s3: return "R_MICROMIPS_PC18_S3";
+    case r_micromips_gprel7_s2: return "R_MICROMIPS_GPREL7_S2";
+    case r_micromips_scn_disp: return "R_MICROMIPS_SCN_DISP";
+    case r_micromips_jalr: return "R_MICROMIPS_JALR";
+    case r_micromips_hi0_lo16: return "R_MICROMIPS_HI0_LO16";
     case r_mips_none: return "R_MIPS_NONE";
     case r_mips_16: return "R_MIPS_16";
     case r_mips_32: return "R_MIPS_32";
@@ -221,16 +228,22 @@ std::optional<ScaledPcField> scaled_pc_field(std::uint32_t type) {
     case r_micromips_pc10_s1: return ScaledPcField{10, 1};
     case r_micromips_pc21_s1: return ScaledPcField{21, 1};
     case r_micromips_pc26_s1: return ScaledPcField{26, 1};
+    case r_micromips_pc23_s2: return ScaledPcField{23, 2};
+    case r_micromips_pc19_s2: return ScaledPcField{19, 2};
+    case r_micromips_pc18_s3: return ScaledPcField{18, 3};
     default: return std::nullopt;
     }
 }
 
 unsigned field_size(std::uint32_t type) {
     switch (standard_relocation(type)) {
-    case r_mips_16: case r_micromips_pc7_s1: case r_micromips_pc10_s1: return 2;
+    case r_mips_16: case r_micromips_pc7_s1: case r_micromips_pc10_s1:
+    case r_micromips_gprel7_s2: return 2;
     case r_mips16_26: case r_micromips_26_s1:
     case r_mips16_pc16_s1: case r_micromips_pc16_s1:
-    case r_micromips_pc21_s1: case r_micromips_pc26_s1: return 4;
+    case r_micromips_pc21_s1: case r_micromips_pc26_s1:
+    case r_micromips_pc23_s2: case r_micromips_pc19_s2: case r_micromips_pc18_s3:
+    case r_micromips_hi0_lo16: return 4;
     case r_mips_64: case r_mips_tls_dtprel64: case r_mips_tls_tprel64: return 8;
     case r_mips_pc21_s2: case r_mips_pc26_s2: case r_mips_pc18_s3: case r_mips_pc19_s2:
     case r_mips_pchi16: case r_mips_pclo16:
@@ -1140,6 +1153,8 @@ private:
         const auto standard = standard_relocation(type);
         switch (standard) {
         case r_mips_16: return {sign_extend(field, 16)};
+        case r_micromips_gprel7_s2: return {sign_extend(field, 7) * 4};
+        case r_micromips_hi0_lo16: return {sign_extend(field, 16)};
         case r_mips_64: return {static_cast<std::int64_t>(field)};
         case r_mips_26: case r_mips16_26: case r_micromips_26_s1: {
             const unsigned shift = type == r_micromips_26_s1 && (raw >> 26) != 0b111100 ? 1 : 2;
@@ -1507,7 +1522,8 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
             relax_call(context, relocation, bytes);
             continue;
         }
-        if (type == r_mips_none && second == r_mips_none && third == r_mips_none) continue;
+        if ((type == r_mips_none || type == r_micromips_jalr) &&
+            second == r_mips_none && third == r_mips_none) continue;
         const auto symbol = context.symbol(relocation.symbol.value);
         std::string name = symbol.name.empty() ? std::string("<absolute>") : std::string(symbol.name);
         const auto offset = relocation.offset;
@@ -1515,7 +1531,9 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
         std::uint32_t store_type = type;
         if (second == r_mips_64 && third == r_mips_none) {
             store_type = r_mips_64;
-        } else if (second == r_mips_sub && (third == r_mips_hi16 || third == r_mips_lo16)) {
+        } else if ((second == r_mips_sub && (third == r_mips_hi16 || third == r_mips_lo16)) ||
+                   (type == r_micromips_gprel16 && second == r_micromips_sub &&
+                    (third == r_micromips_hi16 || third == r_micromips_lo16))) {
             store_type = third;
         } else if (second != r_mips_none || third != r_mips_none) {
             context.error(offset, "unsupported relocation combination " + relocation_name(type) + "/" +
@@ -1527,7 +1545,7 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
         const auto standard_store = standard_relocation(store_type);
         const auto size = field_size(type);
         const auto store_size = field_size(store_type);
-        if (size == 0 || store_size == 0 || type == r_mips_sub || type == r_mips_jalr) {
+        if (size == 0 || store_size == 0 || standard == r_mips_sub || type == r_mips_jalr) {
             context.error(offset, "unsupported " + relocation_name(type) + " against '" + name + "'");
             continue;
         }
@@ -1542,7 +1560,7 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
         }
         std::int64_t addend = relocation.addend;
         if (rel) {
-            if (type == r_mips_higher || type == r_mips_highest) {
+            if (standard == r_mips_higher || standard == r_mips_highest) {
                 context.error(offset, relocation_name(type) + " needs an explicit addend");
                 continue;
             }
@@ -1671,7 +1689,9 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
                                       std::to_string(align_mask + 1) + " bytes");
                 continue;
             }
-            value -= type == r_mips_pc18_s3 ? p & ~std::uint64_t{7} : p;
+            const bool aligned_pc = type == r_mips_pc18_s3 || type == r_micromips_pc18_s3 ||
+                                    type == r_micromips_pc19_s2 || type == r_micromips_pc23_s2;
+            value -= aligned_pc ? p & ~static_cast<std::uint64_t>(align_mask) : p;
             const auto delta = static_cast<std::int64_t>(value);
             if (!symbol.undefined && (delta < -pc->limit() || delta >= pc->limit())) {
                 context.error(offset, relocation_name(type) + " against '" + name + "' out of range");
@@ -1691,6 +1711,7 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
         }
         switch (standard) {
         case r_mips_gprel16:
+        case r_micromips_gprel7_s2:
         case r_mips_literal:
         case r_mips_gprel32: {
             const auto gp = context.gp();
@@ -1737,7 +1758,7 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
         default:
             break;
         }
-        if (store_type != type && second == r_mips_sub) value = ~value + 1;
+        if (store_type != type && standard_relocation(second) == r_mips_sub) value = ~value + 1;
         if (!wide && store_type != r_mips_64) value &= 0xffffffffU;
         const auto signed_value = wide || store_type == r_mips_64 ? static_cast<std::int64_t>(value)
                                                                   : sign_extend(value, 32);
@@ -1756,6 +1777,16 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
                                       std::string(what));
         };
         switch (standard_store) {
+        case r_micromips_gprel7_s2:
+            if (signed_value < -256 || signed_value > 252 || signed_value % 4 != 0) {
+                out_of_range(" (must be a multiple of 4)", -256, 252);
+                continue;
+            }
+            replace(static_cast<std::uint32_t>(signed_value / 4), 0x7f);
+            break;
+        case r_micromips_hi0_lo16:
+            replace(low16(value), 0xffffU);
+            break;
         case r_mips_16:
             if (!symbol.undefined && (signed_value < -32768 || signed_value > 32767)) {
                 out_of_range("", -32768, 32767);

@@ -151,6 +151,8 @@ enum : std::uint16_t {
     fixup_mips16_slot_pc8,
     fixup_mips16_slot_pc5_word = fixup_mips16_slot_pc8 + 2,
     fixup_mips16_slot_pc5_double = fixup_mips16_slot_pc5_word + 2,
+    fixup_micro_gp_disp_hi16,
+    fixup_micro_gp_disp_lo16,
     fixup_compressed_reloc = FixupKind::target_base + 128,
 };
 
@@ -195,6 +197,12 @@ std::optional<CompressedPc> compressed_pc(unsigned kind) {
         return CompressedPc{imm(Field::Branch, 21, 1), 4, 4, 1};
     case fixup_compressed_reloc + r_micromips_pc26_s1:
         return CompressedPc{imm(Field::Branch, 26, 1), 4, 4, 1};
+    case fixup_compressed_reloc + r_micromips_pc23_s2:
+        return CompressedPc{imm(Field::PcRelative, 23, 2), 4, 0, 4};
+    case fixup_compressed_reloc + r_micromips_pc19_s2:
+        return CompressedPc{imm(Field::PcRelative, 19, 2), 4, 0, 4};
+    case fixup_compressed_reloc + r_micromips_pc18_s3:
+        return CompressedPc{imm(Field::PcRelative, 18, 3), 4, 0, 8};
     default: return {};
     }
 }
@@ -229,6 +237,14 @@ std::optional<std::uint32_t> compressed_value(compressed::Operand operand, std::
         break;
     case Field::ExtendBranch:
         if (signed_range(scaled)) return pack(scaled);
+        break;
+    case Field::Length:
+        if (scaled > 0 && scaled <= static_cast<std::int64_t>(mask) + 1)
+            return static_cast<std::uint32_t>(scaled);
+        break;
+    case Field::OneBased:
+        if (scaled > 0 && scaled <= static_cast<std::int64_t>(mask) + 1)
+            return pack(scaled - 1);
         break;
     case Field::WordShift:
         if (scaled >= 1 && scaled <= 8) return pack(scaled);
@@ -909,8 +925,11 @@ public:
         if (const auto pc = compressed_pc(kind.value)) {
             const bool micro = kind.value >= fixup_compressed_reloc + r_micromips_26_s1;
             const bool r6 = (model_.architecture.isa & isa_r6) != 0;
-            return {pc->size, true, micro && !r6, 0, false, 0, pc->alignment, pc->place_back};
+            const bool relocate = pc->field.field == compressed::Field::PcRelative
+                                  ? pc->alignment == 8 : micro && !r6;
+            return {pc->size, true, relocate, 0, false, 0, pc->alignment, pc->place_back};
         }
+        if (kind.value == fixup_compressed_reloc + r_micromips_gprel7_s2) return {2, false};
         if (kind.value >= fixup_compressed_reloc || kind.value == fixup_micro_jalx ||
             kind.value == fixup_mips16_jalx) return {4, false};
         switch (kind.value) {
@@ -2927,14 +2946,19 @@ void MipsTarget::emit_compressed(Assembler& as, const compressed::Encoding& form
     }
 }
 
-std::uint32_t compressed_word(const ModelInstruction& entry, std::span<const OperandValue> values) {
+std::optional<std::uint32_t> compressed_word(const ModelInstruction& entry,
+                                             std::span<const OperandValue> values) {
     auto word = static_cast<std::uint32_t>(entry.fixed_bits);
     for (const auto& field : entry.fields) {
-        const auto& term = field.terms.front();
-        const auto& operand = values[term.operand];
-        const auto value = term.part == 1 ? operand.base : operand.value;
+        auto value = static_cast<std::uint64_t>(field.register_number
+            ? *field.register_number : field.constant);
+        for (const auto& term : field.terms) {
+            const auto& operand = values[term.operand];
+            const auto part = static_cast<std::uint64_t>(term.part == 1 ? operand.base : operand.value);
+            value += term.negative ? 0 - part : part;
+        }
         const auto mask = static_cast<std::uint32_t>((std::uint64_t{1} << field.width) - 1);
-        word |= ((static_cast<std::uint32_t>(value) >> field.low) & mask) << field.shift;
+        word |= ((static_cast<std::uint32_t>(value >> field.low)) & mask) << field.shift;
     }
     return word;
 }
@@ -3018,7 +3042,7 @@ void MipsTarget::compressed_frame(Assembler& as, Statement& statement,
     OperandValue value{};
     value.value = (high << 7) | low;
     gpr_mask_ |= registers | (1U << 29);
-    emit_compressed(as, *entry.compressed, compressed_word(entry, std::span(&value, 1)),
+    emit_compressed(as, *entry.compressed, *compressed_word(entry, std::span(&value, 1)),
                     {}, statement.location);
 }
 
@@ -3073,12 +3097,14 @@ void MipsTarget::compressed_multiple(Assembler& as, Statement& statement,
         return;
     }
     const bool return_address = (registers >> 31) != 0;
+    const compressed::Encoding* chosen = nullptr;
+    std::uint32_t word = 0;
     for (const auto& form : forms) {
         const auto& entry = *form.entry;
         const auto& encoding = *entry.compressed;
         if (!available(form) || encoding.mode != options_.mode || encoding.operands.size() != 2 ||
-            encoding.operands[0].field != compressed::Field::RegisterList ||
-            (size && encoding.size != size)) continue;
+            (encoding.wide && !options_.gp64) || encoding.operands[0].field != compressed::Field::RegisterList ||
+            (size && encoding.size != size) || (chosen && chosen->size <= encoding.size)) continue;
         const bool short_form = encoding.size == 2;
         const auto& address_type = encoding.operands[1];
         if (address_type.reg == compressed::Register::Stack && *base != 29) continue;
@@ -3089,11 +3115,18 @@ void MipsTarget::compressed_multiple(Assembler& as, Statement& statement,
         values[0].value = short_form ? count - 1 : count | (return_address ? 16U : 0U);
         values[1].value = *scaled;
         values[1].base = *base;
-        gpr_mask_ |= registers | (1U << *base);
-        emit_compressed(as, encoding, compressed_word(entry, values), {}, location);
+        const auto encoded = compressed_word(entry, values);
+        if (!encoded) continue;
+        chosen = &encoding;
+        word = *encoded;
+        if (short_form) break;
+    }
+    if (!chosen) {
+        as.error(location, "register list or offset does not fit load/store multiple");
         return;
     }
-    as.error(location, "register list or offset does not fit load/store multiple");
+    gpr_mask_ |= registers | (1U << *base);
+    emit_compressed(as, *chosen, word, {}, location);
 }
 
 void MipsTarget::compressed_instruction(Assembler& as, Statement& statement,
@@ -3108,7 +3141,7 @@ void MipsTarget::compressed_instruction(Assembler& as, Statement& statement,
         explicit_extend = mnemonic.ends_with(".e");
         size = explicit_extend ? 4 : 2;
         mnemonic.remove_suffix(2);
-    } else if (!m16) {
+    } else if (!m16 && !compressed_forms_.contains(mnemonic)) {
         auto stem = mnemonic.substr(0, dot);
         if (stem.ends_with("16") || stem.ends_with("32")) {
             size = stem.ends_with("16") ? 2 : 4;
@@ -3129,18 +3162,9 @@ void MipsTarget::compressed_instruction(Assembler& as, Statement& statement,
         size = 4;
     }
     const bool r6 = (options_.architecture.isa & isa_r6) != 0;
-    if (r6 && (m16 || options_.architecture.isa == isa_mips64r6)) {
-        as.error(location, m16 ? "MIPS16e is unavailable on Release 6"
-                              : "microMIPS is unavailable on MIPS64 Release 6");
+    if (r6 && m16) {
+        as.error(location, "MIPS16e is unavailable on Release 6");
         return;
-    }
-    if (!m16 && !size && r6 && (mnemonic == "bc" || mnemonic == "beqzc" ||
-                               mnemonic == "bnezc" || mnemonic == "jrc" || mnemonic == "jalrc"))
-        size = 4;
-    if (!m16 && !r6 && mnemonic == "lapc") mnemonic = "addiupc";
-    if (!m16 && (mnemonic == "lwsp" || mnemonic == "swsp" || mnemonic == "lwgp")) {
-        mnemonic = mnemonic == "swsp" ? "sw" : "lw";
-        size = 2;
     }
     const auto bucket = compressed_forms_.find(mnemonic);
     const auto forms = bucket == compressed_forms_.end() ? std::span<const Form>{}
@@ -3161,11 +3185,14 @@ void MipsTarget::compressed_instruction(Assembler& as, Statement& statement,
     struct Parsed {
         static constexpr unsigned pc_number() { return 32; }
         std::optional<unsigned> reg;
+        std::optional<unsigned> index;
         std::optional<Immediate> immediate;
         std::optional<std::int64_t> value;
         bool memory{};
     };
     const auto parse_register = [&](Cursor& cursor) -> std::optional<unsigned> {
+        if (const auto cc = condition_code(cursor, "$fcc")) return 96U + *cc;
+        if (const auto cc = condition_code(cursor, "$cc")) return 96U + *cc;
         auto probe = cursor;
         if (probe.consume("$f") && probe.peek() >= '0' && probe.peek() <= '9') {
             const auto number = fpr(as, cursor);
@@ -3188,6 +3215,16 @@ void MipsTarget::compressed_instruction(Assembler& as, Statement& statement,
         if ((cursor.peek() == '$' && !operand.starts_with("$L")) || trimmed(operand) == "pc") {
             parsed.reg = parse_register(cursor);
             if (!parsed.reg) return;
+            if (cursor.consume("(")) {
+                parsed.index = parsed.reg;
+                parsed.memory = true;
+                parsed.reg = parse_register(cursor);
+                if (!parsed.reg) return;
+                if (!cursor.consume(")")) {
+                    as.error(cursor.location(), "expected ')' after base register");
+                    return;
+                }
+            }
         } else {
             auto base = cursor;
             if (base.consume("(") && base.peek() == '$') {
@@ -3215,9 +3252,9 @@ void MipsTarget::compressed_instruction(Assembler& as, Statement& statement,
     }
     const auto encode_register = [&](Register kind, unsigned number) -> std::optional<unsigned> {
         switch (kind) {
-        case Register::Gpr: case Register::Split:
+        case Register::Gpr: case Register::Split: case Register::TiedGpr:
         case Register::PairFirst: case Register::PairSecond:
-        case Register::Cp0: case Register::Cp1: case Register::Cp2:
+        case Register::Cp0: case Register::Cp2:
             if (number < 32) return number;
             break;
         case Register::Nonzero:
@@ -3233,7 +3270,14 @@ void MipsTarget::compressed_instruction(Assembler& as, Statement& statement,
             if (options_.fpr != FprMode::Fp64 && (number & 1)) break;
             [[fallthrough]];
         case Register::Fpr:
-            if (number >= 64 && !model_.soft_float) return number - 64;
+            if (number >= 64 && number < 96 && !model_.soft_float) return number - 64;
+            break;
+        case Register::Cp1:
+            if (!model_.soft_float && (number < 32 || (number >= 64 && number < 96)))
+                return number & 31U;
+            break;
+        case Register::Fcc:
+            if (!model_.soft_float && number >= 96) return number - 96;
             break;
         case Register::Store:
             if (number == 0 || number == 17) return number & 1U;
@@ -3277,11 +3321,17 @@ void MipsTarget::compressed_instruction(Assembler& as, Statement& statement,
             const auto& arg = operands[index];
             if (arg.memory != field.memory ||
                 arg.reg.has_value() != (field.reg != Register::None) ||
-                arg.immediate.has_value() != (field.field != Field::None)) return {};
+                arg.index.has_value() != (field.field == Field::Index) ||
+                arg.immediate.has_value() != (field.field != Field::None && field.field != Field::Index))
+                return {};
             if (arg.reg) {
                 const auto encoded = encode_register(field.reg, *arg.reg);
                 if (!encoded) return {};
                 (field.memory ? values[index].base : values[index].value) = *encoded;
+            }
+            if (arg.index) {
+                if (*arg.index >= 32) return {};
+                values[index].value = *arg.index;
             }
             if (!arg.immediate) continue;
             const auto& operand = *arg.immediate;
@@ -3307,6 +3357,13 @@ void MipsTarget::compressed_instruction(Assembler& as, Statement& statement,
                         : field.bits == 26 ? r_micromips_pc26_s1 : r_micromips_pc16_s1);
                 }
                 break;
+            case Field::PcRelative:
+                if (operand.relocation) return {};
+                if (!arg.value) {
+                    fix = fixup_compressed_reloc + (field.bits == 23 ? r_micromips_pc23_s2
+                        : field.bits == 19 ? r_micromips_pc19_s2 : r_micromips_pc18_s3);
+                }
+                break;
             case Field::PcAddress:
                 if (!arg.memory && mnemonic != "addiu" && mnemonic != "daddiu" && arg.value) return {};
                 if (!operand.relocation && !arg.value) {
@@ -3320,17 +3377,28 @@ void MipsTarget::compressed_instruction(Assembler& as, Statement& statement,
             default: break;
             }
             if (!fix && operand.relocation) {
-                if (field.bits != 16 || (m16 && !form.extended)) return {};
                 const auto part = field.memory ? 2U : 0U;
                 std::uint32_t mask = 0;
                 for (const auto& bits : entry.fields) {
-                    if (bits.terms.front().operand == index && bits.terms.front().part == part)
+                    if (bits.terms.size() == 1 && bits.constant == 0 && !bits.terms.front().negative &&
+                        bits.terms.front().operand == index && bits.terms.front().part == part)
                         mask |= ((1U << bits.width) - 1) << bits.shift;
                 }
-                if (mask != (m16 ? mips16_extend_mask : 0xffffU)) return {};
-                const auto type = compressed_relocation(options_.mode, compressed_operator(*operand.relocation));
-                if (!type) return {};
-                fix = fixup_compressed_reloc + type;
+                if (!m16 && field.reg == Register::Global && field.field == Field::Signed &&
+                    field.bits == 7 && field.scale == 2 && mask == 0x7f &&
+                    *operand.relocation == fixup_gprel16) {
+                    fix = fixup_compressed_reloc + r_micromips_gprel7_s2;
+                } else {
+                    if (field.bits != 16 || (m16 && !form.extended) ||
+                        mask != (m16 ? mips16_extend_mask : 0xffffU)) return {};
+                    if (!m16 && *operand.relocation == fixup_gp_disp_hi16) fix = fixup_micro_gp_disp_hi16;
+                    else if (!m16 && *operand.relocation == fixup_gp_disp_lo16) fix = fixup_micro_gp_disp_lo16;
+                    else {
+                        const auto type = compressed_relocation(options_.mode, compressed_operator(*operand.relocation));
+                        if (!type) return {};
+                        fix = fixup_compressed_reloc + type;
+                    }
+                }
             }
             if (fix) {
                 if (result.fixup) return {};
@@ -3364,8 +3432,14 @@ void MipsTarget::compressed_instruction(Assembler& as, Statement& statement,
             }
             if (!constraint.holds(static_cast<std::int64_t>(sum))) return {};
         }
-        result.word = compressed_word(entry, values);
+        const auto word = compressed_word(entry, values);
+        if (!word) return {};
+        result.word = *word;
         return result;
+    };
+    const auto short_gp = [&](const Match& match) {
+        return size == 0 && match.fixup &&
+               match.fixup->kind == fixup_compressed_reloc + r_micromips_gprel7_s2;
     };
     std::optional<Match> chosen;
     std::optional<std::pair<std::uint32_t, std::uint16_t>> longer;
@@ -3373,10 +3447,13 @@ void MipsTarget::compressed_instruction(Assembler& as, Statement& statement,
         auto found = match(form);
         if (!found) continue;
         const auto& encoding = *found->entry->compressed;
-        if (!chosen || (!m16 && encoding.size < chosen->entry->compressed->size)) {
+        // A symbolic GP offset has no known short range until link time.
+        // Prefer its full-width field unless the statement selects the short form.
+        if (!chosen || (!m16 && !short_gp(*found) &&
+                        (short_gp(*chosen) || encoding.size < chosen->entry->compressed->size))) {
             chosen = std::move(found);
             if ((!chosen->pc_relative || size || compressed_slot_ == Slot::Short) &&
-                (m16 || encoding.size == 2)) break;
+                (m16 || (encoding.size == 2 && !short_gp(*chosen)))) break;
         } else if (chosen->entry->compressed->size == 2 && encoding.size == 4 &&
                    chosen->pc_relative && found->pc_relative && found->fixup) {
             longer.emplace(found->word, found->fixup->kind);
@@ -3391,16 +3468,18 @@ void MipsTarget::compressed_instruction(Assembler& as, Statement& statement,
     const auto& encoding = *chosen->entry->compressed;
     for (std::size_t i = 0; i < operands.size(); ++i) {
         const auto& operand = operands[i];
+        if (operand.index) gpr_mask_ |= 1U << *operand.index;
         if (!operand.reg) continue;
         const auto reg = encoding.operands[i].reg;
         if (reg == Register::Cp0 || reg == Register::Cp1 || reg == Register::Cp2) {
-            if (!model_.gnu) cpr_mask_[reg == Register::Cp0 ? 0 : reg == Register::Cp1 ? 1 : 2] |= 1U << *operand.reg;
+            if (!model_.gnu)
+                cpr_mask_[reg == Register::Cp0 ? 0 : reg == Register::Cp1 ? 1 : 2] |= 1U << (*operand.reg & 31U);
         } else if (*operand.reg < 32) gpr_mask_ |= 1U << *operand.reg;
-        else if (*operand.reg >= 64) cpr_mask_[1] |= 1U << (*operand.reg - 64);
+        else if (*operand.reg >= 64 && *operand.reg < 96) cpr_mask_[1] |= 1U << (*operand.reg - 64);
     }
-    if (encoding.slot != Slot::None &&
-        (mnemonic.starts_with("jal") || mnemonic.starts_with("bal") || mnemonic.ends_with("al")))
-        gpr_mask_ |= 1U << 31;
+    if (std::ranges::any_of(chosen->entry->writes, [](const ModelEffect& effect) {
+            return effect.kind == ModelEffect::Kind::Register && effect.name == "ra";
+        })) gpr_mask_ |= 1U << 31;
     emit_compressed(as, encoding, chosen->word, chosen->fixup, location, longer);
 }
 
@@ -4607,6 +4686,15 @@ bool MipsTarget::apply_fixup(Assembler& as, const assembler::Fixup& fixup, std::
                              std::span<std::uint8_t> bytes, bool relocated) const {
     const auto kind = fixup.kind.value;
     const auto pc = compressed_pc(kind);
+    if (kind == fixup_micro_gp_disp_hi16 || kind == fixup_micro_gp_disp_lo16) {
+        if (!relocated) {
+            as.error(fixup.location, "this relocation operator needs a symbol");
+            return false;
+        }
+        as.write_integer(bytes.last(2), kind == fixup_micro_gp_disp_hi16
+            ? high16(static_cast<std::uint64_t>(value)) : low16(static_cast<std::uint64_t>(value)));
+        return true;
+    }
     if (pc || kind >= fixup_compressed_reloc || kind == fixup_micro_jalx || kind == fixup_mips16_jalx) {
         auto word = static_cast<std::uint32_t>(as.read_integer(bytes.last(2)));
         if (bytes.size() == 4)
@@ -4627,6 +4715,13 @@ bool MipsTarget::apply_fixup(Assembler& as, const assembler::Fixup& fixup, std::
                                   pc->field.field == compressed::Field::ExtendPcAddress;
             field = extended ? mips16_extend(*encoded) : *encoded;
             mask = extended ? mips16_extend_mask : (1U << pc->field.bits) - 1;
+        } else if (type == r_micromips_gprel7_s2) {
+            if (!relocated || value % 4 != 0 || value < -256 || value > 252) {
+                as.error(fixup.location, "short GP-relative addend must be a multiple of 4 in [-256, 252]");
+                return false;
+            }
+            field = static_cast<std::uint32_t>(value / 4);
+            mask = 0x7f;
         } else if (type == r_mips16_26 || type == r_micromips_26_s1) {
             const unsigned shift = type == r_mips16_26 || kind == fixup_micro_jalx ? 2 : 1;
             if ((value & ((1U << shift) - 1)) != 0) {
@@ -4778,10 +4873,24 @@ std::optional<assembler::RelocationChoice> MipsTarget::relocation(
                         : kind == fixup_mips16_jalx ? r_mips16_26 : r_micromips_26_s1;
         return assembler::RelocationChoice{type, true};
     }
+    if (kind == fixup_micro_gp_disp_hi16 || kind == fixup_micro_gp_disp_lo16) {
+        const auto last = kind == fixup_micro_gp_disp_hi16 ? r_micromips_hi16 : r_micromips_lo16;
+        const auto type = r_micromips_gprel16 | (r_micromips_sub << 8) | (last << 16);
+        return assembler::RelocationChoice{type, mode != IsaMode::Standard};
+    }
     if (kind >= fixup_compressed_reloc) {
         const auto type = static_cast<std::uint32_t>(kind - fixup_compressed_reloc);
         if (const auto pc = compressed_pc(kind))
             return assembler::RelocationChoice{type, true, -static_cast<std::int64_t>(pc->bias)};
+        if (type == r_micromips_gprel7_s2) {
+            bool keep = false;
+            if (!model_.elf64 && symbol_section) {
+                const auto offset = static_cast<std::int64_t>(
+                    as.address(symbol) + static_cast<std::uint64_t>(value.constant));
+                keep = offset < -256 || offset > 252;
+            }
+            return assembler::RelocationChoice{type, keep};
+        }
         const auto standard = standard_relocation(type);
         const bool tls = standard >= r_mips_tls_gd && standard <= r_mips_tls_tprel_lo16;
         if (tls) as.symbol(*value.add).type = elf::stt_tls;
@@ -4911,16 +5020,31 @@ bool MipsTarget::explicit_addend(const Assembler& as, std::span<std::uint8_t> co
     unsigned position = 0;
     bool signed_field = false;
     auto addend = static_cast<std::uint64_t>(record.addend);
-    switch (record.type) {
-    case r_mips_none: case r_mips_jalr: case r_mips_glob_dat: case r_mips_copy: case r_mips_jump_slot:
+    const auto type = record.type;
+    const auto mode = relocation_mode(type);
+    bool split = false;
+    if (type == r_micromips_gprel7_s2) {
+        bytes = 2;
+        bits = 7;
+        shift = 2;
+        signed_field = true;
+    } else if (const auto pc = compressed_pc(fixup_compressed_reloc + type);
+               mode != IsaMode::Standard && pc) {
+        bytes = pc->size;
+        bits = pc->field.bits;
+        shift = pc->field.scale;
+        signed_field = true;
+    } else switch (standard_relocation(type)) {
+    case r_micromips_jalr: case r_mips_none: case r_mips_jalr: case r_mips_glob_dat: case r_mips_copy: case r_mips_jump_slot:
         // Dynamic GLOB_DAT, COPY and JUMP_SLOT records have no in-place addend.
         return true;
     case r_mips_64: case r_mips_sub: bytes = 8; bits = 64; break;
-    case r_mips_32: case r_mips_rel32: case r_mips_gprel32: case r_mips_scn_disp: case r_mips_tls_dtpmod32:
+    case r_micromips_scn_disp: case r_mips_32: case r_mips_rel32: case r_mips_gprel32: case r_mips_scn_disp: case r_mips_tls_dtpmod32:
     case r_mips_tls_dtprel32: case r_mips_tls_tprel32: bits = 32; break;
     case r_mips_pc32: case r_mips_eh: bits = 32; signed_field = as.object().rela; break;
     case r_mips_shift5: case r_mips_shift6: bits = 5; position = 6; break;
-    case r_mips_26: bits = 26; shift = 2; break;
+    case r_micromips_26_s1: bits = 26; shift = 1; break;
+    case r_mips16_26: case r_mips_26: bits = 26; shift = 2; break;
     case r_mips_pc16: shift = 2; signed_field = true; break;
     case r_mips_pc26_s2: bits = 26; shift = 2; signed_field = true; break;
     case r_mips_pc21_s2: bits = 21; shift = 2; signed_field = true; break;
@@ -4933,15 +5057,24 @@ bool MipsTarget::explicit_addend(const Assembler& as, std::span<std::uint8_t> co
     case r_mips_16: case r_mips_gprel16: case r_mips_literal: case r_mips_got16:
     case r_mips_call16: case r_mips_got_disp: case r_mips_got_page: case r_mips_got_ofst:
     case r_mips_tls_gd: case r_mips_tls_ldm: case r_mips_tls_gottprel: signed_field = true; break;
-    case r_mips_lo16: case r_mips_got_lo16: case r_mips_call_lo16: case r_mips_pclo16:
+    case r_micromips_hi0_lo16: case r_mips_lo16: case r_mips_got_lo16: case r_mips_call_lo16: case r_mips_pclo16:
     case r_mips_tls_dtprel_lo16: case r_mips_tls_tprel_lo16: break;
     default: return false;
     }
+    split = mode == IsaMode::Mips16 && type != r_mips16_26;
+    if (mode != IsaMode::Standard && shift != 0 && signed_field &&
+        record.addend % (std::int64_t{1} << shift) != 0) return false;
     if (contents.size() < bytes) return false;
     auto field = contents.first(bytes);
-    const auto old = as.read_integer(field);
+    const bool halfwords = mode != IsaMode::Standard && bytes == 4;
+    const auto old = halfwords ? (as.read_integer(field.first(2)) << 16) |
+                                   as.read_integer(field.last(2)) : as.read_integer(field);
+    const bool jump = type == r_mips16_26 || type == r_micromips_26_s1;
+    if (type == r_micromips_26_s1 && old >> 26 == 0b111100) shift = 2;
+    if (jump && record.addend % (std::int64_t{1} << shift) != 0) return false;
     const auto mask = UINT64_MAX >> (64 - bits);
-    const auto base = (old >> position) & mask;
+    const auto base = split ? mips16_extended_field(static_cast<std::uint32_t>(old))
+                            : (old >> position) & mask;
     if (position) {
         const auto limit = record.type == r_mips_shift5 ? 32 : 64;
         const auto old_shift = static_cast<int>(base) - (base & 16U ? 32 : 0);
@@ -4955,12 +5088,20 @@ bool MipsTarget::explicit_addend(const Assembler& as, std::span<std::uint8_t> co
         const auto delta = record.addend >> shift;
         if (delta < -limit - signed_base || delta >= limit - signed_base) return false;
     }
-    auto result = (old & ~(mask << position)) | (((base + (addend >> shift)) & mask) << position);
+    const auto value = (base + (addend >> shift)) & mask;
+    auto result = split ? insert_field(static_cast<std::uint32_t>(old),
+                                       mips16_extend(static_cast<std::uint32_t>(value)), mips16_extend_mask)
+                        : (old & ~(mask << position)) | (value << position);
     if (record.type == r_mips_64) {
         // Embedded o32 BFD writes a sign-extended 32-bit address in this field.
         result = static_cast<std::uint64_t>(static_cast<std::int32_t>(result));
     }
-    as.write_integer(field, result);
+    if (halfwords) {
+        as.write_integer(field.first(2), result >> 16);
+        as.write_integer(field.last(2), result & 0xffffU);
+    } else {
+        as.write_integer(field, result);
+    }
     return true;
 }
 

@@ -87,8 +87,16 @@ inline constexpr std::uint32_t r_micromips_pc7_s1 = 139;
 inline constexpr std::uint32_t r_micromips_pc10_s1 = 140;
 inline constexpr std::uint32_t r_micromips_pc16_s1 = 141;
 inline constexpr std::uint32_t r_micromips_call16 = 142;
+inline constexpr std::uint32_t r_micromips_sub = 150;
+inline constexpr std::uint32_t r_micromips_scn_disp = 155;
+inline constexpr std::uint32_t r_micromips_jalr = 156;
+inline constexpr std::uint32_t r_micromips_hi0_lo16 = 157;
+inline constexpr std::uint32_t r_micromips_gprel7_s2 = 172;
+inline constexpr std::uint32_t r_micromips_pc23_s2 = 173;
 inline constexpr std::uint32_t r_micromips_pc21_s1 = 174;
 inline constexpr std::uint32_t r_micromips_pc26_s1 = 175;
+inline constexpr std::uint32_t r_micromips_pc18_s3 = 176;
+inline constexpr std::uint32_t r_micromips_pc19_s2 = 177;
 
 // For the same calculation in a different instruction field.
 struct CompressedRelocation {
@@ -108,6 +116,7 @@ inline constexpr CompressedRelocation compressed_relocations[] = {
     {r_mips_got_ofst, 0, 147},
     {r_mips_got_hi16, 0, 148},
     {r_mips_got_lo16, 0, 149},
+    {r_mips_sub, 0, r_micromips_sub},
     {r_mips_higher, 0, 151},
     {r_mips_highest, 0, 152},
     {r_mips_call_hi16, 0, 153},
@@ -123,7 +132,7 @@ inline constexpr CompressedRelocation compressed_relocations[] = {
 
 constexpr IsaMode relocation_mode(std::uint32_t type) {
     if (type >= r_mips16_26 && type <= r_mips16_pc16_s1) return IsaMode::Mips16;
-    if (type >= r_micromips_26_s1 && type <= r_micromips_pc26_s1) return IsaMode::MicroMips;
+    if (type >= r_micromips_26_s1 && type <= r_micromips_pc19_s2) return IsaMode::MicroMips;
     return IsaMode::Standard;
 }
 
