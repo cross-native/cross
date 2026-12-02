@@ -152,6 +152,7 @@ enum class LoweringPass : std::uint16_t {
     HoistParameterCaptures,
     SplitWideRegisterPairs,
     WidenDwordHighProducts,
+    FoldShiftedTruncations,
     PropagateCopiesInitial,
     FoldSplatConstants,
     FoldVectorQwordMultiplyImmediates,
@@ -1699,6 +1700,16 @@ public:
                    value_.defs.front().mode.bits == 64) {
             select_double_constant();
         } else if (vector_memory() || wide_control()) {
+        } else if (value_.opcode == Op::ExtractField) {
+            const auto target = value_.defs.front();
+            const auto source = value_.uses.front();
+            const auto dest = view(color(target).value_or(gpr("rax", 64)), source.mode.bits);
+            const auto input = color(source).value_or(dest);
+            load_integer(source, input);
+            const auto count = value_.operands[1];
+            form(source.mode.bits == 64 ? Op::ScalarRorxq : Op::ScalarRorxl,
+                 {count, r(input)}, r(dest));
+            store_integer(target, dest);
         } else if (value_.opcode == Op::ComposeWords) {
             const auto target = value_.defs.front();
             for (unsigned i = 0; i < 2; ++i) {
@@ -16807,6 +16818,39 @@ private:
         }
     }
 
+    void fold_shifted_truncations() {
+        if (!options_.machine_combine || !options_.peephole2 || !options_.machine_dce ||
+            options_.optimize_for != OptimizationGoal::Speed || !subtarget_.has_feature(Feature::Bmi2)) return;
+        const auto reads = allocated_value_reads(current_);
+        std::vector<const machine::Instruction*> shifts(reads.size());
+        for (const auto& block : current_.blocks)
+            for (const auto& op : block.instructions)
+                if (!op.patch && (op.opcode == Opcode::ShrSImm || op.opcode == Opcode::ShrUImm) &&
+                    op.defs.front().kind == machine::RegisterKind::Virtual)
+                    shifts[op.defs.front().id] = &op;
+        for (const auto& state : current_.debug_states)
+            for (const auto& binding : state)
+                if (binding.value && binding.value->kind == machine::RegisterKind::Virtual)
+                    shifts[binding.value->id] = nullptr;
+        for (auto& block : current_.blocks) {
+            for (auto& op : block.instructions) {
+                if (op.opcode != Opcode::Trunc || op.patch) continue;
+                const auto value = op.uses.front();
+                if (value.kind != machine::RegisterKind::Virtual || reads[value.id] != 1) continue;
+                const auto* shift = shifts[value.id];
+                if (!shift || (value.mode.bits != 32 && value.mode.bits != 64) ||
+                    !subtarget_.has_instruction(value.mode.bits == 64 ? Instruction::Rorxq : Instruction::Rorxl))
+                    continue;
+                const auto amount = std::get<machine::ImmediateOperand>(shift->operands[1]).value % value.mode.bits;
+                // Only source bits enter the observed field for either kind of right shift.
+                if (!amount || amount + op.defs.front().mode.bits > value.mode.bits) continue;
+                op.opcode = Opcode::ExtractField;
+                op.uses = shift->uses;
+                op.operands = shift->operands;
+            }
+        }
+    }
+
     void widen_dword_high_products() {
         if (!options_.machine_combine || !allocates_registers() ||
             !subtarget_.has_instruction(Instruction::Imulq)) return;
@@ -17934,7 +17978,7 @@ private:
                     return true;
                 }
                 const auto& opcode = instruction.opcode;
-                if (opcode == Opcode::ScalarMove || fixed_arithmetic(opcode) ||
+                if (opcode == Opcode::ScalarMove || opcode == Opcode::ExtractField || fixed_arithmetic(opcode) ||
                     !three_operand_shift(opcode).empty()) return true;
                 const auto base = binary_base_opcode(opcode);
                 const auto scalar_simd = [&] {
@@ -18244,6 +18288,7 @@ private:
                         item->opcode == Opcode::Sext ||
                         item->opcode == Opcode::Trunc ||
                         item->opcode == Opcode::Neg ||
+                        item->opcode == Opcode::ExtractField ||
                         item->opcode == Opcode::Not ||
                         item->opcode == Opcode::Iszero ||
                         item->opcode == Opcode::StackAddress ||
@@ -18289,7 +18334,7 @@ private:
                     const auto base = x86_64::base_opcode(item->opcode);
                     const bool immediate = has_property(item->opcode, OpcodeProperty::Immediate);
                     if (!wide_form && item->kind == machine::InstructionKind::Target &&
-                        (item->opcode == Opcode::Constant || item->opcode == Opcode::Neg ||
+                        (item->opcode == Opcode::Constant || item->opcode == Opcode::ExtractField || item->opcode == Opcode::Neg ||
                          item->opcode == Opcode::Not ||
                          (!has_property(item->opcode, OpcodeProperty::Memory) &&
                           !scalar_arithmetic(base).empty() &&
@@ -21577,6 +21622,8 @@ private:
             "split-wide-register-pairs", &MachineLowerer::split_wide_register_pairs);
         add(LoweringPass::WidenDwordHighProducts, Stage::InstructionCombining,
             "widen-dword-high-products", &MachineLowerer::widen_dword_high_products);
+        add(LoweringPass::FoldShiftedTruncations, Stage::InstructionCombining,
+            "fold-shifted-truncations", &MachineLowerer::fold_shifted_truncations);
         add(LoweringPass::CombineMachineImmediates,
             Stage::InstructionCombining, "combine-machine-immediates",
             &MachineLowerer::combine_machine_immediates);
