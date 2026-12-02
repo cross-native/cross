@@ -1417,10 +1417,14 @@ cpu "cascadelake" {
     inherits = ["skylake-avx512", "ext-cascadelake"];
 }
 
+cpu "ext-cooperlake" {
+    architecture = "x86-64";
+    features = ["avx512bf16"];
+}
+
 cpu "cooperlake" {
     architecture = "x86-64";
-    inherits = "cascadelake";
-    features = ["avx512bf16"];
+    inherits = ["cascadelake", "ext-cooperlake"];
 }
 
 cpu "ext-cannonlake" {
@@ -1473,13 +1477,12 @@ cpu "tigerlake" {
 cpu "ext-sapphirerapids" {
     architecture = "x86-64";
     features = ["serialize", "waitpkg", "cldemote", "movdiri", "movdir64b",
-                "enqcmd"];
+                "enqcmd", "avx512bf16", "avx512fp16"];
 }
 
 cpu "sapphirerapids" {
     architecture = "x86-64";
     inherits = ["icelake-server", "ext-sapphirerapids"];
-    features = ["avx512bf16", "avx512fp16"];
 }
 
 cpu "emeraldrapids" {
@@ -1487,10 +1490,14 @@ cpu "emeraldrapids" {
     inherits = "sapphirerapids";
 }
 
+cpu "ext-graniterapids" {
+    architecture = "x86-64";
+    features = ["avx10.1"];
+}
+
 cpu "graniterapids" {
     architecture = "x86-64";
-    inherits = "sapphirerapids";
-    features = ["avx10.1"];
+    inherits = ["sapphirerapids", "ext-graniterapids"];
 }
 
 cpu "graniterapids-d" {
@@ -1498,10 +1505,14 @@ cpu "graniterapids-d" {
     inherits = "graniterapids";
 }
 
+cpu "ext-diamondrapids" {
+    architecture = "x86-64";
+    features = ["avx10.2", "apx-f"];
+}
+
 cpu "diamondrapids" {
     architecture = "x86-64";
-    inherits = "graniterapids-d";
-    features = ["avx10.2", "apx-f"];
+    inherits = ["graniterapids-d", "ext-diamondrapids"];
 }
 
 # Xeon Phi.
@@ -1646,13 +1657,12 @@ cpu "ext-novalake" {
     architecture = "x86-64";
     features = ["avx512f", "avx512dq", "avx512cd", "avx512bw", "avx512vl",
                 "avx512vnni", "avx512vbmi", "avx512vbmi2", "avx512bitalg",
-                "avx512vpopcntdq"];
+                "avx512vpopcntdq", "avx10.2", "apx-f"];
 }
 
 cpu "novalake" {
     architecture = "x86-64";
     inherits = ["pantherlake", "ext-novalake"];
-    features = ["avx10.2", "apx-f"];
 }
 
 cpu "ext-sierraforest" {
