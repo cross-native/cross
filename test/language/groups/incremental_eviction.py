@@ -21,11 +21,11 @@ with tempfile.TemporaryDirectory(dir=work) as tmp:
     source = path / "unit.x"
     body = "[[export]] global u32 entry(in u32 x) { return x + %du32; }\n"
 
-    def build(source, label, limit=None):
+    def build(source, label, limit=None, jobs=4):
         stats = path / f"{label}.stats"
         stats.unlink(missing_ok=True)
         args = [cc, "-mprofile=vr4300-o32", "-O2", "-fwhole-program",
-                "-ffunction-sections", "-j4", "-S", str(source), "-o", "-"]
+                "-ffunction-sections", f"-j{jobs}", "-S", str(source), "-o", "-"]
         if limit is not None:
             args += [f"-fincremental-cache={cache}", f"-fincremental-cache-size={limit}"]
         result = subprocess.run(
@@ -61,6 +61,31 @@ with tempfile.TemporaryDirectory(dir=work) as tmp:
     assert oldest in records() and other not in records() and size() <= limit
     check(1, limit, "1 0 1")
     check(1, 0, "")
+
+    # A working set larger than the limit keeps the part that fits: a build
+    # never evicts records that it wrote or read itself.
+    many = path / "many.x"
+    many.write_text("".join(f"[[export]] global u32 g{j}(in u32 x) {{ return x * {j+3}u32 + {j}u32; }}\n"
+                            for j in range(24)))
+    clean, _ = build(many, "many-clean")
+    previous = cache
+    cache = path / "sizing"
+    build(many, "many-sizing", 1 << 32, jobs=1)
+    files = [file for file in (cache / "cross-cache-v1").rglob("*") if file.is_file()]
+    manifests = sum(file.stat().st_size for file in files if file.name == "inputs")
+    payload = sum(file.stat().st_size for file in files if file.name.startswith("r-"))
+    small = manifests + payload // 2
+    cache = path / "small"
+    _, cold = build(many, "many-cold", small, jobs=1)
+    assert cold.split()[:2] == ["0", "24"], cold
+    warm_hits = []
+    for round in range(2):
+        actual, warm = build(many, f"many-warm{round}", small, jobs=1)
+        hits, misses, checked = map(int, warm.split())
+        assert actual == clean and hits + misses == 24 and checked == hits, warm
+        warm_hits.append(hits)
+    assert 0 < warm_hits[0] == warm_hits[1] < 24, warm_hits
+    cache = previous
 
     # Force accounting recovery and exercise one directory with four
     # simultaneous writers. Each compiles an immutable input and compares

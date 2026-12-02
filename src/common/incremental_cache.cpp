@@ -85,6 +85,15 @@ struct Entry {
     std::uintmax_t size;
 };
 
+// When this compiler first used the cache. Records written or read since then
+// are never evicted to make room, so a working set larger than the limit keeps
+// its first part instead of evicting what the next build reads first; a result
+// that does not fit is not stored.
+fs::file_time_type first_use() {
+    static const auto start = fs::file_time_type::clock::now();
+    return start;
+}
+
 bool erase(const Path& path, std::error_code& error) {
     fs::remove(path, error);
     return !error;
@@ -126,7 +135,8 @@ std::optional<std::uint64_t> trim(const Path& root, const Path& keep,
         if (error) break;
         size += bytes;
         if (name != "inputs") record_size += bytes;
-        (name == "inputs" ? manifests : records).push_back({it->path(), stamp, bytes});
+        if (name == "inputs") manifests.push_back({it->path(), stamp, bytes});
+        else if (stamp < first_use()) records.push_back({it->path(), stamp, bytes});
     }
     if (error) return {};
     if (size <= limit - incoming) return size;
@@ -236,6 +246,7 @@ struct DiskCache::File {
 
 DiskCache::Namespace DiskCache::open(std::string_view context) const {
     if (root_.empty()) return {};
+    first_use();
     std::error_code error;
     fs::create_directories(root_, error);
     if (error) return {};
