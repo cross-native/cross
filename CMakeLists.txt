@@ -8411,6 +8411,20 @@ if(BUILD_TESTING)
                 LABELS "check.runtime;arch.x86_64;backend.gcc;feature.initializer;feature.records;opt.O0;opt.O2")
         endif()
     endif()
+    foreach(arch x86_64 aarch64 mips)
+        if(arch STREQUAL mips)
+            set(namespace_flags -mprofile=vr4300-o32)
+        else()
+            set(namespace_flags -target ${arch}-unknown-linux-gnu)
+        endif()
+        add_test(NAME cross_namespace_declarations_${arch}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    "-DFLAGS=${namespace_flags}"
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/namespace-declarations-${arch}
+                    -P "${CMAKE_SOURCE_DIR}/test/frontend/namespace_declarations.cmake")
+        set_tests_properties(cross_namespace_declarations_${arch} PROPERTIES
+            LABELS "frontend;feature.names;arch.${arch};check.compile;diagnostics")
+    endforeach()
     add_test(NAME cross_namespace
         COMMAND $<TARGET_FILE:cross_cc> -S -O2
                 "${CMAKE_SOURCE_DIR}/test/language/namespace.x"

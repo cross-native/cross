@@ -645,8 +645,9 @@ global i32 length_squared(struct point p) {
 
 Functions, objects, types, tags, enumerators, and macros declared inside
 `namespace a::b { ... }` are named `a::b::name`. A qualified name may be used
-or defined anywhere an identifier can appear, for example
-`u32 mod::seed = 7;`. Unqualified lookup searches the local scope, the
+or declared at file or namespace scope, for example `u32 mod::seed = 7;`.
+Parameters, block-scope declarations, and record members take unqualified
+names. Unqualified lookup searches the local scope, the
 enclosing namespaces from the innermost, `using` imports, and then the global
 namespace. `using` imports a whole namespace for the rest of the enclosing
 block, namespace body, or file. There are no anonymous namespaces, aliases,

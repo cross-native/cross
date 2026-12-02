@@ -1644,10 +1644,9 @@ namespace_name   = identifier { "::" identifier } .
 qualified_name   = identifier "::" identifier { "::" identifier } .
 ```
 
-A qualified name is accepted wherever an unqualified identifier of the same
-grammar role is accepted, including declarations, declarators, type names,
-expressions, tags, and supported macro directives. There are no absolute names
-beginning with `::`.
+Qualified names are accepted in type names, expressions, tag references,
+namespace-member declarations and declarators, and supported macro directives.
+There are no absolute names beginning with `::`.
 
 For a qualified reference, the first component is resolved from the current
 namespace context. Lookup tries the current namespace from innermost to
@@ -1679,10 +1678,9 @@ The current namespace qualifies these file- or namespace-scope names:
 - enumeration constants;
 - user-defined macros.
 
-It does not implicitly qualify parameters, block-local declarations, labels,
-record members, or field designators. Grammar role takes precedence over a
-matching namespace name; a parameter or member remains local even when an
-imported entity uses the same spelling.
+Parameters, block-scope declarations, and record members take unqualified
+names. Labels and field designators follow their own grammar. A parameter or
+member remains local even when an imported entity uses the same spelling.
 
 There are no anonymous or inline namespaces and no namespace aliases, and a
 namespace block cannot appear inside a function.

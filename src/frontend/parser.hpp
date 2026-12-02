@@ -311,7 +311,7 @@ private:
         StorageSpecifier storage_specifier = {},
         SpecifierAttributes* attributes = nullptr, bool tag_declaration = false);
     // TypePrefix ends before the separately written angle-generic value name.
-    enum class DeclaratorContext { Named, Parameter, TypeName, TypePrefix };
+    enum class DeclaratorContext { Named, Block, Member, Parameter, TypeName, TypePrefix };
     TypePtr
     parse_declarator(TypePtr base, std::optional<std::string>& name,
                      DeclaratorContext context = DeclaratorContext::Named,

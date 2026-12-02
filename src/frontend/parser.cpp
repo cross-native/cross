@@ -3804,7 +3804,11 @@ EvaluationTask<TypePtr> Parser::parse_type_async(bool record_specifiers,
                 (co_await error_here_async("an anonymous record requires a definition"));
                 co_return {};
             }
-            const bool local_tag = name && !binds_at_file_scope() && name->find("::") == std::string::npos;
+            const bool block_tag = name && !binds_at_file_scope();
+            const bool local_tag = block_tag && name->find("::") == std::string::npos;
+            const bool standalone_tag = tag_declaration && (co_await current_async()).is(";");
+            if (block_tag && !local_tag && (standalone_tag || (co_await current_async()).is("{")))
+                diagnostics_.error(name_location, "a block-scope tag declaration name must be unqualified");
             if ((co_await current_async()).is("{")) {
                 if (generic_arguments)
                     diagnostics_.error(name_location,
@@ -3891,13 +3895,15 @@ EvaluationTask<TypePtr> Parser::parse_type_async(bool record_specifiers,
                 if (attributes) attributes->inline_record = pending_records_.size();
                 pending_records_.push_back(std::move(declaration));
             } else {
-                bool declares_tag = local_tag && tag_declaration && (co_await current_async()).is(";");
+                bool declares_tag = local_tag && standalone_tag;
                 if (!generic_parameters.empty() && !declares_tag)
                     diagnostics_.error(name_location,
                         "a generic parameter list requires a definition or a forward declaration");
                 type = declares_tag
                     ? declare_local_tag(record_type(*name, is_union), name_location, false, signature)
                     : resolve_tag_type(*name, tokens_[name_index]);
+                if (!type && block_tag && !local_tag && !standalone_tag)
+                    diagnostics_.error(name_location, "unknown record type '" + *name + "'");
                 if (!type && !declares_tag && token_origin(name_location).value_context_captured) {
                     type = declare_retained_implicit_tag(*name, name_location, is_union);
                     if (!type) co_return {};
@@ -3965,7 +3971,11 @@ EvaluationTask<TypePtr> Parser::parse_type_async(bool record_specifiers,
                 (co_await error_here_async("an anonymous enumeration requires a definition"));
                 co_return {};
             }
-            const bool local_tag = name && !binds_at_file_scope() && name->find("::") == std::string::npos;
+            const bool block_tag = name && !binds_at_file_scope();
+            const bool local_tag = block_tag && name->find("::") == std::string::npos;
+            const bool standalone_tag = tag_declaration && (co_await current_async()).is(";");
+            if (block_tag && !local_tag && (standalone_tag || (co_await current_async()).is("{")))
+                diagnostics_.error(name_location, "a block-scope tag declaration name must be unqualified");
             if ((co_await current_async()).is("{")) {
                 if (active_record_parameters_)
                     diagnostics_.error(location,
@@ -4017,7 +4027,7 @@ EvaluationTask<TypePtr> Parser::parse_type_async(bool record_specifiers,
                         co_await parse_enumerators_async(declaration, active_namespace_);
                     })) declaration.enumerators.clear();
                 pending_enumerations_.push_back(std::move(declaration));
-            } else if (local_tag && tag_declaration && (co_await current_async()).is(";")) {
+            } else if (local_tag && standalone_tag) {
                 std::shared_ptr<const CapturedTypeErrors> errors;
                 type = enum_type(*name, enum_underlying(enum_attributes, errors));
                 type->captured_tag_errors = std::move(errors);
@@ -4757,7 +4767,8 @@ EvaluationTask<TypePtr> Parser::parse_declarator_async(TypePtr base, std::option
         // A required declared name can shadow a type. In optional/abstract
         // contexts an established type instead starts an unnamed parameter
         // list, preserving the existing callable-type interpretation.
-        if (context == DeclaratorContext::Named) co_return true;
+        if (context == DeclaratorContext::Named || context == DeclaratorContext::Block ||
+            context == DeclaratorContext::Member) co_return true;
         co_return !(co_await type_start_async());
     };
     const bool grouped = co_await grouped_probe();
@@ -4794,6 +4805,14 @@ EvaluationTask<TypePtr> Parser::parse_declarator_async(TypePtr base, std::option
             throw HeaderProbeRejected{};
         if (name)
             for (auto at = token_index; at < index_; ++at) reject_keyword_name(tokens_[at]);
+        if (name && name->find("::") != std::string::npos) {
+            if (context == DeclaratorContext::Parameter)
+                diagnostics_.error(location, "a parameter name must be unqualified");
+            else if (context == DeclaratorContext::Block)
+                diagnostics_.error(location, "a block-scope declaration name must be unqualified");
+            else if (context == DeclaratorContext::Member)
+                diagnostics_.error(location, "a record member name must be unqualified");
+        }
         if (name && name_location)
             *name_location = location;
         if (name && name_token_index) *name_token_index = token_index;
@@ -6797,7 +6816,7 @@ EvaluationTask<void> Parser::parse_record_members_async(RecordDecl& declaration)
             SourceLocation member_name_location;
             std::size_t member_name_index{};
             auto member_type = co_await parse_declarator_async(copy_type(base_type), member_name,
-                DeclaratorContext::Named, nullptr, &member_name_location, nullptr, &member_name_index);
+                DeclaratorContext::Member, nullptr, &member_name_location, nullptr, &member_name_index);
             // An unnamed bit-field has a private identity, so that every
             // member can be designated, as reflection does.
             const auto member_fresh = member_name ? token_origin(member_name_location).fresh
@@ -7401,7 +7420,7 @@ Parser::parse_local_declaration_async(std::vector<Attribute> attributes,
         declaration.storage_static = storage_static;
         std::optional<std::string> name;
         const auto declarator_first = index_;
-        declaration.type = co_await parse_declarator_async(copy_type(base_type), name, DeclaratorContext::Named,
+        declaration.type = co_await parse_declarator_async(copy_type(base_type), name, DeclaratorContext::Block,
             storage_static ? nullptr : &declaration.dynamic_array_bound, &declaration.location);
         resolve_specifier_attributes(specifier_attributes, true);
         if (!name) (co_await error_here_async("expected local variable name"));
