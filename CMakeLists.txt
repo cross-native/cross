@@ -1806,6 +1806,23 @@ if(BUILD_TESTING)
     set_tests_properties(cross_mips_jump_tables_ld PROPERTIES
         LABELS "check.runtime;arch.mips;backend.native;feature.control;feature.linker;isa.vr4300;isa.r3000;endian.big;endian.little;opt.O2"
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    add_test(NAME cross_mips_jump_tables_wide_r3000 COMMAND "${CMAKE_COMMAND}"
+        -DCC=$<TARGET_FILE:cross_cc>
+        -DSOURCE=${tables_source}
+        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/jump-tables-wide-r3000
+        -P "${CMAKE_SOURCE_DIR}/test/language/switch/wide.cmake")
+    set_tests_properties(cross_mips_jump_tables_wide_r3000 PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.control;isa.r3000;opt.O2")
+    add_test(NAME cross_mips_jump_tables_ladder_r3000 COMMAND "${CMAKE_COMMAND}"
+        -DCC=$<TARGET_FILE:cross_cc>
+        -DSOURCE=${tables_source}
+        -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-jump-tables-ladder-r3000
+        -DEXPECTED=P "-DCC_FLAGS=-O2;-fno-jump-tables" -DMIPS_CPUS=r3000 -DQEMU_CPU=R4000
+        -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_mips_jump_tables_ladder_r3000 PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.control;isa.r3000;endian.big;endian.little;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
     add_test(NAME cross_mips_jump_tables_codegen COMMAND "${CMAKE_COMMAND}"
         -DCC=$<TARGET_FILE:cross_cc>
         -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/switch/dispatch.x

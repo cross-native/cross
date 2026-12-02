@@ -240,6 +240,29 @@ global u32 machine_next[10] = {3u32, 4u32, 0u32, 5u32, 2u32, 1u32, 8u32, 6u32, 9
     return acc;
 }
 
+// Two high words share low selector values but have different results.
+[[noinline]] global u32 wide_groups(in u64 s, in u32 x) {
+    switch (s) {
+    case 0x100000000u64: return x * 2u32 + 0u32;
+    case 0xff00000000000000u64: return x + 30u32;
+    case 0x100000001u64: return x * 3u32 + 1u32;
+    case 0xff00000000000001u64: return x + 31u32;
+    case 0x100000002u64: return x * 4u32 + 4u32;
+    case 0xff00000000000002u64: return x + 32u32;
+    case 0x100000003u64: return x * 5u32 + 9u32;
+    case 0x100000004u64: return x * 6u32 + 16u32;
+    case 0x100000005u64: return x * 7u32 + 25u32;
+    case 0x100000006u64: return x * 8u32 + 36u32;
+    case 0x100000007u64: return x * 9u32 + 49u32;
+    case 0x100000008u64: return x * 10u32 + 64u32;
+    case 0x100000009u64: return x * 11u32 + 81u32;
+    case 0x10000000au64: return x * 12u32 + 100u32;
+    case 0x10000000bu64: return x * 13u32 + 121u32;
+    case 0x200000102u64: return x ^ 77u32;
+    default: return x + 1000u32;
+    }
+}
+
 [[noinline]] global u32 expect_zero_based(in u32 s, in u32 x, in u32 cases) {
     return s < cases ? x * (s + 2u32) + s * s : x + 1000u32;
 }
@@ -248,6 +271,14 @@ global i32 test_entry() {
     const u32 x = 0x01234567u32;
     for (u32 s = 0u32; s < 300u32; ++s) {
         if (by_u8((u8)s, x) != expect_zero_based(s & 255u32, x, 12u32)) return 1;
+        const u32 want = expect_zero_based(s, x, 12u32);
+        if (wide_groups(0x100000000u64 + (u64)s, x) != want ||
+            wide_groups(0xff00000000000000u64 + (u64)s, x) !=
+                (s < 3u32 ? x + 30u32 + s : x + 1000u32) ||
+            wide_groups(0x200000000u64 + (u64)s, x) !=
+                (s == 0x102u32 ? x ^ 77u32 : x + 1000u32) ||
+            wide_groups(0x300000000u64 + (u64)s, x) != x + 1000u32 ||
+            wide_groups((u64)s, x) != x + 1000u32) return 18;
         if (by_u16((u16)(s + 900u32), x) !=
             (s + 900u32 >= 1000u32 && s + 900u32 < 1010u32
                  ? expect_zero_based(s - 100u32, x, 10u32) : x + 1000u32)) return 2;

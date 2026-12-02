@@ -8850,16 +8850,61 @@ private:
                 current_.blocks[fallback.value].terminator.location = statement.location;
             }
         }
-        for (const auto& [value, block] : cases) {
-            const auto literal = constant(value, type, statement.location);
-            const auto condition = add_value(ValueKind::Binary, *hir_.builtin(BuiltinType::Bool), statement.location);
-            current_.values[condition.value].binary = BinaryOperation::Equal;
-            current_.values[condition.value].operands = {*selector, literal};
-            const auto next = new_block(statement.location);
-            terminate(TerminatorKind::ConditionalBranch, statement.location, condition, {block, next});
-            enter(next);
+        const auto test = [&](ValueId input, hir::TypeId input_type, UInt128 value,
+                              BlockId match, BlockId miss) {
+            const auto literal = constant(value, input_type, statement.location);
+            const auto condition = integer_binary(BinaryOperation::Equal,
+                *hir_.builtin(BuiltinType::Bool), input, literal, statement.location);
+            terminate(TerminatorKind::ConditionalBranch, statement.location, condition,
+                      {match, miss});
+        };
+        const auto ladder = [&](ValueId input, hir::TypeId input_type,
+                                const auto& labels) {
+            for (const auto& [value, block] : labels) {
+                const auto next = new_block(statement.location);
+                test(input, input_type, value, block, next);
+                enter(next);
+            }
+            terminate(TerminatorKind::Branch, statement.location, std::nullopt, {fallback});
+        };
+        // On a word-only target, compare each distinct high word once.
+        // The matching group is then an ordinary narrow switch, which can
+        // use a table or stay a ladder. The two words are in value order.
+        if (type_bits(hir_, type) == 64 && subtarget_.selected_integer_bits() == 32 &&
+            cases.size() > 1) {
+            using Cases = decltype(cases);
+            std::vector<std::pair<std::uint32_t, Cases>> groups;
+            std::unordered_map<std::uint32_t, std::size_t> positions;
+            for (const auto& [value, block] : cases) {
+                const auto high = static_cast<std::uint32_t>(value.low >> 32);
+                const auto [position, inserted] = positions.try_emplace(high, groups.size());
+                if (inserted) groups.emplace_back(high, Cases{});
+                groups[position->second].second.emplace_back(
+                    UInt128{static_cast<std::uint32_t>(value.low)}, block);
+            }
+            if (groups.size() < cases.size()) {
+                const auto word = *hir_.builtin(BuiltinType::U32);
+                const auto wide = *hir_.builtin(BuiltinType::U64);
+                const auto bits = cast(*selector, wide, statement.location);
+                const auto low = cast(bits, word, statement.location);
+                const auto shift = constant(UInt128{32}, wide, statement.location);
+                const auto high = cast(integer_binary(BinaryOperation::ShiftRightLogical,
+                    wide, bits, shift, statement.location), word, statement.location);
+                for (const auto& [value, labels] : groups) {
+                    const auto match = new_block(statement.location);
+                    const auto miss = new_block(statement.location);
+                    test(high, word, UInt128{value}, match, miss);
+                    enter(match);
+                    ladder(low, word, labels);
+                    enter(miss);
+                }
+                terminate(TerminatorKind::Branch, statement.location, std::nullopt, {fallback});
+            } else {
+                ladder(*selector, type, cases);
+            }
+        } else {
+            ladder(*selector, type, cases);
         }
-        terminate(TerminatorKind::Branch, statement.location, std::nullopt, {fallback});
         enter(new_block(statement.location));
         loops_.push_back({end, {}, scopes_.size(), true});
         lower_statement(*statement.first);
