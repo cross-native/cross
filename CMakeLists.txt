@@ -13101,6 +13101,19 @@ if(BUILD_TESTING)
         set_tests_properties(cross_machine_writes_${audit_case} PROPERTIES
             LABELS "check.compile;arch.${audit_arch};backend.native;feature.register-allocation")
     endforeach()
+    foreach(audit_cpu vr5400 sr71000 r5900)
+        set(audit_source rotate_wide_gpr)
+        if(audit_cpu STREQUAL "r5900")
+            set(audit_source r5900_arithmetic)
+        endif()
+        add_test(NAME cross_machine_writes_mips_${audit_cpu}
+            COMMAND $<TARGET_FILE:cross_cc> -S -target mips-unknown-elf -mabi=o32
+                -march=${audit_cpu} -O2 -fcheck-machine-writes
+                "${CMAKE_SOURCE_DIR}/test/target/mips/${audit_source}.x"
+                -o "${CMAKE_CURRENT_BINARY_DIR}/machine-writes-${audit_cpu}.s")
+        set_tests_properties(cross_machine_writes_mips_${audit_cpu} PROPERTIES
+            LABELS "check.codegen;arch.mips;backend.native;feature.register-allocation")
+    endforeach()
     add_test(NAME cross_x86_64_staging_reservation
         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
             -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/x86-64-staging-reservation

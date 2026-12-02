@@ -679,8 +679,13 @@ void FunctionPlanner::instruction(const machine::Instruction& selected, std::str
     word.effects = word_effects(selected, opcode, defer_load_delay);
     if (word.form && audit_writes_) {
         const auto has_feature = [&](const std::string& name) { return subtarget_.has_feature(name); };
+        // Some CPUs provide these instructions as extensions to their
+        // base ISA. Their encodings and register effects are unchanged.
+        const bool cpu_extension =
+            ((opcode == "rotr" || opcode == "rotrv") && subtarget_.has_feature(Feature::Rotate)) ||
+            ((opcode == "movn" || opcode == "movz") && subtarget_.has_feature(Feature::CondMove));
         const auto enabled = [&](const auto& model) {
-            return (model.features.empty() || std::ranges::any_of(model.features, has_feature)) &&
+            return (cpu_extension || model.features.empty() || std::ranges::any_of(model.features, has_feature)) &&
                 std::ranges::none_of(model.excludes, has_feature);
         };
         const auto* actual_form = word.form;
