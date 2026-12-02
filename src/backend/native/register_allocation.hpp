@@ -30,6 +30,8 @@ struct AllocationPolicy {
     // Compare the weighted cost of definitions and uses before degree.
     // Retry with cost per live point if pressure leaves values without colors.
     bool prioritize_spill_cost{};
+    // Bytes of colored spill and save storage priced as one cold access.
+    unsigned frame_cost_unit{};
     // Build and price complete PHI copies. An exchange takes the copy
     // width and a physical storage ID. Zero means it needs a temporary.
     std::function<unsigned(unsigned, std::uint32_t)> parallel_exchange_cost;
@@ -139,6 +141,10 @@ struct AllocationResult {
 [[nodiscard]] AllocationProblem build_allocation_problem(const machine::Function& function,
     const RegisterFile& file, const AllocationPolicy& policy,
     const std::vector<bool>& spilled = {}, const std::vector<bool>& unspillable = {});
+[[nodiscard]] std::vector<std::optional<std::uint32_t>> color_spill_homes(
+    const machine::Function& function, const AllocationProblem& problem,
+    std::vector<std::uint32_t> spill_order, std::uint32_t base);
+
 [[nodiscard]] std::size_t color_registers(machine::Function& function,
     const RegisterFile& file, const CallPreservation& own, const AllocationPolicy& policy,
     const AllocationProblem& problem);

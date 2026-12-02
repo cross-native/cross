@@ -547,6 +547,40 @@ bool spill_priority_test() {
     return expect(!color(false) && color(true), "a hot register-required use outweighs more cold uses");
 }
 
+bool spill_footprint_test() {
+    auto file = tiny_file(1);
+    file.units[0].bits = 512;
+    file.class_rules = {{machine::VirtualRegisterClass::Vector, 1, 512, 0}};
+    machine::Function function;
+    function.virtual_registers = {{512}, {128}, {128}};
+    function.virtual_register_classes.assign(3, machine::VirtualRegisterClass::Vector);
+    native::AllocationProblem problem;
+    problem.values.resize(3);
+    problem.copies_of.resize(3);
+    for (auto& value : problem.values) {
+        value.active = true;
+        value.candidates = {{0}};
+        value.forbidden = native::DenseSet(1);
+        value.spill_cost = 3;
+    }
+    // Two short ranges can share both a register and a spill home.
+    problem.values[0].neighbors = {1, 2};
+    problem.values[0].spill_cost = 5;
+    problem.values[0].length = 10;
+    problem.values[1].neighbors = problem.values[2].neighbors = {0};
+    native::AllocationPolicy policy;
+    policy.priority = native::AllocationPriority::Degree;
+    policy.prioritize_spill_cost = true;
+    const auto wide_in_register = [&](unsigned frame_cost_unit) {
+        policy.frame_cost_unit = frame_cost_unit;
+        function.virtual_register_assignments.clear();
+        (void)native::color_registers(function, file, {{0}}, policy, problem);
+        return function.virtual_register_assignments[0].has_value();
+    };
+    return expect(!wide_in_register(0) && wide_in_register(16),
+                  "sharing a narrow home avoids spilling the wide range for one cold access");
+}
+
 bool phi_cycle_test(bool homes) {
     auto file = tiny_file(3);
     machine::Function f;
@@ -1121,4 +1155,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
+int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }

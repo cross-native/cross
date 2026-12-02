@@ -19253,6 +19253,7 @@ private:
             native::AllocationPolicy policy;
             policy.priority = native::AllocationPriority::Degree;
             policy.prioritize_spill_cost = true;
+            policy.frame_cost_unit = 16;
             if (for_size) policy.copy_move_bytes = [&](std::uint32_t id) {
                 // With no preserved colors, keep the existing edge order.
                 return general(id) || !preserved_floating_colors.empty() ? 3U : 0U;
@@ -19588,32 +19589,8 @@ private:
                 spill_order.push_back(id);
             }
         }
-        std::sort(spill_order.begin(), spill_order.end(),
-                  [&](std::uint32_t left, std::uint32_t right) {
-                      if (problem.values[left].neighbors.size() != problem.values[right].neighbors.size()) {
-                          return problem.values[left].neighbors.size() >
-                                 problem.values[right].neighbors.size();
-                      }
-                      return current_.virtual_registers[left].bits >
-                             current_.virtual_registers[right].bits;
-                  });
-        // Locals keep their colors; homes take colors above them.
-        std::uint32_t base = 0;
-        for (const auto& slot : current_.stack_slots) {
-            if (!slot.spill_for && slot.frame_color) base = std::max(base, *slot.frame_color + 1);
-        }
-        std::vector<std::optional<std::uint32_t>> spill_colors(count);
-        for (const auto id : spill_order) {
-            std::unordered_set<std::uint32_t> occupied;
-            for (const auto neighbor : problem.values[id].neighbors) {
-                if (neighbor < count && spill_colors[neighbor]) {
-                    occupied.insert(*spill_colors[neighbor]);
-                }
-            }
-            std::uint32_t color = base;
-            while (occupied.contains(color)) ++color;
-            spill_colors[id] = color;
-        }
+        const auto spill_colors = native::color_spill_homes(current_, problem, std::move(spill_order),
+                                                           machine::next_frame_color(current_));
         for (auto& slot : current_.stack_slots) {
             if (slot.spill_for &&
                 slot.spill_for->value < spill_colors.size() &&

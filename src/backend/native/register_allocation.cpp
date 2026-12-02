@@ -993,6 +993,33 @@ void settle_home_register_effects(machine::Function& function, const RegisterFil
         problem.values[id].forbidden = std::move(bank->values[id].forbidden);
 }
 
+std::vector<std::optional<std::uint32_t>> color_spill_homes(
+    const machine::Function& function, const AllocationProblem& problem,
+    std::vector<std::uint32_t> spill_order, std::uint32_t base) {
+    std::sort(spill_order.begin(), spill_order.end(),
+              [&](std::uint32_t left, std::uint32_t right) {
+                  if (problem.values[left].neighbors.size() != problem.values[right].neighbors.size()) {
+                      return problem.values[left].neighbors.size() >
+                             problem.values[right].neighbors.size();
+                  }
+                  return function.virtual_registers[left].bits >
+                         function.virtual_registers[right].bits;
+              });
+    std::vector<std::optional<std::uint32_t>> spill_colors(function.virtual_registers.size());
+    for (const auto id : spill_order) {
+        std::unordered_set<std::uint32_t> occupied;
+        for (const auto neighbor : problem.values[id].neighbors) {
+            if (spill_colors[neighbor]) {
+                occupied.insert(*spill_colors[neighbor]);
+            }
+        }
+        std::uint32_t color = base;
+        while (occupied.contains(color)) ++color;
+        spill_colors[id] = color;
+    }
+    return spill_colors;
+}
+
 std::size_t color_registers(machine::Function& function, const RegisterFile& file,
     const CallPreservation& own, const AllocationPolicy& policy, const AllocationProblem& problem) {
     if (policy.priority == AllocationPriority::Degree) {
@@ -1020,15 +1047,19 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
         struct SpillCost {
             std::uint64_t weighted{}, accesses{};
             std::size_t saves{};
+            std::uint64_t frame_bytes{};
         };
         const auto cost = [&] {
             std::vector<SpillCost> costs(disjoint ? file.classes.size() + 1 : 1);
             DenseSet saved(file.units.size());
+            std::vector<std::vector<std::uint32_t>> homes(costs.size());
             for (std::uint32_t id = 0; id < problem.values.size(); ++id) {
                 const auto& value = problem.values[id];
                 if (!value.active) continue;
-                auto& [weighted, accesses, saves] = costs[banks[id]];
+                auto& [weighted, accesses, saves, frame_bytes] = costs[banks[id]];
                 if (!assignments[id]) {
+                    if (policy.frame_cost_unit && !value.rematerializable)
+                        homes[banks[id]].push_back(id);
                     weighted += value.spill_cost;
                     accesses += value.uses + 1;
                     continue;
@@ -1037,6 +1068,7 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
                                                      &RegisterCandidate::first);
                 if (color == value.candidates.end()) continue;
                 if (problem.needs_call_split(id, *color, function.virtual_registers[id].bits)) {
+                    if (policy.frame_cost_unit) homes[banks[id]].push_back(id);
                     weighted += policy.split_cost ? policy.split_cost(id, *color) : value.split_weight;
                     accesses += 2 * value.calls.size();
                 }
@@ -1044,8 +1076,20 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
                     if (own.preserved_bits[unit] && !saved.contains(unit)) {
                         saved.insert(unit);
                         ++saves;
+                        frame_bytes += (own.preserved_bits[unit] + 7U) / 8U;
                     }
                 });
+            }
+            for (std::size_t bank = 0; bank < homes.size(); ++bank) {
+                if (homes[bank].empty()) continue;
+                const auto colors = color_spill_homes(function, problem, homes[bank], 0);
+                std::vector<unsigned> sizes;
+                for (const auto id : homes[bank]) {
+                    const auto color = *colors[id];
+                    if (color >= sizes.size()) sizes.resize(color + 1);
+                    sizes[color] = std::max(sizes[color], (function.virtual_registers[id].bits + 7U) / 8U);
+                }
+                for (const auto bytes : sizes) costs[bank].frame_bytes += bytes;
             }
             return costs;
         };
@@ -1053,11 +1097,15 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
         auto ordinary = std::exchange(assignments, initial);
         (void)color_degree(function, file, own, policy, problem, true);
         const auto after = cost();
+        const auto price = [&](const SpillCost& cost) {
+            const auto unit = policy.frame_cost_unit;
+            return cost.weighted + (unit ? (cost.frame_bytes + unit - 1) / unit : 0);
+        };
         std::size_t remaining = 0;
         for (std::uint32_t id = 0; id < problem.values.size(); ++id) {
             const auto& old = before[banks[id]];
             const auto& next = after[banks[id]];
-            if (next.weighted >= old.weighted || next.accesses > old.accesses || next.saves > old.saves)
+            if (price(next) >= price(old) || next.accesses > old.accesses || next.saves > old.saves)
                 assignments[id] = ordinary[id];
             remaining += problem.values[id].active && !assignments[id];
         }
