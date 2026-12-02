@@ -11,7 +11,7 @@ endforeach()
 
 function(compile_extension name)
     execute_process(
-        COMMAND "${CC}" -S -O2 ${ARGN} "${SOURCE}"
+        COMMAND "${CC}" -S -O2 -fcheck-machine-writes ${ARGN} "${SOURCE}"
                 -o "${OUTPUT}.${name}.s"
         RESULT_VARIABLE assembly_status
         OUTPUT_VARIABLE assembly_stdout

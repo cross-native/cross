@@ -37,7 +37,7 @@ for isa, flags, required, width in (
     obj = args.output / f"{isa}.o"
     exe = args.output / isa
     code = run(args.cc, "-target", "x86_64-unknown-linux-gnu", f"-mabi={args.abi}", "-O2",
-               "-fno-register-allocation", "-fno-eval-calls", *flags,
+               "-fno-register-allocation", "-fno-eval-calls", "-fcheck-machine-writes", *flags,
                "--print-machine-after=final", "-c", fixture / "simd_operands.x", "-o", obj)
     for form in (rf"x86\.packed\.reload slot\d+(?:\+\d+)?:i{width}",
                  rf"x86\.packed\.spill slot\d+(?:\+\d+)?:i{width}",

@@ -23610,7 +23610,8 @@ private:
         }
     }
 
-    void check_writes(std::string_view opcode, std::string_view operands) {
+    void check_writes(std::string_view opcode, std::string_view operands,
+                      std::string_view legacy_opcode = {}) {
         if (!emitted_) return;
         // The AT&T destination is last, except for instructions with a
         // second output or only implicit outputs. Ignore registers inside
@@ -23702,7 +23703,10 @@ private:
                                       "blsmsk", "bzhi"});
             const bool known = flags || sized({"mov", "lea", "not", "bswap", "sarx", "shrx", "shlx", "rorx"}) ||
                 mnemonic.starts_with("mov") || mnemonic.starts_with("cmov") || mnemonic.starts_with("set") ||
-                audited_mnemonics_.contains(mnemonic);
+                is({"vfmadd132ps", "vfmadd132pd", "vpshuflw",
+                    "vpsllvw", "vpsllvd", "vpsllvq", "vpsrlvw", "vpsrlvd", "vpsrlvq",
+                    "vpsravw", "vpsravd", "vpsravq"}) ||
+                audited_mnemonics_.contains(mnemonic) || audited_mnemonics_.contains(legacy_opcode);
             if (known) {
                 if (flags) write("flags");
                 if (!fields.empty()) destination(fields.back());
@@ -23746,7 +23750,8 @@ private:
         if (uses_wide_vectors_) {
             if (const auto vex = vex_spelling(opcode, operands)) {
                 verify_preserved_vector_encoding(vex->first, vex->second);
-                if (audit_writes_ || requested_staging_.count()) check_writes(vex->first, vex->second);
+                if (audit_writes_ || requested_staging_.count())
+                    check_writes(vex->first, vex->second, opcode);
                 output_ << '\t' << vex->first << '\t' << vex->second << '\n';
                 if (debug_) debug_->instruction_end(output_);
                 return;
