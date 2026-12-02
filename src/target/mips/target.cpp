@@ -780,6 +780,7 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
     result.linker = &mips::make_linker_target;
     result.round_overaligned_locals = true;
     result.supports_manual_variadic_parameters = true;
+    result.supports_manual_tail_outputs = true;
     return result;
 }
 

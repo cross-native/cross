@@ -38,19 +38,11 @@ global void musttail_error_output_twice(out i32 value) {
 
 #ifdef BAD_OUTPUT_MANUAL
 [[clobber()]]
-global void musttail_error_manual_callee(inout u64 value "rcx");
+global void musttail_error_manual_callee(inout u64 value "rdx");
 
 [[clobber()]]
 global void musttail_error_output_manual(inout u64 value "rcx") {
     [[musttail]] return musttail_error_manual_callee(value);
-}
-#endif
-
-#ifdef BAD_VLA
-global i32 musttail_error_vla(in uptr count) {
-    i32 values[count];
-    values[0] = 1;
-    [[musttail]] return musttail_error_callee(values[0]);
 }
 #endif
 

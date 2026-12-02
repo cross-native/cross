@@ -4114,7 +4114,7 @@ private:
     }
 
     void end_lifetimes_from(std::size_t retained_scopes,
-                            SourceLocation location) {
+                            SourceLocation location, bool restore_stack = true) {
         if (!current_block_) return;
         for (std::size_t scope_index = scopes_.size();
              scope_index > retained_scopes; --scope_index) {
@@ -4122,8 +4122,8 @@ private:
             for (auto slot = slots.rbegin(); slot != slots.rend(); ++slot) {
                 (void)lifetime(ValueKind::LifetimeEnd, *slot, location);
             }
-            if (const auto mark =
-                    scopes_[scope_index - 1].dynamic_stack_mark) {
+            if (const auto mark = scopes_[scope_index - 1].dynamic_stack_mark;
+                restore_stack && mark) {
                 (void)dynamic_stack_restore(*mark, location);
             }
         }
@@ -7887,6 +7887,13 @@ private:
                 }
             }
         }
+        // Arguments and pre-transfer outputs may read dynamic storage.
+        // Release it only after those evaluations have finished.
+        if (&expression == musttail_call_) {
+            for (auto scope = scopes_.rbegin(); scope != scopes_.rend(); ++scope)
+                if (scope->dynamic_stack_mark)
+                    (void)dynamic_stack_restore(*scope->dynamic_stack_mark, expression.location);
+        }
         const auto result = add_effectful(
             ValueKind::Call, signature.result_type, expression.location);
         auto& call = current_.values[result.value];
@@ -7906,7 +7913,7 @@ private:
                  [](const FunctionDecl* declaration) {
                      return declaration->attribute("noreturn") != nullptr;
                  }));
-        if (noreturn) {
+        if (noreturn && &expression != musttail_call_) {
             terminate(TerminatorKind::Unreachable, expression.location,
                       std::nullopt, {});
             co_return result;
@@ -8557,13 +8564,6 @@ private:
                     failed_ = true;
                     return;
                 }
-                if (has_dynamic_arrays_) {
-                    diagnostics_.error(
-                        musttail->location,
-                        "musttail cannot restore variable-length array storage before the tail transfer");
-                    failed_ = true;
-                    return;
-                }
             }
             std::optional<ValueId> result;
             if (statement.expression) {
@@ -8577,13 +8577,6 @@ private:
                     diagnostics_.error(
                         musttail->location,
                         "musttail requires the returned value to be the direct result of the call");
-                    failed_ = true;
-                    return;
-                }
-                if (!current_block_) {
-                    diagnostics_.error(
-                        musttail->location,
-                        "musttail cannot target a call lowered as noreturn");
                     failed_ = true;
                     return;
                 }
@@ -8639,7 +8632,7 @@ private:
             }
             // A tail call has already delivered or forwarded every output.
             if (!musttail) copy_out_parameters(statement.location);
-            end_lifetimes_from(0, statement.location);
+            end_lifetimes_from(0, statement.location, !musttail);
             terminate(TerminatorKind::Return, statement.location,
                       void_result ? std::nullopt : result, {});
             return;

@@ -453,8 +453,13 @@ Other rules:
   is variadic or `[[naked]]`, takes a label's address, contains `$::patch` or a
   `[[musttail]]` return, places a parameter or local at an explicit location,
   or has `out` or `inout` parameters and an explicit result location.
-- `[[musttail]] return f(x);` requires a tail call or fails to compile. During
-  compile-time evaluation it also replaces the caller's frame, so tail-call
+- `[[musttail]] return f(x);` requires a tail call or fails to compile. At
+  runtime the transfer releases the caller's frame and reuses its incoming
+  argument area. Argument placement, results, and register preservation must
+  satisfy the physical ABI of both functions, including any explicit locations.
+  An `out` or `inout` caller parameter passed directly as an output argument
+  can be delivered by the tail callee through a compatible channel. During
+  compile-time evaluation the transfer replaces the caller's frame, so tail-call
   chains do not count toward the recursion limit.
 - Variadic functions take `...` after a named parameter, but there is no
   `va_list` type; a definition reads its arguments through

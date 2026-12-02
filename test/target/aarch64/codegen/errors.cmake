@@ -85,7 +85,7 @@ global u32 read() {
     return slot;
 }
 ")
-unsupported(tail_stack 6 25 "${prefix} \\[\\[musttail\\]\\] calls with incompatible result channels or incoming stack space"
+unsupported(tail_stack 6 25 "AArch64 cannot satisfy musttail: the callee requires more incoming stack space than the caller provides"
 "[[abi(\"aapcs64\"), noinline]] static u32 nine(in u32 a1, in u32 a2, in u32 a3, in u32 a4,
         in u32 a5, in u32 a6, in u32 a7, in u32 a8, in u32 a9) {
     return a1 + a9;
@@ -107,7 +107,7 @@ global u32 forward(in u32 x) {
     [[musttail]] return eighteen(x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x);
 }
 ")
-unsupported(tail_reference 8 25 "${prefix} \\[\\[musttail\\]\\] record copies without surviving caller storage"
+unsupported(tail_reference 8 25 "${prefix} \\[\\[musttail\\]\\] by-address arguments without surviving copy storage"
 "struct big { u64 words[3]; };
 [[abi(\"aapcs64\"), noinline]] static u64 first(in struct big b) {
     return b.words[0];

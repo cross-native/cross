@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/aarch64/selection.hpp"
+#include "target/tail_transport.hpp"
 #include "backend/native/tls.hpp"
 
 #include "backend/native/function_jobs.hpp"
@@ -5762,21 +5763,22 @@ private:
     // Reuse a distinct owned incoming piece, or unused incoming stack space.
     bool tail_record_buffers(const mir::ManagedValue& call, const CallLayout& layout, const ParameterOutputs& outputs,
                              std::unordered_map<const ValuePiece*, Register>& buffers) {
-        struct Buffer { const ValuePiece* piece; unsigned alignment; };
-        std::vector<Buffer> incoming;
+        TailCopyStorage storage(layout_->call, layout);
+        std::vector<const ValuePiece*> incoming;
         for (const auto& arg : layout_->call.arguments) {
             if (!arg.indirect || arg.value.transport != ValueTransport::Direct ||
                 (arg.argument_index < parameter_outputs_.size() && parameter_outputs_[arg.argument_index])) continue;
             for (const auto& piece : arg.pieces) {
-                if (!piece.callee_copies)
-                    incoming.push_back({&piece, piece.value_bit_offset == 0 ? arg.value.alignment_bits / 8U :
-                        std::min<unsigned>(arg.value.alignment_bits / 8, offset_alignment(piece.value_bit_offset / 8))});
+                if (piece.callee_copies) continue;
+                const auto alignment = std::max(1U, piece.value_bit_offset == 0 ? arg.value.alignment_bits / 8U :
+                    std::min<unsigned>(arg.value.alignment_bits / 8, offset_alignment(piece.value_bit_offset / 8)));
+                storage.buffers.push_back({(piece.indirect_value_bits + 7U) / 8U, alignment});
+                incoming.push_back(&piece);
             }
         }
-        auto offset = layout.used_stack_size;
         for (const auto& out : parameter_outputs_) {
             if (out && !out->indirect_value_bits && out->location.kind == LocationKind::Stack)
-                offset = std::max(offset, out->location.stack_offset + (out->value_bits + 7U) / 8U);
+                storage.reserve_through(out->location.stack_offset + (out->value_bits + 7U) / 8U);
         }
         for (const auto& arg : layout.arguments) {
             if (!arg.indirect) continue;
@@ -5786,27 +5788,18 @@ private:
                 const auto bytes = (piece.indirect_value_bits + 7U) / 8U;
                 const auto alignment = std::max(1U, piece.value_bit_offset == 0 ? arg.value.alignment_bits / 8U :
                     std::min<unsigned>(arg.value.alignment_bits / 8, offset_alignment(piece.value_bit_offset / 8)));
-                auto best = incoming.end();
-                for (auto it = incoming.begin(); it != incoming.end(); ++it) {
-                    if (it->piece->indirect_value_bits >= piece.indirect_value_bits &&
-                        it->alignment >= alignment && (best == incoming.end() ||
-                        it->piece->indirect_value_bits < best->piece->indirect_value_bits)) best = it;
+                const auto found = storage.take(bytes, alignment);
+                if (!found) {
+                    unsupported(call.location, "[[musttail]] by-address arguments without surviving copy storage");
+                    return false;
                 }
-                if (best != incoming.end()) {
-                    const auto address = incoming_piece(*best->piece, 64, call.location);
+                if (found->buffer) {
+                    const auto address = incoming_piece(*incoming[*found->buffer], 64, call.location);
                     if (!address) return false;
                     buffers.emplace(&piece, *address);
-                    incoming.erase(best);
                 } else {
-                    offset = (offset + alignment - 1) / alignment * alignment;
-                    if (offset + bytes > layout_->call.outgoing_area_size ||
-                        alignment > layout_->call.outgoing_area_alignment) {
-                        unsupported(call.location, "[[musttail]] record copies without surviving caller storage");
-                        return false;
-                    }
-                    buffers.emplace(&piece, slot_address(incoming_slot(static_cast<std::uint32_t>(offset),
+                    buffers.emplace(&piece, slot_address(incoming_slot(static_cast<std::uint32_t>(found->stack_offset),
                                                                       bytes, call.location), 0));
-                    offset += bytes;
                 }
             }
         }
@@ -5908,33 +5901,24 @@ private:
         return kept;
     }
 
-    static bool same_channel(const ValuePiece& a, const ValuePiece& b) {
-        return a.location.kind == b.location.kind &&
-               (a.location.kind == LocationKind::Stack ? a.location.stack_offset == b.location.stack_offset :
-                physical_register(a.location.reg) == physical_register(b.location.reg)) &&
-               a.value_bit_offset == b.value_bit_offset && a.value_bits == b.value_bits &&
-               a.carrier_bits == b.carrier_bits && a.indirect_value_bits == b.indirect_value_bits &&
-               a.promotion == b.promotion && a.extension == b.extension;
+    static bool same_register(std::string_view a, std::string_view b) {
+        return physical_register(a) == physical_register(b);
     }
 
-    bool compatible_tail_layout(const hir::FunctionSignature& signature, const AbiEntry& abi,
-                                const SignatureLayout& layout) const {
+    static bool same_channel(const ValuePiece& a, const ValuePiece& b) {
+        return same_tail_piece(a, b, same_register);
+    }
+
+    std::string_view tail_layout_failure(const hir::FunctionSignature& signature, const AbiEntry& abi,
+                                        const SignatureLayout& layout) const {
         const auto popped = hir::manual_interface(signature) && signature.stack_cleanup == "callee"
             ? layout.call.outgoing_area_size : 0;
-        return popped_bytes_ == popped && abi_->return_address_bytes == abi.return_address_bytes &&
-               layout_->call.outgoing_area_alignment % layout.call.outgoing_area_alignment == 0 &&
-               layout.call.outgoing_area_size <= layout_->call.outgoing_area_size &&
-               hir_.function(source_->source).result_type == signature.result_type &&
-               std::ranges::equal(layout_->results, layout.results,
-                   [](const ReturnAssignment& own, const ReturnAssignment& called) {
-                       if (own.indirect != called.indirect || own.indirect_result_reg != called.indirect_result_reg)
-                           return false;
-                       return std::ranges::equal(own.pieces, called.pieces, [&](const auto& a, const auto& b) {
-                           return own.indirect && b.location.kind == LocationKind::Register
-                               ? a.value_bit_offset == b.value_bit_offset && a.indirect_value_bits == b.indirect_value_bits
-                               : same_channel(a, b);
-                       });
-                   });
+        if (const auto failure = tail_stack_failure(*abi_, layout_->call, popped_bytes_, abi, layout.call, popped);
+            !failure.empty()) return failure;
+        if (hir_.function(source_->source).result_type != signature.result_type ||
+            !compatible_tail_results(layout_->results, layout.results, same_register, same_channel))
+            return "caller and callee result locations are incompatible";
+        return {};
     }
 
     const mir::ManagedValue* single_store(mir::SlotId slot, std::optional<mir::ValueId> call = {}) const {
@@ -5991,7 +5975,7 @@ private:
         }
         // The two ABIs must agree on the return address and the callee's
         // argument area must fit at the caller's entry SP.
-        if (!compatible_tail_layout(signature, abi, layout) ||
+        if (!tail_layout_failure(signature, abi, layout).empty() ||
             std::ranges::any_of(layout.results, [](const auto& result) { return result.indirect; })) return false;
         const auto clobbered = [&](std::string_view reg) {
             const auto unit = physical_register(reg);
@@ -6085,8 +6069,8 @@ private:
             kept.preserved_bits[*physical_register(*name)] = 0;
         native::CallPreservation own;
         if (item.must_tail) {
-            if (!compatible_tail_layout(*signature, *abi, layout)) {
-                unsupported(item.location, "[[musttail]] calls with incompatible result channels or incoming stack space");
+            if (const auto failure = tail_layout_failure(*signature, *abi, layout); !failure.empty()) {
+                diagnostics_.error(item.location, "AArch64 cannot satisfy musttail: " + std::string(failure));
                 return;
             }
             const auto file = allocation_register_file(subtarget_, options_, *abi_);

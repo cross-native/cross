@@ -89,7 +89,7 @@ execute_process(
     ERROR_VARIABLE clobber_stderr
 )
 if(clobber_status EQUAL 0 OR NOT clobber_stderr MATCHES
-   "MIPS cannot satisfy musttail for this ABI, argument layout, or frame state")
+   "MIPS cannot satisfy musttail: the callee clobber contract exceeds the caller contract")
     message(FATAL_ERROR
         "MIPS musttail accepted a callee clobber outside the caller contract\n"
         "${clobber_stdout}\n${clobber_stderr}")
@@ -151,15 +151,13 @@ endforeach()
 
 # Source-type checks can diagnose an invalid return before target lowering.
 # Isolate the cases so an early failure cannot hide any later tail constraint.
-foreach(case NONCALL EMPTY OUTPUT OUTPUT_TWICE OUTPUT_MANUAL VLA CONVERSION)
+foreach(case NONCALL EMPTY OUTPUT OUTPUT_TWICE OUTPUT_MANUAL CONVERSION)
     if(case STREQUAL "NONCALL" OR case STREQUAL "EMPTY")
         set(pattern "musttail requires returning a call expression directly")
     elseif(case STREQUAL "OUTPUT" OR case STREQUAL "OUTPUT_TWICE")
         set(pattern "musttail requires each output argument to be a distinct caller output parameter of the same type")
     elseif(case STREQUAL "OUTPUT_MANUAL")
-        set(pattern "musttail output-parameter forwarding through manual endpoints is not implemented")
-    elseif(case STREQUAL "VLA")
-        set(pattern "musttail cannot restore variable-length array storage")
+        set(pattern "caller and callee parameter output channels are incompatible")
     else()
         set(pattern "musttail requires the returned value to be the direct result of the call")
     endif()

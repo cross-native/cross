@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "target/mips/function_plan.hpp"
+#include "target/tail_transport.hpp"
 
 #include "backend/native/machine_transform.hpp"
 #include "backend/native/shrink_wrap.hpp"
@@ -1086,9 +1087,110 @@ bool FunctionPlanner::finalize_frame(machine::Function& function) {
     return true;
 }
 
+std::string_view FunctionPlanner::mandatory_tail_failure(
+    const machine::Function& function, const machine::Instruction& call,
+    const machine::Instruction& result) {
+    if (result.kind != machine::InstructionKind::Return)
+        return "the call result requires work before returning";
+    if (!plan_.active_signature) return "the caller ABI could not be classified";
+    const auto& caller = hir_.function(function.source);
+    if (binds_variadic_state(caller)) return "the caller's variadic state addresses its frame";
+    const auto signature = classify_call(call);
+    const auto callee = hir::call_signature(hir_, call.direct_callee, call.call_signature);
+    if (!signature || !callee) return "the callee ABI could not be classified";
+    const auto& own = *plan_.active_signature;
+    if (const auto failure = tail_stack_failure(*own.abi, own.layout.call, 0,
+                                               *signature->abi, signature->layout.call, 0);
+        !failure.empty()) return failure;
+
+    const auto same_register = [](std::string_view a, std::string_view b) {
+        return physical_register_id(a) == physical_register_id(b);
+    };
+    if (caller.result_type != callee->result_type ||
+        !compatible_tail_results(own.layout.results, signature->layout.results, same_register,
+            [](const auto& a, const auto& b) {
+                if (!same_tail_location(a.location, b.location, [](auto x, auto y) {
+                    return physical_register_id(x) == physical_register_id(y);
+                }) || a.value_bit_offset != b.value_bit_offset || a.value_bits != b.value_bits)
+                    return false;
+                return (a.carrier_bits == b.carrier_bits && a.extension == b.extension && a.promotion == b.promotion) ||
+                    (a.location.kind == LocationKind::Register && gpr_id(a.location.reg) &&
+                     a.extension == AbiExtensionKind::None && a.promotion == AbiExtensionKind::None);
+            }))
+        return "caller and callee result locations are incompatible";
+
+    const bool custom = managed_fully_custom(hir_, caller);
+    const auto writable = custom ? manual_writes(subtarget_, hir_, caller) : std::bitset<64>{};
+    const auto name_of = [](unsigned id) {
+        return id < fpr_physical_base ? gpr_name({id}) : fpr_name({id});
+    };
+    const auto contains = [&](const auto& names, unsigned id) {
+        return std::ranges::any_of(names, [&](const auto& name) {
+            return physical_register_id(name) == machine::PhysicalRegisterId{id};
+        });
+    };
+    const auto caller_signature = hir::call_signature(hir_, caller.id, std::nullopt);
+    const auto endpoints = hir::manual_interface(caller)
+        ? classify_signature_layout(hir_, subtarget_, *caller_signature, *own.abi)
+        : ManagedSignatureClassification{};
+    const auto changes = [&](unsigned id) {
+        if (custom) return writable.test(id);
+        if ((caller.dynamic_registers && !planned_preserves(caller, name_of(id))) ||
+            contains(own.abi->call_clobbers, id) || contains(caller.clobbers, id)) return true;
+        const auto outputs = [&](const auto& pieces) {
+            return std::ranges::any_of(pieces, [&](const auto& piece) {
+                return !piece.indirect_value_bits && piece.location.kind == LocationKind::Register &&
+                       physical_register_id(piece.location.reg) == machine::PhysicalRegisterId{id};
+            });
+        };
+        return std::ranges::any_of(own.layout.results, [&](const auto& assignment) {
+            return outputs(assignment.pieces) ||
+                   physical_register_id(assignment.indirect_result_reg) == machine::PhysicalRegisterId{id};
+        }) || std::ranges::any_of(endpoints.layout.manual_outputs, [&](const auto& output) {
+            return output && outputs(std::span(&*output, 1));
+        });
+    };
+    const bool custom_callee = call.direct_callee && managed_fully_custom(hir_, hir_.function(*call.direct_callee));
+    const auto callee_writes = custom_callee
+        ? manual_writes(subtarget_, hir_, hir_.function(*call.direct_callee)) : std::bitset<64>{};
+    for (const auto& reg : call.clobbers) {
+        if (reg.kind != machine::RegisterKind::Physical || changes(reg.id)) continue;
+        // Register allocation can attach scratch clobbers belonging to
+        // the call setup. The epilogue can restore those; an input the
+        // callee consumes or an output it writes must survive the jump.
+        if (custom_callee && !callee_writes.test(reg.id) &&
+            !layout_uses_register(signature->layout, name_of(reg.id))) continue;
+        return "the callee clobber contract exceeds the caller contract";
+    }
+    for (const auto& argument : signature->layout.call.arguments) {
+        for (const auto* pieces : {&argument.pieces, &argument.shadows}) for (const auto& piece : *pieces) {
+            if (piece.location.kind != LocationKind::Register) continue;
+            const auto id = physical_register_id(piece.location.reg);
+            if (id && changes(id->value) && std::ranges::find(function.callee_saved_registers, *id) !=
+                                            function.callee_saved_registers.end())
+                return "a tail argument endpoint conflicts with caller restoration";
+        }
+    }
+    const auto bits = subtarget_.has_feature(Feature::Mips3) ? 64U : 32U;
+    const auto promised = (custom || caller.dynamic_registers)
+        ? bits : preserved_integer_bits(*own.abi, bits);
+    for (const auto& view : call.call_preserved_views) {
+        if (view.id != 29 && !changes(view.id) &&
+            !(caller.dynamic_registers && !keeps_whole(name_of(view.id), hir_.address_bits == 32)) &&
+            view.mode.bits < promised)
+            return "the callee preserves fewer register bits than the caller";
+    }
+    if (!call.direct_callee && (!call.fixed_arguments || !changes(25)))
+        return "no register can hold the target across frame restoration";
+    if (result.result_extension != machine::ExtensionKind::None)
+        return "the returned value requires extension after the call";
+    return {};
+}
+
 bool FunctionPlanner::can_emit_tail_call(const machine::Function& function,
                         const machine::Instruction& call,
                         const machine::Instruction& result) {
+    if (call.must_tail) return mandatory_tail_failure(function, call, result).empty();
     if (plan_.dynamic_stack ||
         (!options_.optimize_sibling_calls && !call.must_tail) ||
         !plan_.active_signature ||
@@ -1274,14 +1376,20 @@ void FunctionPlanner::select_calls(machine::Function& function) {
             auto& call = block.instructions[index];
             if (call.kind != InstructionKind::Call) continue;
             const auto result = after_call(block, index);
-            call.tail_transfer = result < block.instructions.size() &&
-                can_emit_tail_call(function, call, block.instructions[result]);
-            const bool tail = call.tail_transfer;
-            if (!tail && call.must_tail) {
-                diagnostics_.error(call.location,
-                    "MIPS cannot satisfy musttail for this ABI, argument layout, or frame state");
-                continue;
+            if (call.must_tail) {
+                const auto failure = result < block.instructions.size()
+                    ? mandatory_tail_failure(function, call, block.instructions[result])
+                    : std::string_view("the call result requires work before returning");
+                if (!failure.empty()) {
+                    diagnostics_.error(call.location, "MIPS cannot satisfy musttail: " + std::string(failure));
+                    continue;
+                }
+                call.tail_transfer = true;
+            } else {
+                call.tail_transfer = result < block.instructions.size() &&
+                    can_emit_tail_call(function, call, block.instructions[result]);
             }
+            const bool tail = call.tail_transfer;
             auto signature = classify_call(call);
             if (!signature) continue;
             const auto& arguments = signature->layout.call.arguments;
@@ -1304,11 +1412,6 @@ void FunctionPlanner::select_calls(machine::Function& function) {
                     "call takes for the callee's address");
                 continue;
             }
-            if (tail && !symbol) {
-                diagnostics_.error(call.location, "indirect MIPS tail calls are not selected");
-                continue;
-            }
-
             std::vector<machine::Instruction> code;
             auto emit = [&](Opcode op, std::vector<Register> defs = {},
                             std::vector<Register> uses = {}, std::optional<Operand> field = {}) {
@@ -1347,7 +1450,7 @@ void FunctionPlanner::select_calls(machine::Function& function) {
             if (reg) {
                 const auto target = control_register(gpr_operand(function, reg->value));
                 if (through_t9 && target != t9) emit(LateMove, {t9}, {target});
-                emit(LateJalr, link, {through_t9 ? t9 : target});
+                emit(tail ? LateJr : LateJalr, link, {through_t9 ? t9 : target});
             } else if (through_t9) {
                 emit(tail ? LateJr : LateJalr, link, {t9});
             } else if (far_calls()) {
@@ -1380,10 +1483,12 @@ void FunctionPlanner::select_boundary_locations(machine::Function& function) con
     for (auto& block : function.blocks) {
         const bool active = framed[block.id.value] && function.frame.local_size != 0;
         bool sibling = false;
+        bool mandatory = false;
         for (auto it = block.instructions.rbegin(); it != block.instructions.rend(); ++it) {
             auto& value = *it;
             if (value.kind == InstructionKind::Call) {
                 sibling = value.fixed_arguments && value.tail_transfer;
+                mandatory = sibling && value.must_tail;
                 continue;
             }
             auto base = sp;
@@ -1399,6 +1504,10 @@ void FunctionPlanner::select_boundary_locations(machine::Function& function) con
                 extra = plan_.active_signature->abi->return_address_bytes;
                 [[fallthrough]];
             case Opcode::OutgoingStore:
+                if (mandatory && value.opcode == Opcode::OutgoingStore) {
+                    if (active && plan_.dynamic_stack && plan_.realignment) base = fixed;
+                    extra = plan_.active_signature->abi->return_address_bytes;
+                }
                 if (active && (sibling || value.opcode == Opcode::IncomingStore))
                     extra += function.frame.local_size;
                 break;

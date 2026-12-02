@@ -15,9 +15,8 @@ endforeach()
 foreach(case IN ITEMS
         "RESULT;caller and callee result locations are incompatible"
         "STACK_RESULT;caller and callee result locations are incompatible"
-        "STACK_ARGUMENT;a tail argument is passed on the stack"
-        "ADDRESS;a tail argument is passed by address"
-        "MIXED;only one of the caller and callee has manual ABI endpoints"
+        "STACK_ARGUMENT;the callee requires more incoming stack space than the caller provides"
+        "ADDRESS;a by-address argument has no surviving copy storage"
         "CLOBBER;the callee clobber contract exceeds the caller contract"
         "PRESERVED;a tail argument endpoint is preserved by the caller contract"
         "CLEANUP;caller and callee stack cleanup differ")

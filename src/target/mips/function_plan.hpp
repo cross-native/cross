@@ -916,6 +916,8 @@ private:
     bool doubleword_transfer(machine::Register value) const;
     std::uint32_t outgoing_size(const machine::Function& function);
     bool finalize_frame(machine::Function& function);
+    std::string_view mandatory_tail_failure(const machine::Function& function,
+        const machine::Instruction& call, const machine::Instruction& result);
     bool can_emit_tail_call(const machine::Function& function,
                             const machine::Instruction& call,
                             const machine::Instruction& result);

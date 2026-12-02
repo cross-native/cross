@@ -18,7 +18,7 @@ global u64 bad_slot(in u64 x "rdi", in u64 y "stack") -> "stack" {
 
 #ifdef BAD_STACK_ARGUMENT
 [[abi("sysv_abi")]] global u64 bad_stack_callee(in u64 x "stack") -> "rdx";
-[[abi("sysv_abi")]] global u64 bad_stack(in u64 x "stack") -> "rdx" {
+[[abi("sysv_abi")]] global u64 bad_stack(in u64 x "rdi") -> "rdx" {
     [[musttail]] return bad_stack_callee(x);
 }
 #endif
@@ -26,15 +26,9 @@ global u64 bad_slot(in u64 x "rdi", in u64 y "stack") -> "stack" {
 #ifdef BAD_ADDRESS
 struct pair { u64 a; u64 b; };
 [[abi("sysv_abi")]] global u64 bad_address_callee(in struct pair p "*rsi") -> "rdx";
-[[abi("sysv_abi")]] global u64 bad_address(in struct pair p "*rsi") -> "rdx" {
+[[abi("sysv_abi")]] global u64 bad_address(in u64 x "rdi") -> "rdx" {
+    struct pair p = {x, x + 1u64};
     [[musttail]] return bad_address_callee(p);
-}
-#endif
-
-#ifdef BAD_MIXED
-[[abi("sysv_abi")]] global u64 bad_mixed_callee(in u64 x);
-[[abi("sysv_abi")]] global u64 bad_mixed(in u64 x "rdi") {
-    [[musttail]] return bad_mixed_callee(x);
 }
 #endif
 

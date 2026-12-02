@@ -344,6 +344,7 @@ TargetInfo with_target_properties(TargetInfo info) {
     info.integrated_assembler = &x86_64::assemble;
     info.max_source_integer_vector_lane_bits = 128;
     info.supports_manual_variadic_parameters = true;
+    info.supports_manual_tail_outputs = true;
     info.cost_model.register_pressure = register_pressure;
     info.cost_model.memory_access = memory_access_instructions;
     info.cost_model.indexed_displacement = [](std::uint64_t scale, std::int64_t bytes) {

@@ -48,7 +48,7 @@ bool valid_indirect_transfer(const machine::Function& function, const machine::I
             const auto id = unit(reg);
             return id && *id < carrying.size() && carrying.test(*id);
         };
-        if (opcode == Opcode::LateJalr) {
+        if (opcode == (call.tail_transfer ? Opcode::LateJr : Opcode::LateJalr)) {
             return word.uses.size() == 1 && reads_target(word.uses.front());
         }
         const bool copy = opcode == Opcode::LateMove && word.uses.size() == 1 &&

@@ -14682,6 +14682,85 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_native_musttail_outputs_${level} PROPERTIES
             LABELS "check.runtime;arch.x86_64;backend.native;feature.musttail;opt.${level}")
     endforeach()
+    set(tail_transport_source "${CMAKE_SOURCE_DIR}/test/language/musttail_transport.x")
+    set(tail_transport_c "${CMAKE_SOURCE_DIR}/test/language/musttail_transport.c")
+    foreach(level O0 O2)
+        foreach(sra tree-sra no-tree-sra)
+            if(CROSS_TEST_CLANG AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+               CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+                foreach(abi sysv_abi ms_abi x)
+                    if(abi STREQUAL "sysv_abi")
+                        set(mode TEST_SYSV)
+                    elseif(abi STREQUAL "ms_abi")
+                        set(mode TEST_WIN64)
+                    else()
+                        set(mode TEST_X86_CROSS)
+                    endif()
+                    set(name cross_musttail_transport_x86_${abi}_${level}_${sra})
+                    add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc> -DCLANG=${CROSS_TEST_CLANG}
+                        -DSOURCE=${tail_transport_source} -DC_SOURCE=${tail_transport_c}
+                        -DABI=${abi} -DMODE=${mode} -DLEVEL=${level} -DSRA=${sra}
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                        -P "${CMAKE_SOURCE_DIR}/test/language/musttail_transport_host.cmake")
+                    set_tests_properties(${name} PROPERTIES LABELS
+                        "check.runtime;arch.x86_64;feature.musttail;feature.abi;feature.interop;opt.${level};profile.${abi}")
+                endforeach()
+            endif()
+            foreach(abi aapcs64 x)
+                if(abi STREQUAL "aapcs64")
+                    set(mode TEST_AAPCS64)
+                    set(reference "-DC_SOURCE=${tail_transport_c}")
+                else()
+                    set(mode TEST_AARCH64_CROSS)
+                    set(reference "")
+                endif()
+                set(name cross_musttail_transport_aarch64_${abi}_${level}_${sra})
+                add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                    -DCLANG=${CROSS_TEST_CLANG} -DSOURCE=${tail_transport_source} ${reference}
+                    -DOPT_LEVEL=-${level} -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                    "-DFLAGS=-mabi=${abi} -D${mode} -f${sra} -DWIDE -DVECTOR -fno-optimize-sibling-calls"
+                    -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+                set_tests_properties(${name} PROPERTIES LABELS
+                    "check.runtime;arch.aarch64;feature.musttail;feature.abi;feature.interop;opt.${level};profile.${abi}"
+                    SKIP_REGULAR_EXPRESSION "skipping:")
+            endforeach()
+            foreach(abi o32 x32 x64)
+                set(o32_mode "")
+                set(reference "")
+                if(abi STREQUAL "o32")
+                    set(reference "-DGCC_SOURCE=${tail_transport_c}")
+                    set(o32_mode -DTEST_O32)
+                endif()
+                set(name cross_musttail_transport_mips_${abi}_${level}_${sra})
+                add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${tail_transport_source}
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=b -DMIPS_SINGLE_CASE=ON -DQEMU_CPU=R4000
+                    -DGCC_FLAGS=-G0 -DEXPECTED=P -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                    "-DCC_FLAGS=-${level};-mabi=${abi};-f${sra};-DWIDE;-DTEST_MIPS;${o32_mode};-fno-optimize-sibling-calls"
+                    ${reference} -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+                set_tests_properties(${name} PROPERTIES LABELS
+                    "check.runtime;arch.mips;feature.musttail;feature.abi;opt.${level};profile.${abi}"
+                    SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            endforeach()
+            foreach(endian big little)
+                set(name cross_musttail_transport_mips_n64_${endian}_${level}_${sra})
+                add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${tail_transport_source}
+                    -DGCC_SOURCE=${tail_transport_c} -DGCC_FLAGS=-G0 -DN64_ENDIAN=${endian}
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                    -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                    "-DEXTRA_FLAGS=-${level} -f${sra} -DWIDE -DTEST_MIPS -DTEST_N64 -fno-optimize-sibling-calls"
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+                set_tests_properties(${name} PROPERTIES LABELS
+                    "check.runtime;arch.mips;feature.musttail;feature.abi;feature.interop;opt.${level};profile.n64;endian.${endian}"
+                    SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            endforeach()
+        endforeach()
+    endforeach()
     add_test(NAME cross_musttail_manual_errors
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
