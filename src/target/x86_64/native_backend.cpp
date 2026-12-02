@@ -21238,6 +21238,42 @@ private:
             }
         }
         elide_inactive_gpr_homes();
+        // Only surviving wide vector homes need a stronger stack contract.
+        // An existing aligned frame already owns its anchor. A fixed frame
+        // can acquire RBP here if the finished allocation and calls allow it.
+        const auto wide_home = [&](const machine::StackSlot& slot) {
+            return !slot.elided && slot.kind == machine::StackSlotKind::Spill &&
+                (slot.size == 32 || slot.size == 64) &&
+                ((slot.spill_for && current_.virtual_register_classes[slot.spill_for->value] ==
+                                    machine::VirtualRegisterClass::Vector) ||
+                 slot.name == "$edge.parallel");
+        };
+        if (std::ranges::any_of(current_.stack_slots, wide_home)) {
+            const auto& fp = *find_register_view("rbp");
+            const auto occupies_fp = [&](machine::Register reg) {
+                return register_unit(current_, reg) == fp.storage_id;
+            };
+            const bool existing = dynamic_stack ? current_.frame.cfa_anchor_register.has_value()
+                : has_over_aligned_slot(current_) || largest_outgoing_alignment > 16;
+            const bool available = existing || (!dynamic_stack && !hard_register_boundaries_ &&
+                !manual_plans_.find(current_.source) &&
+                !parameter_storage_.used.contains(fp.storage_id) &&
+                std::ranges::none_of(current_.blocks, [&](const auto& block) {
+                    return std::ranges::any_of(block.instructions, [&](const auto& op) {
+                        if (op.kind == machine::InstructionKind::Call && !op.tail_transfer) {
+                            const auto range = preserved_register_range(hir_, dynamic_plans_,
+                                op.direct_callee, op.call_signature, fp);
+                            if (range.begin != 0 || range.end < fp.bits) return true;
+                        }
+                        return std::ranges::any_of(op.uses, occupies_fp) ||
+                               std::ranges::any_of(op.defs, occupies_fp) ||
+                               std::ranges::any_of(op.clobbers, occupies_fp);
+                    });
+                }));
+            if (available)
+                for (auto& slot : current_.stack_slots)
+                    if (wide_home(slot)) slot.alignment = slot.size;
+        }
         const bool realigned_local_frame =
             (!dynamic_stack && largest_outgoing_alignment > 16) ||
             std::any_of(

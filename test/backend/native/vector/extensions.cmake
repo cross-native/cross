@@ -10,8 +10,12 @@ foreach(required CC SOURCE OUTPUT)
 endforeach()
 
 function(compile_extension name)
+    set(dump_flags)
+    if(name STREQUAL "avx2")
+        list(APPEND dump_flags --print-machine-after=final)
+    endif()
     execute_process(
-        COMMAND "${CC}" -S -O2 -fcheck-machine-writes ${ARGN} "${SOURCE}"
+        COMMAND "${CC}" -S -O2 -fcheck-machine-writes ${dump_flags} ${ARGN} "${SOURCE}"
                 -o "${OUTPUT}.${name}.s"
         RESULT_VARIABLE assembly_status
         OUTPUT_VARIABLE assembly_stdout
@@ -21,6 +25,13 @@ function(compile_extension name)
         message(FATAL_ERROR
             "${name} assembly selection failed (${assembly_status})\n"
             "${assembly_stdout}\n${assembly_stderr}")
+    endif()
+    if(name STREQUAL "avx2")
+        foreach(width 32 64)
+            if(NOT assembly_stderr MATCHES "spill size ${width} align ${width} offset")
+                message(FATAL_ERROR "missing naturally aligned ${width}-byte vector home")
+            endif()
+        endforeach()
     endif()
     execute_process(
         COMMAND "${CC}" -c -O2 ${ARGN} "${SOURCE}"
