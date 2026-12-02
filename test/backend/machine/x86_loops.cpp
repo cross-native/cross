@@ -10,6 +10,10 @@ using i64 = std::int64_t;
 struct Bits { const unsigned char *src; std::uintptr_t len, pos; u32 buf; i32 cnt; };
 struct Huff { std::int16_t count[16], sym[288]; };
 extern "C" {
+u64 store_double(u64, u64*);
+u32 store_double32(u32, u32*);
+u64 store_byte(u64, u64*);
+u32 store_word(u32, u32*);
 u32 adjust_difference(u32, const u32*);
 float sum_converted(const i32*, std::uintptr_t);
 i32 chain_match(const unsigned char*, std::uintptr_t, std::uintptr_t, const i32*, const i32*, u32*);
@@ -113,6 +117,16 @@ static u64 reference_spilled_branch(u64 initial, const u64 *a, u64 *saved) {
     return r;
 }
 int main() {
+    for (u64 x : {UINT64_C(0), UINT64_C(0xabcdef0187654321), UINT64_MAX}) {
+        u64 wide;
+        u32 narrow;
+        if (store_double(x, &wide) != x || wide != x + x ||
+            store_double32(u32(x), &narrow) != u32(x) || narrow != u32(x + x))
+            return fail("double with live input");
+        if (store_byte(x, &wide) != x || wide != (x & 255) ||
+            store_word(u32(x), &narrow) != u32(x) || narrow != (x & 65535))
+            return fail("mask with live input");
+    }
     const u64 values[] = {0, 1, 16, 17, 18, 0x7fffffff, 0x80000000, 0xffffffff,
         0x7fffffffffffffff, 0x8000000000000000, 0xffffffffffffffff};
     const i32 signed_values[] = {-16777217, 7, 16777217, -3};

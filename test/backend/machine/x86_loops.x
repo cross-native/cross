@@ -430,3 +430,23 @@ global f32 sum_converted(const i32 *values, uptr count) {
     for (uptr i = 0; i < count; ++i) sum += (f32)values[i];
     return sum;
 }
+
+global u64 store_double(in u64 x, u64 *p) {
+    *p = x << 1;
+    return x;
+}
+
+global u32 store_double32(in u32 x, u32 *p) {
+    *p = x << 1;
+    return x;
+}
+
+global u64 store_byte(in u64 x, u64 *p) {
+    *p = x & 255u64;
+    return x;
+}
+
+global u32 store_word(in u32 x, u32 *p) {
+    *p = x & 65535u32;
+    return x;
+}

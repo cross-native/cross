@@ -3419,6 +3419,19 @@ private:
                 return;
             }
         }
+        if (peephole && !flags_needed && bits >= 32 && base == Op::And && input &&
+            input->id != dest.id && (immediate.value == 255 || immediate.value == 65535)) {
+            const unsigned width = immediate.value == 255 ? 8 : 16;
+            form(extension(width, 32, false), {r(view(*input, width))}, r(view(dest, 32)));
+            store_integer(target, dest);
+            return;
+        }
+        if (peephole && !flags_needed && bits >= 32 && base == Op::Shl && immediate.value % bits == 1 &&
+            input && input->id != dest.id) {
+            lea(*input, *input, 1, 0, dest);
+            store_integer(target, dest);
+            return;
+        }
         if (peephole && !flags_needed && (base == Op::Rotl || base == Op::Rotr) &&
             bits >= 32 && input && *input != dest && subtarget_.has_feature(Feature::Bmi2) &&
             subtarget_.has_instruction(bits == 64 ? Instruction::Rorxq : Instruction::Rorxl)) {
