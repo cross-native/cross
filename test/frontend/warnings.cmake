@@ -665,8 +665,7 @@ global u32 spins() { while (!0) {} }
 global u32 boolean(in bool b) { switch (b) { case 0: return 1; case 1: return 2; } }
 ]=] -Wreturn-type)
 
-# Promotions leave valid source for later frontend checks. The evaluation
-# items, their named output, and code generation require analysis to succeed.
+# Promotions leave valid source for later checks. A failed command publishes no output.
 set(stages [=[
 #warning boundary
 global u8 narrow(in u32 n) {
@@ -712,4 +711,51 @@ expect_error(stages_invalid_body "${invalid_body}"
     "stages_invalid_body.x:3:7: error: a fallthrough statement must precede" -Wall -Wconversion -Werror)
 if(err MATCHES "conversion from" OR NOT err MATCHES "stages_invalid_body.x:2:9: error: unused variable")
     message(FATAL_ERROR "stages_invalid_body: expected the source checks only\n${err}")
+endif()
+
+# File-scope effects and lowering are checked in normal order after a promotion.
+# Reuse one filename to compare the entire diagnostic stream, including notes.
+set(flow [=[
+global u32 choose(in bool take) {
+    u32 spare;
+    u32 value;
+    if (take) value = 2;
+    return value;
+}
+$::eval($::io::write("-", "evaluated"));
+$::eval($::io::write("marker", "evaluated"));
+]=])
+compile(flow "${flow}" -Wall -o "marker=${marker}")
+if(NOT status EQUAL 0 OR NOT err MATCHES "evaluated" OR NOT EXISTS "${marker}")
+    message(FATAL_ERROR "flow: valid input failed\n${err}")
+endif()
+string(REPLACE "evaluated" "" ordinary "${err}")
+file(REMOVE "${marker}" "${OUTPUT}/flow.s")
+foreach(flags "-Werror" "-Werror=unused-variable" "-Werror=maybe-uninitialized"
+              "-Werror;-Wno-error=maybe-uninitialized" "-Werror;-Wfatal-errors;-Wno-fatal-errors")
+    compile(flow "${flow}" -Wall ${flags} -j4 -MMD -MF "${OUTPUT}/flow.d" -o "marker=${marker}")
+    if(NOT status EQUAL 1 OR EXISTS "${marker}" OR EXISTS "${OUTPUT}/flow.s" OR EXISTS "${OUTPUT}/flow.d")
+        message(FATAL_ERROR "flow ${flags}: expected failure without output\n${err}")
+    endif()
+    string(REPLACE ": error:" ": warning:" normalized "${err}")
+    string(REPLACE "[-Werror=" "[-W" normalized "${normalized}")
+    string(REPLACE "cc: note: all warnings being treated as errors\n" "" normalized "${normalized}")
+    if(NOT normalized STREQUAL ordinary OR NOT err MATCHES "may be used uninitialized")
+        message(FATAL_ERROR "flow ${flags}: diagnostic order or output differs\n${err}\nexpected\n${ordinary}")
+    endif()
+endforeach()
+
+expect_error(flow_fatal "${flow}" "error: unused variable" -Wall -Werror -Wfatal-errors)
+if(err MATCHES "may be used uninitialized|evaluated|not declared")
+    message(FATAL_ERROR "flow_fatal: continued beyond first error\n${err}")
+endif()
+expect_error(flow_fatal_late "${flow}" "may be used uninitialized" -Wall
+    -Werror=maybe-uninitialized -Wfatal-errors -o "marker=${marker}")
+if(NOT err MATCHES "warning: unused variable" OR err MATCHES "evaluated" OR EXISTS "${marker}")
+    message(FATAL_ERROR "flow_fatal_late: warnings before the first error\n${err}")
+endif()
+string(REPLACE "\"marker\"" "\"undeclared\"" bad_item "${flow}")
+expect_error(flow_bad_item "${bad_item}" "output 'undeclared' is not declared" -Wall -Werror)
+if(NOT err MATCHES "error: unused variable" OR err MATCHES "may be used uninitialized|^evaluated")
+    message(FATAL_ERROR "flow_bad_item: a real evaluation error must stop lowering\n${err}")
 endif()

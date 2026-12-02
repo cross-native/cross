@@ -55,11 +55,20 @@ WarningPolicy::WarningPolicy() {
         enabled[index] = table[index].enabled_by_default;
 }
 
+bool WarningPolicy::may_promote() const {
+    if (inhibit) return false;
+    if (all_errors) return true;
+    for (std::size_t index = 0; index < enabled.size(); ++index)
+        if (enabled[index] && error[index].value_or(false)) return true;
+    return false;
+}
+
 Diagnostics::Diagnostics(std::ostream& stream, std::string_view tool)
     : stream_(stream), tool_(tool) {}
 
 Diagnostics::Diagnostics(const Diagnostics& parent, DiagnosticBuffer& buffer)
-    : stream_(parent.stream_), buffer_(&buffer), tool_(parent.tool_), policy_(parent.policy_) {}
+    : stream_(parent.stream_), buffer_(&buffer), tool_(parent.tool_), policy_(parent.policy_),
+      defer_warning_errors_(parent.defer_warning_errors_) {}
 
 void DiagnosticBuffer::replay(Diagnostics& diagnostics, Errors errors) const {
     std::set<std::tuple<const SourceFile*, std::size_t, std::string_view>> seen;
@@ -191,6 +200,7 @@ void Diagnostics::emit(DiagnosticLevel level, SourceLocation location,
         }
         origin = expansion->invocation;
     }
+    if (level == DiagnosticLevel::Error && policy_.fatal_errors) throw FatalDiagnostic{};
 }
 
 void Diagnostics::error(SourceLocation location, std::string_view message) {
@@ -225,6 +235,7 @@ void Diagnostics::file_error(std::string_view position,
         return;
     }
     stream_ << position << ": error: " << message << '\n';
+    if (policy_.fatal_errors) throw FatalDiagnostic{};
 }
 
 } // namespace cross

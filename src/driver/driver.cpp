@@ -1677,7 +1677,8 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     if (options.show_help) { print_cc_help(); return 0; }
     if (options.show_version) { print_version(); return 0; }
     if (!configure_models(options, diagnostics)) return 1;
-    diagnostics.set_warning_policy(warning_policy(options));
+    const auto policy = warning_policy(options);
+    diagnostics.set_warning_policy(policy);
     if (options.print_targets) { print_targets(); return 0; }
     if (options.print_abis) { print_abis(options); return 0; }
     if (options.print_models) { print_models(); return 0; }
@@ -1728,13 +1729,18 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     std::vector<std::string> preprocessed;
     std::vector<std::vector<std::filesystem::path>> dependencies;
     std::vector<const SourceFile*> preprocessed_sources;
-    diagnostics.defer_warning_errors(options.emit != EmitKind::Preprocess &&
-                                     options.dependency_mode != DependencyMode::Only);
+    const bool compiling = options.emit != EmitKind::Preprocess &&
+                           options.dependency_mode != DependencyMode::Only;
+    const bool hold_outputs = compiling && policy.may_promote();
+    diagnostics.defer_warning_errors(compiling);
     if (!preprocess_inputs(options, sources, diagnostics, preprocessed, dependencies,
                            preprocessed_sources, true)) return 1;
     const auto modules = module_outputs(options, diagnostics);
     if (diagnostics.errors() != 0) return 1;
-    if (!diagnostics.failed() && !emit_dependencies(options, sources, dependencies, true, diagnostics, modules)) return 1;
+    const auto write_dependencies = [&] {
+        return emit_dependencies(options, sources, dependencies, true, diagnostics, modules);
+    };
+    if (!hold_outputs && !write_dependencies()) return 1;
     if (options.dependency_mode == DependencyMode::Only) return 0;
     if (options.emit == EmitKind::Preprocess) {
         std::ostringstream joined;
@@ -1804,11 +1810,16 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         diagnostics.command_error("compilation groups in one output require an ELF target");
         return 1;
     }
-    // $::io::write: standard output at once, a declared output when the
-    // command succeeds.
+    // When warnings can fail the command, stage stdout alongside named output
+    // until the last warning check. Still validate every write during evaluation.
+    std::string pending_stdout;
     std::unordered_map<std::string, std::string> written;
     const auto write_named = [&](std::string_view name, std::string_view bytes, std::string& error) {
-        if (name == "-") return write_output("-", bytes, error);
+        if (name == "-") {
+            if (!hold_outputs) return write_output("-", bytes, error);
+            pending_stdout += bytes;
+            return true;
+        }
         if (modules.contains(name)) {
             error = "output '" + std::string(name) + "' is a compiler module";
             return false;
@@ -2610,9 +2621,6 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     for (auto& group : groups)
         if (!analyze(*group)) return 1;
     if (groups.size() > 1 && !check_group_symbols(groups, diagnostics)) return 1;
-    diagnostics.defer_warning_errors(false);
-    if (diagnostics.failed()) return 1;
-
     // $::eval items run in command-line order of their units, then in
     // source order.
     std::unordered_map<std::string_view, std::size_t> positions;
@@ -2633,7 +2641,19 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     for (const auto& item : items)
         if (!run_eval_item(item.group->program, item.index, diagnostics,
                            item.group->size_of, item.group->align_of)) return 1;
+    const auto finish_warning_checks = [&] {
+        diagnostics.defer_warning_errors(false);
+        if (diagnostics.failed()) return false;
+        if (hold_outputs && !write_dependencies()) return false;
+        std::string error;
+        if (!pending_stdout.empty() && !write_output("-", pending_stdout, error)) {
+            diagnostics.command_error(error);
+            return false;
+        }
+        return true;
+    };
     if (script) {
+        if (!finish_warning_checks()) return 1;
         write_named_outputs();
         return diagnostics.errors() == 0 ? 0 : 1;
     }
@@ -2647,11 +2667,13 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (!read_whole_program_exports(options, exports, diagnostics)) return 1;
         for (auto& group : groups)
             if (!lower(*group)) return 1;
+        if (diagnostics.failed()) return 1;
         internalize_whole_program(groups, exports);
     }
     std::vector<std::string> module_text;
     for (std::size_t index = 0; index < groups.size(); ++index) {
         if (!options.whole_program && !lower(*groups[index])) return 1;
+        if (diagnostics.failed()) continue;
         GroupAssembly output;
         if (!emit_group(*groups[index], output)) return 1;
         stack_usage += output.stack_usage;
@@ -2667,6 +2689,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         source_names.insert(source_names.end(), std::make_move_iterator(output.source_names.begin()),
                             std::make_move_iterator(output.source_names.end()));
     }
+    if (!finish_warning_checks()) return 1;
     const auto output = options.output.value_or(default_output(options));
     if (serializer(options.emit)) {
         for (std::size_t i = 0; i < groups.size(); ++i) {
@@ -2752,7 +2775,12 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
 int cpp_main(int argc, char** argv) {
     Diagnostics diagnostics(std::cerr, "cpp");
     CompilerOptions options;
-    const int status = run_cpp(argc, argv, diagnostics, options);
+    int status;
+    try {
+        status = run_cpp(argc, argv, diagnostics, options);
+    } catch (const FatalDiagnostic&) {
+        status = 1;
+    }
     report_warning_summary(options, diagnostics);
     return status;
 }
@@ -2763,6 +2791,8 @@ int cc_main(int argc, char** argv) {
     int status;
     try {
         status = run_cc(argc, argv, diagnostics, options);
+    } catch (const FatalDiagnostic&) {
+        status = 1;
     } catch (const mir::FitCacheVerificationFailure& failure) {
         diagnostics.command_error("MIR cache verification failed for function " +
                                   std::to_string(failure.function.value));

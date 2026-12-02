@@ -685,10 +685,13 @@ and enables them, and `-Wno-error=NAME` keeps a warning a warning under
 `-Werror`. `-w` reports no warnings. A profile may set warnings, such as
 `w.all = true` ([models.md](models.md#option-properties)), and
 `--print-options=warning` lists every warning option with its value and the
-groups that enable it. A warning promoted during preprocessing or source
-analysis permits the remaining frontend checks on valid input. The compiler
-then stops before running file-scope `$::eval` items or generating code. A
-source error still stops any stage that requires valid input.
+groups that enable it. On valid input, promotion preserves the order of diagnostics and
+allows file-scope `$::eval` items and lowering checks, including assignment
+warnings, to run. The command fails and publishes no assembly, object,
+dependencies, or evaluation output. Scripts run their usual evaluation checks.
+A source or evaluation error still stops stages that require valid input.
+`-Wfatal-errors` stops at the first error, including a promoted warning.
+`-Wno-fatal-errors` restores the usual handling.
 
 An unknown `-WNAME` is an error. As in GCC, an unknown `-Wno-NAME` is accepted
 and noted only when the compilation reports a diagnostic that it may have been

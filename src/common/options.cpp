@@ -510,6 +510,7 @@ static std::vector<OptionDefinition> with_warning_options(std::vector<OptionDefi
                    "with -Wunused, -Wunused-parameter");
     group("unused", "enable every -Wunused- warning", {{"w.all"}});
     group("error", "make every warning an error");
+    group("fatal-errors", "stop at the first error, including a promoted warning");
     const std::unordered_map<std::string_view, std::vector<std::vector<std::string>>> enabled_by{
         {"float-conversion", {{"w.conversion"}}},
         {"format", {{"w.all"}}},
@@ -1517,6 +1518,7 @@ WarningPolicy warning_policy(const CompilerOptions& options) {
                                               table[index].enabled_by_default);
     }
     policy.all_errors = resolved_bool(options, "w.error");
+    policy.fatal_errors = resolved_bool(options, "w.fatal-errors");
     policy.inhibit = options.inhibit_warnings;
     // A group in -Werror=NAME or -Wno-error=NAME names the warnings it
     // enables, directly or through other groups.
@@ -2006,6 +2008,7 @@ void print_cc_help() {
   -WNAME/-Wno-NAME      enable or disable a warning or warning group, such as
                         -Wall, -Wextra, or -Wunused-variable
   -Werror, -Werror=NAME make every warning, or one, an error
+  -Wfatal-errors        stop at the first error
   -Wno-error=NAME       keep a warning a warning under -Werror
   -w                    report no warnings
   -target TRIPLE        select a compiled-in target
@@ -2097,6 +2100,7 @@ void print_cpp_help() {
                         spell source paths starting with OLD as NEW
   -WNAME/-Wno-NAME      enable or disable a warning, such as -Wno-cpp
   -Werror, -Werror=NAME make every warning, or one, an error
+  -Wfatal-errors        stop at the first error
   -w                    report no warnings
   -target TRIPLE        select target macros
   -march=CPU            select target instruction compatibility

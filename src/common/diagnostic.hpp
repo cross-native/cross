@@ -63,9 +63,14 @@ struct WarningPolicy {
     std::array<std::optional<bool>, warning_count> error{};
     // -Werror: every warning is an error.
     bool all_errors{};
+    bool fatal_errors{};
+    [[nodiscard]] bool may_promote() const;
     // -w: no warnings at all.
     bool inhibit{};
 };
+
+// Unwind to the driver after printing the first error under -Wfatal-errors.
+struct FatalDiagnostic {};
 
 class Diagnostics;
 
@@ -117,8 +122,8 @@ public:
     // Whether -Werror made a warning an error.
     [[nodiscard]] bool promoted_warnings() const { return promoted_; }
 
-    // Source analysis can continue after a warning promoted on valid input.
-    // Output and evaluation-item gates always consult the complete count.
+    // Analysis and lowering can continue after a warning promoted on valid
+    // input. Output gates always consult the complete count with failed().
     void defer_warning_errors(bool defer) { defer_warning_errors_ = defer; }
     [[nodiscard]] bool failed() const { return errors_ != 0; }
     [[nodiscard]] unsigned errors() const {
