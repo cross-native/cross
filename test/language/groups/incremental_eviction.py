@@ -85,6 +85,23 @@ with tempfile.TemporaryDirectory(dir=work) as tmp:
         assert actual == clean and hits + misses == 24 and checked == hits, warm
         warm_hits.append(hits)
     assert 0 < warm_hits[0] == warm_hits[1] < 24, warm_hits
+    # Records the previous build read stay too: a build that misses edited
+    # functions skips their results instead of evicting what it reads next,
+    # and the build after it replaces the stale records.
+    text = many.read_text()
+    edits = (1, 6, 13, 20)
+    for j in edits:
+        text = text.replace(f"x * {j+3}u32 + {j}u32;", f"x * {j+3}u32 - {j}u32;")
+    many.write_text(text)
+    clean, _ = build(many, "edited-clean")
+    edited_hits = []
+    for round in range(3):
+        actual, counts = build(many, f"edited{round}", small, jobs=1)
+        hits, misses, checked = map(int, counts.split())
+        assert actual == clean and hits + misses == 24 and checked == hits, counts
+        edited_hits.append(hits)
+    assert warm_hits[0] - len(edits) <= edited_hits[0] == edited_hits[1] < warm_hits[0], edited_hits
+    assert edited_hits[2] == warm_hits[0], (edited_hits, warm_hits)
     cache = previous
 
     # Force accounting recovery and exercise one directory with four

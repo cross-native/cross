@@ -225,11 +225,13 @@ disk reuse for the invocation. The limit counts the logical sizes of
 records and their namespace manifests in the compiler's current cache
 format. Directory metadata and files from older formats are outside the
 limit. The compiler evicts least-recently-used records, with verified key
-and payload reads refreshing their recency, but never a record that it
-wrote or read itself, so a build larger than the limit keeps the part that
+and payload reads refreshing their recency. To make room for a new entry,
+it never evicts a record that the current compile or the previous compile
+to open the directory wrote or read; such records give way only to a
+lowered limit. A build larger than the limit therefore keeps the part that
 fits instead of evicting what the next build reads first. Eviction can free
-extra space for later writes. Entries that cannot fit are skipped. Processes can share
-the directory and should use the same limit. A process opening the cache or
+extra space for later writes. Entries that cannot fit are skipped.
+Processes can share the directory and should use the same limit. A process opening the cache or
 publishing an entry applies its own limit, so a later process with a higher
 limit can grow it again. Eviction affects only reuse. Remove the directory
 between builds to reclaim all its space.

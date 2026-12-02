@@ -5,6 +5,7 @@
 #include "common/options.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <charconv>
 #include <fstream>
 #include <ranges>
@@ -85,14 +86,27 @@ struct Entry {
     std::uintmax_t size;
 };
 
-// When this compiler first used the cache. Records written or read since then
-// are never evicted to make room, so a working set larger than the limit keeps
-// its first part instead of evicting what the next build reads first; a result
-// that does not fit is not stored.
-fs::file_time_type first_use() {
-    static const auto start = fs::file_time_type::clock::now();
-    return start;
+// When the previous compile opened the cache, marked by the time of .session.
+// Records written or read since then make way only for a lowered limit, never
+// for a new entry, so a working set larger than the limit keeps the part that
+// fits instead of evicting what the next build reads first.
+fs::file_time_type kept_since(const Path& root) {
+    static const auto since = [&] {
+        const auto marker = root / ".session";
+        std::error_code error;
+        const auto previous = fs::last_write_time(marker, error);
+        const bool marked = !error;
+        auto start = fs::file_time_type::clock::now();
+        if (write(marker, {}) && ::utimensat(AT_FDCWD, marker.c_str(), nullptr, 0) == 0)
+            start = fs::last_write_time(marker, error);
+        return marked && !error ? std::min(previous, start) : start;
+    }();
+    return since;
 }
+
+// Set once only kept records remain, so a write that does not fit skips the
+// directory scan.
+std::atomic<bool> full{};
 
 bool erase(const Path& path, std::error_code& error) {
     fs::remove(path, error);
@@ -135,8 +149,7 @@ std::optional<std::uint64_t> trim(const Path& root, const Path& keep,
         if (error) break;
         size += bytes;
         if (name != "inputs") record_size += bytes;
-        if (name == "inputs") manifests.push_back({it->path(), stamp, bytes});
-        else if (stamp < first_use()) records.push_back({it->path(), stamp, bytes});
+        (name == "inputs" ? manifests : records).push_back({it->path(), stamp, bytes});
     }
     if (error) return {};
     if (size <= limit - incoming) return size;
@@ -158,8 +171,13 @@ std::optional<std::uint64_t> trim(const Path& root, const Path& keep,
     };
     // An unused manifest can be reclaimed once it has no dependent records
     // or child namespaces. Keep the current writer's ancestors.
+    const auto since = kept_since(root);
     for (const auto& record : records) {
         if (size <= goal) break;
+        if (record.stamp >= since && size <= limit) {
+            full = true;
+            break;
+        }
         if (!remove(record)) return {};
     }
     // Children have to be checked before parents. Paths are nested only for
@@ -211,6 +229,9 @@ std::optional<std::uint64_t> prepare(const Path& root, const Path& keep,
 
 bool publish(const Path& root, const Path& path, std::string_view bytes,
              std::uint64_t limit) {
+    if (const auto known = full ? saved_size(root / ".size") : std::nullopt;
+        known && *known <= limit && bytes.size() <= limit && *known > limit - bytes.size())
+        return false;
     const auto size = prepare(root, path.parent_path(), limit, bytes.size());
     if (!size) return false;
     const auto stage = root / ".pending";
@@ -246,7 +267,6 @@ struct DiskCache::File {
 
 DiskCache::Namespace DiskCache::open(std::string_view context) const {
     if (root_.empty()) return {};
-    first_use();
     std::error_code error;
     fs::create_directories(root_, error);
     if (error) return {};
@@ -255,6 +275,7 @@ DiskCache::Namespace DiskCache::open(std::string_view context) const {
     {
         Lock lock(root_);
         if (!lock.acquired) return {};
+        kept_since(root_);
         if (const auto size = prepare(root_, root_, limit_, 0))
             write(root_ / ".size", std::to_string(*size) + '\n');
         else return {};
