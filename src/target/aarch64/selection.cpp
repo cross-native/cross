@@ -673,7 +673,7 @@ private:
     }
 
     bool has_result(const mir::ManagedValue& item) const {
-        if (is_void(hir_, item.type) || item.parameter_unused ||
+        if (is_void(hir_, item.type) || item.parameter_unused || item.kind == mir::ValueKind::RecordPieces ||
             (item.kind == mir::ValueKind::Parameter && item.slot)) return false;
         return item.kind != mir::ValueKind::LifetimeStart &&
                item.kind != mir::ValueKind::LifetimeEnd && item.kind != mir::ValueKind::Store &&
@@ -2169,6 +2169,7 @@ private:
         }
         case ValueKind::LifetimeStart:
         case ValueKind::LifetimeEnd:
+        case ValueKind::RecordPieces:
         case ValueKind::VoidValue: return;
         case ValueKind::Load: {
             // The copy-out of a returned cell reads what its call defined.
@@ -6757,7 +6758,19 @@ private:
         switch (terminator.kind) {
         case mir::TerminatorKind::Return:
             result.kind = machine::InstructionKind::Return;
-            if (terminator.value && !tail_call_ && manual_register(hir_.function(source_->source).result_location) &&
+            if (terminator.value && !tail_call_ && value(*terminator.value).kind == mir::ValueKind::RecordPieces) {
+                const auto& operands = value(*terminator.value).operands;
+                const auto& pieces = layout_->results.front().pieces;
+                for (std::size_t i = 0; i < pieces.size(); ++i) {
+                    if (!held(operands[i])) return;
+                    const auto physical = transport_register(pieces[i].location.reg, terminator.location);
+                    if (!physical) return;
+                    const auto source = extend_for_piece(reg(operands[i]), pieces[i]);
+                    const auto destination = gpr(*physical, source.mode.bits);
+                    move(destination, source);
+                    result.uses.push_back(destination);
+                }
+            } else if (terminator.value && !tail_call_ && manual_register(hir_.function(source_->source).result_location) &&
                 !layout_->results.empty() && (layout_->results.front().indirect ||
                     layout_->results.front().pieces.front().location.kind == LocationKind::Stack)) {
                 const auto& assignment = layout_->results.front();

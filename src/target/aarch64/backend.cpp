@@ -315,9 +315,27 @@ public:
             }
             return layout;
         };
-        for (auto& function : managed.functions)
+        for (auto& function : managed.functions) {
+            if (options.tree_sra && module.type(function.result_type).kind == hir::Type::Kind::Record) {
+                const auto layout = classify(module.function(function.source));
+                if (layout && layout->results.size() == 1) {
+                    using Bank = mir::RecordPieceBank;
+                    const auto pieces = mir::record_register_pieces(module, subtarget, layout->results.front(),
+                        [](const ValuePiece& piece) {
+                            const auto physical = physical_register(piece.location.reg);
+                            if (physical && vector_register(*physical)) return Bank::Floating;
+                            if (physical && *physical < stack_pointer) return Bank::Integer;
+                            return Bank::Unsupported;
+                        });
+                    if (mir::scalarize_record_returns(function, module, subtarget, pieces)) {
+                        mir::optimize_record_arguments(function, module, subtarget, options, diagnostics);
+                        changed = true;
+                    }
+                }
+            }
             changed = mir::lower_record_parameter_storage(function, module, subtarget, options,
                                                           classify) || changed;
+        }
         if (changed && !mir::verify(managed, module, diagnostics)) return false;
         (void)plan_dynamic_interfaces(managed, module, subtarget, options);
         return diagnostics.errors() == 0;

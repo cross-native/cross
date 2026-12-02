@@ -225,6 +225,25 @@ bool copy_records_by_units(ManagedFunction& function, hir::Module& module,
 bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
                              const Subtarget& subtarget);
 
+enum class RecordPieceBank { Unsupported, Integer, Floating };
+
+// The scalar representation of the bytes that travel in one ABI register.
+struct RecordRegisterPiece {
+    unsigned offset;
+    unsigned bytes;
+    unsigned low_padding_bits;
+    hir::TypeId type;
+};
+
+using RecordPieceBankFor = std::function<RecordPieceBank(const ValuePiece&)>;
+std::vector<RecordRegisterPiece> record_register_pieces(
+    hir::Module& module, const Subtarget& subtarget, const ReturnAssignment& assignment,
+    const RecordPieceBankFor& bank_for);
+
+bool scalarize_record_returns(ManagedFunction& function, hir::Module& module,
+                              const Subtarget& subtarget,
+                              std::span<const RecordRegisterPiece> pieces);
+
 // Whether a target reads record argument `index` of a call from memory.
 using RecordArgumentFilter = std::function<bool(const ManagedValue& call, std::size_t index)>;
 

@@ -2185,16 +2185,80 @@ bool split_record_arguments(ManagedFunction& function, hir::Module& module,
     return true;
 }
 
-bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
-                             const Subtarget& subtarget) {
+namespace {
+
+hir::TypeId unsigned_cell_type(const hir::Module& module, unsigned bytes) {
+    return *module.builtin(bytes == 1 ? BuiltinType::U8 : bytes == 2 ? BuiltinType::U16
+        : bytes == 4 ? BuiltinType::U32 : BuiltinType::U64);
+}
+
+struct RecordReturnRead {
+    BlockId block;
+    SlotId slot;
+    std::uint64_t offset;
+    std::vector<ValueId> conversions;
+};
+
+// Keep the snapshot at its original read, including when the return follows
+// a lifetime end. The load and its qualifier conversions must have sole uses.
+std::unordered_map<std::uint32_t, RecordReturnRead> record_return_reads(
+    const ManagedFunction& function, const hir::Module& module, const AccessAnalysis& analysis) {
+    const UseLists uses(function);
+    std::unordered_map<std::uint32_t, RecordReturnRead> reads;
+    for (const auto& block : function.blocks) {
+        const auto& end = block.terminator;
+        if (end.kind != TerminatorKind::Return || !end.value || end.in_memory) continue;
+        auto id = *end.value;
+        std::vector<ValueId> conversions;
+        for (;;) {
+            const auto users = uses.uses(id);
+            if (users.size() != 1 ||
+                (conversions.empty()
+                    ? users.front().kind != UseKind::Terminator || users.front().block != block.id
+                    : users.front().user != conversions.back())) break;
+            const auto& value = function.values[id.value];
+            if (value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret &&
+                value.operands.size() == 1 &&
+                module.type(function.values[value.operands.front().value].type).record ==
+                    module.type(function.result_type).record) {
+                conversions.push_back(id);
+                id = value.operands.front();
+                continue;
+            }
+            if (!load_kind(value.kind) || !copied_record(module, value.type)) break;
+            const auto access = analysis.access(value);
+            if (!access || access->address.base != MemoryAddress::Base::Slot ||
+                access->address.index || access->address.offset < 0) break;
+            const auto& slot = function.slots[access->address.id];
+            if (!local_scalar_record(module, slot, analysis)) break;
+            const auto offset = static_cast<std::uint64_t>(access->address.offset);
+            if (offset + access->size > module.record(*module.type(slot.type).record).size) break;
+            reads.emplace(id.value, RecordReturnRead{block.id, slot.id, offset, std::move(conversions)});
+            break;
+        }
+    }
+    return reads;
+}
+
+bool scalarize_records(ManagedFunction& function, hir::Module& module, const Subtarget& subtarget,
+                       std::span<const RecordRegisterPiece> return_pieces) {
     if (!function.labels.empty()) return false;
     const auto& target = subtarget.target();
     const AccessAnalysis analysis(function, module, target);
+    const auto returns = return_pieces.empty()
+        ? std::unordered_map<std::uint32_t, RecordReturnRead>{}
+        : record_return_reads(function, module, analysis);
+    if (!return_pieces.empty() && returns.empty()) return false;
     const auto original_slots = function.slots.size();
     const auto original_values = function.values.size();
     std::vector<bool> eligible(original_slots);
-    for (const auto& slot : function.slots) {
-        eligible[slot.id.value] = local_scalar_record(module, slot, analysis);
+    if (return_pieces.empty()) {
+        for (const auto& slot : function.slots)
+            eligible[slot.id.value] = local_scalar_record(module, slot, analysis);
+    } else {
+        for (const auto& [id, returned] : returns) {
+            eligible[returned.slot.value] = true;
+        }
     }
     struct Access {
         SlotId slot;
@@ -2222,6 +2286,10 @@ bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
             ? MemoryAddress{MemoryAddress::Base::Slot, value.slot->value, std::nullopt, 0, 0}
             : !value.operands.empty() ? analysis.decompose(value.operands[0]) : MemoryAddress{};
         if (address.base != MemoryAddress::Base::Slot || !eligible[address.id]) continue;
+        if (returns.contains(value.id.value)) {
+            used[address.id] = true;
+            continue;
+        }
         const auto memory = analysis.access(value);
         const bool store = store_kind(value.kind);
         const auto type = store ? function.values[value.operands[stored_operand(value)].value].type
@@ -2239,8 +2307,9 @@ bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
         auto& width = widths[address.id][access.offset];
         width.widest = std::max(width.widest, access.bytes);
         width.narrowest = width.narrowest == 0 ? access.bytes : std::min(width.narrowest, access.bytes);
-        if (floating_cost && !access.store && floating_copy_type(module, type) &&
-            floating_cost(subtarget, access.bytes, access.bytes)) {
+        if (floating_copy_type(module, type) &&
+            (!return_pieces.empty() || (floating_cost && !access.store &&
+                floating_cost(subtarget, access.bytes, access.bytes)))) {
             width.floating = *module.builtin(access.bytes == 4 ? BuiltinType::F32 : BuiltinType::F64);
         }
     }
@@ -2255,10 +2324,7 @@ bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
         const auto slot = function.debug_variables[id].slot;
         if (slot) variables.emplace(slot->value, DebugVariableId{id});
     }
-    const auto unsigned_type = [&](unsigned bytes) {
-        return *module.builtin(bytes == 1 ? BuiltinType::U8 : bytes == 2 ? BuiltinType::U16
-            : bytes == 4 ? BuiltinType::U32 : BuiltinType::U64);
-    };
+    const auto unsigned_type = [&](unsigned bytes) { return unsigned_cell_type(module, bytes); };
     for (std::size_t index = 0; index < original_slots; ++index) {
         if (!eligible[index]) continue;
         const auto source = function.slots[index];
@@ -2301,6 +2367,10 @@ bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
     }
     const bool big = target.data_layout.byte_order == ByteOrder::Big;
     std::unordered_set<std::uint32_t> removed;
+    for (const auto& [id, returned] : returns) {
+        if (!eligible[returned.slot.value]) continue;
+        for (auto conversion : returned.conversions) removed.insert(conversion.value);
+    }
     ValueReplacements replacements;
     // New cell operations join the effect chain below, before promotion.
     const auto append = [&](std::vector<ValueId>& list, const ManagedValue& anchor, ManagedValue value) {
@@ -2358,6 +2428,7 @@ bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
         }
         for (const auto id : block.values) {
             const auto original = function.values[id.value];
+            if (removed.contains(id.value)) continue;
             if (block.id == function.entry && original.kind == ValueKind::Parameter) continue;
             if (original.slot && eligible[original.slot->value] &&
                 (original.kind == ValueKind::LifetimeStart || original.kind == ValueKind::LifetimeEnd)) {
@@ -2371,11 +2442,12 @@ bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
                 removed.insert(id.value);
                 continue;
             }
-            if (!accesses[id.value] || !eligible[accesses[id.value]->slot.value]) {
+            const auto returned = returns.find(id.value);
+            const bool pack = returned != returns.end() && eligible[returned->second.slot.value];
+            if (!pack && (!accesses[id.value] || !eligible[accesses[id.value]->slot.value])) {
                 values.push_back(id);
                 continue;
             }
-            const auto access = *accesses[id.value];
             const auto add = [&](ManagedValue value) { return append(values, original, std::move(value)); };
             const auto cast = [&](ValueId source, hir::TypeId type, CastOperation operation) {
                 if (function.values[source.value].type == type) return source;
@@ -2405,6 +2477,46 @@ bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
             const auto mask = [](unsigned bytes) {
                 return bytes == 8 ? ~std::uint64_t{0} : (std::uint64_t{1} << (bytes * 8U)) - 1U;
             };
+            if (pack) {
+                ManagedValue record;
+                record.kind = ValueKind::RecordPieces;
+                record.type = function.result_type;
+                for (const auto& piece : return_pieces) {
+                    const auto start = returned->second.offset + piece.offset;
+                    const auto stop = start + piece.bytes;
+                    const auto width = std::bit_ceil(piece.bytes + piece.low_padding_bits / 8U);
+                    const auto type = unsigned_type(width);
+                    std::optional<ValueId> assembled;
+                    for (const auto& cell : cells[returned->second.slot.value]) {
+                        const auto first = std::max(cell.offset, start);
+                        const auto end = std::min(cell.offset + cell.bytes, stop);
+                        if (first >= end) continue;
+                        auto part = add(load(cell));
+                        if (first == start && end == stop && first == cell.offset &&
+                            end == cell.offset + cell.bytes && piece.low_padding_bits == 0 &&
+                            function.values[part.value].type == piece.type) {
+                            assembled = part;
+                            break;
+                        }
+                        part = cast(part, unsigned_type(cell.bytes), CastOperation::Reinterpret);
+                        const auto cell_shift = static_cast<unsigned>(
+                            big ? cell.offset + cell.bytes - end : first - cell.offset) * 8U;
+                        part = shift(part, cell_shift, unsigned_type(cell.bytes), false);
+                        part = resize(part, cell.bytes, width);
+                        const auto bytes = static_cast<unsigned>(end - first);
+                        if (bytes < cell.bytes && bytes < width)
+                            part = binary(BinaryOperation::BitAnd, type, part, add(constant(type, mask(bytes))));
+                        const auto piece_shift = static_cast<unsigned>(big ? stop - end : first - start) * 8U;
+                        part = shift(part, piece_shift + piece.low_padding_bits, type, true);
+                        assembled = assembled ? binary(BinaryOperation::BitOr, type, *assembled, part) : part;
+                    }
+                    record.operands.push_back(cast(*assembled, piece.type, CastOperation::Reinterpret));
+                }
+                function.blocks[returned->second.block.value].terminator.value = add(std::move(record));
+                removed.insert(id.value);
+                continue;
+            }
+            const auto access = *accesses[id.value];
             const bool zero = access.store && zero_splat(function, original.operands[stored_operand(original)]);
             std::optional<ValueId> assembled;
             std::optional<ValueId> source;
@@ -2494,6 +2606,50 @@ bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
         for (auto& incoming : effect.incoming)
             incoming.effect = function.blocks[incoming.predecessor.value].terminator.effect;
     return true;
+}
+
+} // namespace
+
+std::vector<RecordRegisterPiece> record_register_pieces(
+    hir::Module& module, const Subtarget& subtarget, const ReturnAssignment& assignment,
+    const RecordPieceBankFor& bank_for) {
+    if (assignment.indirect || assignment.pieces.empty()) return {};
+    const bool big = subtarget.target().data_layout.byte_order == ByteOrder::Big;
+    std::vector<RecordRegisterPiece> pieces;
+    for (const auto& piece : assignment.pieces) {
+        if (piece.location.kind != LocationKind::Register || piece.indirect_value_bits != 0 ||
+            piece.value_bits == 0 || piece.value_bits % 8 != 0 || piece.value_bit_offset % 8 != 0 ||
+            piece.carrier_bits < piece.value_bits || piece.carrier_bits > 64 || piece.carrier_bits % 8 != 0)
+            return {};
+        const auto bank = bank_for(piece);
+        const auto padding = big ? piece.carrier_bits - piece.value_bits : 0U;
+        const auto width = std::bit_ceil(piece.value_bits + padding);
+        hir::TypeId type;
+        if (bank == RecordPieceBank::Floating && padding == 0 && (width == 32 || width == 64) &&
+            width == piece.value_bits) {
+            type = *module.builtin(width == 32 ? BuiltinType::F32 : BuiltinType::F64);
+        } else if (bank == RecordPieceBank::Integer && width <= subtarget.selected_integer_bits()) {
+            type = unsigned_cell_type(module, width / 8U);
+        } else {
+            return {};
+        }
+        pieces.push_back({piece.value_bit_offset / 8U, piece.value_bits / 8U, padding, type});
+    }
+    return pieces;
+}
+
+bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
+                             const Subtarget& subtarget) {
+    return scalarize_records(function, module, subtarget, {});
+}
+
+bool scalarize_record_returns(ManagedFunction& function, hir::Module& module,
+                              const Subtarget& subtarget,
+                              std::span<const RecordRegisterPiece> pieces) {
+    const auto& entity = module.function(function.source);
+    if (pieces.empty() || entity.naked || hir::manual_interface(entity) ||
+        !copied_record(module, function.result_type)) return false;
+    return scalarize_records(function, module, subtarget, pieces);
 }
 
 bool lower_record_parameters(ManagedFunction& function, hir::Module& module,

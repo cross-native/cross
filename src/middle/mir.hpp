@@ -160,6 +160,8 @@ enum class ValueKind {
     MachineInstruction,
     // A completed, effect-free void expression; never a machine register.
     VoidValue,
+    // A native record return, with one scalar operand per ABI piece.
+    RecordPieces,
 };
 enum class IntrinsicOperation {
     Expect,

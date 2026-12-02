@@ -6467,7 +6467,8 @@ private:
     }
 
     bool has_result(const mir::ManagedValue& value) const {
-        if (is_void(hir_, value.type) || value.parameter_unused) return false;
+        if (is_void(hir_, value.type) || value.parameter_unused ||
+            value.kind == mir::ValueKind::RecordPieces) return false;
         // A call that delivers its record into a slot has no value.
         if ((value.kind == mir::ValueKind::Call || value.kind == mir::ValueKind::Parameter) &&
             value.slot) return false;
@@ -6824,6 +6825,35 @@ private:
             boundary_capacity(destination) >= 16)
             bits = 128;
         return boundary_memory_copy(boundary, source, destination, bits);
+    }
+
+    machine::Register record_piece_extension(machine::Register carrier, const ValuePiece& piece,
+                                             const machine::Instruction& boundary,
+                                             std::vector<machine::Instruction>& code) {
+        const auto extend = [&](AbiExtensionKind kind, unsigned bits) {
+            if (kind == AbiExtensionKind::None || bits <= carrier.mode.bits) return;
+            auto step = target_instruction(kind == AbiExtensionKind::Sign ? Opcode::Sext : Opcode::Zext,
+                                           boundary.location);
+            step.inline_site = boundary.inline_site;
+            step.uses = {carrier};
+            step.operands = {register_operand(carrier)};
+            carrier = integer_temporary({static_cast<std::uint16_t>(bits)}, boundary.location);
+            step.defs = {carrier};
+            code.push_back(std::move(step));
+        };
+        if (piece.extension == AbiExtensionKind::None) {
+            extend(piece.promotion, piece.carrier_bits);
+        } else if (piece.value_bits == piece.carrier_bits) {
+            extend(piece.extension, 64);
+        } else if (piece.promotion == AbiExtensionKind::Sign && piece.extension == AbiExtensionKind::Zero) {
+            extend(piece.promotion, piece.carrier_bits);
+            extend(piece.extension, 64);
+        } else {
+            // The only defined sign below the upper extension
+            // is the one supplied by sign promotion.
+            extend(piece.promotion == AbiExtensionKind::Sign ? AbiExtensionKind::Sign : AbiExtensionKind::Zero, 64);
+        }
+        return carrier;
     }
 
     static machine::IntegerMode piece_mode(const ValuePiece& piece) {
@@ -7489,32 +7519,7 @@ private:
                 const auto& original = value.call_arguments[index];
                 if (original.native_piece_count) {
                     for (const auto& piece : argument.pieces) {
-                        auto carrier = reg(value.operands[input++]);
-                        const auto extend = [&](AbiExtensionKind kind, unsigned bits) {
-                            if (kind == AbiExtensionKind::None || bits <= carrier.mode.bits) return;
-                            auto step = target_instruction(kind == AbiExtensionKind::Sign ? Opcode::Sext : Opcode::Zext,
-                                                           call.location);
-                            step.inline_site = call.inline_site;
-                            step.uses = {carrier};
-                            step.operands = {register_operand(carrier)};
-                            carrier = integer_temporary({static_cast<std::uint16_t>(bits)}, call.location);
-                            step.defs = {carrier};
-                            code.push_back(std::move(step));
-                        };
-                        if (piece.extension == AbiExtensionKind::None) {
-                            extend(piece.promotion, piece.carrier_bits);
-                        } else if (piece.value_bits == piece.carrier_bits) {
-                            extend(piece.extension, 64);
-                        } else if (piece.promotion == AbiExtensionKind::Sign &&
-                                   piece.extension == AbiExtensionKind::Zero) {
-                            extend(piece.promotion, piece.carrier_bits);
-                            extend(piece.extension, 64);
-                        } else {
-                            // The only defined sign below the upper extension
-                            // is the one supplied by sign promotion.
-                            extend(piece.promotion == AbiExtensionKind::Sign
-                                ? AbiExtensionKind::Sign : AbiExtensionKind::Zero, 64);
-                        }
+                        const auto carrier = record_piece_extension(reg(value.operands[input++]), piece, call, code);
                         pieces_at_call[index].push_back({&piece, carrier, {}, false});
                     }
                     continue;
@@ -10287,7 +10292,7 @@ private:
                 previous = value;
                 const auto& managed_value = source.values[value.value];
                 if (managed_value.parameter_unused || managed_value.kind == mir::ValueKind::VoidValue ||
-                    returned_in_place(managed_value))
+                    managed_value.kind == mir::ValueKind::RecordPieces || returned_in_place(managed_value))
                     continue;
                 if (!target.instructions.empty() &&
                     target.instructions.back().kind ==
@@ -10378,12 +10383,31 @@ private:
                 }
             }
             selected();
-            auto terminator = lower_terminator(block.terminator);
-            terminator.inline_site = block.terminator.inline_site;
-            promote_result(block.terminator, terminator, target.instructions);
-            place_result(block.terminator, terminator, target.instructions);
-            if (terminator.kind == machine::InstructionKind::Return)
-                place_storage_result(terminator, target.instructions);
+            const auto& end = block.terminator;
+            const auto* returned = end.value ? &source.values[end.value->value] : nullptr;
+            machine::Instruction terminator;
+            if (returned && returned->kind == mir::ValueKind::RecordPieces) {
+                terminator.kind = machine::InstructionKind::Return;
+                terminator.location = end.location;
+                terminator.inline_site = end.inline_site;
+                const auto assignment = own_result();
+                for (std::size_t i = 0; i < assignment->pieces.size(); ++i) {
+                    const auto& piece = assignment->pieces[i];
+                    const auto carrier = record_piece_extension(reg(returned->operands[i]), piece,
+                                                               terminator, target.instructions);
+                    const auto endpoint = piece_endpoint(piece, carrier.mode);
+                    target.instructions.push_back(boundary_copy(endpoint, carrier, terminator));
+                    terminator.uses.push_back(endpoint);
+                    terminator.operands.push_back(register_operand(endpoint));
+                }
+            } else {
+                terminator = lower_terminator(end);
+                terminator.inline_site = end.inline_site;
+                promote_result(end, terminator, target.instructions);
+                place_result(end, terminator, target.instructions);
+                if (terminator.kind == machine::InstructionKind::Return)
+                    place_storage_result(terminator, target.instructions);
+            }
             target.instructions.push_back(std::move(terminator));
             if (debug_selection_) debug_selection_->mark(target.instructions, first);
             current_.blocks.push_back(std::move(target));
@@ -26371,6 +26395,34 @@ std::optional<unsigned> call_transport(const hir::Module& module, const hir::Fun
     const auto layout = abi ? stable_function_layout(module, callee, subtarget) : std::nullopt;
     if (!layout) return std::nullopt;
     return transport_instructions(*abi, *layout);
+}
+
+bool lower_register_record_returns(mir::ManagedFunction& function, hir::Module& module,
+                                   const DynamicAbiPlans& dynamic_plans, const Subtarget& subtarget,
+                                   const CompilerOptions& options, Diagnostics& diagnostics) {
+    if (!options.tree_sra || module.type(function.result_type).kind != hir::Type::Kind::Record)
+        return false;
+    const auto* dynamic = dynamic_plans.find(function.source);
+    const auto assignment = dynamic && dynamic->result ? dynamic->result
+        : classify_function_result(module, module.function(function.source), subtarget);
+    if (!assignment) return false;
+    using Bank = mir::RecordPieceBank;
+    const auto pieces = mir::record_register_pieces(module, subtarget, *assignment,
+        [](const ValuePiece& piece) {
+            const auto* view = find_register_view(piece.location.reg);
+            if (!view || view->bit_offset != 0 || piece.value_bits > view->bits)
+                return Bank::Unsupported;
+            if (view->register_class == RegisterClass::integer &&
+                ((piece.extension == AbiExtensionKind::None && piece.promotion == AbiExtensionKind::None) ||
+                 (std::has_single_bit(piece.value_bits) && std::has_single_bit(piece.carrier_bits))))
+                return Bank::Integer;
+            if (view->register_class == RegisterClass::simd)
+                return Bank::Floating;
+            return Bank::Unsupported;
+        });
+    if (!mir::scalarize_record_returns(function, module, subtarget, pieces)) return false;
+    mir::optimize_record_arguments(function, module, subtarget, options, diagnostics);
+    return true;
 }
 
 bool lower_register_record_arguments(mir::ManagedFunction& function, hir::Module& module,
