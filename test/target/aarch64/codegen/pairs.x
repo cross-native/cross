@@ -273,6 +273,7 @@ global u32 test_main() {
     u64 expected = 0u64;
     for (u32 k = 0u32; k < 8u32; ++k) expected = expected + series[2u32 * k] * series[2u32 * k + 1u32];
     if (sum_pairs(&series[0], 8u32 + z32) != expected) return 17u32;
+    if (sum_pairs(&series[0], 9u32 + z32) != expected + series[16] * series[17]) return 32u32;
     expected = 0u64;
     for (u32 k = 1u32; k <= 8u32; ++k) expected = expected + (series[2u32 * k] ^ series[2u32 * k + 1u32]);
     if (sum_ahead(&series[0], 8u32 + z32) != expected) return 18u32;
