@@ -163,6 +163,42 @@ run(linker, '-T', 'gnu.ld', '--sample-profile=link-counts.prof',
     '--print-section-order=legacy-seed.order', '--section-order-seed=legacy.order',
     'plain.o', '-o', 'legacy-seed.elf')
 
+# Read each fragment in its enclosing image context. The prefix exercises
+# section-relative stable slots at a nonzero run address.
+write('wrapper.ld', 'INCLUDE image-order.ld\n')
+write('image-order.ld', '''
+INCLUDE constants.ld
+image ordered (.v = origin) { INCLUDE body.ld }
+''')
+write('constants.ld', 'origin = 0x80000400; global _gp = origin + 0x8000;\n')
+write('body.ld', '''
+ text {
+     u32(0x12345678);
+     INCLUDE "selectors.ld"
+     KEEP(bundle:*(.text*))
+ };
+ rest { *:*(*) };
+''')
+write('selectors.ld', 'INCLUDE generated.order\n')
+order_path = root / 'generated.order'
+order_path.unlink(missing_ok=True)
+image_link = [linker, '-T', 'wrapper.ld', '-e', 'probe_start', 'bundle=plain.o']
+generate = [*image_link, '--sample-profile=counts.prof', '--print-section-order=generated.order']
+for mode, options in (
+        ('fresh', []), ('repeat', []),
+        ('import', ['--section-order-seed=generated.order', '--section-order-slack=32']),
+        ('seeded', ['--section-order-seed=generated.order', '--section-order-report=image-report.tsv'])):
+    run(*generate, *options, '-o', 'generated.elf')
+    fragment = order_path.read_text()
+    for name in ('orbit::helper', 'orbit::compute', 'launch'):
+        assert f'KEEP(bundle:*(source("{name}")))' in fragment, fragment
+    if mode in ('repeat', 'seeded'):
+        assert fragment == previous_fragment
+    previous_fragment = fragment
+    run(*image_link, '-o', 'consumed.elf')
+    assert (root / 'generated.elf').read_bytes() == (root / 'consumed.elf').read_bytes()
+assert 'cross-order-slot' in fragment and 'ordered.text' in (root / 'image-report.tsv').read_text()
+
 write('strict.ld', '''
 ENTRY(probe_start)
 _gp = 0x80008000;

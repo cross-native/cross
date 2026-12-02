@@ -971,10 +971,6 @@ bool Link::order_sections() {
         diagnostics_.command_error("cannot read section order seed '" + stable.seed->string() + "'");
         return false;
     }
-    if (stable && script_.images) {
-        diagnostics_.command_error("stable section order requires a SECTIONS script");
-        return false;
-    }
     auto profile = sample::read(*options_.sample_profile, diagnostics_);
     if (!profile) return false;
     std::optional<InstructionCache> cache;
@@ -1048,7 +1044,7 @@ bool Link::order_sections() {
     };
     // With a cache, sets come from addresses: lay out once to find where
     // each description starts and where the code outside it lies.
-    const bool addresses = (cache || stable) && !script_.images;
+    const bool addresses = cache || stable;
     if (addresses && !layout(false)) return false;
     const auto included = included_sections();
     std::unordered_map<std::string_view, unsigned> names;
@@ -1090,9 +1086,13 @@ bool Link::order_sections() {
     const auto file_selector = [](const InputFile& file) {
         return script_name(file.member.empty() ? file.path : file.path + ":" + file.member);
     };
+    const auto group_prefix = [&](const InputSection& section) -> std::string {
+        if (!script_.images || image_groups_.empty()) return {};
+        return (section.image_group.empty() ? "*" : script_name(section.image_group)) + ":";
+    };
     const auto link_selector = [&](const InputSection& section) {
         const auto input = names[section.name] > 1 ? file_selector(*section.file) : "*";
-        return input + "(" + script_name(section.name) + ")";
+        return group_prefix(section) + input + "(" + script_name(section.name) + ")";
     };
     const auto selector = [&](const InputSection& section) {
         const auto found = order_names.find(&section);
@@ -1105,7 +1105,7 @@ bool Link::order_sections() {
                     return other->file->path == section.file->path && other->file->member == section.file->member;
                 }) != 1) continue;
             const auto file = unique ? "*" : file_selector(*section.file);
-            return file + "(source(\"" + std::string(source) + "\"))";
+            return group_prefix(section) + file + "(source(\"" + std::string(source) + "\"))";
         }
         return link_selector(section);
     };
@@ -1115,7 +1115,6 @@ bool Link::order_sections() {
         return found == seed.legacy.end() ? no_slot : found->second;
     };
     const auto write_section = [&](const InputSection& section, bool keep) {
-        keep = keep && !script_.images;
         if (keep) fragment += "KEEP(";
         fragment += selector(section);
         fragment += keep ? ")\n" : "\n";
@@ -1392,12 +1391,17 @@ bool Link::order_sections() {
                 fragment.append(value, formatted.ptr);
                 fragment += " */\n";
             }
+            const auto write_offset = [&](std::uint64_t offset) {
+                fragment += ". = ";
+                if (script_.images) fragment += placement->output->name + ".v + ";
+                fragment += std::to_string(offset) + ";\n";
+            };
             for (const auto node : order) {
                 const auto* section = nodes[node].section;
-                if (stable) fragment += ". = " + std::to_string(item.order_slots.at(section)) + ";\n";
+                if (stable) write_offset(item.order_slots.at(section));
                 write_section(*section, keep);
             }
-            if (stable) fragment += ". = " + std::to_string(*item.order_end) + ";\n";
+            if (stable) write_offset(*item.order_end);
             defer(std::span(item.sections).subspan(order.size()));
         }
     }

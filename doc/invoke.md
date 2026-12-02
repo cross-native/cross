@@ -1211,7 +1211,7 @@ and script line. With cache facts, a second comment reports the modeled
 score for that description. It is a weighted sum over cache sets. Lower
 scores indicate less estimated interference with the same inputs and cache.
 
-Place `INCLUDE FILE` inside the output section immediately before the
+In a GNU or image layout, place `INCLUDE FILE` inside the output section immediately before the
 descriptions to order. Fragments with source selectors use Cross `ld`.
 GNU ld accepts fragments with ordinary section selectors. One INCLUDE can
 cover adjacent input section descriptions. Split the generated fragment at
@@ -1236,7 +1236,7 @@ that run most.
 **Stable code order.** Pass any of `--section-order-seed`,
 `--section-order-slack`, or `--section-order-report` with `--sample-profile`
 and `--print-section-order` to generate a stable fragment. Use the same
-plain linker script with `INCLUDE order.ld` when generating the order or
+GNU or image layout with `INCLUDE order.ld` when generating the order or
 linking with it. Start with a fresh order that includes growth room.
 
 ```sh
@@ -1349,6 +1349,15 @@ image language. Other scripts and the default layouts use the GNU language
 below. Diagnostics retain the source locations of included and expanded
 text.
 
+An image layout accepts `INCLUDE FILE` at top level, inside an image,
+and in a section body. The linker reads the fragment as commands of the
+enclosing context. A section fragment inherits the image group and
+section attributes. Quote filenames that contain spaces. The linker
+searches the working directory, its library search path (`-L`), then the
+including script's directory. Fragments can nest up to 16 levels.
+Use `#include` for preprocessor expansion and `INCLUDE` for generated
+section orders.
+
 ```text
 #include "memmap.h"
 #define BODY text { *(.text*) }; data { *(.data*) *(.rodata*) };
@@ -1395,7 +1404,8 @@ or whose start does not settle within 64 trials is an error.
 
 A section body may also contain assignments, assertions, and data
 statements, in order with the input descriptions. `.` is the current run
-address inside the section, also available as `.v`. For example,
+address inside the section, also available as `.v`. Its starting run
+address is available as `IMAGE.SECTION.v` throughout the body. For example,
 `. = . + 16;` adds sixteen bytes of zero-filled padding. The counter can
 only move forward. `.p` tracks the corresponding load address, or stays
 fixed in a `[[noload]]` section. Use `u8(EXPR);`, `u16(EXPR);`,

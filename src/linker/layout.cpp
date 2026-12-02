@@ -1297,6 +1297,7 @@ void Link::lay_out_body(Placement& placement, std::uint64_t start, std::optional
     const auto* statement = placement.statement;
     const bool image = statement && !statement->image.empty();
     output->address = start;
+    if (image) image_values_[output->name + ".v"] = Value{start, Value::Kind::Relative, output};
     dot_ = start;
     section_base_ = start;
     current_ = &placement;
@@ -1786,7 +1787,7 @@ void Link::compute_output_attributes() {
     final_ = false;
 }
 
-bool Link::layout_images() {
+bool Link::layout_images(bool final) {
     final_ = true;
     expression_failed_ = false;
     current_ = nullptr;
@@ -1804,7 +1805,7 @@ bool Link::layout_images() {
         if (step.placement) {
             const auto run = dot_;
             const auto load = physical_;
-            lay_out_section(*step.placement, true);
+            lay_out_section(*step.placement, final);
             if (!step.placement->statement) {
                 dot_ = run;
                 physical_ = load;
@@ -1841,10 +1842,11 @@ bool Link::layout_images() {
                         image_run_section_ = nullptr;
                     } else physical_ = step.value;
                 } else {
-                    assign(*assignment, nullptr, true);
+                    assign(*assignment, nullptr, final);
                     step.value = assigned_value(*assignment);
                 }
             } else if (const auto* check = std::get_if<script::Assert>(step.command)) {
+                if (!final) continue;
                 const auto value = evaluate(*check->condition);
                 if (value && value->value == 0) diagnostics_.error(check->location, check->message);
             }
@@ -1874,7 +1876,7 @@ bool Link::layout(bool final) {
     for (const auto& placement : placements_) placement->advanced = false;
     compute_output_attributes();
     if (diagnostics_.errors() != 0) return false;
-    if (script_.images) return layout_images();
+    if (script_.images) return layout_images(final);
     after_end_.assign(steps_.size(), false);
     const auto snapshot = [&] {
         std::vector<std::uint64_t> values;

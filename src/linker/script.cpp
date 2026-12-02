@@ -372,12 +372,14 @@ private:
         return nullptr;
     }
 
-    bool include(bool in_sections) {
+    template<class Commands>
+    bool include(Commands commands) {
         const auto start = pos_;
         const auto* source = included_file(start);
         if (!source) return false;
         Parser nested(*source, script_, search_, manager_, diagnostics_, depth_ + 1);
-        if (!nested.commands(in_sections, true) || nested.failed_) {
+        nested.image_ = image_;
+        if (!commands(nested) || nested.failed_) {
             failed_ = true;
             return false;
         }
@@ -410,7 +412,13 @@ private:
                 continue;
             }
             if (keyword("INCLUDE")) {
-                if (!include(in_sections)) return false;
+                if (!include([&](Parser& part) {
+                    if (in_sections) return part.commands(true, true);
+                    const bool ok = part.run(false);
+                    image_ = part.image_;
+                    return ok;
+                })) return false;
+                if (image_) return image_commands();
                 continue;
             }
             if (!in_sections) {
@@ -1036,10 +1044,21 @@ private:
         return item;
     }
 
-    bool image_section_items(OutputSection& section, bool keep) {
+    bool image_include() {
+        const auto start = pos_;
+        if (keyword("INCLUDE") && (name_char(peek()) || peek() == '"')) return true;
+        pos_ = start;
+        return false;
+    }
+
+    bool image_section_items(OutputSection& section, bool keep, bool included = false) {
         constexpr std::array widths{"u8", "u16", "u32", "u64"};
         auto& items = section.items;
-        while (!failed_ && !consume("}")) {
+        while (!failed_ && !(included ? at_end() : consume("}"))) {
+            if (image_include()) {
+                if (!include([&](Parser& part) { return part.image_section_items(section, keep, true); })) return false;
+                continue;
+            }
             if (consume(";")) continue;
             skip();
             const auto start = pos_;
@@ -1138,7 +1157,7 @@ private:
             }
             if (sorted_constructors()) continue;
             if (keyword("INCLUDE")) {
-                if (!include_items(items)) return false;
+                if (!include([&](Parser& part) { return part.section_items(items, true); })) return false;
                 continue;
             }
             if (keyword("ASCIZ")) {
@@ -1170,19 +1189,6 @@ private:
         if (!(keyword("SORT") || keyword("SORT_BY_NAME")) || !consume("(") || !keyword("CONSTRUCTORS") ||
             !consume(")")) {
             pos_ = save;
-            return false;
-        }
-        return true;
-    }
-
-    // INCLUDE inside an output section: the file's output section commands.
-    bool include_items(std::vector<SectionItem>& items) {
-        const auto start = pos_;
-        const auto source = included_file(start);
-        if (!source) return false;
-        Parser nested(*source, script_, search_, manager_, diagnostics_, depth_ + 1);
-        if (!nested.section_items(items, true) || nested.failed_) {
-            failed_ = true;
             return false;
         }
         return true;
@@ -1642,11 +1648,16 @@ private:
         return false;
     }
 
-    bool image_commands(std::string image = {}) {
+    bool image_commands(const std::string& image = {}, bool included = false) {
         while (!failed_ && !at_end()) {
             skip();
             const auto start = pos_;
-            if (!image.empty() && consume("}")) return true;
+            if (!included && !image.empty() && consume("}")) return true;
+            if (image_include()) {
+                if (!include([&](Parser& part) { return part.image_commands(image, true); })) return false;
+                consume(";");
+                continue;
+            }
             if (image.empty()) {
                 if (keyword("extern") && peek() == '(') {
                     if (!extern_names() || !expect(";")) return false;
@@ -1782,7 +1793,7 @@ private:
             if (!expect("{") || !image_section_items(section, keep) || !expect(";")) return false;
             script_.commands.push_back(std::move(section));
         }
-        if (!image.empty() && !failed_) error(pos_, "expected '}'");
+        if (!included && !image.empty() && !failed_) error(pos_, "expected '}'");
         return !failed_;
     }
 

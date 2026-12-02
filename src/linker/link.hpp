@@ -385,7 +385,7 @@ private:
     OutputState* output_state_{};
     std::optional<Value> evaluate_output(const script::Expression& expression);
     bool write_raw_image(const std::filesystem::path& path, std::optional<std::string_view> image);
-    bool layout_images();
+    bool layout_images(bool final);
     bool check_unplaced();
     bool write_relocatable();
     std::string map_expression(const script::Expression& expression);
