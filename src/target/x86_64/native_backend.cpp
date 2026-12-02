@@ -1416,7 +1416,8 @@ X87EnvironmentChanges x87_environment_changes(const machine::Instruction& operat
     const bool arithmetic = extended_result && x87_binary_arithmetic(op);
     const bool narrowing = op == Opcode::Ftruncate && operation.uses.front().mode.bits == 80;
     const bool integer_conversion = extended_result &&
-        (op == Opcode::Sitofp || op == Opcode::Uitofp) && operation.uses.front().mode.bits >= 64;
+        ((op == Opcode::Sitofp && operation.uses.front().mode.bits == 128) ||
+         (op == Opcode::Uitofp && operation.uses.front().mode.bits >= 64));
     return {
         subtarget.object_format() == ObjectFormat::Coff &&
             (arithmetic || (extended_result && op == Opcode::Fsqrt) || integer_conversion),
@@ -19812,7 +19813,11 @@ private:
                 if (selection.run(diagnostics_) || materialize_x87_arithmetic(operation, homes, code)) {
                     const auto [precision, flush] =
                         x87_environment_changes(operation, subtarget_, options_);
-                    if (precision && operation.may_trap) {
+                    // Adding 2^64 back to the signed interpretation of a
+                    // u64 produces an exactly representable f80.
+                    const bool exact_u64_conversion = operation.opcode == Opcode::Uitofp &&
+                        operation.uses.front().mode.bits == 64;
+                    if (precision && operation.may_trap && !exact_u64_conversion) {
                         diagnostics_.error(operation.location,
                             "x86-64 Windows f80 operation requires a temporary x87 precision "
                             "change with a potentially enabled trap");

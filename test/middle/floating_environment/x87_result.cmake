@@ -22,6 +22,11 @@ if(CASE STREQUAL "trap")
     if(result EQUAL 0 OR NOT errors MATCHES "requires a temporary x87 precision change")
         message(FATAL_ERROR "expected a Windows x87 precision diagnostic\n${errors}")
     endif()
+    execute_process(COMMAND "${CC}" ${common} -target x86_64-w64-windows-gnu
+        -DEXACT_CONVERSIONS -c "${source}" -o "${OUTPUT}.coff.o" RESULT_VARIABLE result)
+    if(NOT result EQUAL 0)
+        message(FATAL_ERROR "exact Windows integer conversions must remain available")
+    endif()
     execute_process(COMMAND "${CC}" ${common} -c "${source}" -o "${OUTPUT}.o"
         RESULT_VARIABLE result)
     if(NOT result EQUAL 0)
