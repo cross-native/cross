@@ -15009,6 +15009,18 @@ if(BUILD_TESTING)
         LABELS "check.runtime;arch.aarch64;${register_record_labels}"
         SKIP_REGULAR_EXPRESSION "skipping:")
 
+    if(CROSS_TEST_CLANG AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+       CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+        foreach(sra tree-sra no-tree-sra)
+            add_test(NAME cross_register_record_vector_${sra}
+                COMMAND "${Python3_EXECUTABLE}" "${register_record_dir}/register_records.py"
+                        $<TARGET_FILE:cross_cc> vector-interop "${CMAKE_CURRENT_BINARY_DIR}/record-vector-${sra}"
+                        "${CROSS_TEST_CLANG}" ${sra})
+            set_tests_properties(cross_register_record_vector_${sra} PROPERTIES
+                LABELS "check.runtime;arch.x86_64;feature.interop;${register_record_labels}")
+        endforeach()
+    endif()
+
     set(record_argument_source "${register_record_dir}/record_argument_models.x")
     set(record_argument_model "--model=${CMAKE_SOURCE_DIR}/test/model/record_arguments.y")
     foreach(sra tree-sra no-tree-sra)

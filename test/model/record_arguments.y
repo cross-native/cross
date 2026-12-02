@@ -25,9 +25,8 @@ abi "record_x86_registers" {
         match = ["pair", "aggregate"];
         action = "direct";
         bank = "integer";
-        carrier_bits = 32;
-        promotion = "sign";
-        extension = "zero";
+        carrier_bits = 24;
+        extension = "sign";
         max_bits = 24;
         applies_to = ["arguments"];
     }
@@ -95,9 +94,8 @@ abi "record_arm_registers" {
         match = ["pair", "aggregate"];
         action = "direct";
         bank = "integer";
-        carrier_bits = 32;
-        promotion = "sign";
-        extension = "zero";
+        carrier_bits = 24;
+        extension = "sign";
         max_bits = 24;
         applies_to = ["arguments"];
     }

@@ -94,6 +94,11 @@ ABI __attribute__((noinline)) double c_digest_mixed(struct mixed p) {
     return p.payload - (double)(p.tag & 127);
 }
 
+ABI u64 c_send_pair(u64 seed) {
+    const struct pair p = {seed + 1, seed << 3};
+    return x_digest(p);
+}
+
 ABI float c_send_floats(float a, float b) {
     struct floats p = {a + 1.0f, b - 2.0f};
     return c_digest_floats(p);

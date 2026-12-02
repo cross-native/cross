@@ -127,6 +127,11 @@ global void c_adjust(struct pair *p);
     return p.payload - (f64)(p.tag & 127u32);
 }
 
+[[noinline]] global u64 x_send_pair(u64 seed) {
+    struct pair p = {seed + 1u64, seed << 3u32};
+    return c_digest(p);
+}
+
 [[noinline]] global f32 x_send_floats(f32 a, f32 b) {
     struct floats p = {a + 1.0f32, b - 2.0f32};
     return c_digest_floats(p);
@@ -186,5 +191,6 @@ global u32 drive_cross(u32 seed) {
     if (x_send_bytes(0xe1u8, 0x92u8, 0xe7u8) != 5636u32 ||
         x_send_shared(0xe1u8, 0x92u8, 0xe7u8) != 22544u32) return 22u32;
     if (x_send_mixed(38u32, -2.25) != -43.5) return 23u32;
+    if (x_send_pair(wide) != ((wide + 1u64) << 1u32) + (wide << 3u32)) return 25u32;
     return 0u32;
 }

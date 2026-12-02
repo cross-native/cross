@@ -30,6 +30,17 @@ work = Path(directory)
 work.mkdir(exist_ok=True, parents=True)
 source = Path(__file__).with_suffix(".x")
 
+if arch == "vector-interop":
+    compiler, mode = extra
+    source = source.with_name("register_vector_record.x")
+    obj = work / "vector-record.o"
+    exe = work / "vector-record"
+    run(cc, "-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi", "-O2", f"-f{mode}",
+        "-c", source, "-o", obj)
+    run(compiler, "-O2", source.with_suffix(".c"), obj, "-o", exe)
+    run(exe)
+    sys.exit(0)
+
 if arch == "interop":
     compiler, abi, *options = extra
     obj = work / "records.o"
@@ -80,7 +91,8 @@ for abi, flags, functions in cases[arch]:
         selected = body(asm, name)
         assert not re.search(stack_access, selected), (abi, name, selected)
     if abi != "win64":
-        for name in ("x_send_bytes", "x_send_shared", "x_digest_bytes", "x_send_floats", "x_digest_floats"):
+        for name in ("x_send_pair", "x_send_bytes", "x_send_shared", "x_digest_bytes",
+                     "x_send_floats", "x_digest_floats"):
             selected = body(asm, name)
             selected = re.sub(r"^\s*(?:str|ldr) x30,.*$", "", selected, flags=re.M)
             selected = re.sub(r"^\s*(?:sd|ld|sw|lw)\s+\$(?:31|ra),.*$", "", selected, flags=re.M)
@@ -155,7 +167,26 @@ for mode in ("tree-sra", "no-tree-sra"):
         caller = re.sub(r"^\s*(?:str|ldr) x30,.*$", "", caller, flags=re.M)
         caller = re.sub(r"^\s*(?:sd|ld|sw|lw)\s+\$(?:31|ra),.*$", "", caller, flags=re.M)
         assert not re.search(stack_access, caller), (arch, mode, caller)
+        if arch == "x86_64":
+            assert re.search(r"\bsarq\s+\$40", caller), caller
+        elif arch == "aarch64":
+            assert re.search(r"\bsbfx .*#0, #24", caller), caller
     if dump:
         obj = assembly.with_suffix(".o")
         run(cc, "-g", "-c", *flags, source, "-o", obj)
         run(dump, "--verify", obj)
+
+if arch == "x86_64":
+    source = source.with_name("register_vector_record.x")
+    flags = ["-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi", "-O2"]
+    for mode in ("tree-sra", "no-tree-sra"):
+        assembly = work / f"vector-record-{mode}.s"
+        run(cc, "-S", *flags, f"-f{mode}", source, "-o", assembly)
+        asm = assembly.read_text()
+        for name in ("x_wide_make", "x_wide_take", "x_wide_send", "x_wide_read"):
+            selected = body(asm, name)
+            assert bool(re.search(stack_access, selected)) == (mode == "no-tree-sra"), (mode, name, selected)
+        if dump:
+            obj = assembly.with_suffix(".o")
+            run(cc, "-g", "-c", *flags, f"-f{mode}", source, "-o", obj)
+            run(dump, "--verify", obj)

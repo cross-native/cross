@@ -220,12 +220,16 @@ bool expand_memory_intrinsics(ManagedFunction& function, hir::Module& module,
 bool copy_records_by_units(ManagedFunction& function, hir::Module& module,
                            const Subtarget& subtarget, const CompilerOptions& options);
 
+// Promote scalar cells and the vector cells created by native ABI splitting.
+void promote_scalar_slots(ManagedFunction& function, const hir::Module& module,
+                          std::span<const SlotId> vector_cells = {});
+
 // Turn constant-offset accesses to contained local records into scalar cells,
 // after record copies have been expanded. Scalar promotion builds their SSA.
 bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
                              const Subtarget& subtarget);
 
-enum class RecordPieceBank { Unsupported, Integer, Floating, PackedFloating };
+enum class RecordPieceBank { Unsupported, Integer, Floating, PackedFloating, Vector };
 
 // The scalar representation of the bytes that travel in one ABI register.
 struct RecordRegisterPiece {

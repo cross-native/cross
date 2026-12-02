@@ -2126,8 +2126,10 @@ private:
         const auto target = value_.defs.front();
         const auto from = color(source);
         const auto to = color(target);
-        if (source.kind == machine::RegisterKind::Physical &&
-            target.kind == machine::RegisterKind::Physical && value_.opcode == Op::ScalarMove) {
+        if (source.mode.bits == 128 && target.mode.bits == 128 && !value_.abi_copy_endpoints.empty()) {
+            copy_vector(source, target);
+        } else if (source.kind == machine::RegisterKind::Physical &&
+                   target.kind == machine::RegisterKind::Physical && value_.opcode == Op::ScalarMove) {
             const auto bits = target.mode.bits;
             form(floating(source) && floating(target) ? Op::SimdMovaps : integer_move(bits),
                  {r(view(source, bits))}, r(target));
@@ -7180,7 +7182,9 @@ private:
             if (piece->location.kind == LocationKind::Register) {
                 if (delta != 0) return false;
                 const auto* view = find_register_view(piece->location.reg);
-                if (target.mode.bits > 64 || view->bit_offset != 0 ||
+                const bool whole_vector = view->register_class == RegisterClass::simd &&
+                    view->bits >= 128 && target.mode.bits == 128 && piece->value_bits == 128;
+                if ((target.mode.bits > 64 && !whole_vector) || view->bit_offset != 0 ||
                     view->register_class == RegisterClass::mask) {
                     code.push_back(boundary_access(parameter, value_home(target),
                         piece_endpoint(*piece, piece_mode(*piece)), piece->value_bits, false, piece));
@@ -17414,7 +17418,8 @@ private:
                     Opcode::Vselect, Opcode::VselectSign, Opcode::Vextremum,
                 };
                 bool vector_register_safe = std::ranges::find(
-                    direct_vector_forms, decode_opcode(instruction.opcode)) != direct_vector_forms.end();
+                    direct_vector_forms, decode_opcode(instruction.opcode)) != direct_vector_forms.end() ||
+                    (instruction.kind == machine::InstructionKind::Copy && !instruction.abi_copy_endpoints.empty());
                 if (instruction.kind ==
                         machine::InstructionKind::ConditionalBranch &&
                     (instruction.condition_predicate == Opcode::VtestNone ||
@@ -27160,7 +27165,7 @@ static mir::RecordPieceBank record_piece_bank(const ValuePiece& piece) {
     if (view->register_class == RegisterClass::integer) return Bank::Integer;
     if (view->register_class == RegisterClass::simd && piece.extension == AbiExtensionKind::None &&
         piece.promotion == AbiExtensionKind::None)
-        return Bank::PackedFloating;
+        return piece.value_bits == 128 ? Bank::Vector : Bank::PackedFloating;
     return Bank::Unsupported;
 }
 

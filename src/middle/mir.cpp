@@ -10205,8 +10205,9 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                                                 continue;
                                             }
                                             const auto type = function.values[piece.value].type;
-                                            if (!integer_type(hir_module, type) && !floating_type(hir_module, type))
-                                                fail(value.location, "native record argument piece is not scalar");
+                                            if (!integer_type(hir_module, type) && !floating_type(hir_module, type) &&
+                                                hir_module.type(type).kind != hir::Type::Kind::Vector)
+                                                fail(value.location, "native record argument piece has no register type");
                                         }
                                     }
                                 } else if (argument.in_memory) {
@@ -12762,7 +12763,8 @@ std::vector<bool> mir_reachable_blocks(const ManagedFunction& function) {
 // replacement, and value removal to one pass after every slot is decided.
 class ScalarSlotPromotion {
 public:
-    ScalarSlotPromotion(ManagedFunction& function, const hir::Module& hir_module)
+    ScalarSlotPromotion(ManagedFunction& function, const hir::Module& hir_module,
+                        std::span<const SlotId> vector_cells)
         : function_(function), reachable_(mir_reachable_blocks(function)),
           region_index_(function.blocks.size()), occurrences_(function.slots.size()), candidates_(function.slots.size()),
           inserted_phis_(function.blocks.size()), variables_(function.slots.size()) {
@@ -12779,7 +12781,8 @@ public:
             });
         for (std::uint32_t index = 0; index < function.slots.size(); ++index) {
             candidates_[index] = !entered_by_address &&
-                promotable_scalar_slot(function.slots[index], hir_module) &&
+                (promotable_scalar_slot(function.slots[index], hir_module) ||
+                 std::ranges::binary_search(vector_cells, index, {}, &SlotId::value)) &&
                 !function.slots[index].live_on_return;
         }
         for (const auto& value : function.values) {
@@ -13165,14 +13168,18 @@ void compact_promoted_slots(ManagedFunction& function,
     remap_debug_slots(function, remap);
 }
 
-void promote_scalar_slots(ManagedFunction& function,
-                          const hir::Module& hir_module) {
-    const auto promoted = ScalarSlotPromotion(function, hir_module).run();
+} // namespace
+
+void promote_scalar_slots(ManagedFunction& function, const hir::Module& hir_module,
+                          std::span<const SlotId> vector_cells) {
+    const auto promoted = ScalarSlotPromotion(function, hir_module, vector_cells).run();
     if (std::any_of(promoted.begin(), promoted.end(),
                     [](bool value) { return value; })) {
         compact_promoted_slots(function, promoted);
     }
 }
+
+namespace {
 
 // For each value, the address-taken slot it points into when every use of
 // the slot's address, through pointer copies and indexing, is the address of
