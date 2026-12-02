@@ -141,6 +141,13 @@ MANUAL_FLAGS [[noinline]] global void tail_manual_cell(inout u32 a INPUT_REG) {
 }
 #endif
 
+#ifdef TEST_SYSV
+[[abi("sysv_abi"), clobber("rbx"), noinline]] global void tail_deliver_register(out u64 keep "rbx", inout u32 value "edi") {
+    keep = (u64)value + 5u64;
+    [[musttail]] return manual_cell(value);
+}
+#endif
+
 #ifdef WIDE
 [[noinline]] global u128 change_wide(in u32 a, in u32 b, in u32 c, in u32 d,
                                     in u32 e, in u32 f, in u32 g, in u32 h,
@@ -189,6 +196,13 @@ typedef i32 lanes [[ext_vector_type(4)]];
 }
 #endif
 
+#if defined(TEST_SYSV) || defined(TEST_WIN64) || defined(TEST_X86_CROSS)
+[[noinline]] global u32 tail_bound_register(in u32 value) {
+    register u32 local "r12d" = value + 7u32;
+    [[musttail]] return read_value(local);
+}
+#endif
+
 #ifdef TEST_SYSV
 [[noinline]] global f80 extend_float(in f80 a, in f80 b) { return a - b; }
 [[noinline]] global f80 tail_extended_float(in f80 a, in f80 b) {
@@ -234,6 +248,11 @@ global i32 test_entry() {
     tail_address_to_auto(cell);
     if (cell != 192u32) return 18;
 #endif
+#ifdef TEST_SYSV
+    u64 delivered = 0u64;
+    tail_deliver_register(delivered, cell);
+    if (delivered != 197u64 || cell != 200u32) return 23;
+#endif
 #endif
 #ifdef WIDE
     u128 wide = ((u128)seed << 73u32) + (u128)seed;
@@ -255,6 +274,9 @@ global i32 test_entry() {
 #endif
     if (tail_release((uptr)seed, seed) != 9u32) return 13;
     if (tail_indirect(&read_value, seed) != 9u32) return 14;
+#if defined(TEST_SYSV) || defined(TEST_WIN64) || defined(TEST_X86_CROSS)
+    if (tail_bound_register(seed) != 16u32) return 22;
+#endif
 #ifdef TEST_MIPS
     if (tail_preserve_input(seed) != 8u32) return 15;
     if (tail_stack_result(seed) != 8u32) return 19;

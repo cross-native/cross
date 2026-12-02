@@ -232,6 +232,7 @@ public:
         value_blocks_.clear();
         captures_.clear();
         incoming_units_.clear();
+        track_tail_inputs_ = std::ranges::any_of(source.values, &mir::ManagedValue::must_tail);
         hard_slots_.clear();
         wide_.clear();
         vector_parts_.clear();
@@ -2861,7 +2862,8 @@ private:
         capture.defs = {into};
         capture.uses = {gpr(physical, into.mode.bits)};
         captures_.push_back(std::move(capture));
-        if (into == to && !parameter_outputs_.empty()) incoming_units_.emplace(to.id, physical);
+        if (into == to && (track_tail_inputs_ || !parameter_outputs_.empty()))
+            incoming_units_.emplace(to.id, physical);
         if (into != to) move(to, into);
     }
 
@@ -6935,6 +6937,7 @@ private:
     std::unordered_map<std::uint32_t, native::CallPreservation> call_preservations_;
     std::size_t popped_bytes_{};
     std::unordered_map<std::uint32_t, unsigned> incoming_units_;
+    bool track_tail_inputs_{};
     ParameterOutputs parameter_outputs_;
     std::optional<SignatureLayout> layout_;
     std::optional<machine::StackSlotId> variadic_save_;

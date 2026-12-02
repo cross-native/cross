@@ -7713,8 +7713,9 @@ private:
                     // so target selection can match the two output channels.
                     const auto param = local ? current_.slots[local->slot.value].source_parameter : std::nullopt;
                     if (!param || hir_.function(current_.source).parameters[*param].mode == ParameterMode::In ||
-                        local->type != parameter.type || !forwarded_cells.insert(local->slot.value).second) {
-                        diagnostics_.error(actual.location, "musttail requires each output argument to be a "
+                        !hir::same_callable_type(hir_, local->type, parameter.type) ||
+                        !forwarded_cells.insert(local->slot.value).second) {
+                        diagnostics_.error(expression.location, "musttail requires each output argument to be a "
                                            "distinct caller output parameter of the same type");
                         failed_ = true;
                         co_return std::nullopt;
@@ -7734,7 +7735,7 @@ private:
                                              parameter.type) ||
                     forwarded[position]) {
                     diagnostics_.error(
-                        actual.location,
+                        expression.location,
                         "musttail requires each output argument to be a "
                         "distinct caller output parameter of the same type");
                     failed_ = true;
@@ -8575,7 +8576,7 @@ private:
                 auto& call = current_.values[result->value];
                 if (call.kind != ValueKind::Call) {
                     diagnostics_.error(
-                        musttail->location,
+                        returned_call(statement)->location,
                         "musttail requires the returned value to be the direct result of the call");
                     failed_ = true;
                     return;
@@ -8599,7 +8600,7 @@ private:
                     (!signature || hir::manual_interface(caller) ||
                      hir::manual_interface(*signature))) {
                     diagnostics_.error(
-                        musttail->location,
+                        call.location,
                         "musttail output-parameter forwarding through manual "
                         "endpoints is not implemented");
                     failed_ = true;
@@ -8616,7 +8617,7 @@ private:
                                ValueKind::LifetimeEnd;
                     })) {
                     diagnostics_.error(
-                        musttail->location,
+                        call.location,
                         "musttail call requires work after the call and cannot be a tail transfer");
                     failed_ = true;
                     return;

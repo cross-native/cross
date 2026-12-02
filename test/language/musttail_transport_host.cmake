@@ -10,7 +10,10 @@ function(run_checked label)
     endif()
 endfunction()
 
-run_checked(cross "${CC}" -c "-mabi=${ABI}" "-${LEVEL}" "-f${SRA}" -fno-optimize-sibling-calls
+if(CODE_MODEL)
+    set(model_flag "-mcmodel=${CODE_MODEL}")
+endif()
+run_checked(cross "${CC}" -c ${model_flag} "-mabi=${ABI}" "-${LEVEL}" "-f${SRA}" -fno-optimize-sibling-calls
     -DVECTOR -DWIDE "-D${MODE}" "${SOURCE}" -o "${OUTPUT}.o")
-run_checked(clang "${CLANG}" -O2 -DTEST_HOST "-D${MODE}" "${C_SOURCE}" "${OUTPUT}.o" -o "${OUTPUT}.exe")
+run_checked(clang "${CLANG}" -O2 -no-pie -DTEST_HOST "-D${MODE}" "${C_SOURCE}" "${OUTPUT}.o" -o "${OUTPUT}.exe")
 run_checked(execution "${OUTPUT}.exe")

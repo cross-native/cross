@@ -1198,8 +1198,10 @@ bool has_over_aligned_slot(const machine::Function& function) {
 
 std::size_t manual_caller_offset(const ManualAbiPlan&, const ManualBoundary&);
 
+std::vector<const RegisterView*> manual_tail_inputs(const ManualAbiPlan&);
+
 const RegisterView* manual_tail_jump_register(
-    const machine::Function&, const ManualAbiPlan&, const ManualAbiPlan&);
+    const machine::Function&, const ManualAbiPlan&, const ManualAbiPlan&, std::span<const machine::Register> = {});
 
 std::string_view tail_call_failure(
     const hir::Module&, const ManualAbiPlans&, const DynamicAbiPlans&,
@@ -7374,7 +7376,7 @@ private:
                                const std::optional<SignatureLayout>& layout,
                                std::vector<machine::Instruction>& code,
                                const TailArguments* tail = nullptr) {
-        if (!layout || (call.must_tail && hard_register_boundaries_)) return;
+        if (!layout) return;
         const auto stack_area = tail ? machine::AbiStackArea::Incoming
                                      : machine::AbiStackArea::Outgoing;
         for (const auto& hidden : layout->call.implicit_register_values) {
@@ -7461,7 +7463,7 @@ private:
             endpoints.push_back(endpoint);
         }
 
-        select_hard_register_transfers(call, code, false);
+        if (!tail) select_hard_register_transfers(call, code, false);
 
         // Widening and stack stores may need scratch. Both must complete
         // before the first write to an ABI argument register.
@@ -7485,7 +7487,7 @@ private:
         }
 
         const bool address_target =
-            call.direct_callee && options_.code_model == CodeModel::Large;
+            !tail && call.direct_callee && options_.code_model == CodeModel::Large;
         const auto rsp = machine::Register::physical_register(
             {find_register_view("rsp")->storage_id}, machine::i64);
         if ((!tail && dynamic_call_frames_) || address_target) {
@@ -8076,6 +8078,7 @@ private:
         std::vector<std::optional<BoundaryAddress>> copies;
         std::vector<std::optional<BoundaryAddress>> channels;
         std::vector<bool> untouched;
+        std::vector<machine::Register> delivered;
         std::optional<BoundaryAddress> result_pointer;
         const RegisterView* jump_register{};
     };
@@ -8083,6 +8086,7 @@ private:
     void select_manual_call(const ManualAbiPlan& plan, machine::Instruction call,
                             bool tail, std::vector<machine::Instruction>& code,
                             const ManualTailArguments* mandatory = nullptr) {
+        const auto direct_target = mandatory ? materialize_large_tail_target(call, code) : std::nullopt;
         const auto operand_home = [&](std::size_t index) {
             const auto& operand = call.operands[index + 1];
             if (index < call.call_memory_alignments.size() && call.call_memory_alignments[index]) {
@@ -8107,7 +8111,7 @@ private:
             transfer.uses.push_back(target->value);
 
         if (!tail) select_hard_register_transfers(call, code, false);
-        const bool large_target = call.direct_callee && options_.code_model == CodeModel::Large;
+        const bool large_target = !tail && call.direct_callee && options_.code_model == CodeModel::Large;
         if ((!tail && dynamic_call_frames_) || large_target) {
             auto prepare = target_instruction(Opcode::PrepareCall, call.location);
             prepare.inline_site = call.inline_site;
@@ -8222,13 +8226,16 @@ private:
 
         if (tail) {
             transfer.tail_transfer = true;
-            if (!call.direct_callee) {
+            if (mandatory)
+                transfer.uses.insert(transfer.uses.end(), mandatory->delivered.begin(), mandatory->delivered.end());
+            if (std::holds_alternative<machine::RegisterOperand>(transfer.operands.front())) {
                 const auto* view = mandatory ? mandatory->jump_register
                     : manual_tail_jump_register(current_, *manual_plans_.find(current_.source), plan);
                 const auto target = manual_register(*view, 64);
                 code.push_back(boundary_copy(target, transfer.uses.front(), call));
                 transfer.uses.front() = target;
-                transfer.operands.front() = register_operand(target);
+                transfer.operands.front() = direct_target
+                    ? machine::Operand{*direct_target} : register_operand(target);
             }
             code.push_back(std::move(transfer));
             return;
@@ -8377,7 +8384,8 @@ private:
 
     std::string_view deliver_manual_tail_outputs(const ManualAbiPlan& own, const mir::ManagedValue& value,
         const machine::Instruction& call, const CallLayout& outgoing,
-        std::vector<machine::Instruction>& code, const ManualAbiPlan* callee = nullptr,
+        std::vector<machine::Instruction>& code, std::vector<machine::Register>& delivered,
+        const ManualAbiPlan* callee = nullptr,
         const SignatureLayout* automatic = nullptr) {
         for (const auto& slot : source_->slots) {
             if (!slot.live_on_return || !slot.source_parameter) continue;
@@ -8412,7 +8420,7 @@ private:
                                    });
                         }))) return "the callee would overwrite an already delivered output";
                 }
-                manual_register_transfer(call, output, bits, source, true, code, nullptr, manual_piece_scratch(own));
+                manual_register_transfer(call, output, bits, source, true, code, &delivered, manual_piece_scratch(own));
             } else {
                 return "the callee cannot preserve an already delivered output";
             }
@@ -8427,8 +8435,6 @@ private:
         if (!plan.valid || (own && !own->valid)) return "the caller or callee manual ABI plan is invalid";
         if (const auto failure = tail_boundary_failure(call, outgoing, tail_manual_results(plan), *plan.abi_info,
                 plan.callee_cleanup ? outgoing.outgoing_area_size : 0); !failure.empty()) return failure;
-        if (options_.code_model == CodeModel::Large)
-            return "the transfer target needs a register across frame restoration";
         if (plan.result.output.is_indirect())
             tail.result_pointer = own ? manual_home("$manualresultptr") : frame_address(selected_result_homes_.front());
 
@@ -8523,17 +8529,22 @@ private:
         if (plan.result.output.kind == ManualBoundaryKind::IndirectRegister &&
             !current_function_may_clobber(*plan.result.output.register_view))
             return "a hidden result pointer would overwrite a preserved register";
-        if (!call.direct_callee) {
-            if (own) tail.jump_register = manual_tail_jump_register(current_, *own, plan);
+        if (own) {
+            if (const auto failure = deliver_manual_tail_outputs(*own, value, call, outgoing, code,
+                                                                 tail.delivered, &plan);
+                !failure.empty()) return failure;
+        }
+        if (!call.direct_callee || options_.code_model == CodeModel::Large) {
+            if (own) tail.jump_register = manual_tail_jump_register(current_, *own, plan, tail.delivered);
             else {
-                const auto* scratch = find_register_view("r11");
-                if (current_function_may_clobber(*scratch) && !std::ranges::any_of(plan.parameters, [&](const auto& p) {
-                        return p.input.register_view && shares_register_storage(*p.input.register_view, *scratch);
-                    })) tail.jump_register = scratch;
+                std::vector<machine::Register> inputs;
+                for (const auto* view : manual_tail_inputs(plan))
+                    inputs.push_back(manual_register(*view, 64));
+                tail.jump_register = tail_jump_register(inputs);
             }
             if (!tail.jump_register) return "no register can hold the target across frame restoration";
         }
-        return own ? deliver_manual_tail_outputs(*own, value, call, outgoing, code, &plan) : std::string_view{};
+        return {};
     }
 
     void select_manual_boundaries() {
@@ -10610,7 +10621,6 @@ private:
         const auto* caller_abi = abi_model(caller.abi);
         const auto* incoming = entry_arguments();
         if (!caller_abi || (!manual && !incoming)) return "the caller ABI could not be classified";
-        if (hard_register_boundaries_) return "hard-register values require restoration after the call";
         if (!caller.variadic_bindings.empty()) return "the caller's variadic state addresses its frame";
         if (const auto failure = tail_stack_failure(*caller_abi, manual ? tail_manual_stack(*manual) : *incoming,
                 manual && manual->callee_cleanup ? manual->stack.outgoing_area_size : 0,
@@ -10654,7 +10664,8 @@ private:
         const auto extended_type = [&](hir::TypeId type) {
             return !is_void(hir_, type) && (!scalar_boundary_type(type) || is_floating(hir_, type));
         };
-        return dynamic_call_frames_ || manual_plans_.find(current_.source) || !call.direct_callee || signature->variadic ||
+        return dynamic_call_frames_ || hard_register_boundaries_ || options_.code_model == CodeModel::Large ||
+            manual_plans_.find(current_.source) || !call.direct_callee || signature->variadic ||
             extended_type(signature->result_type) ||
             std::ranges::any_of(layout.results, [](const auto& result) {
                 return result.indirect || result.stack_size || result.pieces.size() != 1;
@@ -10680,10 +10691,9 @@ private:
         };
         if (const auto failure = tail_boundary_failure(call, layout->call, layout->results, abi, 0);
             !failure.empty()) return reject(failure);
-        if (options_.code_model == CodeModel::Large)
-            return reject("the transfer target needs a register across frame restoration");
         const auto* in = entry_arguments();
         const auto* manual = manual_plans_.find(current_.source);
+        std::vector<machine::Register> delivered;
         if (manual) {
             for (std::size_t i = 0; i < signature->parameters.size(); ++i) {
                 if (signature->parameters[i].mode == ParameterMode::In) continue;
@@ -10696,7 +10706,7 @@ private:
                                                         type_bits(hir_, parameter.type)));
                 call.operands[i + 1] = pointer->base;
             }
-            if (const auto failure = deliver_manual_tail_outputs(*manual, value, call, layout->call, code, nullptr, &*layout);
+            if (const auto failure = deliver_manual_tail_outputs(*manual, value, call, layout->call, code, delivered, nullptr, &*layout);
                 !failure.empty()) return reject(failure);
         }
         TailArguments tail;
@@ -10775,21 +10785,49 @@ private:
                     !current_function_may_clobber(*find_register_view(piece.location.reg)))
                     return reject("a hidden result pointer would overwrite a preserved register");
 
+        const auto direct_target = materialize_large_tail_target(call, code);
         select_call_arguments(value, call, layout, code, &tail);
         if (!call.fixed_arguments) return reject("the classified input pieces cannot be placed before frame release");
-        if (!call.direct_callee) {
-            const auto* target = find_register_view("r11");
-            if (!current_function_may_clobber(*target) || layout_uses_register(*layout, "r11"))
-                return reject("no register can hold the target across frame restoration");
+        call.uses.insert(call.uses.end(), delivered.begin(), delivered.end());
+        if (std::holds_alternative<machine::RegisterOperand>(call.operands.front())) {
+            const auto* target = tail_jump_register(call.uses);
+            if (!target) return reject("no register can hold the target across frame restoration");
             const auto reg = manual_register(*target, 64);
             code.push_back(boundary_copy(reg, call.uses.front(), call));
             call.uses.front() = reg;
-            call.operands.front() = register_operand(reg);
+            call.operands.front() = direct_target ? machine::Operand{*direct_target} : register_operand(reg);
         }
         call.tail_transfer = true;
         call.defs.clear();
         call.result_slot.reset();
         return true;
+    }
+
+    std::optional<machine::SymbolOperand> materialize_large_tail_target(
+        machine::Instruction& call, std::vector<machine::Instruction>& code) {
+        if (!call.direct_callee || options_.code_model != CodeModel::Large) return std::nullopt;
+        auto address = target_instruction(Opcode::GlobalAddress, call.location);
+        address.inline_site = call.inline_site;
+        auto symbol = std::get<machine::SymbolOperand>(call.operands.front());
+        symbol.function = call.direct_callee;
+        declare_symbol_address_scratch(address, symbol);
+        const auto target = integer_temporary(machine::i64, call.location);
+        address.defs.push_back(target);
+        address.operands.push_back(symbol);
+        code.push_back(std::move(address));
+        call.operands.front() = register_operand(target);
+        return symbol;
+    }
+
+    const RegisterView* tail_jump_register(std::span<const machine::Register> inputs) const {
+        for (const auto name : {"r11", "r10", "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9"}) {
+            const auto* view = find_register_view(name);
+            if (current_function_may_clobber(*view) &&
+                std::ranges::none_of(inputs, [&](const auto& input) {
+                    return input.kind == machine::RegisterKind::Physical && input.id == view->storage_id;
+                })) return view;
+        }
+        return nullptr;
     }
 
     machine::StackSlotId tail_input_home(const ValuePiece& piece) {
@@ -21682,7 +21720,10 @@ std::vector<const RegisterView*> manual_tail_inputs(
             inputs.push_back(piece.register_view);
         }
     };
-    for (const auto& parameter : callee.parameters) add(parameter.input);
+    for (const auto& parameter : callee.parameters) {
+        add(parameter.input);
+        if (parameter.output.is_indirect()) add(parameter.output);
+    }
     if (callee.result.output.kind ==
         ManualBoundaryKind::IndirectRegister) {
         add(callee.result.output);
@@ -21694,12 +21735,13 @@ std::vector<const RegisterView*> manual_tail_inputs(
 // across the frame teardown without disturbing a callee input.
 const RegisterView* manual_tail_jump_register(
     const machine::Function& function, const ManualAbiPlan& caller,
-    const ManualAbiPlan& callee) {
+    const ManualAbiPlan& callee, std::span<const machine::Register> delivered) {
     const auto inputs = manual_tail_inputs(callee);
     for (const auto& name : manual_clobber_contract(caller)) {
         const auto* view = find_register_view(name);
         if (!view || view->register_class != RegisterClass::integer ||
             view->storage_name == "rsp" || view->storage_name == "rbp" ||
+            std::ranges::any_of(delivered, [&](auto reg) { return reg.id == view->storage_id; }) ||
             std::ranges::any_of(
                 function.callee_saved_registers,
                 [&](machine::PhysicalRegisterId saved) {
@@ -25663,7 +25705,10 @@ private:
 
         auto operand = call.operands.front();
         auto op = Opcode::CallDirect;
-        if (call.direct_callee) {
+        if (call.direct_callee && call.must_tail && call.tail_transfer && options_.code_model == CodeModel::Large) {
+            operand = register_operand(call.uses.front());
+            op = Opcode::CallIndirect;
+        } else if (call.direct_callee) {
             if (!call.tail_transfer && options_.code_model == CodeModel::Large) {
                 const auto cell = std::ranges::find(function.stack_slots, "$large.call.target",
                                                     &machine::StackSlot::name);

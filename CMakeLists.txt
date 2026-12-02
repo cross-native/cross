@@ -14761,6 +14761,17 @@ if(BUILD_TESTING)
             endforeach()
         endforeach()
     endforeach()
+    if(CROSS_TEST_CLANG AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+       CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+        add_test(NAME cross_musttail_transport_x86_large COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DCLANG=${CROSS_TEST_CLANG}
+            -DSOURCE=${tail_transport_source} -DC_SOURCE=${tail_transport_c}
+            -DABI=sysv_abi -DMODE=TEST_SYSV -DLEVEL=O2 -DSRA=tree-sra -DCODE_MODEL=large
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/musttail-transport-x86-large
+            -P "${CMAKE_SOURCE_DIR}/test/language/musttail_transport_host.cmake")
+        set_tests_properties(cross_musttail_transport_x86_large PROPERTIES LABELS
+            "check.runtime;arch.x86_64;feature.musttail;feature.abi;feature.interop;opt.O2;profile.sysv_abi")
+    endif()
     add_test(NAME cross_musttail_manual_errors
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

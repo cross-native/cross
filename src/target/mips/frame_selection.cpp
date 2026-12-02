@@ -1090,8 +1090,6 @@ bool FunctionPlanner::finalize_frame(machine::Function& function) {
 std::string_view FunctionPlanner::mandatory_tail_failure(
     const machine::Function& function, const machine::Instruction& call,
     const machine::Instruction& result) {
-    if (result.kind != machine::InstructionKind::Return)
-        return "the call result requires work before returning";
     if (!plan_.active_signature) return "the caller ABI could not be classified";
     const auto& caller = hir_.function(function.source);
     if (binds_variadic_state(caller)) return "the caller's variadic state addresses its frame";
@@ -1118,6 +1116,8 @@ std::string_view FunctionPlanner::mandatory_tail_failure(
                      a.extension == AbiExtensionKind::None && a.promotion == AbiExtensionKind::None);
             }))
         return "caller and callee result locations are incompatible";
+    if (result.kind != machine::InstructionKind::Return)
+        return "the call result requires work before returning";
 
     const bool custom = managed_fully_custom(hir_, caller);
     const auto writable = custom ? manual_writes(subtarget_, hir_, caller) : std::bitset<64>{};
@@ -1180,8 +1180,12 @@ std::string_view FunctionPlanner::mandatory_tail_failure(
             view.mode.bits < promised)
             return "the callee preserves fewer register bits than the caller";
     }
-    if (!call.direct_callee && (!call.fixed_arguments || !changes(25)))
-        return "no register can hold the target across frame restoration";
+    if ((!call.direct_callee || got_call(call)) &&
+        (!changes(25) || std::ranges::find(function.callee_saved_registers, machine::PhysicalRegisterId{25}) !=
+                         function.callee_saved_registers.end()))
+        return "the target register conflicts with caller preservation or restoration";
+    if (!call.direct_callee && !call.fixed_arguments)
+        return "the indirect target was not placed before frame release";
     if (result.result_extension != machine::ExtensionKind::None)
         return "the returned value requires extension after the call";
     return {};
