@@ -23062,6 +23062,7 @@ bool reduce_affine_address_inductions(
                                  !loop.blocks.contains(loop_test.successors[0].value));
         const auto header_values =
             function.blocks[loop.header.value].values;
+        std::optional<std::vector<BlockId>> exit_blocks;
         for (const auto index_phi_id : header_values) {
             if (index_phi_id.value >= function.values.size()) continue;
             const auto& index_phi = function.values[index_phi_id.value];
@@ -23091,6 +23092,14 @@ bool reduce_affine_address_inductions(
             const auto address_index_type = index_bits == hir_module.address_bits
                 ? index_type : *hir_module.builtin(BuiltinType::Iptr);
             const auto index_location = index_phi.location;
+            // A unit walk biased to i starts at the base when i is zero.
+            // Otherwise the first access to i - 1 witnesses that address.
+            const auto base_on_empty_walk = [&](const Group& group) {
+                return bounds && step_elements < 0 &&
+                    integer_constant(bounds->bound) == 0 &&
+                    group.anchor == 0 && group.scale > 0 &&
+                    unsigned_integer_type(hir_module, index_type);
+            };
             const auto exact_affine = [&](const Affine& affine, hir::TypeId type) {
                 const auto bits = type_bits(hir_module, type);
                 // The body range excludes the index on a failed header
@@ -23112,7 +23121,7 @@ bool reduce_affine_address_inductions(
             // address or, signed without -fwrapv, does not overflow; for a
             // bounded index, narrower arithmetic and extensions must preserve
             // the affine expression over its proven range.
-            const auto affine_offset = [&](ValueId candidate) {
+            const auto affine_offset = [&](ValueId candidate, bool use_body_bounds = true) {
                 constexpr std::int64_t limit = 1U << 15;
                 std::unordered_map<std::uint32_t, std::optional<Affine>> known;
                 std::function<std::optional<Affine>(ValueId)> derive =
@@ -23151,7 +23160,8 @@ bool reduce_affine_address_inductions(
                         const bool preserves_sign = signed_extension == signed_type(hir_module, from_type);
                         if (term && (same_width || address_truncation ||
                             (extension && preserves_sign &&
-                             (extends_index || exact_affine(*term, from_type))))) result = term;
+                             (extends_index || (use_body_bounds &&
+                                               exact_affine(*term, from_type)))))) result = term;
                     } else if (value.kind == ValueKind::Binary &&
                                value.operands.size() == 2) {
                         const auto left = derive(value.operands[0]);
@@ -23186,7 +23196,7 @@ bool reduce_affine_address_inductions(
                         if (result && type_bits(hir_module, value.type) <
                                           hir_module.address_bits &&
                             (options.wrapv || !signed_type(hir_module, value.type)) &&
-                            !exact_affine(*result, value.type)) result.reset();
+                            !(use_body_bounds && exact_affine(*result, value.type))) result.reset();
                     }
                     if (result && (result->scale <= -limit || result->scale >= limit ||
                                    result->offset <= -limit || result->offset >= limit)) {
@@ -23436,7 +23446,8 @@ bool reduce_affine_address_inductions(
                         }
                         // A data-dependent exit gives no minimum number of
                         // accesses to repay a second copy of the entry test.
-                        if (!in_header && !entered && !group.start_address) continue;
+                        if (!in_header && !entered && !group.start_address &&
+                            !base_on_empty_walk(group)) continue;
                         return std::any_of(group.accesses.begin(), group.accesses.end(),
                             [&](const Access& other) {
                                 return static_cast<std::uint64_t>(std::abs(other.element_offset - group.anchor)) >
@@ -23620,8 +23631,7 @@ bool reduce_affine_address_inductions(
                     if (group.start_address) continue;
                     const bool guard = !group.header_access && !entered && !(start && end &&
                         (step_elements > 0 ? *start < *end : *start > *end)) &&
-                        !(step_elements < 0 && end == 0 && group.anchor == 0 && group.scale > 0 &&
-                          unsigned_integer_type(hir_module, index_type));
+                        !base_on_empty_walk(group);
                     setup += 100U * (endpoint_cost(group, initial_id) + (guard ? select : 0U));
                     guarded = guarded || guard;
                 }
@@ -23797,8 +23807,7 @@ bool reduce_affine_address_inductions(
                 const auto start = integer_constant(initial_id);
                 const auto end = bounds ? integer_constant(bounds->bound) : std::nullopt;
                 if (entered || (start && end && (step_elements > 0 ? *start < *end : *start > *end)) ||
-                    (step_elements < 0 && end == 0 && group.anchor == 0 && group.scale > 0 &&
-                     unsigned_integer_type(hir_module, index_type))) guard = false;
+                    base_on_empty_walk(group)) guard = false;
                 ValueId offset;
                 if (const auto source = folded_integer_constant(function, hir_module, index)) {
                     auto bits = source->low;
@@ -23933,12 +23942,12 @@ bool reduce_affine_address_inductions(
                         load.operands = {address};
                     }
                 }
-                // Every other address of the group's elements in the loop is
-                // the recurrence plus its offset, wherever it is read, so an
-                // address computed in the loop for a later access, such as a
-                // store after a search, needs no index arithmetic.
-                for (const auto raw_block : loop.blocks) {
-                    if (raw_block >= function.blocks.size()) continue;
+                // The recurrence describes the index on every dominated
+                // exit, including an early data-dependent exit. The failed
+                // header test may reach it too, so only use affine forms
+                // that do not rely on the successful test's bounds there.
+                const auto rewrite_addresses = [&](std::uint32_t raw_block, bool in_loop) {
+                    if (raw_block >= function.blocks.size()) return;
                     for (const auto id : function.blocks[raw_block].values) {
                         auto& address = function.values[id.value];
                         if (address.kind != ValueKind::IndexedAddress ||
@@ -23948,7 +23957,7 @@ bool reduce_affine_address_inductions(
                                 hir_module.type(group.pointer_type).pointee) {
                             continue;
                         }
-                        const auto affine = affine_offset(address.operands[1]);
+                        const auto affine = affine_offset(address.operands[1], in_loop);
                         if (!affine || affine->scale != group.scale) continue;
                         const auto offset = affine->offset - group.anchor;
                         if (offset == 0) {
@@ -23972,7 +23981,21 @@ bool reduce_affine_address_inductions(
                         function.values[id.value].operands = {pointer_phi_id,
                                                               constant->second};
                     }
+                };
+                for (const auto block : loop.blocks) rewrite_addresses(block, true);
+                if (!exit_blocks) {
+                    exit_blocks.emplace();
+                    for (const auto block : loop.blocks) {
+                        for (const auto successor : function.blocks[block].terminator.successors) {
+                            if (!loop.blocks.contains(successor.value) &&
+                                dominators.dominates(loop.header, successor) &&
+                                std::ranges::find(*exit_blocks, successor) == exit_blocks->end()) {
+                                exit_blocks->push_back(successor);
+                            }
+                        }
+                    }
                 }
+                for (const auto block : *exit_blocks) rewrite_addresses(block.value, false);
                 if (std::abs(group.scale) == 1 &&
                     std::any_of(group.accesses.begin(), group.accesses.end(),
                                 [&](const Access& access) {
