@@ -22,6 +22,10 @@ if(first_quotient LESS 0)
 endif()
 string(SUBSTRING "${body}" "${first_quotient}" -1 formatter)
 string(REGEX MATCH "\n[\t ]+b(eq|ne)l?[\t ][^\n]*\n[^\n]*" exit "${formatter}")
-if(NOT exit MATCHES "beq[\t ]+[^\n]+\n[\t ]+addiu[\t ][^\n]+,1$")
+# The loop either exits through a branch whose slot holds the counter
+# update, or continues through a likely back branch whose annulled slot
+# holds the PHI copy, so the exit runs no copy either way.
+if(NOT exit MATCHES "beq[\t ]+[^\n]+\n[\t ]+addiu[\t ][^\n]+,1$" AND
+   NOT exit MATCHES "bnel[\t ]+[^\n]+\n[\t ]+move[\t ][^\n]+$")
     message(FATAL_ERROR "expected the first formatter loop to exit without a PHI copy\n${exit}")
 endif()
