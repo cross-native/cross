@@ -21833,7 +21833,8 @@ bool select_unit_induction_exits(
 // has no other reader, and the test needs no bound register.
 bool count_passes_down(ManagedFunction& function,
                        const hir::Module& hir_module,
-                       std::span<const CanonicalLoop> loops) {
+                       std::span<const CanonicalLoop> loops,
+                       bool invalidate_index_bindings) {
     const auto definition_blocks = value_definition_blocks(function);
     // Parameters belong to no block.
     const auto invariant = [&](const CanonicalLoop& loop, ValueId id) {
@@ -22009,6 +22010,15 @@ bool count_passes_down(ManagedFunction& function,
             counts_up ? BinaryOperation::Subtract : BinaryOperation::Add;
         step.operands = {induction_id, step_id};
         function.values[condition_id.value].operands = {induction_id, zero_id};
+        if (invalidate_index_bindings) {
+            // The same SSA ids now denote the remaining count, so they
+            // can no longer describe the source index or its update.
+            for (auto& binding : function.debug_bindings) {
+                if (binding.value == induction_id || binding.value == update_id) {
+                    binding.value.reset();
+                }
+            }
+        }
         uses.reset();
         changed = true;
     }
@@ -32468,8 +32478,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             PassId::UnitInductionExitSelection,
             [&](ManagedFunction& function,
                 FunctionAnalysisManager& analyses) {
-                return count_passes_down(function, hir_module,
-                                         analyses.loops().canonical_loops())
+                return count_passes_down(
+                           function, hir_module, analyses.loops().canonical_loops(),
+                           preferred_vector_bits(subtarget, options, false, 32) != 0)
                     ? PassResult::changed_values()
                     : PassResult::unchanged();
             });
