@@ -50,6 +50,10 @@ bool lower_register_record_returns(mir::ManagedFunction& function, hir::Module& 
                                    const Subtarget& subtarget, const CompilerOptions& options,
                                    Diagnostics& diagnostics);
 
+bool lower_register_record_results(mir::ManagedFunction& function, hir::Module& module,
+                                   const Subtarget& subtarget, const CompilerOptions& options,
+                                   Diagnostics& diagnostics);
+
 bool lower_register_record_arguments(mir::ManagedFunction& function, hir::Module& module,
                                      const Subtarget& subtarget, const CompilerOptions& options,
                                      Diagnostics& diagnostics);

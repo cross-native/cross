@@ -6467,7 +6467,7 @@ private:
     }
 
     bool has_result(const mir::ManagedValue& value) const {
-        if (is_void(hir_, value.type) || value.parameter_unused ||
+        if (is_void(hir_, value.type) || value.parameter_unused || value.register_record_result() ||
             value.kind == mir::ValueKind::RecordPieces) return false;
         // A call that delivers its record into a slot has no value.
         if ((value.kind == mir::ValueKind::Call || value.kind == mir::ValueKind::Parameter) &&
@@ -10253,6 +10253,7 @@ private:
     }
 
     void lower_blocks(const mir::ManagedFunction& source) {
+        const auto record_captures = mir::record_result_captures(source);
         std::optional<mir::AccessAnalysis> accesses;
         const auto& entity = hir_.function(source.source);
         if ((options_.combine_addresses || !entity.variadic_bindings.empty()) && !entity.naked &&
@@ -10292,7 +10293,9 @@ private:
                 previous = value;
                 const auto& managed_value = source.values[value.value];
                 if (managed_value.parameter_unused || managed_value.kind == mir::ValueKind::VoidValue ||
-                    managed_value.kind == mir::ValueKind::RecordPieces || returned_in_place(managed_value))
+                    managed_value.kind == mir::ValueKind::RecordPieces ||
+                    managed_value.kind == mir::ValueKind::RecordResultPiece ||
+                    returned_in_place(managed_value))
                     continue;
                 if (!target.instructions.empty() &&
                     target.instructions.back().kind ==
@@ -10365,7 +10368,24 @@ private:
                     (instruction.result_slot ||
                      (!instruction.must_tail && !instruction.defs.empty() &&
                       instruction.defs.front().kind == machine::RegisterKind::Virtual));
-                if (storage_result) {
+                if (managed_value.register_record_result()) {
+                    std::vector<machine::Instruction> captures;
+                    const auto found = record_captures.find(value.value);
+                    const auto pieces = found == record_captures.end()
+                        ? std::span<const std::pair<unsigned, mir::ValueId>>{} : std::span(found->second);
+                    auto next = pieces.begin();
+                    const auto& assignment = call_layout->results.front().pieces;
+                    for (std::size_t index = 0; index < assignment.size(); ++index) {
+                        const auto& piece = assignment[index];
+                        const auto endpoint = piece_endpoint(piece, piece_mode(piece));
+                        instruction.defs.push_back(endpoint);
+                        if (next != pieces.end() && next->first == index)
+                            captures.push_back(boundary_copy(reg(next++->second), endpoint, instruction));
+                    }
+                    target.instructions.push_back(std::move(instruction));
+                    std::move(captures.begin(), captures.end(),
+                              std::back_inserter(target.instructions));
+                } else if (storage_result) {
                     std::vector<machine::Instruction> captures;
                     select_storage_call_result(instruction, call_layout->results.front(), captures);
                     target.instructions.push_back(std::move(instruction));
@@ -26397,6 +26417,20 @@ std::optional<unsigned> call_transport(const hir::Module& module, const hir::Fun
     return transport_instructions(*abi, *layout);
 }
 
+static mir::RecordPieceBank record_piece_bank(const ValuePiece& piece) {
+    using Bank = mir::RecordPieceBank;
+    const auto* view = find_register_view(piece.location.reg);
+    if (!view || view->bit_offset != 0 || piece.value_bits > view->bits)
+        return Bank::Unsupported;
+    if (view->register_class == RegisterClass::integer &&
+        ((piece.extension == AbiExtensionKind::None && piece.promotion == AbiExtensionKind::None) ||
+         (std::has_single_bit(piece.value_bits) && std::has_single_bit(piece.carrier_bits))))
+        return Bank::Integer;
+    if (view->register_class == RegisterClass::simd)
+        return Bank::Floating;
+    return Bank::Unsupported;
+}
+
 bool lower_register_record_returns(mir::ManagedFunction& function, hir::Module& module,
                                    const DynamicAbiPlans& dynamic_plans, const Subtarget& subtarget,
                                    const CompilerOptions& options, Diagnostics& diagnostics) {
@@ -26406,21 +26440,26 @@ bool lower_register_record_returns(mir::ManagedFunction& function, hir::Module& 
     const auto assignment = dynamic && dynamic->result ? dynamic->result
         : classify_function_result(module, module.function(function.source), subtarget);
     if (!assignment) return false;
-    using Bank = mir::RecordPieceBank;
-    const auto pieces = mir::record_register_pieces(module, subtarget, *assignment,
-        [](const ValuePiece& piece) {
-            const auto* view = find_register_view(piece.location.reg);
-            if (!view || view->bit_offset != 0 || piece.value_bits > view->bits)
-                return Bank::Unsupported;
-            if (view->register_class == RegisterClass::integer &&
-                ((piece.extension == AbiExtensionKind::None && piece.promotion == AbiExtensionKind::None) ||
-                 (std::has_single_bit(piece.value_bits) && std::has_single_bit(piece.carrier_bits))))
-                return Bank::Integer;
-            if (view->register_class == RegisterClass::simd)
-                return Bank::Floating;
-            return Bank::Unsupported;
-        });
+    const auto pieces = mir::record_register_pieces(module, subtarget, *assignment, record_piece_bank);
     if (!mir::scalarize_record_returns(function, module, subtarget, pieces)) return false;
+    mir::optimize_record_arguments(function, module, subtarget, options, diagnostics);
+    return true;
+}
+
+bool lower_register_record_results(mir::ManagedFunction& function, hir::Module& module,
+                                   const DynamicAbiPlans& dynamic_plans, const Subtarget& subtarget,
+                                   const CompilerOptions& options, Diagnostics& diagnostics) {
+    if (!options.tree_sra) return false;
+    const auto classify = [&](const mir::ManagedValue& call) {
+        const auto* dynamic = call.callee ? dynamic_plans.find(*call.callee) : nullptr;
+        if (dynamic && dynamic->result)
+            return mir::record_register_pieces(module, subtarget, *dynamic->result, record_piece_bank);
+        const auto layout = record_call_layout(module, subtarget, call);
+        return layout && layout->results.size() == 1
+            ? mir::record_register_pieces(module, subtarget, layout->results.front(), record_piece_bank)
+            : std::vector<mir::RecordRegisterPiece>{};
+    };
+    if (!mir::scalarize_record_call_results(function, module, subtarget, classify)) return false;
     mir::optimize_record_arguments(function, module, subtarget, options, diagnostics);
     return true;
 }

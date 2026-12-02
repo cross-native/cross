@@ -162,6 +162,9 @@ enum class ValueKind {
     VoidValue,
     // A native record return, with one scalar operand per ABI piece.
     RecordPieces,
+    // One register piece of the native record result of the operand call.
+    // `integer` is the index into its classified result pieces.
+    RecordResultPiece,
 };
 enum class IntrinsicOperation {
     Expect,
@@ -288,6 +291,8 @@ struct ManagedValue {
     AtomicOperation atomic{AtomicOperation::Load};
     MemoryOrder memory_order{MemoryOrder::SeqCst};
     MemoryOrder failure_order{MemoryOrder::SeqCst};
+    // For a native record call, the number of ABI result pieces captured
+    // by RecordResultPiece values, or zero when the result keeps its home.
     std::uint64_t integer{};
     std::uint64_t integer_high{};
     std::uint32_t parameter_index{};
@@ -358,6 +363,10 @@ struct ManagedValue {
     std::vector<CallArgument> call_arguments;
     std::vector<PhiIncoming> incoming;
     std::uint32_t call_probe{};
+
+    [[nodiscard]] bool register_record_result() const {
+        return kind == ValueKind::Call && integer != 0;
+    }
 };
 
 // A form whose only effect is its register result: the optimizer may

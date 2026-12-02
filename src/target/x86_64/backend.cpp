@@ -323,6 +323,8 @@ public:
             for (auto& function : managed_module.functions) {
                 boundaries = lower_register_record_returns(function, hir_module, dynamic_plans,
                                                             subtarget, options, diagnostics) || boundaries;
+                boundaries = lower_register_record_results(function, hir_module, dynamic_plans,
+                                                            subtarget, options, diagnostics) || boundaries;
                 boundaries = mir::lower_record_boundaries(function, hir_module, target,
                                                           reads) ||
                              boundaries;

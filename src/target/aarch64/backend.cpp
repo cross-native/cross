@@ -315,22 +315,38 @@ public:
             }
             return layout;
         };
+        const auto pieces = [&](const ReturnAssignment& result) {
+            return mir::record_register_pieces(module, subtarget, result, [](const ValuePiece& piece) {
+                using Bank = mir::RecordPieceBank;
+                const auto physical = physical_register(piece.location.reg);
+                if (physical && vector_register(*physical)) return Bank::Floating;
+                if (physical && *physical < stack_pointer) return Bank::Integer;
+                return Bank::Unsupported;
+            });
+        };
+        const auto call_results = [&](const mir::ManagedValue& call) {
+            const auto signature = hir::call_signature(module, call.callee, call.call_signature);
+            const auto* abi = signature ? abi_model(signature->abi) : nullptr;
+            if (!abi) return std::vector<mir::RecordRegisterPiece>{};
+            std::vector<hir::TypeId> actual;
+            for (const auto& argument : call.call_arguments) actual.push_back(argument.type);
+            auto layout = classify_call(module, subtarget, *signature, *abi, actual);
+            if (layout && call.callee) apply_dynamic_plan(module, module.function(*call.callee), layout.layout);
+            return layout && layout.layout.results.size() == 1
+                ? pieces(layout.layout.results.front()) : std::vector<mir::RecordRegisterPiece>{};
+        };
         for (auto& function : managed.functions) {
-            if (options.tree_sra && module.type(function.result_type).kind == hir::Type::Kind::Record) {
-                const auto layout = classify(module.function(function.source));
-                if (layout && layout->results.size() == 1) {
-                    using Bank = mir::RecordPieceBank;
-                    const auto pieces = mir::record_register_pieces(module, subtarget, layout->results.front(),
-                        [](const ValuePiece& piece) {
-                            const auto physical = physical_register(piece.location.reg);
-                            if (physical && vector_register(*physical)) return Bank::Floating;
-                            if (physical && *physical < stack_pointer) return Bank::Integer;
-                            return Bank::Unsupported;
-                        });
-                    if (mir::scalarize_record_returns(function, module, subtarget, pieces)) {
-                        mir::optimize_record_arguments(function, module, subtarget, options, diagnostics);
-                        changed = true;
-                    }
+            if (options.tree_sra) {
+                bool split = false;
+                if (module.type(function.result_type).kind == hir::Type::Kind::Record) {
+                    const auto layout = classify(module.function(function.source));
+                    if (layout && layout->results.size() == 1)
+                        split = mir::scalarize_record_returns(function, module, subtarget,
+                                                              pieces(layout->results.front()));
+                }
+                if (mir::scalarize_record_call_results(function, module, subtarget, call_results) || split) {
+                    mir::optimize_record_arguments(function, module, subtarget, options, diagnostics);
+                    changed = true;
                 }
             }
             changed = mir::lower_record_parameter_storage(function, module, subtarget, options,

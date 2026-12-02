@@ -37,6 +37,10 @@ bool lower_register_record_returns(mir::ManagedFunction& function, hir::Module& 
                                    const DynamicAbiPlans& dynamic_plans, const Subtarget& subtarget,
                                    const CompilerOptions& options, Diagnostics& diagnostics);
 
+bool lower_register_record_results(mir::ManagedFunction& function, hir::Module& module,
+                                   const DynamicAbiPlans& dynamic_plans, const Subtarget& subtarget,
+                                   const CompilerOptions& options, Diagnostics& diagnostics);
+
 bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module& module,
                                      const Subtarget& subtarget, const CompilerOptions& options);
 

@@ -244,6 +244,15 @@ bool scalarize_record_returns(ManagedFunction& function, hir::Module& module,
                               const Subtarget& subtarget,
                               std::span<const RecordRegisterPiece> pieces);
 
+using RecordCallPieces = std::function<std::vector<RecordRegisterPiece>(const ManagedValue& call)>;
+bool scalarize_record_call_results(ManagedFunction& function, hir::Module& module,
+                                   const Subtarget& subtarget, const RecordCallPieces& pieces);
+
+// A call's surviving ABI result captures, in piece order.
+using RecordResultCaptures =
+    std::unordered_map<std::uint32_t, std::vector<std::pair<unsigned, ValueId>>>;
+RecordResultCaptures record_result_captures(const ManagedFunction& function);
+
 // Whether a target reads record argument `index` of a call from memory.
 using RecordArgumentFilter = std::function<bool(const ManagedValue& call, std::size_t index)>;
 

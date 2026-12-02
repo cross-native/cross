@@ -236,6 +236,7 @@ public:
         vector_parts_.clear();
         quad_transfer_.reset();
         floating_bits_.clear();
+        record_captures_ = mir::record_result_captures(source);
         aggregates_.clear();
         result_addresses_.clear();
         entry_addresses_.clear();
@@ -673,7 +674,8 @@ private:
     }
 
     bool has_result(const mir::ManagedValue& item) const {
-        if (is_void(hir_, item.type) || item.parameter_unused || item.kind == mir::ValueKind::RecordPieces ||
+        if (is_void(hir_, item.type) || item.parameter_unused || item.register_record_result() ||
+            item.kind == mir::ValueKind::RecordPieces ||
             (item.kind == mir::ValueKind::Parameter && item.slot)) return false;
         return item.kind != mir::ValueKind::LifetimeStart &&
                item.kind != mir::ValueKind::LifetimeEnd && item.kind != mir::ValueKind::Store &&
@@ -2170,6 +2172,7 @@ private:
         case ValueKind::LifetimeStart:
         case ValueKind::LifetimeEnd:
         case ValueKind::RecordPieces:
+        case ValueKind::RecordResultPiece:
         case ValueKind::VoidValue: return;
         case ValueKind::Load: {
             // The copy-out of a returned cell reads what its call defined.
@@ -6336,6 +6339,7 @@ private:
         append_clobbers(call, signature->clobbers);
         // The result pieces' registers, which copies take after the call.
         std::vector<std::pair<Register, const ValuePiece*>> results;
+        std::vector<std::pair<Register, Register>> record_results;
         const bool aggregate_result = result_slot.has_value();
         if (has_result(item) && held(item.id) && !tail) {
             if (layout.results.size() != 1) {
@@ -6347,7 +6351,25 @@ private:
                 return;
             }
         }
-        if (memory_result || (aggregate_result && !tail && layout.results.front().indirect)) {
+        if (item.register_record_result()) {
+            const auto found = record_captures_.find(item.id.value);
+            const auto captures = found == record_captures_.end()
+                ? std::span<const std::pair<unsigned, mir::ValueId>>{} : std::span(found->second);
+            auto capture = captures.begin();
+            const auto& pieces = layout.results.front().pieces;
+            for (std::size_t index = 0; index < pieces.size(); ++index) {
+                const auto physical = transport_register(pieces[index].location.reg, item.location);
+                if (!physical) return;
+                if (capture != captures.end() && capture->first == index) {
+                    const auto to = reg(capture++->second);
+                    const auto from = gpr(*physical, to.mode.bits);
+                    call.defs.push_back(from);
+                    record_results.emplace_back(to, from);
+                } else {
+                    call.defs.push_back(gpr(*physical, std::max(32U, std::bit_ceil(pieces[index].value_bits))));
+                }
+            }
+        } else if (memory_result || (aggregate_result && !tail && layout.results.front().indirect)) {
             // The callee writes the result to its slot.
         } else if (has_result(item) && held(item.id) && !tail) {
             const auto bits = aggregate_result ? 64U : chunks(item.id).front().mode.bits;
@@ -6398,6 +6420,7 @@ private:
         }
         emit(std::move(call));
         if (tail) return;
+        for (const auto& [to, from] : record_results) move(to, from);
         for (std::size_t i = 0; i < outputs.size(); ++i) {
             if (!outputs[i] || outputs[i]->indirect_value_bits || !item.call_arguments[i].cell) continue;
             const auto& piece = *outputs[i];
@@ -6880,6 +6903,7 @@ private:
     Diagnostics& diagnostics_;
     SelectedFunction result_;
     const mir::ManagedFunction* source_{};
+    mir::RecordResultCaptures record_captures_;
     const AbiEntry* abi_{};
     std::unordered_map<std::uint32_t, native::CallPreservation> call_preservations_;
     std::size_t popped_bytes_{};

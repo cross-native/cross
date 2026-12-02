@@ -3062,7 +3062,7 @@ private:
     }
 
     bool has_result(const mir::ManagedValue& value) const {
-        if (is_void(hir_, value.type) || value.parameter_unused ||
+        if (is_void(hir_, value.type) || value.parameter_unused || value.register_record_result() ||
             value.kind == mir::ValueKind::RecordPieces) return false;
         // A call that delivers its record into a slot has no value.
         if ((value.kind == mir::ValueKind::Call || value.kind == mir::ValueKind::Parameter) &&
@@ -4425,7 +4425,8 @@ private:
                 }
                 if (!results.empty() && !indirect) {
                     const auto& pieces = results.front().pieces;
-                    if (is_aggregate(hir_, callee->result_type)) {
+                    if (is_aggregate(hir_, callee->result_type) &&
+                        call.result_composition != machine::ResultComposition::Pieces) {
                         const auto object = call.result_slot ? result_object(*call.result_slot, callee->result_type)
                             : frame_record(aggregate_homes_.at(call.defs.front().id));
                         for (const auto& piece : pieces)
@@ -6121,6 +6122,24 @@ private:
                 rematerialize_call_constants(value, result);
                 if (has_result(value)) result.defs.push_back(reg(value.id));
             }
+            if (value.register_record_result()) {
+                const auto site = classify_call_site(hir_, subtarget_, options_, result);
+                const auto& pieces = site->second.results.front().pieces;
+                const auto found = record_captures_.find(value.id.value);
+                const auto captures = found == record_captures_.end()
+                    ? std::span<const std::pair<unsigned, mir::ValueId>>{} : std::span(found->second);
+                auto capture = captures.begin();
+                for (std::size_t index = 0; index < pieces.size(); ++index) {
+                    if (capture != captures.end() && capture->first == index) {
+                        result.defs.push_back(reg(capture++->second));
+                    } else {
+                        const auto& piece = pieces[index];
+                        const auto bank = fpr_id(piece.location.reg).has_value();
+                        result.defs.push_back(abi_temporary(std::bit_ceil(piece.value_bits), bank, value.location));
+                    }
+                }
+                result.result_composition = machine::ResultComposition::Pieces;
+            }
             // The cells it returns follow the result, in parameter order.
             for (std::size_t index = 0; index < value.call_arguments.size(); ++index) {
                 if (!(entity && planned_output(*entity, index))) continue;
@@ -7283,6 +7302,7 @@ private:
                 const auto& managed_value = source.values[value.value];
                 if (managed_value.parameter_unused || managed_value.kind == mir::ValueKind::VoidValue ||
                     managed_value.kind == mir::ValueKind::RecordPieces ||
+                    managed_value.kind == mir::ValueKind::RecordResultPiece ||
                     returned_in_place(managed_value) || encoded_branch(managed_value))
                     continue;
                 // A returned cell's channel and copy-in vanish, and its
@@ -24294,6 +24314,7 @@ private:
             current_.frame.stack_alignment;
         current_.frame.has_frame_pointer = !entity.naked;
         naked_ = entity.naked;
+        record_captures_ = mir::record_result_captures(source);
         hard_slots_.clear();
         hard_units_.reset();
         hard_widths_.clear();
@@ -24452,6 +24473,7 @@ private:
     LoweringGroup* group_{};
     machine::Function current_;
     const mir::ManagedFunction* source_{};
+    mir::RecordResultCaptures record_captures_;
     std::unordered_set<std::uint32_t> forwarded_results_;
     // Whether the source function allocates stack dynamically.
     bool dynamic_alloca_{};
@@ -24566,6 +24588,15 @@ bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module&
         });
 }
 
+static mir::RecordPieceBank record_piece_bank(const ValuePiece& piece, const Subtarget& subtarget) {
+    using Bank = mir::RecordPieceBank;
+    if (gpr_id(piece.location.reg)) return Bank::Integer;
+    if (fpr_id(piece.location.reg) && subtarget.has_feature(Feature::HardFloat) &&
+        (piece.carrier_bits <= 32 || !subtarget.has_feature(Feature::SingleFloat)))
+        return Bank::Floating;
+    return Bank::Unsupported;
+}
+
 bool lower_register_record_returns(mir::ManagedFunction& function, hir::Module& module,
                                    const Subtarget& subtarget, const CompilerOptions& options,
                                    Diagnostics& diagnostics) {
@@ -24576,16 +24607,30 @@ bool lower_register_record_returns(mir::ManagedFunction& function, hir::Module& 
     const auto layout = abi ? classify_managed_interface(module, entity, subtarget, *abi)
                             : std::nullopt;
     if (!layout || layout->results.size() != 1) return false;
-    using Bank = mir::RecordPieceBank;
     const auto pieces = mir::record_register_pieces(module, subtarget, layout->results.front(),
-        [&](const ValuePiece& piece) {
-            if (gpr_id(piece.location.reg)) return Bank::Integer;
-            if (fpr_id(piece.location.reg) && subtarget.has_feature(Feature::HardFloat) &&
-                (piece.carrier_bits <= 32 || !subtarget.has_feature(Feature::SingleFloat)))
-                return Bank::Floating;
-            return Bank::Unsupported;
-        });
+        [&](const ValuePiece& piece) { return record_piece_bank(piece, subtarget); });
     if (!mir::scalarize_record_returns(function, module, subtarget, pieces)) return false;
+    mir::optimize_record_arguments(function, module, subtarget, options, diagnostics);
+    return true;
+}
+
+bool lower_register_record_results(mir::ManagedFunction& function, hir::Module& module,
+                                   const Subtarget& subtarget, const CompilerOptions& options,
+                                   Diagnostics& diagnostics) {
+    if (!options.tree_sra) return false;
+    const auto classify = [&](const mir::ManagedValue& call) {
+        machine::Instruction site;
+        site.direct_callee = call.callee;
+        site.call_signature = call.call_signature;
+        for (const auto& argument : call.call_arguments)
+            site.call_argument_types.push_back(argument.type);
+        const auto layout = classify_call_site(module, subtarget, options, site);
+        return layout && layout->second.results.size() == 1
+            ? mir::record_register_pieces(module, subtarget, layout->second.results.front(),
+                [&](const ValuePiece& piece) { return record_piece_bank(piece, subtarget); })
+            : std::vector<mir::RecordRegisterPiece>{};
+    };
+    if (!mir::scalarize_record_call_results(function, module, subtarget, classify)) return false;
     mir::optimize_record_arguments(function, module, subtarget, options, diagnostics);
     return true;
 }

@@ -14783,6 +14783,91 @@ if(BUILD_TESTING)
             LABELS "${edge_labels};arch.mips;isa.mips64;profile.n64;endian.big"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endfunction()
+    set(register_record_dir "${CMAKE_SOURCE_DIR}/test/backend/native")
+    set(register_record_labels "backend.native;feature.records;feature.abi;opt.O2")
+    foreach(arch x86_64 aarch64 mips)
+        add_test(NAME cross_register_record_codegen_${arch}
+            COMMAND "${Python3_EXECUTABLE}" "${register_record_dir}/register_records.py"
+                    $<TARGET_FILE:cross_cc> ${arch} "${CMAKE_CURRENT_BINARY_DIR}/record-codegen-${arch}")
+        set_tests_properties(cross_register_record_codegen_${arch} PROPERTIES
+            LABELS "check.codegen;arch.${arch};${register_record_labels}")
+    endforeach()
+    if(CROSS_TEST_CLANG AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+       CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+        foreach(abi sysv_abi win64)
+            add_test(NAME cross_register_record_interop_${abi}
+                COMMAND "${Python3_EXECUTABLE}" "${register_record_dir}/register_records.py"
+                        $<TARGET_FILE:cross_cc> interop "${CMAKE_CURRENT_BINARY_DIR}/record-interop-${abi}"
+                        "${CROSS_TEST_CLANG}" ${abi})
+            set_tests_properties(cross_register_record_interop_${abi} PROPERTIES
+                LABELS "check.runtime;arch.x86_64;feature.interop;${register_record_labels}")
+        endforeach()
+    endif()
+    add_test(NAME cross_register_record_interop_aapcs64
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld> -DCLANG=${CROSS_TEST_CLANG} -DFLAGS=-mabi=aapcs64
+                -DSOURCE=${register_record_dir}/register_records.x -DC_SOURCE=${register_record_dir}/register_records.c
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/record-interop-aapcs64
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+    set_tests_properties(cross_register_record_interop_aapcs64 PROPERTIES
+        LABELS "check.runtime;arch.aarch64;feature.interop;${register_record_labels}"
+        SKIP_REGULAR_EXPRESSION "skipping:")
+    add_test(NAME cross_register_record_interop_o32
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${register_record_dir}/register_records.x -DGCC_SOURCE=${register_record_dir}/register_records.c
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/record-interop-o32 -DGCC_FLAGS=-G0
+                -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=b -DMIPS_SINGLE_CASE=ON -DQEMU_CPU=R4000
+                -DEXPECTED=P -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_register_record_interop_o32 PROPERTIES
+        LABELS "check.runtime;arch.mips;feature.interop;profile.o32;endian.big;${register_record_labels}"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    foreach(endian big little)
+        add_test(NAME cross_register_record_interop_n64_${endian}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${register_record_dir}/register_records.x -DGCC_SOURCE=${register_record_dir}/register_records.c
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                    -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld -DGCC_FLAGS=-G0
+                    -DN64_ENDIAN=${endian} -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/record-interop-n64-${endian}
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(cross_register_record_interop_n64_${endian} PROPERTIES
+            LABELS "check.runtime;arch.mips;feature.interop;profile.n64;endian.${endian};${register_record_labels}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        if(endian STREQUAL "big")
+            set(x64_endian b)
+        else()
+            set(x64_endian l)
+        endif()
+        add_test(NAME cross_register_record_models_x64_${endian}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${register_record_dir}/record_piece_models.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/record-models-x64-${endian}
+                    -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=${x64_endian} -DMIPS_SINGLE_CASE=ON -DQEMU_CPU=R4000
+                    -DCC_FLAGS=-mabi=x64 -DEXPECTED=P
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_register_record_models_x64_${endian} PROPERTIES
+            LABELS "check.runtime;arch.mips;profile.x64;endian.${endian};${register_record_labels}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_register_record_models_x86_64
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${register_record_dir}/record_piece_models.x -DENTRY=test_entry -DEXPECTED=0
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/record-models-x86_64
+                "-DCC_FLAGS=-O2;-mabi=x;-DCUSTOM_X86;--model=${CMAKE_SOURCE_DIR}/test/model/abi_dsl.y;--model=${CMAKE_SOURCE_DIR}/test/model/custom.y"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+    set_tests_properties(cross_register_record_models_x86_64 PROPERTIES
+        LABELS "check.runtime;arch.x86_64;profile.custom;${register_record_labels}")
+    add_test(NAME cross_register_record_models_aarch64
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld> -DFLAGS=-mabi=x -DSOURCE=${register_record_dir}/record_piece_models.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/record-models-aarch64
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+    set_tests_properties(cross_register_record_models_aarch64 PROPERTIES
+        LABELS "check.runtime;arch.aarch64;${register_record_labels}"
+        SKIP_REGULAR_EXPRESSION "skipping:")
+
     add_native_matrix_runtime(loop_test_reload loop-test-reload middle "middle;feature.optimization")
     add_native_matrix_runtime(loop_edge_facts loop-edge-facts middle "middle;feature.optimization")
     add_native_matrix_runtime(partial_load_joins partial-load-joins middle "middle;feature.optimization")
