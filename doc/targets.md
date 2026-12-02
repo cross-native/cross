@@ -1593,10 +1593,10 @@ and `clo` are SPECIAL functions 0x16 and 0x17, not the MIPS32 encodings.
   the home of the hidden result pointer), register-bound objects, global
   objects with one location, the parameters and locals of inlined calls,
   the available pieces of a record or wider integer split into register
-  parts, lexical scopes, and typedef names. The pointer through which an
-  `out` or `inout` parameter is copied back, thread-local objects, and
-  big-endian bit-fields are not described, and naked functions have no
-  call-frame information.
+  parts, lexical scopes, typedef names, and bit-fields in the byte order of
+  their storage. The pointer through which an `out` or `inout` parameter
+  is copied back and thread-local objects are not described. Naked
+  functions have no call-frame information.
 - A function is wrapped for another ABI or other register locations only
   when it is named directly; an explicit cast of a function-pointer value
   reinterprets it without a wrapper; see

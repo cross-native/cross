@@ -13400,6 +13400,32 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/native/zero_init_in_data.cmake")
     set_tests_properties(cross_zero_init_in_data PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;backend.native;feature.object")
+    foreach(bit_config
+            "mips;mips-unknown-elf;big"
+            "mips;mipsel-unknown-elf;little"
+            "aarch64;aarch64-none-elf;little"
+            "x86_64;x86_64-unknown-linux-gnu;little")
+        list(GET bit_config 0 arch)
+        list(GET bit_config 1 triple)
+        list(GET bit_config 2 endian)
+        set(modes structure)
+        if(arch STREQUAL "mips")
+            list(APPEND modes runtime)
+        endif()
+        foreach(mode IN LISTS modes)
+            set(name debug-info-bit-fields-${arch}-${endian}-${mode})
+            set(check compile)
+            if(mode STREQUAL "runtime")
+                set(check runtime)
+            endif()
+            add_test(NAME cross_debug_info_bit_fields_${arch}_${endian}_${mode}
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_bit_fields.py"
+                        $<TARGET_FILE:cross_cc> ${mode} ${triple} "${CMAKE_CURRENT_BINARY_DIR}/${name}")
+            set_tests_properties(cross_debug_info_bit_fields_${arch}_${endian}_${mode}
+                PROPERTIES SKIP_RETURN_CODE 77
+                LABELS "check.${check};arch.${arch};endian.${endian};backend.native;feature.debug")
+        endforeach()
+    endforeach()
     foreach(arch x86_64 aarch64 mips)
         add_test(NAME cross_debug_info_copies_${arch}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_copies.py"

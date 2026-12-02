@@ -445,6 +445,9 @@ private:
         case hir::Type::Kind::Builtin:
             if (type.nominal_key().empty()) base(die, type.builtin, id);
             else path = enumeration(die, type, id);
+            if (const auto order = type.byte_order)
+                die.attributes.push_back({dw::at_endianity, dw::form_data1,
+                                          *order == ByteOrder::Big ? "\t.byte 1\n" : "\t.byte 2\n"});
             break;
         case hir::Type::Kind::Pointer:
             die.tag = dw::tag_pointer_type;
@@ -513,9 +516,6 @@ private:
         die.attributes.push_back({dw::at_encoding, dw::form_data1,
                                   "\t.byte " + std::to_string(encoding) + '\n'});
         die.attributes.push_back({dw::at_byte_size, dw::form_udata, udata(size(id))});
-        if (const auto order = module_.type(id).byte_order)
-            die.attributes.push_back({dw::at_endianity, dw::form_data1,
-                                      *order == ByteOrder::Big ? "\t.byte 1\n" : "\t.byte 2\n"});
     }
 
     std::vector<std::string> enumeration(Die& die, const hir::Type& type,
@@ -593,20 +593,25 @@ private:
             return path;
         }
         die.attributes.push_back({dw::at_byte_size, dw::form_udata, udata(source.size)});
-        const bool big = target_.data_layout.byte_order == ByteOrder::Big;
         for (const auto& member : source.members) {
-            // Big-endian bit-field numbering is not described.
-            if (member.bit_width && (*member.bit_width == 0 || big)) continue;
+            if (member.bit_width == 0) continue;
             Die item{dw::tag_member, {}, {}};
             if (!member.name.empty())
                 item.attributes.push_back({dw::at_name, dw::form_strp,
                                            writer_.string(member.name)});
             add_type(item, member.type);
             if (member.bit_width) {
+                const auto order = module_.type(member.type).byte_order.value_or(
+                    source.byte_order.value_or(target_.data_layout.byte_order));
+                // HIR counts from the low end of the storage integer. DWARF
+                // counts from the start of the record in memory.
+                const auto bit = order == ByteOrder::Big
+                    ? size(member.type) * 8U - member.bit_offset - *member.bit_width
+                    : member.bit_offset;
                 item.attributes.push_back({dw::at_bit_size, dw::form_udata,
                                            udata(*member.bit_width)});
                 item.attributes.push_back({dw::at_data_bit_offset, dw::form_udata,
-                                           udata(member.offset * 8U + member.bit_offset)});
+                                           udata(member.offset * 8U + bit)});
             } else {
                 item.attributes.push_back({dw::at_data_member_location, dw::form_udata,
                                            udata(member.offset)});
