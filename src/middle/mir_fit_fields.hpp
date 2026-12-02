@@ -33,7 +33,8 @@ void mir_fields(Archive& archive, T&& node) {
         parameter_byte_offset, parameter_address, parameter_memory, parameter_unused,
         parameter_fields, variadic_state, slot, bit_field_region, partial_update_read,
         lane_access, copy_out_read, callee, call_signature, label, object, patch_sink,
-        patch_initial_address, patch_id, is_volatile_access, must_tail, memory_alignment,
+        patch_initial_address, patch_id, is_volatile_access, array_bounds_trap, must_tail,
+        memory_alignment,
         type_classes, access_record, access_offset, effect_input, effect_output,
         instruction_form, operands, call_arguments, incoming, call_probe] = node;
     archive(id, location, inline_site, type, kind, unary, binary, cast, intrinsic, atomic,
@@ -41,7 +42,8 @@ void mir_fields(Archive& archive, T&& node) {
         parameter_byte_offset, parameter_address, parameter_memory, parameter_unused,
         parameter_fields, variadic_state, slot, bit_field_region, partial_update_read,
         lane_access, copy_out_read, callee, call_signature, label, object, patch_sink,
-        patch_initial_address, patch_id, is_volatile_access, must_tail, memory_alignment,
+        patch_initial_address, patch_id, is_volatile_access, array_bounds_trap, must_tail,
+        memory_alignment,
         type_classes, access_record, access_offset, effect_input, effect_output,
         instruction_form, operands, call_arguments, incoming, call_probe);
 }
