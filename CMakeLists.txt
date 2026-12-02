@@ -3953,6 +3953,7 @@ if(BUILD_TESTING)
             "pic_little|little|-fPIC -march=mips3|R4000||"
             "pic_O0|big|-O0 -fPIC -march=mips3|R4000||"
             "pic_ld|big|-fPIC -march=mips3|R4000|cross|"
+            "r6_ld|big|-fPIC -march=mips64r6|I6400|cross|"
             "no_shared|little|-mabicalls -mno-shared -march=mips3|R4000||"
             "absolute|big|-march=mips3|R4000||"
             "r2|little|-fPIC -march=mips64r2|Loongson-3A4000||"
@@ -3981,9 +3982,14 @@ if(BUILD_TESTING)
                 "-DGCC_FLAGS=-mabicalls -fPIC -G0 -ftls-model=initial-exec")
             string(APPEND abicalls_labels ";feature.interop")
         endif()
+        set(abicalls_r6 OFF)
+        if(abicalls_cpu STREQUAL "I6400")
+            set(abicalls_r6 ON)
+            string(APPEND abicalls_labels ";isa.mips64r6")
+        endif()
         add_test(NAME cross_mips_abicalls_n64_${abicalls_name} COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc>
-            -DLD=${abicalls_linker}
+            -DLD=${abicalls_linker} -DMIPS_RELEASE6=${abicalls_r6}
             -DSOURCE=${abicalls_dir}/abicalls_runtime.x
             ${abicalls_partner_args}
             -DSTARTUP=${abicalls_dir}/abicalls_n64_start.s
@@ -6175,6 +6181,19 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/release6.cmake")
     set_tests_properties(cross_mips_release6 PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.codegen;feature.floating;isa.mips32r6;isa.mips64r6;isa.i6400;isa.i6500;isa.p6600;isa.mips32r2;isa.mips64r2;isa.vr4300;isa.mips4;endian.big;endian.little;opt.O0;opt.O2")
+    foreach(pcrel_case "o32|OFF|mips32r6" "n64|ON|mips64r6")
+        string(REPLACE "|" ";" pcrel_fields "${pcrel_case}")
+        list(GET pcrel_fields 0 pcrel_abi)
+        list(GET pcrel_fields 1 pcrel_wide)
+        list(GET pcrel_fields 2 pcrel_isa)
+        add_test(NAME cross_mips_pcrel_${pcrel_abi} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+            -DROOT=${CMAKE_SOURCE_DIR} -DWIDE=${pcrel_wide}
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-pcrel-${pcrel_abi}
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/pcrel.cmake")
+        set_tests_properties(cross_mips_pcrel_${pcrel_abi} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.codegen;feature.linker;profile.${pcrel_abi};isa.${pcrel_isa};endian.big;opt.Os")
+    endforeach()
     # The Release 6 results under QEMU's Release 6 CPUs, whose startups
     # MIPS_RELEASE6 assembles at the Release 6 level: o32 on MIPS32R6 and
     # MIPS64R6 CPUs in both byte orders, also as FPXX code, and n64, and

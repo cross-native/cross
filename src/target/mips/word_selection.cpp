@@ -10,7 +10,7 @@
 namespace cross::mips::detail {
 
 enum class DataForm {
-    Result, Inputs, InPlace, ToFpr, Load, Store, EncodedResult, EncodedInPlace, Divide, HiloDivide, Fcc,
+    Result, Inputs, InPlace, ToFpr, Load, PcLoad, Store, EncodedResult, EncodedInPlace, Divide, HiloDivide, Fcc,
 };
 
 static DataForm data_form(Opcode opcode) {
@@ -61,7 +61,7 @@ std::string_view mips_relocation_name(machine::TargetRelocationId id) {
     static constexpr std::string_view names[] = {
         "", "jump26", "hi", "lo", "highest", "higher", "call16", "got",
         "got_page", "got_ofst", "hi(%neg(%gp_rel))", "lo(%neg(%gp_rel))",
-        "gp_rel", "got_disp", "gottprel", "tprel_hi", "tprel_lo",
+        "gp_rel", "got_disp", "gottprel", "tprel_hi", "tprel_lo", "pcrel_hi", "pcrel_lo",
     };
     return names[id.value];
 }
@@ -82,10 +82,11 @@ public:
     using BlockLabel = std::function<std::string(machine::BlockId)>;
 
     DataWordSelector(const machine::Function& function, const Subtarget& subtarget, const hir::Module& hir,
-                     const CompilerOptions& options, ResolveFrame resolve, BlockLabel block_label,
-                     Diagnostics& diagnostics)
+                     const CompilerOptions& options, machine::PhysicalRegisterId got_base,
+                     ResolveFrame resolve, BlockLabel block_label, Diagnostics& diagnostics)
         : function_(function), subtarget_(subtarget), diagnostics_(diagnostics), hir_(hir), options_(options),
-          pic_(pic_model(subtarget, options)), frame_address_(std::move(resolve)), block_label_(std::move(block_label)) {}
+          pic_(pic_model(subtarget, options)), got_base_(got_base),
+          frame_address_(std::move(resolve)), block_label_(std::move(block_label)) {}
 
     bool select(const I& value, Words& words) {
         words_ = &words;
@@ -164,6 +165,11 @@ public:
             access(def(), def().mode.bits, true, false,
                    {use(), 0, machine::LiteralPoolOperand{
                        std::get<machine::ImmediateOperand>(value.operands.front()), relocation_id(reloc), offset, machine::LiteralPoolKind::Floating}});
+        } else if (op == O::FloadPoolPc) {
+            const auto ref = machine::LiteralPoolOperand{
+                std::get<machine::ImmediateOperand>(value.operands.front()), {}, 0,
+                machine::LiteralPoolKind::Floating};
+            access(def(), def().mode.bits, true, false, pcrel_base(address_reg(1), ref));
         } else if (op == O::GlobalAddress || op == O::LabelAddress || (op >= O::GlobalLoadSigned && op <= O::FglobalStore)) {
             global(op);
         } else if (op == O::IndexedAddress || (op >= O::IndexedLoadSigned && op <= O::FindexedLoad)) {
@@ -179,7 +185,15 @@ public:
             patch();
         } else if (op == O::Constant) {
             constant();
-        } else if (op == O::GlobalHigh || (op >= O::LuiHi && op <= O::LoadGotDisp)) {
+        } else if (op == O::ThreadPointer) {
+            copy(def(), read_thread_pointer());
+        } else if (op == O::TlsAddress) {
+            const auto at = address_reg(1);
+            const auto symbol = std::get<machine::SymbolOperand>(value.operands.front());
+            reference(word(O::DataLui, {at}), relocated(symbol, MipsRelocation::TpRelHi));
+            word(add_address(), {def(), use(), at});
+        } else if (op == O::GlobalHigh || op == O::LoadGotTpRel ||
+                   (op >= O::LuiHi && op <= O::LoadGotDisp)) {
             relocation_word(op);
         } else if (op == O::ScaledAdd || op == O::AlignBytes) {
             const bool d = wide(def());
@@ -265,7 +279,7 @@ private:
         w.location = value_->location;
         w.inline_site = value_->inline_site;
         const auto form = data_form(op);
-        w.may_load = form == DataForm::Load;
+        w.may_load = form == DataForm::Load || form == DataForm::PcLoad;
         w.may_store = form == DataForm::Store;
         for (const auto& field : fields) {
             const auto index = w.operands.size();
@@ -501,6 +515,7 @@ private:
     }
 
     R address_reg(unsigned id) const { return reg(id, {static_cast<std::uint16_t>(hir_.address_bits)}); }
+    R got_base() const { return address_reg(got_base_.value); }
     bool wide_address() const { return hir_.address_bits > 32; }
     O add_address() const { return wide_address() ? O::DataDaddu : O::DataAddu; }
     O add_offset() const { return wide_address() ? O::DataDaddiu : O::DataAddiu; }
@@ -616,25 +631,72 @@ private:
         const auto reloc = wide_address() ? (local ? MipsRelocation::GotPage : MipsRelocation::GotDisp) :
                                            MipsRelocation::Got;
         memory_word(wide_address() ? O::DataLd : O::DataLw, result,
-                    {address_reg(28), 0, with_relocation(std::move(ref), reloc)});
+                    {got_base(), 0, with_relocation(std::move(ref), reloc)});
         if (!local) return external_addend(result, addend);
         return {result, 0, with_relocation(std::move(original),
                                            wide_address() ? MipsRelocation::GotOfst : MipsRelocation::Lo)};
     }
 
+    R read_thread_pointer() {
+        const auto tp = address_reg(3);
+        const bool emulated = !feature(Feature::Mips32r2) && !feature(Feature::Mips64r2);
+        word(emulated ? O::DataEmulatedRdhwr : O::DataRdhwr, {tp, 29});
+        return tp;
+    }
+
     Address tls(R result, machine::SymbolOperand symbol, const hir::Object& object) {
-        const auto at = address_reg(1), tp = address_reg(3);
+        const auto at = address_reg(1);
         const bool initial = initial_exec(pic_, options_, object);
         const auto addend = symbol.addend;
         if (initial) {
             symbol.addend = 0;
             memory_word(wide_address() ? O::DataLd : O::DataLw, at,
-                        {address_reg(28), 0, relocated(symbol, MipsRelocation::GotTpRel)});
+                        {got_base(), 0, relocated(symbol, MipsRelocation::GotTpRel)});
         } else reference(word(O::DataLui, {at}), relocated(symbol, MipsRelocation::TpRelHi));
-        const bool emulated = !feature(Feature::Mips32r2) && !feature(Feature::Mips64r2);
-        word(emulated ? O::DataEmulatedRdhwr : O::DataRdhwr, {tp, 29});
+        const auto tp = read_thread_pointer();
         word(add_address(), {result, tp, at});
         return initial ? external_addend(result, addend) : Address{result, 0, relocated(symbol, MipsRelocation::TpRelLo)};
+    }
+
+    Address pcrel_base(R base, Reference ref) {
+        reference(word(O::DataAuipc, {base}), with_relocation(ref, MipsRelocation::PcHi));
+        // The low relocation is relative to its own word, 4 bytes later.
+        std::visit([](auto& symbol) { symbol.addend += 4; }, ref);
+        return {base, 0, with_relocation(std::move(ref), MipsRelocation::PcLo)};
+    }
+
+    void pcrel_global(O op, R base, machine::SymbolOperand symbol, const hir::Object& object) {
+        const auto alignment = std::max<std::uint64_t>(object.minimum_alignment,
+            hir::natural_alignment(hir_, object.type, subtarget_.target()).value_or(1));
+        const auto aligned = [&](unsigned bytes) {
+            return alignment >= bytes && symbol.addend % bytes == 0;
+        };
+        if (op == O::GlobalAddress) {
+            if (wide_address() && aligned(65536)) {
+                // ALUIPC clears the lower half of the result. Bias the
+                // rounded high relocation to select the target's 64 KiB page.
+                symbol.addend += 32767;
+                reference(word(O::DataAluipc, {base}), relocated(symbol, MipsRelocation::PcHi));
+            } else if (aligned(4)) {
+                reference(word(O::DataAddiupc, {base}), symbol);
+            } else {
+                add(base, pcrel_base(base, symbol));
+            }
+            return;
+        }
+        const bool load = op >= O::GlobalLoadSigned && op <= O::GlobalLoadZeroWord;
+        const auto data = load ? def() : use();
+        const auto bits = data.mode.bits;
+        if (op == O::GlobalLoadZeroWord) {
+            if (aligned(4)) reference(word(O::DataLwupc, {data}), symbol);
+            else memory_word(O::DataLwu, data, pcrel_base(base, symbol));
+        } else if (load && !fp(data) && bits == 64 && aligned(8) && feature(Feature::Mips64r6)) {
+            reference(word(O::DataLdpc, {data}), symbol);
+        } else if (load && !fp(data) && bits == 32 && aligned(4)) {
+            reference(word(O::DataLwpc, {data}), symbol);
+        } else {
+            access(data, bits, load, op == O::GlobalLoadSigned, pcrel_base(base, symbol));
+        }
     }
 
     void global(O op) {
@@ -650,7 +712,10 @@ private:
         if (data_base && (!object || address_only))
             address = {address_reg(gpr_id(data_base->base)->value), 0, relocated(*symbol, MipsRelocation::GpRel)};
         else if (object) address = tls(result, *symbol, *object);
-        else if (symbol ? got_symbol(pic_, hir_, *symbol) : pic_ == PicModel::Pic)
+        else if (const auto* nearby = symbol ? pcrel_object(subtarget_, options_, hir_, *symbol) : nullptr) {
+            pcrel_global(op, result, *symbol, *nearby);
+            return;
+        } else if (symbol ? got_symbol(pic_, hir_, *symbol) : pic_ == PicModel::Pic)
             address = got(result, referenced_symbol(expr), !symbol || local_symbol(hir_, *symbol));
         else materialize_absolute(result, referenced_symbol(expr));
 
@@ -708,7 +773,8 @@ private:
                 const auto table = sym->jump_table;
                 const bool based = table && *table < function_.jump_tables.size() && pic_ != PicModel::Pic &&
                     !large_model() && jump_table_data_base(options_, function_.jump_tables[*table].entries.size() * 4U);
-                address.reference = relocated(*sym, based ? MipsRelocation::GpRel : MipsRelocation::Lo);
+                address.reference = sym->relocation.value ? *sym :
+                    relocated(*sym, based ? MipsRelocation::GpRel : MipsRelocation::Lo);
             }
         }
         if (op == O::PointerOffset) {
@@ -753,6 +819,11 @@ private:
             return;
         }
         const machine::LiteralPoolOperand pool{imm, relocation_id(MipsRelocation::Lo)};
+        if (options_.code_model == CodeModel::Tiny && feature(Feature::Mips64r6) &&
+            !literal_data_base(options_)) {
+            reference(word(O::DataLdpc, {dst}), with_relocation(pool, MipsRelocation::Unspecified));
+            return;
+        }
         Address address{temp, 0, pool};
         if (const auto* base = literal_data_base(options_)) {
             address.base = address_reg(gpr_id(base->base)->value);
@@ -773,10 +844,12 @@ private:
         const auto dst = def();
         if (op == O::LuiHi || op == O::GlobalHigh || op == O::LuiHighest) {
             reference(word(O::DataLui, {dst}), with_relocation(expr, op == O::LuiHighest ? MipsRelocation::Highest : MipsRelocation::Hi));
-        } else if (op == O::LoadGot || op == O::LoadGotPage || op == O::LoadGotDisp) {
-            const auto reloc = op == O::LoadGot ? MipsRelocation::Got : op == O::LoadGotPage ?
-                MipsRelocation::GotPage : MipsRelocation::GotDisp;
-            memory_word(op == O::LoadGot ? O::DataLw : O::DataLd, dst, {use(), 0, with_relocation(expr, reloc)});
+        } else if (op == O::LoadGot || op == O::LoadGotPage || op == O::LoadGotDisp || op == O::LoadGotTpRel) {
+            const auto reloc = op == O::LoadGot ? MipsRelocation::Got :
+                op == O::LoadGotPage ? MipsRelocation::GotPage :
+                op == O::LoadGotTpRel ? MipsRelocation::GotTpRel : MipsRelocation::GotDisp;
+            memory_word(wide_address() ? O::DataLd : O::DataLw, dst,
+                        {got_base(), 0, with_relocation(expr, reloc)});
         } else {
             const auto reloc = op == O::AddLo ? MipsRelocation::Lo : op == O::AddHi ? MipsRelocation::Hi :
                 op == O::AddHigher ? MipsRelocation::Higher : MipsRelocation::GotOfst;
@@ -951,6 +1024,7 @@ private:
     const hir::Module& hir_;
     const CompilerOptions& options_;
     PicModel pic_;
+    machine::PhysicalRegisterId got_base_;
     ResolveFrame frame_address_;
     BlockLabel block_label_;
     const I* value_{};
@@ -968,7 +1042,7 @@ void FunctionPlanner::select_data_words(const machine::Function& function,
         return {base, std::int64_t{slot_offset(function, slot.slot, value.location)} + slot.offset};
     };
     const auto label = [&](machine::BlockId block) { return block_label(function, block); };
-    DataWordSelector selector(function, subtarget_, hir_, options_, frame_address, label, diagnostics_);
+    DataWordSelector selector(function, subtarget_, hir_, options_, plan_.got_base, frame_address, label, diagnostics_);
     const bool active = plan_.frame_active;
     std::vector<machine::Instruction> words;
     const auto select = [&](const machine::Instruction& insn) {
@@ -1059,7 +1133,7 @@ bool FunctionPlanner::issue_data_words(const machine::Function& function, const 
             }
             if (relocation.value) {
                 field = "%" + std::string(mips_relocation_name(relocation)) + "(" + field + ")";
-            } else if (pool) {
+            } else if (pool && form != DataForm::PcLoad) {
                 field = std::to_string(pool->addend);
             }
             switch (static_cast<MipsRelocation>(relocation.value)) {
@@ -1070,7 +1144,7 @@ bool FunctionPlanner::issue_data_words(const machine::Function& function, const 
                 default: break;
             }
         }
-        if (memory_access) {
+        if (memory_access && form != DataForm::PcLoad) {
             if (!symbol && !pool) field = std::to_string(immediate_at(2));
             instruction(word, mnemonic, register_at(0) + "," + field + "(" + register_at(1) + ")",
                         op == Opcode::DataLwc1Pair);

@@ -471,12 +471,12 @@ std::vector<OptionDefinition> target_options() {
          OptionImplementation::Implemented,
          "instruction-compatible MIPS CPU or ISA"},
         {"m.cmodel", {}, OptionValueKind::Enumeration,
-         std::string("small"), {"small", "large"},
+         std::string("small"), {"small", "large", "tiny"},
          0, 0, OptionCategory::Target, false,
          OptionImplementation::Implemented,
          "MIPS symbol addressability model: small keeps sign-extended "
          "32-bit symbol addresses, large materializes complete 64-bit "
-         "addresses and calls through a register"},
+         "addresses and calls through a register, tiny assumes Release 6 data is within PC-relative reach"},
         {"m.tune", {}, OptionValueKind::Text, std::string("generic"), {},
          0, 0, OptionCategory::Target, true,
          OptionImplementation::Implemented,

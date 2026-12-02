@@ -702,6 +702,7 @@ the costs in effect. A CPU enables the features it implies, and
 | `-munaligned-access` | Access misaligned data, such as the members of `[[packed]]` records, with ordinary loads and stores, which the system must accept, as Release 6 systems do; otherwise use merge pairs where available and byte accesses for smaller transfers. Floating values use a GPR-to-FPR transfer when the CPU supports the required width. Release 6 CPUs enable this option. |
 | `-mbranch-likely`, `-mcond-move`, `-mrotate` | Allow branch-likely, conditional-move, and rotate instructions; Release 6 has neither of the first two. |
 | `-mcmodel=large` | Materialize full 64-bit addresses and call through registers. |
+| `-mcmodel=tiny` | On Release 6, allow PC-relative loads of literals and non-preemptible data defined in the compilation group. Place these within signed 1 MiB of the referring instructions, with natural alignment. For LDPC, the instruction address rounds down to an eight-byte boundary before adding the displacement. |
 | `-mlong-calls` | Call every function through a register (`lui`, `addiu`, `jalr`), so callers and callees need not lie in the same 256 MB region that `jal` reaches. |
 | `-mabicalls` | SVR4 abicalls code, described below; `-fpic`, `-fPIC`, `-fpie`, and `-fPIE` imply it. |
 | `-mno-shared` | With `-mabicalls` and 32-bit addresses, code for an executable, which reaches the symbols the group defines without the GOT. |
@@ -835,15 +836,24 @@ other `-mabicalls` code. A call may change `$gp` when the callee's ABI lists
 it in `call_clobbers` or, in `-mabicalls` code, in `pic_call_clobbers`
 ([models.md](models.md#entry-properties)). `o32` lists it in
 `pic_call_clobbers`, so callers keep their `$gp` in the frame and reload it
-after a call;
-`n64` preserves it, so a function that sets up `$gp` saves its caller's first;
-`x32` and `x64` let calls change it. With `-mabicalls`, a function that
+after a call.
+`n64` preserves `$gp`. A function with a free `$t9` can hold the GOT pointer
+there if its calls neither need the pointer nor precede a use of it. A
+function that uses `$gp` saves the caller's value. The `x32` and `x64` ABIs
+let calls change it. With `-mabicalls`, a function that
 needs `$gp` under an ABI that preserves `$gp` with 32-bit addresses, an
 interface that passes a value in `$t9`, a naked function that would reach the
 GOT, a `-mdata-bases` entry that uses `$gp`, and an ABI whose objects carry
 the EABI tag are errors.
 
-Thread-local objects go to `.tdata` and `.tbss`. Code reads the thread
+Optimized code can reuse a relocated GOT entry and move invariant GOT reads
+out of loops when registers are available. Every `%call16` call loads its
+entry independently because the loader can update it on first use. A
+`jalr $t9` to a known symbol carries an `R_MIPS_JALR` hint.
+
+Thread-local objects go to `.tdata` and `.tbss`. Optimized abicalls code can
+reuse the thread pointer across accesses while its register remains live.
+Code reads the thread
 pointer with `rdhwr $3,$29` (hardware register 29, UserLocal), which Release
 2 CPUs execute when the system allows it; earlier CPUs, such as the VR4300,
 trap on it, and the system must emulate it, as Linux does. For them the

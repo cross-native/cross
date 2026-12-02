@@ -63,6 +63,32 @@ other:
 [[noinline]] static u64 wide_tls(u32 round) { return tls_wide + (u64)round; }
 [[noinline]] static u32* tls_address(u32 round) { return &tls_table[round & 3u32]; }
 
+global volatile u32 pic_loop_cell = 19u32;
+[[thread_local, tls_model("initial-exec")]] global volatile u32 pic_tls_first = 23u32;
+[[thread_local, tls_model("local-exec")]] global volatile u32 pic_tls_second = 31u32;
+
+[[noinline]] global u32 pic_loop(u32 count) {
+    u32 sum = 0u32;
+    for (u32 i = 0u32; i < count; i++) {
+        sum += pic_loop_cell;
+        sum += pic_loop_cell;
+    }
+    return sum;
+}
+
+[[noinline]] global u32 pic_tls_pair() {
+    return pic_tls_first + pic_tls_second;
+}
+
+[[noinline]] global u32 pic_indirect(u32 (*callee)(u32 x), u32 x) {
+    return callee(pic_loop_cell + x);
+}
+
+[[noinline]] global u32 pic_call_twice(u32 x) {
+    const u32 first = scramble_gp(x);
+    return first + scramble_gp(x + 1u32);
+}
+
 global u32 runtime_check(u32 round) {
     u32 ok = 1u32;
     hidden_table[round] = round + 1u32;
@@ -105,5 +131,9 @@ global u32 runtime_check(u32 round) {
     }
     tls_bytes[round] = (u8)(round + 7u32);
     if (tls_bytes[0] != 7u8 || tls_bytes[round] != (u8)(round + 7u32)) ok = 0u32;
+    if (pic_loop(round + 1u32) != 38u32 * (round + 1u32)) ok = 0u32;
+    if (pic_tls_pair() != 54u32) ok = 0u32;
+    if (pic_indirect(square, round) != (19u32 + round) * (19u32 + round)) ok = 0u32;
+    if (pic_call_twice(round) != 2u32 * round + 1u32) ok = 0u32;
     return ok;
 }

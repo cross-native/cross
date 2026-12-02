@@ -303,11 +303,13 @@ bool FunctionPlanner::reads_gp(const machine::Function& function, const machine:
     case Opcode::LoadGot:
     case Opcode::LoadGotPage:
     case Opcode::LoadGotDisp:
+    case Opcode::LoadGotTpRel:
         return true;
     case Opcode::GlobalAddress:
     case Opcode::GlobalLoadSigned:
     case Opcode::GlobalLoadUnsigned:
     case Opcode::FglobalLoad:
+    case Opcode::GlobalLoadZeroWord:
     case Opcode::GlobalStore:
     case Opcode::FglobalStore:
     case Opcode::AggregateLoad:
@@ -317,14 +319,18 @@ bool FunctionPlanner::reads_gp(const machine::Function& function, const machine:
         if (const auto* object = thread_local_object(hir_, *symbol)) {
             return initial_exec(pic_, options_, *object);
         }
-        return got_symbol(pic_, hir_, *symbol);
+        return got_symbol(pic_, hir_, *symbol) &&
+            (!pcrel_object(subtarget_, options_, hir_, *symbol) ||
+             decode_opcode(value.opcode) == Opcode::AggregateLoad ||
+             decode_opcode(value.opcode) == Opcode::AggregateStore);
     }
     case Opcode::LabelAddress:
     case Opcode::Patch:
         return pic_ == PicModel::Pic;
     case Opcode::Constant:
     case Opcode::Fconstant:
-        return pic_ == PicModel::Pic && loads_literal(function, value);
+        return pic_ == PicModel::Pic && options_.code_model != CodeModel::Tiny &&
+            loads_literal(function, value);
     default:
         return false;
     }
@@ -336,16 +342,21 @@ bool FunctionPlanner::reads_gp(const machine::Function& function, const machine:
 void FunctionPlanner::analyze_gp(const machine::Function& function) {
     plan_.gp_setup = plan_.gp_after_prologue = plan_.gp_used = false;
     plan_.gp_reloads.clear();
+    plan_.got_base = {28};
     if (pic_ == PicModel::None) return;
     std::unordered_map<std::uint32_t, bool> live_in;
+    bool got_live_after_call = false;
     const auto scan = [&](const machine::Block& block, bool record) {
         bool live = false;
         for (const auto successor : block.successors) live = live || live_in[successor.value];
         for (auto item = block.instructions.rbegin(); item != block.instructions.rend();
              ++item) {
-            if (item->kind == machine::InstructionKind::Call && call_clobbers_gp(*item)) {
-                if (live && record) plan_.gp_reloads.insert(&*item);
-                live = false;
+            if (item->kind == machine::InstructionKind::Call) {
+                if (live && record) got_live_after_call = true;
+                if (call_clobbers_gp(*item)) {
+                    if (live && record) plan_.gp_reloads.insert(&*item);
+                    live = false;
+                }
             }
             if (reads_gp(function, *item)) {
                 live = true;
@@ -376,6 +387,41 @@ void FunctionPlanner::analyze_gp(const machine::Function& function) {
     // A function whose ABI preserves $gp saves the incoming value first.
     plan_.gp_after_prologue = plan_.gp_setup && plan_.active_signature &&
                          !abi_clobbers(*plan_.active_signature->abi, "gp", true);
+    if (plan_.gp_after_prologue && !got_live_after_call && use_t9_got_base(function)) {
+        plan_.got_base = {25};
+        plan_.gp_after_prologue = false;
+    }
+}
+
+// The incoming function address in $t9 can become the GOT base until a
+// call replaces it, if allocation and the register interface leave it free.
+bool FunctionPlanner::use_t9_got_base(const machine::Function& function) const {
+    const machine::PhysicalRegisterId t9{25};
+    const auto& signature = *plan_.active_signature;
+    if (!wide_addresses_ || function.needs_branch_base || !function.jump_tables.empty() ||
+        hir_.function(function.source).naked ||
+        !abi_clobbers(*signature.abi, "t9", true) ||
+        layout_uses_register(signature.layout, "t9") ||
+        std::ranges::any_of(options_.data_bases, [](const auto& base) { return base.base == "t9"; }) ||
+        std::ranges::find(function.virtual_register_assignments, t9) != function.virtual_register_assignments.end())
+        return false;
+    for (std::uint32_t id = 0; id < function.virtual_register_homes.size(); ++id)
+        if (machine::home_register(function, id) == t9) return false;
+    for (const auto& block : function.blocks) {
+        for (const auto& value : block.instructions) {
+            if (value.kind == machine::InstructionKind::Call) {
+                if (got_call(value)) return false;
+                continue;
+            }
+            if (decode_opcode(value.opcode) == Opcode::Machine) return false;
+            for (const auto* registers : {&value.uses, &value.defs, &value.clobbers}) {
+                if (std::ranges::any_of(*registers, [t9](const auto& reg) {
+                        return reg.kind == machine::RegisterKind::Physical && reg.id == t9.value;
+                    })) return false;
+            }
+        }
+    }
+    return true;
 }
 
 // The frame homes of $gp: the incoming value, which the prologue saves
@@ -452,7 +498,7 @@ void FunctionPlanner::select_gp_entry(machine::Function& function) {
     if (!plan_.gp_setup || !function.frame.program) return;
     using enum MipsRelocation;
     using enum Opcode;
-    const auto gp = control_register("gp");
+    const auto gp = control_register(gpr_name(plan_.got_base));
     const auto t9 = control_register("t9");
     auto& frame = *function.frame.program;
     auto& setup = plan_.gp_after_prologue ? frame.after_prologue : frame.before_prologue;
@@ -466,8 +512,9 @@ void FunctionPlanner::select_gp_entry(machine::Function& function) {
     } else {
         machine::SymbolOperand base;
         base.name = function.symbol;
-        setup.push_back(control_word(LateLui, {gp}, {}, relocated(base, GpRelNegHi)));
-        setup.push_back(control_word(LateDaddu, {gp}, {gp, t9}));
+        const auto high = gp == t9 ? control_register("at") : gp;
+        setup.push_back(control_word(LateLui, {high}, {}, relocated(base, GpRelNegHi)));
+        setup.push_back(control_word(LateDaddu, {gp}, {high, t9}));
         setup.push_back(control_word(LateDaddiu, {gp}, {gp}, relocated(base, GpRelNegLo)));
     }
     if (!plan_.gp_reloads.empty()) {
@@ -1349,7 +1396,8 @@ void FunctionPlanner::append_jump_address(std::vector<machine::Instruction>& cod
         code.push_back(control_word(op, {reg}, std::move(inputs), relocated(destination, relocation)));
     };
     if (got) {
-        field(wide_addresses_ ? LateLd : LateLw, {control_register("gp")}, wide_addresses_ ? GotPage : Got);
+        field(wide_addresses_ ? LateLd : LateLw, {control_register(gpr_name(plan_.got_base))},
+              wide_addresses_ ? GotPage : Got);
         field(address_adjustment(), {reg}, wide_addresses_ ? GotOfst : Lo);
         return;
     }
@@ -1456,7 +1504,8 @@ void FunctionPlanner::select_calls(machine::Function& function) {
                 if (through_t9 && target != t9) emit(LateMove, {t9}, {target});
                 emit(tail ? LateJr : LateJalr, link, {through_t9 ? t9 : target});
             } else if (through_t9) {
-                emit(tail ? LateJr : LateJalr, link, {t9});
+                if (tail) emit(LateJr, link, {t9});
+                else emit(LateJalr, link, {t9}, *symbol);
             } else if (far_calls()) {
                 append_jump_address(code, at, *symbol, false);
                 emit(tail ? LateJr : LateJalr, link, {at});

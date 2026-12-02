@@ -337,9 +337,11 @@ public:
                 diagnostics.command_error(
                     "the large code model applies only to 64-bit address MIPS ABIs such as n64");
             }
+        } else if (options.code_model == CodeModel::Tiny) {
+            if (!release6(subtarget))
+                diagnostics.command_error("the MIPS tiny code model needs Release 6 PC-relative instructions");
         } else if (options.code_model != CodeModel::Small) {
-            diagnostics.command_error(
-                "MIPS supports only the small and large absolute code models");
+            diagnostics.command_error("MIPS supports the small, large, and tiny code models");
         }
         if (subtarget.has_feature(Feature::Mips16) ||
             subtarget.has_feature(Feature::MicroMips)) {

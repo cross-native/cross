@@ -198,6 +198,8 @@ static void print_word(std::ostream& out, const IssuedInstruction& word, bool nu
         out << '\n';
         return;
     }
+    if (!word.jalr_hint.empty())
+        out << "\t.reloc\t.,R_MIPS_JALR," << word.jalr_hint << '\n';
     // GNU as accepts a symbol through LAPC, the ADDIUPC assembly alias.
     out << '\t' << (opcode == "addiupc" && !word.targets.empty() ? "lapc" : opcode);
     if (!operands.empty()) {

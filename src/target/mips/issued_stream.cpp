@@ -105,7 +105,8 @@ bool FunctionPlanner::memory_load(std::string_view opcode) {
     return opcode == "lb" || opcode == "lbu" || opcode == "lh" ||
            opcode == "lhu" || opcode == "lw" || opcode == "lwu" ||
            opcode == "ld" || opcode == "lwc1" || opcode == "ldc1" ||
-           opcode == "ll" || opcode == "lld";
+           opcode == "ll" || opcode == "lld" ||
+           opcode == "lwpc" || opcode == "lwupc" || opcode == "ldpc";
 }
 
 std::optional<std::string> FunctionPlanner::register_operand(
@@ -676,6 +677,10 @@ void FunctionPlanner::instruction(const machine::Instruction& selected, std::str
     auto word = issued_word(opcode, operands);
     if (word.mnemonic.empty()) return;
     word.encoding = encoding;
+    if (selected.opcode == Opcode::LateJalr && !selected.operands.empty()) {
+        if (const auto* symbol = std::get_if<machine::SymbolOperand>(&selected.operands.back()))
+            word.jalr_hint = symbol_expression(*symbol);
+    }
     word.effects = word_effects(selected, opcode, defer_load_delay);
     if (word.form && audit_writes_) {
         const auto has_feature = [&](const std::string& name) { return subtarget_.has_feature(name); };
@@ -850,6 +855,8 @@ void FunctionPlanner::emit_frame_unwind(const machine::Instruction& word) {
 std::string FunctionPlanner::control_operands(const machine::Instruction& word) {
     std::string operands;
     for (const auto& operand : word.operands) {
+        if (word.opcode == Opcode::LateJalr && std::holds_alternative<machine::SymbolOperand>(operand))
+            continue;
         if (!operands.empty()) operands += ',';
         if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand)) {
             const auto id = machine::PhysicalRegisterId{reg->value.id};

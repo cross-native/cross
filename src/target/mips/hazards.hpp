@@ -100,6 +100,7 @@ struct IssuedInstruction {
     std::string operands;
     std::vector<std::size_t> field_ends;
     std::vector<std::string> targets;
+    std::string jalr_hint;
     std::optional<std::uint32_t> encoding;
     WordEffects effects;
     std::streamoff directive_offset{};

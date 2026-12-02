@@ -99,22 +99,64 @@ function(variant name gnu_options)
 endfunction()
 
 set(static "__cross_static_[0-9]+_")
+function(body name output)
+    string(FIND "${assembly}" "\n${name}:\n" start)
+    if(start LESS 0)
+        message(FATAL_ERROR "missing function ${name}")
+    endif()
+    string(SUBSTRING "${assembly}" ${start} -1 rest)
+    string(FIND "${rest}" "\n.end ${name}\n" end)
+    if(end LESS 0)
+        message(FATAL_ERROR "missing end of function ${name}")
+    endif()
+    string(SUBSTRING "${rest}" 0 ${end} text)
+    set(${output} "${text}" PARENT_SCOPE)
+endfunction()
+
+function(count_matches label text pattern expected)
+    string(REGEX MATCHALL "${pattern}" matches "${text}")
+    list(LENGTH matches count)
+    if(NOT count EQUAL expected)
+        message(FATAL_ERROR "${label}: expected ${expected} matches of ${pattern}, found ${count}\n${text}")
+    endif()
+endfunction()
+
+function(check_reuse abi)
+    body(pic_loop loop)
+    body(pic_tls_pair tls)
+    body(pic_call_twice calls)
+    body(pic_indirect indirect)
+    count_matches(${abi}-loop "${loop}" "%got(_disp)?\\(pic_loop_cell\\)" 1)
+    count_matches(${abi}-tls "${tls}" "\trdhwr\t" 1)
+    count_matches(${abi}-lazy-binding "${calls}" "%call16\\(scramble_gp\\)" 2)
+    count_matches(${abi}-call-hint "${calls}" "R_MIPS_JALR,scramble_gp" 2)
+    reject(${abi}-indirect "${indirect}" "R_MIPS_JALR")
+    expect(${abi}-loop-preheader "${loop}" "%got(_disp)?\\(pic_loop_cell\\)[^\n]*\n[^:]*\tbeq")
+    if(abi STREQUAL "n64")
+        expect(n64-volatile-got "${loop}" "%got_disp\\(pic_loop_cell\\)\\(\\$25\\)")
+        expect(n64-indirect-got "${indirect}" "%got_disp\\(pic_loop_cell\\)\\(\\$25\\)")
+        reject(n64-volatile-got "${loop}" "\t(sd|ld)\t\\$28," "\tlui\t\\$28,")
+    endif()
+endfunction()
+
 variant(o32-pic "-EB -32 -march=vr4300" -target mips-unknown-elf -march=vr4300 -fPIC)
 expect(o32-pic "${assembly}"
     "^\\.abicalls\n\\.option pic2\n"
     "\tlui\t\\$gp,%hi\\(_gp_disp\\)\n\taddiu\t\\$gp,\\$gp,%lo\\(_gp_disp\\)\n\taddu\t\\$gp,\\$gp,\\$t9\n"
-    "\tlw\t\\$t9,%call16\\(scramble_gp\\)\\(\\$gp\\)\n\tjalr\t\\$t9\n[^\n]*\n\tlw\t\\$gp,[0-9]+\\(\\$sp\\)\n"
-    "\tlw\t\\$t9,%got\\(${static}square\\)\\(\\$gp\\)\n\taddiu\t\\$t9,\\$t9,%lo\\(${static}square\\)\n\tjalr\t\\$t9\n"
+    "\tlw\t\\$t9,%call16\\(scramble_gp\\)\\(\\$gp\\)\n(\t\\.reloc[^\n]*\n)?\tjalr\t\\$t9\n[^\n]*\n\tlw\t\\$gp,[0-9]+\\(\\$sp\\)\n"
+    "\tlw\t\\$t9,%got\\(${static}square\\)\\(\\$gp\\)\n\taddiu\t\\$t9,\\$t9,%lo\\(${static}square\\)\n(\t\\.reloc[^\n]*\n)?\tjalr\t\\$t9\n"
     "\tlw\t\\$[a-z0-9]+,%got\\(exported\\)\\(\\$gp\\)\n"
     "%got\\(${static}hidden\\)\\(\\$gp\\)\n\tlw\t\\$[a-z0-9]+,%lo\\(${static}hidden\\)"
     "\tlw\t\\$[a-z0-9]+,%got\\(twice\\)\\(\\$gp\\)\n"
     "%got\\(\\.Lcross\\.mips\\.[0-9_]+\\.bb\\.[0-9]+\\)\\(\\$gp\\)\n\taddiu"
-    "\tlw\t\\$at,%gottprel\\(tls_counter\\)\\(\\$gp\\)\n\\.set push\n\\.set mips32r2\n\trdhwr\t\\$v1,\\$29\n\\.set pop\n"
+    "%gottprel\\(tls_counter\\)" "\\.set push\n\\.set mips32r2\n\trdhwr\t\\$v1,\\$29\n\\.set pop\n"
     "%gottprel\\(partner_tls\\)" "%gottprel\\(${static}tls_bytes\\)"
     "\tlui\t\\$at,%tprel_hi\\(tls_table\\)\n" "%tprel_lo\\(tls_table\\)"
     "%gottprel\\(${static}tls_seed\\)"
     "\\.section \"\\.tdata\",\"awT\",@progbits" "\\.section \"\\.tbss\",\"awT\",@nobits")
 reject(o32-pic "${assembly}" "\\.option pic0" "\tjal\t" "%hi\\(exported\\)")
+
+check_reuse(o32)
 
 variant(o32-no-shared "-EL -32 -march=r3000" -target mipsel-unknown-elf -march=r3000 -mabicalls
         -mno-shared)
@@ -133,8 +175,10 @@ expect(n64-pic "${assembly}"
     "\tld\t\\$[0-9]+,%got_disp\\(exported\\)\\(\\$28\\)\n"
     "\tld\t\\$[0-9]+,%got_page\\(${static}hidden\\)\\(\\$28\\)\n"
     "%got_ofst\\(${static}hidden\\)"
-    "\tld\t\\$1,%gottprel\\(tls_counter\\)\\(\\$28\\)\n\\.set push\n\\.set mips32r2\n\trdhwr\t\\$3,\\$29\n"
+    "%gottprel\\(tls_counter\\)" "\\.set push\n\\.set mips32r2\n\trdhwr\t\\$3,\\$29\n\\.set pop\n"
     "\tlui\t\\$1,%tprel_hi\\(tls_table\\)\n")
+
+check_reuse(n64)
 
 variant(n64-no-shared "-EL -64 -march=mips64r2" -target mips64el-unknown-elf -march=mips64r2
         -mabi=n64 -mabicalls -mno-shared)
@@ -150,7 +194,7 @@ expect(o32-pie "${assembly}" "_gp_disp" "%call16\\(partner_add\\)")
 variant(x64-pic "-EB -64 -march=mips3" -target mips64-unknown-elf -march=mips3 -mabi=x64 -fPIC)
 expect(x64-pic "${assembly}"
     "\nruntime_check:\n[^\n]*\n\tlui\t\\$28,%hi\\(%neg\\(%gp_rel\\(runtime_check\\)\\)\\)\n"
-    "\tld\t\\$25,%call16\\(scramble_gp\\)\\(\\$28\\)\n\tjalr\t\\$25\n[^\n]*\n\tld\t\\$28,[0-9]+\\(\\$29\\)\n")
+    "\tld\t\\$25,%call16\\(scramble_gp\\)\\(\\$28\\)\n(\t\\.reloc[^\n]*\n)?\tjalr\t\\$25\n[^\n]*\n\tld\t\\$28,[0-9]+\\(\\$29\\)\n")
 
 # -mno-abicalls code is the default: absolute addresses, direct calls, and
 # local-exec accesses only.

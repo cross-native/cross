@@ -1434,6 +1434,20 @@ bool initial_exec(PicModel pic, const CompilerOptions& options, const hir::Objec
     return !(object.definition && object.linkage != Linkage::Global);
 }
 
+const hir::Object* pcrel_object(const Subtarget& subtarget, const CompilerOptions& options,
+                                const hir::Module& module, const machine::SymbolOperand& symbol) {
+    if (options.code_model != CodeModel::Tiny || !release6(subtarget) || !symbol.object)
+        return nullptr;
+    const auto& object = module.object(*symbol.object);
+    if (!object.definition || object.is_thread_local || object.weak || object.alias_target ||
+        object.weakref_target || object.fixed_address)
+        return nullptr;
+    if (pic_model(subtarget, options) == PicModel::Pic && !options.pie &&
+        object.linkage == Linkage::Global && object.visibility == hir::SymbolVisibility::Default)
+        return nullptr;
+    return &object;
+}
+
 // Only a definition with [[variadic(...)]] bindings stores incoming registers.
 bool binds_variadic_state(const hir::Function& entity) {
     return entity.variadic && !entity.variadic_bindings.empty();
@@ -13300,12 +13314,260 @@ private:
     // A symbol whose address is not %hi and %lo: one in the GOT, or a
     // thread-local one.
     bool absolute_unreachable(const machine::SymbolOperand& symbol) const {
-        return got_symbol(pic_, hir_, symbol) || thread_local_object(hir_, symbol);
+        return got_symbol(pic_, hir_, symbol) || thread_local_object(hir_, symbol) ||
+            pcrel_object(subtarget_, options_, hir_, symbol);
+    }
+
+    // These reads are invariant after relocation and for the lifetime of
+    // the thread. The physical GOT read and RDHWR are selected after
+    // allocation; calls keep their separate, potentially lazy CALL16 reads.
+    static bool pic_invariant(Opcode opcode) {
+        return opcode == Opcode::LoadGot || opcode == Opcode::LoadGotPage ||
+            opcode == Opcode::LoadGotDisp ||
+            opcode == Opcode::LoadGotTpRel || opcode == Opcode::ThreadPointer;
+    }
+
+    bool split_pic_addresses(machine::Function& function) {
+        if (pic_ == PicModel::None || naked_ || !options_.register_allocation ||
+            (!options_.machine_cse && !options_.move_loop_invariants)) return false;
+        bool changed = false;
+        const machine::IntegerMode mode{static_cast<std::uint16_t>(hir_.address_bits)};
+        const bool wide = mode.bits > 32;
+        // Hand-written instructions can change UserLocal directly.
+        const bool share_tls = std::none_of(function.blocks.begin(), function.blocks.end(),
+            [](const auto& block) {
+                return std::ranges::any_of(block.instructions,
+                    [](const auto& value) { return value.opcode == Opcode::Machine; });
+            });
+        for (auto& block : function.blocks) {
+            std::vector<machine::Instruction> rewritten;
+            rewritten.reserve(block.instructions.size());
+            for (auto& value : block.instructions) {
+                const auto opcode = decode_opcode(value.opcode);
+                const bool address = opcode == Opcode::GlobalAddress;
+                const bool load = opcode >= Opcode::GlobalLoadSigned && opcode <= Opcode::FglobalLoad;
+                const bool store = opcode == Opcode::GlobalStore || opcode == Opcode::FglobalStore;
+                const auto* sym = (address || load || store) && !value.operands.empty()
+                    ? std::get_if<machine::SymbolOperand>(&value.operands.front()) : nullptr;
+                if (!sym || sym->jump_table || object_data_base(hir_, options_, *sym) ||
+                    pcrel_object(subtarget_, options_, hir_, *sym)) {
+                    rewritten.push_back(std::move(value));
+                    continue;
+                }
+                const auto* tls = thread_local_object(hir_, *sym);
+                // TLS aggregates and other unsplit accesses still use their
+                // original selector, including its fixed thread-pointer read.
+                if (tls ? !share_tls : !got_symbol(pic_, hir_, *sym)) {
+                    rewritten.push_back(std::move(value));
+                    continue;
+                }
+
+                auto symbol = *sym;
+                const auto emit = [&](Opcode op, std::vector<machine::Operand> operands,
+                                      std::vector<machine::Register> uses = {}) {
+                    const auto reg = create_integer_temporary(function, mode, value.location, "pic.address");
+                    auto part = target_instruction(op, value.location);
+                    part.inline_site = value.inline_site;
+                    part.operands = std::move(operands);
+                    part.uses = std::move(uses);
+                    part.defs = {reg};
+                    rewritten.push_back(std::move(part));
+                    return reg;
+                };
+                using enum MipsRelocation;
+                machine::Register base;
+                std::optional<machine::Operand> displacement;
+                if (tls) {
+                    const auto tp = emit(Opcode::ThreadPointer, {});
+                    thread_pointer_clobber(rewritten.back(), symbol.object);
+                    if (initial_exec(pic_, options_, *tls)) {
+                        const auto offset = std::exchange(symbol.addend, 0);
+                        const auto entry = emit(Opcode::LoadGotTpRel, {symbol});
+                        base = emit(Opcode::Add, {register_operand(tp), register_operand(entry)}, {tp, entry});
+                        if (offset) displacement = immediate_operand(static_cast<std::uint64_t>(offset),
+                                                                     0, mode, true);
+                    } else {
+                        base = emit(Opcode::TlsAddress, {symbol, register_operand(tp)}, {tp});
+                        displacement = relocated(symbol, TpRelLo);
+                    }
+                    value.clobbers.clear();
+                } else if (local_symbol(hir_, symbol)) {
+                    // For REL, the matching LO16 carries the GOT16 addend.
+                    // Both references keep the original symbol and addend.
+                    base = emit(wide ? Opcode::LoadGotPage : Opcode::LoadGot, {symbol});
+                    displacement = relocated(symbol, wide ? GotOfst : Lo);
+                } else {
+                    const auto offset = std::exchange(symbol.addend, 0);
+                    base = emit(wide ? Opcode::LoadGotDisp : Opcode::LoadGot, {symbol});
+                    if (offset) displacement = immediate_operand(static_cast<std::uint64_t>(offset),
+                                                                 0, mode, true);
+                }
+                if (const auto* imm = displacement
+                        ? std::get_if<machine::ImmediateOperand>(&*displacement) : nullptr;
+                    imm && !std::in_range<std::int16_t>(static_cast<std::int64_t>(imm->value))) {
+                    const auto delta = emit(Opcode::Constant, {*imm});
+                    base = emit(Opcode::Add, {register_operand(base), register_operand(delta)}, {base, delta});
+                    displacement.reset();
+                }
+                if (address && !displacement) {
+                    rewritten.back().defs = value.defs;
+                } else {
+                    const auto source = store ? std::optional{value.uses.back()} : std::nullopt;
+                    if (source) {
+                        value.opcode = opcode == Opcode::GlobalStore ? Opcode::PointerStore : Opcode::FpointerStore;
+                        value.operands = {register_operand(base), register_operand(*source)};
+                        value.uses = {base, *source};
+                    } else {
+                        value.opcode = address ? Opcode::PointerOffset :
+                            opcode == Opcode::GlobalLoadSigned ? Opcode::PointerLoadSigned :
+                            opcode == Opcode::GlobalLoadUnsigned ? Opcode::PointerLoadUnsigned : Opcode::FpointerLoad;
+                        value.operands = {register_operand(base)};
+                        value.uses = {base};
+                    }
+                    if (displacement) value.operands.push_back(std::move(*displacement));
+                    rewritten.push_back(std::move(value));
+                }
+                changed = true;
+            }
+            block.instructions = std::move(rewritten);
+        }
+        return changed;
+    }
+
+    bool reuse_pic_values(machine::Function& function) {
+        if (pic_ == PicModel::None || !options_.register_allocation || naked_)
+            return false;
+        const auto candidate = [](const machine::Instruction& value) {
+            return pic_invariant(decode_opcode(value.opcode)) && value.defs.size() == 1 &&
+                value.defs.front().kind == machine::RegisterKind::Virtual && value.uses.empty();
+        };
+        if (std::ranges::none_of(function.blocks, [&](const auto& block) {
+                return std::ranges::any_of(block.instructions, candidate);
+            })) return false;
+
+        const auto palette = allocatable_gprs(function);
+        // Leave room for fixed operands and scratch ranges added by allocation.
+        if (palette.size() <= 2) return false;
+        const auto capacity = palette.size() - 2;
+        const auto integer = [&](machine::Register reg) -> std::optional<std::size_t> {
+            if (reg.kind != machine::RegisterKind::Virtual ||
+                function.virtual_register_classes[reg.id] != machine::VirtualRegisterClass::Integer)
+                return std::nullopt;
+            return reg.id;
+        };
+        const auto live = native::compute_liveness(function, function.virtual_registers.size(),
+                                                   integer, phi_instruction);
+        const Dominance dominance(function.blocks.size(), function.entry.value,
+            [&](auto id) -> const auto& { return function.blocks[id].successors; },
+            [&](auto id) -> const auto& { return function.blocks[id].predecessors; });
+        const auto count = function.blocks.size();
+        std::vector<std::size_t> pressure(count);
+        for (const auto& block : function.blocks) {
+            native::walk_liveness(block, live.blocks[live.index(block.id)], integer, phi_instruction,
+                [&](std::size_t, const auto& before, const auto& after) {
+                    std::size_t input = 0, output = 0;
+                    before.each([&](std::size_t) { ++input; });
+                    after.each([&](std::size_t) { ++output; });
+                    auto& peak = pressure[block.id.value];
+                    peak = std::max({peak, input, output});
+                });
+        }
+
+        struct Available {
+            const machine::Instruction* value;
+            std::uint32_t block;
+        };
+        std::vector<std::vector<Available>> available(count);
+        std::vector<std::uint32_t> blocks{function.entry.value};
+        bool changed = false;
+        for (std::size_t index = 0; index < blocks.size(); ++index) {
+            const auto id = blocks[index];
+            auto& block = function.blocks[id];
+            auto& values = available[id];
+            const auto parent = dominance.immediate_dominator(id);
+            // A single-entry chain makes the full extension path explicit.
+            // Restart at joins, where availability alone says nothing about
+            // pressure on the other paths.
+            if (parent && block.predecessors.size() == 1 && block.predecessors.front().value == *parent)
+                values = available[*parent];
+            for (auto& value : block.instructions) {
+                if (!candidate(value)) continue;
+                const auto found = std::ranges::find_if(values, [&](const auto& old) {
+                    return old.value->opcode == value.opcode && old.value->operands == value.operands;
+                });
+                if (found != values.end()) {
+                    auto next = id;
+                    while (next != found->block && pressure[next] < capacity)
+                        next = function.blocks[next].predecessors.front().value;
+                    if (next == found->block && pressure[next] < capacity) {
+                        for (next = id; next != found->block; next = function.blocks[next].predecessors.front().value)
+                            ++pressure[next];
+                        ++pressure[found->block];
+                        const auto site = value.inline_site;
+                        value = copy_instruction(value.defs.front(), found->value->defs.front(), value.location);
+                        value.inline_site = site;
+                        value.opcode = Opcode::PicCopy;
+                        changed = true;
+                        continue;
+                    }
+                    *found = {&value, id};
+                } else {
+                    if (values.size() == palette.size()) values.erase(values.begin());
+                    values.push_back({&value, id});
+                }
+            }
+            const auto& children = dominance.children(id);
+            blocks.insert(blocks.end(), children.begin(), children.end());
+        }
+        if (changed) {
+            (void)native::propagate_virtual_register_copies(function,
+                [](const auto& value) { return value.opcode == Opcode::PicCopy; });
+        }
+        return changed;
+    }
+
+    // Word-valued GPR results stay sign-extended on MIPS64. LWUPC is
+    // for the distinct case of a load followed by a widening zero-extension.
+    bool fold_pcrel_word_extensions(machine::Function& function) const {
+        if (options_.code_model != CodeModel::Tiny || !subtarget_.has_feature(Feature::Mips64r6))
+            return false;
+        std::vector<unsigned> uses(function.virtual_registers.size());
+        for (const auto& block : function.blocks)
+            for (const auto& value : block.instructions)
+                for (const auto* registers : {&value.uses, &value.live_across_call})
+                    for (const auto reg : *registers)
+                        if (reg.kind == machine::RegisterKind::Virtual) ++uses[reg.id];
+
+        bool changed = false;
+        for (auto& block : function.blocks) {
+            auto& code = block.instructions;
+            for (std::size_t i = 1; i < code.size(); ++i) {
+                auto& load = code[i - 1];
+                const auto& extend = code[i];
+                if (load.opcode != Opcode::GlobalLoadUnsigned || load.defs.size() != 1 ||
+                    extend.opcode != Opcode::Zext || extend.defs.front().mode.bits != 64 ||
+                    extend.uses.front() != load.defs.front()) continue;
+                const auto word = load.defs.front();
+                const auto* symbol = std::get_if<machine::SymbolOperand>(&load.operands.front());
+                if (word.kind != machine::RegisterKind::Virtual || word.mode.bits != 32 ||
+                    uses[word.id] != 1 || !symbol || object_data_base(hir_, options_, *symbol) ||
+                    !pcrel_object(subtarget_, options_, hir_, *symbol)) continue;
+                load.opcode = Opcode::GlobalLoadZeroWord;
+                load.defs = extend.defs;
+                load.result_extension = extend.result_extension;
+                load.result_composition = extend.result_composition;
+                code.erase(code.begin() + static_cast<std::ptrdiff_t>(i));
+                changed = true;
+            }
+        }
+        return changed;
     }
 
     bool split_global_addresses(machine::Function& function) {
         if (!options_.combine_addresses || naked_) return false;
         bool changed = fold_data_base_addresses(function);
+        changed = fold_pcrel_word_extensions(function) || changed;
+        changed = split_pic_addresses(function) || changed;
         if (hir_.address_bits > 32 &&
             options_.code_model == CodeModel::Large) {
             return changed;
@@ -16470,7 +16732,7 @@ private:
             const auto opcode = decode_opcode(value.opcode);
             return opcode == Opcode::Constant ||
                 opcode == Opcode::Fconstant ||
-                opcode == Opcode::GlobalHigh;
+                opcode == Opcode::GlobalHigh || pic_invariant(opcode);
         };
         policy.is_phi = phi_instruction;
         policy.bank = [&](const machine::Register& value)
@@ -16536,7 +16798,7 @@ private:
         policy.is_constant = [&](const machine::Instruction& value) {
             if (!all_constants(value)) return false;
             const auto opcode = decode_opcode(value.opcode);
-            if (opcode == Opcode::Fconstant) return true;
+            if (opcode == Opcode::Fconstant || pic_invariant(opcode)) return true;
             const auto* immediate = value.operands.size() == 1
                 ? std::get_if<machine::ImmediateOperand>(
                       &value.operands.front())
@@ -22550,7 +22812,9 @@ private:
                         }
                     }
                 }
+                const bool reused = reuse_pic_values(function);
                 const auto eligible = [&](const machine::Instruction& value) {
+                    if (pic_ != PicModel::None && pic_invariant(decode_opcode(value.opcode))) return false;
                     const auto* immediate = value.operands.empty() ? nullptr
                         : std::get_if<machine::ImmediateOperand>(&value.operands.front());
                     if (decode_opcode(value.opcode) == Opcode::Constant &&
@@ -22598,7 +22862,7 @@ private:
                     }
                 };
                 return native::eliminate_redundant_expressions(
-                    function, eligible);
+                    function, eligible) || reused;
             });
         passes.add(
             {{LoweringPass::EliminateRedundantLoads},
@@ -23840,6 +24104,13 @@ private:
                     const auto address = fixed(8, {static_cast<std::uint16_t>(hir_.address_bits)});
                     auto base = address;
                     auto load = Opcode::FloadPoolLo;
+                    if (options_.code_model == CodeModel::Tiny && !literal_data_base(options_)) {
+                        append(Opcode::FloadPoolPc, target, {}, {imm});
+                        words.back().may_load = true;
+                        words.back().result_extension = value.result_extension;
+                        words.back().result_composition = value.result_composition;
+                        return true;
+                    }
                     if (const auto* data = literal_data_base(options_)) {
                         const auto unit = gpr_id(data->base);
                         if (!unit) return false;
@@ -23893,7 +24164,8 @@ private:
                    target_gpr) {
             const auto* symbol = std::get_if<machine::SymbolOperand>(&value.operands.front());
             if (symbol && (object_data_base(hir_, options_, *symbol) ||
-                           thread_local_object(hir_, *symbol))) {
+                           thread_local_object(hir_, *symbol) ||
+                           pcrel_object(subtarget_, options_, hir_, *symbol))) {
                 return false;
             }
             const auto wide = hir_.address_bits > 32;
@@ -24288,6 +24560,7 @@ private:
             append_name(name);
         }
         if (release6(subtarget_)) append_name(release6_condition_fpr(subtarget_));
+        if (pic_ != PicModel::None && hir_.address_bits > 32) append_name("t9");
         for (const auto assignment :
              function.virtual_register_assignments) {
             if (assignment) append(*assignment);

@@ -74,7 +74,7 @@ struct BranchLoadGap {
 
 enum class MipsRelocation : std::uint16_t {
     Unspecified, Jump26, Hi, Lo, Highest, Higher, Call16, Got, GotPage, GotOfst,
-    GpRelNegHi, GpRelNegLo, GpRel, GotDisp, GotTpRel, TpRelHi, TpRelLo,
+    GpRelNegHi, GpRelNegLo, GpRel, GotDisp, GotTpRel, TpRelHi, TpRelLo, PcHi, PcLo,
 };
 
 class LoadTiming;
@@ -168,6 +168,8 @@ bool got_symbol(PicModel pic, const hir::Module& module,
 const hir::Object* thread_local_object(const hir::Module& module,
                                        const machine::SymbolOperand& symbol);
 bool initial_exec(PicModel pic, const CompilerOptions& options, const hir::Object& object);
+const hir::Object* pcrel_object(const Subtarget& subtarget, const CompilerOptions& options,
+                                const hir::Module& module, const machine::SymbolOperand& symbol);
 bool binds_variadic_state(const hir::Function& entity);
 bool binds_variadic_kind(const hir::Function& entity, const AbiEntry& abi,
                          AbiVariadicStateKind kind);
@@ -695,6 +697,7 @@ struct FunctionPlan {
     // after saving the incoming value in its prologue; the calls after
     // which it reloads $gp from its frame; and the GOT accesses emitted.
     unsigned entry_alignment{4};
+    machine::PhysicalRegisterId got_base{28};
     bool gp_setup{};
     bool gp_after_prologue{};
     std::unordered_set<const machine::Instruction*> gp_reloads;
@@ -873,6 +876,7 @@ private:
     bool call_clobbers_gp(const machine::Instruction& call) const;
     bool reads_gp(const machine::Function& function, const machine::Instruction& value) const;
     void analyze_gp(const machine::Function& function);
+    bool use_t9_got_base(const machine::Function& function) const;
     void prepare_gp_frame(machine::Function& function);
     machine::FrameAddressOperand call_frame_address(
         const machine::Function& function, std::string_view name) const;
