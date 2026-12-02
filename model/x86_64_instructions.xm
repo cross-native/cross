@@ -14651,3 +14651,4920 @@ instruction "cmpps" {
     builtin = false;
     latency = 4;
 }
+
+// EVEX vector-indexed memory. The larger of data and index element sizes
+// determines the register that spans the full encoded vector length.
+
+instruction "vpgatherdd.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vpgatherdd";
+    builtin = false;
+    operands = ["op0:xmm", "op1:vsibx"];
+    encoding = "evex 0f38 90 rm pp=66 mask mask-required tuple=scalar distinct-vsib";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vpscatterdd.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vpscatterdd";
+    builtin = false;
+    operands = ["op0:vsibx", "op1:xmm"];
+    encoding = "evex 0f38 a0 mr pp=66 mask mask-required tuple=scalar";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vpgatherdd.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vpgatherdd";
+    builtin = false;
+    operands = ["op0:ymm", "op1:vsiby"];
+    encoding = "evex 0f38 90 rm pp=66 l256 mask mask-required tuple=scalar distinct-vsib";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vpscatterdd.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vpscatterdd";
+    builtin = false;
+    operands = ["op0:vsiby", "op1:ymm"];
+    encoding = "evex 0f38 a0 mr pp=66 l256 mask mask-required tuple=scalar";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vpgatherdd.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vpgatherdd";
+    builtin = false;
+    operands = ["op0:zmm", "op1:vsibz"];
+    encoding = "evex 0f38 90 rm pp=66 l512 mask mask-required tuple=scalar distinct-vsib";
+    requires = ["avx512f"];
+}
+
+instruction "vpscatterdd.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vpscatterdd";
+    builtin = false;
+    operands = ["op0:vsibz", "op1:zmm"];
+    encoding = "evex 0f38 a0 mr pp=66 l512 mask mask-required tuple=scalar";
+    requires = ["avx512f"];
+}
+
+instruction "vpgatherdq.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vpgatherdq";
+    builtin = false;
+    operands = ["op0:xmm", "op1:vsibx"];
+    encoding = "evex 0f38 90 rm pp=66 w element64 mask mask-required tuple=scalar distinct-vsib";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vpscatterdq.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vpscatterdq";
+    builtin = false;
+    operands = ["op0:vsibx", "op1:xmm"];
+    encoding = "evex 0f38 a0 mr pp=66 w element64 mask mask-required tuple=scalar";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vpgatherdq.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vpgatherdq";
+    builtin = false;
+    operands = ["op0:ymm", "op1:vsibx"];
+    encoding = "evex 0f38 90 rm pp=66 l256 w element64 mask mask-required tuple=scalar distinct-vsib";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vpscatterdq.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vpscatterdq";
+    builtin = false;
+    operands = ["op0:vsibx", "op1:ymm"];
+    encoding = "evex 0f38 a0 mr pp=66 l256 w element64 mask mask-required tuple=scalar";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vpgatherdq.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vpgatherdq";
+    builtin = false;
+    operands = ["op0:zmm", "op1:vsiby"];
+    encoding = "evex 0f38 90 rm pp=66 l512 w element64 mask mask-required tuple=scalar distinct-vsib";
+    requires = ["avx512f"];
+}
+
+instruction "vpscatterdq.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vpscatterdq";
+    builtin = false;
+    operands = ["op0:vsiby", "op1:zmm"];
+    encoding = "evex 0f38 a0 mr pp=66 l512 w element64 mask mask-required tuple=scalar";
+    requires = ["avx512f"];
+}
+
+instruction "vpgatherqd.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vpgatherqd";
+    builtin = false;
+    operands = ["op0:xmm", "op1:vsibx"];
+    encoding = "evex 0f38 91 rm pp=66 mask mask-required tuple=scalar distinct-vsib";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vpscatterqd.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vpscatterqd";
+    builtin = false;
+    operands = ["op0:vsibx", "op1:xmm"];
+    encoding = "evex 0f38 a1 mr pp=66 mask mask-required tuple=scalar";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vpgatherqd.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vpgatherqd";
+    builtin = false;
+    operands = ["op0:xmm", "op1:vsiby"];
+    encoding = "evex 0f38 91 rm pp=66 l256 mask mask-required tuple=scalar distinct-vsib";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vpscatterqd.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vpscatterqd";
+    builtin = false;
+    operands = ["op0:vsiby", "op1:xmm"];
+    encoding = "evex 0f38 a1 mr pp=66 l256 mask mask-required tuple=scalar";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vpgatherqd.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vpgatherqd";
+    builtin = false;
+    operands = ["op0:ymm", "op1:vsibz"];
+    encoding = "evex 0f38 91 rm pp=66 l512 mask mask-required tuple=scalar distinct-vsib";
+    requires = ["avx512f"];
+}
+
+instruction "vpscatterqd.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vpscatterqd";
+    builtin = false;
+    operands = ["op0:vsibz", "op1:ymm"];
+    encoding = "evex 0f38 a1 mr pp=66 l512 mask mask-required tuple=scalar";
+    requires = ["avx512f"];
+}
+
+instruction "vpgatherqq.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vpgatherqq";
+    builtin = false;
+    operands = ["op0:xmm", "op1:vsibx"];
+    encoding = "evex 0f38 91 rm pp=66 w element64 mask mask-required tuple=scalar distinct-vsib";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vpscatterqq.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vpscatterqq";
+    builtin = false;
+    operands = ["op0:vsibx", "op1:xmm"];
+    encoding = "evex 0f38 a1 mr pp=66 w element64 mask mask-required tuple=scalar";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vpgatherqq.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vpgatherqq";
+    builtin = false;
+    operands = ["op0:ymm", "op1:vsiby"];
+    encoding = "evex 0f38 91 rm pp=66 l256 w element64 mask mask-required tuple=scalar distinct-vsib";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vpscatterqq.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vpscatterqq";
+    builtin = false;
+    operands = ["op0:vsiby", "op1:ymm"];
+    encoding = "evex 0f38 a1 mr pp=66 l256 w element64 mask mask-required tuple=scalar";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vpgatherqq.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vpgatherqq";
+    builtin = false;
+    operands = ["op0:zmm", "op1:vsibz"];
+    encoding = "evex 0f38 91 rm pp=66 l512 w element64 mask mask-required tuple=scalar distinct-vsib";
+    requires = ["avx512f"];
+}
+
+instruction "vpscatterqq.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vpscatterqq";
+    builtin = false;
+    operands = ["op0:vsibz", "op1:zmm"];
+    encoding = "evex 0f38 a1 mr pp=66 l512 w element64 mask mask-required tuple=scalar";
+    requires = ["avx512f"];
+}
+
+instruction "vgatherdps.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vgatherdps";
+    builtin = false;
+    operands = ["op0:xmm", "op1:vsibx"];
+    encoding = "evex 0f38 92 rm pp=66 mask mask-required tuple=scalar distinct-vsib";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vscatterdps.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vscatterdps";
+    builtin = false;
+    operands = ["op0:vsibx", "op1:xmm"];
+    encoding = "evex 0f38 a2 mr pp=66 mask mask-required tuple=scalar";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vgatherdps.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vgatherdps";
+    builtin = false;
+    operands = ["op0:ymm", "op1:vsiby"];
+    encoding = "evex 0f38 92 rm pp=66 l256 mask mask-required tuple=scalar distinct-vsib";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vscatterdps.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vscatterdps";
+    builtin = false;
+    operands = ["op0:vsiby", "op1:ymm"];
+    encoding = "evex 0f38 a2 mr pp=66 l256 mask mask-required tuple=scalar";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vgatherdps.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vgatherdps";
+    builtin = false;
+    operands = ["op0:zmm", "op1:vsibz"];
+    encoding = "evex 0f38 92 rm pp=66 l512 mask mask-required tuple=scalar distinct-vsib";
+    requires = ["avx512f"];
+}
+
+instruction "vscatterdps.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vscatterdps";
+    builtin = false;
+    operands = ["op0:vsibz", "op1:zmm"];
+    encoding = "evex 0f38 a2 mr pp=66 l512 mask mask-required tuple=scalar";
+    requires = ["avx512f"];
+}
+
+instruction "vgatherdpd.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vgatherdpd";
+    builtin = false;
+    operands = ["op0:xmm", "op1:vsibx"];
+    encoding = "evex 0f38 92 rm pp=66 w element64 mask mask-required tuple=scalar distinct-vsib";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vscatterdpd.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vscatterdpd";
+    builtin = false;
+    operands = ["op0:vsibx", "op1:xmm"];
+    encoding = "evex 0f38 a2 mr pp=66 w element64 mask mask-required tuple=scalar";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vgatherdpd.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vgatherdpd";
+    builtin = false;
+    operands = ["op0:ymm", "op1:vsibx"];
+    encoding = "evex 0f38 92 rm pp=66 l256 w element64 mask mask-required tuple=scalar distinct-vsib";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vscatterdpd.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vscatterdpd";
+    builtin = false;
+    operands = ["op0:vsibx", "op1:ymm"];
+    encoding = "evex 0f38 a2 mr pp=66 l256 w element64 mask mask-required tuple=scalar";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vgatherdpd.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vgatherdpd";
+    builtin = false;
+    operands = ["op0:zmm", "op1:vsiby"];
+    encoding = "evex 0f38 92 rm pp=66 l512 w element64 mask mask-required tuple=scalar distinct-vsib";
+    requires = ["avx512f"];
+}
+
+instruction "vscatterdpd.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vscatterdpd";
+    builtin = false;
+    operands = ["op0:vsiby", "op1:zmm"];
+    encoding = "evex 0f38 a2 mr pp=66 l512 w element64 mask mask-required tuple=scalar";
+    requires = ["avx512f"];
+}
+
+instruction "vgatherqps.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vgatherqps";
+    builtin = false;
+    operands = ["op0:xmm", "op1:vsibx"];
+    encoding = "evex 0f38 93 rm pp=66 mask mask-required tuple=scalar distinct-vsib";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vscatterqps.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vscatterqps";
+    builtin = false;
+    operands = ["op0:vsibx", "op1:xmm"];
+    encoding = "evex 0f38 a3 mr pp=66 mask mask-required tuple=scalar";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vgatherqps.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vgatherqps";
+    builtin = false;
+    operands = ["op0:xmm", "op1:vsiby"];
+    encoding = "evex 0f38 93 rm pp=66 l256 mask mask-required tuple=scalar distinct-vsib";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vscatterqps.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vscatterqps";
+    builtin = false;
+    operands = ["op0:vsiby", "op1:xmm"];
+    encoding = "evex 0f38 a3 mr pp=66 l256 mask mask-required tuple=scalar";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vgatherqps.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vgatherqps";
+    builtin = false;
+    operands = ["op0:ymm", "op1:vsibz"];
+    encoding = "evex 0f38 93 rm pp=66 l512 mask mask-required tuple=scalar distinct-vsib";
+    requires = ["avx512f"];
+}
+
+instruction "vscatterqps.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vscatterqps";
+    builtin = false;
+    operands = ["op0:vsibz", "op1:ymm"];
+    encoding = "evex 0f38 a3 mr pp=66 l512 mask mask-required tuple=scalar";
+    requires = ["avx512f"];
+}
+
+instruction "vgatherqpd.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vgatherqpd";
+    builtin = false;
+    operands = ["op0:xmm", "op1:vsibx"];
+    encoding = "evex 0f38 93 rm pp=66 w element64 mask mask-required tuple=scalar distinct-vsib";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vscatterqpd.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vscatterqpd";
+    builtin = false;
+    operands = ["op0:vsibx", "op1:xmm"];
+    encoding = "evex 0f38 a3 mr pp=66 w element64 mask mask-required tuple=scalar";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vgatherqpd.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vgatherqpd";
+    builtin = false;
+    operands = ["op0:ymm", "op1:vsiby"];
+    encoding = "evex 0f38 93 rm pp=66 l256 w element64 mask mask-required tuple=scalar distinct-vsib";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vscatterqpd.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vscatterqpd";
+    builtin = false;
+    operands = ["op0:vsiby", "op1:ymm"];
+    encoding = "evex 0f38 a3 mr pp=66 l256 w element64 mask mask-required tuple=scalar";
+    requires = ["avx512f", "avx512vl"];
+}
+
+instruction "vgatherqpd.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vgatherqpd";
+    builtin = false;
+    operands = ["op0:zmm", "op1:vsibz"];
+    encoding = "evex 0f38 93 rm pp=66 l512 w element64 mask mask-required tuple=scalar distinct-vsib";
+    requires = ["avx512f"];
+}
+
+instruction "vscatterqpd.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vscatterqpd";
+    builtin = false;
+    operands = ["op0:vsibz", "op1:zmm"];
+    encoding = "evex 0f38 a3 mr pp=66 l512 w element64 mask mask-required tuple=scalar";
+    requires = ["avx512f"];
+}
+
+instruction "vgatherpf0dps.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vgatherpf0dps";
+    builtin = false;
+    operands = ["op0:vsibz"];
+    encoding = "evex 0f38 c6 m pp=66 digit=1 l512 mask mask-required tuple=scalar";
+    requires = ["avx512pf"];
+}
+
+instruction "vgatherpf0dpd.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vgatherpf0dpd";
+    builtin = false;
+    operands = ["op0:vsiby"];
+    encoding = "evex 0f38 c6 m pp=66 digit=1 l512 w element64 mask mask-required tuple=scalar";
+    requires = ["avx512pf"];
+}
+
+instruction "vgatherpf0qps.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vgatherpf0qps";
+    builtin = false;
+    operands = ["op0:vsibz"];
+    encoding = "evex 0f38 c7 m pp=66 digit=1 l512 mask mask-required tuple=scalar";
+    requires = ["avx512pf"];
+}
+
+instruction "vgatherpf0qpd.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vgatherpf0qpd";
+    builtin = false;
+    operands = ["op0:vsibz"];
+    encoding = "evex 0f38 c7 m pp=66 digit=1 l512 w element64 mask mask-required tuple=scalar";
+    requires = ["avx512pf"];
+}
+
+instruction "vgatherpf1dps.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vgatherpf1dps";
+    builtin = false;
+    operands = ["op0:vsibz"];
+    encoding = "evex 0f38 c6 m pp=66 digit=2 l512 mask mask-required tuple=scalar";
+    requires = ["avx512pf"];
+}
+
+instruction "vgatherpf1dpd.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vgatherpf1dpd";
+    builtin = false;
+    operands = ["op0:vsiby"];
+    encoding = "evex 0f38 c6 m pp=66 digit=2 l512 w element64 mask mask-required tuple=scalar";
+    requires = ["avx512pf"];
+}
+
+instruction "vgatherpf1qps.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vgatherpf1qps";
+    builtin = false;
+    operands = ["op0:vsibz"];
+    encoding = "evex 0f38 c7 m pp=66 digit=2 l512 mask mask-required tuple=scalar";
+    requires = ["avx512pf"];
+}
+
+instruction "vgatherpf1qpd.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vgatherpf1qpd";
+    builtin = false;
+    operands = ["op0:vsibz"];
+    encoding = "evex 0f38 c7 m pp=66 digit=2 l512 w element64 mask mask-required tuple=scalar";
+    requires = ["avx512pf"];
+}
+
+instruction "vscatterpf0dps.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vscatterpf0dps";
+    builtin = false;
+    operands = ["op0:vsibz"];
+    encoding = "evex 0f38 c6 m pp=66 digit=5 l512 mask mask-required tuple=scalar";
+    requires = ["avx512pf"];
+}
+
+instruction "vscatterpf0dpd.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vscatterpf0dpd";
+    builtin = false;
+    operands = ["op0:vsiby"];
+    encoding = "evex 0f38 c6 m pp=66 digit=5 l512 w element64 mask mask-required tuple=scalar";
+    requires = ["avx512pf"];
+}
+
+instruction "vscatterpf0qps.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vscatterpf0qps";
+    builtin = false;
+    operands = ["op0:vsibz"];
+    encoding = "evex 0f38 c7 m pp=66 digit=5 l512 mask mask-required tuple=scalar";
+    requires = ["avx512pf"];
+}
+
+instruction "vscatterpf0qpd.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vscatterpf0qpd";
+    builtin = false;
+    operands = ["op0:vsibz"];
+    encoding = "evex 0f38 c7 m pp=66 digit=5 l512 w element64 mask mask-required tuple=scalar";
+    requires = ["avx512pf"];
+}
+
+instruction "vscatterpf1dps.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vscatterpf1dps";
+    builtin = false;
+    operands = ["op0:vsibz"];
+    encoding = "evex 0f38 c6 m pp=66 digit=6 l512 mask mask-required tuple=scalar";
+    requires = ["avx512pf"];
+}
+
+instruction "vscatterpf1dpd.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vscatterpf1dpd";
+    builtin = false;
+    operands = ["op0:vsiby"];
+    encoding = "evex 0f38 c6 m pp=66 digit=6 l512 w element64 mask mask-required tuple=scalar";
+    requires = ["avx512pf"];
+}
+
+instruction "vscatterpf1qps.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vscatterpf1qps";
+    builtin = false;
+    operands = ["op0:vsibz"];
+    encoding = "evex 0f38 c7 m pp=66 digit=6 l512 mask mask-required tuple=scalar";
+    requires = ["avx512pf"];
+}
+
+instruction "vscatterpf1qpd.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vscatterpf1qpd";
+    builtin = false;
+    operands = ["op0:vsibz"];
+    encoding = "evex 0f38 c7 m pp=66 digit=6 l512 w element64 mask mask-required tuple=scalar";
+    requires = ["avx512pf"];
+}
+
+// Four-register source groups. The encoded register selects its containing
+// block of four and the memory tuple is 16 bytes.
+
+instruction "v4fmaddps.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "v4fmaddps";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:mem128"];
+    encoding = "evex 0f38 9a rvm pp=f2 l512 mask zero tuple=mem128";
+    requires = ["avx5124fmaps"];
+}
+
+instruction "v4fnmaddps.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "v4fnmaddps";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:mem128"];
+    encoding = "evex 0f38 aa rvm pp=f2 l512 mask zero tuple=mem128";
+    requires = ["avx5124fmaps"];
+}
+
+instruction "v4fmaddss.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "v4fmaddss";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:mem128"];
+    encoding = "evex 0f38 9b rvm pp=f2 mask zero tuple=mem128";
+    requires = ["avx5124fmaps"];
+}
+
+instruction "v4fnmaddss.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "v4fnmaddss";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:mem128"];
+    encoding = "evex 0f38 ab rvm pp=f2 mask zero tuple=mem128";
+    requires = ["avx5124fmaps"];
+}
+
+instruction "vp4dpwssd.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vp4dpwssd";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:mem128"];
+    encoding = "evex 0f38 52 rvm pp=f2 l512 mask zero tuple=mem128";
+    requires = ["avx5124vnniw"];
+}
+
+instruction "vp4dpwssds.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vp4dpwssds";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:mem128"];
+    encoding = "evex 0f38 53 rvm pp=f2 l512 mask zero tuple=mem128";
+    requires = ["avx5124vnniw"];
+}
+
+// AVX-512 FP16. The tuple describes the memory width relative to the
+// encoded vector length and the element width for compressed disp8.
+
+instruction "vaddph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vaddph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 5 58 rvm mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vaddph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vaddph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 5 58 rvm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vaddph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vaddph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 5 58 rvm l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vaddsh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vaddsh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
+    encoding = "evex 5 58 rvm pp=f3 mask zero rounding element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcomish.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcomish";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm16"];
+    encoding = "evex 5 2f rm sae element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvtdq2ph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtdq2ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 5b rm mask zero broadcast32 tuple=full vector-suffix";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtdq2ph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtdq2ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:ym256"];
+    encoding = "evex 5 5b rm l256 mask zero broadcast32 tuple=full vector-suffix";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtdq2ph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtdq2ph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:zm512"];
+    encoding = "evex 5 5b rm l512 mask zero rounding broadcast32 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvtpd2ph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtpd2ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 5a rm pp=66 w mask zero broadcast64 tuple=full vector-suffix";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtpd2ph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtpd2ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:ym256"];
+    encoding = "evex 5 5a rm pp=66 w l256 mask zero broadcast64 tuple=full vector-suffix";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtpd2ph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtpd2ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:zm512"];
+    encoding = "evex 5 5a rm pp=66 w l512 mask zero rounding broadcast64 tuple=full vector-suffix";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvtph2dq.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2dq";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm64"];
+    encoding = "evex 5 5b rm pp=66 mask zero broadcast16 tuple=half";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtph2dq.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2dq";
+    builtin = false;
+    operands = ["op0:ymm", "op1:xm128"];
+    encoding = "evex 5 5b rm pp=66 l256 mask zero broadcast16 tuple=half";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtph2dq.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2dq";
+    builtin = false;
+    operands = ["op0:zmm", "op1:ym256"];
+    encoding = "evex 5 5b rm pp=66 l512 mask zero rounding broadcast16 tuple=half";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvtph2pd.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2pd";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm32"];
+    encoding = "evex 5 5a rm mask zero broadcast16 tuple=quarter";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtph2pd.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2pd";
+    builtin = false;
+    operands = ["op0:ymm", "op1:xm64"];
+    encoding = "evex 5 5a rm l256 mask zero broadcast16 tuple=quarter";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtph2pd.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2pd";
+    builtin = false;
+    operands = ["op0:zmm", "op1:xm128"];
+    encoding = "evex 5 5a rm l512 mask zero sae broadcast16 tuple=quarter";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvtph2psx.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2psx";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm64"];
+    encoding = "evex 6 13 rm pp=66 mask zero broadcast16 tuple=half";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtph2psx.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2psx";
+    builtin = false;
+    operands = ["op0:ymm", "op1:xm128"];
+    encoding = "evex 6 13 rm pp=66 l256 mask zero broadcast16 tuple=half";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtph2psx.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2psx";
+    builtin = false;
+    operands = ["op0:zmm", "op1:ym256"];
+    encoding = "evex 6 13 rm pp=66 l512 mask zero sae broadcast16 tuple=half";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvtph2qq.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2qq";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm32"];
+    encoding = "evex 5 7b rm pp=66 mask zero broadcast16 tuple=quarter";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtph2qq.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2qq";
+    builtin = false;
+    operands = ["op0:ymm", "op1:xm64"];
+    encoding = "evex 5 7b rm pp=66 l256 mask zero broadcast16 tuple=quarter";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtph2qq.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2qq";
+    builtin = false;
+    operands = ["op0:zmm", "op1:xm128"];
+    encoding = "evex 5 7b rm pp=66 l512 mask zero rounding broadcast16 tuple=quarter";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvtph2udq.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2udq";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm64"];
+    encoding = "evex 5 79 rm mask zero broadcast16 tuple=half";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtph2udq.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2udq";
+    builtin = false;
+    operands = ["op0:ymm", "op1:xm128"];
+    encoding = "evex 5 79 rm l256 mask zero broadcast16 tuple=half";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtph2udq.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2udq";
+    builtin = false;
+    operands = ["op0:zmm", "op1:ym256"];
+    encoding = "evex 5 79 rm l512 mask zero rounding broadcast16 tuple=half";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvtph2uqq.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2uqq";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm32"];
+    encoding = "evex 5 79 rm pp=66 mask zero broadcast16 tuple=quarter";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtph2uqq.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2uqq";
+    builtin = false;
+    operands = ["op0:ymm", "op1:xm64"];
+    encoding = "evex 5 79 rm pp=66 l256 mask zero broadcast16 tuple=quarter";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtph2uqq.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2uqq";
+    builtin = false;
+    operands = ["op0:zmm", "op1:xm128"];
+    encoding = "evex 5 79 rm pp=66 l512 mask zero rounding broadcast16 tuple=quarter";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvtph2uw.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2uw";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 7d rm mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtph2uw.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2uw";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 5 7d rm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtph2uw.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2uw";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 5 7d rm l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvtph2w.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2w";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 7d rm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtph2w.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2w";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 5 7d rm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtph2w.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2w";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 5 7d rm pp=66 l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvtps2phx.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtps2phx";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 1d rm pp=66 mask zero broadcast32 tuple=full vector-suffix";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtps2phx.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtps2phx";
+    builtin = false;
+    operands = ["op0:xmm", "op1:ym256"];
+    encoding = "evex 5 1d rm pp=66 l256 mask zero broadcast32 tuple=full vector-suffix";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtps2phx.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtps2phx";
+    builtin = false;
+    operands = ["op0:ymm", "op1:zm512"];
+    encoding = "evex 5 1d rm pp=66 l512 mask zero rounding broadcast32 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvtqq2ph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtqq2ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 5b rm w mask zero broadcast64 tuple=full vector-suffix";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtqq2ph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtqq2ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:ym256"];
+    encoding = "evex 5 5b rm w l256 mask zero broadcast64 tuple=full vector-suffix";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtqq2ph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtqq2ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:zm512"];
+    encoding = "evex 5 5b rm w l512 mask zero rounding broadcast64 tuple=full vector-suffix";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvtsd2sh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtsd2sh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm64"];
+    encoding = "evex 5 5a rvm pp=f2 w mask zero rounding element64 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvtsh2sd.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtsh2sd";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
+    encoding = "evex 5 5a rvm pp=f3 mask zero sae element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvtsh2si.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtsh2si";
+    builtin = false;
+    operands = ["op0:gpr32", "op1:xm16"];
+    encoding = "evex 5 2d rm pp=f3 rounding element16 tuple=scalar size=32";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvtsh2si.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtsh2si";
+    builtin = false;
+    operands = ["op0:gpr64", "op1:xm16"];
+    encoding = "evex 5 2d rm pp=f3 w rounding element16 tuple=scalar long-mode size=64";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvtsh2ss.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtsh2ss";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
+    encoding = "evex 6 13 rvm mask zero sae element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvtsh2usi.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtsh2usi";
+    builtin = false;
+    operands = ["op0:gpr32", "op1:xm16"];
+    encoding = "evex 5 79 rm pp=f3 rounding element16 tuple=scalar size=32";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvtsh2usi.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtsh2usi";
+    builtin = false;
+    operands = ["op0:gpr64", "op1:xm16"];
+    encoding = "evex 5 79 rm pp=f3 w rounding element16 tuple=scalar long-mode size=64";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvtsi2sh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtsi2sh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:rm32"];
+    encoding = "evex 5 2a rvm pp=f3 element32 tuple=scalar size=32 att-default32";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvtsi2sh.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtsi2sh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:rm64"];
+    encoding = "evex 5 2a rvm pp=f3 w element64 tuple=scalar long-mode size=64 att-default32";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvtss2sh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtss2sh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm32"];
+    encoding = "evex 5 1d rvm mask zero rounding element32 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvttph2dq.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvttph2dq";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm64"];
+    encoding = "evex 5 5b rm pp=f3 mask zero broadcast16 tuple=half";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvttph2dq.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvttph2dq";
+    builtin = false;
+    operands = ["op0:ymm", "op1:xm128"];
+    encoding = "evex 5 5b rm pp=f3 l256 mask zero broadcast16 tuple=half";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvttph2dq.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvttph2dq";
+    builtin = false;
+    operands = ["op0:zmm", "op1:ym256"];
+    encoding = "evex 5 5b rm pp=f3 l512 mask zero sae broadcast16 tuple=half";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvttph2qq.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvttph2qq";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm32"];
+    encoding = "evex 5 7a rm pp=66 mask zero broadcast16 tuple=quarter";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvttph2qq.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvttph2qq";
+    builtin = false;
+    operands = ["op0:ymm", "op1:xm64"];
+    encoding = "evex 5 7a rm pp=66 l256 mask zero broadcast16 tuple=quarter";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvttph2qq.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvttph2qq";
+    builtin = false;
+    operands = ["op0:zmm", "op1:xm128"];
+    encoding = "evex 5 7a rm pp=66 l512 mask zero sae broadcast16 tuple=quarter";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvttph2udq.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvttph2udq";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm64"];
+    encoding = "evex 5 78 rm mask zero broadcast16 tuple=half";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvttph2udq.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvttph2udq";
+    builtin = false;
+    operands = ["op0:ymm", "op1:xm128"];
+    encoding = "evex 5 78 rm l256 mask zero broadcast16 tuple=half";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvttph2udq.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvttph2udq";
+    builtin = false;
+    operands = ["op0:zmm", "op1:ym256"];
+    encoding = "evex 5 78 rm l512 mask zero sae broadcast16 tuple=half";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvttph2uqq.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvttph2uqq";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm32"];
+    encoding = "evex 5 78 rm pp=66 mask zero broadcast16 tuple=quarter";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvttph2uqq.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvttph2uqq";
+    builtin = false;
+    operands = ["op0:ymm", "op1:xm64"];
+    encoding = "evex 5 78 rm pp=66 l256 mask zero broadcast16 tuple=quarter";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvttph2uqq.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvttph2uqq";
+    builtin = false;
+    operands = ["op0:zmm", "op1:xm128"];
+    encoding = "evex 5 78 rm pp=66 l512 mask zero sae broadcast16 tuple=quarter";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvttph2uw.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvttph2uw";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 7c rm mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvttph2uw.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvttph2uw";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 5 7c rm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvttph2uw.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvttph2uw";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 5 7c rm l512 mask zero sae broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvttph2w.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvttph2w";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 7c rm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvttph2w.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvttph2w";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 5 7c rm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvttph2w.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvttph2w";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 5 7c rm pp=66 l512 mask zero sae broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvttsh2si.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvttsh2si";
+    builtin = false;
+    operands = ["op0:gpr32", "op1:xm16"];
+    encoding = "evex 5 2c rm pp=f3 sae element16 tuple=scalar size=32";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvttsh2si.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvttsh2si";
+    builtin = false;
+    operands = ["op0:gpr64", "op1:xm16"];
+    encoding = "evex 5 2c rm pp=f3 w sae element16 tuple=scalar long-mode size=64";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvttsh2usi.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvttsh2usi";
+    builtin = false;
+    operands = ["op0:gpr32", "op1:xm16"];
+    encoding = "evex 5 78 rm pp=f3 sae element16 tuple=scalar size=32";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvttsh2usi.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvttsh2usi";
+    builtin = false;
+    operands = ["op0:gpr64", "op1:xm16"];
+    encoding = "evex 5 78 rm pp=f3 w sae element16 tuple=scalar long-mode size=64";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvtudq2ph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtudq2ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 7a rm pp=f2 mask zero broadcast32 tuple=full vector-suffix";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtudq2ph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtudq2ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:ym256"];
+    encoding = "evex 5 7a rm pp=f2 l256 mask zero broadcast32 tuple=full vector-suffix";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtudq2ph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtudq2ph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:zm512"];
+    encoding = "evex 5 7a rm pp=f2 l512 mask zero rounding broadcast32 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvtuqq2ph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtuqq2ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 7a rm pp=f2 w mask zero broadcast64 tuple=full vector-suffix";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtuqq2ph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtuqq2ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:ym256"];
+    encoding = "evex 5 7a rm pp=f2 w l256 mask zero broadcast64 tuple=full vector-suffix";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtuqq2ph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtuqq2ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:zm512"];
+    encoding = "evex 5 7a rm pp=f2 w l512 mask zero rounding broadcast64 tuple=full vector-suffix";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvtusi2sh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtusi2sh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:rm32"];
+    encoding = "evex 5 7b rvm pp=f3 element32 tuple=scalar size=32 att-default32";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvtusi2sh.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtusi2sh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:rm64"];
+    encoding = "evex 5 7b rvm pp=f3 w element64 tuple=scalar long-mode size=64 att-default32";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvtuw2ph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtuw2ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 7d rm pp=f2 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtuw2ph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtuw2ph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 5 7d rm pp=f2 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtuw2ph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtuw2ph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 5 7d rm pp=f2 l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vcvtw2ph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtw2ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 7d rm pp=f3 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtw2ph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtw2ph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 5 7d rm pp=f3 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vcvtw2ph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtw2ph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 5 7d rm pp=f3 l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vdivph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vdivph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 5 5e rvm mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vdivph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vdivph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 5 5e rvm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vdivph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vdivph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 5 5e rvm l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vdivsh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vdivsh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
+    encoding = "evex 5 5e rvm pp=f3 mask zero rounding element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfcmaddcph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfcmaddcph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 56 rvm pp=f2 mask zero broadcast32 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfcmaddcph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfcmaddcph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 56 rvm pp=f2 l256 mask zero broadcast32 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfcmaddcph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfcmaddcph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 56 rvm pp=f2 l512 mask zero rounding broadcast32 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfmaddcph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfmaddcph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 56 rvm pp=f3 mask zero broadcast32 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfmaddcph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfmaddcph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 56 rvm pp=f3 l256 mask zero broadcast32 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfmaddcph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfmaddcph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 56 rvm pp=f3 l512 mask zero rounding broadcast32 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfcmaddcsh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfcmaddcsh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm32"];
+    encoding = "evex 6 57 rvm pp=f2 mask zero rounding element32 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfmaddcsh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfmaddcsh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm32"];
+    encoding = "evex 6 57 rvm pp=f3 mask zero rounding element32 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfcmulcph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfcmulcph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 d6 rvm pp=f2 mask zero broadcast32 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfcmulcph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfcmulcph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 d6 rvm pp=f2 l256 mask zero broadcast32 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfcmulcph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfcmulcph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 d6 rvm pp=f2 l512 mask zero rounding broadcast32 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfmulcph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfmulcph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 d6 rvm pp=f3 mask zero broadcast32 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfmulcph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfmulcph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 d6 rvm pp=f3 l256 mask zero broadcast32 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfmulcph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfmulcph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 d6 rvm pp=f3 l512 mask zero rounding broadcast32 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfcmulcsh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfcmulcsh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm32"];
+    encoding = "evex 6 d7 rvm pp=f2 mask zero rounding element32 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfmulcsh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfmulcsh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm32"];
+    encoding = "evex 6 d7 rvm pp=f3 mask zero rounding element32 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfmadd132ph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfmadd132ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 98 rvm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfmadd132ph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfmadd132ph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 98 rvm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfmadd132ph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfmadd132ph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 98 rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfmadd213ph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfmadd213ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 a8 rvm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfmadd213ph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfmadd213ph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 a8 rvm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfmadd213ph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfmadd213ph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 a8 rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfmadd231ph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfmadd231ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 b8 rvm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfmadd231ph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfmadd231ph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 b8 rvm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfmadd231ph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfmadd231ph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 b8 rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfnmadd132ph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfnmadd132ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 9c rvm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfnmadd132ph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfnmadd132ph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 9c rvm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfnmadd132ph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfnmadd132ph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 9c rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfnmadd213ph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfnmadd213ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 ac rvm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfnmadd213ph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfnmadd213ph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 ac rvm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfnmadd213ph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfnmadd213ph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 ac rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfnmadd231ph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfnmadd231ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 bc rvm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfnmadd231ph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfnmadd231ph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 bc rvm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfnmadd231ph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfnmadd231ph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 bc rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfmadd132sh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfmadd132sh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
+    encoding = "evex 6 99 rvm pp=66 mask zero rounding element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfmadd213sh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfmadd213sh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
+    encoding = "evex 6 a9 rvm pp=66 mask zero rounding element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfmadd231sh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfmadd231sh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
+    encoding = "evex 6 b9 rvm pp=66 mask zero rounding element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfnmadd132sh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfnmadd132sh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
+    encoding = "evex 6 9d rvm pp=66 mask zero rounding element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfnmadd213sh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfnmadd213sh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
+    encoding = "evex 6 ad rvm pp=66 mask zero rounding element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfnmadd231sh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfnmadd231sh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
+    encoding = "evex 6 bd rvm pp=66 mask zero rounding element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfmaddsub132ph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfmaddsub132ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 96 rvm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfmaddsub132ph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfmaddsub132ph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 96 rvm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfmaddsub132ph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfmaddsub132ph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 96 rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfmaddsub213ph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfmaddsub213ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 a6 rvm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfmaddsub213ph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfmaddsub213ph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 a6 rvm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfmaddsub213ph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfmaddsub213ph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 a6 rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfmaddsub231ph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfmaddsub231ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 b6 rvm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfmaddsub231ph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfmaddsub231ph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 b6 rvm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfmaddsub231ph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfmaddsub231ph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 b6 rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfmsub132ph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfmsub132ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 9a rvm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfmsub132ph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfmsub132ph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 9a rvm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfmsub132ph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfmsub132ph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 9a rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfmsub213ph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfmsub213ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 aa rvm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfmsub213ph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfmsub213ph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 aa rvm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfmsub213ph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfmsub213ph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 aa rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfmsub231ph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfmsub231ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 ba rvm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfmsub231ph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfmsub231ph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 ba rvm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfmsub231ph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfmsub231ph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 ba rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfnmsub132ph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfnmsub132ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 9e rvm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfnmsub132ph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfnmsub132ph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 9e rvm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfnmsub132ph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfnmsub132ph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 9e rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfnmsub213ph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfnmsub213ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 ae rvm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfnmsub213ph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfnmsub213ph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 ae rvm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfnmsub213ph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfnmsub213ph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 ae rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfnmsub231ph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfnmsub231ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 be rvm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfnmsub231ph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfnmsub231ph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 be rvm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfnmsub231ph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfnmsub231ph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 be rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfmsub132sh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfmsub132sh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
+    encoding = "evex 6 9b rvm pp=66 mask zero rounding element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfmsub213sh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfmsub213sh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
+    encoding = "evex 6 ab rvm pp=66 mask zero rounding element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfmsub231sh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfmsub231sh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
+    encoding = "evex 6 bb rvm pp=66 mask zero rounding element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfnmsub132sh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfnmsub132sh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
+    encoding = "evex 6 9f rvm pp=66 mask zero rounding element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfnmsub213sh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfnmsub213sh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
+    encoding = "evex 6 af rvm pp=66 mask zero rounding element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfnmsub231sh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfnmsub231sh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
+    encoding = "evex 6 bf rvm pp=66 mask zero rounding element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfmsubadd132ph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfmsubadd132ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 97 rvm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfmsubadd132ph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfmsubadd132ph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 97 rvm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfmsubadd132ph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfmsubadd132ph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 97 rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfmsubadd213ph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfmsubadd213ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 a7 rvm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfmsubadd213ph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfmsubadd213ph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 a7 rvm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfmsubadd213ph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfmsubadd213ph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 a7 rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vfmsubadd231ph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfmsubadd231ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 b7 rvm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfmsubadd231ph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfmsubadd231ph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 b7 rvm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vfmsubadd231ph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfmsubadd231ph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 b7 rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vgetexpph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vgetexpph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 6 42 rm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vgetexpph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vgetexpph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 6 42 rm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vgetexpph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vgetexpph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 6 42 rm pp=66 l512 mask zero sae broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vgetexpsh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vgetexpsh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
+    encoding = "evex 6 43 rvm pp=66 mask zero sae element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vmaxph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vmaxph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 5 5f rvm mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vmaxph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vmaxph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 5 5f rvm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vmaxph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vmaxph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 5 5f rvm l512 mask zero sae broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vmaxsh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vmaxsh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
+    encoding = "evex 5 5f rvm pp=f3 mask zero sae element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vminph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vminph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 5 5d rvm mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vminph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vminph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 5 5d rvm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vminph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vminph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 5 5d rvm l512 mask zero sae broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vminsh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vminsh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
+    encoding = "evex 5 5d rvm pp=f3 mask zero sae element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vmovsh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vmovsh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:mem16"];
+    encoding = "evex 5 10 rm pp=f3 mask zero element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vmovsh.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vmovsh";
+    builtin = false;
+    operands = ["op0:mem16", "op1:xmm"];
+    encoding = "evex 5 11 mr pp=f3 mask element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vmovsh.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vmovsh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xmm"];
+    encoding = "evex 5 10 rvm pp=f3 mask zero";
+    requires = ["avx512fp16"];
+}
+
+instruction "vmovw.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vmovw";
+    builtin = false;
+    operands = ["op0:xmm", "op1:r32m16"];
+    encoding = "evex 5 6e rm pp=66 element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vmovw.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vmovw";
+    builtin = false;
+    operands = ["op0:r32m16", "op1:xmm"];
+    encoding = "evex 5 7e mr pp=66 element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vmulph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vmulph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 5 59 rvm mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vmulph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vmulph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 5 59 rvm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vmulph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vmulph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 5 59 rvm l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vmulsh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vmulsh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
+    encoding = "evex 5 59 rvm pp=f3 mask zero rounding element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vrcpph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vrcpph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 6 4c rm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vrcpph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vrcpph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 6 4c rm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vrcpph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vrcpph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 6 4c rm pp=66 l512 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vrcpsh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vrcpsh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
+    encoding = "evex 6 4d rvm pp=66 mask zero element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vrsqrtph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vrsqrtph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 6 4e rm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vrsqrtph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vrsqrtph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 6 4e rm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vrsqrtph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vrsqrtph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 6 4e rm pp=66 l512 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vrsqrtsh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vrsqrtsh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
+    encoding = "evex 6 4f rvm pp=66 mask zero element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vscalefph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vscalefph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 2c rvm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vscalefph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vscalefph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 2c rvm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vscalefph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vscalefph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 2c rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vscalefsh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vscalefsh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
+    encoding = "evex 6 2d rvm pp=66 mask zero rounding element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vsqrtph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vsqrtph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 51 rm mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vsqrtph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vsqrtph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 5 51 rm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vsqrtph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vsqrtph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 5 51 rm l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vsqrtsh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vsqrtsh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
+    encoding = "evex 5 51 rvm pp=f3 mask zero rounding element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vsubph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vsubph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 5 5c rvm mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vsubph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vsubph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 5 5c rvm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx512fp16", "avx512vl"];
+}
+
+instruction "vsubph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vsubph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 5 5c rvm l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx512fp16"];
+}
+
+instruction "vsubsh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vsubsh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
+    encoding = "evex 5 5c rvm pp=f3 mask zero rounding element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+instruction "vucomish.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vucomish";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm16"];
+    encoding = "evex 5 2e rm sae element16 tuple=scalar";
+    requires = ["avx512fp16"];
+}
+
+// AVX10.2. Packed BF16, new comparisons and conversions, VNNI,
+// MINMAX, saturating conversions and partial vector copies.
+
+instruction "vaddbf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vaddbf16";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 5 58 rvm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vaddbf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vaddbf16";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 5 58 rvm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vaddbf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vaddbf16";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 5 58 rvm pp=66 l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcmpbf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcmpbf16";
+    builtin = false;
+    operands = ["op0:k", "op1:xmm", "op2:xm128", "op3:i8"];
+    encoding = "evex 0f3a c2 rvm pp=f2 mask broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcmpbf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcmpbf16";
+    builtin = false;
+    operands = ["op0:k", "op1:ymm", "op2:ym256", "op3:i8"];
+    encoding = "evex 0f3a c2 rvm pp=f2 l256 mask broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcmpbf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcmpbf16";
+    builtin = false;
+    operands = ["op0:k", "op1:zmm", "op2:zm512", "op3:i8"];
+    encoding = "evex 0f3a c2 rvm pp=f2 l512 mask broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcomisbf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcomisbf16";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm16"];
+    encoding = "evex 5 2f rm pp=66 element16 tuple=scalar";
+    requires = ["avx10.2"];
+}
+
+instruction "vdivbf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vdivbf16";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 5 5e rvm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vdivbf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vdivbf16";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 5 5e rvm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vdivbf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vdivbf16";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 5 5e rvm pp=66 l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfmadd132bf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfmadd132bf16";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 98 rvm mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfmadd132bf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfmadd132bf16";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 98 rvm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfmadd132bf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfmadd132bf16";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 98 rvm l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfmadd213bf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfmadd213bf16";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 a8 rvm mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfmadd213bf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfmadd213bf16";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 a8 rvm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfmadd213bf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfmadd213bf16";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 a8 rvm l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfmadd231bf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfmadd231bf16";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 b8 rvm mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfmadd231bf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfmadd231bf16";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 b8 rvm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfmadd231bf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfmadd231bf16";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 b8 rvm l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfmsub132bf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfmsub132bf16";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 9a rvm mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfmsub132bf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfmsub132bf16";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 9a rvm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfmsub132bf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfmsub132bf16";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 9a rvm l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfmsub213bf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfmsub213bf16";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 aa rvm mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfmsub213bf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfmsub213bf16";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 aa rvm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfmsub213bf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfmsub213bf16";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 aa rvm l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfmsub231bf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfmsub231bf16";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 ba rvm mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfmsub231bf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfmsub231bf16";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 ba rvm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfmsub231bf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfmsub231bf16";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 ba rvm l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfnmadd132bf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfnmadd132bf16";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 9c rvm mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfnmadd132bf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfnmadd132bf16";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 9c rvm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfnmadd132bf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfnmadd132bf16";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 9c rvm l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfnmadd213bf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfnmadd213bf16";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 ac rvm mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfnmadd213bf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfnmadd213bf16";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 ac rvm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfnmadd213bf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfnmadd213bf16";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 ac rvm l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfnmadd231bf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfnmadd231bf16";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 bc rvm mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfnmadd231bf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfnmadd231bf16";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 bc rvm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfnmadd231bf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfnmadd231bf16";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 bc rvm l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfnmsub132bf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfnmsub132bf16";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 9e rvm mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfnmsub132bf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfnmsub132bf16";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 9e rvm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfnmsub132bf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfnmsub132bf16";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 9e rvm l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfnmsub213bf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfnmsub213bf16";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 ae rvm mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfnmsub213bf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfnmsub213bf16";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 ae rvm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfnmsub213bf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfnmsub213bf16";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 ae rvm l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfnmsub231bf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfnmsub231bf16";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 be rvm mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfnmsub231bf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfnmsub231bf16";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 be rvm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfnmsub231bf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfnmsub231bf16";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 be rvm l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vfpclassbf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vfpclassbf16";
+    builtin = false;
+    operands = ["op0:k", "op1:xm128", "op2:i8"];
+    encoding = "evex 0f3a 66 rm pp=f2 mask broadcast16 tuple=full vector-suffix";
+    requires = ["avx10.2"];
+}
+
+instruction "vfpclassbf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vfpclassbf16";
+    builtin = false;
+    operands = ["op0:k", "op1:ym256", "op2:i8"];
+    encoding = "evex 0f3a 66 rm pp=f2 l256 mask broadcast16 tuple=full vector-suffix";
+    requires = ["avx10.2"];
+}
+
+instruction "vfpclassbf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vfpclassbf16";
+    builtin = false;
+    operands = ["op0:k", "op1:zm512", "op2:i8"];
+    encoding = "evex 0f3a 66 rm pp=f2 l512 mask broadcast16 tuple=full vector-suffix";
+    requires = ["avx10.2"];
+}
+
+instruction "vgetexpbf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vgetexpbf16";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 6 42 rm mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vgetexpbf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vgetexpbf16";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 6 42 rm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vgetexpbf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vgetexpbf16";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 6 42 rm l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vgetmantbf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vgetmantbf16";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128", "op2:i8"];
+    encoding = "evex 0f3a 26 rm pp=f2 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vgetmantbf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vgetmantbf16";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256", "op2:i8"];
+    encoding = "evex 0f3a 26 rm pp=f2 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vgetmantbf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vgetmantbf16";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512", "op2:i8"];
+    encoding = "evex 0f3a 26 rm pp=f2 l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vmaxbf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vmaxbf16";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 5 5f rvm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vmaxbf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vmaxbf16";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 5 5f rvm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vmaxbf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vmaxbf16";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 5 5f rvm pp=66 l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vminbf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vminbf16";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 5 5d rvm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vminbf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vminbf16";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 5 5d rvm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vminbf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vminbf16";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 5 5d rvm pp=66 l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vmulbf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vmulbf16";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 5 59 rvm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vmulbf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vmulbf16";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 5 59 rvm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vmulbf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vmulbf16";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 5 59 rvm pp=66 l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vrcpbf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vrcpbf16";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 6 4c rm mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vrcpbf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vrcpbf16";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 6 4c rm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vrcpbf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vrcpbf16";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 6 4c rm l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vreducebf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vreducebf16";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128", "op2:i8"];
+    encoding = "evex 0f3a 56 rm pp=f2 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vreducebf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vreducebf16";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256", "op2:i8"];
+    encoding = "evex 0f3a 56 rm pp=f2 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vreducebf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vreducebf16";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512", "op2:i8"];
+    encoding = "evex 0f3a 56 rm pp=f2 l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vrndscalebf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vrndscalebf16";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128", "op2:i8"];
+    encoding = "evex 0f3a 08 rm pp=f2 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vrndscalebf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vrndscalebf16";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256", "op2:i8"];
+    encoding = "evex 0f3a 08 rm pp=f2 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vrndscalebf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vrndscalebf16";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512", "op2:i8"];
+    encoding = "evex 0f3a 08 rm pp=f2 l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vrsqrtbf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vrsqrtbf16";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 6 4e rm mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vrsqrtbf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vrsqrtbf16";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 6 4e rm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vrsqrtbf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vrsqrtbf16";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 6 4e rm l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vscalefbf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vscalefbf16";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 6 2c rvm mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vscalefbf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vscalefbf16";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 6 2c rvm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vscalefbf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vscalefbf16";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 6 2c rvm l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vsqrtbf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vsqrtbf16";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 51 rm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vsqrtbf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vsqrtbf16";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 5 51 rm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vsqrtbf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vsqrtbf16";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 5 51 rm pp=66 l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vsubbf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vsubbf16";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 5 5c rvm pp=66 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vsubbf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vsubbf16";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 5 5c rvm pp=66 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vsubbf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vsubbf16";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 5 5c rvm pp=66 l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcomxsd.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcomxsd";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm64"];
+    encoding = "evex 0f 2f rm pp=f2 w sae element64 tuple=scalar";
+    requires = ["avx10.2"];
+}
+
+instruction "vcomxsh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcomxsh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm16"];
+    encoding = "evex 5 2f rm pp=f3 sae element16 tuple=scalar";
+    requires = ["avx10.2"];
+}
+
+instruction "vcomxss.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcomxss";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm32"];
+    encoding = "evex 0f 2f rm pp=f3 sae element32 tuple=scalar";
+    requires = ["avx10.2"];
+}
+
+instruction "vucomxsd.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vucomxsd";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm64"];
+    encoding = "evex 0f 2e rm pp=f2 w sae element64 tuple=scalar";
+    requires = ["avx10.2"];
+}
+
+instruction "vucomxsh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vucomxsh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm16"];
+    encoding = "evex 5 2e rm pp=f3 sae element16 tuple=scalar";
+    requires = ["avx10.2"];
+}
+
+instruction "vucomxss.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vucomxss";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm32"];
+    encoding = "evex 0f 2e rm pp=f3 sae element32 tuple=scalar";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvt2ph2bf8.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvt2ph2bf8";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 0f38 74 rvm pp=f2 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvt2ph2bf8.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvt2ph2bf8";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 0f38 74 rvm pp=f2 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvt2ph2bf8.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvt2ph2bf8";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 0f38 74 rvm pp=f2 l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvt2ph2bf8s.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvt2ph2bf8s";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 5 74 rvm pp=f2 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvt2ph2bf8s.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvt2ph2bf8s";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 5 74 rvm pp=f2 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvt2ph2bf8s.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvt2ph2bf8s";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 5 74 rvm pp=f2 l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvt2ph2hf8.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvt2ph2hf8";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 5 18 rvm pp=f2 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvt2ph2hf8.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvt2ph2hf8";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 5 18 rvm pp=f2 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvt2ph2hf8.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvt2ph2hf8";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 5 18 rvm pp=f2 l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvt2ph2hf8s.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvt2ph2hf8s";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 5 1b rvm pp=f2 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvt2ph2hf8s.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvt2ph2hf8s";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 5 1b rvm pp=f2 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvt2ph2hf8s.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvt2ph2hf8s";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 5 1b rvm pp=f2 l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtph2bf8.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2bf8";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 0f38 74 rm pp=f3 mask zero broadcast16 tuple=full vector-suffix";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtph2bf8.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2bf8";
+    builtin = false;
+    operands = ["op0:xmm", "op1:ym256"];
+    encoding = "evex 0f38 74 rm pp=f3 l256 mask zero broadcast16 tuple=full vector-suffix";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtph2bf8.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2bf8";
+    builtin = false;
+    operands = ["op0:ymm", "op1:zm512"];
+    encoding = "evex 0f38 74 rm pp=f3 l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtph2bf8s.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2bf8s";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 74 rm pp=f3 mask zero broadcast16 tuple=full vector-suffix";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtph2bf8s.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2bf8s";
+    builtin = false;
+    operands = ["op0:xmm", "op1:ym256"];
+    encoding = "evex 5 74 rm pp=f3 l256 mask zero broadcast16 tuple=full vector-suffix";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtph2bf8s.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2bf8s";
+    builtin = false;
+    operands = ["op0:ymm", "op1:zm512"];
+    encoding = "evex 5 74 rm pp=f3 l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtph2hf8.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2hf8";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 18 rm pp=f3 mask zero broadcast16 tuple=full vector-suffix";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtph2hf8.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2hf8";
+    builtin = false;
+    operands = ["op0:xmm", "op1:ym256"];
+    encoding = "evex 5 18 rm pp=f3 l256 mask zero broadcast16 tuple=full vector-suffix";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtph2hf8.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2hf8";
+    builtin = false;
+    operands = ["op0:ymm", "op1:zm512"];
+    encoding = "evex 5 18 rm pp=f3 l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtph2hf8s.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2hf8s";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 1b rm pp=f3 mask zero broadcast16 tuple=full vector-suffix";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtph2hf8s.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2hf8s";
+    builtin = false;
+    operands = ["op0:xmm", "op1:ym256"];
+    encoding = "evex 5 1b rm pp=f3 l256 mask zero broadcast16 tuple=full vector-suffix";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtph2hf8s.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2hf8s";
+    builtin = false;
+    operands = ["op0:ymm", "op1:zm512"];
+    encoding = "evex 5 1b rm pp=f3 l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvt2ps2phx.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvt2ps2phx";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 0f38 67 rvm pp=66 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvt2ps2phx.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvt2ps2phx";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 0f38 67 rvm pp=66 l256 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvt2ps2phx.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvt2ps2phx";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 0f38 67 rvm pp=66 l512 mask zero rounding broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtbiasph2bf8.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtbiasph2bf8";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 0f38 74 rvm mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtbiasph2bf8.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtbiasph2bf8";
+    builtin = false;
+    operands = ["op0:xmm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 0f38 74 rvm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtbiasph2bf8.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtbiasph2bf8";
+    builtin = false;
+    operands = ["op0:ymm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 0f38 74 rvm l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtbiasph2bf8s.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtbiasph2bf8s";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 5 74 rvm mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtbiasph2bf8s.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtbiasph2bf8s";
+    builtin = false;
+    operands = ["op0:xmm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 5 74 rvm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtbiasph2bf8s.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtbiasph2bf8s";
+    builtin = false;
+    operands = ["op0:ymm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 5 74 rvm l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtbiasph2hf8.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtbiasph2hf8";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 5 18 rvm mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtbiasph2hf8.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtbiasph2hf8";
+    builtin = false;
+    operands = ["op0:xmm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 5 18 rvm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtbiasph2hf8.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtbiasph2hf8";
+    builtin = false;
+    operands = ["op0:ymm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 5 18 rvm l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtbiasph2hf8s.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtbiasph2hf8s";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 5 1b rvm mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtbiasph2hf8s.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtbiasph2hf8s";
+    builtin = false;
+    operands = ["op0:xmm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 5 1b rvm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtbiasph2hf8s.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtbiasph2hf8s";
+    builtin = false;
+    operands = ["op0:ymm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 5 1b rvm l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvthf82ph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvthf82ph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm64"];
+    encoding = "evex 5 1e rm pp=f2 mask zero tuple=half";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvthf82ph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvthf82ph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:xm128"];
+    encoding = "evex 5 1e rm pp=f2 l256 mask zero tuple=half";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvthf82ph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvthf82ph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:ym256"];
+    encoding = "evex 5 1e rm pp=f2 l512 mask zero tuple=half";
+    requires = ["avx10.2"];
+}
+
+instruction "vdpphps.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vdpphps";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 0f38 52 rvm mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vdpphps.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vdpphps";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 0f38 52 rvm l256 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vdpphps.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vdpphps";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 0f38 52 rvm l512 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vmpsadbw.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vmpsadbw";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128", "op3:i8"];
+    encoding = "evex 0f3a 42 rvm pp=f3 mask zero tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vmpsadbw.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vmpsadbw";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256", "op3:i8"];
+    encoding = "evex 0f3a 42 rvm pp=f3 l256 mask zero tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vmpsadbw.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vmpsadbw";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512", "op3:i8"];
+    encoding = "evex 0f3a 42 rvm pp=f3 l512 mask zero tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpbssd.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vpdpbssd";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 0f38 50 rvm pp=f2 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpbssd.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vpdpbssd";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 0f38 50 rvm pp=f2 l256 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpbssd.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vpdpbssd";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 0f38 50 rvm pp=f2 l512 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpbssds.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vpdpbssds";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 0f38 51 rvm pp=f2 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpbssds.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vpdpbssds";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 0f38 51 rvm pp=f2 l256 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpbssds.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vpdpbssds";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 0f38 51 rvm pp=f2 l512 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpbsud.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vpdpbsud";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 0f38 50 rvm pp=f3 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpbsud.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vpdpbsud";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 0f38 50 rvm pp=f3 l256 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpbsud.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vpdpbsud";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 0f38 50 rvm pp=f3 l512 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpbsuds.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vpdpbsuds";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 0f38 51 rvm pp=f3 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpbsuds.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vpdpbsuds";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 0f38 51 rvm pp=f3 l256 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpbsuds.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vpdpbsuds";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 0f38 51 rvm pp=f3 l512 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpbuud.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vpdpbuud";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 0f38 50 rvm mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpbuud.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vpdpbuud";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 0f38 50 rvm l256 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpbuud.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vpdpbuud";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 0f38 50 rvm l512 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpbuuds.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vpdpbuuds";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 0f38 51 rvm mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpbuuds.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vpdpbuuds";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 0f38 51 rvm l256 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpbuuds.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vpdpbuuds";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 0f38 51 rvm l512 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpwsud.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vpdpwsud";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 0f38 d2 rvm pp=f3 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpwsud.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vpdpwsud";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 0f38 d2 rvm pp=f3 l256 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpwsud.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vpdpwsud";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 0f38 d2 rvm pp=f3 l512 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpwsuds.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vpdpwsuds";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 0f38 d3 rvm pp=f3 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpwsuds.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vpdpwsuds";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 0f38 d3 rvm pp=f3 l256 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpwsuds.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vpdpwsuds";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 0f38 d3 rvm pp=f3 l512 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpwusd.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vpdpwusd";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 0f38 d2 rvm pp=66 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpwusd.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vpdpwusd";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 0f38 d2 rvm pp=66 l256 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpwusd.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vpdpwusd";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 0f38 d2 rvm pp=66 l512 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpwusds.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vpdpwusds";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 0f38 d3 rvm pp=66 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpwusds.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vpdpwusds";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 0f38 d3 rvm pp=66 l256 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpwusds.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vpdpwusds";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 0f38 d3 rvm pp=66 l512 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpwuud.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vpdpwuud";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 0f38 d2 rvm mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpwuud.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vpdpwuud";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 0f38 d2 rvm l256 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpwuud.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vpdpwuud";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 0f38 d2 rvm l512 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpwuuds.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vpdpwuuds";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128"];
+    encoding = "evex 0f38 d3 rvm mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpwuuds.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vpdpwuuds";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256"];
+    encoding = "evex 0f38 d3 rvm l256 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vpdpwuuds.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vpdpwuuds";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
+    encoding = "evex 0f38 d3 rvm l512 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vminmaxbf16.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vminmaxbf16";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128", "op3:i8"];
+    encoding = "evex 0f3a 52 rvm pp=f2 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vminmaxbf16.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vminmaxbf16";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256", "op3:i8"];
+    encoding = "evex 0f3a 52 rvm pp=f2 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vminmaxbf16.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vminmaxbf16";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512", "op3:i8"];
+    encoding = "evex 0f3a 52 rvm pp=f2 l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vminmaxpd.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vminmaxpd";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128", "op3:i8"];
+    encoding = "evex 0f3a 52 rvm pp=66 w mask zero broadcast64 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vminmaxpd.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vminmaxpd";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256", "op3:i8"];
+    encoding = "evex 0f3a 52 rvm pp=66 w l256 mask zero broadcast64 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vminmaxpd.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vminmaxpd";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512", "op3:i8"];
+    encoding = "evex 0f3a 52 rvm pp=66 w l512 mask zero sae broadcast64 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vminmaxph.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vminmaxph";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128", "op3:i8"];
+    encoding = "evex 0f3a 52 rvm mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vminmaxph.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vminmaxph";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256", "op3:i8"];
+    encoding = "evex 0f3a 52 rvm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vminmaxph.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vminmaxph";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512", "op3:i8"];
+    encoding = "evex 0f3a 52 rvm l512 mask zero sae broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vminmaxps.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vminmaxps";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm128", "op3:i8"];
+    encoding = "evex 0f3a 52 rvm pp=66 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vminmaxps.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vminmaxps";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ymm", "op2:ym256", "op3:i8"];
+    encoding = "evex 0f3a 52 rvm pp=66 l256 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vminmaxps.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vminmaxps";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zmm", "op2:zm512", "op3:i8"];
+    encoding = "evex 0f3a 52 rvm pp=66 l512 mask zero sae broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vminmaxsd.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vminmaxsd";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm64", "op3:i8"];
+    encoding = "evex 0f3a 53 rvm pp=66 w mask zero sae element64 tuple=scalar";
+    requires = ["avx10.2"];
+}
+
+instruction "vminmaxsh.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vminmaxsh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm16", "op3:i8"];
+    encoding = "evex 0f3a 53 rvm mask zero sae element16 tuple=scalar";
+    requires = ["avx10.2"];
+}
+
+instruction "vminmaxss.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vminmaxss";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xm32", "op3:i8"];
+    encoding = "evex 0f3a 53 rvm pp=66 mask zero sae element32 tuple=scalar";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtbf162ibs.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtbf162ibs";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 69 rm pp=f2 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtbf162ibs.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtbf162ibs";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 5 69 rm pp=f2 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtbf162ibs.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtbf162ibs";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 5 69 rm pp=f2 l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtbf162iubs.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtbf162iubs";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 6b rm pp=f2 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtbf162iubs.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtbf162iubs";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 5 6b rm pp=f2 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtbf162iubs.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtbf162iubs";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 5 6b rm pp=f2 l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttbf162ibs.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvttbf162ibs";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 68 rm pp=f2 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttbf162ibs.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvttbf162ibs";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 5 68 rm pp=f2 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttbf162ibs.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvttbf162ibs";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 5 68 rm pp=f2 l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttbf162iubs.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvttbf162iubs";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 6a rm pp=f2 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttbf162iubs.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvttbf162iubs";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 5 6a rm pp=f2 l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttbf162iubs.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvttbf162iubs";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 5 6a rm pp=f2 l512 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttpd2dqs.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvttpd2dqs";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 6d rm w mask zero broadcast64 tuple=full vector-suffix";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttpd2dqs.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvttpd2dqs";
+    builtin = false;
+    operands = ["op0:xmm", "op1:ym256"];
+    encoding = "evex 5 6d rm w l256 mask zero broadcast64 tuple=full vector-suffix";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttpd2dqs.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvttpd2dqs";
+    builtin = false;
+    operands = ["op0:ymm", "op1:zm512"];
+    encoding = "evex 5 6d rm w l512 mask zero sae broadcast64 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttpd2qqs.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvttpd2qqs";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 6d rm pp=66 w mask zero broadcast64 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttpd2qqs.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvttpd2qqs";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 5 6d rm pp=66 w l256 mask zero broadcast64 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttpd2qqs.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvttpd2qqs";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 5 6d rm pp=66 w l512 mask zero sae broadcast64 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttpd2udqs.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvttpd2udqs";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 6c rm w mask zero broadcast64 tuple=full vector-suffix";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttpd2udqs.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvttpd2udqs";
+    builtin = false;
+    operands = ["op0:xmm", "op1:ym256"];
+    encoding = "evex 5 6c rm w l256 mask zero broadcast64 tuple=full vector-suffix";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttpd2udqs.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvttpd2udqs";
+    builtin = false;
+    operands = ["op0:ymm", "op1:zm512"];
+    encoding = "evex 5 6c rm w l512 mask zero sae broadcast64 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttpd2uqqs.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvttpd2uqqs";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 6c rm pp=66 w mask zero broadcast64 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttpd2uqqs.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvttpd2uqqs";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 5 6c rm pp=66 w l256 mask zero broadcast64 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttpd2uqqs.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvttpd2uqqs";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 5 6c rm pp=66 w l512 mask zero sae broadcast64 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtph2ibs.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2ibs";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 69 rm mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtph2ibs.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2ibs";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 5 69 rm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtph2ibs.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2ibs";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 5 69 rm l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtph2iubs.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2iubs";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 6b rm mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtph2iubs.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2iubs";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 5 6b rm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtph2iubs.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtph2iubs";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 5 6b rm l512 mask zero rounding broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttph2ibs.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvttph2ibs";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 68 rm mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttph2ibs.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvttph2ibs";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 5 68 rm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttph2ibs.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvttph2ibs";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 5 68 rm l512 mask zero sae broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttph2iubs.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvttph2iubs";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 6a rm mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttph2iubs.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvttph2iubs";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 5 6a rm l256 mask zero broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttph2iubs.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvttph2iubs";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 5 6a rm l512 mask zero sae broadcast16 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttps2dqs.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvttps2dqs";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 6d rm mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttps2dqs.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvttps2dqs";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 5 6d rm l256 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttps2dqs.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvttps2dqs";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 5 6d rm l512 mask zero sae broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtps2ibs.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtps2ibs";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 69 rm pp=66 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtps2ibs.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtps2ibs";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 5 69 rm pp=66 l256 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtps2ibs.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtps2ibs";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 5 69 rm pp=66 l512 mask zero rounding broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtps2iubs.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvtps2iubs";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 6b rm pp=66 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtps2iubs.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtps2iubs";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 5 6b rm pp=66 l256 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvtps2iubs.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvtps2iubs";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 5 6b rm pp=66 l512 mask zero rounding broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttps2ibs.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvttps2ibs";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 68 rm pp=66 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttps2ibs.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvttps2ibs";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 5 68 rm pp=66 l256 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttps2ibs.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvttps2ibs";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 5 68 rm pp=66 l512 mask zero sae broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttps2iubs.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvttps2iubs";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 6a rm pp=66 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttps2iubs.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvttps2iubs";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 5 6a rm pp=66 l256 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttps2iubs.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvttps2iubs";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 5 6a rm pp=66 l512 mask zero sae broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttps2qqs.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvttps2qqs";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm64"];
+    encoding = "evex 5 6d rm pp=66 mask zero broadcast32 tuple=half";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttps2qqs.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvttps2qqs";
+    builtin = false;
+    operands = ["op0:ymm", "op1:xm128"];
+    encoding = "evex 5 6d rm pp=66 l256 mask zero broadcast32 tuple=half";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttps2qqs.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvttps2qqs";
+    builtin = false;
+    operands = ["op0:zmm", "op1:ym256"];
+    encoding = "evex 5 6d rm pp=66 l512 mask zero sae broadcast32 tuple=half";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttps2udqs.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvttps2udqs";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm128"];
+    encoding = "evex 5 6c rm mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttps2udqs.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvttps2udqs";
+    builtin = false;
+    operands = ["op0:ymm", "op1:ym256"];
+    encoding = "evex 5 6c rm l256 mask zero broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttps2udqs.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvttps2udqs";
+    builtin = false;
+    operands = ["op0:zmm", "op1:zm512"];
+    encoding = "evex 5 6c rm l512 mask zero sae broadcast32 tuple=full";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttps2uqqs.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvttps2uqqs";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm64"];
+    encoding = "evex 5 6c rm pp=66 mask zero broadcast32 tuple=half";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttps2uqqs.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvttps2uqqs";
+    builtin = false;
+    operands = ["op0:ymm", "op1:xm128"];
+    encoding = "evex 5 6c rm pp=66 l256 mask zero broadcast32 tuple=half";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttps2uqqs.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vcvttps2uqqs";
+    builtin = false;
+    operands = ["op0:zmm", "op1:ym256"];
+    encoding = "evex 5 6c rm pp=66 l512 mask zero sae broadcast32 tuple=half";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttsd2sis.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvttsd2sis";
+    builtin = false;
+    operands = ["op0:gpr32", "op1:xm64"];
+    encoding = "evex 5 6d rm pp=f2 sae element64 tuple=scalar size=32";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttsd2sis.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvttsd2sis";
+    builtin = false;
+    operands = ["op0:gpr64", "op1:xm64"];
+    encoding = "evex 5 6d rm pp=f2 w sae element64 tuple=scalar long-mode size=64";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttsd2usis.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvttsd2usis";
+    builtin = false;
+    operands = ["op0:gpr32", "op1:xm64"];
+    encoding = "evex 5 6c rm pp=f2 sae element64 tuple=scalar size=32";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttsd2usis.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvttsd2usis";
+    builtin = false;
+    operands = ["op0:gpr64", "op1:xm64"];
+    encoding = "evex 5 6c rm pp=f2 w sae element64 tuple=scalar long-mode size=64";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttss2sis.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvttss2sis";
+    builtin = false;
+    operands = ["op0:gpr32", "op1:xm32"];
+    encoding = "evex 5 6d rm pp=f3 sae element32 tuple=scalar size=32";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttss2sis.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvttss2sis";
+    builtin = false;
+    operands = ["op0:gpr64", "op1:xm32"];
+    encoding = "evex 5 6d rm pp=f3 w sae element32 tuple=scalar long-mode size=64";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttss2usis.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vcvttss2usis";
+    builtin = false;
+    operands = ["op0:gpr32", "op1:xm32"];
+    encoding = "evex 5 6c rm pp=f3 sae element32 tuple=scalar size=32";
+    requires = ["avx10.2"];
+}
+
+instruction "vcvttss2usis.evex.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvttss2usis";
+    builtin = false;
+    operands = ["op0:gpr64", "op1:xm32"];
+    encoding = "evex 5 6c rm pp=f3 w sae element32 tuple=scalar long-mode size=64";
+    requires = ["avx10.2"];
+}
+
+instruction "vmovd.evex.1" {
+    architecture = "x86-64";
+    mnemonic = "vmovd";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm32"];
+    encoding = "evex 0f 7e rm pp=f3 element32 tuple=scalar";
+    requires = ["avx10.2"];
+}
+
+instruction "vmovw.evex.3" {
+    architecture = "x86-64";
+    mnemonic = "vmovw";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xm16"];
+    encoding = "evex 5 6e rm pp=f3 element16 tuple=scalar";
+    requires = ["avx10.2"];
+}

@@ -1266,8 +1266,8 @@ cpu "intel" {
     inherits = "generic";
 }
 
-# Intel Core and Xeon. TSX, SGX, CET, Key Locker, AMX, APX, AVX-VNNI,
-# the AVX-512 IFMA, BF16, FP16, and VP2INTERSECT subsets, and the other
+# Intel Core and Xeon. TSX, SGX, CET, Key Locker, AMX, AVX-VNNI,
+# AVX-512 VP2INTERSECT, and the other
 # extensions that cc --print-options=target does not list are not
 # modeled here or for the other Intel CPUs.
 cpu "ext-nocona" {
@@ -1420,12 +1420,13 @@ cpu "cascadelake" {
 cpu "cooperlake" {
     architecture = "x86-64";
     inherits = "cascadelake";
+    features = ["avx512bf16"];
 }
 
 cpu "ext-cannonlake" {
     architecture = "x86-64";
     features = ["sha", "prefetchw", "avx512f", "avx512dq", "avx512cd",
-                "avx512bw", "avx512vl", "avx512vbmi"];
+                "avx512bw", "avx512vl", "avx512vbmi", "avx512ifma"];
 }
 
 cpu "cannonlake" {
@@ -1478,6 +1479,7 @@ cpu "ext-sapphirerapids" {
 cpu "sapphirerapids" {
     architecture = "x86-64";
     inherits = ["icelake-server", "ext-sapphirerapids"];
+    features = ["avx512bf16", "avx512fp16"];
 }
 
 cpu "emeraldrapids" {
@@ -1488,6 +1490,7 @@ cpu "emeraldrapids" {
 cpu "graniterapids" {
     architecture = "x86-64";
     inherits = "sapphirerapids";
+    features = ["avx10.1"];
 }
 
 cpu "graniterapids-d" {
@@ -1498,12 +1501,13 @@ cpu "graniterapids-d" {
 cpu "diamondrapids" {
     architecture = "x86-64";
     inherits = "graniterapids-d";
+    features = ["avx10.2", "apx-f"];
 }
 
 # Xeon Phi.
 cpu "ext-knl" {
     architecture = "x86-64";
-    features = ["avx512f", "avx512cd"];
+    features = ["avx512f", "avx512cd", "avx512pf"];
 }
 
 cpu "knl" {
@@ -1513,7 +1517,7 @@ cpu "knl" {
 
 cpu "ext-knm" {
     architecture = "x86-64";
-    features = ["avx512vpopcntdq"];
+    features = ["avx512vpopcntdq", "avx5124fmaps", "avx5124vnniw"];
 }
 
 cpu "knm" {
@@ -1648,6 +1652,7 @@ cpu "ext-novalake" {
 cpu "novalake" {
     architecture = "x86-64";
     inherits = ["pantherlake", "ext-novalake"];
+    features = ["avx10.2", "apx-f"];
 }
 
 cpu "ext-sierraforest" {
@@ -1671,8 +1676,7 @@ cpu "clearwaterforest" {
 }
 
 # AMD. 3DNow!, SSE4a, FMA4, XOP, LWP, TBM, MONITORX, CLZERO, RDPRU, CET,
-# and the AVX-512 IFMA, BF16, FP16, and VP2INTERSECT subsets are not
-# modeled.
+# and AVX-512 VP2INTERSECT are not modeled.
 cpu "ext-k8" {
     architecture = "x86-64";
     features = ["prefetchw"];

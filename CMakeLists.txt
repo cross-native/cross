@@ -8862,6 +8862,13 @@ if(BUILD_TESTING)
         set_tests_properties(cross_x86_64_assembler_encodings_macho PROPERTIES
             LABELS "feature.assembler;arch.x86_64;check.compile")
     endif()
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME cross_x86_64_assembler_extended
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/assembler/x86_extended.py"
+                    $<TARGET_FILE:cross_as>)
+        set_tests_properties(cross_x86_64_assembler_extended PROPERTIES
+            LABELS "feature.assembler;arch.x86_64;check.compile")
+    endif()
     add_test(NAME cross_x86_64_assembler_diagnostics
         COMMAND "${CMAKE_COMMAND}"
                 -DAS=$<TARGET_FILE:cross_as>

@@ -45,6 +45,8 @@ constexpr std::pair<std::string_view, Kind> kinds[] = {
     {"km64", Kind::Km64}, {"st", Kind::St}, {"mm", Kind::Mm}, {"mm-mem32", Kind::Mmm32},
     {"mm-mem64", Kind::Mmm64}, {"seg", Kind::Seg}, {"control", Kind::Control},
     {"debug", Kind::Debug}, {"moffs", Kind::Moffs}, {"vsibx", Kind::VsibX}, {"vsiby", Kind::VsibY},
+    {"r32m16", Kind::R32m16}, {"vsibz", Kind::VsibZ}, {"ym64", Kind::Ym64}, {"ym128", Kind::Ym128},
+    {"zm128", Kind::Zm128}, {"zm256", Kind::Zm256},
     {"es", Kind::Es}, {"cs", Kind::Cs}, {"ss", Kind::Ss},
     {"ds", Kind::Ds}, {"fs", Kind::Fs}, {"gs", Kind::Gs},
 };
@@ -52,7 +54,8 @@ constexpr std::pair<std::string_view, Kind> kinds[] = {
 bool memory_kind(Kind k) {
     return (k >= Kind::Rm8 && k <= Kind::M512) || (k >= Kind::Xm8 && k <= Kind::Zm512) ||
            (k >= Kind::Km8 && k <= Kind::Km64) || k == Kind::M48 || k == Kind::Moffs ||
-           k == Kind::VsibX || k == Kind::VsibY || k == Kind::Mmm32 || k == Kind::Mmm64;
+           (k >= Kind::VsibX && k <= Kind::VsibZ) || (k >= Kind::Ym64 && k <= Kind::Zm256) ||
+           k == Kind::Mmm32 || k == Kind::Mmm64 || k == Kind::R32m16;
 }
 
 bool register_kind(Kind k) {
@@ -98,12 +101,12 @@ std::optional<ModelOperandForm> model_operand(const TargetInfo& target, std::str
         switch (*kind) {
         case Kind::Rm8: case Kind::R8: reg("integer", 8); break;
         case Kind::Rm16: case Kind::R16: reg("integer", 16); break;
-        case Kind::Rm32: case Kind::R32: reg("integer", 32); break;
+        case Kind::R32m16: case Kind::Rm32: case Kind::R32: reg("integer", 32); break;
         case Kind::Rm64: case Kind::R64: reg("integer", 64); break;
         case Kind::Xmm: case Kind::Xm8: case Kind::Xm16: case Kind::Xm32:
         case Kind::Xm64: case Kind::Xm128: reg("simd", 128); break;
-        case Kind::Ymm: case Kind::Ym256: reg("simd", 256); break;
-        case Kind::Zmm: case Kind::Zm512: reg("simd", 512); break;
+        case Kind::Ymm: case Kind::Ym64: case Kind::Ym128: case Kind::Ym256: reg("simd", 256); break;
+        case Kind::Zmm: case Kind::Zm128: case Kind::Zm256: case Kind::Zm512: reg("simd", 512); break;
         case Kind::K: case Kind::Km8: case Kind::Km16: case Kind::Km32:
         case Kind::Km64: reg("mask", 64); break;
         case Kind::St: reg("x87", 80); break;
@@ -122,17 +125,18 @@ std::optional<ModelOperandForm> model_operand(const TargetInfo& target, std::str
         }
         switch (*kind) {
         case Kind::Rm8: case Kind::M8: case Kind::Xm8: case Kind::Km8: field.memory_bits = 8; break;
-        case Kind::Rm16: case Kind::M16: case Kind::Xm16: case Kind::Km16: field.memory_bits = 16; break;
+        case Kind::Rm16: case Kind::M16: case Kind::Xm16: case Kind::Km16: case Kind::R32m16: field.memory_bits = 16; break;
         case Kind::Rm32: case Kind::M32: case Kind::Xm32: case Kind::Km32: field.memory_bits = 32; break;
         case Kind::M48: field.memory_bits = 48; break;
-        case Kind::Rm64: case Kind::M64: case Kind::Xm64: case Kind::Km64: field.memory_bits = 64; break;
+        case Kind::Rm64: case Kind::M64: case Kind::Xm64: case Kind::Km64: case Kind::Ym64: field.memory_bits = 64; break;
         case Kind::M80: field.memory_bits = 80; break;
-        case Kind::M128: case Kind::Xm128: field.memory_bits = 128; break;
-        case Kind::M256: case Kind::Ym256: field.memory_bits = 256; break;
+        case Kind::M128: case Kind::Xm128: case Kind::Ym128: case Kind::Zm128: field.memory_bits = 128; break;
+        case Kind::M256: case Kind::Ym256: case Kind::Zm256: field.memory_bits = 256; break;
         case Kind::M512: case Kind::Zm512: field.memory_bits = 512; break;
         default: break;
         }
-        field.allow_memory = field.memory_bits != 0 || *kind == Kind::Mem;
+        field.allow_memory = field.memory_bits != 0 || *kind == Kind::Mem ||
+            (*kind >= Kind::VsibX && *kind <= Kind::VsibZ);
         result.kind = *kind;
     } else if (!field.allow_register && !first.starts_with("patch64(") && first != "s16") {
         return std::nullopt;
@@ -213,7 +217,8 @@ std::optional<std::string> model_encoding(std::string_view text, encoding::Form&
     constexpr std::pair<std::string_view, Space> spaces[] = {
         {"legacy", Space::Legacy}, {"vex", Space::Vex}, {"evex", Space::Evex}};
     constexpr std::pair<std::string_view, Map> maps[] = {
-        {"one", Map::One}, {"0f", Map::M0F}, {"0f38", Map::M0F38}, {"0f3a", Map::M0F3A}};
+        {"one", Map::One}, {"0f", Map::M0F}, {"0f38", Map::M0F38}, {"0f3a", Map::M0F3A},
+        {"5", Map::M5}, {"6", Map::M6}};
     constexpr std::pair<std::string_view, Layout> layouts[] = {
         {"none", Layout::None}, {"o", Layout::O}, {"m", Layout::M}, {"rm", Layout::RM},
         {"mr", Layout::MR}, {"rvm", Layout::RVM}, {"rmv", Layout::RMV}, {"vm", Layout::VM},
@@ -221,7 +226,7 @@ std::optional<std::string> model_encoding(std::string_view text, encoding::Form&
     constexpr std::pair<std::string_view, Prefix> prefixes[] = {
         {"66", Prefix::P66}, {"f3", Prefix::PF3}, {"f2", Prefix::PF2}};
     constexpr std::pair<std::string_view, Tuple> tuples[] = {
-        {"full", Tuple::Full}, {"half", Tuple::Half}, {"full-mem", Tuple::FullMem},
+        {"full", Tuple::Full}, {"half", Tuple::Half}, {"quarter", Tuple::Quarter}, {"full-mem", Tuple::FullMem},
         {"scalar", Tuple::Tuple1Scalar}, {"fixed", Tuple::Tuple1Fixed},
         {"tuple2", Tuple::Tuple2}, {"tuple4", Tuple::Tuple4}, {"tuple8", Tuple::Tuple8},
         {"half-mem", Tuple::HalfMem}, {"quarter-mem", Tuple::QuarterMem},
@@ -236,6 +241,7 @@ std::optional<std::string> model_encoding(std::string_view text, encoding::Form&
         {"lock", flag::lock_ok}, {"legacy-mode", flag::legacy_mode},
         {"long-mode", flag::long_mode}, {"address-count", flag::address_count},
         {"att-only", flag::att_only}, {"intel-only", flag::intel_only},
+        {"mask-required", flag::mask_required}, {"distinct-vsib", flag::distinct_vsib},
     };
 
     std::istringstream stream{std::string(text)};
@@ -256,6 +262,10 @@ std::optional<std::string> model_encoding(std::string_view text, encoding::Form&
         const std::string_view item(word);
         if (const auto bit = named(word, flags); bit && !(form.flags & *bit)) {
             form.flags |= *bit;
+        } else if (item == "vector-suffix" && !form.vector_suffix) {
+            form.vector_suffix = true;
+        } else if (item == "att-default32" && !form.att_default32) {
+            form.att_default32 = true;
         } else if (item.starts_with("pp=") && form.prefix == Prefix::None) {
             const auto prefix = named(item.substr(3), prefixes);
             if (!prefix) return "pp must be 66, f2, or f3";
@@ -286,10 +296,13 @@ std::optional<std::string> model_encoding(std::string_view text, encoding::Form&
     const auto has = [&](std::uint32_t bits) { return (form.flags & bits) != 0; };
     const auto evex_flags = flag::l512 | flag::mask | flag::zero | flag::broadcast16 |
         flag::broadcast32 | flag::broadcast64 | flag::rounding | flag::sae |
-        flag::element8 | flag::element16 | flag::element32 | flag::element64;
+        flag::element8 | flag::element16 | flag::element32 | flag::element64 |
+        flag::mask_required | flag::distinct_vsib;
     if ((*space != Space::Evex && (has(evex_flags) || form.tuple != Tuple::None)) ||
         (*space != Space::Legacy && (has(flag::operand16 | flag::operand32 | flag::fixed_modrm |
                                           flag::lock_ok | flag::address_count) || *map == Map::One)) ||
+        (*space != Space::Evex && *map >= Map::M4) ||
+        (has(flag::mask_required) && !has(flag::mask)) ||
         (*space == Space::Legacy && has(flag::l256)) ||
         (has(flag::l256) && has(flag::l512)) || (has(flag::zero) && !has(flag::mask)) ||
         (has(flag::legacy_mode) &&
@@ -334,8 +347,9 @@ std::optional<std::string> model_encoding(std::string_view text, encoding::Form&
     unsigned x87_indexes = 0;
     for (unsigned i = 0; i < count; ++i) {
         const auto kind = form.operands[i];
-        if ((kind == Kind::VsibX || kind == Kind::VsibY) && *space != Space::Vex)
-            return "a vector memory index requires VEX";
+        if (kind >= Kind::VsibX && kind <= Kind::VsibZ &&
+            (*space == Space::Legacy || (*space == Space::Vex && kind == Kind::VsibZ)))
+            return "a vector memory index requires VEX or EVEX, and a ZMM index requires EVEX";
         if (kind == Kind::St && has(flag::fixed_modrm) && ++x87_indexes > 1)
             return "only one x87 stack index can extend a fixed ModRM byte";
         const bool acc = kind == Kind::Al || kind == Kind::Ax || kind == Kind::Eax || kind == Kind::Rax;
@@ -361,6 +375,10 @@ std::optional<std::string> model_encoding(std::string_view text, encoding::Form&
             width += 8;
         }
     }
+    if (has(flag::distinct_vsib) && (*layout != Layout::RM || count != 2 ||
+        form.operands[0] < Kind::Xmm || form.operands[0] > Kind::Zmm ||
+        form.operands[1] < Kind::VsibX || form.operands[1] > Kind::VsibZ))
+        return "distinct-vsib needs a vector destination and a vector-indexed source";
     if (width > 15) return "the opcode and fields exceed the 15-byte instruction limit";
     return std::nullopt;
 }

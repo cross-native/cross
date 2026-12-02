@@ -313,7 +313,7 @@ public:
             entry_.encoded = true;
             return true;
         }
-        if (x86_64::has_assembler_mnemonic(entry_.mnemonic))
+        if (!entry_.shipped && x86_64::has_assembler_mnemonic(entry_.mnemonic))
             return fail(reader_.line("encoding"), "x86 assembler mnemonic '" + entry_.mnemonic +
                                                  "' already has shipped encodings");
         enc::Form form;

@@ -1536,12 +1536,14 @@ Built-ins use Intel order in either case. Each operand is a named
 | `al`, `ax`, `eax`, `rax`, `cl`, `dx`, `st0`, `xmm0` | The specified register. | A register operand bound to that physical register. |
 | `mem`, `memN` | A memory operand, of any width or of width `N`, one of 8, 16, 32, 48, 64, 80, 128, 256, and 512 bits. | A memory lvalue of that width, or of any width for `mem`. |
 | `rm8`, `rm16`, `rm32`, `rm64` | A general register or memory of the given width. | Either operand. |
-| `xm8`, `xm16`, `xm32`, `xm64`, `xm128`, `ym256`, `zm512`, `km8`, `km16`, `km32`, `km64` | An XMM, YMM, ZMM, or opmask register, respectively, or memory of the named width. | Either operand. |
+| `xm8`, `xm16`, `xm32`, `xm64`, `xm128`, `ym64`, `ym128`, `ym256`, `zm128`, `zm256`, `zm512`, `km8`, `km16`, `km32`, `km64` | An XMM, YMM, ZMM, or opmask register, respectively, or memory of the named width. | Either operand. |
 | `i8`, `i16`, `i32`, `i64` | An immediate field of that width. An assembler constant may be written using the corresponding signed or unsigned range. | An unsigned immediate of that width. |
 | `s8`, `s32` | An immediate field sign-extended from that width. For `s8`, a constant can also spell that signed byte as its sign extension to a `size` of 16 or 32 bits. | A signed immediate of that width. |
 | `one`, `three` | The constant 1 or 3, implied by the opcode. | The same constant. |
 | `rel8`, `rel32` | A target of a short or near relative branch. | A label in the same function. |
-| `moffs`, `vsibx`, `vsiby` | An absolute offset, or VEX memory indexed by an XMM or YMM register. | None. |
+| `r32m16` | A 32-bit general register or 16-bit memory. | Either operand. |
+| `moffs` | An absolute offset. | None. |
+| `vsibx`, `vsiby`, `vsibz` | VEX or EVEX memory indexed by an XMM, YMM, or ZMM register, respectively. A ZMM index requires EVEX. | None. |
 | `mm`, `mm-mem32`, `mm-mem64`, `seg`, `control`, `debug`, `es`, `cs`, `ss`, `ds`, `fs`, `gs` | An MMX register, an MMX register or memory of the given width, a segment or system register, or the named segment register. | None. |
 
 A register type can end in `@REGISTER` to bind its physical storage.
@@ -1582,14 +1584,17 @@ instruction "swapword" {
 This defines `swapword %r9` (Intel syntax `swapword r9`) as
 `49 0f c9` and makes `$::_swapword(value)` available in a naked function.
 A built-in requires an encoding usable in 64-bit AT&T assembly.
-A declaratively encoded mnemonic is spelled exactly as declared.
+A declaratively encoded mnemonic uses its declared spelling. AT&T
+permits a size suffix for a form with `size=`, or a vector-length
+suffix for a form with `vector-suffix`.
 Its encoding can be reused by an `alias` unless it requires the
 `lock` built-in prefix. Assembler matching and encoding use the
 same operand and field rules as the shipped forms.
 
 - **Space** is `legacy`, `vex`, or `evex`. **Map** is `one`, `0f`,
-  `0f38`, or `0f3a`. The `one` map takes legacy encodings. The map
-  supplies legacy escape bytes or the VEX or EVEX map field.
+  `0f38`, `0f3a`, `5`, or `6`. The `one` map takes legacy encodings.
+  Maps `5` and `6` take EVEX encodings. The map supplies legacy
+  escape bytes or the VEX or EVEX map field.
 - **Opcode** is one two-digit hexadecimal byte. Layout `o` adds the
   register number's low three bits to its opcode, which must end in
   three zero bits. `modrm=HH` adds a fixed ModRM byte on a legacy
@@ -1630,9 +1635,13 @@ extension fields take their default values.
 | `size=8`, `size=16`, `size=32`, `size=64` | Operand width used by layouts that depend on it, including near branch displacement selection with `d`. |
 | `l256`, `l512` | Set the vector length to 256 or 512 bits. The default length field is zero. VEX takes at most 256 bits. |
 | `mask`, `zero` | Allow an EVEX writemask on the destination, and also allow zeroing with `zero`. |
+| `mask-required` | Require a nonzero EVEX writemask. The form also needs `mask`. |
+| `distinct-vsib` | Require a gather destination with a different register number from its vector index. |
+| `vector-suffix` | Allow AT&T `x`, `y`, or `z` to specify 128, 256, or 512 encoded vector bits. |
+| `att-default32` | When AT&T gives neither a size suffix nor an operand width, use the 32-bit form. |
 | `broadcast16`, `broadcast32`, `broadcast64` | Allow EVEX memory broadcast at the given element width. The count is the memory operand's unbroadcast width divided by the element width. |
 | `rounding`, `sae` | Allow EVEX embedded rounding or suppression of all exceptions. |
-| `tuple=TYPE` | Select EVEX compressed displacement scaling. Types are `full`, `half`, `full-mem`, `scalar`, `fixed`, `tuple2`, `tuple4`, `tuple8`, `half-mem`, `quarter-mem`, `eighth-mem`, `mem128`, and `dup`. |
+| `tuple=TYPE` | Select EVEX compressed displacement scaling. Types are `full`, `half`, `quarter`, `full-mem`, `scalar`, `fixed`, `tuple2`, `tuple4`, `tuple8`, `half-mem`, `quarter-mem`, `eighth-mem`, `mem128`, and `dup`. |
 | `element8`, `element16`, `element32`, `element64` | Element width for the EVEX tuple. The default is 32 bits unless the broadcast specifies another width. |
 | `lock` | Allow the legacy LOCK prefix on a memory form. |
 | `legacy-mode`, `long-mode` | Restrict a form to 16- and 32-bit code or to 64-bit code. |

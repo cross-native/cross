@@ -957,16 +957,16 @@ unsigned memory_width(const enc::Form& form, enc::Kind kind, unsigned broadcast)
     unsigned width = 0;
     switch (kind) {
     case K::Rm8: case K::M8: case K::Xm8: case K::Km8: width = 8; break;
-    case K::Rm16: case K::M16: case K::Xm16: case K::Km16: width = 16; break;
+    case K::Rm16: case K::M16: case K::Xm16: case K::Km16: case K::R32m16: width = 16; break;
     case K::Mmm32: case K::Rm32: case K::M32: case K::Xm32: case K::Km32: width = 32; break;
-    case K::Rm64: case K::M64: case K::Xm64: case K::Km64: case K::Mmm64: width = 64; break;
+    case K::Rm64: case K::M64: case K::Xm64: case K::Km64: case K::Mmm64: case K::Ym64: width = 64; break;
     case K::M48: width = 48; break;
     case K::M80: width = 80; break;
-    case K::M128: case K::Xm128: width = 128; break;
-    case K::M256: case K::Ym256: width = 256; break;
+    case K::M128: case K::Xm128: case K::Ym128: case K::Zm128: width = 128; break;
+    case K::M256: case K::Ym256: case K::Zm256: width = 256; break;
     case K::M512: case K::Zm512: width = 512; break;
     case K::Moffs: case K::SourceIndex: case K::DestIndex: width = form.size; break;
-    case K::VsibX: case K::VsibY: width = (form.flags & enc::flag::w) ? 64 : 32; break;
+    case K::VsibX: case K::VsibY: case K::VsibZ: width = (form.flags & enc::flag::w) ? 64 : 32; break;
     default: break;
     }
     if (broadcast) width /= broadcast;
@@ -991,7 +991,9 @@ bool X86Target::operand_matches(const enc::Form& form, enc::Kind kind, const Ope
     };
     const bool vector_index = operand.index.cls == RegClass::Xmm || operand.index.cls == RegClass::Ymm ||
                               operand.index.cls == RegClass::Zmm;
-    if (vector_index && kind != K::VsibX && kind != K::VsibY) return false;
+    if (vector_index && (kind < K::VsibX || kind > K::VsibZ ||
+        operand.base.cls == RegClass::Gpr16 || instruction.address_bits == 16 ||
+        (mode_ == 16 && !operand.base.valid() && !instruction.address_bits))) return false;
     if (memory && operand.memory_bits && kind != K::Mem &&
         memory_width(form, kind, operand.broadcast) != operand.memory_bits) return false;
     switch (kind) {
@@ -1002,7 +1004,7 @@ bool X86Target::operand_matches(const enc::Form& form, enc::Kind kind, const Ope
     case K::R64: return is_reg(RegClass::Gpr64);
     case K::Rm8: return gpr8() || (memory && plain);
     case K::Rm16: return is_reg(RegClass::Gpr16) || (memory && plain);
-    case K::Rm32: return is_reg(RegClass::Gpr32) || (memory && plain);
+    case K::R32m16: case K::Rm32: return is_reg(RegClass::Gpr32) || (memory && plain);
     case K::Rm64: return is_reg(RegClass::Gpr64) || (memory && plain);
     case K::Mem:
     case K::M8:
@@ -1049,8 +1051,8 @@ bool X86Target::operand_matches(const enc::Form& form, enc::Kind kind, const Ope
     case K::Xm32:
     case K::Xm64:
     case K::Xm128: return is_reg(RegClass::Xmm) || memory;
-    case K::Ym256: return is_reg(RegClass::Ymm) || memory;
-    case K::Zm512: return is_reg(RegClass::Zmm) || memory;
+    case K::Ym64: case K::Ym128: case K::Ym256: return is_reg(RegClass::Ymm) || memory;
+    case K::Zm128: case K::Zm256: case K::Zm512: return is_reg(RegClass::Zmm) || memory;
     case K::K: return is_reg(RegClass::Mask);
     case K::Km8:
     case K::Km16:
@@ -1065,6 +1067,7 @@ bool X86Target::operand_matches(const enc::Form& form, enc::Kind kind, const Ope
         return is_reg(RegClass::Segment) && operand.reg.number == unsigned(kind) - unsigned(K::Es);
     case K::VsibX: return memory && operand.index.cls == RegClass::Xmm;
     case K::VsibY: return memory && operand.index.cls == RegClass::Ymm;
+    case K::VsibZ: return memory && operand.index.cls == RegClass::Zmm;
     case K::Mmm32:
     case K::Mmm64: return is_reg(RegClass::Mmx) || (memory && plain);
     case K::Control: return is_reg(RegClass::Control);
@@ -1085,6 +1088,7 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
         std::span<const enc::Form> forms;
         unsigned suffix{};
         const ModelInstruction* model{};
+        unsigned vector_bits{};
     };
     std::vector<Candidate> candidates;
     if (const auto forms = enc::forms(mnemonic); !forms.empty()) candidates.push_back({forms});
@@ -1095,13 +1099,25 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
             if (!forms.empty()) candidates.push_back({forms, size});
         }
     }
-    if (candidates.empty() && instructions_) {
-        if (const auto found = instructions_->forms.find(mnemonic); found != instructions_->forms.end()) {
+    if (instructions_) {
+        const auto model_forms = [&](std::string_view name, unsigned suffix, unsigned vector_bits = 0) {
+            const auto found = instructions_->forms.find(name);
+            if (found == instructions_->forms.end()) return;
             for (const auto index : found->second) {
                 const auto& entry = instructions_->entries[index];
                 const auto& source = entry.is_alias() ? instructions_->entries[entry.alias_entry] : entry;
-                if (source.x86->encoding)
-                    candidates.push_back({std::span(&*source.x86->encoding, 1), 0, &source});
+                if (source.x86->encoding && (!vector_bits || source.x86->encoding->vector_suffix))
+                    candidates.push_back({std::span(&*source.x86->encoding, 1), suffix, &source, vector_bits});
+            }
+        };
+        model_forms(mnemonic, 0);
+        if (mnemonic.size() > 1) {
+            if (const unsigned suffix = mnemonic_suffix(mnemonic.back()))
+                model_forms(std::string_view(mnemonic).substr(0, mnemonic.size() - 1), suffix);
+            if (!intel_syntax_) {
+                const char c = mnemonic.back();
+                const unsigned bits = c == 'x' ? 128 : c == 'y' ? 256 : c == 'z' ? 512 : 0;
+                if (bits) model_forms(std::string_view(mnemonic).substr(0, mnemonic.size() - 1), 0, bits);
             }
         }
     }
@@ -1129,14 +1145,19 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
     bool size_pinned = false;
     bool ambiguous = false;
     unsigned inferred_memory_size = 0;
+    bool vector_ambiguous = false;
     const bool explicit_size = std::any_of(intel.begin(), intel.end(), [](const Operand* op) {
         return op->memory_bits || (op->type == Operand::Type::Register && register_size(op->reg));
     });
     bool unavailable = false;
-    for (const auto& [forms, suffix, model] : candidates) {
+    for (const auto& [forms, suffix, model, vector_bits] : candidates) {
         for (const auto& form : forms) {
             if (form.operand_count() != count || (form.flags & enc::flag::rev_only) != 0) continue;
             if (suffix != 0 && form.size != suffix) continue;
+            if (vector_bits && vector_bits != (form.flags & enc::flag::l512 ? 512U :
+                                               form.flags & enc::flag::l256 ? 256U : 128U)) continue;
+            if (form.att_default32 && !intel_syntax_ && !explicit_size && !suffix && form.size != 32)
+                continue;
             namespace fl = enc::flag;
             if (form.flags & (intel_syntax_ ? fl::att_only : fl::intel_only)) continue;
             if (mode_ == 64 && (form.flags & fl::legacy_mode)) continue;
@@ -1151,6 +1172,9 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
             if (!suffix && !sized && (form.flags & fl::default_size) && form.size != default_size) continue;
             if (form.space != enc::Space::Evex && (decorated || uses_high || instruction.force_evex)) continue;
             if (form.space == enc::Space::Evex) {
+                if ((form.flags & fl::mask_required) && (count == 0 || !intel[0]->mask)) continue;
+                if ((form.flags & fl::distinct_vsib) && intel[0]->reg.number == intel[1]->index.number)
+                    continue;
                 if (instruction.rounding >= 0) {
                     const auto allowed = instruction.rounding == rounding_sae_only
                                              ? (form.flags & (enc::flag::sae | enc::flag::rounding)) != 0
@@ -1190,7 +1214,15 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
             if (!ok) continue;
             if (model) {
                 const auto enabled = [&](std::string_view feature) {
-                    return subtarget_.has_feature(feature);
+                    if (subtarget_.has_feature(feature)) return true;
+                    // AVX10.1 includes these AVX-512 families at every vector length.
+                    constexpr std::string_view avx10_1[] = {
+                        "avx512f", "avx512vl", "avx512dq", "avx512cd", "avx512bw", "avx512vbmi",
+                        "avx512ifma", "avx512vnni", "avx512bf16", "avx512vpopcntdq", "avx512vbmi2",
+                        "avx512bitalg", "avx512fp16",
+                    };
+                    return model->shipped && subtarget_.has_feature("avx10.1") &&
+                           std::ranges::find(avx10_1, feature) != std::end(avx10_1);
                 };
                 if ((!model->features.empty() && std::ranges::none_of(model->features, enabled)) ||
                     !std::ranges::all_of(model->x86->requires_features, enabled) ||
@@ -1199,13 +1231,16 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
                     continue;
                 }
             }
-            if (intel_syntax_ && !suffix) {
+            if ((intel_syntax_ || (form.vector_suffix && !vector_bits)) && !suffix) {
                 for (unsigned i = 0; i < count; ++i) {
                     if (intel[i]->memory_bits || (!intel[i]->memory() && intel[i]->type != Operand::Type::Target))
                         continue;
                     const auto width = memory_width(form, form.operands[i], intel[i]->broadcast);
                     if (!width) continue;
-                    if (inferred_memory_size && inferred_memory_size != width) ambiguous = true;
+                    if (inferred_memory_size && inferred_memory_size != width) {
+                        ambiguous = true;
+                        vector_ambiguous = !intel_syntax_;
+                    }
                     inferred_memory_size = width;
                 }
             }
@@ -1239,7 +1274,8 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
     if (ambiguous) {
         as.error(instruction.location, "ambiguous operand size for '" + instruction.mnemonic +
                                        (intel_syntax_ ? "'; specify the memory width with PTR"
-                                                      : "'; add a b, w, l, or q suffix"));
+                                        : vector_ambiguous ? "'; add an x, y, or z suffix"
+                                                           : "'; add a b, w, l, or q suffix"));
         return nullptr;
     }
     // Use the same mnemonic's store form when putting the extended source
@@ -1278,6 +1314,7 @@ unsigned compressed_scale(const enc::Form& form, const Operand& memory, unsigned
     case T::None: return 1;
     case T::Full: return memory.broadcast != 0 ? element : length_bytes;
     case T::Half: return memory.broadcast != 0 ? element : length_bytes / 2;
+    case T::Quarter: return memory.broadcast != 0 ? element : length_bytes / 4;
     case T::FullMem: return length_bytes;
     case T::Tuple1Scalar: return element;
     case T::Tuple1Fixed: return (form.flags & enc::flag::element64) != 0 ? 8 : 4;
@@ -1576,15 +1613,6 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
         default: return 0;
         }
     };
-    const auto map_mm = [&](enc::Map map) -> unsigned {
-        switch (map) {
-        case enc::Map::One: return 0;
-        case enc::Map::M0F: return 1;
-        case enc::Map::M0F38: return 2;
-        case enc::Map::M0F3A: return 3;
-        }
-        return 0;
-    };
 
     if (!vex && !evex) {
         if ((operand16 && mode_ != 16) || ((form.flags & fl::operand32) && mode_ == 16) ||
@@ -1633,7 +1661,7 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
         }
     } else {
         const unsigned pp = map_pp(form.prefix);
-        const unsigned mm = map_mm(form.map);
+        const unsigned mm = static_cast<unsigned>(form.map);
         const unsigned length = (form.flags & fl::l512) != 0 ? 2U : (form.flags & fl::l256) != 0 ? 1U : 0U;
         if (vex) {
             const bool two_byte = mm == 1 && !w && !rex_x && !rex_b && !instruction.force_vex3;
@@ -1664,7 +1692,11 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
             const unsigned reg_b4 = (reg >> 4U) & 1U;
             const unsigned rm_b3 = rm_is_memory ? (base_reg >> 3U) & 1U : (rm_reg >> 3U) & 1U;
             const unsigned rm_b4 = rm_is_memory ? (index_reg >> 3U) & 1U : (rm_reg >> 4U) & 1U;
-            const unsigned v_b4 = (vvvv >> 4U) & 1U;
+            // In VSIB addressing V' extends the vector index, even when
+            // its low SIB bits are 4 (an ordinary vector register).
+            const bool vsib = memory && (memory->index.cls == RegClass::Xmm || memory->index.cls == RegClass::Ymm ||
+                                         memory->index.cls == RegClass::Zmm);
+            const unsigned v_b4 = ((vsib ? index_reg : vvvv) >> 4U) & 1U;
             out.bytes.push_back(0x62);
             out.bytes.push_back(static_cast<std::uint8_t>(((reg_b3 ? 0U : 1U) << 7U) | ((rm_b4 ? 0U : 1U) << 6U) |
                                                           ((rm_b3 ? 0U : 1U) << 5U) | ((reg_b4 ? 0U : 1U) << 4U) |

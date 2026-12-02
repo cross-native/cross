@@ -31,11 +31,12 @@ enum class Kind : std::uint8_t {
     K, Km8, Km16, Km32, Km64,
     St, Mm, Mmm64, Seg, Control, Debug, Three, Moffs, Mmm32,
     // Vector-indexed memory, fixed segment and string operands, far pointer.
-    VsibX, VsibY, Es, Cs, Ss, Ds, Fs, Gs, SourceIndex, DestIndex, M48,
+    VsibX, VsibY, VsibZ, Es, Cs, Ss, Ds, Fs, Gs, SourceIndex, DestIndex, M48,
+    Ym64, Ym128, Zm128, Zm256, R32m16,
 };
 
 enum class Space : std::uint8_t { Legacy, Vex, Evex };
-enum class Map : std::uint8_t { One, M0F, M0F38, M0F3A };
+enum class Map : std::uint8_t { One, M0F, M0F38, M0F3A, M4, M5, M6 };
 enum class Prefix : std::uint8_t { None, P66, PF3, PF2 };
 
 // Where operands go, by Intel operand index.
@@ -60,7 +61,7 @@ enum class Layout : std::uint8_t {
 // EVEX compressed-displacement tuple types.
 enum class Tuple : std::uint8_t {
     None, Full, Half, FullMem, Tuple1Scalar, Tuple1Fixed, Tuple2, Tuple4, Tuple8,
-    HalfMem, QuarterMem, EighthMem, Mem128, Dup,
+    HalfMem, QuarterMem, EighthMem, Mem128, Dup, Quarter,
 };
 
 namespace flag {
@@ -94,6 +95,8 @@ inline constexpr std::uint32_t intel_only = 1U << 26;
 inline constexpr std::uint32_t att_only = 1U << 27;
 inline constexpr std::uint32_t broadcast16 = 1U << 28;
 inline constexpr std::uint32_t long_default32 = 1U << 29; // unsized far pointers and I/O
+inline constexpr std::uint32_t mask_required = 1U << 30;   // EVEX opmask must be k1-k7
+inline constexpr std::uint32_t distinct_vsib = 1U << 31;  // gather destination cannot be the index
 } // namespace flag
 
 struct Form {
@@ -113,6 +116,8 @@ struct Form {
     std::uint32_t flags{};
     Tuple tuple{Tuple::None};
     bool declarative{};
+    bool vector_suffix{};
+    bool att_default32{};
     [[nodiscard]] unsigned operand_count() const {
         unsigned count = 0;
         while (count < operands.size() && operands[count] != Kind::None) ++count;
