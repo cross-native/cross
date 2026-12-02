@@ -359,6 +359,7 @@ TargetInfo with_target_properties(TargetInfo info) {
     info.cost_model.indexed_displacement = [](std::uint64_t scale, std::int64_t bytes) {
         return std::has_single_bit(scale) && scale <= 8 && std::in_range<std::int32_t>(bytes);
     };
+    info.cost_model.scalar_select_mask = true;
     info.cost_model.select_memory_intrinsics = [](const CompilerOptions& options) {
         return options.optimize_for == OptimizationGoal::MinimumSize &&
             (options.emit == EmitKind::Assembly || options.emit == EmitKind::Object ||

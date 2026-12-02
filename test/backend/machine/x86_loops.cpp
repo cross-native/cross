@@ -15,6 +15,9 @@ u64 store_double(u64, u64*);
 u32 store_double32(u32, u32*);
 u64 store_byte(u64, u64*);
 u32 store_word(u32, u32*);
+float literal_sum(u32);
+float counter_sum(u32, u32, float);
+float input_sum(const u32*, u32, float);
 u32 adjust_difference(u32, const u32*);
 float sum_converted(const i32*, std::uintptr_t);
 i32 chain_match(const unsigned char*, std::uintptr_t, std::uintptr_t, const i32*, const i32*, u32*);
@@ -141,6 +144,20 @@ int main() {
         }
         if (mix_latch(actual.data(), count, 31) != state || actual != expected)
             return fail("conditional latch");
+    }
+    std::array<u32, 80> sequence{};
+    u32 phase = UINT32_MAX - 17;
+    float expected_sum = 0;
+    float literals = 0;
+    for (u32 i = 0; i < sequence.size(); ++i) {
+        phase += 3;
+        sequence[i] = phase;
+        literals += (i & 2) ? 0.75f : -0.5f;
+        if (literal_sum(i + 1) != literals) return fail("select floating literals");
+        expected_sum += (phase & 32) ? -1.5f : 1.5f;
+        if (counter_sum(UINT32_MAX - 17, i + 1, 1.5f) != expected_sum ||
+            input_sum(sequence.data(), i + 1, 1.5f) != expected_sum)
+            return fail("counter and input predicates");
     }
     const u64 values[] = {0, 1, 16, 17, 18, 0x7fffffff, 0x80000000, 0xffffffff,
         0x7fffffffffffffff, 0x8000000000000000, 0xffffffffffffffff};

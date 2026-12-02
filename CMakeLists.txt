@@ -11995,7 +11995,7 @@ if(BUILD_TESTING)
             -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/x86-loop-codegen
             -P "${CMAKE_SOURCE_DIR}/test/backend/machine/x86_loops.cmake")
     set_tests_properties(cross_x86_64_loop_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;backend.native;feature.optimization;feature.control;opt.O2;opt.Oz")
+        LABELS "check.compile;arch.x86_64;backend.native;feature.optimization;feature.control;opt.O2;opt.O3;opt.Oz")
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
        CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         foreach(loop_mode O2 O3 Oz O2-no-if-conversion O2-no-cprop-registers

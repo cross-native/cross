@@ -462,3 +462,27 @@ global u32 store_word(in u32 x, u32 *p) {
     *p = x & 65535u32;
     return x;
 }
+
+global f32 literal_sum(in u32 count) {
+    f32 total = 0.0f32;
+    for (u32 i = 0; i < count; ++i)
+        total += (i & 2u32) != 0u32 ? 0.75f32 : -0.5f32;
+    return total;
+}
+
+global f32 counter_sum(in u32 start, in u32 count, in f32 x) {
+    f32 total = 0.0f32;
+    for (u32 i = 0; i < count; ++i) {
+        start += 3u32;
+        total += (start & 32u32) != 0u32 ? 0.0f32 - x : x;
+    }
+    return total;
+}
+
+global f32 input_sum(const u32 *p, in u32 count, in f32 x) {
+    f32 total = 0.0f32;
+    for (u32 i = 0; i < count; ++i) {
+        total += (p[i] & 32u32) != 0u32 ? 0.0f32 - x : x;
+    }
+    return total;
+}

@@ -18221,6 +18221,64 @@ bool unpredictable_memory_condition(const ManagedFunction& function,
     return value_depends_on_ordinary_memory(function, *data, visited);
 }
 
+// Integer tests of an additive counter tend to repeat or alternate. Follow
+// constant masks, shifts and offsets, including the wrapping of its update.
+// A counter may itself supply another counter's step. A loaded step or a
+// merge of unrelated values gives no such prediction.
+bool counter_condition(const ManagedFunction& function, ValueId condition) {
+    const auto& comparison = function.values[condition.value];
+    if (comparison.kind != ValueKind::Binary || comparison.operands.size() != 2 ||
+        comparison.binary < BinaryOperation::Equal) return false;
+    const auto constant = [&](ValueId id) {
+        return function.values[id.value].kind == ValueKind::ConstantInteger;
+    };
+    const auto projection = [&](ValueId id) {
+        for (;;) {
+            const auto& value = function.values[id.value];
+            if (value.kind == ValueKind::Cast && value.operands.size() == 1 &&
+                (value.cast == CastOperation::Truncate || value.cast == CastOperation::ZeroExtend ||
+                 value.cast == CastOperation::SignExtend || value.cast == CastOperation::Reinterpret)) {
+                id = value.operands[0];
+            } else if (value.kind == ValueKind::Binary && value.operands.size() == 2 &&
+                       constant(value.operands[1]) &&
+                       (value.binary == BinaryOperation::BitAnd ||
+                        value.binary == BinaryOperation::ShiftRightLogical)) {
+                id = value.operands[0];
+            } else {
+                return id;
+            }
+        }
+    };
+    const auto counter = [&](const auto& self, ValueId id, unsigned depth) -> bool {
+        if (depth > 8) return false;
+        id = projection(id);
+        const auto& value = function.values[id.value];
+        if (value.kind == ValueKind::Binary && value.binary == BinaryOperation::Add) {
+            return std::ranges::all_of(value.operands, [&](ValueId operand) {
+                return constant(operand) || self(self, operand, depth + 1);
+            });
+        }
+        if (value.kind != ValueKind::Phi || value.incoming.size() != 2) return false;
+        for (const auto& incoming : value.incoming) {
+            const auto& update = function.values[projection(incoming.value).value];
+            if (update.kind != ValueKind::Binary || update.binary != BinaryOperation::Add ||
+                update.operands.size() != 2) continue;
+            for (unsigned side : {0U, 1U}) {
+                if (update.operands[side] != id) continue;
+                const auto step = update.operands[1U - side];
+                if (constant(step) || function.values[step.value].kind == ValueKind::Parameter ||
+                    self(self, step, depth + 1)) return true;
+            }
+        }
+        return false;
+    };
+    for (unsigned side : {0U, 1U}) {
+        if (constant(comparison.operands[side]))
+            return counter(counter, comparison.operands[1U - side], 0);
+    }
+    return false;
+}
+
 // Leaves BLOCK in place as an unreachable block without edges.
 void disconnect_block(ManagedFunction& function, ManagedBlock& block) {
     block.predecessors.clear();
@@ -18446,7 +18504,7 @@ bool if_convert_one_diamond(ManagedFunction& function,
     // values as wide as the selected ones may become the select's mask.
     bool selects_branch = false;
     const auto select_cost =
-        [&](hir::TypeId type) -> std::optional<unsigned> {
+        [&](hir::TypeId type, ValueId first, ValueId second) -> std::optional<unsigned> {
         const bool floating = floating_type(hir_module, type);
         const auto bits = type_bits(hir_module, type);
         if (bits == 0 || bits > 64 ||
@@ -18468,6 +18526,19 @@ bool if_convert_one_diamond(ManagedFunction& function,
             subtarget.select_cost({bits, floating, floating_comparison});
         if (!cost && floating) return std::nullopt;
         if (!cost) selects_branch = true;
+        // A mask waits for the integer condition as well as both arms.
+        // A predicted branch can start its chosen arm before the test resolves.
+        // Two literals may instead select their bit patterns in an integer register.
+        if (floating && !floating_comparison && cost && first != second &&
+            options.expensive_optimizations && !options.if_conversion_limit_explicit &&
+            subtarget.target().cost_model.scalar_select_mask &&
+            (function.values[first.value].kind != ValueKind::ConstantFloating ||
+             function.values[second.value].kind != ValueKind::ConstantFloating) &&
+            counter_condition(function, condition)) {
+            // Charge for materializing the predicate and for the serialized
+            // mask-to-result latency on top of the unconditional work.
+            return (1U + *cost + *cost) * cost_scale;
+        }
         return cost.value_or(1U) * cost_scale;
     };
     const auto profitable = [&](unsigned cost) {
@@ -18516,7 +18587,7 @@ bool if_convert_one_diamond(ManagedFunction& function,
             const auto truth_value = *truth.terminator.value;
             const auto falsity_value = *falsity.terminator.value;
             const auto type = function.values[truth_value.value].type;
-            const auto selection_cost = select_cost(type);
+            const auto selection_cost = select_cost(type, truth_value, falsity_value);
             if (function.values[falsity_value.value].type != type ||
                 !selection_cost ||
                 !profitable(arm_cost(truth) + arm_cost(falsity) +
@@ -18587,10 +18658,10 @@ bool if_convert_one_diamond(ManagedFunction& function,
     for (const auto id : merge.values) {
         const auto& value = function.values[id.value];
         if (value.kind != ValueKind::Phi) continue;
-        const auto selection_cost = select_cost(value.type);
-        if (!selection_cost || value.incoming.size() != 2) {
-            return false;
-        }
+        if (value.incoming.size() != 2) return false;
+        const auto selection_cost = select_cost(
+            value.type, value.incoming[0].value, value.incoming[1].value);
+        if (!selection_cost) return false;
         const auto truth_value = std::find_if(
             value.incoming.begin(), value.incoming.end(),
             [&](const PhiIncoming& incoming) {

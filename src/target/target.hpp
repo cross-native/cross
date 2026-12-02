@@ -914,6 +914,8 @@ struct TargetCostModel {
     bool (*select_memory_intrinsics)(const CompilerOptions&){};
     // Estimated bytes per instruction of growth before instruction selection.
     unsigned inline_instruction_bytes{4};
+    // Scalar floating selects consume a vector mask made from the condition.
+    bool scalar_select_mask{};
 };
 
 // Direct typed instruction-memory addressing. These are encoding constraints,
