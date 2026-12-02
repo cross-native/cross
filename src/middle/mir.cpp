@@ -21854,6 +21854,11 @@ bool count_passes_down(ManagedFunction& function,
         function.values.push_back(std::move(value));
         return id;
     };
+    const auto constant_of = [&](ValueId id) -> std::optional<UInt128> {
+        const auto& value = function.values[id.value];
+        if (value.kind != ValueKind::ConstantInteger) return std::nullopt;
+        return UInt128{value.integer, value.integer_high};
+    };
     bool changed = false;
     std::optional<UseLists> uses;
     for (const auto& loop : loops) {
@@ -21896,6 +21901,10 @@ bool count_passes_down(ManagedFunction& function,
             function.values[bound_id.value].type != induction.type) {
             continue;
         }
+        const auto bound_constant = constant_of(bound_id);
+        // A zero-tested recurrence already needs no bound register.
+        if (bound_constant && *bound_constant == UInt128{}) continue;
+
         const auto start = phi_value_from(induction, loop.preheader);
         const auto update_id = phi_value_from(induction, latch);
         if (!start || !update_id ||
@@ -21967,12 +21976,6 @@ bool count_passes_down(ManagedFunction& function,
         const auto inline_site = induction.inline_site;
         const auto counts_up = update.binary == BinaryOperation::Add;
         const auto bits = type_bits(hir_module, type);
-        const auto constant_of = [&](ValueId id) -> std::optional<UInt128> {
-            const auto& value = function.values[id.value];
-            if (value.kind != ValueKind::ConstantInteger) return std::nullopt;
-            return UInt128{value.integer, value.integer_high};
-        };
-        const auto bound_constant = constant_of(bound_id);
         const auto start_constant = constant_of(*start);
         auto& preheader = function.blocks[loop.preheader.value].values;
         const auto materialize = [&](UInt128 integer) {
