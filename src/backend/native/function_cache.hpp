@@ -10,6 +10,7 @@
 #include "target/subtarget.hpp"
 
 #include <map>
+#include <mutex>
 
 namespace cross {
 class TargetBackend;
@@ -67,10 +68,24 @@ struct FunctionResult {
 bool cacheable_functions(const TargetBackend&, const mir::ManagedModule&, const Subtarget&,
                          const CompilerOptions&, const DebugInfo&);
 
+// Each trial opens its exact native context before launching workers. Records
+// stay immutable and their addresses stay stable through the last trial.
+class FitFunctionCache {
+    friend class FunctionCache;
+    using Records = std::map<std::string, std::string, std::less<>>;
+    Records* open(std::string_view context);
+    std::string_view read(const Records&, std::string_view key);
+    void store(Records&, std::string_view key, std::string_view payload);
+
+    std::mutex mutex_;
+    std::map<std::string, Records, std::less<>> contexts_;
+    std::size_t available_{128 * 1024 * 1024};
+};
+
 class FunctionCache {
 public:
     FunctionCache(const hir::Module&, const Subtarget&, const CompilerOptions&);
-    bool active() const { return static_cast<bool>(directory_); }
+    bool active() const { return directory_ || records_; }
     FunctionKey key(const FunctionInputs&) const;
     std::optional<FunctionResult> evaluate(const FunctionKey&, const hir::Function&, Diagnostics&,
         unsigned char& hit, const std::function<std::optional<FunctionResult>(Diagnostics&)>&) const;
@@ -82,6 +97,8 @@ private:
 
     incremental::DiskCache disk_;
     incremental::DiskCache::Namespace directory_;
+    FitFunctionCache* fit_{};
+    FitFunctionCache::Records* records_{};
     bool verify_{};
 };
 

@@ -11,6 +11,7 @@
 #include "backend/gcc/gimple_ir.hpp"
 #endif
 #include "backend/native/data_emitter.hpp"
+#include "backend/native/function_cache.hpp"
 #include "backend/native/call_interfaces.hpp"
 #include "backend/native/machine_pipeline.hpp"
 #include "backend/native/debug_info.hpp"
@@ -2362,6 +2363,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             !target->integrated_assembler) return emit();
         mir::FitCache fit_cache(opt, *subtarget, group.lowered->managed, group.lowered->data,
                                 sample_profile);
+        native::FitFunctionCache native_cache;
         // A full trial also records the listings the chosen one publishes.
         struct Observation {
             GroupAssembly assembly;
@@ -2380,6 +2382,8 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             options.inline_group_growth = budget;
             options.emit = EmitKind::Assembly;
             options.measure_inline_sizes = true;
+            if (resolved_text(opt, "f.incremental-cache").empty())
+                options.fit_function_cache = &native_cache;
             options.print_inlining = listed && opt.print_inlining;
             options.verbose = false;
             options.print_machine_after.clear();

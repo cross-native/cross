@@ -20,7 +20,7 @@
 
 namespace cross {
 
-namespace native { struct CallInterfaces; }
+namespace native { struct CallInterfaces; class FitFunctionCache; }
 
 enum class EmitKind {
     Link,
@@ -360,6 +360,7 @@ struct CompilerOptions {
     bool print_call_interfaces{};
     bool print_inlining{};
     bool measure_inline_sizes{};
+    native::FitFunctionCache* fit_function_cache{}; // Borrowed for the duration of a fit trial.
     // The listing of this compilation group, shared with its target passes.
     std::shared_ptr<native::CallInterfaces> call_interfaces;
     // Receives the inlining and call-interface records instead of standard

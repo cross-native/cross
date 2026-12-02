@@ -72,6 +72,26 @@ with tempfile.TemporaryDirectory(dir=work) as tmp:
     listed, listed_counts = build(8, True, extra=[*fit, "--print-call-interfaces", "--print-inlining"])
     assert listed_counts == counts and "inline-function\t" in listed[3], listed_counts
 
+    # A fitting trial changes two callers while leaving the other native
+    # inputs intact. Reuse and verify the unchanged jobs without a directory.
+    source.write_text("""[[export]] global u32 mix(in u32 x) {
+    x ^= x >> 9u32;
+    x ^= x << 7u32;
+    return x ^ (x >> 5u32);
+}
+[[export]] global u32 first(in u32 x) { return mix(x) + 1u32; }
+[[export]] global u32 second(in u32 x) { return mix(x) - 1u32; }
+[[export]] global u32 independent(in u32 x) { return x ^ 7u32; }
+""")
+    growing = [*fit, "-finline-growth-outside-loops=1000",
+               "--print-inlining", "--print-call-interfaces"]
+    checked, counts = build(1, False, True, growing, assembly=True)
+    assert len(counts) >= 2 and counts[0][0] == 0, counts
+    assert any(hits and misses for hits, misses in counts[1:]), counts
+    reused, _ = build(4, False, False, growing, assembly=True)
+    disk, _ = build(2, True, True, growing, assembly=True)
+    assert checked == reused == disk
+
     # The same caller MIR can read a different write summary. Keep the
     # caller and source positions fixed while changing the noinline callee.
     effects_source = """[[noinline, runtime_only]] static void handle(in u32 *p) { BODY }

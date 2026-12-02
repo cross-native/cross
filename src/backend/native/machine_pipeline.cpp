@@ -51,7 +51,7 @@ mir::ManagedAssembly run_machine_pipeline(
     DiagnosticBuffer buffer;
     Diagnostics selection(diagnostics, buffer);
     if (options.whole_program && options.function_sections &&
-        !resolved_text(options, "f.incremental-cache").empty()) {
+        (options.fit_function_cache || !resolved_text(options, "f.incremental-cache").empty())) {
         if (auto result = backend.incremental_assembly(managed_module, hir_module, subtarget,
                                                        options, debug, selection)) {
             buffer.replay(diagnostics, DiagnosticBuffer::Errors::OncePerLocation);

@@ -283,8 +283,31 @@ private:
 
 } // namespace
 
+// Charge both strings and a map node, including tree links and allocation
+// overhead. Copy only their used bytes into retained storage.
+auto FitFunctionCache::open(std::string_view context) -> Records* {
+    if (auto found = contexts_.find(context); found != contexts_.end()) return &found->second;
+    const auto charge = context.size() + sizeof(decltype(contexts_)::value_type) + 64;
+    if (charge > available_) return nullptr;
+    available_ -= charge;
+    return &contexts_.try_emplace(std::string(context)).first->second;
+}
+
+std::string_view FitFunctionCache::read(const Records& records, std::string_view key) {
+    std::lock_guard lock(mutex_);
+    const auto found = records.find(key);
+    return found == records.end() ? std::string_view{} : found->second;
+}
+
+void FitFunctionCache::store(Records& records, std::string_view key, std::string_view payload) {
+    const auto charge = key.size() + payload.size() + sizeof(Records::value_type) + 64;
+    std::lock_guard lock(mutex_);
+    if (charge <= available_ && records.try_emplace(std::string(key), payload).second)
+        available_ -= charge;
+}
+
 FunctionCache::FunctionCache(const hir::Module& hir, const Subtarget& target,
-                             const CompilerOptions& options) : disk_(options) {
+                             const CompilerOptions& options) : disk_(options), fit_(options.fit_function_cache) {
     Encoder out;
     out.put(std::string_view("cross-native-v5"));
     out.fields(options.target, target.target().architecture, target.object_format(), target.abi(), target.cpu(), target.tune(), target.enabled_features(),
@@ -357,7 +380,8 @@ FunctionCache::FunctionCache(const hir::Module& hir, const Subtarget& target,
     out.number(hir.labels.size());
     for (const auto& l : hir.labels)
         out.fields(l.id, l.owner, l.link_symbol, l.is_global, l.address_taken, l.definition != nullptr);
-    directory_ = disk_.open(out.bytes);
+    if (fit_) records_ = fit_->open(out.bytes);
+    else directory_ = disk_.open(out.bytes);
     const auto* verify = std::getenv("CROSS_VERIFY_INCREMENTAL_CACHE");
     verify_ = verify && std::string_view(verify) == "1";
 }
@@ -405,14 +429,22 @@ FunctionKey FunctionCache::key(const FunctionInputs& inputs) const {
 }
 
 std::optional<FunctionResult> FunctionCache::read(std::string_view key, hir::FunctionId id) const {
-    auto record = disk_.read(directory_, key);
-    if (!record) return {};
-    Reader file(record->bytes);
-    if (file.string() != key) return {};
-    const auto payload = file.string();
-    const auto hash = file.number();
-    if (!payload || !hash || !file.empty() || incremental::digest(*payload) != *hash) return {};
-    Reader in(*payload);
+    std::optional<incremental::DiskCache::Record> record;
+    std::string_view payload;
+    if (records_) {
+        payload = fit_->read(*records_, key);
+        if (payload.empty()) return {};
+    } else {
+        record = disk_.read(directory_, key);
+        if (!record) return {};
+        Reader file(record->bytes);
+        if (file.string() != key) return {};
+        const auto bytes = file.string();
+        const auto hash = file.number();
+        if (!bytes || !hash || !file.empty() || incremental::digest(*bytes) != *hash) return {};
+        payload = *bytes;
+    }
+    Reader in(payload);
     const auto text = in.string();
     const auto stack = in.number(), dynamic = in.number(), summarized = in.number();
     if (!text || !stack || !dynamic || *dynamic > 1 || !summarized || *summarized > 1) return {};
@@ -439,7 +471,7 @@ std::optional<FunctionResult> FunctionCache::read(std::string_view key, hir::Fun
         result.interface.kept.emplace_back(*name);
     }
     if (!in.empty()) return {};
-    record->hit();
+    if (record) record->hit();
     return result;
 }
 
@@ -448,6 +480,10 @@ void FunctionCache::store(std::string_view key, const FunctionResult& result) co
     payload.fields(result.assembly.text, result.assembly.stack.bytes,
                    result.assembly.stack.dynamic, result.summary,
                    result.interface.private_layout, result.interface.kept);
+    if (records_) {
+        fit_->store(*records_, key, payload.bytes);
+        return;
+    }
     Encoder record;
     record.fields(key, payload.bytes, incremental::digest(payload.bytes));
     disk_.store(directory_, key, record.bytes);
