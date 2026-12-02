@@ -668,7 +668,8 @@ void Aarch64Linker::relocate(const linker::RelocationContext& context, std::span
         }
         const auto what = relocation_name(type) + " against '" + name + "'";
         unsigned size = 4;
-        if (type == r_aarch64_abs64 || type == r_aarch64_prel64) size = 8;
+        if (type == r_aarch64_abs64 || type == r_aarch64_prel64 ||
+            type == r_aarch64_tls_dtprel64) size = 8;
         if (type == r_aarch64_abs16 || type == r_aarch64_prel16) size = 2;
         if (offset > bytes.size() || size > bytes.size() - offset) {
             context.error(offset, relocation_name(type) + " lies outside its section");
@@ -753,6 +754,19 @@ void Aarch64Linker::relocate(const linker::RelocationContext& context, std::span
             store(imm12(word, (value & 0xfffU) / scale));
         };
         switch (type) {
+        case r_aarch64_tls_dtprel64:
+            if (!section.alloc()) {
+                if (symbol.removed) {
+                    write_bytes(bytes, offset, ~std::uint64_t{}, 8);
+                } else if (const auto base = context.tls_base(); base && !symbol.undefined) {
+                    write_bytes(bytes, offset, s_a - *base, 8);
+                } else {
+                    context.error(offset, what + " needs a defined symbol in the TLS segment");
+                }
+                break;
+            }
+            context.error(offset, "unsupported " + what);
+            break;
         case r_aarch64_abs64:
             write_bytes(bytes, offset, s_a, 8);
             if (pie && section.alloc() && moves(symbol)) context.relative(offset, s_a, what);

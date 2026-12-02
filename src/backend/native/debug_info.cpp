@@ -102,6 +102,8 @@ constexpr unsigned ut_compile = 0x01;
 constexpr unsigned inl_inlined = 0x01;
 constexpr unsigned lang_c_plus_plus_14 = 0x21;
 constexpr unsigned op_addr = 0x03;
+constexpr unsigned op_const4u = 0x0c;
+constexpr unsigned op_const8u = 0x0e;
 constexpr unsigned op_deref = 0x06;
 constexpr unsigned op_constu = 0x10;
 constexpr unsigned op_consts = 0x11;
@@ -114,6 +116,7 @@ constexpr unsigned op_entry_value = 0xa3;
 constexpr unsigned op_regx = 0x90;
 constexpr unsigned op_fbreg = 0x91;
 constexpr unsigned op_bregx = 0x92;
+constexpr unsigned op_form_tls_address = 0x9b;
 constexpr unsigned op_call_frame_cfa = 0x9c;
 constexpr unsigned op_stack_value = 0x9f;
 constexpr unsigned lle_end_of_list = 0x00;
@@ -282,6 +285,25 @@ public:
     [[nodiscard]] std::string address(std::string_view value) const {
         return std::string(address_bytes_ == 8 ? "\t.8byte " : "\t.4byte ") +
                std::string(value) + '\n';
+    }
+
+    [[nodiscard]] std::string tls_location(std::string_view architecture,
+                                           const std::string& symbol) const {
+        const bool wide = address_bytes_ == 8;
+        auto result = udata(2 + address_bytes_) + "\t.byte " +
+                      std::to_string(wide ? dw::op_const8u : dw::op_const4u) + '\n';
+        // The debugger adds the module's TLS block address. The code's
+        // choice of TLS access model does not affect this offset.
+        if (architecture == "mips") {
+            // MIPS DTP-relative relocations account for a 0x8000 bias.
+            result += std::string(wide ? "\t.dtpreldword " : "\t.dtprelword ") +
+                      symbol + "+32768\n";
+        } else if (architecture == "aarch64") {
+            result += "\t.reloc ., R_AARCH64_TLS_DTPREL64, " + symbol + '\n' + address("0");
+        } else {
+            result += address(symbol + "@DTPOFF");
+        }
+        return result + "\t.byte " + std::to_string(dw::op_form_tls_address) + '\n';
     }
 
     [[nodiscard]] unsigned address_bytes() const { return address_bytes_; }
@@ -1880,7 +1902,7 @@ std::string DebugInfo::finish(std::string assembly) {
     }
     if (entry.variables) {
         for (const auto& object : module_.objects) {
-            if (!object.definition || object.is_thread_local ||
+            if (!object.definition || (object.is_thread_local && format_ != ObjectFormat::Elf) ||
                 object.alias_target || object.weakref_target)
                 continue;
             auto path = name_components(object.source_name);
@@ -1901,7 +1923,9 @@ std::string DebugInfo::finish(std::string assembly) {
                 ? std::to_string(*object.fixed_address)
                 : assembly_symbol(format_, object.link_symbol);
             die.attributes.push_back({dw::at_location, dw::form_exprloc,
-                                      udata(1 + writer.address_bytes()) + "\t.byte " +
+                                      object.is_thread_local
+                                          ? writer.tls_location(subtarget_.target().architecture, address)
+                                          : udata(1 + writer.address_bytes()) + "\t.byte " +
                                           std::to_string(dw::op_addr) + '\n' +
                                           writer.address(address)});
             scopes.add(path, std::move(die));

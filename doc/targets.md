@@ -1594,9 +1594,11 @@ and `clo` are SPECIAL functions 0x16 and 0x17, not the MIPS32 encodings.
   objects with one location, the parameters and locals of inlined calls,
   the available pieces of a record or wider integer split into register
   parts, lexical scopes, typedef names, and bit-fields in the byte order of
-  their storage. The pointer through which an `out` or `inout` parameter
-  is copied back and thread-local objects are not described. Naked
-  functions have no call-frame information.
+  their storage. ELF debugging information locates thread-local objects
+  in the selected thread. AArch64 ELF objects with these locations require
+  a linker with static `R_AARCH64_TLS_DTPREL64` support. The pointer through
+  which an `out` or `inout` parameter is copied back is unavailable.
+  Naked functions have no call-frame information.
 - A function is wrapped for another ABI or other register locations only
   when it is named directly; an explicit cast of a function-pointer value
   reinterprets it without a wrapper; see

@@ -431,6 +431,12 @@ void X86Linker::relocate(const RelocationContext& view, std::span<std::uint8_t> 
         case r_x86_64_tpoff64:
         case r_x86_64_dtpoff32:
         case r_x86_64_dtpoff64: {
+            const bool dtp = rel.type == r_x86_64_dtpoff32 || rel.type == r_x86_64_dtpoff64;
+            size = rel.type == r_x86_64_tpoff64 || rel.type == r_x86_64_dtpoff64 ? 8 : 4;
+            if (dtp && !section.alloc() && symbol.removed) {
+                value = ~std::uint64_t{};
+                break;
+            }
             const auto base = view.tls_base();
             if (!base) {
                 view.error(at, "TLS relocation without a TLS block");
@@ -438,11 +444,9 @@ void X86Linker::relocate(const RelocationContext& view, std::span<std::uint8_t> 
             }
             // Relaxed LD code uses the thread pointer. A DTP offset stored
             // in data or debug information remains relative to the module.
-            const bool dtp = rel.type == r_x86_64_dtpoff32 || rel.type == r_x86_64_dtpoff64;
             const auto alignment = view.tls_alignment();
             value -= dtp && !(section.flags & elf::shf_execinstr) ? *base : (view.tls_end() + alignment - 1) & -alignment;
             signed_field = true;
-            size = rel.type == r_x86_64_tpoff64 || rel.type == r_x86_64_dtpoff64 ? 8 : 4;
             break;
         }
         case r_x86_64_size32:

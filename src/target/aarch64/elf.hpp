@@ -95,6 +95,7 @@ enum : std::uint32_t {
     r_aarch64_glob_dat = 0x401,
     r_aarch64_jump_slot = 0x402,
     r_aarch64_relative = 0x403,
+    r_aarch64_tls_dtprel64 = 0x405,
 };
 
 inline constexpr unsigned sto_aarch64_variant_pcs = 0x80;

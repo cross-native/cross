@@ -1577,6 +1577,11 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
         case r_mips_tls_dtprel_lo16:
         case r_mips_tls_dtprel32:
         case r_mips_tls_dtprel64: {
+            if ((type == r_mips_tls_dtprel32 || type == r_mips_tls_dtprel64) &&
+                !section.alloc() && symbol.removed) {
+                value = ~std::uint64_t{};
+                break;
+            }
             // Offsets from the thread pointer, 0x7000 past the start of the
             // TLS block, or from its DTP-relative base 0x8000 past it.
             const auto base = context.tls_base();
