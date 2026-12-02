@@ -1693,7 +1693,7 @@ reduce their count modulo the width. `shift-right-signed` extends the sign
 bit. Managed integer calls to the built-in can fold or combine this
 operation with the same arithmetic elsewhere in the function.
 
-MIPS instructions have 32 bits. The operand types:
+Standard MIPS instructions have 32 bits. The operand types:
 
 | Type | Assembler operand | Field value | As a built-in operand |
 | --- | --- | --- | --- |
@@ -1763,6 +1763,54 @@ instruction "vmix" {
     writes = ["rd"];
     volatile = true;
     latency = 4;
+}
+```
+
+#### Compressed MIPS instructions
+
+An instruction with `isa_mode = "mips16"` or `isa_mode = "micromips"`
+is available in that assembly mode. It uses the same instruction entries,
+features, exclusions, and bit slices as standard MIPS. Compressed forms
+are assembler forms. They have no machine instruction built-ins or CPU
+cost entries. The encoding has 16 or 32 bits. A 32-bit encoding emits
+its most significant halfword first, with each halfword in the target
+byte order. `extend = true` marks a 32-bit MIPS16 form with the five-bit
+`11110` prefix. Its bit slices place the operand bits in both halfwords.
+`gp64 = true` requires 64-bit general registers. `delay_slot_size`
+can be `"short"` (16 bits), `"long"` (32 bits), or `"either"`.
+Omitting it gives no delay slot.
+
+A compressed operand has a name and a type. An encoding field names
+one operand or memory operand part, in full or by bit slice. Operands
+with fixed values omit their fields. A memory type `mem(BASE,OFFSET)`
+takes `offset(base)` or `(base)`. The encoding names those fields
+as `.offset` and `.base`.
+
+| Type | Assembler operand and field value |
+| --- | --- |
+| `gpr`, `nonzero`, `split_gpr` | A general register. `nonzero` excludes register zero. The field value is the register number, also when slices split it. |
+| `fpr`, `fpr64`, `cp0`, `cp1`, `cp2` | A floating-point or coprocessor register. `fpr64` requires an even register when the FPRs are 32 bits. |
+| `compact`, `store`, `move_source` | The encoded index in register sets (16, 17, 2–7), (0, 17, 2–7), and (0, 17, 2, 3, 16, 18, 19, 20), respectively. |
+| `pair_first`, `pair_second` | The first two operands of a microMIPS move pair. The first holds the index of the ordered pair in the ISA's move-pair map. |
+| `zero`, `sp`, `gp`, `ra`, `pc` | One fixed register, with no field. |
+| `uN`, `sN` | An unsigned or signed N-bit immediate. A suffix `x2`, `x4`, or `x8` divides the byte value by that scale before encoding and requires exact divisibility. |
+| `shift3`, `microshift3` | The shift counts 1 through 8, with 8 encoded as zero. |
+| `microbyte4`, `microli7`, `microand4`, `microadd3`, `microstack9x4` | The immediate maps of the microMIPS short forms. The first two encode −1 as all ones. The others encode the ISA's AND mask, add, and stack-adjustment sets. |
+| `branchNx2`, `pcaddrNx4`, `pcaddrNx8`, `pcrelNx4`, `pcrelNx8` | PC-relative operands. The encoding uses the ISA's field positions and PC base for the operand. |
+| `jump26x2`, `jump26x4`, `exchange26x4` | A direct target with the specified scaling. An exchange changes instruction mode. |
+| `save7`, `save18`, `restore7`, `restore18` | A MIPS16e frame size and register list. The 18-bit field uses the EXTEND prefix. |
+| `reglist2`, `reglist5` | The register list of a 16-bit or 32-bit microMIPS load or store multiple, followed by its memory operand. |
+
+This model adds an assembler spelling for a short microMIPS word load
+from the stack pointer.
+
+```text
+instruction "stack_word" {
+    architecture = "mips";
+    isa_mode = "micromips";
+    operands = ["rt:gpr", "address:mem(sp,u5x4)"];
+    excludes = ["mips32r6", "mips64r6"];
+    encoding = "010010 rt:5 address.offset:5";
 }
 ```
 

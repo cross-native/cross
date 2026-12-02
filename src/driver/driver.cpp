@@ -640,7 +640,10 @@ void print_model_instructions(const TargetInfo& target) {
         for (const auto& feature : form.excludes) std::cout << ",!" << feature;
         std::cout << ']';
         if (entry.is_alias()) std::cout << "  alias of " << entry.alias;
-        if (!form.encoded) {
+        if (form.compressed) {
+            const auto mode = form.compressed->mode == mips::IsaMode::Mips16 ? "mips16" : "micromips";
+            std::cout << "  " << mode << ' ' << form.compressed->size * 8 << "-bit assembler form";
+        } else if (!form.encoded) {
             std::cout << "  macro";
         } else if (entry.unexposed.empty()) {
             std::cout << "  " << entry.builtin;

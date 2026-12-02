@@ -94,7 +94,8 @@ constexpr std::string_view instruction_properties[] = {
     "likely", "privileged", "volatile", "hazard_uses", "hazard_writes", "latency",
     "issue", "builtin", "alias", "macro", "expands", "otherwise", "constraints", "operation",
     "requires", "lock", "stack_delta", "x87_stack_delta", "x87_stack_reset",
-    "mask", "zeroing", "broadcast", "broadcast_count", "rounding"};
+    "mask", "zeroing", "broadcast", "broadcast_count", "rounding",
+    "isa_mode", "extend", "gp64", "delay_slot_size"};
 
 // The comparisons of `condition`, by InstructionBranchCondition.
 constexpr std::pair<std::string_view, InstructionBranchCondition> branch_conditions[] = {
@@ -357,13 +358,129 @@ public:
         return true;
     }
 
+    bool compressed_operand(ModelOperand& operand) {
+        using namespace mips::compressed;
+        constexpr std::pair<std::string_view, Register> registers[] = {
+            {"gpr", Register::Gpr}, {"fpr", Register::Fpr}, {"fpr64", Register::Fpr64},
+            {"zero", Register::Zero}, {"compact", Register::Compact}, {"store", Register::Store},
+            {"sp", Register::Stack}, {"gp", Register::Global}, {"ra", Register::Return},
+            {"pc", Register::Pc}, {"split_gpr", Register::Split},
+            {"pair_first", Register::PairFirst}, {"pair_second", Register::PairSecond},
+            {"move_source", Register::MoveSource}, {"nonzero", Register::Nonzero},
+            {"cp0", Register::Cp0}, {"cp1", Register::Cp1}, {"cp2", Register::Cp2},
+        };
+        constexpr std::pair<std::string_view, Field> fields[] = {
+            {"u", Field::Unsigned}, {"s", Field::Signed}, {"shift", Field::WordShift},
+            {"microshift", Field::MicroShift}, {"microbyte", Field::MicroByte},
+            {"microli", Field::MicroLi}, {"microand", Field::MicroAnd},
+            {"microadd", Field::MicroAdd}, {"microstack", Field::MicroStack},
+            {"branch", Field::Branch}, {"pcaddr", Field::PcAddress},
+            {"jump", Field::Jump}, {"exchange", Field::Exchange}, {"pcrel", Field::PcRelative},
+            {"save", Field::FrameSave}, {"restore", Field::FrameRestore},
+            {"reglist", Field::RegisterList},
+        };
+        Operand codec;
+        std::string_view type = operand.type_name;
+        const auto reg_width = [](Register reg) {
+            switch (reg) {
+            case Register::Compact: case Register::Store: case Register::MoveSource:
+            case Register::PairFirst: return 3U;
+            case Register::None: case Register::Zero: case Register::Stack: case Register::Global:
+            case Register::Return: case Register::Pc: case Register::PairSecond: return 0U;
+            default: return 5U;
+            }
+        };
+        const auto register_type = [&](std::string_view name) {
+            const auto found = std::ranges::find(registers, name,
+                                                &std::pair<std::string_view, Register>::first);
+            return found == std::end(registers) ? Register::None : found->second;
+        };
+        if (type.starts_with("mem(") && type.ends_with(')')) {
+            type = type.substr(4, type.size() - 5);
+            const auto comma = type.find(',');
+            if (comma == type.npos) return false;
+            codec.memory = true;
+            codec.reg = register_type(type.substr(0, comma));
+            if (codec.reg == Register::None || codec.reg >= Register::PairFirst) return false;
+            type.remove_prefix(comma + 1);
+        } else {
+            codec.reg = register_type(type);
+        }
+        if (codec.reg != Register::None) {
+            operand.type.kind = codec.memory ? OperandKind::Memory : OperandKind::Register;
+            operand.type.register_class = codec.reg == Register::Fpr || codec.reg == Register::Fpr64
+                ? "floating" : "integer";
+            operand.type.maximum = (1U << reg_width(codec.reg)) - 1;
+            if (codec.reg == Register::Nonzero) operand.type.minimum = 1;
+        }
+        if (codec.memory || codec.reg == Register::None) {
+            auto width_start = type.find_first_of("0123456789");
+            if (width_start == type.npos) return false;
+            const auto field = type.substr(0, width_start);
+            type.remove_prefix(width_start);
+            const auto scale_at = type.find('x');
+            const auto width = integer_text(type.substr(0, scale_at));
+            const auto scale = scale_at == type.npos ? 1 : integer_text(type.substr(scale_at + 1)).value_or(0);
+            if (!width || *width < 1 || *width > 26 ||
+                (scale != 1 && scale != 2 && scale != 4 && scale != 8)) return false;
+            codec.bits = static_cast<unsigned>(*width);
+            codec.scale = static_cast<unsigned>(std::countr_zero(static_cast<unsigned>(scale)));
+            const auto found = std::ranges::find(fields, field,
+                                                &std::pair<std::string_view, Field>::first);
+            if (found == std::end(fields)) return false;
+            codec.field = found->second;
+            const auto mode = entry_.compressed->mode;
+            switch (codec.field) {
+            case Field::WordShift: case Field::MicroShift: case Field::MicroAdd:
+                if (codec.bits != 3) return false;
+                break;
+            case Field::MicroAnd: case Field::MicroByte:
+                if (codec.bits != 4) return false;
+                break;
+            case Field::MicroLi: if (codec.bits != 7) return false; break;
+            case Field::MicroStack: if (codec.bits != 9 || scale != 4) return false; break;
+            case Field::Branch:
+                if (scale != 2 || (mode == mips::IsaMode::Mips16
+                        ? codec.bits != 8 && codec.bits != 11 && codec.bits != 16
+                        : codec.bits != 7 && codec.bits != 10 && codec.bits != 16 &&
+                          codec.bits != 21 && codec.bits != 26)) return false;
+                break;
+            case Field::PcAddress:
+                if (mode != mips::IsaMode::Mips16 || (scale != 4 && scale != 8) ||
+                    (codec.bits != 5 && codec.bits != 8 && codec.bits != 16)) return false;
+                break;
+            case Field::Jump: case Field::Exchange:
+                if (codec.bits != 26 ||
+                    scale != (mode == mips::IsaMode::Mips16 || codec.field == Field::Exchange ? 4 : 2))
+                    return false;
+                break;
+            case Field::FrameSave: case Field::FrameRestore:
+                if (mode != mips::IsaMode::Mips16 || (codec.bits != 7 && codec.bits != 18) ||
+                    scale != 1 || codec.memory) return false;
+                break;
+            case Field::RegisterList:
+                if (mode != mips::IsaMode::MicroMips || (codec.bits != 2 && codec.bits != 5) ||
+                    scale != 1 || codec.memory) return false;
+                break;
+            default: break;
+            }
+            const bool symbolic = codec.field == Field::Branch || codec.field == Field::PcAddress ||
+                codec.field == Field::Jump || codec.field == Field::Exchange || codec.field == Field::PcRelative;
+            if (!codec.memory) operand.type.kind = symbolic ? OperandKind::Label : OperandKind::Immediate;
+            auto& maximum = codec.memory ? operand.type.offset_maximum : operand.type.maximum;
+            maximum = (1U << codec.bits) - 1;
+        }
+        entry_.compressed->operands.push_back(codec);
+        return true;
+    }
+
     bool operands() {
         const auto line = reader_.line("operands");
         bool optional = false;
         for (const auto& item : reader_.list("operands")) {
             ModelOperand operand;
             operand.spelling = item;
-            if (item.starts_with('$')) {
+            if (!entry_.compressed && item.starts_with('$')) {
                 const auto name = item.substr(1);
                 const auto* reg = find_register(target_, name);
                 const auto number = model_.register_number(name);
@@ -393,6 +510,13 @@ public:
             const auto rest = item.substr(colon + 1);
             const auto equals = rest.find('=');
             operand.type_name = rest.substr(0, equals);
+            if (entry_.compressed) {
+                if (equals != rest.npos || !compressed_operand(operand)) {
+                    return fail(line, "invalid compressed MIPS operand type '" + rest + "'");
+                }
+                entry_.operands.push_back(std::move(operand));
+                continue;
+            }
             const auto& type = operand_type(operand.type_name);
             if (!type) {
                 return fail(line, "unknown " + std::string(target_.architecture) +
@@ -579,7 +703,11 @@ public:
         }
         unsigned total = 0;
         for (const auto& group : groups) total += group.width;
-        if (total != model_.instruction_bits) {
+        if (entry_.compressed) {
+            if (total != 16 && total != 32)
+                return fail(line, "a compressed MIPS encoding must have 16 or 32 bits");
+            entry_.compressed->size = total / 8;
+        } else if (total != model_.instruction_bits) {
             return fail(line, "the encoding has " + std::to_string(total) + " bits; " +
                                   std::string(target_.architecture) + " instructions have " +
                                   std::to_string(model_.instruction_bits));
@@ -596,6 +724,10 @@ public:
                 continue;
             }
             auto& field = group.field;
+            if (entry_.compressed && (field.terms.size() != 1 || field.terms.front().negative ||
+                                      field.constant != 0)) {
+                return fail(line, "a compressed MIPS field must name one operand or operand part");
+            }
             field.shift = next;
             field.width = group.width;
             for (const auto& item : field.terms) placed[item.operand * 3 + item.part] = true;
@@ -638,7 +770,8 @@ public:
             const bool single = memory ? type.offset_minimum == type.offset_maximum
                                        : type.kind != OperandKind::Label &&
                                              type.minimum == type.maximum;
-            if ((!placed[index * 3 + (memory ? 1 : 0)] && (memory || !single)) ||
+            const bool fixed_base = memory && entry_.compressed && type.maximum == 0;
+            if ((!placed[index * 3 + (memory ? 1 : 0)] && !fixed_base && (memory || !single)) ||
                 (memory && !single && !placed[index * 3 + 2])) {
                 return fail(line, "the encoding does not place operand '" + operand.name + "'");
             }
@@ -646,7 +779,7 @@ public:
             // holds the part.
             for (unsigned part = 0; part < 3; ++part) {
                 auto pieces = slices[index * 3 + part];
-                if (pieces.empty()) continue;
+                if (pieces.empty() && !entry_.compressed) continue;
                 std::sort(pieces.begin(), pieces.end());
                 unsigned covered = 0;
                 bool tiled = true;
@@ -655,10 +788,17 @@ public:
                     covered += width;
                 }
                 const auto bits = part == 2 ? value_bits(type.offset_minimum, type.offset_maximum)
-                                            : value_bits(type.minimum, type.maximum);
+                    : (part == 0) != memory ? value_bits(type.minimum, type.maximum) : 0;
                 const auto others = std::count_if(
                     entry_.fields.begin(), entry_.fields.end(),
                     [&](const ModelField& field) { return mentions(field, index, part); });
+                if (pieces.empty()) {
+                    const auto field = std::ranges::find_if(entry_.fields, [&](const ModelField& f) {
+                        return mentions(f, index, part);
+                    });
+                    const auto width = field == entry_.fields.end() ? 0U : field->width;
+                    if (width == bits && others == (bits != 0)) continue;
+                }
                 if (!tiled || covered != bits ||
                     static_cast<std::size_t>(others) != pieces.size()) {
                     return fail(line, "the slices of operand '" + operand.name +
@@ -721,6 +861,74 @@ public:
             }
         }
         entry_.encoded = true;
+        return true;
+    }
+
+    bool check_compressed_encoding() {
+        using namespace mips;
+        using namespace mips::compressed;
+        const auto line = reader_.line("encoding");
+        auto& form = *entry_.compressed;
+        if (form.extended && (form.mode != IsaMode::Mips16 || form.size != 4 ||
+                              (entry_.fixed_bits >> 27) != 0b11110 ||
+                              std::ranges::any_of(entry_.fields, [](const ModelField& field) {
+                                  return field.shift + field.width > 27;
+                              }))) {
+            return fail(line, "EXTEND requires a 32-bit MIPS16 encoding with prefix 11110");
+        }
+        unsigned fixups = 0;
+        for (unsigned index = 0; index < form.operands.size(); ++index) {
+            auto& operand = form.operands[index];
+            const auto f = operand.field;
+            if (operand.reg == Register::PairFirst || operand.reg == Register::PairSecond) {
+                if (form.operands.size() < 2 || form.operands[0].reg != Register::PairFirst ||
+                    form.operands[1].reg != Register::PairSecond ||
+                    index != (operand.reg == Register::PairFirst ? 0U : 1U))
+                    return fail(line, "a mapped register pair must be the first two operands");
+            }
+            if (f == Field::FrameSave || f == Field::FrameRestore) {
+                if (form.operands.size() != 1 || operand.bits != (form.extended ? 18U : 7U))
+                    return fail(line, "invalid MIPS16 frame list encoding");
+            }
+            if (f == Field::RegisterList) {
+                if (form.operands.size() != 2 || index != 0 || !form.operands[1].memory ||
+                    operand.bits != (form.size == 4 ? 5U : 2U))
+                    return fail(line, "a microMIPS register list must precede one memory operand");
+            }
+
+            // Resolved and ELF fixups insert their bits at ISA-defined positions.
+            const auto part = operand.memory ? 2U : 0U;
+            const auto at = [&](unsigned bit) -> std::optional<unsigned> {
+                for (const auto& field : entry_.fields) {
+                    const auto& term = field.terms.front();
+                    if (term.operand == index && term.part == part &&
+                        bit >= field.low && bit - field.low < field.width)
+                        return field.shift + bit - field.low;
+                }
+                return {};
+            };
+            if (f == Field::Branch || f == Field::PcAddress || f == Field::Jump ||
+                f == Field::Exchange || f == Field::PcRelative) {
+                if (++fixups > 1) return fail(line, "an instruction may have only one relocatable operand");
+                for (unsigned bit = 0; bit < operand.bits; ++bit) {
+                    auto position = bit;
+                    if (form.mode == IsaMode::Mips16) {
+                        if ((f == Field::Branch || f == Field::PcAddress) && form.extended) {
+                            if (operand.bits != 16) return fail(line, "an extended address needs 16 bits");
+                            if (bit >= 5) position = bit + (bit < 11 ? 16 : 5);
+                        } else if (f == Field::Jump || f == Field::Exchange) {
+                            if (bit >= 16) position = bit < 21 ? bit + 5 : bit - 5;
+                        } else if (form.size != 2) {
+                            return fail(line, "a MIPS16 address needs a short or EXTEND encoding");
+                        }
+                    } else if (form.size != (operand.bits <= 10 && f == Field::Branch ? 2U : 4U)) {
+                        return fail(line, "the address field does not fit this microMIPS instruction size");
+                    }
+                    if (at(bit) != position)
+                        return fail(line, "address bits do not match the MIPS relocation field");
+                }
+            }
+        }
         return true;
     }
 
@@ -1158,6 +1366,7 @@ InstructionOperandRole operand_role(const ModelInstruction& entry, unsigned inde
 // Why an encoded entry gives no built-in form, completing "has no built-in
 // form: "; empty when it gives forms.
 std::string builtin_unavailability(const TargetInfo& target, const ModelInstruction& entry) {
+    if (entry.compressed) return "its encoding requires a compressed MIPS mode";
     if (entry.x86) {
         namespace flags = x86_64::encoding::flag;
         if (entry.x86->encoding &&
@@ -1552,7 +1761,7 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
                 if (found != table.forms.end()) {
                     for (const auto candidate : found->second) {
                         const auto& form = spelled_entry(table, entries[candidate]);
-                        if (!form.encoded || !expansion_matches(entry, line, form)) continue;
+                        if (!form.encoded || form.compressed || !expansion_matches(entry, line, form)) continue;
                         line.entry = entries[candidate].is_alias()
                                          ? entries[candidate].alias_entry
                                          : candidate;
@@ -1597,7 +1806,12 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
                     }
                     return sorted(result);
                 };
-                if (types(first_form) == types(second_form) &&
+                const auto mode = [](const ModelInstruction& form) {
+                    return form.compressed ? form.compressed->mode : mips::IsaMode::Standard;
+                };
+                if (mode(first_form) == mode(second_form) &&
+                    (!first_form.compressed || first_form.compressed->size == second_form.compressed->size) &&
+                    types(first_form) == types(second_form) &&
                     (!x86 || (first_form.x86->requires_features == second_form.x86->requires_features &&
                               first_form.x86->encoding->flags == second_form.x86->encoding->flags &&
                               first_form.x86->mask == second_form.x86->mask)) &&
@@ -1644,7 +1858,7 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
             for (const auto index : found->second) {
                 const auto& form = spelled_entry(table, entries[index]);
                 // A macro's instructions have the effects.
-                if (!form.encoded) continue;
+                if (!form.encoded || form.compressed) continue;
                 const auto operands = operand_signature(form);
                 const auto effects = effect_signature(form);
                 std::string expected_effects;
@@ -1669,7 +1883,7 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
             if (found != table.forms.end()) {
                 for (const auto index : found->second) {
                     const auto& form = spelled_entry(table, entries[index]);
-                    if (operand_signature(form) == operands &&
+                    if (!form.compressed && operand_signature(form) == operands &&
                         (!form.encoded || effect_signature(form) == effects)) {
                         present = true;
                     }
@@ -1692,7 +1906,7 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
     std::unordered_map<std::string_view, std::size_t> first_form;
     for (std::size_t index = 0; index < entries.size(); ++index) {
         const auto& entry = entries[index];
-        if (entry.is_alias()) continue;
+        if (entry.is_alias() || entry.compressed) continue;
         const auto [found, inserted] = first_form.emplace(cost_name(entry), index);
         if (!inserted && (entry.latency || entry.issue)) {
             return fail(entry.position(entry.latency ? "latency" : "issue"),
@@ -1709,7 +1923,7 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
     };
     for (const auto& selected : model.selected) add_cost(selected.mnemonic);
     for (const auto& entry : entries) {
-        if (entry.is_alias() || costs.contains(cost_name(entry))) continue;
+        if (entry.is_alias() || entry.compressed || costs.contains(cost_name(entry))) continue;
         add_cost(cost_name(entry));
     }
     if (table.costs.size() > std::numeric_limits<std::uint16_t>::max()) {
@@ -1717,7 +1931,7 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
     }
     std::unordered_set<std::string_view> listed;
     for (const auto& entry : entries) {
-        if (!x86 && !entry.is_alias() && listed.insert(entry.mnemonic).second) {
+        if (!x86 && !entry.is_alias() && !entry.compressed && listed.insert(entry.mnemonic).second) {
             table.cost_listing.push_back(costs.at(entry.mnemonic));
         }
     }
@@ -1727,6 +1941,7 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
         auto& entry = entries[index];
         const auto& form = spelled_entry(table, entry);
         entry.unexposed.clear();
+        if (form.compressed) continue;
         if (entry.no_builtin) {
             entry.builtin = builtin_name(entry.mnemonic);
             entry.unexposed = "has no built-in form: its instruction entry gives none";
@@ -1907,6 +2122,37 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
         return std::nullopt;
     }
     entry.architecture = *architecture;
+    if (const auto mode = reader.text("isa_mode")) {
+        using namespace mips;
+        if (*architecture != "mips" || (*mode != "mips16" && *mode != "micromips")) {
+            reader.fail(reader.line("isa_mode"), "'isa_mode' must be 'mips16' or 'micromips' on a MIPS instruction");
+            return std::nullopt;
+        }
+        entry.compressed.emplace();
+        auto& form = *entry.compressed;
+        form.mode = *mode == "mips16" ? IsaMode::Mips16 : IsaMode::MicroMips;
+        form.extended = reader.boolean("extend");
+        form.wide = reader.boolean("gp64");
+        if (const auto slot = reader.text("delay_slot_size")) {
+            using compressed::Slot;
+            if (*slot == "short") form.slot = Slot::Short;
+            else if (*slot == "long") form.slot = Slot::Long;
+            else if (*slot == "either") form.slot = Slot::Either;
+            else reader.fail(reader.line("delay_slot_size"), "expected 'short', 'long', or 'either'");
+        }
+        for (const auto property : {"macro", "expands", "otherwise", "operation", "latency",
+                                    "issue", "delay_slot", "alias"}) {
+            if (reader.find(property))
+                reader.fail(reader.line(property), "'" + std::string(property) +
+                                                     "' is unavailable on compressed MIPS forms");
+        }
+    } else {
+        for (const auto property : {"extend", "gp64", "delay_slot_size"}) {
+            if (reader.find(property))
+                reader.fail(reader.line(property), "'" + std::string(property) + "' requires 'isa_mode'");
+        }
+    }
+    if (reader.failed()) return std::nullopt;
     if (entry.architecture == "x86-64") {
         entry.x86.emplace();
         for (const auto property : {"condition", "delay_slot", "likely", "hazards", "hazard_uses",
@@ -2020,6 +2266,7 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
             return std::nullopt;
         }
         if (entry.x86 ? !maker.x86_encoding() : !maker.encoding()) return std::nullopt;
+        if (entry.compressed && !maker.check_compressed_encoding()) return std::nullopt;
         for (const auto& operand : entry.operands) {
             if (!entry.x86 && operand.type.kind == OperandKind::Expression) {
                 reader.fail(reader.line("operands"),

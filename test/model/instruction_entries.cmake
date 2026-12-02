@@ -332,4 +332,27 @@ cpu "c" {
     instruction "frob" { latency = 2; }
 }
 ]=])
+if(NOT ASSEMBLER_TEST_SKIP)
+    set(compressed "${FIXTURES}/compressed.xm")
+    foreach(input compressed extend)
+        run_checked("as with the compressed model" "${AS}" ${mips} "--model=${compressed}"
+                    "${FIXTURES}/${input}.s" -o "${OUTPUT}/${input}.o")
+        text_words("${OUTPUT}/${input}.o" big words)
+        list(GET words 0 first)
+        if(input STREQUAL "compressed" AND NOT first STREQUAL "48bf4860")
+            message(FATAL_ERROR "incorrect short model words: ${words}")
+        elseif(input STREQUAL "extend" AND NOT first STREQUAL "f7ff681f")
+            message(FATAL_ERROR "incorrect extended model word: ${words}")
+        endif()
+    endforeach()
+endif()
+expect_rejected(compressed-selected 1 "instruction 'extra-addu' adds a form to 'addu', which the compiler selects" [=[
+instruction "extra-addu" {
+    architecture = "mips";
+    mnemonic = "addu";
+    isa_mode = "micromips";
+    operands = ["rd:compact"];
+    encoding = "111000 rd:3 0000000";
+}
+]=])
 message(STATUS "${cases} faults reported")

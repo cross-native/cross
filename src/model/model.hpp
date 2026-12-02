@@ -3,6 +3,7 @@
 #pragma once
 
 #include "target/target.hpp"
+#include "target/mips/compressed_encoding.hpp"
 #include "target/x86_64/model_instruction.hpp"
 #include "model/cpu.hpp"
 
@@ -253,6 +254,7 @@ struct ModelInstruction {
     std::vector<ModelField> fields;
     bool encoded{};
     std::optional<x86_64::ModelInstructionForm> x86;
+    std::optional<mips::compressed::Encoding> compressed;
     std::vector<std::string> features;
     std::vector<std::string> excludes;
     std::vector<ModelEffect> reads;
