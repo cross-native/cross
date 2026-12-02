@@ -637,8 +637,10 @@ bool verify_parallel_copies(const machine::Function& function,
     }
     const auto read = [&](Address byte) -> Byte {
         if (auto at = state.find(byte); at != state.end()) return at->second;
-        if (!scratch.contains(byte) || sources.contains(byte)) return byte;
-        fail("read of an uninitialized edge temporary");
+        if (sources.contains(byte)) return byte;
+        if (scratch.contains(byte)) fail("read of an uninitialized edge temporary");
+        else if (std::get<0>(byte) != Space::Register) fail("read from a non-source home");
+        else return byte;
         return std::nullopt;
     };
     const auto transfer = [&](const CopyLocation& to, const CopyLocation& from) {

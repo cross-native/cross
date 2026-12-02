@@ -882,6 +882,9 @@ bool parallel_verifier_test() {
     auto stray = copy; stray.defs = {phys(2)};
     ok &= expect(!native::verify_parallel_copies(f, moves, {stray, copy}, {}, diagnostics), "verifier rejects an extra register write");
     ok &= expect(!native::verify_parallel_copies(f, moves, {overwrite, copy}, {}, diagnostics), "verifier rejects an extra home write");
+    auto unrelated = reload; unrelated.defs = {phys(2)};
+    ok &= expect(!native::verify_parallel_copies(f, moves, {unrelated, copy}, {}, diagnostics, {phys(2)}),
+                 "verifier rejects a reload from an unrelated home even into scratch");
     return ok;
 }
 
