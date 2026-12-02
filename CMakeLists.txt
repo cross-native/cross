@@ -7656,8 +7656,16 @@ if(BUILD_TESTING)
     # calls to and from Clang-compiled C under aapcs64; and the forms in the
     # assembly. vectors.x checks each lane against values computed outside
     # Cross.
+    add_test(NAME cross_aarch64_memory_stream_forms
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${aarch64_codegen}/memory_streams.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/memory-stream-forms
+                -P "${aarch64_codegen}/memory_streams.cmake")
     foreach(vector_case
             "vectors|O0|O0|" "vectors|O2|O2|" "vectors|O3|O3|" "vectors|strict|O2|-mstrict-align"
+            "memory_streams|O2|O2|-fcheck-machine-writes"
+            "memory_streams|O3|O3|-fcheck-machine-writes"
+            "memory_streams|strict|O2|-mstrict-align -fcheck-machine-writes"
             "vector_narrow|O2|O2|-DARM_ENTRY -fno-eval-calls"
             "vector_lanes|O0|O0|" "vector_lanes|O2|O2|" "vector_lanes|O3|O3|"
             "vector_lanes|strict|O2|-mstrict-align -DSTRICT"

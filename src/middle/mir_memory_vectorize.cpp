@@ -52,6 +52,8 @@ struct MemoryLoop {
     std::unordered_set<std::uint32_t> expression;
     std::vector<ValueId> sources;
     unsigned alignment{1};
+    bool countdown{};
+    std::vector<std::pair<ValueId, ValueId>> pointers;
 };
 
 // A top-tested unit induction, one store stream, and loads/bitwise expressions
@@ -59,7 +61,7 @@ struct MemoryLoop {
 std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
                                       const hir::Module& module,
                                       const TargetInfo& target,
-                                      const CanonicalLoop& loop) {
+                                      const CanonicalLoop& loop, bool packed) {
     if (loop.blocks.size() < 2 || loop.blocks.size() > 3) return std::nullopt;
     for (const auto& label : function.labels)
         if (loop.blocks.contains(label.block.value)) return std::nullopt;
@@ -71,13 +73,21 @@ std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
         term.successors[0] == loop.header ||
         loop.blocks.contains(term.successors[1].value)) return std::nullopt;
     const auto& condition = function.values[term.value->value];
+    const auto constant = [&](ValueId id, std::uint64_t integer) {
+        const auto& value = function.values[id.value];
+        return value.kind == ValueKind::ConstantInteger && value.integer == integer &&
+               value.integer_high == 0;
+    };
     if (condition.kind != ValueKind::Binary || condition.operands.size() != 2 ||
         (condition.binary != BinaryOperation::UnsignedLess &&
-         condition.binary != BinaryOperation::SignedLess)) return std::nullopt;
+         condition.binary != BinaryOperation::SignedLess &&
+         !(packed && condition.binary == BinaryOperation::NotEqual &&
+           constant(condition.operands[1], 0)))) return std::nullopt;
+    const bool countdown = condition.binary == BinaryOperation::NotEqual;
     const auto index = condition.operands[0];
-    const auto& phi = function.values[index.value];
-    if (phi.kind != ValueKind::Phi || integer_bits(module, phi.type) == 0 ||
-        integer_bits(module, phi.type) > module.address_bits) return std::nullopt;
+    const auto& induction = function.values[index.value];
+    if (induction.kind != ValueKind::Phi || integer_bits(module, induction.type) == 0 ||
+        integer_bits(module, induction.type) > module.address_bits) return std::nullopt;
     const auto body = term.successors[0];
     auto latch = body;
     const auto& body_block = function.blocks[body.value];
@@ -92,23 +102,30 @@ std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
             function.blocks[latch.value].terminator.successors !=
                 std::vector<BlockId>{loop.header}) return std::nullopt;
     } else if (loop.blocks.size() != 2) return std::nullopt;
-    const auto initial = incoming_from(phi, loop.preheader);
-    const auto next = incoming_from(phi, latch);
+    const auto initial = incoming_from(induction, loop.preheader);
+    const auto next = incoming_from(induction, latch);
     if (!initial || !next) return std::nullopt;
     const auto& start = function.values[initial->value];
     const auto& update = function.values[next->value];
-    if (start.kind != ValueKind::ConstantInteger || start.integer != 0 ||
-        start.integer_high != 0 || update.kind != ValueKind::Binary ||
-        update.binary != BinaryOperation::Add || update.operands.size() != 2)
+    if (update.kind != ValueKind::Binary || update.operands.size() != 2)
         return std::nullopt;
-    const auto step = update.operands[0] == index ? update.operands[1]
-        : update.operands[1] == index ? update.operands[0] : *next;
-    const auto& increment = function.values[step.value];
-    if (increment.kind != ValueKind::ConstantInteger || increment.integer != 1 ||
-        increment.integer_high != 0) return std::nullopt;
+    if (countdown) {
+        if (update.operands[0] != index) return std::nullopt;
+        const auto bits = integer_bits(module, induction.type);
+        const auto minus_one = UINT64_MAX >> (64 - bits);
+        if (!(update.binary == BinaryOperation::Subtract && constant(update.operands[1], 1)) &&
+            !(update.binary == BinaryOperation::Add && constant(update.operands[1], minus_one)))
+            return std::nullopt;
+    } else {
+        if (start.kind != ValueKind::ConstantInteger || !constant(*initial, 0) ||
+            update.binary != BinaryOperation::Add) return std::nullopt;
+        const auto step = update.operands[0] == index ? update.operands[1]
+            : update.operands[1] == index ? update.operands[0] : *next;
+        if (!constant(step, 1)) return std::nullopt;
+    }
 
-    MemoryLoop result{loop, body, latch, index, *initial, condition.operands[1],
-                      {}, {}, 0, {}, {}, {}};
+    MemoryLoop result{loop, body, latch, index, *initial, countdown ? *initial : condition.operands[1],
+                      {}, {}, 0, {}, {}, {}, 1, countdown, {}};
     for (const auto block : loop.blocks)
         for (const auto id : function.blocks[block].values) result.values.insert(id.value);
     for (const auto block : loop.blocks) {
@@ -144,8 +161,18 @@ std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
     if (!invariant(result.bound)) return std::nullopt;
     for (const auto id : header.values) {
         const auto& value = function.values[id.value];
-        if ((value.kind == ValueKind::Phi && id != index) ||
-            value.effect_input || value.effect_output) return std::nullopt;
+        if (value.effect_input || value.effect_output) return std::nullopt;
+        if (value.kind != ValueKind::Phi || id == index) continue;
+        if (!packed || module.type(value.type).kind != hir::Type::Kind::Pointer)
+            return std::nullopt;
+        const auto base = incoming_from(value, loop.preheader);
+        const auto carried = incoming_from(value, latch);
+        if (!base || !carried || !invariant(*base)) return std::nullopt;
+        const auto& advance = function.values[carried->value];
+        if (advance.kind != ValueKind::IndexedAddress || advance.operands.size() != 2 ||
+            advance.operands[0] != id || !constant(advance.operands[1], 1))
+            return std::nullopt;
+        result.pointers.emplace_back(id, *base);
     }
     std::optional<ValueId> store_id;
     for (const auto id : body_block.values) {
@@ -160,9 +187,20 @@ std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
     result.store = *store_id;
     const auto& store = function.values[store_id->value];
     result.element_bits = integer_bits(module, function.values[store.operands[1].value].type);
-    if (result.element_bits != 8 && result.element_bits != 16) return std::nullopt;
+    if (result.element_bits != 8 && result.element_bits != 16 &&
+        !(packed && (result.element_bits == 32 || result.element_bits == 64))) return std::nullopt;
     result.alignment = store.memory_alignment ? store.memory_alignment : result.element_bits / 8;
     const auto address_base = [&](ValueId id) -> std::optional<ValueId> {
+        for (const auto& [phi, base] : result.pointers) {
+            if (phi != id) continue;
+            const auto& pointer = module.type(function.values[phi.value].type);
+            if (pointer.address_space != 0 || !pointer.pointee ||
+                integer_bits(module, *pointer.pointee) != result.element_bits ||
+                hir::layout_size(module, *pointer.pointee, target) != result.element_bits / 8)
+                return std::nullopt;
+            return base;
+        }
+        if (countdown) return std::nullopt;
         const auto& address = function.values[id.value];
         if (address.kind != ValueKind::IndexedAddress || address.operands.size() != 2 ||
             !invariant(address.operands[0])) return std::nullopt;
@@ -173,6 +211,8 @@ std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
             return std::nullopt;
         auto subscript = address.operands[1];
         const auto& extension = function.values[subscript.value];
+        if (packed && extension.kind == ValueKind::Cast && extension.cast == CastOperation::SignExtend &&
+            condition.binary == BinaryOperation::UnsignedLess) return std::nullopt;
         if (extension.kind == ValueKind::Cast && extension.operands.size() == 1 &&
             (extension.cast == CastOperation::ZeroExtend ||
              extension.cast == CastOperation::SignExtend)) subscript = extension.operands[0];
@@ -187,6 +227,7 @@ std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
         if (invariant(id)) return true;
         if (!result.expression.insert(id.value).second) return true;
         const auto& value = function.values[id.value];
+        if (packed && integer_bits(module, value.type) != result.element_bits) return false;
         if (value.kind == ValueKind::PointerLoad && value.operands.size() == 1 &&
             !value.is_volatile_access && !value.bit_field_region) {
             const auto base = address_base(value.operands[0]);
@@ -201,10 +242,12 @@ std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
             const auto& pointer = module.type(function.values[value.operands[0].value].type);
             auto subscript = value.operands[1];
             const auto& extension = function.values[subscript.value];
+            if (packed && extension.kind == ValueKind::Cast && extension.cast == CastOperation::SignExtend &&
+                condition.binary == BinaryOperation::UnsignedLess) return false;
             if (extension.kind == ValueKind::Cast && extension.operands.size() == 1 &&
                 (extension.cast == CastOperation::ZeroExtend ||
                  extension.cast == CastOperation::SignExtend)) subscript = extension.operands[0];
-            if (subscript != index || !invariant(value.operands[0]) ||
+            if (countdown || subscript != index || !invariant(value.operands[0]) ||
                 pointer.kind != hir::Type::Kind::Pointer || pointer.address_space != 0 ||
                 !pointer.pointee || integer_bits(module, *pointer.pointee) != result.element_bits ||
                 hir::layout_size(module, *pointer.pointee, target).value_or(0) != result.element_bits / 8)
@@ -213,6 +256,13 @@ std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
             result.alignment = std::min(result.alignment,
                 value.memory_alignment ? value.memory_alignment : result.element_bits / 8);
             return true;
+        }
+        if (packed) {
+            // Dropping a pointee qualification after a load preserves its bits.
+            return value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret &&
+                   value.operands.size() == 1 &&
+                   integer_bits(module, function.values[value.operands[0].value].type) == result.element_bits &&
+                   expression(value.operands[0]);
         }
         if (value.kind == ValueKind::Binary && bitwise(value.binary))
             return std::all_of(value.operands.begin(), value.operands.end(), expression);
@@ -227,6 +277,13 @@ std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
         return false;
     };
     if (!expression(store.operands[1])) return std::nullopt;
+    if (packed) {
+        // Only stream pointers represented in the wide loop may advance.
+        for (const auto& [phi, base] : result.pointers)
+            if (base != result.destination &&
+                std::find(result.sources.begin(), result.sources.end(), base) == result.sources.end())
+                return std::nullopt;
+    }
     bool stored = false;
     for (const auto block : {body, latch}) {
         if (block == body && latch == body && stored) continue;
@@ -246,7 +303,9 @@ std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
     // Only the induction can escape: the unchanged scalar tail defines its
     // final value even when it executes no iterations.
     const auto escapes = [&](ValueId id) {
-        return id != index && result.values.contains(id.value);
+        return id != index && result.values.contains(id.value) &&
+            std::none_of(result.pointers.begin(), result.pointers.end(),
+                         [&](const auto& pointer) { return pointer.first == id; });
     };
     for (const auto& block : function.blocks) {
         if (loop.blocks.contains(block.id.value)) continue;
@@ -596,6 +655,184 @@ void widen_memory_loop(ManagedFunction& function, hir::Module& module,
     b.branch(unit_body, {unit_header}, unit_effect);
 }
 
+// Move entire groups before entering the original scalar loop. A forward
+// copy may read a group ahead when the destination is below the source or
+// at least one group above it. A closer forward dependence stays scalar.
+bool pack_stream(ManagedFunction& function, hir::Module& module, const Subtarget& subtarget,
+                 const CompilerOptions& options, const MemoryLoop& pattern, unsigned bytes) {
+    const auto pre = pattern.loop.preheader;
+    const auto header = pattern.loop.header;
+    const auto element = pattern.element_bits / 8;
+    const auto index_type = function.values[pattern.index.value].type;
+    const auto address_type = *module.builtin(BuiltinType::Uptr);
+    const auto truth = *module.builtin(BuiltinType::Bool);
+    const auto stored = function.values[pattern.store.value].operands[1];
+    const auto scalar = module.unqualified(function.values[stored.value].type);
+    const bool copy = !pattern.sources.empty();
+    if (function.blocks[pre.value].terminator.successors != std::vector{header}) return false;
+    const auto count_bits = integer_bits(module, index_type);
+    const auto significant = count_bits - known_leading_zeros(function, module, pattern.bound);
+    const auto maximum = UINT64_MAX >> (64 - std::max(significant, 1U));
+    const auto group = bytes * 2 / element;
+    const auto access_cost = [&](unsigned width, bool vector, unsigned count) {
+        const auto cost = [&](bool store) {
+            return subtarget.memory_access_instructions(options,
+                {width, pattern.alignment, store, vector, false, count});
+        };
+        const auto load = copy ? cost(false) : 0U;
+        const auto store = cost(true);
+        return store && (!copy || load) ? store + load : 0U;
+    };
+    const auto pair_cost = access_cost(bytes, true, 2);
+    // Require a native pair at the proven alignment. A strict target can
+    // decline, including when only bytewise vector accesses are legal.
+    if (!pair_cost || pair_cost >= 2 * access_cost(bytes, true, 1)) return false;
+    const auto tail_width = bytes / 2;
+    const bool use_pairs = maximum >= group;
+    const bool use_tail = tail_width > element && maximum >= tail_width / element &&
+        access_cost(tail_width, true, 1) > 0 &&
+        access_cost(tail_width, true, 1) <= access_cost(element, false, tail_width / element);
+    if (!use_pairs && !use_tail) return false;
+
+    bool guard = false;
+    if (copy && pattern.sources.front() != pattern.destination) {
+        const AccessAnalysis accesses(function, module, subtarget.target());
+        const auto dst = accesses.decompose(pattern.destination);
+        const auto src = accesses.decompose(pattern.sources.front());
+        guard = dst.base == MemoryAddress::Base::Value || src.base == MemoryAddress::Base::Value ||
+                (dst.base == src.base && dst.id == src.id);
+    }
+    const auto guard_cost = guard ? 2 + subtarget.integer_operation_instructions(
+        CostedIntegerOperation::Subtract, {module.address_bits, false, {}, true}).value_or(group) : 0;
+    const auto wide_cost = use_pairs ? pair_cost : access_cost(tail_width, true, 1);
+    if (wide_cost + guard_cost >= access_cost(element, false, use_pairs ? group : tail_width / element))
+        return false;
+
+    LoopBuilder b{function, function.blocks[header.value].location};
+    std::unordered_map<std::uint32_t, ValueId> hoisted;
+    const std::function<ValueId(ValueId)> invariant = [&](ValueId id) {
+        if (!pattern.values.contains(id.value)) return id;
+        if (const auto it = hoisted.find(id.value); it != hoisted.end()) return it->second;
+        auto value = function.values[id.value];
+        for (auto& op : value.operands) op = invariant(op);
+        const auto result = b.append(pre, std::move(value));
+        hoisted.emplace(id.value, result);
+        return result;
+    };
+    const auto bound = invariant(pattern.bound);
+    auto count = bound;
+    if (!pattern.countdown && function.values[function.blocks[header.value].terminator.value->value].binary ==
+            BinaryOperation::SignedLess) {
+        const auto zero = b.constant(pre, index_type, 0);
+        const auto positive = b.binary(pre, truth, BinaryOperation::SignedGreater, bound, zero);
+        ManagedValue clamp;
+        clamp.kind = ValueKind::Select;
+        clamp.type = index_type;
+        clamp.operands = {positive, bound, zero};
+        count = b.append(pre, std::move(clamp));
+    }
+    const auto total = count;
+    std::vector<ValueId> bases{invariant(pattern.destination)};
+    if (copy) bases.push_back(invariant(pattern.sources.front()));
+    const auto indexed = [&](BlockId block, ValueId pointer, ValueId offset) {
+        ManagedValue address;
+        address.kind = ValueKind::IndexedAddress;
+        address.type = function.values[pointer.value].type;
+        address.operands = {pointer, offset};
+        return b.append(block, std::move(address));
+    };
+    std::optional<ValueId> safe;
+    if (guard) {
+        const auto dst = b.cast(pre, address_type, CastOperation::Reinterpret, bases[0]);
+        const auto src = b.cast(pre, address_type, CastOperation::Reinterpret, bases[1]);
+        const auto delta = b.binary(pre, address_type, BinaryOperation::Subtract, dst, src);
+        safe = b.binary(pre, truth, BinaryOperation::UnsignedGreaterEqual, delta,
+                        b.constant(pre, address_type, use_pairs ? 2 * bytes : tail_width));
+    }
+    auto& old_header = function.blocks[header.value];
+    std::erase(old_header.predecessors, pre);
+    std::erase_if(function.effects[old_header.effect.value].incoming,
+                  [&](const EffectIncoming& edge) { return edge.predecessor == pre; });
+    auto entry = pre;
+    auto effect = function.blocks[pre.value].terminator.effect;
+    // Each stage advances the stream pointers and carries the exact number
+    // of remaining elements into the next stage.
+    const auto stage = [&](unsigned width, unsigned units) {
+        const auto test = b.block();
+        const auto body = b.block();
+        b.branch(entry, safe ? std::vector{test, header} : std::vector{test}, effect, safe);
+        safe.reset();
+        const auto lanes = width / element;
+        const auto step = b.constant(pre, index_type, lanes * units);
+        const auto remaining = b.phi(test, index_type, {{entry, count}, {body, {}}});
+        const auto packed_type = module.vector_of(scalar, lanes);
+        const auto pointer_type = module.pointer_to(packed_type);
+        std::vector<ValueId> pointers;
+        for (const auto base : bases) {
+            const auto address = b.cast(entry, pointer_type, CastOperation::Reinterpret, base);
+            pointers.push_back(b.phi(test, pointer_type, {{entry, address}, {body, {}}}));
+        }
+        const auto enough = b.binary(test, truth, BinaryOperation::UnsignedGreaterEqual, remaining, step);
+        // The false edge is connected once the next stage is known.
+        const auto done = b.block();
+        b.branch(test, {body, done}, function.blocks[test.value].effect, enough);
+        auto current = function.blocks[body.value].effect;
+        std::vector<ValueId> values;
+        const auto second = b.constant(pre, address_type, 1);
+        if (copy) {
+            for (unsigned i = 0; i < units; ++i) {
+                ManagedValue load;
+                load.kind = ValueKind::PointerLoad;
+                load.type = packed_type;
+                load.memory_alignment = pattern.alignment;
+                load.operands = {i ? indexed(body, pointers[1], second) : pointers[1]};
+                values.push_back(b.operation(body, std::move(load), current));
+            }
+        } else {
+            ManagedValue splat;
+            splat.kind = ValueKind::Splat;
+            splat.type = packed_type;
+            splat.operands = {invariant(stored)};
+            values.assign(units, b.append(pre, std::move(splat)));
+        }
+        for (unsigned i = 0; i < units; ++i) {
+            ManagedValue store;
+            store.kind = ValueKind::PointerStore;
+            store.type = function.values[pattern.store.value].type;
+            store.memory_alignment = pattern.alignment;
+            store.operands = {i ? indexed(body, pointers[0], second) : pointers[0], values[i]};
+            b.operation(body, std::move(store), current);
+        }
+        const auto advance = b.constant(pre, address_type, units);
+        for (std::size_t i = 0; i < pointers.size(); ++i) {
+            const auto next = indexed(body, pointers[i], advance);
+            function.values[pointers[i].value].incoming[1].value = next;
+            bases[i] = b.cast(done, function.values[bases[i].value].type,
+                              CastOperation::Reinterpret, pointers[i]);
+        }
+        const auto next = b.binary(body, index_type, BinaryOperation::Subtract, remaining, step);
+        function.values[remaining.value].incoming[1].value = next;
+        b.branch(body, {test}, current);
+        kill_packed_debug_bindings(function, pattern.loop, test);
+        count = remaining;
+        entry = done;
+        effect = function.blocks[done.value].effect;
+    };
+    if (use_pairs) stage(bytes, 2);
+    if (use_tail) stage(tail_width, 1);
+    b.branch(entry, {header}, effect);
+    const auto resume = [&](ValueId phi, ValueId value) {
+        auto& incoming = function.values[phi.value].incoming;
+        if (!guard) std::erase_if(incoming, [&](const PhiIncoming& edge) { return edge.predecessor == pre; });
+        incoming.push_back({entry, value});
+    };
+    resume(pattern.index, pattern.countdown ? count :
+           b.binary(entry, index_type, BinaryOperation::Subtract, total, count));
+    for (const auto& [phi, base] : pattern.pointers)
+        resume(phi, bases[base == pattern.destination ? 0 : 1]);
+    return true;
+}
+
 } // namespace
 
 bool vectorize_memory_loops(ManagedFunction& function, hir::Module& module,
@@ -608,14 +845,25 @@ bool vectorize_memory_loops(ManagedFunction& function, hir::Module& module,
     const auto vector_bytes = preferred_vector_bits(subtarget, options, false, 8) / 8;
     const auto unit_cost = subtarget.memory_access_instructions(options, {bytes, bytes, true, false});
     if (unit_cost == 0) return false;
+    bool packed = false;
     if (vector_bytes > bytes) {
         const auto cost = subtarget.memory_access_instructions(options, {vector_bytes, vector_bytes, true, true});
-        if (cost == 0 || cost * bytes <= unit_cost * vector_bytes) return false;
+        if (cost == 0) return false;
+        if (cost * bytes <= unit_cost * vector_bytes) {
+            const auto pair = subtarget.memory_access_instructions(
+                options, {vector_bytes, vector_bytes, true, true, false, 2});
+            if (pair == 0 || pair >= cost * 2) return false;
+            packed = true;
+        }
     }
     bool changed = false;
     for (const auto& loop : loops) {
-        const auto pattern = memory_loop(function, module, subtarget.target(), loop);
+        const auto pattern = memory_loop(function, module, subtarget.target(), loop, packed);
         if (!pattern) continue;
+        if (packed) {
+            changed |= pack_stream(function, module, subtarget, options, *pattern, vector_bytes);
+            continue;
+        }
         const auto element_bytes = pattern->element_bits / 8;
         const auto lanes = bytes / element_bytes;
         const auto& bound = function.values[pattern->bound.value];
