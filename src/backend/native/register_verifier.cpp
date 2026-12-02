@@ -115,6 +115,7 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
         }
     }
     const auto physical_candidate = [&](Register reg) {
+        if (policy.physical_span) return policy.physical_span(reg);
         RegisterCandidate result{static_cast<std::uint16_t>(reg.id)};
         if (reg.mode.bits > file.units[reg.id].bits) for (const auto& cls : file.classes) for (auto candidate : cls.order) {
             if (candidate.first == reg.id && candidate.count > result.count) result = candidate;
@@ -192,7 +193,17 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
             machine::Instruction copy;
             copy.opcode = instruction.opcode;
             copy.defs = instruction.defs; copy.uses = instruction.uses; copy.clobbers = instruction.clobbers;
-            if (is_phi(instruction)) copy.operands = instruction.operands;
+            if (is_phi(instruction)) {
+                for (std::size_t i = 0; i + 1 < instruction.operands.size(); i += 2) {
+                    const auto reg = std::get<machine::RegisterOperand>(instruction.operands[i + 1]).value;
+                    if (reg.kind != RegisterKind::Physical) continue;
+                    file.each_unit(physical_candidate(reg), [&](unsigned unit) {
+                        copy.operands.push_back(instruction.operands[i]);
+                        copy.operands.push_back(machine::RegisterOperand{
+                            Register::physical_register({unit}, reg.mode)});
+                    });
+                }
+            }
             if (instruction.kind == machine::InstructionKind::Copy && instruction.operands.size() == 1) {
                 const auto* stack = std::get_if<machine::StackSlotOperand>(&instruction.operands.front());
                 const auto owner = stack ? function.stack_slots[stack->slot.value].spill_for : std::nullopt;
@@ -201,6 +212,15 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                     const auto unit = function.virtual_register_assignments[owner->value]->value;
                     for (auto* regs : {&copy.defs, &copy.uses}) std::erase_if(*regs, [&](auto reg) {
                         return reg.kind == RegisterKind::Physical && reg.id == unit;
+                    });
+                }
+            }
+            for (auto* regs : {&copy.defs, &copy.uses, &copy.clobbers}) {
+                const auto original = std::move(*regs);
+                for (auto reg : original) {
+                    if (reg.kind != RegisterKind::Physical) continue;
+                    file.each_unit(physical_candidate(reg), [&](unsigned unit) {
+                        regs->push_back(Register::physical_register({unit}, reg.mode));
                     });
                 }
             }
@@ -222,6 +242,13 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
         verification_walk(block, live.blocks[b], colored_id, is_phi,
             [&](std::size_t index, const LiveSet& before, const LiveSet& after) {
                 const auto& instruction = block.instructions[index];
+                if (instruction.kind == machine::InstructionKind::Call && instruction.fixed_arguments) {
+                    for (const auto& operand : instruction.operands) {
+                        if (const auto* argument = std::get_if<machine::RegisterOperand>(&operand);
+                            argument && std::ranges::find(instruction.uses, argument->value) == instruction.uses.end())
+                            fail(instruction.location, "fixed call register is missing from its uses");
+                    }
+                }
                 if (instruction.kind == machine::InstructionKind::Copy) {
                     for (const auto& operand : instruction.operands) if (const auto* access = std::get_if<machine::StackSlotOperand>(&operand)) {
                         const auto& slot = function.stack_slots[access->slot.value];
@@ -274,7 +301,8 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                         if (auto color = assigned(def)) {
                             auto units = file.candidate_units(*color);
                             if (instruction.kind == machine::InstructionKind::Copy && instruction.uses.size() == 1 &&
-                                instruction.uses.front().kind == RegisterKind::Physical) units.erase(instruction.uses.front().id);
+                                instruction.uses.front().kind == RegisterKind::Physical)
+                                units.subtract(file.candidate_units(physical_candidate(instruction.uses.front())));
                             if (units.intersects(physical_after[index])) fail(instruction.location, "definition overwrites a physical live range");
                         }
                     }

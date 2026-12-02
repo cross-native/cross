@@ -28,6 +28,7 @@ struct ParallelCopyStorage {
 struct AllocationVerification {
     SelectConstraints constraints;
     std::function<bool(machine::Register)> registerless;
+    std::function<RegisterCandidate(machine::Register)> physical_span;
 };
 
 [[nodiscard]] bool verify_allocation(const machine::Function& function,

@@ -24228,6 +24228,12 @@ private:
         if (naked_) std::fill(own.preserved_bits.begin(), own.preserved_bits.end(), 0);
         native::AllocationVerification verification;
         verification.constraints = [&](const machine::Instruction& instruction) { return allocation_constraints(function, instruction); };
+        verification.physical_span = [&](machine::Register reg) {
+            const bool pair = reg.id >= fpr_physical_base && reg.id < fcc0.value &&
+                reg.id % 2U == 0 && occupies_fpr_pair(subtarget_, reg.mode.bits);
+            return native::RegisterCandidate{static_cast<std::uint16_t>(reg.id),
+                                             static_cast<std::uint16_t>(pair ? 2 : 1)};
+        };
         verification.registerless = [&](machine::Register reg) {
             return function.virtual_register_classes[reg.id] == machine::VirtualRegisterClass::Memory && reg.mode == machine::i1;
         };

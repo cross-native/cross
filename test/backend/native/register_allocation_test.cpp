@@ -1050,6 +1050,53 @@ bool fixed_operands_test() {
                   "a destructive definition cannot take its distinct fixed input's storage");
 }
 
+bool fixed_boundary_verifier_test() {
+    auto file = tiny_file(4);
+    machine::Function function;
+    function.virtual_registers.assign(2, machine::i64);
+    function.virtual_register_classes.assign(2, machine::VirtualRegisterClass::Integer);
+    function.virtual_register_assignments = {machine::PhysicalRegisterId{2}, machine::PhysicalRegisterId{3}};
+    function.blocks.resize(1);
+    auto& code = function.blocks.front().instructions;
+    machine::Instruction capture;
+    capture.kind = machine::InstructionKind::Copy;
+    capture.uses = {phys(1)};
+    capture.defs = {reg(0)};
+    machine::Instruction next = capture;
+    next.uses = {phys(0)};
+    next.defs = {reg(1)};
+    code = {capture, next};
+    const auto verify = [&](const native::AllocationVerification& policy = {}) {
+        std::ostringstream errors;
+        Diagnostics diagnostics(errors);
+        return native::verify_allocation(function, file, {{0, 0, 0, 0}}, is_phi, diagnostics, policy);
+    };
+    bool ok = expect(verify(), "sequential captures preserve the next ABI input");
+    function.virtual_register_assignments[0] = machine::PhysicalRegisterId{0};
+    ok &= expect(!verify(), "an early capture must not overwrite the next ABI input");
+    function.virtual_register_assignments[0] = machine::PhysicalRegisterId{1};
+    code[0].uses = {phys(2)};
+    native::AllocationVerification policy;
+    policy.physical_span = [](machine::Register reg) {
+        return native::RegisterCandidate{static_cast<std::uint16_t>(reg.id),
+            static_cast<std::uint16_t>(reg.id == 0 ? 2 : 1)};
+    };
+    ok &= expect(!verify(policy), "an early capture must preserve the odd half of a paired input");
+    code.resize(1);
+    code[0] = {};
+    code[0].kind = machine::InstructionKind::Call;
+    code[0].fixed_arguments = true;
+    code[0].operands = {machine::RegisterOperand{reg(0)}, machine::RegisterOperand{phys(0)}};
+    code[0].uses = {reg(0), phys(0)};
+    ok &= expect(verify(), "selected call reads its fixed argument and allocated indirect target");
+    code[0].uses.pop_back();
+    ok &= expect(!verify(), "a selected call must declare each physical argument read");
+    code[0].uses = {reg(0), phys(0)};
+    function.virtual_register_assignments[0] = machine::PhysicalRegisterId{0};
+    ok &= expect(!verify(), "a selected argument must not alias the live indirect target");
+    return ok;
+}
+
 bool preservation_test() {
     native::CallPreservation p{{64, 32, 0, 64}};
     const native::CallPreservation callee{{32, 32, 64, 0}};
@@ -1060,4 +1107,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
+int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
