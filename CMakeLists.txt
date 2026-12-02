@@ -7661,8 +7661,18 @@ if(BUILD_TESTING)
                 -DSOURCE=${aarch64_codegen}/memory_streams.x
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/memory-stream-forms
                 -P "${aarch64_codegen}/memory_streams.cmake")
+    add_test(NAME cross_aarch64_arithmetic_and_frame_forms
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/arithmetic-and-frame-forms
+                -P "${aarch64_codegen}/arithmetic_forms.cmake")
     foreach(vector_case
             "vectors|O0|O0|" "vectors|O2|O2|" "vectors|O3|O3|" "vectors|strict|O2|-mstrict-align"
+            "packed_arithmetic|O2|O2|-fno-eval-calls -ffp-contract=off -fcheck-machine-writes"
+            "packed_arithmetic|O3|O3|-fno-eval-calls -ffp-contract=off -fcheck-machine-writes"
+            "record_frame|O2|O2|-fcheck-machine-writes"
+            "call_split|pressure|O2|-fno-ipa-ra -fcheck-machine-writes"
+            "join_fields|O2|O2|-fcheck-machine-writes"
+            "join_fields|O3|O3|-fcheck-machine-writes"
             "memory_streams|O2|O2|-fcheck-machine-writes"
             "memory_streams|O3|O3|-fcheck-machine-writes"
             "memory_streams|strict|O2|-mstrict-align -fcheck-machine-writes"

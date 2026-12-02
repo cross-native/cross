@@ -56,6 +56,9 @@ endfunction()
 compile(fused)
 compile(plain -fno-compare-branch-fusion)
 compile(unordered -fno-reorder-blocks)
+# Exercise scalar countdown layout independently of stream vectorization.
+compile(countdown -fno-tree-loop-vectorize)
+compile(countdown_unordered -fno-tree-loop-vectorize -fno-reorder-blocks)
 compile(selects -fno-compare-select-fusion)
 
 set(w "w[0-9]+")
@@ -99,13 +102,13 @@ expect(plain bit32 "tst ${w}, #0x40\n")
 expect(plain truth "tst w0, #0xff\n")
 # The loop's test follows its body and branches back while the count is
 # nonzero; its entry copy leaves when it is zero, so no jump enters it.
-expect(fused copy_words "cbz ${w}, ${label}")
-expect(fused copy_words "cbnz ${w}, ${label}")
-reject(fused copy_words "b \\.L")
+expect(countdown copy_words "cbz ${w}, ${label}")
+expect(countdown copy_words "cbnz ${w}, ${label}")
+reject(countdown copy_words "b \\.L")
 # A block that only jumps is bypassed.
 reject(fused sum_below "b \\.L[^\n]+\n\\.L[^\n]+:\n\tb \\.L")
-expect(unordered copy_words "b \\.L")
-reject(unordered copy_words "cbnz ")
+expect(countdown_unordered copy_words "b \\.L")
+reject(countdown_unordered copy_words "cbnz ")
 # Chains compare their first comparison and the others conditionally.
 expect(fused either "ccmn ${w}, #3, #8, le\n")
 expect(fused both "ccmp ${w}, ${w}, #4, eq\n")

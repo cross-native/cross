@@ -25,6 +25,9 @@ static u32 words[160];
 static volatile u32 reference_words[160];
 
 global i32 test_main() {
+    volatile u8 device[5] = {31, 32, 33, 34, 35};
+    copy_volatile(&device[1], &device[0], 4);
+    for (u32 i = 0; i < 5u32; ++i) if (device[i] != 31u8) return 5;
     for (u32 n = 0; n <= 75u32; ++n) {
         for (u32 shift = 0; shift <= 72u32; ++shift) {
             const u32 src = 41u32;
