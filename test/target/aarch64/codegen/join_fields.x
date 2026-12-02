@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-[[noinline]] global i16 limit_value(in i32 x) {
+static i16 limit_value(in i32 x) {
     if (x > 1023) return 1023i16;
     if (x < -1023) return -1023i16;
     return (i16)x;
@@ -10,10 +10,7 @@
 [[noinline]] global i32 sum_limited(in const i32 *v, in u32 n) {
     i32 sum = 0;
     for (u32 i = 0; i < n; ++i) {
-        i16 bounded;
-        if (v[i] > 511) bounded = 511;
-        else if (v[i] < -511) bounded = -511;
-        else bounded = (i16)v[i];
+        const i16 bounded = limit_value(v[i]);
         sum += bounded;
     }
     return sum;
@@ -35,7 +32,7 @@ global i32 test_main() {
     const i32 x[7] = {-65539, -1024, -1023, 0, 1023, 1024, 65539};
     const i16 y[7] = {-1023, -1023, -1023, 0, 1023, 1023, 1023};
     for (u32 k = 0; k < 7u32; ++k) if (limit_value(x[k]) != y[k]) return 1;
-    if (sum_limited(x, 7u32) != 0 || sum_limited(x, 2u32) != -1022) return 5;
+    if (sum_limited(x, 7u32) != 0 || sum_limited(x, 2u32) != -2046) return 5;
     u32 base = 0x91a64537u32;
     for (u32 k = 0; k < 100u32; ++k) {
         base = base * 1664525u32 + 1013904223u32;
