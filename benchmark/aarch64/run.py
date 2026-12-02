@@ -172,7 +172,7 @@ class AArch64(driver.Target):
         "llc": "Cross MIR -> LLVM IR -> opt -> llc AArch64",
     }
     report_limits = (
-        "GCC and Clang use `-mcpu=cortex-a57` and Cross `-march=cortex-a57`. GCC and Clang may vectorize with Advanced SIMD; native Cross uses scalar instructions only.",
+        "GCC and Clang use `-mcpu=cortex-a57` and Cross uses `-march=cortex-a57`. All three may emit Advanced SIMD instructions.",
         "PMCCNTR_EL0 under QEMU `-icount` counts executed instructions; it does not model Cortex-A57 issue width, latencies, caches, or branch prediction.",
         "The optional LLVM-MCA layer uses LLVM's Cortex-A57 scheduling model. It preserves executed paths and intra-TB dependencies but not cross-TB dependencies, branch prediction, caches, or TLBs; independently repeating every TB can overstate dependencies for calls and other non-self-loop blocks.",
     )
