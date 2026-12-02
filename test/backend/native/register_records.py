@@ -19,6 +19,12 @@ def body(assembly, name):
     return match[1]
 
 
+def private_pair(assembly):
+    name = re.search(r"^(__cross_static_\d+_private_pair):", assembly, re.M)
+    assert name, "missing private record producer"
+    return body(assembly, name[1])
+
+
 cc, arch, directory, *extra = sys.argv[1:]
 work = Path(directory)
 work.mkdir(exist_ok=True, parents=True)
@@ -76,6 +82,7 @@ for abi, flags, functions in cases[arch]:
     for name in ("x_volatile", "x_addressed"):
         assert re.search(stack_access, body(asm, name)), (abi, name)
     if abi != "win64":
+        assert not re.search(stack_access, private_pair(asm)), abi
         for name in ("x_read_pair", "x_read_last"):
             selected = body(asm, name)
             # A calling function still saves its link register where the
@@ -90,6 +97,15 @@ for abi, flags, functions in cases[arch]:
         info = subprocess.check_output([dump, "--debug-info", obj], text=True)
         locations = re.findall(r'DW_AT_name\s+\("result"\)(.*?)(?=\n0x|\Z)', info, re.S)
         assert any(line.count("DW_OP_piece") >= 2 for loc in locations for line in loc.splitlines()), abi
+
+if arch == "mips":
+    # o32 returns the public pair by address. The private interface can
+    # still return this pair in the model's register pieces.
+    assembly = work / "o32.s"
+    run(cc, "-O2", "-S", "-mprofile=vr4300-o32", source, "-o", assembly)
+    asm = assembly.read_text()
+    assert re.search(stack_access, body(asm, "x_pair"))
+    assert not re.search(stack_access, private_pair(asm))
 
 if arch == "x86_64":
     test = source.parents[2]
