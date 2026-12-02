@@ -1729,25 +1729,33 @@ def scalable_bfloat_and_matrix(table):
 
 
 def predicate_counter_memory(table):
-    gate = "sve2p1|sme2"
-    # Bit 15 selects a group of four. The register group and signed VL
-    # displacement are both represented after division by the group size.
+    # Bit 15 selects a group of four. A strided group spells its half
+    # selector separately from its starting register within that half.
     for store, mnemonic in enumerate(("ld", "st")):
         for nontemporal, access in enumerate(("1", "nt1")):
             for size, view in enumerate(VIEWS):
                 name = mnemonic + access + "bhwd"[size]
                 for four, count in enumerate((2, 4)):
-                    word = 0xA0000000 | (store << 21) | (four << 15) | (size << 13) | nontemporal
-                    operands = (vector_list(view, count, count), PN, SP)
-                    fields = ((0, 1 + four, 4 - four), (1, 10, 3), (2, 5, 5))
-                    predicate = "%1" if store else "%1/z"
-                    address = f"%0,{predicate},[%2"
-                    table.add(name, gate, word | (1 << 22), address + "]", operands, fields)
-                    table.add(name, gate, word | (1 << 22), address + ",%3,mul vl]",
-                              (*operands, signed(4, count)), (*fields, (3, 16, 4)))
-                    for shift in ((f",lsl #{size}",) if size else ("", ",lsl #0")):
-                        table.add(name, gate, word, address + ",%3" + shift + "]",
-                                  (*operands, X), (*fields, (3, 16, 5)))
+                    for strided, gate in enumerate(("sve2p1|sme2", "sme2")):
+                        word = (0xA0000000 | (strided << 24) | (store << 21) | (four << 15) |
+                                (size << 13) | (nontemporal << (3 * strided)))
+                        if strided:
+                            stride = 16 // count
+                            group = Operand(f"zlist{count}{view}{stride}", 0, 2 * stride - 1)
+                            group_bits = ((0, 0, 3 - four), (0, 4, 1, 3 - four))
+                        else:
+                            group = vector_list(view, count, count)
+                            group_bits = ((0, 1 + four, 4 - four),)
+                        operands = (group, PN, SP)
+                        fields = (*group_bits, (1, 10, 3), (2, 5, 5))
+                        predicate = "%1" if store else "%1/z"
+                        address = f"%0,{predicate},[%2"
+                        table.add(name, gate, word | (1 << 22), address + "]", operands, fields)
+                        table.add(name, gate, word | (1 << 22), address + ",%3,mul vl]",
+                                  (*operands, signed(4, count)), (*fields, (3, 16, 4)))
+                        for shift in ((f",lsl #{size}",) if size else ("", ",lsl #0")):
+                            table.add(name, gate, word, address + ",%3" + shift + "]",
+                                      (*operands, X), (*fields, (3, 16, 5)))
 
 
 def paired_predicates(table):
@@ -1910,6 +1918,273 @@ def interleaved_narrowing(table):
                   (*fields, (2, 16, 4)))
 
 
+ZA_SELECT = Operand("w", 8, 11, 1, 8)
+
+
+def matrix_group_moves(table):
+    slice_select = Operand("w", 12, 15, 1, 12)
+    for log_group in (1, 2):
+        count = 1 << log_group
+        four = log_group - 1
+        for size, view in enumerate(VIEWS):
+            group = vector_list(view, count, count)
+            for to_za in (False, True):
+                word = 0xC0060000 ^ (to_za << 17) | (four << 10)
+                z_start, za_start = (5 + log_group, 0) if to_za else (log_group, 5)
+                fields = ((0, 13, 2), (2, z_start, 5 - log_group))
+                for vgx in ("", f",vgx{count}"):
+                    za = f"za.{view}[%0,%1{vgx}]"
+                    args = f"{za},%2" if to_za else f"%2,{za}"
+                    for name in ("mov", "mova"):
+                        table.add(name, "sme2", word | 0x800, args,
+                                  (ZA_SELECT, unsigned(3), group), (*fields, (1, za_start, 3)))
+                # A range of slices selects one aligned group within a
+                # tile. The wide cases encode the tile alone.
+                range_width = max(4 - size - log_group, 0)
+                lanes = Operand("range", 0, ((1 << range_width) - 1) * count, count)
+                tile = register("za", (1 << size) - 1)
+                field_list = list(fields)
+                if range_width:
+                    field_list.append((1, za_start, range_width))
+                if size:
+                    field_list.append((3, za_start + range_width, size))
+                for vertical, direction in enumerate("hv"):
+                    za = f"%3{direction}.{view}[%0,%1]"
+                    args = f"{za},%2" if to_za else f"%2,{za}"
+                    for name in ("mov", "mova"):
+                        table.add(name, "sme2", word | (size << 22) | (vertical << 15),
+                                  args, (slice_select, lanes, group, tile), field_list)
+
+
+def matrix_group_arithmetic(table):
+    # Two destructive groups share a group-aligned destination. The final
+    # operand is either a group or a single vector from the low 16 registers.
+    operations = (
+        ("smax", 0x000, VIEWS), ("umax", 0x001, VIEWS),
+        ("smin", 0x020, VIEWS), ("umin", 0x021, VIEWS),
+        ("fmax", 0x100, "hsd"), ("fmin", 0x101, "hsd"),
+        ("fmaxnm", 0x120, "hsd"), ("fminnm", 0x121, "hsd"),
+        ("srshl", 0x220, VIEWS), ("urshl", 0x221, VIEWS),
+        ("sqdmulh", 0x400, VIEWS), ("add", 0x300, VIEWS),
+    )
+    for log_group in (1, 2):
+        count = 1 << log_group
+        four = log_group - 1
+        for name, op, views in operations:
+            for view in views:
+                group = vector_list(view, count, count)
+                base = 0xC1200000 | (VIEWS.index(view) << 22) | (four << 11)
+                dest = (0, log_group, 5 - log_group)
+                table.add(name, "sme2", base | 0xA000 | op, f"%0,%0,%1.{view}",
+                          (group, register("z", 15)), (dest, (1, 16, 4)))
+                if name != "add":
+                    table.add(name, "sme2", base | 0xB000 | op, "%0,%0,%1",
+                              (group, group), (dest, (1, 16 + log_group, 5 - log_group)))
+        for size, view in enumerate(VIEWS):
+            group = vector_list(view, count, count)
+            base = 0xC1200000 | (size << 22)
+            width = 5 - log_group
+            for name, op, views in (("sclamp", 0x400, VIEWS), ("uclamp", 0x401, VIEWS),
+                                    ("fclamp", 0, "hsd")):
+                if view in views:
+                    table.add(name, "sme2", base | 0xC000 | (four << 11) | op,
+                              f"%0,%1.{view},%2.{view}", (group, Z, Z),
+                              ((0, log_group, width), (1, 5, 5), (2, 16, 5)))
+            table.add("sel", "sme2", base | 0x8000 | (four << 16), "%0,%1,%2,%3", (group, PN, group, group),
+                      ((0, log_group, width), (1, 10, 3),
+                       (2, 5 + log_group, width), (3, 16 + log_group, width)))
+
+
+def matrix_array_arithmetic(table):
+    for log_group in (1, 2):
+        count = 1 << log_group
+        four = log_group - 1
+        width = 5 - log_group
+        for wide, view in enumerate("sd"):
+            gate = "sme2&sme-i16i64" if wide else "sme2"
+            group = vector_list(view, count, count)
+            fixed_bits = (wide << 22)
+            for name, sub in (("add", 0), ("sub", 1)):
+                for vgx in ("", f",vgx{count}"):
+                    za = f"za.{view}[%0,%1{vgx}],%2"
+                    ops = (ZA_SELECT, unsigned(3))
+                    fields = ((0, 13, 2), (1, 0, 3))
+                    table.add(name, gate, 0xC1A01C10 | fixed_bits | (four << 16) | (sub << 3),
+                              za, (*ops, group), (*fields, (2, 5 + log_group, width)))
+                    table.add(name, gate, 0xC1A01810 | fixed_bits | (four << 16) | (sub << 3),
+                              za + ",%3", (*ops, group, group),
+                              (*fields, (2, 5 + log_group, width), (3, 16 + log_group, width)))
+                    table.add(name, gate, 0xC1201810 | fixed_bits | (four << 20) | (sub << 3),
+                              za + f",%3.{view}", (*ops, vector_list(view, count), register("z", 15)),
+                              (*fields, (2, 5, 5), (3, 16, 4)))
+
+
+def matrix_interleave(table):
+    for op, name in enumerate(("zip", "uzp")):
+        for size, view in enumerate(VIEWS + "q"):
+            two, four = (vector_list(view, count, count) for count in (2, 4))
+            word2 = (0xC120D000 | (size << 22)) if size < 4 else 0xC120D400
+            word4 = (0xC136E000 | (size << 22)) if size < 4 else 0xC137E000
+            table.add(name, "sme2", word2 | op, f"%0,%1.{view},%2.{view}", (two, Z, Z),
+                      ((0, 1, 4), (1, 5, 5), (2, 16, 5)))
+            table.add(name, "sme2", word4 | (op << 1), "%0,%1", (four, four),
+                      ((0, 2, 3), (1, 7, 3)))
+    for op, name in enumerate(("sunpk", "uunpk")):
+        for size, (dest, src) in enumerate(zip("hsd", "bhs"), 1):
+            word = 0xC125E000 | (size << 22) | op
+            table.add(name, "sme2", word, f"%0,%1.{src}", (vector_list(dest, 2, 2), Z),
+                      ((0, 1, 4), (1, 5, 5)))
+            table.add(name, "sme2", word | (1 << 20), "%0,%1",
+                      (vector_list(dest, 4, 4), vector_list(src, 2, 2)), ((0, 2, 3), (1, 6, 4)))
+
+
+def matrix_dot_and_fused(table):
+    # Common ZA single-vector group forms (offset rather than slice range).
+    # The first two bases encode a scalar and a group respectively. The
+    # indexed form splits the FP16 lane across the top and bottom of Zn.
+    half = "sme-f16f16"
+    bfloat = "sme-b16b16"
+    double = "sme2&sme-f64f64"
+    integer64 = "sme2&sme-i16i64"
+    rules = (
+        ("sdot", "sme2", "s", "b", 0xC1201400, 0xC1A01400, 0xC1501020, 2),
+        ("udot", "sme2", "s", "b", 0xC1201410, 0xC1A01410, 0xC1501030, 2),
+        ("sdot", "sme2", "s", "h", 0xC1601408, 0xC1E01408, 0xC1501000, 2),
+        ("udot", "sme2", "s", "h", 0xC1601418, 0xC1E01418, 0xC1501010, 2),
+        ("sdot", integer64, "d", "h", 0xC1601400, 0xC1E01400, 0xC1D00008, 1),
+        ("udot", integer64, "d", "h", 0xC1601410, 0xC1E01410, 0xC1D00018, 1),
+        ("usdot", "sme2", "s", "b", 0xC1201408, 0xC1A01408, 0xC1501028, 2),
+        ("sudot", "sme2", "s", "b", 0xC1201418, None, 0xC1501038, 2),
+        ("fdot", "sme2", "s", "h", 0xC1201000, 0xC1A01000, 0xC1501008, 2),
+        ("bfdot", "sme2", "s", "h", 0xC1201010, 0xC1A01010, 0xC1501018, 2),
+        ("fmla", "sme2", "s", "s", 0xC1201800, 0xC1A01800, 0xC1500000, 2),
+        ("fmls", "sme2", "s", "s", 0xC1201808, 0xC1A01808, 0xC1500010, 2),
+        ("fmla", double, "d", "d", 0xC1601800, 0xC1E01800, 0xC1D00000, 1),
+        ("fmls", double, "d", "d", 0xC1601808, 0xC1E01808, 0xC1D00010, 1),
+        ("fmla", half, "h", "h", 0xC1201C00, 0xC1A01008, 0xC1101000, 3),
+        ("fmls", half, "h", "h", 0xC1201C08, 0xC1A01018, 0xC1101010, 3),
+        ("bfmla", bfloat, "h", "h", 0xC1601C00, 0xC1E01008, 0xC1101020, 3),
+        ("bfmls", bfloat, "h", "h", 0xC1601C08, 0xC1E01018, 0xC1101030, 3),
+    )
+    for name, gate, dest, src, single, multi, indexed, lane_bits in rules:
+        for log_group in (1, 2):
+            count = 1 << log_group
+            four = log_group - 1
+            width = 5 - log_group
+            group = vector_list(src, count, count)
+            fields = ((0, 13, 2), (1, 0, 3))
+            held = ((2, 5 + log_group, width), (3, 16 + log_group, width))
+            lane = Operand("lane", 0, (1 << lane_bits) - 1)
+            lane_fields = ((4, 10, lane_bits),) if lane_bits < 3 else ((4, 10, 2, 1), (4, 3, 1))
+            for vgx in ("", f",vgx{count}"):
+                head = f"za.{dest}[%0,%1{vgx}],%2"
+                array = (ZA_SELECT, unsigned(3))
+                table.add(name, gate, single | (four << 20), head + f",%3.{src}",
+                          (*array, vector_list(src, count), register("z", 15)),
+                          (*fields, (2, 5, 5), (3, 16, 4)))
+                if multi is not None:
+                    table.add(name, gate, multi | (four << 16), head + ",%3",
+                              (*array, group, group), (*fields, *held))
+                table.add(name, gate, indexed | (four << 15), head + f",%3.{src}[%4]",
+                          (*array, group, register("z", 15), lane),
+                          (*fields, held[0], (3, 16, 4), *lane_fields))
+
+
+def matrix_halfword_products(table):
+    # Long products name an even-offset pair of ZA slices. Ungrouped
+    # forms have three offset bits. Grouped forms have two, and split
+    # the low lane bit away from the upper two.
+    gate = "sme2"
+    rhs = register("z", 15)
+    lane = Operand("lane", 0, 7)
+    for integer, names in enumerate((
+        ("fmlal", "fmlsl", "bfmlal", "bfmlsl"),
+        ("smlal", "smlsl", "umlal", "umlsl"),
+    )):
+        for op, name in enumerate(names):
+            bits = (integer << 22) | (op << 3)
+            dest = "za.s[%0,%1],%2.h,%3.h"
+            fields = ((0, 13, 2), (1, 0, 3), (2, 5, 5), (3, 16, 4))
+            ops = (ZA_SELECT, Operand("range", 0, 14, 2), Z, rhs)
+            table.add(name, gate, 0xC1200C00 | bits, dest, ops, fields)
+            table.add(name, gate, 0xC1801000 | bits, dest + "[%4]", (*ops, lane),
+                      (*fields, (4, 10, 2), (4, 15, 1, 2)))
+            for log_group in (1, 2):
+                count = 1 << log_group
+                four = log_group - 1
+                width = 5 - log_group
+                range_ops = (ZA_SELECT, Operand("range", 0, 6, 2))
+                range_fields = ((0, 13, 2), (1, 0, 2))
+                group = vector_list("h", count, count)
+                aligned = (2, 5 + log_group, width)
+                for vgx in ("", f",vgx{count}"):
+                    head = f"za.s[%0,%1{vgx}],%2"
+                    table.add(name, gate, 0xC1200800 | bits | (four << 20), head + ",%3.h",
+                              (*range_ops, vector_list("h", count), rhs),
+                              (*range_fields, (2, 5, 5), (3, 16, 4)))
+                    table.add(name, gate, 0xC1A00800 | bits | (four << 16), head + ",%3",
+                              (*range_ops, group, group),
+                              (*range_fields, aligned, (3, 16 + log_group, width)))
+                    table.add(name, gate, 0xC1901000 | bits | (four << 15), head + ",%3.h[%4]",
+                              (*range_ops, group, rhs, lane),
+                              (*range_fields, aligned, (3, 16, 4), (4, 2, 1), (4, 10, 2, 1)))
+
+
+def matrix_float_accumulates(table):
+    for name, view, gate, word in (
+        ("fadd", "s", "sme2", 0xC1A01C00),
+        ("fadd", "d", "sme2&sme-f64f64", 0xC1E01C00),
+        ("fadd", "h", "sme-f16f16", 0xC1A41C00),
+        ("bfadd", "h", "sme-b16b16", 0xC1E41C00),
+    ):
+        sub = "bfsub" if name.startswith("bf") else "fsub"
+        for operation, subtract in ((name, 0), (sub, 8)):
+            for lg in (1, 2):
+                count = 1 << lg
+                for vgx in ("", f",vgx{count}"):
+                    table.add(operation, gate, word | ((lg - 1) << 16) | subtract, f"za.{view}[%0,%1{vgx}],%2",
+                              (ZA_SELECT, unsigned(3), vector_list(view, count, count)),
+                              ((0, 13, 2), (1, 0, 3), (2, 5 + lg, 5 - lg)))
+
+
+def matrix_long_products(table):
+    rhs = register("z", 15)
+    for wide, (dest, src) in enumerate(("sb", "dh")):
+        gate = "sme2&sme-i16i64" if wide else "sme2"
+        lane = Operand("lane", 0, (16 >> wide) - 1)
+        for name, op in (("smlall", 0), ("smlsll", 2), ("umlall", 4), ("umlsll", 6),
+                         ("usmlall", 1), ("sumlall", 5)):
+            if wide and op & 1:
+                continue
+            fields = ((0, 13, 2), (1, 0, 2), (2, 5, 5), (3, 16, 4))
+            head = f"za.{dest}[%0,%1],%2.{src},%3.{src}"
+            scalar = (ZA_SELECT, Operand("range", 0, 12, 4), Z, rhs)
+            if name != "sumlall":
+                table.add(name, gate, 0xC1200400 | (wide << 22) | (op << 2), head, scalar, fields)
+            table.add(name, gate, 0xC1000000 | (wide << 23) | (op << 2), head + "[%4]",
+                      (*scalar, lane), (*fields, (4, 10, 3 - wide), (4, 15, 1, 3 - wide)))
+            array = (ZA_SELECT, Operand("range", 0, 4, 4))
+            offset = ((0, 13, 2), (1, 0, 1))
+            for lg in (1, 2):
+                count = 1 << lg
+                four = lg - 1
+                width = 5 - lg
+                group = vector_list(src, count, count)
+                first = (2, 5 + lg, width)
+                for vgx in ("", f",vgx{count}"):
+                    head = f"za.{dest}[%0,%1{vgx}],%2"
+                    table.add(name, gate, 0xC1200000 | (wide << 22) | (four << 20) | (op << 2),
+                              head + f",%3.{src}", (*array, vector_list(src, count), rhs),
+                              (*offset, (2, 5, 5), (3, 16, 4)))
+                    if name != "sumlall":
+                        table.add(name, gate, 0xC1A00000 | (wide << 22) | (four << 16) | (op << 2),
+                                  head + ",%3", (*array, group, group), (*offset, first, (3, 16 + lg, width)))
+                    indexed_op = (op >> 1) | ((op & 1) << 2)
+                    table.add(name, gate, 0xC1100000 | (wide << 23) | (four << 15) | (indexed_op << 3),
+                              head + f",%3.{src}[%4]", (*array, group, rhs, lane),
+                              (*offset, first, (3, 16, 4), (4, 1, 2), (4, 10, 2 - wide, 2)))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="check the checked-in table")
@@ -1919,7 +2194,9 @@ def main():
     for family in (rcpc, memtag, pauth, sve, sve2, scalable_bfloat_and_matrix,
                    predicate_counter_memory, paired_predicates, predicate_portion_moves,
                    quadword_operations, scalable2p1_products, quadword_transfers, interleaved_narrowing,
-                   matrix, tile_transfers,
+                   matrix, tile_transfers, matrix_group_moves, matrix_group_arithmetic,
+                   matrix_array_arithmetic, matrix_interleave, matrix_dot_and_fused,
+                   matrix_halfword_products, matrix_float_accumulates, matrix_long_products,
                    matrix_transfers, system_registers):
         family(table)
     contents = table.emit()
