@@ -620,7 +620,8 @@ IssuedInstruction FunctionPlanner::issued_word(std::string_view opcode, std::str
 // Read the encoded form's effects independently of the scheduler's
 // Machine IR effects, including implicit registers and paired FPRs.
 static std::bitset<lo_storage.value + 1> issued_writes(const Subtarget& subtarget,
-                                                      const IssuedInstruction& word) {
+                                                      const IssuedInstruction& word,
+                                                      const ModelInstruction& form) {
     std::bitset<lo_storage.value + 1> writes;
     // LI and DLI are immediate materializers whose assembler macros
     // expand into ordinary writes to their first operand.
@@ -629,15 +630,15 @@ static std::bitset<lo_storage.value + 1> issued_writes(const Subtarget& subtarge
         if (reg.starts_with('$'))
             if (auto id = gpr_id(reg.substr(1)); id && id->value != 0) writes.set(id->value);
     }
-    for (const auto& effect : word.form->writes) {
+    for (const auto& effect : form.writes) {
         using Kind = ModelEffect::Kind;
         // FCC0 has its own Machine IR storage. Other FCSR state is a
         // scheduling resource, as are the additional explicit FCC fields.
         if (effect.kind == Kind::Resource) {
             if (effect.name != "fcsr" ||
-                std::ranges::find(word.form->hazards, "condition-write") == word.form->hazards.end() ||
-                (!word.form->operands.empty() && word.form->operands.front().name == "cc" &&
-                 word.field(0) != "$0" && word.field(0) != "0")) continue;
+                std::ranges::find(form.hazards, "condition-write") == form.hazards.end() ||
+                (!form.operands.empty() && form.operands.front().name == "cc" &&
+                 word.field(0) != "$fcc0" && word.field(0) != "$0" && word.field(0) != "0")) continue;
             writes.set(fcc0.value);
             continue;
         }
@@ -645,7 +646,7 @@ static std::bitset<lo_storage.value + 1> issued_writes(const Subtarget& subtarge
         unsigned bits = 0;
         if (effect.kind == Kind::Operand) {
             auto index = effect.operand;
-            const auto& field = word.form->operands[index];
+            const auto& field = form.operands[index];
             if (index >= word.field_ends.size() && field.default_operand) index = *field.default_operand;
             if (index >= word.field_ends.size() || field.type.kind != OperandKind::Register) continue;
             name = word.field(index);
@@ -677,14 +678,37 @@ void FunctionPlanner::instruction(const machine::Instruction& selected, std::str
     word.encoding = encoding;
     word.effects = word_effects(selected, opcode, defer_load_delay);
     if (word.form && audit_writes_) {
-        const auto actual = issued_writes(subtarget_, word);
-        auto extra = actual & ~word.effects.writes;
-        // The assembler temporary is excluded from allocation.
-        extra.reset(1);
-        for (unsigned unit = 0; unit < extra.size(); ++unit) {
-            if (!extra.test(unit)) continue;
-            diagnostics_.error(selected.location, "MIPS emission writes undeclared register " +
-                std::to_string(unit) + " in '" + std::string(opcode) + " " + std::string(operands) + "'");
+        const auto has_feature = [&](const std::string& name) { return subtarget_.has_feature(name); };
+        const auto enabled = [&](const auto& model) {
+            return (model.features.empty() || std::ranges::any_of(model.features, has_feature)) &&
+                std::ranges::none_of(model.excludes, has_feature);
+        };
+        const auto* actual_form = word.form;
+        // The stream's hazard form can have a different ISA alternative
+        // with the same spelling, such as Release 6's three-register DIV.
+        if (!enabled(*actual_form)) {
+            const auto& table = *model_registry().instruction_table(subtarget_.target().architecture);
+            actual_form = nullptr;
+            for (auto index : table.forms.at(opcode)) {
+                const auto& alternative = table.entries[index];
+                if (enabled(alternative) && issued_fields_match(word, alternative)) {
+                    actual_form = &alternative;
+                    break;
+                }
+            }
+        }
+        if (!actual_form) {
+            diagnostics_.error(selected.location, "MIPS write audit has no effects for '" +
+                std::string(opcode) + " " + std::string(operands) + "'");
+        } else {
+            auto extra = issued_writes(subtarget_, word, *actual_form) & ~word.effects.writes;
+            // The assembler temporary is excluded from allocation.
+            extra.reset(1);
+            for (unsigned unit = 0; unit < extra.size(); ++unit) {
+                if (!extra.test(unit)) continue;
+                diagnostics_.error(selected.location, "MIPS emission writes undeclared register " +
+                    std::to_string(unit) + " in '" + std::string(opcode) + " " + std::string(operands) + "'");
+            }
         }
     }
     if (word.form && word.effects.delayed_result && (opcode == "lwl" || opcode == "lwr") &&

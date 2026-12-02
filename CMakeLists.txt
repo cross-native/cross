@@ -13061,23 +13061,32 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/machine/register_allocation.cmake")
     set_tests_properties(cross_register_allocation PROPERTIES
         LABELS "check.compile;arch.x86_64;backend.native;feature.register_allocation")
-    foreach(audit_arch mips aarch64 x86_64)
-        if(audit_arch STREQUAL "mips")
+    foreach(audit_case mips mips32r6 mips64r6 aarch64 x86_64)
+        set(audit_arch ${audit_case})
+        if(audit_case STREQUAL "mips")
             set(audit_target mips-unknown-elf)
             set(audit_flags -mprofile=vr4300-o32)
-        elseif(audit_arch STREQUAL "aarch64")
+        elseif(audit_case STREQUAL "mips32r6")
+            set(audit_arch mips)
+            set(audit_target mips-unknown-elf)
+            set(audit_flags -mabi=o32 -march=mips32r6)
+        elseif(audit_case STREQUAL "mips64r6")
+            set(audit_arch mips)
+            set(audit_target mips64-unknown-elf)
+            set(audit_flags -mabi=n64 -march=mips64r6)
+        elseif(audit_case STREQUAL "aarch64")
             set(audit_target aarch64-none-elf)
             set(audit_flags "")
         else()
             set(audit_target x86_64-unknown-linux-gnu)
             set(audit_flags "")
         endif()
-        add_test(NAME cross_machine_writes_${audit_arch}
+        add_test(NAME cross_machine_writes_${audit_case}
             COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
                 -DTARGET=${audit_target} "-DFLAGS=${audit_flags}"
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/machine-writes-${audit_arch}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/machine-writes-${audit_case}
                 -P "${CMAKE_SOURCE_DIR}/test/backend/machine/machine_writes.cmake")
-        set_tests_properties(cross_machine_writes_${audit_arch} PROPERTIES
+        set_tests_properties(cross_machine_writes_${audit_case} PROPERTIES
             LABELS "check.compile;arch.${audit_arch};backend.native;feature.register-allocation")
     endforeach()
     add_test(NAME cross_x86_64_staging_reservation
