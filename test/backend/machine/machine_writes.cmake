@@ -5,6 +5,7 @@ file(MAKE_DIRECTORY "${OUTPUT}")
 file(WRITE "${OUTPUT}/writes.x" [=[
 global u64 quotient(in u64 a, in u64 b) { return a / b; }
 global f32 product(in f32 a, in f32 b) { return a * b; }
+global bool ordered(in f32 a, in f32 b) { return a < b; }
 ]=])
 foreach(mode -fno-check-machine-writes -fcheck-machine-writes)
     execute_process(

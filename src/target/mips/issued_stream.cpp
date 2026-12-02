@@ -631,7 +631,16 @@ static std::bitset<lo_storage.value + 1> issued_writes(const Subtarget& subtarge
     }
     for (const auto& effect : word.form->writes) {
         using Kind = ModelEffect::Kind;
-        if (effect.kind == Kind::Resource) continue;
+        // FCC0 has its own Machine IR storage. Other FCSR state is a
+        // scheduling resource, as are the additional explicit FCC fields.
+        if (effect.kind == Kind::Resource) {
+            if (effect.name != "fcsr" ||
+                std::ranges::find(word.form->hazards, "condition-write") == word.form->hazards.end() ||
+                (!word.form->operands.empty() && word.form->operands.front().name == "cc" &&
+                 word.field(0) != "$0" && word.field(0) != "0")) continue;
+            writes.set(fcc0.value);
+            continue;
+        }
         auto name = std::string_view(effect.name);
         unsigned bits = 0;
         if (effect.kind == Kind::Operand) {
@@ -645,8 +654,7 @@ static std::bitset<lo_storage.value + 1> issued_writes(const Subtarget& subtarge
             if (field.type.widths.size() == 1) bits = field.type.widths.front().bits;
         }
         const auto id = name == "hi" ? std::optional{hi_storage} :
-                        name == "lo" ? std::optional{lo_storage} :
-                        name == "fcsr" ? std::optional{fcc0} : physical_register_id(name);
+                        name == "lo" ? std::optional{lo_storage} : physical_register_id(name);
         if (!id || id->value == 0 || id->value >= writes.size()) continue;
         writes.set(id->value);
         if (bits == 64 && id->value >= fpr_physical_base && id->value < fcc0.value &&
