@@ -724,8 +724,13 @@ def matrix(table):
         ("usmopa", 0xA1C00000, "d", "h", "sme-i16i64"),
         ("sumopa", 0xA0E00000, "d", "h", "sme-i16i64"),
         ("usmopa", 0xA1800000, "s", "b", "sme"), ("sumopa", 0xA0A00000, "s", "b", "sme"),
+        ("fmopa", 0x81800008, "h", "h", "sme-f16f16"),
+        ("bfmopa", 0x81A00008, "h", "h", "sme-b16b16"),
+        ("bmopa", 0x80800008, "s", "s", "sme2"),
+        ("smopa", 0xA0800008, "s", "h", "sme2"),
+        ("umopa", 0xA1800008, "s", "h", "sme2"),
     ):
-        tiles = 2 if dest == "s" else 3
+        tiles = VIEWS.index(dest)
         for subtract in (0, 1):
             table.add(name[:-1] + ("s" if subtract else "a"), gate, word | (subtract << 4),
                       f"%0.{dest},%1/m,%2/m,%3.{source},%4.{source}",
@@ -2185,6 +2190,137 @@ def matrix_long_products(table):
                               (*offset, first, (3, 16, 4), (4, 1, 2), (4, 10, 2 - wide, 2)))
 
 
+def matrix_lookup(table):
+    for name, log_group, word, bits, views in (
+        ("luti2", 0, 0xC0CC0000, 4, "bhs"),
+        ("luti2", 1, 0xC08C4000, 3, "bhs"),
+        ("luti2", 2, 0xC08C8000, 2, "bhs"),
+        ("luti4", 0, 0xC0CA0000, 3, "bhs"),
+        ("luti4", 1, 0xC08A4000, 2, "bhs"),
+        ("luti4", 2, 0xC08A8000, 1, "hs"),
+    ):
+        count = 1 << log_group
+        lane = Operand("lane", 0, (1 << bits) - 1)
+        for view in views:
+            operand = vector_list(view, count, count) if log_group else Z
+            dest = "%0" if log_group else f"%0.{view}"
+            table.add(name, "sme2", word | (VIEWS.index(view) << 12), dest + ",zt0,%1[%2]",
+                      (operand, Z, lane), ((0, log_group, 5 - log_group), (1, 5, 5), (2, 14 + log_group, bits)))
+    for word, syntax in ((0xC04C03E0, "%0,zt0[%1]"), (0xC04E03E0, "zt0[%1],%0")):
+        table.add("movt", "sme2", word, syntax, (X, Operand("lane", 0, 56, 8)),
+                  ((0, 0, 5), (1, 12, 3)))
+
+
+def matrix_vertical_dot(table):
+    for name, dst, src, lg, word in (
+        ("fvdot", "s", "h", 1, 0xC1500008),
+        ("bfvdot", "s", "h", 1, 0xC1500018),
+        ("svdot", "s", "h", 1, 0xC1500020),
+        ("uvdot", "s", "h", 1, 0xC1500030),
+        ("svdot", "s", "b", 2, 0xC1508020),
+        ("uvdot", "s", "b", 2, 0xC1508030),
+        ("usvdot", "s", "b", 2, 0xC1508028),
+        ("suvdot", "s", "b", 2, 0xC1508038),
+        ("svdot", "d", "h", 2, 0xC1D08808),
+        ("uvdot", "d", "h", 2, 0xC1D08818),
+    ):
+        wide = dst == "d"
+        gate = "sme2&sme-i16i64" if wide else "sme2"
+        count = 1 << lg
+        lane = Operand("lane", 0, (4 >> wide) - 1)
+        ops = (ZA_SELECT, unsigned(3), vector_list(src, count, count), register("z", 15), lane)
+        fields = ((0, 13, 2), (1, 0, 3), (2, 5 + lg, 5 - lg), (3, 16, 4), (4, 10, 2 - wide))
+        for vgx in ("", f",vgx{count}"):
+            table.add(name, gate, word, f"za.{dst}[%0,%1{vgx}],%2,%3.{src}[%4]", ops, fields)
+
+
+def matrix_conversions(table):
+    for name, word in (
+        ("fcvt", 0xC120E000), ("fcvtn", 0xC120E020),
+        ("bfcvt", 0xC160E000), ("bfcvtn", 0xC160E020),
+    ):
+        table.add(name, "sme2", word, "%0.h,%1", (Z, vector_list("s", 2, 2)),
+                  ((0, 0, 5), (1, 6, 4)))
+    for op, name in enumerate(("fcvt", "fcvtl")):
+        table.add(name, "sme-f16f16", 0xC1A0E000 | op, "%0,%1.h", (vector_list("s", 2, 2), Z),
+                  ((0, 1, 4), (1, 5, 5)))
+    for name, word in (
+        ("fcvtzs", 0xC121E000), ("fcvtzu", 0xC121E020),
+        ("scvtf", 0xC122E000), ("ucvtf", 0xC122E020),
+        ("frintn", 0xC1A8E000), ("frintp", 0xC1A9E000),
+        ("frintm", 0xC1AAE000), ("frinta", 0xC1ACE000),
+    ):
+        for lg in (1, 2):
+            count = 1 << lg
+            group = vector_list("s", count, count)
+            table.add(name, "sme2", word | ((lg - 1) << 20), "%0,%1", (group, group),
+                      ((0, lg, 5 - lg), (1, 5 + lg, 5 - lg)))
+
+
+def matrix_narrowing(table):
+    for op, (convert, shift) in enumerate((("sqcvt", "sqrshr"),
+                                           ("uqcvt", "uqrshr"), ("sqcvtu", "sqrshru"))):
+        src = (Z, vector_list("s", 2, 2))
+        fields = ((0, 0, 5), (1, 6, 4))
+        word = 0xC123E000 | ((op & 1) << 5) | ((op & 2) << 21)
+        table.add(convert, "sme2", word, "%0.h,%1", src, fields)
+        word = 0xC1E0D400 | ((op & 1) << 5) | ((op & 2) << 19)
+        table.add(shift, "sme2", word, "%0.h,%1,%2", (*src, Operand("imm", 1, 16, -1, 16)),
+                  (*fields, (2, 16, 4)))
+        for wide, (dest, view) in enumerate(("bs", "hd")):
+            group = (Z, vector_list(view, 4, 4))
+            fields = ((0, 0, 5), (1, 7, 3))
+            amount = 32 << wide
+            shifts = (*fields, (2, 16, 5))
+            if wide:
+                shifts += ((2, 22, 1, 5),)
+            for interleave in (False, True):
+                suffix = "n" if interleave else ""
+                convert_word = (0xC133E000 | (wide << 23) | ((op & 1) << 5) |
+                                ((op & 2) << 21) | (interleave << 6))
+                shift_word = (0xC120D800 | (1 << (22 + wide)) | (op << 5) | (interleave << 10))
+                table.add(convert + suffix, "sme2", convert_word, f"%0.{dest},%1", group, fields)
+                table.add(shift + suffix, "sme2", shift_word, f"%0.{dest},%1,%2",
+                          (*group, Operand("imm", 1, amount, -1, amount)), shifts)
+
+
+def non_widening_bfloat(table):
+    gate = "sve-b16b16"
+    registers = (Z, Z, Z)
+    fields = ((0, 0, 5), (1, 5, 5), (2, 16, 5))
+    for op, name in ((0, "bfadd"), (1, "bfsub"), (2, "bfmul")):
+        table.add(name, gate, 0x65000000 | (op << 10), "%0.h,%1.h,%2.h", registers, fields)
+    table.add("bfclamp", gate, 0x64202400, "%0.h,%1.h,%2.h", registers, fields)
+    for op, name in (
+        (0, "bfadd"), (1, "bfsub"), (2, "bfmul"), (4, "bfmaxnm"), (5, "bfminnm"),
+        (6, "bfmax"), (7, "bfmin"),
+    ):
+        table.add(name, gate, 0x65008000 | (op << 16), "%0.h,%1/m,%0.h,%2.h",
+                  (Z, PG, Z), ((0, 0, 5), (1, 10, 3), (2, 5, 5)))
+    for op, name in enumerate(("bfmla", "bfmls")):
+        table.add(name, gate, 0x65200000 | (op << 13), "%0.h,%1/m,%2.h,%3.h",
+                  (Z, PG, Z, Z), ((0, 0, 5), (1, 10, 3), (2, 5, 5), (3, 16, 5)))
+    for name, word in (("bfmla", 0x64200800), ("bfmls", 0x64200C00), ("bfmul", 0x64202800)):
+        table.add(name, gate, word, "%0.h,%1.h,%2.h[%3]",
+                  (Z, Z, register("z", 7), Operand("lane", 0, 7)),
+                  (*fields[:2], (2, 16, 3), (3, 19, 2), (3, 22, 1, 2)))
+
+    gate = "sme2&sve-b16b16"
+    for lg in (1, 2):
+        count = 1 << lg
+        width = 5 - lg
+        group = vector_list("h", count, count)
+        base = 0xC1200000 | ((lg - 1) << 11)
+        dest = (0, lg, width)
+        table.add("bfclamp", gate, base | 0xC000, "%0,%1.h,%2.h",
+                  (group, Z, Z), (dest, (1, 5, 5), (2, 16, 5)))
+        for op, name in ((0, "bfmax"), (1, "bfmin"), (0x20, "bfmaxnm"), (0x21, "bfminnm")):
+            table.add(name, gate, base | 0xA100 | op, "%0,%0,%1.h",
+                      (group, register("z", 15)), (dest, (1, 16, 4)))
+            table.add(name, gate, base | 0xB100 | op, "%0,%0,%1",
+                      (group, group), (dest, (1, 16 + lg, width)))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="check the checked-in table")
@@ -2197,6 +2333,7 @@ def main():
                    matrix, tile_transfers, matrix_group_moves, matrix_group_arithmetic,
                    matrix_array_arithmetic, matrix_interleave, matrix_dot_and_fused,
                    matrix_halfword_products, matrix_float_accumulates, matrix_long_products,
+                   matrix_lookup, matrix_vertical_dot, matrix_conversions, matrix_narrowing, non_widening_bfloat,
                    matrix_transfers, system_registers):
         family(table)
     contents = table.emit()

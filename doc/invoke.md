@@ -982,9 +982,10 @@ SIMD and floating-point unscaled transfers, and the `ldap1` and `stl1`
 lane transfers. The `memtag` extension enables tag generation and arithmetic,
 single and pair tag stores with offset or writeback, and bulk tag transfers.
 `pauth-lr` enables the PC-diversified signing, authentication and return
-forms with a PC displacement or register modifier. An immediate displacement
-names a word from the current instruction back to 262140 bytes before it.
-A label must resolve in the same section.
+forms with a PC displacement or register modifier, and the implicit-register
+forms `pacia171615`, `pacib171615`, `autia171615` and `autib171615`.
+An immediate displacement names a word from the current instruction back
+to 262140 bytes before it. A label must resolve in the same section.
 
 The `sve` extension includes predicated and unpredicated arithmetic, logical
 operations, compares, reductions, predicate operations and vector-length
@@ -995,14 +996,18 @@ size, governing predicate range and merging (`/m`) or zeroing (`/z`) mode.
 For example, `ld1w {z3.s}, p1/z, [x0, #-1, mul vl]` addresses the preceding
 vector. Vector lists accept comma-separated registers and contiguous ranges.
 The `sve2` extension includes widening, narrowing, rounding, saturating and
-pairwise arithmetic. `sve2p1` adds `ptrue` for predicate counters.
+pairwise arithmetic. `sve2p1` adds predicate counters and predicate pairs,
+multi-vector transfers, quadword memory and vector operations, and
+interleaved narrowing.
 
 The `sme` extension enables streaming controls, ZA tile and slice
 transfers, and outer products. A slice such as `za0h.s[w12, 1]` specifies
-the direction, element size and slice index. `sme2` enables `ldr`, `str`
-and `zero` for `zt0`. Instructions shared by SVE and streaming SVE accept
-either applicable extension. Optional operations take their own extensions,
-such as `sve2-aes`, `sve2-bitperm` and `sme-f64f64`.
+the direction, element size and slice index. `sme2` adds ZA moves and
+arithmetic for groups of two or four vectors, strided transfers, and lookup
+table transfers and operations on `zt0`. Instructions shared by SVE and
+streaming SVE accept either applicable extension. Optional operations take
+their own extensions, such as `sve2-aes`, `sve2-bitperm`, `sme-f64f64`
+and `sme-b16b16`.
 
 The table includes scalar floating point, with half
 precision under `fp16`; Advanced SIMD (`simd`) integer and floating arithmetic,
