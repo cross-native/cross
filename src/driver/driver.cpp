@@ -2462,6 +2462,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 for (auto& body : module.functions)
                     body.interface_registers = backend->interface_registers();
                 module.sample_profile = sample_profile;
+                module.fit_cache = &fit_cache;
                 mir::inline_calls(module, hir, *subtarget, options, quiet, &lowered.data,
                     [&](const hir::Function& callee) {
                         return backend->call_transport(hir, *subtarget, options, callee);
@@ -2511,7 +2512,6 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 options.debug_info.reset();
                 if (options.jobs != 1) hir.alias_cache_mutex = std::make_shared<std::recursive_mutex>();
                 fit_cache.trial(*options.inline_group_growth, true);
-                module.fit_cache = &fit_cache;
                 mir::optimize_after_inlining(module, hir, *subtarget, options, quiet, &lowered.data);
                 if (sample_profile) mir::assign_discriminators(module, options.jobs);
                 {

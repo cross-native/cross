@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <memory>
+#include <unordered_map>
 
 namespace cross::mir {
 
@@ -21,6 +22,12 @@ public:
     ~FitCache();
 
     void trial(std::uint64_t allowance, bool probe = false);
+
+    struct OriginalInlinePrices {
+        std::optional<std::size_t> body;
+        std::unordered_map<std::uint32_t, std::size_t> calls;
+    };
+    std::vector<OriginalInlinePrices> inline_prices;
 
     class Observation {
     public:
