@@ -28157,7 +28157,7 @@ std::optional<PackedLoopCost> packed_loop_cost(
     const std::unordered_set<std::uint32_t>& required,
     const std::unordered_set<std::uint32_t>& narrowed,
     unsigned vector_bits, const Subtarget& subtarget,
-    const CompilerOptions& options, bool ordered) {
+    const CompilerOptions& options, bool ordered, unsigned groups) {
     PackedLoopCost cost;
     const auto element_bits = type_bits(hir_module, pattern.element_type);
     const auto lanes = vector_bits / element_bits;
@@ -28170,8 +28170,8 @@ std::optional<PackedLoopCost> packed_loop_cost(
         if (instructions && instructions->empty()) lanewise = true;
         const auto length = instructions ? instructions->size() : 1U;
         cost.longest = std::max(cost.longest, length);
-        cost.packed += length;
-        cost.scalar += lanes;
+        cost.packed += groups * length;
+        cost.scalar += groups * lanes;
     };
     const auto binary_operation = [](BinaryOperation operation)
         -> std::optional<CostedVectorOperation> {
@@ -28211,9 +28211,9 @@ std::optional<PackedLoopCost> packed_loop_cost(
                         value.kind == ValueKind::IndexedLoad)) {
             const auto bytes = type_bits(hir_module, value.type) / 8;
             const auto scalar = subtarget.memory_access_instructions(
-                options, {bytes, value.memory_alignment, false, false, false, lanes});
+                options, {bytes, value.memory_alignment, false, false, false, lanes * groups});
             const auto packed = subtarget.memory_access_instructions(
-                options, {vector_bits / 8, value.memory_alignment, false, true});
+                options, {vector_bits / 8, value.memory_alignment, false, true, false, groups});
             if (!scalar || !packed) return std::nullopt;
             cost.scalar += scalar;
             cost.packed += packed;
@@ -28253,7 +28253,7 @@ std::optional<PackedLoopCost> packed_loop_cost(
         if (!extraction || extraction->empty()) return std::nullopt;
         // The ordered add chain is identical on both paths. Require a
         // saving over an unrolled scalar body even before loop control.
-        if (cost.packed + extraction->size() >= cost.scalar) return std::nullopt;
+        if (cost.packed + groups * extraction->size() >= cost.scalar) return std::nullopt;
     }
     return cost;
 }
@@ -28265,7 +28265,7 @@ bool vectorize_reduction_loop(
     const std::unordered_set<std::uint32_t>& required,
     const std::unordered_set<std::uint32_t>& narrowed,
     unsigned vector_bits,
-    std::size_t packed_length, UInt128 trip_limit,
+    std::size_t packed_length, UInt128 trip_limit, unsigned ordered_groups,
     const Subtarget& subtarget, const CompilerOptions& options) {
     const auto scalar_type =
         pattern.element_type;
@@ -28312,8 +28312,7 @@ bool vectorize_reduction_loop(
     // avoid hot-loop spills. A profile may likewise select a smaller budget
     // to limit code size and preserved-register pressure. A vector select has
     // substantially higher live pressure and remains capped at two streams.
-    // Strict floating reductions retain a single carrier because changing
-    // their addition order is observable.
+    // Ordered reductions interleave independent terms around one scalar carrier.
     const unsigned memory_interleave = packed_length > 4
         ? std::min(options.vector_interleave, 2U)
         : options.vector_interleave;
@@ -28324,7 +28323,7 @@ bool vectorize_reduction_loop(
                    ? 2U
                    : !pattern.stores.empty() || packed_length > 4
                        ? memory_interleave : 4U)
-        : 1U;
+        : ordered_groups;
     // Do not interleave more streams than one iteration can reach.
     while (interleave > 1U && trip_limit < UInt128{lanes * interleave}) {
         interleave /= 2U;
@@ -28843,8 +28842,9 @@ bool vectorize_reduction_loop(
             append_value(vector_header.values, std::move(phi));
     }
     std::vector<ValueId> carriers;
-    carriers.reserve(interleave);
-    for (unsigned group = 0; reduction && group < interleave; ++group) {
+    const unsigned carrier_count = ordered ? 1U : interleave;
+    carriers.reserve(carrier_count);
+    for (unsigned group = 0; reduction && group < carrier_count; ++group) {
         ManagedValue carrier_phi;
         carrier_phi.location = vector_header.location;
         carrier_phi.type = reassociate ? vector_type : scalar_type;
@@ -29449,25 +29449,27 @@ bool vectorize_reduction_loop(
     }
     if (ordered) {
         auto next = carriers.front();
-        for (unsigned lane = 0; lane < lanes; ++lane) {
-            ManagedValue extract;
-            extract.location = function.values[reduction->term.value].location;
-            extract.type = scalar_type;
-            extract.kind = ValueKind::ExtractElement;
-            extract.operands = {
-                vector_terms.front(), lane_constants[lane]};
-            const auto element =
-                append_value(vector_body.values, std::move(extract));
-            ManagedValue update;
-            update.location =
-                function.values[reduction->next.value].location;
-            update.type = scalar_type;
-            update.kind = ValueKind::Binary;
-            update.binary = BinaryOperation::Add;
-            update.operands = reduction->accumulator_first
-                ? std::vector{next, element} : std::vector{element, next};
-            next =
-                append_value(vector_body.values, std::move(update));
+        for (const auto term : vector_terms) {
+            for (unsigned lane = 0; lane < lanes; ++lane) {
+                ManagedValue extract;
+                extract.location = function.values[reduction->term.value].location;
+                extract.type = scalar_type;
+                extract.kind = ValueKind::ExtractElement;
+                extract.operands = {
+                    term, lane_constants[lane]};
+                const auto element =
+                    append_value(vector_body.values, std::move(extract));
+                ManagedValue update;
+                update.location =
+                    function.values[reduction->next.value].location;
+                update.type = scalar_type;
+                update.kind = ValueKind::Binary;
+                update.binary = BinaryOperation::Add;
+                update.operands = reduction->accumulator_first
+                    ? std::vector{next, element} : std::vector{element, next};
+                next =
+                    append_value(vector_body.values, std::move(update));
+            }
         }
         carrier_next.push_back(next);
     }
@@ -29532,7 +29534,7 @@ bool vectorize_reduction_loop(
         function.values[narrow_lane_index->value].incoming[1].value =
             append_value(vector_body.values, std::move(next));
     }
-    for (unsigned group = 0; reduction && group < interleave; ++group) {
+    for (unsigned group = 0; reduction && group < carrier_count; ++group) {
         function.values[carriers[group].value].incoming[1].value =
             carrier_next[group];
     }
@@ -29778,7 +29780,7 @@ std::string slp_shape(
     BlockId block, ValueId id,
     const std::unordered_set<std::uint32_t>& claimed,
     unsigned depth = 0) {
-    if (depth >= 32 || id.value >= function.values.size() ||
+    if (depth >= 32 || id.value >= definitions.size() ||
         claimed.contains(id.value) || !definitions[id.value] ||
         *definitions[id.value] != block ||
         !slp_operation(function.values[id.value], hir_module)) {
@@ -29805,7 +29807,7 @@ bool slp_depends_on(const ManagedFunction& function,
                     BlockId block, ValueId root, ValueId possible_dependency,
                     unsigned depth = 0) {
     if (root == possible_dependency) return true;
-    if (depth >= 64 || root.value >= function.values.size() ||
+    if (depth >= 64 || root.value >= definitions.size() ||
         !definitions[root.value] || *definitions[root.value] != block) {
         return false;
     }
@@ -29823,7 +29825,7 @@ SlpTree build_slp_tree(
     const std::vector<std::optional<BlockId>>& definitions,
     BlockId block, std::vector<ValueId> lanes,
     const std::unordered_set<std::uint32_t>& claimed,
-    SlpCost& cost,
+    SlpCost& cost, const NaturalLoop* loop, const Subtarget& subtarget, unsigned vector_bits,
     std::unordered_set<std::uint32_t>& operation_nodes) {
     SlpTree result;
     result.lanes = std::move(lanes);
@@ -29840,7 +29842,7 @@ SlpTree build_slp_tree(
     const bool operations = !all_equivalent &&
         std::all_of(result.lanes.begin(), result.lanes.end(),
                     [&](ValueId id) {
-                        return !claimed.contains(id.value) &&
+                        return id.value < definitions.size() && !claimed.contains(id.value) &&
                                definitions[id.value] &&
                                *definitions[id.value] == block &&
                                slp_operation(function.values[id.value],
@@ -29857,9 +29859,24 @@ SlpTree build_slp_tree(
                        kind == ValueKind::ConstantFloating;
             });
         if (cost.accounted_leaves.insert(key).second) {
-            cost.vector += all_equivalent || constants
-                               ? 1U
-                               : static_cast<unsigned>(result.lanes.size());
+            // LICM builds a vector of invariant leaves in the preheader.
+            const bool hoisted = loop && std::all_of(result.lanes.begin(), result.lanes.end(),
+                [&](ValueId id) {
+                    return id.value < definitions.size() &&
+                        (!definitions[id.value] || !loop->blocks.contains(definitions[id.value]->value) ||
+                        function.values[id.value].kind == ValueKind::ConstantFloating);
+                });
+            if (!vector_bits) {
+                cost.vector += all_equivalent || constants ? 1U : static_cast<unsigned>(result.lanes.size());
+            } else if (!hoisted) {
+                ++cost.vector; // The initial splat or literal.
+                if (!all_equivalent && !constants) {
+                    cost.vector += static_cast<unsigned>(std::count_if(
+                        result.lanes.begin() + 1, result.lanes.end(), [&](ValueId id) {
+                            return !equivalent_slp_leaf(first, function.values[id.value]);
+                        }));
+                }
+            }
         }
         return result;
     }
@@ -29872,8 +29889,34 @@ SlpTree build_slp_tree(
     }
     if (cost.accounted_operations.insert(key).second) {
         const auto weight = slp_operation_cost(first);
-        cost.scalar += weight * replaced;
-        cost.vector += weight;
+        auto scalar_cost = weight;
+        auto packed_cost = weight;
+        if (vector_bits && first.kind == ValueKind::Binary) {
+            using O = CostedVectorOperation;
+            const auto op = first.binary == BinaryOperation::Add ? O::Add :
+                first.binary == BinaryOperation::Subtract ? O::Subtract :
+                first.binary == BinaryOperation::Multiply ? O::Multiply : O::Divide;
+            const auto bits = type_bits(hir_module, first.type);
+            const auto scalar = subtarget.vector_operation({op, bits, bits, true});
+            const auto packed = subtarget.vector_operation({op, bits, vector_bits, true});
+            if (scalar && !scalar->empty() && packed && !packed->empty()) {
+                // Independent lanes share execution resources. Amortize
+                // latency over the instructions the tuned CPU can issue.
+                const auto cost_of = [&](const auto& instructions) {
+                    unsigned total = 0;
+                    const auto width = std::max(subtarget.issue_width(), 1U);
+                    for (const auto insn : instructions) {
+                        const auto& entry = subtarget.instruction_cost(insn);
+                        total += std::max(entry.issue, (entry.latency + width - 1) / width);
+                    }
+                    return total;
+                };
+                scalar_cost = cost_of(*scalar);
+                packed_cost = cost_of(*packed);
+            }
+        }
+        cost.scalar += scalar_cost * replaced;
+        cost.vector += packed_cost;
         ++cost.operations;
     }
     for (std::size_t operand = 0; operand < first.operands.size(); ++operand) {
@@ -29885,7 +29928,7 @@ SlpTree build_slp_tree(
         }
         result.operands.push_back(build_slp_tree(
             function, hir_module, definitions, block,
-            std::move(child_lanes), claimed, cost, operation_nodes));
+            std::move(child_lanes), claimed, cost, loop, subtarget, vector_bits, operation_nodes));
     }
     return result;
 }
@@ -29945,8 +29988,7 @@ bool vectorize_slp_group(
             splat.kind = ValueKind::Splat;
             splat.operands = {lane_value(node.lanes.front())};
             result = append(std::move(splat));
-            const auto& first =
-                function.values[node.lanes.front().value];
+            const auto first = function.values[node.lanes.front().value];
             // Padding lanes keep the first lane's value.
             for (unsigned lane = 1; lane < node.lanes.size(); ++lane) {
                 if (equivalent_slp_leaf(
@@ -30041,7 +30083,7 @@ bool vectorize_slp_group(
 }
 
 bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
-                   const Subtarget& subtarget,
+                   const Subtarget& subtarget, const LoopForest& forest,
                    const CompilerOptions& options) {
     if (options.optimize_for != OptimizationGoal::Speed) return false;
     // Prefer the smallest native packed width for isolated trees: wider
@@ -30059,11 +30101,22 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
         }
     }
     if (vector_bits == 0) return false;
+    const bool native_pair = std::ranges::any_of(subtarget.target().native_vector_widths,
+        [&](const auto& width) {
+            return width.bits == 64 && (width.floating_feature.empty() ||
+                                        subtarget.has_feature(width.floating_feature));
+        });
+    const auto extract_pair = native_pair ? subtarget.vector_operation(
+        {CostedVectorOperation::ExtractOrdered, 32, 64, true}) : std::nullopt;
+    const bool scalar_lane = extract_pair && extract_pair->size() == 1;
 
     const auto definitions = value_definition_blocks(function);
     std::unordered_set<std::uint32_t> claimed;
     bool changed = false;
     for (auto& block : function.blocks) {
+        const auto inner = forest.innermost_loop(block.id);
+        const auto* loop = scalar_lane && inner && options.move_loop_invariants &&
+                forest.loops()[*inner].preheader ? &forest.loops()[*inner] : nullptr;
         const auto original_values = block.values;
         for (auto cursor = original_values.rbegin();
              cursor != original_values.rend(); ++cursor) {
@@ -30114,11 +30167,15 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
             std::unordered_set<std::uint32_t> nodes;
             const auto tree = build_slp_tree(
                 function, hir_module, definitions, block.id,
-                roots, claimed, cost, nodes);
+                roots, claimed, cost, loop, subtarget, scalar_lane ? vector_bits : 0U, nodes);
             // Scalar users read each root from the packed result.
-            cost.vector += static_cast<unsigned>(roots.size());
+            cost.vector += static_cast<unsigned>(roots.size()) - (scalar_lane ? 1U : 0U);
             if (!tree.operation || cost.operations < 2 ||
-                cost.scalar <= cost.vector + 1U) {
+                cost.scalar <= cost.vector + 1U ||
+                (scalar_lane && std::any_of(nodes.begin(), nodes.end(), [&](auto id) {
+                    return traps_where_speculated(function.values[id], function, hir_module,
+                                                  options.floating_environment);
+                }))) {
                 continue;
             }
             if (!vectorize_slp_group(function, hir_module, block.id, tree,
@@ -30230,6 +30287,7 @@ struct ReductionVectorPlan {
     unsigned width{};
     std::size_t packed_length{};
     UInt128 trip_limit;
+    unsigned ordered_groups;
     [[nodiscard]] unsigned lanes(const hir::Module& hir_module) const {
         return width / type_bits(hir_module, pattern.element_type);
     }
@@ -30366,12 +30424,24 @@ std::optional<ReductionVectorPlan> plan_reduction_vectorization(
                          bound_bits - known_leading_zeros(function, hir_module, pattern->bound)));
     if (trip_limit < UInt128{width / element_bits}) return std::nullopt;
     // Lanes computed one at a time cost more than the scalar loop.
+    unsigned groups = 1;
+    if (ordered && !pattern->load_bases.empty() && options.vector_interleave > 1) {
+        // When two consecutive vectors share a load, amortize loop control
+        // across the target's interleave budget. Keep the adds in lane order.
+        const auto bytes = width / 8;
+        const auto one = subtarget.memory_access_instructions(options, {bytes, element_bits / 8, false, true});
+        const auto pair = subtarget.memory_access_instructions(options, {bytes, element_bits / 8, false, true, false, 2});
+        if (pair && pair < 2 * one) {
+            groups = options.vector_interleave;
+            while (groups > 1 && trip_limit < UInt128{width / element_bits * groups}) groups /= 2;
+        }
+    }
     const auto cost = packed_loop_cost(
         function, hir_module, *pattern, definitions, required, narrowed,
-        width, subtarget, options, ordered);
+        width, subtarget, options, ordered, groups);
     if (!cost) return std::nullopt;
     return ReductionVectorPlan{std::move(*pattern), std::move(required),
-                               std::move(narrowed), width, cost->longest, trip_limit};
+                               std::move(narrowed), width, cost->longest, trip_limit, groups};
 }
 
 void vectorize_reduction_loops(ManagedFunction& function,
@@ -30389,7 +30459,8 @@ void vectorize_reduction_loops(ManagedFunction& function,
             candidate, hir_module, subtarget, options, defs, std::move(shape));
         return plan && vectorize_reduction_loop(
             candidate, hir_module, plan->pattern, defs, plan->required,
-            plan->narrowed, plan->width, plan->packed_length, plan->trip_limit, subtarget, options);
+            plan->narrowed, plan->width, plan->packed_length, plan->trip_limit,
+            plan->ordered_groups, subtarget, options);
     };
     for (const auto& loop : loops) {
         auto shape = find_vector_loop(function, hir_module, loop);
@@ -32982,7 +33053,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add_serial(
             PassId::SlpVectorization,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
-                if (!vectorize_slp(function, hir_context, subtarget, options)) {
+                if (!vectorize_slp(function, hir_context, subtarget, analyses.loops(), options)) {
                     return PassResult::unchanged();
                 }
                 if (options.move_loop_invariants &&

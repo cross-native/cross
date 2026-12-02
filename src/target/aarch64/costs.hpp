@@ -121,6 +121,17 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
     const Subtarget& subtarget, const VectorOperationCostQuery& query) {
     using I = Instruction;
     using O = CostedVectorOperation;
+    // A single floating lane is the scalar alternative to packing.
+    if (query.floating && query.vector_bits == query.element_bits &&
+        (query.element_bits == 32 || query.element_bits == 64) && subtarget.has_feature("fp")) {
+        switch (query.operation) {
+        case O::Add: return {I::Fadd};
+        case O::Subtract: return {I::Fsub};
+        case O::Multiply: return {I::Fmul};
+        case O::Divide: return {I::Fdiv};
+        default: return {};
+        }
+    }
     const bool lanes = query.element_bits == 8 || query.element_bits == 16 ||
                        query.element_bits == 32 || query.element_bits == 64;
     if (!subtarget.has_feature("simd") || (query.vector_bits != 64 && query.vector_bits != 128) ||
