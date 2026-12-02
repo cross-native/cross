@@ -9618,8 +9618,16 @@ private:
                     if (const auto unit = storage(reg)) return R::physical_register(*unit, reg.mode);
                     return R::physical_register({lo_storage.value + 1 + reg.id}, reg.mode);
                 };
-                for (auto& move : parallel) for (auto* operand : {&move.to, &move.from})
-                    if (auto* reg = std::get_if<R>(operand)) *reg = color(*reg);
+                for (auto& move : parallel) {
+                    if (auto* source = std::get_if<R>(&move.from)) {
+                        // A spill store reads a full machine word even
+                        // when the incoming SSA view is a byte or halfword.
+                        if (const auto* cell = std::get_if<Slot>(&move.to); cell && storage(*source))
+                            source->mode = cell->mode;
+                        *source = color(*source);
+                    }
+                    if (auto* target = std::get_if<R>(&move.to)) *target = color(*target);
+                }
                 std::vector<machine::Instruction> copies;
                 for (const auto& op : edge.code) {
                     auto copy = op;

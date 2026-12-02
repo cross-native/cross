@@ -632,7 +632,7 @@ bool verify_parallel_copies(const machine::Function& function,
         scratch.insert(byte);
     }
     for (auto reg : storage.borrowed) for (auto byte : addresses(reg, true)) {
-        if (!destinations.contains(byte)) expected.try_emplace(byte, byte);
+        if (!destinations.contains(byte) && !scratch.contains(byte)) expected.try_emplace(byte, byte);
         destinations.insert(byte);
     }
     const auto read = [&](Address byte) -> Byte {

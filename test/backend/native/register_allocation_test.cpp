@@ -872,6 +872,12 @@ bool parallel_verifier_test() {
     save.uses.front().mode = machine::i32;
     save.operands = {machine::StackSlotOperand{{1}, 0, machine::i32}};
     ok &= expect(!native::verify_parallel_copies(f, moves, {save, copy, reload}, {}, diagnostics, scratch), "verifier rejects narrow cycle saves");
+    auto park = copy; park.defs = {phys(2)}; park.uses = {phys(0)};
+    auto finish = copy; finish.defs = {phys(1)}; finish.uses = {phys(2)};
+    native::ParallelCopyStorage borrowed;
+    borrowed.borrowed = {phys(2)};
+    ok &= expect(native::verify_parallel_copies(f, moves, {park, copy, finish}, {}, diagnostics,
+                     {phys(2)}, borrowed), "a borrowed cycle scratch need not preserve its entry contents");
     moves = {{phys(0), phys(1)}};
     auto stray = copy; stray.defs = {phys(2)};
     ok &= expect(!native::verify_parallel_copies(f, moves, {stray, copy}, {}, diagnostics), "verifier rejects an extra register write");

@@ -13061,6 +13061,16 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/machine/register_allocation.cmake")
     set_tests_properties(cross_register_allocation PROPERTIES
         LABELS "check.compile;arch.x86_64;backend.native;feature.register_allocation")
+    add_test(NAME cross_mips_phi_edge_home_verifier
+        COMMAND $<TARGET_FILE:cross_cc> -S -mprofile=vr4300-o32 -mfix4300 -O2 -g
+            "${CMAKE_SOURCE_DIR}/test/backend/native/phi_frame_copies.x"
+            -o "${CMAKE_CURRENT_BINARY_DIR}/mips-phi-edge-home-verifier.s")
+    add_test(NAME cross_mips_phi_edge_scratch_verifier
+        COMMAND $<TARGET_FILE:cross_cc> -S -mprofile=vr4300-o32 -mfix4300 -O1
+            "${CMAKE_SOURCE_DIR}/test/target/mips/floating_spill_scratch.x"
+            -o "${CMAKE_CURRENT_BINARY_DIR}/mips-phi-edge-scratch-verifier.s")
+    set_tests_properties(cross_mips_phi_edge_home_verifier cross_mips_phi_edge_scratch_verifier
+        PROPERTIES LABELS "check.codegen;arch.mips;backend.native;feature.register-allocation;isa.vr4300")
     foreach(audit_case mips mips32r6 mips64r6 aarch64 x86_64)
         set(audit_arch ${audit_case})
         set(audit_emulated_tls OFF)
