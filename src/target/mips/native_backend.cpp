@@ -2380,6 +2380,7 @@ bool register_record_argument(const hir::Module& module, const machine::Function
         !is_aggregate(module, call.call_argument_types[index]) ||
         (!call.call_memory_alignments.empty() && call.call_memory_alignments[index] != 0)) return false;
     const auto operands = machine::call_argument_operands(call, index);
+    if (operands.count > 1) return operands.count == assignment.pieces.size();
     const auto* source = std::get_if<machine::RegisterOperand>(&call.operands[operands.first]);
     if (!source) return false;
     const auto reg = source->value;
