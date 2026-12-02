@@ -178,29 +178,34 @@ static bool integer_of(in $::meta::call call, in $::meta::type type, in u32 name
     return integer_like(type) && $::meta::bits(type) == $::meta::bits(abi(call, name));
 }
 
+// The conversion characters fit in the upper half of seven-bit ASCII.
+static u64 character_set(in const u8 *characters) {
+    u64 set = 0;
+    for (uptr i = 0; characters[i] != 0; ++i) set |= 1u64 << (characters[i] - '@');
+    return set;
+}
+
+enum conversion_set [[underlying(u64)]] {
+    integers = character_set("diouxX"), floats = character_set("aAeEfFgG"),
+    both_families = integers | floats | character_set("cspn"),
+    output_conversions = both_families | character_set("mCS"),
+    input_conversions = both_families | character_set("["),
+};
+
+static bool contains_conversion(in u64 set, in u32 conversion) {
+    return conversion >= '@' && conversion < 128 && ((set >> (conversion - '@')) & 1) != 0;
+}
+
 static bool floating_conversion(in u32 conversion) {
-    switch (conversion) {
-    case 'a': case 'A': case 'e': case 'E': case 'f': case 'F': case 'g': case 'G': return 1;
-    default: return 0;
-    }
+    return contains_conversion(floats, conversion);
 }
 
 static bool integer_conversion(in u32 conversion) {
-    switch (conversion) {
-    case 'd': case 'i': case 'o': case 'u': case 'x': case 'X': return 1;
-    default: return 0;
-    }
+    return contains_conversion(integers, conversion);
 }
 
-// Whether a conversion character is one that printf, or scanf, knows.
 static bool known_conversion(in u32 conversion, in bool scan) {
-    if (integer_conversion(conversion) || floating_conversion(conversion)) return 1;
-    switch (conversion) {
-    case 'c': case 's': case 'p': case 'n': return 1;
-    case '[': return scan;
-    case 'm': case 'C': case 'S': return !scan;
-    default: return 0;
-    }
+    return contains_conversion(scan ? input_conversions : output_conversions, conversion);
 }
 
 static bool printf_flag(in u32 value) {
@@ -292,43 +297,62 @@ static bool flag_allowed(in u32 conversion, in u32 flag) {
 
 // --- Reading a directive ---
 
-// The length modifier at `at`, and the position after it.
-static u32 length_at(in $::meta::bytes format, in uptr size, in uptr at) {
-    if (at >= size) return length_none;
-    u8 first = $::meta::at(format, at);
-    u8 second = at + 1 < size ? $::meta::at(format, at + 1) : 0;
-    if (first == 'h') return second == 'h' ? length_hh : length_h;
-    if (first == 'l') return second == 'l' ? length_ll : length_l;
-    if (first == 'L') return length_L;
-    if (first == 'q') return length_ll;
-    if (first == 'z') return length_z;
-    if (first == 't') return length_t;
-    if (first == 'j') return length_j;
-    return length_none;
+static u32 read_length(in $::meta::bytes format, in uptr size, in uptr *at) {
+    u8 first = $::meta::at(format, *at);
+    switch (first) {
+    case 'h':
+        ++*at;
+        if (*at < size && $::meta::at(format, *at) == 'h') {
+            ++*at;
+            return length_hh;
+        }
+        return length_h;
+    case 'l':
+        ++*at;
+        if (*at < size && $::meta::at(format, *at) == 'l') {
+            ++*at;
+            return length_ll;
+        }
+        return length_l;
+    case 'L': ++*at; return length_L;
+    case 'q': ++*at; return length_ll;
+    case 'z': ++*at; return length_z;
+    case 't': ++*at; return length_t;
+    case 'j': ++*at; return length_j;
+    default: return length_none;
+    }
 }
 
-static uptr length_end(in $::meta::bytes format, in uptr size, in uptr at) {
-    u32 length = length_at(format, size, at);
-    if (length == length_none) return at;
-    return length == length_hh || (length == length_ll && $::meta::at(format, at) == 'l') ? at + 2 : at + 1;
-}
-
-static uptr digits_end(in $::meta::bytes format, in uptr size, in uptr at) {
-    while (at < size && $::meta::at(format, at) >= '0' && $::meta::at(format, at) <= '9') ++at;
-    return at;
-}
-
-// The operand number `N$` at `at`, or 0 without one, and the position after.
-static uptr position_at(in $::meta::bytes format, in uptr size, in uptr at) {
-    uptr end = digits_end(format, size, at);
-    if (end == at || end >= size || $::meta::at(format, end) != '$') return 0;
+// Consume a decimal field and return its value in target pointer width.
+static uptr read_decimal(in $::meta::bytes format, in uptr size, in uptr *at) {
+    uptr cursor = *at;
     uptr value = 0;
-    for (uptr i = at; i < end; ++i) value = value * 10 + ($::meta::at(format, i) - '0');
+    while (cursor < size) {
+        u8 digit = $::meta::at(format, cursor);
+        if (digit < '0' || digit > '9') break;
+        value = value * 10 + (digit - '0');
+        ++cursor;
+    }
+    *at = cursor;
     return value;
 }
 
-static uptr position_end(in $::meta::bytes format, in uptr size, in uptr at) {
-    return position_at(format, size, at) == 0 ? at : digits_end(format, size, at) + 1;
+static uptr read_position(in $::meta::bytes format, in uptr size, in uptr *at) {
+    uptr end = *at;
+    if (end >= size) return 0;
+    u8 first = $::meta::at(format, end);
+    if (first < '0' || first > '9') return 0;
+    uptr value = read_decimal(format, size, &end);
+    if (value == 0 || end == size || $::meta::at(format, end) != '$') return 0;
+    *at = end + 1;
+    return value;
+}
+
+static uptr scanset_end(in $::meta::bytes format, in uptr size, in uptr at) {
+    if (at < size && $::meta::at(format, at) == '^') ++at;
+    if (at < size && $::meta::at(format, at) == ']') ++at;
+    while (at < size && $::meta::at(format, at) != ']') ++at;
+    return at;
 }
 
 // --- Reports ---
@@ -365,12 +389,16 @@ static void check(in $::meta::call call, in bool scan) {
     // The format: the last named parameter that points to an 8-bit integer.
     uptr first_operand = $::meta::parameter_count(call);
     uptr format_argument = first_operand;
-    for (uptr i = 0; i < $::meta::parameter_count(call); ++i) {
+    for (uptr i = first_operand; i > 0;) {
+        --i;
         $::meta::type type = $::meta::parameter_type(call, i);
         if ($::meta::is_type_kind(type, "pointer") && integer_like($::meta::element(type)) &&
-            $::meta::bits($::meta::element(type)) == 8) format_argument = i;
+            $::meta::bits($::meta::element(type)) == 8) {
+            format_argument = i;
+            break;
+        }
     }
-    if (format_argument >= $::meta::parameter_count(call)) {
+    if (format_argument == first_operand) {
         $::meta::error($::meta::call_span(call),
             "a format checker needs a format parameter that points to an 8-bit integer");
         return;
@@ -378,8 +406,9 @@ static void check(in $::meta::call call, in bool scan) {
     // A format that is not a string literal is not checked, as with GCC's
     // default -Wno-format-nonliteral.
     $::meta::bytes format = $::meta::argument_string(call, format_argument);
-    if ($::meta::len(format) == 0) return;
-    uptr size = $::meta::len(format) - 1;
+    uptr size = $::meta::len(format);
+    if (size == 0) return;
+    --size;
     if (size == 0) {
         bad_format(call, format_argument, text("zero-length format string"));
         return;
@@ -391,6 +420,7 @@ static void check(in $::meta::call call, in bool scan) {
     // A function without unnamed arguments, such as vprintf, takes the format
     // alone, as with GCC's format(printf, N, 0).
     bool arguments = $::meta::is_variadic(call);
+    uptr argument_count = arguments ? $::meta::argument_count(call) : 0;
     uptr next = 0;
     uptr highest = 0;
     bool positional = 0;
@@ -408,133 +438,138 @@ static void check(in $::meta::call call, in bool scan) {
             bad_format(call, format_argument, text("spurious trailing '%' in format"));
             return;
         }
-        if ($::meta::at(format, at) == '%') continue;
-        uptr position = position_at(format, size, at);
-        at = position_end(format, size, at);
-        bool suppressed = 0;
-        if (scan && at < size && $::meta::at(format, at) == '*') {
-            suppressed = 1;
-            ++at;
-        }
-        u8 flags[6];
-        uptr flag_count = 0;
-        while (!scan && at < size && printf_flag($::meta::at(format, at))) {
-            u8 flag = $::meta::at(format, at);
-            bool repeated = 0;
-            for (uptr i = 0; i < flag_count; ++i)
-                if (flags[i] == flag) repeated = 1;
-            if (repeated)
-                bad_format(call, format_argument,
-                           join($::meta::concat(text("repeated '"), character(flag)), "' flag in format"));
-            else if (flag_count < 6) {
-                flags[flag_count] = flag;
-                ++flag_count;
-            }
-            ++at;
-        }
-        // A printf width or precision is digits, or `*` or `*N$`, which takes
-        // an int operand.
-        uptr stars = 0;
-        uptr star_positions[2];
-        if (!scan && at < size && $::meta::at(format, at) == '*') {
-            ++at;
-            star_positions[stars] = position_at(format, size, at);
-            at = position_end(format, size, at);
-            ++stars;
-        } else {
-            at = digits_end(format, size, at);
-        }
-        bool precision = 0;
-        if (!scan && at < size && $::meta::at(format, at) == '.') {
-            precision = 1;
-            ++at;
-            if (at < size && $::meta::at(format, at) == '*') {
-                ++at;
-                star_positions[stars] = position_at(format, size, at);
-                at = position_end(format, size, at);
-                ++stars;
-            } else {
-                at = digits_end(format, size, at);
-            }
-        }
-        bool allocate = 0;
-        if (scan && at < size && $::meta::at(format, at) == 'm') {
-            allocate = 1;
-            ++at;
-        }
-        u32 length = length_at(format, size, at);
-        at = length_end(format, size, at);
-        if (at >= size) {
-            bad_format(call, format_argument, text("conversion lacks type at end of format"));
-            return;
-        }
         u32 conversion = $::meta::at(format, at);
-        if (!known_conversion(conversion, scan)) {
-            bad_format(call, format_argument,
-                join($::meta::concat(text("unknown conversion type character "), shown(conversion)), " in format"));
-            continue;
-        }
-        if (conversion == '[') {
-            uptr close = at + 1;
-            if (close < size && $::meta::at(format, close) == '^') ++close;
-            if (close < size && $::meta::at(format, close) == ']') ++close;
-            while (close < size && $::meta::at(format, close) != ']') ++close;
-            if (close >= size) {
-                bad_format(call, format_argument, text("no closing ']' for '%[' format"));
+        if (conversion == '%') continue;
+        u32 length = length_none;
+        bool allocate = 0;
+        uptr operand = 0;
+        if (conversion == '[' || !known_conversion(conversion, scan)) {
+            u32 byte = conversion;
+            if (byte >= '0' && byte <= '9') {
+                operand = read_position(format, size, &at);
+                byte = $::meta::at(format, at);
+            }
+            bool suppressed = scan && byte == '*';
+            if (suppressed) byte = $::meta::at(format, ++at);
+            u8 flags[6];
+            uptr flag_count = 0;
+            // Every printf flag is punctuation, space or the digit '0'.
+            while (!scan && byte <= '0' && printf_flag(byte)) {
+                u8 flag = byte;
+                bool repeated = 0;
+                for (uptr i = 0; i < flag_count; ++i)
+                    if (flags[i] == flag) repeated = 1;
+                if (repeated)
+                    bad_format(call, format_argument,
+                               join($::meta::concat(text("repeated '"), character(flag)), "' flag in format"));
+                else if (flag_count < 6) {
+                    flags[flag_count] = flag;
+                    ++flag_count;
+                }
+                byte = $::meta::at(format, ++at);
+            }
+            uptr stars = 0;
+            uptr star_positions[2];
+            if (!scan && byte == '*') {
+                ++at;
+                star_positions[stars++] = read_position(format, size, &at);
+                byte = $::meta::at(format, at);
+            } else if (byte >= '0' && byte <= '9') {
+                read_decimal(format, size, &at);
+                byte = $::meta::at(format, at);
+            }
+            bool precision = !scan && byte == '.';
+            if (precision) {
+                byte = $::meta::at(format, ++at);
+                if (byte == '*') {
+                    ++at;
+                    star_positions[stars++] = read_position(format, size, &at);
+                    byte = $::meta::at(format, at);
+                } else if (byte >= '0' && byte <= '9') {
+                    read_decimal(format, size, &at);
+                    byte = $::meta::at(format, at);
+                }
+            }
+            allocate = scan && byte == 'm';
+            if (allocate) byte = $::meta::at(format, ++at);
+            bool known = known_conversion(byte, scan);
+            if (!known && at < size) {
+                length = read_length(format, size, &at);
+                if (length != length_none) {
+                    byte = $::meta::at(format, at);
+                    known = known_conversion(byte, scan);
+                }
+            }
+            if (at >= size) {
+                bad_format(call, format_argument, text("conversion lacks type at end of format"));
                 return;
             }
-            at = close;
-        }
-        uptr end = at + 1;
-        if (!length_valid(conversion, length))
-            bad_format(call, format_argument, join($::meta::concat(join($::meta::concat(text("use of '"),
-                length_spelling(length)), "' length modifier with '"), character(conversion)), "' type character"));
-        if (!scan) {
-            bool minus = 0;
-            bool zero = 0;
-            bool space = 0;
-            bool plus = 0;
-            for (uptr i = 0; i < flag_count; ++i) {
-                if (flags[i] == '-') minus = 1;
-                if (flags[i] == '0') zero = 1;
-                if (flags[i] == ' ') space = 1;
-                if (flags[i] == '+') plus = 1;
-                if (!flag_allowed(conversion, flags[i]))
-                    bad_format(call, format_argument,
-                        join($::meta::concat(join($::meta::concat(text("'"), character(flags[i])), "' flag used with '"),
-                                             $::meta::slice(format, start, end - start)), "' in format"));
-            }
-            if (precision && (conversion == 'c' || conversion == 'p' || conversion == 'n' || conversion == 'C'))
-                bad_format(call, format_argument, join(directive(format, start, end), "does not take a precision"));
-            if (zero && minus) bad_format(call, format_argument, text("'0' flag ignored with '-' flag in format"));
-            if (space && plus) bad_format(call, format_argument, text("' ' flag ignored with '+' flag in format"));
-            if (zero && precision && integer_conversion(conversion))
-                bad_format(call, format_argument, join(directive(format, start, end),
-                                                       "ignores the '0' flag because it has a precision"));
-        }
-        if (!arguments) continue;
-        for (uptr i = 0; i < stars; ++i) {
-            uptr operand = star_positions[i];
-            if (operand == 0) {
-                sequential = 1;
-                ++next;
-                operand = next;
-            } else {
-                positional = 1;
-            }
-            if (operand > highest) highest = operand;
-            uptr argument = first_operand + operand - 1;
-            if (argument >= $::meta::argument_count(call)) {
-                missing(call, format, start, end, format_argument, c_type(call, name_int));
+            conversion = byte;
+            if (!known) {
+                bad_format(call, format_argument,
+                    join($::meta::concat(text("unknown conversion type character "), shown(conversion)), " in format"));
                 continue;
             }
-            if (!typed) continue;
-            $::meta::type type = $::meta::argument_type(call, argument);
-            if (!integer_like(type) || promoted_bits(type) != promoted_bits(int_type))
-                mismatch(call, format, start, end, join(c_type(call, name_int), " for '*'"), argument);
+            if (conversion == '[') {
+                uptr close = scanset_end(format, size, at + 1);
+                if (close >= size) {
+                    bad_format(call, format_argument, text("no closing ']' for '%[' format"));
+                    return;
+                }
+                at = close;
+            }
+            uptr end = at + 1;
+            if (length != length_none && !length_valid(conversion, length))
+                bad_format(call, format_argument, join($::meta::concat(join($::meta::concat(text("use of '"),
+                    length_spelling(length)), "' length modifier with '"), character(conversion)), "' type character"));
+            if (flag_count != 0 || precision) {
+                bool minus = 0;
+                bool zero = 0;
+                bool space = 0;
+                bool plus = 0;
+                for (uptr i = 0; i < flag_count; ++i) {
+                    if (flags[i] == '-') minus = 1;
+                    if (flags[i] == '0') zero = 1;
+                    if (flags[i] == ' ') space = 1;
+                    if (flags[i] == '+') plus = 1;
+                    if (!flag_allowed(conversion, flags[i]))
+                        bad_format(call, format_argument,
+                            join($::meta::concat(join($::meta::concat(text("'"), character(flags[i])), "' flag used with '"),
+                                                 $::meta::slice(format, start, end - start)), "' in format"));
+                }
+                if (precision && (conversion == 'c' || conversion == 'p' || conversion == 'n' || conversion == 'C'))
+                    bad_format(call, format_argument, join(directive(format, start, end), "does not take a precision"));
+                if (zero && minus) bad_format(call, format_argument, text("'0' flag ignored with '-' flag in format"));
+                if (space && plus) bad_format(call, format_argument, text("' ' flag ignored with '+' flag in format"));
+                if (zero && precision && integer_conversion(conversion))
+                    bad_format(call, format_argument, join(directive(format, start, end),
+                                                           "ignores the '0' flag because it has a precision"));
+            }
+            if (!arguments) continue;
+            for (uptr i = 0; i < stars; ++i) {
+                uptr operand = star_positions[i];
+                if (operand == 0) {
+                    sequential = 1;
+                    ++next;
+                    operand = next;
+                } else {
+                    positional = 1;
+                }
+                if (operand > highest) highest = operand;
+                uptr argument = first_operand + operand - 1;
+                if (argument >= argument_count) {
+                    missing(call, format, start, end, format_argument, c_type(call, name_int));
+                    continue;
+                }
+                if (!typed) continue;
+                $::meta::type type = $::meta::argument_type(call, argument);
+                if (!integer_like(type) || promoted_bits(type) != promoted_bits(int_type))
+                    mismatch(call, format, start, end, join(c_type(call, name_int), " for '*'"), argument);
+            }
+            if (suppressed) continue;
         }
-        if (suppressed || conversion == 'm') continue;
-        uptr operand = position;
+        if (!arguments || conversion == 'm') continue;
+        uptr end = at + 1;
         if (operand == 0) {
             sequential = 1;
             ++next;
@@ -544,7 +579,7 @@ static void check(in $::meta::call call, in bool scan) {
         }
         if (operand > highest) highest = operand;
         uptr argument = first_operand + operand - 1;
-        if (argument >= $::meta::argument_count(call)) {
+        if (argument >= argument_count) {
             missing(call, format, start, end, format_argument, wanted(call, conversion, length, scan, allocate));
             continue;
         }
@@ -564,7 +599,7 @@ static void check(in $::meta::call call, in bool scan) {
         bad_format(call, format_argument, text("missing $ operand number in format"));
         return;
     }
-    if (arguments && first_operand + highest < $::meta::argument_count(call))
+    if (arguments && first_operand + highest < argument_count)
         $::meta::warning($::meta::argument_span(call, first_operand + highest), "too many arguments for format");
 }
 
