@@ -4129,11 +4129,15 @@ bool Assembler::Impl::layout(bool report) {
                 const auto value = as.evaluate(fixup.expression, false, true);
                 if (value && value->add && !value->subtract && value->specifier == 0 &&
                     resolves_in_place(*value, index, fixup)) {
-                    const auto displacement =
-                        static_cast<std::int64_t>(address(as.symbols_[value->add->value])) +
-                        value->constant -
-                        static_cast<std::int64_t>(fragment.address + fixup.offset) - 1;
-                    grow = displacement < -128 || displacement > 127;
+                    const auto& symbol = as.symbols_[value->add->value];
+                    const auto info = as.target_.fixup_info(fixup.kind);
+                    const auto place = (fragment.address + fixup.offset - info.place_back) &
+                                       ~(std::uint64_t{info.place_alignment} - 1);
+                    const auto displacement = static_cast<std::int64_t>(address(symbol)) +
+                                              as.target_.pc_symbol_bias(fixup.kind, symbol) +
+                                              value->constant - static_cast<std::int64_t>(place);
+                    grow = !as.target_.resolve_pc_relative(fixup.kind, symbol) ||
+                           !as.target_.short_range(fixup.kind, displacement);
                 }
                 if (!grow) continue;
                 fragment.kind = Fragment::Kind::Data;
@@ -4923,11 +4927,14 @@ bool Assembler::Impl::record_elf(std::size_t section_index, Fragment& fragment, 
     }
     const auto& target_symbol = as.symbols_[value.add->value];
     if (info.pc_relative && !info.relocate &&
-        resolves_in_place(value, section_index, fixup)) {
+        resolves_in_place(value, section_index, fixup) &&
+        as.target_.resolve_pc_relative(fixup.kind, target_symbol)) {
         const auto* base = as.base_symbol(target_symbol);
+        const auto aligned_place = (place - info.place_back) & ~(std::uint64_t{info.place_alignment} - 1);
         return apply(fixup, info,
-                     static_cast<std::int64_t>(address(*base)) + value.constant -
-                         static_cast<std::int64_t>(place),
+                     static_cast<std::int64_t>(address(*base)) + value.constant +
+                         as.target_.pc_symbol_bias(fixup.kind, target_symbol) -
+                         static_cast<std::int64_t>(aligned_place),
                      bytes, false);
     }
     if (!target_symbol.defined() && target_symbol.temporary) {
@@ -4949,7 +4956,7 @@ bool Assembler::Impl::record_elf(std::size_t section_index, Fragment& fragment, 
                            (addend != 0 || choice->rela_bias != 0));
         if (!keep) {
             relocated = symbol_section->symbol;
-            addend += static_cast<std::int64_t>(address(target_symbol));
+            addend += static_cast<std::int64_t>(address(target_symbol)) + choice->section_bias;
         }
     }
     as.symbols_[relocated.value].used_in_relocation = true;
@@ -5601,11 +5608,13 @@ std::optional<std::vector<std::uint8_t>> Assembler::run(
         // A local section-relative assignment is another name at that
         // address. Let each relocation apply its usual section-symbol rule.
         for (auto& entry : symbols_) {
-            if (!entry.variable || !local_binding(entry)) continue;
+            if (!entry.variable) continue;
             const auto value = evaluate(*entry.variable, false);
             if (!value || !value->add || value->subtract) continue;
             const auto& base = symbol(*value->add);
             if (!base.section) continue;
+            entry.other = target_.alias_other(entry, base);
+            if (!local_binding(entry)) continue;
             entry.section = base.section;
             entry.fragment = base.fragment;
             entry.offset = base.offset + static_cast<std::uint64_t>(value->constant);

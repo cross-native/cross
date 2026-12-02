@@ -283,6 +283,7 @@ void Link::resolve_definition(Symbol& target, InputFile& file, const FileSymbol&
     target.value = entry.value;
     target.size = entry.size;
     target.type = entry.type;
+    target.other = target_->definition_other(target.other & 3U, entry.other);
     target.source_name = entry.source_name;
     target.file = &file;
 }
@@ -1129,6 +1130,7 @@ SymbolValue Link::symbol_value(const InputFile& file, std::uint32_t index) const
     result.name = entry.name;
     if (entry.global) {
         const auto& target = *entry.global;
+        result.other = target.other;
         if (!target.defined()) {
             result.undefined = true;
             return result;
@@ -1147,6 +1149,7 @@ SymbolValue Link::symbol_value(const InputFile& file, std::uint32_t index) const
         return result;
     }
     result.local = true;
+    result.other = entry.other;
     result.section = entry.type == elf::stt_section;
     if (entry.shndx == shn_abs) {
         result.value = entry.value;

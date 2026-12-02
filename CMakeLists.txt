@@ -2828,6 +2828,12 @@ if(BUILD_TESTING)
             LABELS "feature.assembler;arch.mips;check.compile;endian.big;endian.little")
     endforeach()
     if(Python3_Interpreter_FOUND)
+        add_test(NAME cross_mips_assembler_compressed
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/compressed.py"
+                    $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+                    "${CMAKE_CURRENT_BINARY_DIR}/mips-assembler/compressed")
+        set_tests_properties(cross_mips_assembler_compressed PROPERTIES
+            LABELS "feature.assembler;feature.linker;arch.mips;check.compile;endian.big;endian.little")
         add_test(NAME cross_mips_assembler_small_common
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/small_common.py"
                     $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/mips-assembler/small-common")

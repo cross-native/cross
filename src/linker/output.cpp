@@ -148,8 +148,9 @@ std::uint64_t Link::entry_address() {
     if (options_.shared && !named) return 0;
     const auto name = options_.entry.value_or(script_.entry.value_or(default_entry_symbol));
     if (const auto* target = find(name); target && target->defined()) {
-        if (target->section) return section_address(*target->section, target->value);
-        return target->value;
+        const auto address = target->section ? section_address(*target->section, target->value)
+                                             : target->value;
+        return target_->entry_address(address, target->other);
     }
     if (named && !name.empty()) {
         char* end = nullptr;

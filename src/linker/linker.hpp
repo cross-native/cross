@@ -213,6 +213,7 @@ struct SymbolValue {
     // A section symbol of a merged section, whose addend RelocationContext::
     // merged maps.
     const InputSection* merge{};
+    std::uint8_t other{};
 };
 
 class RelocationContext {
@@ -261,6 +262,13 @@ public:
     // flags; false after a diagnostic.
     virtual bool add_object(const InputFile& file, Diagnostics& diagnostics) = 0;
     [[nodiscard]] virtual std::uint32_t output_flags() const = 0;
+    [[nodiscard]] virtual std::uint8_t definition_other(std::uint8_t visibility,
+                                                         std::uint8_t) const {
+        return visibility;
+    }
+    [[nodiscard]] virtual std::uint64_t entry_address(std::uint64_t address, std::uint8_t) const {
+        return address;
+    }
     // An address-sized absolute data relocation for group metadata.
     [[nodiscard]] virtual std::uint32_t absolute_relocation() const = 0;
     [[nodiscard]] virtual std::uint64_t page_size() const = 0;

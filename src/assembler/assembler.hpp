@@ -262,7 +262,7 @@ struct Fragment {
     ExpressionId expression{};
     bool is_signed{};
     // Relaxable: one instruction whose short form in `bytes` has one
-    // PC-relative one-byte fixup; layout replaces it with `relaxed` and
+    // PC-relative fixup; layout replaces it with `relaxed` and
     // `relaxed_fixup` (an offset into `relaxed`) when the value does not
     // fit or needs a relocation, and the fragment becomes Data.
     std::vector<std::uint8_t> relaxed;
@@ -380,6 +380,8 @@ struct FixupInfo {
     // A PC-relative operator may also extract a field from a literal.
     bool absolute_immediate{};
     std::int8_t absolute_bias{}; // PC-relative ELF fields measured from their end
+    unsigned place_alignment{1};
+    unsigned place_back{};
 };
 
 struct RelocationChoice {
@@ -389,6 +391,8 @@ struct RelocationChoice {
     bool keep_symbol{};
     // Added to the addend of a RELA relocation.
     std::int64_t rela_bias{};
+    // An address tag folded into the addend when a section replaces its symbol.
+    std::int64_t section_bias{};
 };
 
 struct Relocation {
@@ -464,6 +468,16 @@ public:
         std::fill(bytes.begin(), bytes.end(), std::uint8_t{0});
     }
 
+    // Tests the short form of a relaxable instruction in the current layout.
+    [[nodiscard]] virtual bool short_range(FixupKind, std::int64_t displacement) const {
+        return displacement >= -127 && displacement <= 128;
+    }
+    // Some code modes keep a relocation to labels with a different mode.
+    [[nodiscard]] virtual bool resolve_pc_relative(FixupKind, const Symbol&) const { return true; }
+    [[nodiscard]] virtual unsigned pc_symbol_bias(FixupKind, const Symbol&) const { return 0; }
+    [[nodiscard]] virtual std::uint8_t alias_other(const Symbol& alias, const Symbol&) const {
+        return alias.other;
+    }
     // Parses and emits one instruction (or target macro) statement.
     virtual void instruction(Assembler& assembler, Statement& statement) = 0;
     // Handles a directive the target defines or overrides; false when the

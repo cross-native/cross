@@ -828,9 +828,26 @@ transfers, word and doubleword memory transfers, conditional branches
 (including the likely and condition-code forms), and `cop2 function`, subject
 to the selected ISA. For example, `mfc2 $2,$5,3` selects register 5, select
 3. Release 6 uses an 11-bit signed displacement for COP2 memory transfers.
-MIPS16 and microMIPS are unsupported. A model may add instructions. As in GNU as, a condition code operand, `$fcc0` too,
-needs MIPS IV or MIPS32, and a `sync` type or a coprocessor 0 register
-select MIPS32 or MIPS64. A floating-point register may be written `$N` in a
+For hand-written assembly, `-mips16` and `-mmicromips` select compressed code.
+Use `.set mips16`, `.set nomips16`, `.set micromips`, and `.set nomicromips`
+to switch modes in a source file. A single object can pair standard MIPS with
+either compressed encoding. Code labels acquire the current ISA mode when
+an instruction follows them. Use `.insn` before a manually encoded instruction
+or `.mips16 symbol` and `.micromips symbol` to mark a function explicitly.
+
+MIPS16e has short and EXTEND forms, including PC-relative addresses and loads
+and stack frame instructions. The suffixes `.t` and `.e` select short or
+extended operands. microMIPS supports a subset of the integer, floating-point,
+memory, and control-transfer instructions in Releases 3 and 5, and a subset
+of microMIPS32 Release 6. The width suffixes `16` and `32` precede any format
+suffix. `.set insn32` selects word encodings. In `.set noreorder`, place a
+halfword in the delay slot of `jals`, `jalrs`, and `bals`, and a word in
+the delay slot of the long-slot calls. Bare `nop` adapts to these slots.
+The compiler emits standard MIPS code.
+
+A model may add instructions. As in GNU as, a condition code operand, including
+`$fcc0`, needs MIPS IV or MIPS32, and a `sync` type or a coprocessor 0 register
+select needs MIPS32 or MIPS64. A floating-point register may be written `$N` in a
 load, store, or move (`lwc1 $4, 0($5)`, `mtc1 $2, $6`), where it counts in
 no register mask, but not in arithmetic. The relocation operators are
 `%hi`, `%lo`, `%gp_rel`, `%higher`, and `%highest`; the GOT and call
@@ -2005,8 +2022,13 @@ unwind tables the same way, without sharing CIEs.
 `_CALL_HI16`, and `_CALL_LO16`, and the TLS relocations `R_MIPS_TLS_GD`,
 `_TLS_LDM`, `_TLS_GOTTPREL`, `_TLS_TPREL_HI16`, `_TLS_TPREL_LO16`,
 `_TLS_DTPREL_HI16`, `_TLS_DTPREL_LO16`, `_TLS_TPREL32`, `_TLS_TPREL64`,
-`_TLS_DTPREL32`, and `_TLS_DTPREL64`; other TLS, MIPS16, and microMIPS
-relocations are diagnosed. As in GNU ld, a `jalr $t9` with an `R_MIPS_JALR`
+`_TLS_DTPREL32`, and `_TLS_DTPREL64`. Static MIPS links also resolve the
+MIPS16 and microMIPS jump, branch, and immediate relocations emitted by
+`as`. Addresses of compressed functions carry the ISA bit in bit zero.
+In pre-Release 6 code, direct calls that can change encoding are rewritten
+to `jalx`. Cross-mode transfers that cannot use `jalx` are diagnosed.
+MIPS16 and microMIPS objects require separate links. As in GNU ld,
+a `jalr $t9` with an `R_MIPS_JALR`
 hint becomes a `bal` when the hint names a function that the link defines
 within the branch's reach. A REL `R_MIPS_HI16` takes the low half
 of its addend from the next `R_MIPS_LO16` of the same symbol, so several may

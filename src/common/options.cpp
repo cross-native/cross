@@ -1882,6 +1882,10 @@ bool parse_as_options(int argc, char** argv, CompilerOptions& options,
             command.mips_trap = argument == "--trap" || argument == "--no-break" || argument == "-trap";
             continue;
         }
+        if (argument == "-mips16" || argument == "-no-mips16") {
+            add_command_option(options, "m.mips16", argument == "-mips16", std::string(argument));
+            continue;
+        }
         // GNU as spells ISA levels -mips1 ... -mips64r6.
         if (argument.starts_with("-mips") && argument.size() > 5 &&
             argument[5] >= '0' && argument[5] <= '9') {

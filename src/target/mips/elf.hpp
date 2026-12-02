@@ -6,6 +6,8 @@
 
 namespace cross::mips {
 
+enum class IsaMode : std::uint8_t { Standard, Mips16, MicroMips };
+
 // MIPS ELF facts shared by the assembler and the linker: relocation types,
 // section types and flags, header flags, and the instruction fields that
 // relocations fill.
@@ -67,6 +69,102 @@ inline constexpr std::uint32_t r_mips_jump_slot = 127;
 inline constexpr std::uint32_t r_mips_pc32 = 248;
 inline constexpr std::uint32_t r_mips_eh = 249;
 
+// Compressed instruction relocations. Data relocations use the base ABI.
+inline constexpr std::uint32_t r_mips16_26 = 100;
+inline constexpr std::uint32_t r_mips16_gprel = 101;
+inline constexpr std::uint32_t r_mips16_got16 = 102;
+inline constexpr std::uint32_t r_mips16_call16 = 103;
+inline constexpr std::uint32_t r_mips16_hi16 = 104;
+inline constexpr std::uint32_t r_mips16_lo16 = 105;
+inline constexpr std::uint32_t r_mips16_pc16_s1 = 113;
+
+inline constexpr std::uint32_t r_micromips_26_s1 = 133;
+inline constexpr std::uint32_t r_micromips_hi16 = 134;
+inline constexpr std::uint32_t r_micromips_lo16 = 135;
+inline constexpr std::uint32_t r_micromips_gprel16 = 136;
+inline constexpr std::uint32_t r_micromips_got16 = 138;
+inline constexpr std::uint32_t r_micromips_pc7_s1 = 139;
+inline constexpr std::uint32_t r_micromips_pc10_s1 = 140;
+inline constexpr std::uint32_t r_micromips_pc16_s1 = 141;
+inline constexpr std::uint32_t r_micromips_call16 = 142;
+inline constexpr std::uint32_t r_micromips_pc21_s1 = 174;
+inline constexpr std::uint32_t r_micromips_pc26_s1 = 175;
+
+// For the same calculation in a different instruction field.
+struct CompressedRelocation {
+    std::uint32_t standard;
+    std::uint32_t mips16;
+    std::uint32_t micro;
+};
+inline constexpr CompressedRelocation compressed_relocations[] = {
+    {r_mips_hi16, r_mips16_hi16, r_micromips_hi16},
+    {r_mips_lo16, r_mips16_lo16, r_micromips_lo16},
+    {r_mips_gprel16, r_mips16_gprel, r_micromips_gprel16},
+    {r_mips_literal, 0, 137},
+    {r_mips_got16, r_mips16_got16, r_micromips_got16},
+    {r_mips_call16, r_mips16_call16, r_micromips_call16},
+    {r_mips_got_disp, 0, 145},
+    {r_mips_got_page, 0, 146},
+    {r_mips_got_ofst, 0, 147},
+    {r_mips_got_hi16, 0, 148},
+    {r_mips_got_lo16, 0, 149},
+    {r_mips_higher, 0, 151},
+    {r_mips_highest, 0, 152},
+    {r_mips_call_hi16, 0, 153},
+    {r_mips_call_lo16, 0, 154},
+    {r_mips_tls_gd, 106, 162},
+    {r_mips_tls_ldm, 107, 163},
+    {r_mips_tls_dtprel_hi16, 108, 164},
+    {r_mips_tls_dtprel_lo16, 109, 165},
+    {r_mips_tls_gottprel, 110, 166},
+    {r_mips_tls_tprel_hi16, 111, 169},
+    {r_mips_tls_tprel_lo16, 112, 170},
+};
+
+constexpr IsaMode relocation_mode(std::uint32_t type) {
+    if (type >= r_mips16_26 && type <= r_mips16_pc16_s1) return IsaMode::Mips16;
+    if (type >= r_micromips_26_s1 && type <= r_micromips_pc26_s1) return IsaMode::MicroMips;
+    return IsaMode::Standard;
+}
+
+constexpr std::uint32_t standard_relocation(std::uint32_t type) {
+    if (relocation_mode(type) != IsaMode::Standard) {
+        for (const auto& entry : compressed_relocations) {
+            if (entry.mips16 == type || entry.micro == type) return entry.standard;
+        }
+    }
+    return type;
+}
+
+constexpr std::uint32_t compressed_relocation(IsaMode mode, std::uint32_t standard) {
+    for (const auto& entry : compressed_relocations) {
+        if (entry.standard == standard) return mode == IsaMode::Mips16 ? entry.mips16 : entry.micro;
+    }
+    return 0;
+}
+
+inline constexpr std::uint8_t sto_mips16 = 0xf0;
+inline constexpr std::uint8_t sto_micromips = 0x80;
+
+constexpr IsaMode symbol_mode(std::uint8_t other) {
+    if ((other & sto_mips16) == sto_mips16) return IsaMode::Mips16;
+    if (other & sto_micromips) return IsaMode::MicroMips;
+    return IsaMode::Standard;
+}
+
+constexpr std::uint32_t mips16_extend(std::uint32_t field) {
+    return ((field & 0x07e0U) << 16U) | ((field & 0xf800U) << 5U) | (field & 0x1fU);
+}
+inline constexpr std::uint32_t mips16_extend_mask = mips16_extend(0xffffU);
+constexpr std::uint32_t mips16_extended_field(std::uint32_t word) {
+    return ((word >> 16U) & 0x07e0U) | ((word >> 5U) & 0xf800U) | (word & 0x1fU);
+}
+
+constexpr std::uint32_t mips16_jump_field(std::uint32_t target) {
+    return (target & 0xffffU) | ((target & 0x001f0000U) << 5U) |
+           ((target & 0x03e00000U) >> 5U);
+}
+
 // The thread pointer (UserLocal, which `rdhwr $3, $29` reads) points 0x7000
 // past the start of the static TLS block, and DTP-relative offsets count
 // from 0x8000 past the start of a module's block, so that signed 16-bit
@@ -104,6 +202,8 @@ inline constexpr std::uint32_t ef_mips_abi = 0x0000f000;
 inline constexpr std::uint32_t ef_mips_abi_o32 = 0x1000;
 inline constexpr std::uint32_t ef_mips_abi_eabi32 = 0x3000;
 inline constexpr std::uint32_t ef_mips_mach = 0x00ff0000;
+inline constexpr std::uint32_t ef_mips_micromips = 0x02000000;
+inline constexpr std::uint32_t ef_mips_mips16 = 0x04000000;
 inline constexpr std::uint32_t ef_mips_ase = 0x0f000000;
 inline constexpr std::uint32_t ef_mips_arch = 0xf0000000;
 

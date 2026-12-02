@@ -128,7 +128,21 @@ constexpr std::uint64_t tag_mips_abi_msa = 8;
 constexpr std::uint64_t tag_compatibility = 32;
 
 std::string relocation_name(std::uint32_t type) {
+    if (const auto standard = standard_relocation(type); standard != type) {
+        const auto name = relocation_name(standard).substr(7);
+        const bool m16 = relocation_mode(type) == IsaMode::Mips16;
+        if (type == r_mips16_gprel) return "R_MIPS16_GPREL";
+        return (m16 ? "R_MIPS16_" : "R_MICROMIPS_") + name;
+    }
     switch (type) {
+    case r_mips16_26: return "R_MIPS16_26";
+    case r_mips16_pc16_s1: return "R_MIPS16_PC16_S1";
+    case r_micromips_26_s1: return "R_MICROMIPS_26_S1";
+    case r_micromips_pc7_s1: return "R_MICROMIPS_PC7_S1";
+    case r_micromips_pc10_s1: return "R_MICROMIPS_PC10_S1";
+    case r_micromips_pc16_s1: return "R_MICROMIPS_PC16_S1";
+    case r_micromips_pc21_s1: return "R_MICROMIPS_PC21_S1";
+    case r_micromips_pc26_s1: return "R_MICROMIPS_PC26_S1";
     case r_mips_none: return "R_MIPS_NONE";
     case r_mips_16: return "R_MIPS_16";
     case r_mips_32: return "R_MIPS_32";
@@ -202,13 +216,21 @@ std::optional<ScaledPcField> scaled_pc_field(std::uint32_t type) {
     case r_mips_pc26_s2: return ScaledPcField{26, 2};
     case r_mips_pc18_s3: return ScaledPcField{18, 3};
     case r_mips_pc19_s2: return ScaledPcField{19, 2};
+    case r_mips16_pc16_s1: case r_micromips_pc16_s1: return ScaledPcField{16, 1};
+    case r_micromips_pc7_s1: return ScaledPcField{7, 1};
+    case r_micromips_pc10_s1: return ScaledPcField{10, 1};
+    case r_micromips_pc21_s1: return ScaledPcField{21, 1};
+    case r_micromips_pc26_s1: return ScaledPcField{26, 1};
     default: return std::nullopt;
     }
 }
 
 unsigned field_size(std::uint32_t type) {
-    switch (type) {
-    case r_mips_16: return 2;
+    switch (standard_relocation(type)) {
+    case r_mips_16: case r_micromips_pc7_s1: case r_micromips_pc10_s1: return 2;
+    case r_mips16_26: case r_micromips_26_s1:
+    case r_mips16_pc16_s1: case r_micromips_pc16_s1:
+    case r_micromips_pc21_s1: case r_micromips_pc26_s1: return 4;
     case r_mips_64: case r_mips_tls_dtprel64: case r_mips_tls_tprel64: return 8;
     case r_mips_pc21_s2: case r_mips_pc26_s2: case r_mips_pc18_s3: case r_mips_pc19_s2:
     case r_mips_pchi16: case r_mips_pclo16:
@@ -230,7 +252,7 @@ unsigned field_size(std::uint32_t type) {
 // for R_MIPS_GOT_OFST, an offset in a GOT page), which make the link create
 // a GOT.
 bool got_relocation(std::uint32_t type) {
-    switch (type) {
+    switch (standard_relocation(type)) {
     case r_mips_got16: case r_mips_call16: case r_mips_got_disp: case r_mips_got_page:
     case r_mips_got_ofst: case r_mips_got_hi16: case r_mips_got_lo16: case r_mips_call_hi16:
     case r_mips_call_lo16: case r_mips_tls_gd: case r_mips_tls_ldm: case r_mips_tls_gottprel:
@@ -243,6 +265,7 @@ bool got_relocation(std::uint32_t type) {
 // The local GOT entries of R_MIPS_GOT_HI16-style pairs, which GNU ld takes
 // from the top of the local entries.
 bool high_got_relocation(std::uint32_t type) {
+    type = standard_relocation(type);
     return type == r_mips_got_hi16 || type == r_mips_got_lo16 || type == r_mips_call_hi16 ||
            type == r_mips_call_lo16;
 }
@@ -374,8 +397,24 @@ public:
                 arch_ = arch;
             }
         }
+        const auto compressed = ef_mips_mips16 | ef_mips_micromips;
+        if (((flags_ | flags) & compressed) == compressed) {
+            diagnostics.command_error(file.name() + ": cannot link MIPS16e and microMIPS objects together");
+            ok = false;
+        }
         flags_ |= flags & (ef_mips_noreorder | ef_mips_32bitmode | ef_mips_ase);
         return ok;
+    }
+
+    [[nodiscard]] std::uint8_t definition_other(std::uint8_t visibility,
+                                                 std::uint8_t other) const override {
+        const auto mode = symbol_mode(other);
+        return visibility | (mode == IsaMode::Mips16 ? sto_mips16
+                           : mode == IsaMode::MicroMips ? sto_micromips : 0U);
+    }
+
+    [[nodiscard]] std::uint64_t entry_address(std::uint64_t address, std::uint8_t other) const override {
+        return address | (symbol_mode(other) != IsaMode::Standard ? 1U : 0U);
     }
 
     [[nodiscard]] std::uint32_t output_flags() const override {
@@ -1093,28 +1132,34 @@ private:
         const auto size = field_size(type);
         const auto& data = section.data;
         if (size == 0 || relocation.offset + size > data.size()) return {};
-        const auto field = read(data, relocation.offset, size);
+        const auto raw = read_field(data, relocation.offset, size, type);
+        const auto field = relocation_mode(type) == IsaMode::Mips16 && type != r_mips16_26
+            ? mips16_extended_field(static_cast<std::uint32_t>(raw)) : raw;
         if (const auto pc = scaled_pc_field(type))
             return {sign_extend(field, pc->bits) * (1 << pc->shift)};
-        switch (type) {
+        const auto standard = standard_relocation(type);
+        switch (standard) {
         case r_mips_16: return {sign_extend(field, 16)};
         case r_mips_64: return {static_cast<std::int64_t>(field)};
-        case r_mips_26: {
-            const auto target = (field & jump26_mask) << 2U;
-            return {section_symbol ? static_cast<std::int64_t>(target) : sign_extend(target, 28)};
+        case r_mips_26: case r_mips16_26: case r_micromips_26_s1: {
+            const unsigned shift = type == r_micromips_26_s1 && (raw >> 26) != 0b111100 ? 1 : 2;
+            const auto target = (field & jump26_mask) << shift;
+            return {section_symbol ? static_cast<std::int64_t>(target) : sign_extend(target, 26 + shift)};
         }
         case r_mips_got16:
             if (!local_symbol) return {sign_extend(field & 0xffffU, 16)};
             [[fallthrough]];
         case r_mips_hi16:
         case r_mips_pchi16: {
-            const auto partner = type == r_mips_pchi16 ? r_mips_pclo16 : r_mips_lo16;
+            const auto partner = low_partner(type);
             InPlace result{static_cast<std::int64_t>((field & 0xffffU) << 16U), false};
             for (std::size_t next = index + 1; next < relocations.size(); ++next) {
                 const auto& low = relocations[next];
                 if ((low.type & 0xffU) != partner || low.symbol != relocation.symbol) continue;
                 if (low.offset + 4 <= data.size()) {
-                    auto bits = read(data, low.offset, 4);
+                    auto bits = read_field(data, low.offset, 4, partner);
+                    if (relocation_mode(partner) == IsaMode::Mips16)
+                        bits = mips16_extended_field(static_cast<std::uint32_t>(bits));
                     if (type == r_mips_pchi16) bits -= low.offset - relocation.offset;
                     result.value += sign_extend(bits, 16);
                 }
@@ -1145,6 +1190,31 @@ private:
         }
     }
 
+    static std::uint32_t low_partner(std::uint32_t high) {
+        const auto mode = relocation_mode(high);
+        if (mode != IsaMode::Standard) return compressed_relocation(mode, r_mips_lo16);
+        return high == r_mips_pchi16 ? r_mips_pclo16 : r_mips_lo16;
+    }
+
+    template <typename Bytes>
+    [[nodiscard]] std::uint64_t read_field(const Bytes& data, std::size_t offset, unsigned size,
+                                           std::uint32_t type) const {
+        if (size == 4 && relocation_mode(type) != IsaMode::Standard)
+            return (read(data, offset, 2) << 16) | read(data, offset + 2, 2);
+        return read(data, offset, size);
+    }
+
+    template <typename Bytes>
+    void write_field(Bytes& data, std::size_t offset, unsigned size, std::uint32_t type,
+                     std::uint64_t word) const {
+        if (size == 4 && relocation_mode(type) != IsaMode::Standard) {
+            write_bytes(data, offset, word >> 16, 2);
+            write_bytes(data, offset + 2, word & 0xffffU, 2);
+        } else {
+            write_bytes(data, offset, word, size);
+        }
+    }
+
     template <typename Bytes>
     [[nodiscard]] std::uint64_t read(const Bytes& data, std::size_t offset, unsigned size) const {
         std::uint64_t value = 0;
@@ -1171,7 +1241,9 @@ private:
                                                const linker::SymbolValue& symbol,
                                                std::int64_t addend) {
         const auto a = static_cast<std::uint64_t>(addend);
-        return symbol.removed ? a : symbol.merge ? context.merged(*symbol.merge, a) : symbol.value + a;
+        return symbol.removed ? a
+             : symbol.merge ? context.merged(*symbol.merge, a)
+             : (symbol.value | (symbol_mode(symbol.other) != IsaMode::Standard ? 1U : 0U)) + a;
     }
 
     [[nodiscard]] std::uint64_t mask(std::uint64_t value) const {
@@ -1191,7 +1263,7 @@ private:
                                                 const linker::SymbolValue& symbol,
                                                 std::int64_t addend) const {
         const auto value = mask(address(context, symbol, addend));
-        const auto type = relocation.type & 0xffU;
+        const auto type = standard_relocation(relocation.type & 0xffU);
         switch (type) {
         // In a static link every symbol binds locally, so a %got or
         // %call16 of a global symbol holds its address, of a local one the
@@ -1287,7 +1359,7 @@ void MipsLinker::size_sections(std::span<InputSection* const> sections) {
         const auto& file = *section->file;
         for (std::size_t index = 0; index < section->relocations.size(); ++index) {
             const auto& relocation = section->relocations[index];
-            const auto type = relocation.type & 0xffU;
+            const auto type = standard_relocation(relocation.type & 0xffU);
             const auto symbol_index = relocation.symbol.value;
             if (!got_relocation(type) || symbol_index >= file.symbols.size()) continue;
             const auto& entry = file.symbols[symbol_index];
@@ -1377,7 +1449,7 @@ void MipsLinker::fill_sections(
         std::unique_ptr<linker::RelocationContext> context;
         for (std::size_t index = 0; index < section->relocations.size(); ++index) {
             const auto& relocation = section->relocations[index];
-            const auto type = relocation.type & 0xffU;
+            const auto type = standard_relocation(relocation.type & 0xffU);
             if (!got_relocation(type) || type == r_mips_got_ofst) continue;
             if (!context) context = make(*section);
             const auto symbol = context->symbol(relocation.symbol.value);
@@ -1451,6 +1523,8 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
                                       " against '" + name + "'");
             continue;
         }
+        const auto standard = standard_relocation(type);
+        const auto standard_store = standard_relocation(store_type);
         const auto size = field_size(type);
         const auto store_size = field_size(store_type);
         if (size == 0 || store_size == 0 || type == r_mips_sub || type == r_mips_jalr) {
@@ -1475,7 +1549,7 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
             const auto in_place = rel_addend(section, index, symbol.section, symbol.local);
             addend = in_place.value;
             if (!in_place.paired) {
-                const auto partner = type == r_mips_pchi16 ? r_mips_pclo16 : r_mips_lo16;
+                const auto partner = low_partner(type);
                 context.warning(offset, "can't find matching " + relocation_name(partner) + " relocation for " +
                                             relocation_name(type) + " against '" + name + "'");
             }
@@ -1484,11 +1558,70 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
         if (symbol.section && addend != 0) name += (addend < 0 ? "-" : "+") + hex(static_cast<std::uint64_t>(addend < 0 ? -addend : addend));
         const std::uint64_t a = static_cast<std::uint64_t>(addend);
         const std::uint64_t p = context.place(offset);
-        // S + A; in a merged section, the addend of a section symbol names
-        // the input offset to map.
-        std::uint64_t value = symbol.removed ? a
-                              : symbol.merge ? context.merged(*symbol.merge, a)
-                                             : symbol.value + a;
+        const auto from = relocation_mode(type);
+        const auto to = symbol_mode(symbol.other);
+        const bool jump = type == r_mips_26 || type == r_mips16_26 || type == r_micromips_26_s1;
+        const bool branch = type == r_mips_pc16 || type == r_mips16_pc16_s1 ||
+                            type == r_micromips_pc7_s1 || type == r_micromips_pc10_s1 ||
+                            type == r_micromips_pc16_s1 || type == r_micromips_pc21_s1 ||
+                            type == r_micromips_pc26_s1;
+        // For an actual transfer, use the address without the ISA tag.
+        std::uint64_t value = jump || branch
+            ? (symbol.merge ? context.merged(*symbol.merge, a) : symbol.value + a)
+            : address(context, symbol, addend);
+        if (jump || (branch && from != to && !symbol.section && !symbol.undefined)) {
+            auto word = static_cast<std::uint32_t>(read_field(bytes, offset, store_size, type));
+            const bool cross = from != to && !symbol.section && !symbol.undefined;
+            const unsigned opcode = word >> 26;
+            const bool explicit_exchange = jump && (from == IsaMode::Mips16 ? (word & (1U << 26)) != 0
+                : from == IsaMode::MicroMips ? opcode == 0b111100 : opcode == 0b011101);
+            if (explicit_exchange && !cross && !symbol.undefined && !symbol.section && !symbol.absolute) {
+                context.error(offset, "JALX target '" + name + "' uses the caller's ISA mode");
+                continue;
+            }
+            if (cross && !explicit_exchange) {
+                const bool convertible = from == IsaMode::Mips16 ? jump && opcode == 0b000110
+                    : from == IsaMode::MicroMips
+                        ? jump ? opcode == 0b111101 : type == r_micromips_pc16_s1 && (word >> 16) == 0x4060
+                        : jump ? opcode == 0b000011 : type == r_mips_pc16 && (word >> 16) == 0x0411;
+                if (!convertible || arch_ == arch_32r6 || arch_ == arch_64r6) {
+                    context.error(offset, std::string("unsupported ") + (jump ? "jump" : "branch") +
+                                          " between ISA modes to '" + name + "'");
+                    continue;
+                }
+            }
+            if (!jump) value += 4; // Undo the BAL relocation's delay-slot bias.
+            const bool exchange = explicit_exchange || cross;
+            const unsigned shift = from == IsaMode::MicroMips && !exchange ? 1 : 2;
+            value = mask(value);
+            const auto delay = mask(p + 4);
+            const auto region = 26 + shift;
+            if (!symbol.undefined) {
+                if (value & ((1U << shift) - 1)) {
+                    if (from == IsaMode::Standard && !exchange)
+                        context.error(offset, "jump target '" + name + "' (" + hex(value) +
+                                              ") is not word aligned");
+                    else
+                        context.error(offset, "jump target '" + name + "' is not aligned to " +
+                                              std::to_string(1U << shift) + " bytes");
+                    continue;
+                }
+                if ((value >> region) != (delay >> region)) {
+                    context.error(offset, "jump to '" + name + "' (" + hex(value) + ") leaves the " +
+                                          (shift == 2 ? "256" : "128") +
+                                          " MiB region of its delay slot (" + hex(delay) + ")");
+                    continue;
+                }
+            }
+            if (exchange) {
+                if (from == IsaMode::Mips16) word |= 1U << 26;
+                else word = (from == IsaMode::MicroMips ? 0b111100U : 0b011101U) << 26;
+            }
+            auto field = static_cast<std::uint32_t>(value >> shift);
+            if (from == IsaMode::Mips16) field = mips16_jump_field(field);
+            write_field(bytes, offset, 4, type, insert_field(word, field, jump26_mask));
+            continue;
+        }
         const auto needs_gp = [&]() -> std::optional<std::uint64_t> {
             const auto gp = context.gp();
             if (!gp) {
@@ -1504,7 +1637,7 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
             if (!gp) continue;
             if (symbol.name == "__gnu_local_gp") {
                 value = *gp + a;
-            } else if (type == r_mips_hi16 || type == r_mips_lo16) {
+            } else if (from == IsaMode::Standard && (type == r_mips_hi16 || type == r_mips_lo16)) {
                 value = *gp - p + a + (type == r_mips_lo16 ? 4U : 0U);
             } else {
                 context.error(offset, relocation_name(type) + " against '_gp_disp'; only "
@@ -1516,7 +1649,7 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
             // of its address in its GOT page.
             const auto gp = needs_gp();
             if (!gp) continue;
-            if (type == r_mips_got_ofst) {
+            if (standard == r_mips_got_ofst) {
                 value = mask(value) - mask(got_page(mask(value)));
             } else {
                 const auto key = got_key(context, relocation, symbol, addend);
@@ -1545,12 +1678,18 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
                 continue;
             }
             if (store_type == type) {
-                const auto word = static_cast<std::uint32_t>(read(bytes, offset, 4));
-                write_bytes(bytes, offset, insert_field(word, (value >> pc->shift) & pc->mask(), pc->mask()), 4);
+                const auto word = static_cast<std::uint32_t>(read_field(bytes, offset, store_size, store_type));
+                auto field = static_cast<std::uint32_t>(value >> pc->shift) & pc->mask();
+                auto field_mask = pc->mask();
+                if (from == IsaMode::Mips16) {
+                    field = mips16_extend(field);
+                    field_mask = mips16_extend_mask;
+                }
+                write_field(bytes, offset, store_size, store_type, insert_field(word, field, field_mask));
                 continue;
             }
         }
-        switch (type) {
+        switch (standard) {
         case r_mips_gprel16:
         case r_mips_literal:
         case r_mips_gprel32: {
@@ -1590,7 +1729,7 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
                                           "' needs a TLS segment, which the link lacks");
                 continue;
             }
-            const bool tp = type == r_mips_tls_tprel_hi16 || type == r_mips_tls_tprel_lo16 ||
+            const bool tp = standard == r_mips_tls_tprel_hi16 || standard == r_mips_tls_tprel_lo16 ||
                             type == r_mips_tls_tprel32 || type == r_mips_tls_tprel64;
             value -= *base + (tp ? tls_tp_offset : tls_dtp_offset);
             break;
@@ -1603,8 +1742,12 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
         const auto signed_value = wide || store_type == r_mips_64 ? static_cast<std::int64_t>(value)
                                                                   : sign_extend(value, 32);
         const auto replace = [&](std::uint32_t bits, std::uint32_t mask) {
-            const auto word = static_cast<std::uint32_t>(read(bytes, offset, 4));
-            write_bytes(bytes, offset, insert_field(word, bits, mask), 4);
+            const auto word = static_cast<std::uint32_t>(read_field(bytes, offset, store_size, store_type));
+            if (relocation_mode(store_type) == IsaMode::Mips16) {
+                bits = mips16_extend(bits);
+                mask = mips16_extend(mask);
+            }
+            write_field(bytes, offset, store_size, store_type, insert_field(word, bits, mask));
         };
         const auto out_of_range = [&](std::string_view what, std::int64_t low, std::int64_t high) {
             context.error(offset, relocation_name(store_type) + " against '" + name + "' out of range: " +
@@ -1612,7 +1755,7 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
                                       std::to_string(low) + ", " + std::to_string(high) + "]" +
                                       std::string(what));
         };
-        switch (store_type) {
+        switch (standard_store) {
         case r_mips_16:
             if (!symbol.undefined && (signed_value < -32768 || signed_value > 32767)) {
                 out_of_range("", -32768, 32767);
@@ -1690,26 +1833,6 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
             replace(static_cast<std::uint32_t>(static_cast<std::uint64_t>(signed_value) >> 2U) & 0xffffU,
                     0xffffU);
             break;
-        case r_mips_26: {
-            // o32 symbol values and script addresses are both 32-bit
-            // architectural addresses, so they compare without extension.
-            const auto place = wide ? p + 4 : (p + 4) & 0xffffffffU;
-            if (!symbol.undefined) {
-                if ((value & 3U) != 0) {
-                    context.error(offset, "jump target '" + name + "' (" + hex(value) +
-                                              ") is not word aligned");
-                    continue;
-                }
-                if ((value >> 28U) != (place >> 28U)) {
-                    context.error(offset, "jump to '" + name + "' (" + hex(value) +
-                                              ") leaves the 256 MiB region of its delay slot (" +
-                                              hex(place) + ")");
-                    continue;
-                }
-            }
-            replace(jump26(value), jump26_mask);
-            break;
-        }
         default:
             break;
         }
