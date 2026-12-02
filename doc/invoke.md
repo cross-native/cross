@@ -1515,7 +1515,12 @@ format is `[[format(binary)]]`. It writes the loaded sections the image
 places, from the lowest load address to the end of the last such section.
 Gaps are zero-filled. An image with no loaded bytes writes an empty file.
 Plain `-o FILE` writes the combined ELF, including symbols for debuggers
-and the images' load segments.
+and the images' load segments. A load segment covers its members from their
+lowest run address through their highest end, including sections placed
+downward with `end_at`. NOBITS extends the memory extent. A segment that
+contains only NOBITS has a file size of zero. File-backed sections above
+a lower NOBITS run can start another segment. The physical base equals
+the virtual base unless the layout supplies a load counter with `.p`.
 
 Put `[[format(elf)]]` after an image name to write a static ELF with the
 selected image's sections and load segment. The image places sections in

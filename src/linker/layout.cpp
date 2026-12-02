@@ -1800,12 +1800,14 @@ bool Link::layout_images(bool final) {
             for (auto* input : item.sections) input->output = nullptr;
         }
     }
+    bool explicit_load = false;
     regions_.assign(1, {});
     for (auto& step : steps_) {
         if (step.placement) {
             const auto run = dot_;
             const auto load = physical_;
             lay_out_section(*step.placement, final);
+            if (step.placement->output) step.placement->output->explicit_image_load = explicit_load;
             if (!step.placement->statement) {
                 dot_ = run;
                 physical_ = load;
@@ -1824,6 +1826,7 @@ bool Link::layout_images(bool final) {
                     dot_ = mask(address->value);
                     image_run_section_ = nullptr;
                     physical_ = dot_;
+                    explicit_load = image->load_address != nullptr;
                     if (image->load_address) {
                         const auto load = evaluate(*image->load_address);
                         if (!load) return false;
@@ -1840,7 +1843,10 @@ bool Link::layout_images(bool final) {
                     if (assignment->symbol == ".v") {
                         dot_ = step.value;
                         image_run_section_ = nullptr;
-                    } else physical_ = step.value;
+                    } else {
+                        physical_ = step.value;
+                        explicit_load = true;
+                    }
                 } else {
                     assign(*assignment, nullptr, final);
                     step.value = assigned_value(*assignment);
@@ -1979,23 +1985,40 @@ bool Link::build_segments() {
         for (const auto& command : script_.commands) {
             const auto* image = std::get_if<script::Image>(&command);
             if (!image || image->end) continue;
-            Segment segment;
-            segment.image = image->name;
-            segment.type = pt_load;
-            segment.flags = pf_r;
+            std::vector<OutputSection*> sections;
             for (const auto& step : steps_) {
                 if (!step.placement || !step.placement->emitted) continue;
                 auto* output = step.placement->output;
-                if (!output || output->size == 0 || output->image != image->name) continue;
-                segment.sections.push_back(output);
-                if (output->flags & elf::shf_write) segment.flags |= pf_w;
-                if (output->flags & elf::shf_execinstr) segment.flags |= pf_x;
+                if (output && output->size && output->image == image->name) sections.push_back(output);
             }
-            std::stable_sort(segment.sections.begin(), segment.sections.end(), [](const auto* a, const auto* b) {
-                if (a->nobits() != b->nobits()) return !a->nobits();
-                return a->load_address < b->load_address;
-            });
-            if (!segment.sections.empty()) segments_.push_back(std::move(segment));
+            // File-backed runs start at their lowest VMA. A memory-only
+            // image keeps its file layout even when its run addresses descend.
+            if (std::ranges::all_of(sections, &OutputSection::nobits)) {
+                std::ranges::stable_sort(sections, {}, &OutputSection::load_address);
+            } else {
+                std::ranges::stable_sort(sections, {}, &OutputSection::address);
+            }
+            const OutputSection* previous = nullptr;
+            for (auto* section : sections) {
+                bool start = !previous;
+                if (previous && !section->nobits()) {
+                    const auto* first = segments_.back().sections.front();
+                    start = previous->nobits() || section->load_address < previous->load_address + previous->size ||
+                        (!section->explicit_image_load &&
+                         section->address - first->address != section->load_address - first->load_address);
+                }
+                if (start) {
+                    auto& segment = segments_.emplace_back();
+                    segment.image = image->name;
+                    segment.type = pt_load;
+                    segment.flags = pf_r;
+                }
+                auto& segment = segments_.back();
+                segment.sections.push_back(section);
+                if (section->flags & elf::shf_write) segment.flags |= pf_w;
+                if (section->flags & elf::shf_execinstr) segment.flags |= pf_x;
+                previous = section;
+            }
         }
         return true;
     }
@@ -2280,22 +2303,26 @@ void Link::assign_offsets() {
         const auto alignment = segment.alignment;
         const auto* first = segment.sections.front();
         if (!segment.image.empty()) {
-            segment.offset = offset + ((first->address - offset) & (alignment - 1));
-            segment.address = first->address;
-            segment.physical_address = first->load_address;
+            const auto* lowest = *std::ranges::min_element(segment.sections, {}, &OutputSection::address);
+            segment.address = lowest->address;
+            segment.physical_address = lowest->explicit_image_load ? lowest->load_address : lowest->address;
+            segment.offset = offset + ((segment.address - offset) & (alignment - 1));
+            // NOBITS has no file payload. Keep its section offsets and the
+            // following file contents independent of its memory extent.
+            const auto file_start = offset + ((first->address - offset) & (alignment - 1));
             for (auto* section : segment.sections) {
                 placed.insert(section);
-                section->offset = segment.offset;
+                section->offset = file_start;
                 if (!section->nobits()) {
-                    section->offset += section->load_address - segment.physical_address;
-                    segment.file_size = std::max(segment.file_size, section->offset + section->size - segment.offset);
+                    const auto displacement = section->load_address - first->load_address;
+                    section->offset += displacement;
+                    segment.file_size = std::max(segment.file_size, displacement + section->size);
                 }
-                if (section->address >= segment.address) {
-                    segment.memory_size = std::max(segment.memory_size, section->address + section->size - segment.address);
-                }
+                const auto end = section->address - segment.address + section->size;
+                segment.memory_size = std::max(segment.memory_size, end);
             }
             segment.memory_size = std::max(segment.memory_size, segment.file_size);
-            offset = segment.offset + segment.file_size;
+            offset = file_start + segment.file_size;
             continue;
         }
         // The file and program headers share the first segment when the

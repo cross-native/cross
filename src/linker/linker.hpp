@@ -186,6 +186,7 @@ struct OutputSection {
     std::uint64_t entry_size{};
     std::uint64_t address{};
     std::uint64_t load_address{};
+    bool explicit_image_load{};
     std::uint64_t size{};
     std::vector<InputSection*> sections;
     std::uint32_t index{};

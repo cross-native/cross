@@ -416,6 +416,33 @@ down = assemble('.section .bss.hot,"aw",@nobits\n.balign 8\n.space 6\n'
 ''')
 run(args.linker, '-T', 'down.ld', 'tiny=' + down, '-o', 'tiny=down.bin')
 assert (root / 'down.bin').read_bytes() == bytes([9])
+# Check the memory extent independently of the NOBITS file offsets. A
+# file-backed section above the zero-fill run needs its own load header.
+for mode, header, counter, payload in [
+        ('implicit', '', '', ''), ('explicit', ', .p = 0x800', '', ''),
+        ('counter', '', '.p = 0x800;', ''), ('mixed', '', '', 'bytes { u32(0x98765432); };')]:
+    script = f'''image arena (.v = 0x8000{header}) {{
+        {counter} {payload}
+        .v = 0x6120;
+        [[noload]] upper {{ *(.bss.hot*) }};
+        [[noload, end_at(arena.upper.v), align(16)]] lower {{ *(.bss.warm .sbss) }};
+        [[noload]] rest {{ *:*(*) }};
+    }}'''
+    (root / 'extent.ld').write_text(script)
+    run(args.linker, '-T', 'extent.ld', down, '-o', 'extent.elf')
+    extent = Elf(root / 'extent.elf')
+    low = extent.sections['arena.lower'][3]
+    high = max(h[3] + h[5] for name, h in extent.sections.items()
+               if name.startswith('arena.') and h[1] == 8)
+    zero, = [load for load in extent.loads if load[3] == 0]
+    offset, virt, phys, _, memory, flags, alignment = zero
+    assert low < extent.sections['arena.upper'][3]
+    assert (virt, phys, memory) == (low, 0x800 if mode in ('explicit', 'counter') else low, high - low)
+    assert flags & 2 and offset % alignment == virt % alignment
+    if payload:
+        load, = [load for load in extent.loads if load[3]]
+        assert load[1:5] == (0x8000, 0x8000, 4, 4)
+        assert extent.data[load[0]:load[0] + 4] == struct.pack(order + 'I', 0x98765432)
 # The trial base affects the counter expression. The final pass alone owns
 # the assignments, assertions, and deferred data fields.
 (root / 'end.ld').write_text('''image tiny (.v = 0x500, .p = 3) {
