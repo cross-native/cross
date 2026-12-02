@@ -5854,9 +5854,9 @@ private:
                                     offset_alignment(piece.location.stack_offset)));
                 continue;
             }
-            placements.push_back(
-                {load_transported(Address::in_slot(slot, offset), piece, offset_alignment(offset)),
-                 &piece});
+            auto carrier = load_transported(Address::in_slot(slot, offset), piece, offset_alignment(offset));
+            if (!call.must_tail) carrier = extend_record_piece(carrier, piece);
+            placements.push_back({carrier, &piece});
         }
         return true;
     }

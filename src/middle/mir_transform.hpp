@@ -229,7 +229,7 @@ void promote_scalar_slots(ManagedFunction& function, const hir::Module& module,
 bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
                              const Subtarget& subtarget);
 
-enum class RecordPieceBank { Unsupported, Integer, Floating, PackedFloating, Vector };
+enum class RecordPieceBank { Unsupported, Integer, PackedInteger, Floating, PackedFloating, Vector };
 
 // The scalar representation of the bytes that travel in one ABI register.
 struct RecordRegisterPiece {

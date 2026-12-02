@@ -99,13 +99,14 @@ for abi, flags, functions in cases[arch]:
             assert not re.search(stack_access, selected), (abi, name, selected)
     for name in ("x_volatile", "x_addressed"):
         assert re.search(stack_access, body(asm, name)), (abi, name)
-    if arch == "x86_64" and abi in ("sysv", "cross"):
+    if arch == "x86_64":
         packed = body(asm, "x_floats")
         unpacked = body(asm, "x_read_floats")
         assert re.search(r"\bv?unpcklps\b", packed), packed
         assert re.search(r"\bv?pshufd\b", unpacked), unpacked
-        for float_body in (packed, unpacked):
-            assert not re.search(r"\bmov[qd]\s+%[er]", float_body), float_body
+        if abi in ("sysv", "cross"):
+            for float_body in (packed, unpacked):
+                assert not re.search(r"\bmov[qd]\s+%[er]", float_body), float_body
     if abi != "win64":
         assert not re.search(stack_access, private_pair(asm)), abi
         for name in ("x_read_pair", "x_read_last"):
@@ -167,10 +168,11 @@ for mode in ("tree-sra", "no-tree-sra"):
         caller = re.sub(r"^\s*(?:str|ldr) x30,.*$", "", caller, flags=re.M)
         caller = re.sub(r"^\s*(?:sd|ld|sw|lw)\s+\$(?:31|ra),.*$", "", caller, flags=re.M)
         assert not re.search(stack_access, caller), (arch, mode, caller)
-        if arch == "x86_64":
-            assert re.search(r"\bsarq\s+\$40", caller), caller
-        elif arch == "aarch64":
-            assert re.search(r"\bsbfx .*#0, #24", caller), caller
+    caller = body(asm, "send_registers")
+    if arch == "x86_64":
+        assert re.search(r"\bsarq\s+\$40", caller), caller
+    elif arch == "aarch64":
+        assert re.search(r"\bsbfx .*#0, #24", caller), caller
     if dump:
         obj = assembly.with_suffix(".o")
         run(cc, "-g", "-c", *flags, source, "-o", obj)

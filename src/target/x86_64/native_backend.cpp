@@ -27162,7 +27162,11 @@ static mir::RecordPieceBank record_piece_bank(const ValuePiece& piece) {
     const auto* view = find_register_view(piece.location.reg);
     if (!view || view->bit_offset != 0 || piece.value_bits > view->bits)
         return Bank::Unsupported;
-    if (view->register_class == RegisterClass::integer) return Bank::Integer;
+    if (view->register_class == RegisterClass::integer) {
+        const bool can_pack = piece.value_bits == 64 && piece.carrier_bits == 64 &&
+            piece.extension == AbiExtensionKind::None && piece.promotion == AbiExtensionKind::None;
+        return can_pack ? Bank::PackedInteger : Bank::Integer;
+    }
     if (view->register_class == RegisterClass::simd && piece.extension == AbiExtensionKind::None &&
         piece.promotion == AbiExtensionKind::None)
         return piece.value_bits == 128 ? Bank::Vector : Bank::PackedFloating;

@@ -2776,9 +2776,9 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
                             const auto second = add(load(*std::next(low)));
                             ManagedValue pair;
                             pair.kind = ValueKind::RecordFloatPair;
-                            pair.type = piece.type;
+                            pair.type = *module.builtin(BuiltinType::F64);
                             pair.operands = big ? std::vector{second, first} : std::vector{first, second};
-                            operands.push_back(add(std::move(pair)));
+                            operands.push_back(cast(add(std::move(pair)), piece.type, CastOperation::Reinterpret));
                             continue;
                         }
                     }
@@ -2868,6 +2868,7 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
                     capture.integer = i;
                     carriers.push_back(add(std::move(capture)));
                 }
+                std::vector<std::optional<ValueId>> floating_images(write.pieces.size());
                 for (const auto& cell : cells[write.slot.value]) {
                     const auto type = function.slots[cell.slot.value].type;
                     std::optional<ValueId> assembled;
@@ -2892,7 +2893,10 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
                             ManagedValue lane;
                             lane.kind = ValueKind::RecordFloatLane;
                             lane.type = type;
-                            lane.operands = {carriers[i]};
+                            auto& image = floating_images[i];
+                            if (!image) image = cast(carriers[i], *module.builtin(BuiltinType::F64),
+                                                     CastOperation::Reinterpret);
+                            lane.operands = {*image};
                             lane.integer = piece_shift / 32U;
                             assembled = add(std::move(lane));
                             break;
@@ -3065,14 +3069,16 @@ static std::vector<RecordRegisterPiece> record_register_pieces(
         } else if (bank == RecordPieceBank::Vector && padding == 0 && width == 128 &&
                    width == piece.value_bits && width == piece.carrier_bits) {
             type = module.vector_of(unsigned_cell_type(module, 8), 2);
-        } else if (bank == RecordPieceBank::Integer && piece.carrier_bits <= 64 &&
+        } else if ((bank == RecordPieceBank::Integer || bank == RecordPieceBank::PackedInteger) &&
+                   piece.carrier_bits <= 64 &&
                    width <= subtarget.selected_integer_bits()) {
             type = unsigned_cell_type(module, width / 8U);
         } else {
             return {};
         }
         pieces.push_back({piece.value_bit_offset / 8U, piece.value_bits / 8U, padding, type,
-                          bank == RecordPieceBank::PackedFloating && width == 64});
+                          (bank == RecordPieceBank::PackedFloating || bank == RecordPieceBank::PackedInteger) &&
+                              piece.value_bits == 64});
     }
     return pieces;
 }
@@ -3401,17 +3407,22 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
                     if (register_piece(piece)) {
                         const auto start = piece.value_bit_offset / 8U;
                         const auto bits = carrier(piece);
-                        auto found = entry_parts.find(start * 16U);
+                        const auto bank = bank_for(piece);
+                        // A packed integer channel can be copied into the FP
+                        // bank once when its fields are read as floating lanes.
+                        const bool fp_image = bank == RecordPieceBank::PackedInteger && read.units.size() == 1 &&
+                            (unit.offset - start) % 4 == 0 && floating_copy_type(module, load.type);
+                        const auto key = start * 16U + (fp_image ? 8U : 0U);
+                        const bool floating = fp_image || floating_piece(piece);
+                        auto found = entry_parts.find(key);
                         if (found == entry_parts.end()) {
                             ManagedValue capture;
                             capture.kind = ValueKind::Parameter;
-                            capture.type = floating_piece(piece)
-                                ? *module.builtin(bits == 32 ? BuiltinType::F32 : BuiltinType::F64)
-                                : unsigned_type(bits / 8U);
+                            capture.type = floating ? *module.builtin(bits == 32 ? BuiltinType::F32 : BuiltinType::F64)
+                                                    : unsigned_type(bits / 8U);
                             capture.parameter_index = index;
                             capture.parameter_byte_offset = start;
-                            found = entry_parts.emplace(start * 16U,
-                                append(captures, entry_location, std::move(capture))).first;
+                            found = entry_parts.emplace(key, append(captures, entry_location, std::move(capture))).first;
                         }
                         part = found->second;
                         // A big-endian piece holds its first byte most significantly
@@ -3419,14 +3430,13 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
                         const auto held = static_cast<unsigned>(piece.carrier_bits);
                         const auto shift = big ? held - (static_cast<unsigned>(unit.offset - start) + unit.bytes) * 8U
                                                : static_cast<unsigned>(unit.offset - start) * 8U;
-                        if (read.units.size() == 1 && floating_copy_type(module, load.type) &&
-                            floating_piece(piece)) {
+                        if (read.units.size() == 1 && floating_copy_type(module, load.type) && floating) {
                             if (size == bits / 8U) {
                                 assembled = part;
                                 break;
                             }
                             if (size == 4 && bits == 64 && shift % 32U == 0 &&
-                                bank_for(piece) == RecordPieceBank::PackedFloating) {
+                                (bank == RecordPieceBank::PackedFloating || fp_image)) {
                                 ManagedValue lane;
                                 lane.kind = ValueKind::RecordFloatLane;
                                 lane.type = load.type;
@@ -3495,7 +3505,8 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
                         }
                         continue;
                     }
-                    const auto found = entry_parts.find(start * 16U);
+                    auto found = entry_parts.find(start * 16U);
+                    if (found == entry_parts.end()) found = entry_parts.find(start * 16U + 8U);
                     if (found == entry_parts.end()) continue;
                     const auto capture = found->second;
                     const auto part = add_debug_fragment(function, id, function.values[capture.value].type,
