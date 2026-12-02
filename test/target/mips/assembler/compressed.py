@@ -118,6 +118,8 @@ for endian, target, emulation in (
              error="extended instruction in a MIPS16 delay slot", fatal_warnings=True)
 
     prefix = ".text\n.set noreorder\n.set micromips\n"
+    assemble(prefix + "break16 3\nsdbbp16 5\n", target, obj, march="mips32r5")
+    assert elf(obj)[3][".text"][1] == halfwords(endian, 0x4683, 0x46c5)
     assemble(prefix + "beqc $3,$10,target\nbltzalc $2,target\nbc1eqzc $f4,target\n"
              "bgezalc $3,target\ntarget: nop\n", target, obj, march="mips32r6")
     assert elf(obj)[3][".text"][1] == halfwords(

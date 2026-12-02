@@ -3137,11 +3137,18 @@ void MipsTarget::compressed_instruction(Assembler& as, Statement& statement,
     bool explicit_extend = false;
     std::string widthless;
     const auto dot = mnemonic.find('.');
+    const auto named_available = [&] {
+        const auto bucket = compressed_forms_.find(mnemonic);
+        return bucket != compressed_forms_.end() &&
+               std::ranges::any_of(bucket->second, [&](const Form& form) {
+                   return form.entry->compressed->mode == options_.mode && available(form);
+               });
+    };
     if (m16 && (mnemonic.ends_with(".e") || mnemonic.ends_with(".t"))) {
         explicit_extend = mnemonic.ends_with(".e");
         size = explicit_extend ? 4 : 2;
         mnemonic.remove_suffix(2);
-    } else if (!m16 && !compressed_forms_.contains(mnemonic)) {
+    } else if (!m16 && !named_available()) {
         auto stem = mnemonic.substr(0, dot);
         if (stem.ends_with("16") || stem.ends_with("32")) {
             size = stem.ends_with("16") ? 2 : 4;
