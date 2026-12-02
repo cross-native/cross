@@ -1281,7 +1281,7 @@ bool Link::check_cross_references() {
     return ok;
 }
 
-bool Link::run() {
+bool Link::run(std::span<const std::string> scope_definitions) {
     if (options_.binary_output && options_.relocatable) {
         diagnostics_.command_error("-r requires relocatable object output");
         return false;
@@ -1313,6 +1313,7 @@ bool Link::run() {
     for (std::size_t index = 0; index < options_.definitions_before_script; ++index) {
         if (!definition(options_.definitions[index])) return false;
     }
+    const auto layout_start = script_.commands.size();
     script_.generated = options_.section_order;
     if (options_.script) {
         std::string message;
@@ -1328,6 +1329,18 @@ bool Link::run() {
     }
     for (std::size_t index = options_.definitions_before_script; index < options_.definitions.size(); ++index) {
         if (!definition(options_.definitions[index])) return false;
+    }
+    if (!scope_definitions.empty()) {
+        const auto first = script_.commands.size();
+        for (const auto& text : scope_definitions) {
+            if (!definition(text)) return false;
+        }
+        // Image commands read their values in source order. GNU scopes
+        // retain the precedence of --defsym after -T.
+        if (script_.images) {
+            std::rotate(script_.commands.begin() + layout_start, script_.commands.begin() + first,
+                        script_.commands.end());
+        }
     }
     const bool has_layout = std::ranges::any_of(script_.commands, [](const auto& command) {
         return std::holds_alternative<script::Image>(command);

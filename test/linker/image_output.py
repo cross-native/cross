@@ -175,6 +175,37 @@ output chosen { sections(right, "first.selected", "first.remainder"); }
 run(linker, '-T', 'chosen.ld', 'right=pieces.o', '-o', 'chosen=chosen.bin')
 assert data('chosen.bin') == bytes.fromhex('01020304 11223344')
 
+# Scope values drive the first image expression, participate in object
+# relocation, and stay independent across repeated uses of the layout.
+assemble('setting', '.section .setting,"a",@progbits\n.long origin\n')
+layout('setting.ld', '''
+assert(DEFINED(origin) && !DEFINED(late), "definition order");
+image payload (.v = origin) {
+    content { u32(.); *(.setting) };
+    assert(payload.content.v == origin, "initial address");
+}
+''')
+layout('settings.ld', '''
+base = 0x3400;
+link lower [[define(origin, base + 16)]] ("setting.ld");
+link upper [[define(origin, base + 32)]] ("setting.ld");
+output joined { sections(lower, "payload.content"); sections(upper, "payload.content"); }
+''')
+run(linker, '--defsym=origin=3', '-T', 'settings.ld', '--defsym=late=1',
+    'lower=setting.o', 'upper=setting.o', '-o', 'joined=settings.bin')
+assert data('settings.bin') == struct.pack(endian + '4I', 0x3410, 0x3410, 0x3420, 0x3420)
+layout('setting.ld', '''
+origin = origin + 4;
+image payload (.v = origin) { content { u32(.); *(.setting) }; }
+''')
+run(linker, '-T', 'settings.ld', 'lower=setting.o', 'upper=setting.o', '-o', 'joined=settings.bin')
+assert data('settings.bin') == struct.pack(endian + '4I', 0x3414, 0x3410, 0x3424, 0x3420)
+layout('setting.ld', 'SECTIONS { origin = 7; .payload : { *(.setting) } }')
+layout('settings.ld', '''link child [[define(origin, 9)]] ("setting.ld");
+output joined { sections(child, ".payload"); }''')
+run(linker, '-T', 'settings.ld', 'child=setting.o', '-o', 'joined=settings.bin')
+assert data('settings.bin') == struct.pack(endian + 'I', 9)
+
 for format_name in ('pe', 'coff', 'macho', 'other'):
     layout('unsupported.ld', f'image missing [[format({format_name})]] (.v = 0) {{}}')
     run(linker, '-T', 'unsupported.ld', 'part.o', '-o', 'missing=unsupported.bin',

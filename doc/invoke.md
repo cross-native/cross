@@ -1637,14 +1637,20 @@ output index {
 **Link scopes.** `link NAME ("layout.ld");` links the `NAME=FILE` inputs
 using that GNU or image layout in a separate symbol namespace. A script
 can contain both images and scopes. The top-level images place inputs
-whose command-line groups do not name a scope. Use `-L` for the GNU
+whose command-line groups do not name a scope. Use `-L` for the linker
 `INCLUDE` search path.
 
 `[[imports(OTHER, ...)]]` takes addresses from earlier scopes or
 images as `-R` would. Top-level images share their own link and symbol
 namespace. `gc_sections` enables collection in the scope and
 `roots(TABLE, ...)` uses the selected records as `EXTERN` roots.
-`define(NAME, EXPR)` supplies a `--defsym` value after the layout.
+`define(NAME, EXPR)` evaluates EXPR in the enclosing script and defines
+NAME in this scope. An image layout starts with these definitions in
+attribute order, after any command-line definitions preceding `-T`.
+Its first statement can use the name, including in `DEFINED(NAME)` or
+an image header. A later assignment follows the usual source order.
+A GNU scope applies its definitions after the layout, like `--defsym`
+following `-T`.
 `entry(SYMBOL)` gives a scope its own entry and GC root, overriding `-e`
 and the layout's `ENTRY` for that scope. Quote the name when necessary.
 Without the attribute, the scope uses the normal `-e` and `ENTRY` rules.

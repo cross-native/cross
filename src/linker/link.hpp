@@ -139,7 +139,7 @@ class Link {
 public:
     Link(const Options& options, TargetLookup lookup, Diagnostics& diagnostics)
         : options_(options), lookup_(lookup), diagnostics_(diagnostics) {}
-    bool run();
+    bool run(std::span<const std::string> scope_definitions = {});
 
     // Relocation support.
     [[nodiscard]] SymbolValue symbol_value(const InputFile& file, std::uint32_t index) const;

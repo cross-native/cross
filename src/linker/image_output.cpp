@@ -373,11 +373,11 @@ struct Link::OutputState {
             if (found == tables.end()) return fail(scope.location, "unknown root table '" + root + "'");
             for (const auto& row : found->second) if (!row.name.empty()) options.undefined.push_back(row.name);
         }
-        // Definitions are applied after the selected layout, like --defsym after -T.
+        std::vector<std::string> definitions;
         for (const auto& [name, value] : scope.definitions) {
             const auto number = eval(*value);
             if (!number) return false;
-            options.definitions.push_back(name + "=" + std::to_string(number->value));
+            definitions.push_back(name + "=" + std::to_string(number->value));
         }
         auto child = std::make_unique<Link>(options, link.lookup_, link.diagnostics_);
         child->scoped_ = true;
@@ -391,7 +391,7 @@ struct Link::OutputState {
                 return fail(scope.location, "unknown prior link or image '" + name + "'");
             }
         }
-        if (!child->run()) return false;
+        if (!child->run(definitions)) return false;
         scopes.emplace(scope.name, std::move(child));
         return true;
     }
