@@ -1687,6 +1687,8 @@ public:
             scalar_float_intrinsic();
         } else if (wide_integer_form(value_)) {
             wide_integer();
+        } else if (value_.opcode == Op::FrecordPack || value_.opcode == Op::FrecordLane) {
+            record_float_piece();
         } else if (value_.opcode == Op::Vextract) {
             extract(shape);
         } else if (value_.opcode == Op::Vinsert) {
@@ -3948,6 +3950,34 @@ private:
         return value_.operands.size() >= 2
             ? std::get_if<machine::ImmediateOperand>(&value_.operands[1]) : nullptr;
     }
+    void record_float_piece() {
+        const auto target = value_.defs.front();
+        const auto first = value_.uses.front();
+        const auto dest = view(color(target).value_or(xmm(0)), 128);
+        const auto left = view(color(first).value_or(xmm(0)), 128);
+        if (!color(first)) load_float(first, left);
+        if (value_.opcode == Op::FrecordLane) {
+            if (std::get<machine::ImmediateOperand>(value_.operands.back()).value == 0)
+                move(Op::SimdMovaps, left, dest);
+            else
+                form(avx() ? Op::SimdVpshufd : Op::SimdPshufd, {imm(0x55), r(left)}, r(dest));
+        } else {
+            const auto second = value_.uses[1];
+            const auto right = view(color(second).value_or(xmm(1)), 128);
+            if (!color(second)) load_float(second, right);
+            if (avx()) {
+                form(Op::SimdVunpcklps, {r(right), r(left)}, r(dest));
+            } else if (dest.id == right.id && dest.id != left.id) {
+                form(Op::SimdUnpcklps, {r(left)}, r(dest), true);
+                form(Op::SimdPshufd, {imm(0xe1), r(dest)}, r(dest));
+            } else {
+                move(Op::SimdMovaps, left, dest);
+                form(Op::SimdUnpcklps, {r(right)}, r(dest), true);
+            }
+        }
+        store_float(target, dest);
+    }
+
     void extract(const VectorShape& shape) {
         const auto source = value_.uses.front();
         const auto target = value_.defs.front();
@@ -9390,6 +9420,18 @@ private:
         using mir::ValueKind;
         if (software_float_returns_.contains(value.id.value)) {
             if (const auto words = select_composed_words(value, reg(value.id))) return *words;
+        }
+        if (value.kind == ValueKind::RecordFloatPair || value.kind == ValueKind::RecordFloatLane) {
+            const bool pack = value.kind == ValueKind::RecordFloatPair;
+            auto instruction = target_instruction(pack ? Opcode::FrecordPack : Opcode::FrecordLane,
+                                                  value.location);
+            instruction.defs = {reg(value.id)};
+            for (const auto input : value.operands) {
+                instruction.uses.push_back(reg(input));
+                instruction.operands.push_back(register_operand(reg(input)));
+            }
+            if (!pack) instruction.operands.push_back(immediate_operand(value.integer, 0, machine::i8));
+            return instruction;
         }
         if (value.kind == ValueKind::Parameter) {
             auto instruction =
@@ -17289,7 +17331,8 @@ private:
                    op == Opcode::Neg || op == Opcode::Not || op == Opcode::Sext ||
                    op == Opcode::Zext || op == Opcode::Trunc || op == Opcode::Reinterpret ||
                    op == Opcode::Fneg || op == Opcode::Fadd || op == Opcode::Fsub ||
-                   op == Opcode::Fmul || op == Opcode::Fdiv || op == Opcode::Vinsert) {
+                   op == Opcode::Fmul || op == Opcode::Fdiv || op == Opcode::Vinsert ||
+                   op == Opcode::FrecordPack || op == Opcode::FrecordLane) {
             prefer(0);
             if (commute && count >= 2) prefer(1);
         }
@@ -27090,7 +27133,7 @@ static mir::RecordPieceBank record_piece_bank(const ValuePiece& piece) {
          (std::has_single_bit(piece.value_bits) && std::has_single_bit(piece.carrier_bits))))
         return Bank::Integer;
     if (view->register_class == RegisterClass::simd)
-        return Bank::Floating;
+        return Bank::PackedFloating;
     return Bank::Unsupported;
 }
 

@@ -30,6 +30,9 @@ ABI struct pair x_addressed(u64);
 ABI struct pair x_volatile(u64);
 ABI u64 x_digest(struct pair);
 ABI u32 x_digest_flags(struct flags);
+ABI float x_digest_floats(struct floats);
+ABI u32 x_digest_bytes(struct bytes);
+ABI double x_digest_mixed(struct mixed);
 ABI u32 drive_cross(u32);
 
 ABI struct pair c_pair(u64 seed) {
@@ -75,6 +78,52 @@ ABI u32 c_digest_flags(struct flags f) {
     return f.a * 7 + f.b * 3 + f.c;
 }
 
+ABI __attribute__((noinline)) float c_digest_floats(struct floats p) {
+    return p.a - p.b;
+}
+
+ABI __attribute__((noinline)) u32 c_digest_bytes(struct bytes p) {
+    return (u32)p.a + 7 * (u32)p.b + 19 * (u32)p.c;
+}
+
+ABI __attribute__((noinline)) u32 c_digest_shared(struct bytes first, struct bytes second) {
+    return c_digest_bytes(first) + 3 * c_digest_bytes(second);
+}
+
+ABI __attribute__((noinline)) double c_digest_mixed(struct mixed p) {
+    return p.payload - (double)(p.tag & 127);
+}
+
+ABI float c_send_floats(float a, float b) {
+    struct floats p = {a + 1.0f, b - 2.0f};
+    return c_digest_floats(p);
+}
+
+ABI float c_read_floats(float a, float b) {
+    struct floats p = x_floats(a, b);
+    return p.a - p.b;
+}
+
+ABI u32 c_send_bytes(u8 a, u8 b, u8 c) {
+    struct bytes p = {a, b, c};
+    return c_digest_bytes(p);
+}
+
+ABI u32 c_send_shared(u8 a, u8 b, u8 c) {
+    struct bytes p = {a, b, c};
+    return c_digest_shared(p, p);
+}
+
+ABI double c_send_mixed(u32 tag, double payload) {
+    struct mixed p = {tag + 1, payload * 2.0};
+    return c_digest_mixed(p);
+}
+
+ABI float c_forward_floats(float a, float b) {
+    struct floats p = x_floats(a, b);
+    return c_digest_floats(p);
+}
+
 ABI void c_adjust(struct pair *p) {
     p->last += 42;
 }
@@ -116,6 +165,8 @@ int test_entry(void) {
     if (pair.first != wide + 1 || pair.last != (wide << 3) + 42) return 19;
     pair = x_volatile(wide);
     if (pair.first != wide + 1 || pair.last != wide << 3) return 20;
+    if (x_digest_floats(floats) != 9.75f || x_digest_bytes(bytes) != c_digest_bytes(bytes) ||
+        x_digest_mixed(mixed) != c_digest_mixed(mixed)) return 24;
     return drive_cross(seed);
 }
 

@@ -31,10 +31,10 @@ work.mkdir(exist_ok=True, parents=True)
 source = Path(__file__).with_suffix(".x")
 
 if arch == "interop":
-    compiler, abi = extra
+    compiler, abi, *options = extra
     obj = work / "records.o"
     exe = work / "records"
-    run(cc, "-target", "x86_64-unknown-linux-gnu", f"-mabi={abi}", "-O2", "-c", source, "-o", obj)
+    run(cc, "-target", "x86_64-unknown-linux-gnu", f"-mabi={abi}", "-O2", *options, "-c", source, "-o", obj)
     flags = ["-DRECORD_WIN64"] if abi == "win64" else []
     run(compiler, "-O2", "-DRECORD_NATIVE_MAIN", *flags, source.with_suffix(".c"), obj, "-o", exe)
     run(exe)
@@ -81,6 +81,13 @@ for abi, flags, functions in cases[arch]:
         assert not re.search(stack_access, selected), (abi, name, selected)
     for name in ("x_volatile", "x_addressed"):
         assert re.search(stack_access, body(asm, name)), (abi, name)
+    if arch == "x86_64" and abi in ("sysv", "cross"):
+        packed = body(asm, "x_floats")
+        unpacked = body(asm, "x_read_floats")
+        assert re.search(r"\bv?unpcklps\b", packed), packed
+        assert re.search(r"\bv?pshufd\b", unpacked), unpacked
+        for float_body in (packed, unpacked):
+            assert not re.search(r"\bmov[qd]\s+%[er]", float_body), float_body
     if abi != "win64":
         assert not re.search(stack_access, private_pair(asm)), abi
         for name in ("x_read_pair", "x_read_last"):

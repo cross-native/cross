@@ -165,6 +165,10 @@ enum class ValueKind {
     // One register piece of the native record result of the operand call.
     // `integer` is the index into its classified result pieces.
     RecordResultPiece,
+    // Pack the low lanes of two f32 values into one 64-bit FP carrier,
+    // or extract the f32 lane indexed by `integer` from that carrier.
+    RecordFloatPair,
+    RecordFloatLane,
 };
 enum class IntrinsicOperation {
     Expect,

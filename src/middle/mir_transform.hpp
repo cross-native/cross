@@ -225,7 +225,7 @@ bool copy_records_by_units(ManagedFunction& function, hir::Module& module,
 bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
                              const Subtarget& subtarget);
 
-enum class RecordPieceBank { Unsupported, Integer, Floating };
+enum class RecordPieceBank { Unsupported, Integer, Floating, PackedFloating };
 
 // The scalar representation of the bytes that travel in one ABI register.
 struct RecordRegisterPiece {
@@ -233,6 +233,7 @@ struct RecordRegisterPiece {
     unsigned bytes;
     unsigned low_padding_bits;
     hir::TypeId type;
+    bool packed_floats{};
 };
 
 using RecordPieceBankFor = std::function<RecordPieceBank(const ValuePiece&)>;

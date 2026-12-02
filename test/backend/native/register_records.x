@@ -17,6 +17,10 @@ global struct flags c_flags(u32 seed);
 global struct bytes c_bytes(u32 seed);
 global u64 c_digest(struct pair p);
 global u32 c_digest_flags(struct flags f);
+global f32 c_digest_floats(struct floats p);
+global u32 c_digest_bytes(struct bytes p);
+global u32 c_digest_shared(struct bytes first, struct bytes second);
+global f64 c_digest_mixed(struct mixed p);
 global void c_adjust(struct pair *p);
 
 [[noinline]] global struct pair x_pair(u64 seed) {
@@ -111,6 +115,48 @@ global void c_adjust(struct pair *p);
     return f.a * 7u32 + f.b * 3u32 + f.c;
 }
 
+[[noinline]] global f32 x_digest_floats(struct floats p) {
+    return p.a - p.b;
+}
+
+[[noinline]] global u32 x_digest_bytes(struct bytes p) {
+    return (u32)p.a + 7u32 * (u32)p.b + 19u32 * (u32)p.c;
+}
+
+[[noinline]] global f64 x_digest_mixed(struct mixed p) {
+    return p.payload - (f64)(p.tag & 127u32);
+}
+
+[[noinline]] global f32 x_send_floats(f32 a, f32 b) {
+    struct floats p = {a + 1.0f32, b - 2.0f32};
+    return c_digest_floats(p);
+}
+
+[[noinline]] global f32 x_read_floats(f32 a, f32 b) {
+    struct floats p = c_floats(a, b);
+    return p.a - p.b;
+}
+
+[[noinline]] global u32 x_send_bytes(u8 a, u8 b, u8 c) {
+    struct bytes p = {a, b, c};
+    return c_digest_bytes(p);
+}
+
+[[noinline]] global u32 x_send_shared(u8 a, u8 b, u8 c) {
+    struct bytes p = {a, b, c};
+    return c_digest_shared(p, p);
+}
+
+[[noinline]] global f64 x_send_mixed(u32 tag, f64 payload) {
+    struct mixed p = {tag + 1u32, payload * 2.0};
+    return c_digest_mixed(p);
+}
+
+[[noinline]] global f32 x_forward_floats(f32 a, f32 b) {
+    struct floats p = c_floats(a, b);
+    return c_digest_floats(p);
+}
+
 global u32 drive_cross(u32 seed) {
     const u64 wide = 0x89abcdef00100000u64 | (u64)seed;
     struct words words = c_words(seed);
@@ -134,5 +180,11 @@ global u32 drive_cross(u32 seed) {
     narrow.c = seed + 31u32;
     if (c_digest_flags(narrow) != ((seed >> 3u32) & 31u32) * 7u32 +
         ((seed ^ 7u32) & 511u32) * 3u32 + seed + 31u32) return 9u32;
+    if (x_send_floats(4.5f32, -2.25f32) != 9.75f32 ||
+        x_read_floats(4.5f32, -2.25f32) != 9.75f32 ||
+        x_forward_floats(4.5f32, -2.25f32) != 9.75f32) return 10u32;
+    if (x_send_bytes(0xe1u8, 0x92u8, 0xe7u8) != 5636u32 ||
+        x_send_shared(0xe1u8, 0x92u8, 0xe7u8) != 22544u32) return 22u32;
+    if (x_send_mixed(38u32, -2.25) != -43.5) return 23u32;
     return 0u32;
 }

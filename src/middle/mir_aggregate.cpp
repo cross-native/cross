@@ -2546,7 +2546,7 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
                 source = from < to && to_shift >= (to - from) * 8U
                     ? cast(source, unsigned_type(to), CastOperation::SignExtend)
                     : resize(source, from, to);
-                if (size < from && size < to)
+                if (size * 8U + from_shift < from * 8U && size * 8U + to_shift < to * 8U)
                     source = binary(BinaryOperation::BitAnd, unsigned_type(to),
                                     source, add(constant(unsigned_type(to), mask(size))));
                 return shift(source, to_shift, unsigned_type(to), true);
@@ -2559,8 +2559,24 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
                     const auto start = returned->second.offset + piece.offset;
                     const auto stop = start + piece.bytes;
                     const auto width = std::bit_ceil(piece.bytes + piece.low_padding_bits / 8U);
+                    const auto& source_cells = cells[returned->second.slot.value];
+                    if (piece.packed_floats) {
+                        const auto low = std::ranges::lower_bound(source_cells, start, {}, &Cell::offset);
+                        if (low != source_cells.end() && low->offset == start && low->floating && low->bytes == 4 &&
+                            std::next(low) != source_cells.end() && std::next(low)->floating &&
+                            std::next(low)->offset == start + 4 && std::next(low)->bytes == 4) {
+                            const auto first = add(load(*low));
+                            const auto second = add(load(*std::next(low)));
+                            ManagedValue pair;
+                            pair.kind = ValueKind::RecordFloatPair;
+                            pair.type = piece.type;
+                            pair.operands = big ? std::vector{second, first} : std::vector{first, second};
+                            record.operands.push_back(add(std::move(pair)));
+                            continue;
+                        }
+                    }
                     std::optional<ValueId> assembled;
-                    for (const auto& cell : cells[returned->second.slot.value]) {
+                    for (const auto& cell : source_cells) {
                         const auto first = std::max(cell.offset, start);
                         const auto end = std::min(cell.offset + cell.bytes, stop);
                         if (first >= end) continue;
@@ -2615,6 +2631,16 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
                             big ? cell.offset + cell.bytes - end : first - cell.offset) * 8U;
                         const auto piece_shift = static_cast<unsigned>(
                             big ? piece.offset + piece.bytes - end : first - piece.offset) * 8U;
+                        if (piece.packed_floats && cell.floating && cell.bytes == 4 &&
+                            first == cell.offset && end == first + 4 && piece_shift % 32 == 0) {
+                            ManagedValue lane;
+                            lane.kind = ValueKind::RecordFloatLane;
+                            lane.type = type;
+                            lane.operands = {carriers[i]};
+                            lane.integer = piece_shift / 32U;
+                            assembled = add(std::move(lane));
+                            break;
+                        }
                         const auto width = std::bit_ceil(piece.bytes + piece.low_padding_bits / 8U);
                         const auto part = extract_bytes(carriers[i], width, piece_shift + piece.low_padding_bits,
                                                         static_cast<unsigned>(end - first), cell.bytes, cell_shift);
@@ -2737,7 +2763,8 @@ std::vector<RecordRegisterPiece> record_register_pieces(
         const auto padding = big ? piece.carrier_bits - piece.value_bits : 0U;
         const auto width = std::bit_ceil(piece.value_bits + padding);
         hir::TypeId type;
-        if (bank == RecordPieceBank::Floating && padding == 0 && (width == 32 || width == 64) &&
+        if ((bank == RecordPieceBank::Floating || bank == RecordPieceBank::PackedFloating) &&
+            padding == 0 && (width == 32 || width == 64) &&
             width == piece.value_bits) {
             type = *module.builtin(width == 32 ? BuiltinType::F32 : BuiltinType::F64);
         } else if (bank == RecordPieceBank::Integer && width <= subtarget.selected_integer_bits()) {
@@ -2745,7 +2772,8 @@ std::vector<RecordRegisterPiece> record_register_pieces(
         } else {
             return {};
         }
-        pieces.push_back({piece.value_bit_offset / 8U, piece.value_bits / 8U, padding, type});
+        pieces.push_back({piece.value_bit_offset / 8U, piece.value_bits / 8U, padding, type,
+                          bank == RecordPieceBank::PackedFloating && width == 64});
     }
     return pieces;
 }
