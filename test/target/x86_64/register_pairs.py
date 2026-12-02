@@ -12,7 +12,9 @@ directory.mkdir(parents=True, exist_ok=True)
 fixture = Path(__file__).with_suffix(".x")
 args = [cc, "-O2", "-fno-eval-calls", "-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi",
         f"-march={arch}", *{"sysv": ["-DTEST_SYSV"], "win64": ["-DTEST_WIN64"], "cross": []}[abi]]
-asm = subprocess.check_output([*args, "-S", fixture, "-o", "-"], text=True)
+compiled = subprocess.run([*args, "-S", "--print-machine-after=final", fixture, "-o", "-"],
+                          text=True, capture_output=True, check=True)
+asm = compiled.stdout
 
 def body(name):
     return asm.split(f"\n{name}:\n", 1)[1].split(f"\n.size {name},", 1)[0]
@@ -20,6 +22,8 @@ def body(name):
 if abi == "sysv":
     for name in ("pair_left", "pair_right", "pair_signed"):
         assert not re.search(r"\(%r(?:sp|bp)\)", body(name)), body(name)
+        machine = compiled.stderr.split(f"function {name}\n")[1].split("\nfunction ")[0]
+        assert not re.search(r"spill size 16 align \d+ offset .*spill-for", machine), machine
 if arch == "x86-64-v3":
     assert "rorxq" in body("field"), body("field")
 assert "rorxq" not in body("filled_field"), body("filled_field")

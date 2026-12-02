@@ -16868,6 +16868,9 @@ private:
             }
             block.instructions = std::move(code);
         }
+        // The original values have no storage references after splitting.
+        // Drop their unused homes even in leaf functions using the red zone.
+        elide_inactive_homes(eligible);
     }
 
     void fold_shifted_truncations() {
@@ -21232,8 +21235,8 @@ private:
         }
     }
 
-    void elide_inactive_gpr_homes() {
-        if (shared_gpr_ranges_.empty()) return;
+    void elide_inactive_homes(const std::vector<bool>& candidates) {
+        if (candidates.empty()) return;
         std::vector<bool> used(current_.virtual_registers.size());
         const auto mark = [&](machine::Register reg) {
             if (reg.kind == machine::RegisterKind::Virtual) used[reg.id] = true;
@@ -21252,10 +21255,15 @@ private:
             }
             if (instruction.parameter_slot) mark_slot(*instruction.parameter_slot);
             if (instruction.result_slot) mark_slot(*instruction.result_slot);
+            if (instruction.debug_paired_store) mark_slot(*instruction.debug_paired_store);
+            for (const auto id : instruction.required_homes) used[id.value] = true;
         });
+        for (const auto& state : current_.debug_states)
+            for (const auto& binding : state)
+                if (binding.spill) mark_slot(*binding.spill);
         for (auto& slot : current_.stack_slots) {
-            if (slot.spill_for && shared_gpr_ranges_[slot.spill_for->value] &&
-                !used[slot.spill_for->value]) {
+            if (slot.spill_for && slot.spill_for->value < candidates.size() &&
+                candidates[slot.spill_for->value] && !used[slot.spill_for->value]) {
                 slot.frame_offset.reset();
                 slot.elided = true;
             }
@@ -21343,7 +21351,7 @@ private:
                 slot.elided = true;
             }
         }
-        elide_inactive_gpr_homes();
+        elide_inactive_homes(shared_gpr_ranges_);
         // Only surviving wide vector homes need a stronger stack contract.
         // An existing aligned frame already owns its anchor. A fixed frame
         // can acquire RBP here if the finished allocation and calls allow it.
