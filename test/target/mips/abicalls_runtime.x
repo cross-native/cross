@@ -76,8 +76,10 @@ global volatile u32 pic_loop_cell = 19u32;
     return sum;
 }
 
-[[noinline]] global u32 pic_tls_pair() {
-    return pic_tls_first + pic_tls_second;
+[[noinline]] global u32 pic_tls_pair(u32 round) {
+    const u32 first = pic_tls_first;
+    if (round != 0u32 && scramble_gp(round) != round) return 0u32;
+    return first + pic_tls_second;
 }
 
 [[noinline]] global u32 pic_indirect(u32 (*callee)(u32 x), u32 x) {
@@ -132,7 +134,7 @@ global u32 runtime_check(u32 round) {
     tls_bytes[round] = (u8)(round + 7u32);
     if (tls_bytes[0] != 7u8 || tls_bytes[round] != (u8)(round + 7u32)) ok = 0u32;
     if (pic_loop(round + 1u32) != 38u32 * (round + 1u32)) ok = 0u32;
-    if (pic_tls_pair() != 54u32) ok = 0u32;
+    if (pic_tls_pair(round) != 54u32) ok = 0u32;
     if (pic_indirect(square, round) != (19u32 + round) * (19u32 + round)) ok = 0u32;
     if (pic_call_twice(round) != 2u32 * round + 1u32) ok = 0u32;
     return ok;

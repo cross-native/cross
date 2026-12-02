@@ -13479,16 +13479,33 @@ private:
         };
         std::vector<std::vector<Available>> available(count);
         std::vector<std::uint32_t> blocks{function.entry.value};
+        // Charge the extended range on every path from the dominating
+        // definition to the read. A join can have room on only one side.
+        std::vector<std::uint32_t> path;
+        std::vector<std::size_t> visited(count);
+        std::size_t search = 0;
+        const auto reserve = [&](std::uint32_t definition, std::uint32_t use) {
+            path.assign(1, use);
+            visited[use] = ++search;
+            for (std::size_t i = 0; i < path.size(); ++i) {
+                const auto id = path[i];
+                if (pressure[id] >= capacity) return false;
+                if (id == definition) continue;
+                for (const auto pred : function.blocks[id].predecessors) {
+                    if (!dominance.reachable(pred.value) || visited[pred.value] == search) continue;
+                    visited[pred.value] = search;
+                    path.push_back(pred.value);
+                }
+            }
+            for (const auto id : path) ++pressure[id];
+            return true;
+        };
         bool changed = false;
         for (std::size_t index = 0; index < blocks.size(); ++index) {
             const auto id = blocks[index];
             auto& block = function.blocks[id];
             auto& values = available[id];
-            const auto parent = dominance.immediate_dominator(id);
-            // A single-entry chain makes the full extension path explicit.
-            // Restart at joins, where availability alone says nothing about
-            // pressure on the other paths.
-            if (parent && block.predecessors.size() == 1 && block.predecessors.front().value == *parent)
+            if (const auto parent = dominance.immediate_dominator(id))
                 values = available[*parent];
             for (auto& value : block.instructions) {
                 if (!candidate(value)) continue;
@@ -13496,13 +13513,7 @@ private:
                     return old.value->opcode == value.opcode && old.value->operands == value.operands;
                 });
                 if (found != values.end()) {
-                    auto next = id;
-                    while (next != found->block && pressure[next] < capacity)
-                        next = function.blocks[next].predecessors.front().value;
-                    if (next == found->block && pressure[next] < capacity) {
-                        for (next = id; next != found->block; next = function.blocks[next].predecessors.front().value)
-                            ++pressure[next];
-                        ++pressure[found->block];
+                    if (reserve(found->block, id)) {
                         const auto site = value.inline_site;
                         value = copy_instruction(value.defs.front(), found->value->defs.front(), value.location);
                         value.inline_site = site;
