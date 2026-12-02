@@ -1609,7 +1609,9 @@ async def run_variant(
     benchmark_load = linked_load - harness_size[1]
     support_text = benchmark_text - unit_text
     support_load = benchmark_load - unit_load
-    if min(benchmark_text, benchmark_load, support_text, support_load) < 0:
+    # The linker can merge input constants or relax instructions. The
+    # difference from the sum of input sections is a signed adjustment.
+    if min(benchmark_text, benchmark_load) < 0:
         raise BenchmarkError(
             f"{linked.elf.name} has inconsistent linked-size accounting: "
             f"benchmark=({benchmark_text}, {benchmark_load}), "
@@ -2321,7 +2323,7 @@ def generate_report(
             )
         lines.extend(("", "### Runtime support", ""))
         lines.append(
-            "| pipeline | referenced compiler-runtime symbols | support/padding text | support/padding load |"
+            "| pipeline | referenced compiler-runtime symbols | net link text | net link load |"
         )
         lines.append("|---|---|---:|---:|")
         for compiler in compilers:
@@ -2478,7 +2480,7 @@ def generate_report(
             "## Interpretation limits",
             "",
             "- Native Cross objects must be strictly standalone. Peer compiler-runtime references are resolved from GCC's target libgcc, named in the report, and charged to linked benchmark size.",
-            "- `support/padding` is the final linked benchmark image minus the common harness and measured source-unit objects; it therefore includes extracted runtime members and linker alignment.",
+            "- `net link` is the linked benchmark size minus the measured source-unit sizes. Runtime members and alignment can increase it. Merging and relaxation can decrease it.",
             "- Per-kernel function sizes measure each public symbol. Shared compiler-runtime members cannot be attributed to one function and remain charged only in the whole-image totals.",
             "- A `--kernels` subset still compiles each containing source unit as a whole. Its runtime, pipeline, and per-function rows are filtered, while whole-image totals also include unselected companion functions from those units.",
             "- All images use the same GCC-built runner, startup, linker scripts, data, and checksums.",
