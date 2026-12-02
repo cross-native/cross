@@ -25,6 +25,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace cross::aarch64 {
@@ -1014,6 +1015,7 @@ private:
 
     void emit(Assembler& as, const ModelInstruction& entry, const std::vector<OperandValue>& values);
     void emit_word(Assembler& as, std::uint32_t word, const std::optional<PendingFixup>& fixup);
+    bool check_movprfx(Assembler& as, SourceLocation location, std::optional<MovprfxUse> next);
 
     // Directives.
     bool select(Assembler& as, std::string_view text, SourceLocation location, bool extension);
@@ -1034,6 +1036,7 @@ private:
     std::map<SectionPosition, MappingState> mapping_;
     std::map<SectionPosition, LiteralPool> pools_;
     std::unordered_map<std::string, Register> aliases_;
+    std::optional<MovprfxUse> movprfx_;
 };
 
 std::string Aarch64Target::needs(const Form& form) const {
@@ -2085,6 +2088,31 @@ void Aarch64Target::emit(Assembler& as, const ModelInstruction& entry,
     emit_word(as, word, fixup);
 }
 
+bool Aarch64Target::check_movprfx(Assembler& as, SourceLocation location, std::optional<MovprfxUse> next) {
+    const auto previous = std::exchange(movprfx_, next && next->prefix ? next : std::nullopt);
+    if (!previous) return true;
+
+    std::string_view reason;
+    if (!next || next->prefix) {
+        reason = "a movprfx, suggest replacing movprfx with mov";
+    } else if (previous->destination != next->destination) {
+        reason = "a movprfx writing to a different destination";
+    } else if (next->independent_source) {
+        reason = "a movprfx and destination also used as non-destructive source";
+    } else if (previous->predicate != -1) {
+        if (next->predicate == -1) {
+            reason = "a predicated movprfx, suggest using unpredicated movprfx";
+        } else if (previous->predicate != next->predicate) {
+            reason = "a predicated movprfx using a different general predicate";
+        } else if (previous->element != next->element) {
+            reason = "a predicated movprfx with a different element size";
+        }
+    }
+    if (reason.empty()) return true;
+    as.error(location, "instruction is unpredictable when following " + std::string(reason));
+    return false;
+}
+
 void Aarch64Target::instruction(Assembler& as, Statement& statement) {
     const auto name = lower(statement.name);
     auto operands = statement.operands;
@@ -2113,6 +2141,7 @@ void Aarch64Target::instruction(Assembler& as, Statement& statement) {
         });
     if (as.diagnostics().errors() != errors_before) return;
     if (extension) {
+        if (!check_movprfx(as, statement.location, extension->movprfx)) return;
         std::optional<PendingFixup> fixup;
         if (extension->pc_target) fixup = PendingFixup{fixup_kind(Operator::None, Field::PAuthPC16),
                                                        *extension->pc_target, statement.location};
@@ -2234,6 +2263,7 @@ void Aarch64Target::instruction(Assembler& as, Statement& statement) {
     if (exclusive_base_overlap) {
         as.warning(statement.location, "unpredictable: identical base and status registers");
     }
+    if (!check_movprfx(as, statement.location, std::nullopt)) return;
     if (values.size() == 2 && values[1].literal) {
         using Id = OperandTypeId;
         const auto type = type_id(entry.operands.front());

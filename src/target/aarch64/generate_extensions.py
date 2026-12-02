@@ -62,6 +62,61 @@ class Form(NamedTuple):
     priority: int
 
 
+def movprfx_use(form):
+    """Describe the Z-register data dependencies of a prefix or follower."""
+    syntax, operands, _, ties = form.layout
+    if not operands or operands[0].kind != "z" or not syntax.startswith(("%0.", "%0,")):
+        return ()
+    name = form.name
+    prefix = name == "movprfx"
+    predicate = re.search(r",%(\d)/([mz])", syntax)
+    if not prefix:
+        if predicate:
+            # Conversions that insert one half and MOV's vector-select
+            # alias are constructive, as are the later REVD and loads.
+            if (predicate[2] == "z" and name not in ("cpy", "mov") or
+                    name in ("bfcvtnt", "fcvtlt", "fcvtnt", "fcvtxnt", "revd") or
+                    name == "mov" and operands[-1].kind == "z"):
+                return ()
+        elif not movprfx_destructive(name, syntax):
+            return ()
+    # Predicated MOVPRFX compares the largest element width of the two
+    # operations. A fixed-width wide shift count carries no size information.
+    views = re.findall(r"%\d\.([bhsd])", syntax)
+    if name in ("asr", "lsr", "lsl"):
+        views = views[:1]
+    element = max(("bhsd".index(view) + 1 for view in views), default=1)
+    tied = {index for a, b in ties if 0 in (a, b) for index in (a, b)}
+    sources = sum(1 << i for i, operand in enumerate(operands) if i and i not in tied and
+                  operand.kind in ("z", "v", "b", "h", "s", "d", "q"))
+    return (element, int(predicate[1]) + 1 if predicate else 0, sources, int(prefix))
+
+
+def movprfx_destructive(name, syntax):
+    # Explicitly tied integer, logical and extraction forms. Plain
+    # three-register arithmetic belongs to a different encoding class.
+    if syntax.count("%0") > 1:
+        return name in {
+            "add", "and", "bcax", "bic", "bsl", "bsl1n", "bsl2n", "cadd", "clasta", "clastb",
+            "eon", "eor", "eor3", "ext", "extq", "ftmad", "mul", "nbsl", "orn", "orr", "smax",
+            "smin", "splice", "sqadd", "sqcadd", "sqsub", "sub", "subr", "umax", "umin", "uqadd",
+            "uqsub", "xar",
+        }
+    # Other destructive classes read their destination implicitly.
+    if re.fullmatch(r"(?:sq|uq)?(?:inc|dec)[dhpw]", name):
+        return True
+    return name in {
+        "adclb", "adclt", "bfclamp", "bfdot", "bfmla", "bfmlalb", "bfmlalt", "bfmls", "bfmlslb",
+        "bfmlslt", "bfmmla", "cdot", "cmla", "eorbt", "eortb", "fclamp", "fcmla", "fdot",
+        "fmla", "fmlalb", "fmlalt", "fmls", "fmlslb", "fmlslt", "fmmla", "insr", "mla", "mls",
+        "saba", "sabalb", "sabalt", "sbclb", "sbclt", "sclamp", "sdot",
+        "smlalb", "smlalt", "smlslb", "smlslt", "smmla", "sqdmlalb", "sqdmlalbt", "sqdmlalt",
+        "sqdmlslb", "sqdmlslbt", "sqdmlslt", "sqrdcmlah", "sqrdmlah", "sqrdmlsh", "srsra", "ssra",
+        "sudot", "uaba", "uabalb", "uabalt", "uclamp", "udot", "umlalb", "umlalt",
+        "umlslb", "umlslt", "ummla", "ursra", "usdot", "usmmla", "usra",
+    }
+
+
 class Table:
     def __init__(self):
         self.forms = set()
@@ -104,7 +159,8 @@ class Table:
         lines.extend(("};", "", "constexpr ExtensionForm extension_forms[] = {"))
         for form in sorted(self.forms, key=lambda f: (f.name, f.priority, f[1:4])):
             lines.append(
-                f'    {{"{form.name}", "{form.feature}", 0x{form.word:08x}, {index[form.layout]}}},'
+                f'    {{"{form.name}", "{form.feature}", 0x{form.word:08x}, '
+                f'{index[form.layout]}, {fmt(movprfx_use(form))}}},'
             )
         return "\n".join([*lines, "};", ""])
 

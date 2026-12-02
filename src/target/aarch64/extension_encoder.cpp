@@ -28,10 +28,16 @@ struct ExtensionLayout {
     std::array<Slice, 6> slices;
     std::array<std::pair<unsigned, unsigned>, 1> ties;
 };
+struct MovprfxForm {
+    // A zero element means the instruction has no eligible destination.
+    unsigned char element, predicate, sources;
+    bool prefix;
+};
 struct ExtensionForm {
     std::string_view name, features;
     std::uint32_t word;
     unsigned layout;
+    MovprfxForm movprfx;
 };
 #include "target/aarch64/extension_table.inc"
 
@@ -403,7 +409,8 @@ std::optional<ExtensionEncoding> encode_extension(
         const auto& layout = extension_layouts[it->layout];
         std::array<Value, 7> values{};
         if (!match_syntax(layout, cursor, values, lookup)) continue;
-        ExtensionEncoding result{it->word, {}};
+        ExtensionEncoding result{};
+        result.word = it->word;
         bool fits = true;
         for (std::size_t i = 0; i < values.size() && !layout.operands[i].kind.empty(); ++i) {
             auto value = effective_value(as, layout.operands[i], values[i], result);
@@ -417,6 +424,16 @@ std::optional<ExtensionEncoding> encode_extension(
             if (!field.width) break;
             auto value = static_cast<std::uint32_t>(values[field.operand].number) >> field.low;
             result.word |= (value & ((1U << field.width) - 1)) << field.shift;
+        }
+        const auto& prefix = it->movprfx;
+        if (prefix.element) {
+            bool overlap = false;
+            for (unsigned i = 1; i < values.size(); ++i) {
+                if (prefix.sources & (1U << i)) overlap |= values[i].number == values[0].number;
+            }
+            result.movprfx = MovprfxUse{static_cast<unsigned>(values[0].number),
+                prefix.predicate ? static_cast<int>(values[prefix.predicate - 1].number) : -1,
+                prefix.element, prefix.prefix, overlap};
         }
         return result;
     }

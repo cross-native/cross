@@ -995,6 +995,10 @@ first-fault loads or stores as applicable. Vector registers are `z0` through
 size, governing predicate range and merging (`/m`) or zeroing (`/z`) mode.
 For example, `ld1w {z3.s}, p1/z, [x0, #-1, mul vl]` addresses the preceding
 vector. Vector lists accept comma-separated registers and contiguous ranges.
+The instruction following `movprfx` must be a compatible destructive
+instruction with the same destination, which cannot also be a separate
+source. Predicated prefixes also require the follower's predicate and
+element size to match.
 The `sve2` extension includes widening, narrowing, rounding, saturating and
 pairwise arithmetic. `sve2p1` adds predicate counters and predicate pairs,
 multi-vector transfers, quadword memory and vector operations, and

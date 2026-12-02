@@ -8,9 +8,18 @@
 
 namespace cross::aarch64 {
 
+struct MovprfxUse {
+    unsigned destination;
+    int predicate;
+    unsigned element;
+    bool prefix;
+    bool independent_source;
+};
+
 struct ExtensionEncoding {
     std::uint32_t word{};
     std::optional<assembler::ExpressionId> pc_target;
+    std::optional<MovprfxUse> movprfx;
 };
 
 bool has_extension_mnemonic(std::string_view mnemonic);

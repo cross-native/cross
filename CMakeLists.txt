@@ -8056,7 +8056,7 @@ if(BUILD_TESTING)
     # GNU ld, run on QEMU where installed; and user instruction entries.
     set(aarch64_assembler ${CMAKE_SOURCE_DIR}/test/target/aarch64/assembler)
     foreach(family IN ITEMS elf_directives rcpc rcpc2 rcpc3 mte pauth sve sve2 sve2p1
-                            sme sme2 sve_crypto sve_math sme_math)
+                            sme sme2 sve_crypto sve_math sme_math movprfx)
         add_test(NAME cross_aarch64_assembler_ext_${family}
             COMMAND "${Python3_EXECUTABLE}" "${aarch64_assembler}/extensions.py"
                     "${family}" $<TARGET_FILE:cross_as> "${CROSS_LLVM_MC}"

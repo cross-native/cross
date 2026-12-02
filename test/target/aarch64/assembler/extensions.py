@@ -12,7 +12,7 @@ from pathlib import Path
 
 TABLE = Path(__file__).resolve().parents[4] / "src/target/aarch64/extension_table.inc"
 LAYOUT = re.compile(r'^    \{"([^"]*)", \{\{(.*?)\}\}, \{\{(.*?)\}\}, \{\{(.*?)\}\}\},$')
-FORM = re.compile(r'^    \{"([^"]+)", "([^"]*)", (0x[0-9a-f]+), (\d+)\},$')
+FORM = re.compile(r'^    \{"([^"]+)", "([^"]*)", (0x[0-9a-f]+), (\d+), \{[^}]*\}\},$')
 OPERAND = re.compile(r'\{"(\w+)", (-?\d+), (-?\d+), (-?\d+), (-?\d+)\}')
 ARCH = dict(
     rcpc="rcpc",
@@ -256,11 +256,60 @@ def checked(command, log, expect_success=True):
         raise RuntimeError(f"{log.name}: exit {result.returncode}\n" + "\n".join(excerpt))
 
 
+def check_movprfx(folder, cross, llvm):
+    from compare import summary
+
+    accepted = folder / "valid.s"
+    accepted.write_text(
+        "movprfx z1.s,p2/z,z3.s\n"
+        "add z1.s,p2/m,z1.s,z4.s\n"
+        "movprfx z1.d,p2/m,z3.d\n"
+        "fcvt z1.s,p2/m,z4.d\n"
+        "movprfx z1,z3\n"
+        "add z1.s,z1.s,#5\n"
+        "movprfx z1.s,p2/z,z3.s\n"
+        ".Lpair:\n"
+        "abs z1.s,p2/m,z4.s\n"
+    )
+    pred = "movprfx z1.s,p2/z,z3.s\n"
+    unpred = "movprfx z1,z3\n"
+    incompatible = "a movprfx, suggest replacing movprfx with mov"
+    checks = (
+        (pred, "ptrue p0.s", incompatible),
+        (pred, "add z2.s,p2/m,z2.s,z4.s", "a movprfx writing to a different destination"),
+        (pred, "add z1.s,p3/m,z1.s,z4.s", "a predicated movprfx using a different general predicate"),
+        (pred, "add z1.d,p2/m,z1.d,z4.d", "a predicated movprfx with a different element size"),
+        (pred, "add z1.s,z1.s,#5", "a predicated movprfx, suggest using unpredicated movprfx"),
+        (pred, "fmla z1.s,p2/m,z4.s,z1.s", "a movprfx and destination also used as non-destructive source"),
+        (unpred, "insr z1.s,s1", "a movprfx and destination also used as non-destructive source"),
+        (unpred, "movprfx z1,z2", incompatible),
+    )
+    rejected = folder / "invalid.s"
+    rejected.write_text("".join(prefix + follower + "\n" for prefix, follower, _ in checks) + "nop\n")
+    diagnostics = [
+        (2 * i, "instruction is unpredictable when following " + reason)
+        for i, reason in enumerate([*(case[2] for case in checks), incompatible], 1)
+    ]
+    diagnostics[-1] = (2 * len(checks) + 1, diagnostics[-1][1])
+    for name, command in (("cross", cross), ("llvm", llvm)):
+        checked([*command, accepted, "-o", folder / (name + ".o")], folder / (name + "-valid.log"))
+        log = folder / (name + "-invalid.log")
+        checked([*command, rejected, "-o", folder / (name + "-invalid.o")], log, False)
+        actual = [(int(line), message) for line, message in
+                  re.findall(r":(\d+):\d+: error: ([^\n]+)", log.read_text())]
+        if actual != diagnostics:
+            raise RuntimeError(f"{name} MOVPRFX diagnostics differ\n{log.read_text()}")
+    if summary(folder / "cross.o") != summary(folder / "llvm.o"):
+        raise RuntimeError("valid MOVPRFX sequences differ")
+    print(f"MOVPRFX: four valid pairs and {len(diagnostics)} diagnostics match LLVM")
+    return 0
+
+
 def run():
     from compare import summary
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("family", choices=[*ARCH, "elf_directives"])
+    parser.add_argument("family", choices=[*ARCH, "elf_directives", "movprfx"])
     parser.add_argument("assembler")
     parser.add_argument("llvm_mc")
     parser.add_argument("output", type=Path)
@@ -272,6 +321,9 @@ def run():
     folder = args.output
     folder.mkdir(parents=True, exist_ok=True)
     which = args.family
+    if which == "movprfx":
+        return check_movprfx(folder, [args.assembler, "-target", "aarch64-unknown-linux-gnu", "-march=armv8-a+sve"],
+                             [mc, "-triple=aarch64", "-filetype=obj", "-mattr=+sve"])
     flags = ARCH.get(which, "").split("+") if which in ARCH else []
     source = folder / "matrix.s"
     forms = 0
