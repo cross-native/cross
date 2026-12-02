@@ -1206,6 +1206,7 @@ private:
     const hir::Module& hir_;
     const Subtarget& subtarget_;
     const CompilerOptions& options_;
+    bool audit_writes_{resolved_bool(options_, "f.check-machine-writes")};
     Diagnostics& diagnostics_;
     FunctionPlan& plan_;
     ObjectFormat format_;

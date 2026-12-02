@@ -617,6 +617,45 @@ IssuedInstruction FunctionPlanner::issued_word(std::string_view opcode, std::str
     return word;
 }
 
+// Read the encoded form's effects independently of the scheduler's
+// Machine IR effects, including implicit registers and paired FPRs.
+static std::bitset<lo_storage.value + 1> issued_writes(const Subtarget& subtarget,
+                                                      const IssuedInstruction& word) {
+    std::bitset<lo_storage.value + 1> writes;
+    // LI and DLI are immediate materializers whose assembler macros
+    // expand into ordinary writes to their first operand.
+    if ((word.mnemonic == "li" || word.mnemonic == "dli") && !word.field_ends.empty()) {
+        const auto reg = word.field(0);
+        if (reg.starts_with('$'))
+            if (auto id = gpr_id(reg.substr(1)); id && id->value != 0) writes.set(id->value);
+    }
+    for (const auto& effect : word.form->writes) {
+        using Kind = ModelEffect::Kind;
+        if (effect.kind == Kind::Resource) continue;
+        auto name = std::string_view(effect.name);
+        unsigned bits = 0;
+        if (effect.kind == Kind::Operand) {
+            auto index = effect.operand;
+            const auto& field = word.form->operands[index];
+            if (index >= word.field_ends.size() && field.default_operand) index = *field.default_operand;
+            if (index >= word.field_ends.size() || field.type.kind != OperandKind::Register) continue;
+            name = word.field(index);
+            if (!name.starts_with('$')) continue;
+            name.remove_prefix(1);
+            if (field.type.widths.size() == 1) bits = field.type.widths.front().bits;
+        }
+        const auto id = name == "hi" ? std::optional{hi_storage} :
+                        name == "lo" ? std::optional{lo_storage} :
+                        name == "fcsr" ? std::optional{fcc0} : physical_register_id(name);
+        if (!id || id->value == 0 || id->value >= writes.size()) continue;
+        writes.set(id->value);
+        if (bits == 64 && id->value >= fpr_physical_base && id->value < fcc0.value &&
+            (id->value & 1U) == 0 && occupies_fpr_pair(subtarget, bits))
+            writes.set(id->value + 1U);
+    }
+    return writes;
+}
+
 void FunctionPlanner::instruction(const machine::Instruction& selected, std::string_view opcode,
                  std::string_view operands,
                  bool defer_load_delay,
@@ -629,6 +668,17 @@ void FunctionPlanner::instruction(const machine::Instruction& selected, std::str
     if (word.mnemonic.empty()) return;
     word.encoding = encoding;
     word.effects = word_effects(selected, opcode, defer_load_delay);
+    if (word.form && audit_writes_) {
+        const auto actual = issued_writes(subtarget_, word);
+        auto extra = actual & ~word.effects.writes;
+        // The assembler temporary is excluded from allocation.
+        extra.reset(1);
+        for (unsigned unit = 0; unit < extra.size(); ++unit) {
+            if (!extra.test(unit)) continue;
+            diagnostics_.error(selected.location, "MIPS emission writes undeclared register " +
+                std::to_string(unit) + " in '" + std::string(opcode) + " " + std::string(operands) + "'");
+        }
+    }
     if (word.form && word.effects.delayed_result && (opcode == "lwl" || opcode == "lwr") &&
         subtarget_.has_feature(Feature::LoadMergeForwarding)) {
         word.effects.forwardable_merge = true;

@@ -1,0 +1,22 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+file(MAKE_DIRECTORY "${OUTPUT}")
+file(WRITE "${OUTPUT}/writes.x" [=[
+global u64 quotient(in u64 a, in u64 b) { return a / b; }
+global f32 product(in f32 a, in f32 b) { return a * b; }
+]=])
+foreach(mode -fno-check-machine-writes -fcheck-machine-writes)
+    execute_process(
+        COMMAND "${CC}" -target "${TARGET}" ${FLAGS} -O2 -S "${mode}"
+                "${OUTPUT}/writes.x" -o "${OUTPUT}/${mode}.s"
+        RESULT_VARIABLE status ERROR_VARIABLE message)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "${mode} failed\n${message}")
+    endif()
+endforeach()
+file(READ "${OUTPUT}/-fcheck-machine-writes.s" audited)
+file(READ "${OUTPUT}/-fno-check-machine-writes.s" ordinary)
+if(NOT audited STREQUAL ordinary)
+    message(FATAL_ERROR "write auditing changed generated assembly")
+endif()

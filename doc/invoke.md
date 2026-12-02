@@ -292,8 +292,10 @@ For example, `-ffixed-x18` reserves both `x18` and `w18` on AArch64.
 The MIPS and x86-64 backends diagnose reservations of their fixed staging
 registers.
 
-`-fcheck-machine-writes` audits AArch64 emitted register writes against
-Machine IR definitions and clobbers. It is disabled by default.
+`-fcheck-machine-writes` audits register writes in managed AArch64, MIPS,
+and x86-64 code against Machine IR definitions and clobbers. It diagnoses
+undeclared writes outside compiler-owned or reserved storage and is
+disabled by default.
 
 ## Optimization
 

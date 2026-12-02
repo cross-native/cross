@@ -21491,6 +21491,13 @@ public:
           diagnostics_(diagnostics),
           format_(subtarget.object_format()),
           debug_(debug && debug->active() ? debug : nullptr) {
+        if (audit_writes_) {
+            for (const auto& form : subtarget.target().instructions)
+                audited_mnemonics_.insert(form.assembly_mnemonic);
+#define SIMD_FORM(name, spelling, assembly, operands) audited_mnemonics_.insert(assembly);
+#include "target/x86_64/simd_forms.def"
+#undef SIMD_FORM
+        }
         if (!subtarget.lacks_instructions()) return;
         const auto& instructions = subtarget.target().instruction_costs;
         for (std::size_t index = 0; index < instructions.size(); ++index) {
@@ -22490,8 +22497,7 @@ private:
 
     void emit_frame_instruction(const machine::Function& function,
                                 const machine::Instruction& value) {
-        if (value.frame_effect) emit_frame_program_instruction(value);
-        else emit_target(function, value);
+        emit_target(function, value);
         emit_frame_unwind(value.frame_unwind);
     }
 
@@ -23573,6 +23579,122 @@ private:
         if (view && view->register_class == RegisterClass::simd) check(view->storage_id);
     }
 
+    void check_writes(std::string_view opcode, std::string_view operands) {
+        if (!emitted_) return;
+        // The AT&T destination is last, except for instructions with a
+        // second output or only implicit outputs. Ignore registers inside
+        // memory operands and decorators when finding the explicit outputs.
+        auto mnemonic = opcode;
+        for (const auto prefix : {"lock ", "rep ", "repe ", "repne "}) {
+            if (mnemonic.starts_with(prefix)) {
+                mnemonic.remove_prefix(std::string_view(prefix).size());
+                break;
+            }
+        }
+        std::vector<std::string_view> fields;
+        unsigned parentheses = 0;
+        std::size_t start = 0;
+        bool quoted = false;
+        for (std::size_t i = 0; i < operands.size(); ++i) {
+            const auto c = operands[i];
+            if (c == '"') quoted = !quoted;
+            if (quoted) continue;
+            if (c == '(') ++parentheses;
+            if (c == ')') --parentheses;
+            if (c == ',' && !parentheses) {
+                fields.push_back(operands.substr(start, i - start));
+                start = i + 1;
+            }
+        }
+        if (!operands.empty()) fields.push_back(operands.substr(start));
+        native::DenseSet actual(flags_storage.value + 1);
+        const auto write = [&](std::string_view name) {
+            if (name == "flags") actual.insert(flags_storage.value);
+            else if (const auto* reg = find_register_view(name)) actual.insert(reg->storage_id);
+        };
+        const auto destination = [&](std::string_view field) {
+            const auto begin = field.find_first_not_of(" \t");
+            if (begin == field.npos || field[begin] != '%') return;
+            field.remove_prefix(begin + 1);
+            if (field.starts_with("st(")) return; // The ordered x87 stack is audited separately.
+            write(field.substr(0, field.find_first_of(" {")));
+        };
+        const auto is = [&](std::initializer_list<std::string_view> names) {
+            return std::ranges::find(names, mnemonic) != names.end();
+        };
+        const auto sized = [&](std::initializer_list<std::string_view> names) {
+            return !mnemonic.empty() && std::string_view("bwlq").find(mnemonic.back()) != std::string_view::npos &&
+                std::ranges::find(names, mnemonic.substr(0, mnemonic.size() - 1)) != names.end();
+        };
+        if (opcode.starts_with("rep ") || opcode.starts_with("repe ") || opcode.starts_with("repne ")) {
+            write("rcx");
+            write("rdi");
+            if (sized({"movs", "cmps"})) write("rsi");
+        } else if (sized({"mul", "imul", "div", "idiv"}) && fields.size() == 1) {
+            write("rax");
+            if (mnemonic.back() != 'b') write("rdx");
+            write("flags");
+        } else if (is({"cltd", "cqto", "cwd"})) {
+            write("rdx");
+        } else if (is({"cltq", "cwtl", "cbtw"})) {
+            write("rax");
+        } else if (sized({"xchg", "xadd", "cmpxchg"})) {
+            if (mnemonic.starts_with("cmpxchg")) write("rax");
+            else destination(fields.front());
+            destination(fields.back());
+            if (!mnemonic.starts_with("xchg")) write("flags");
+        } else if (is({"cmpxchg8b", "cmpxchg16b"})) {
+            write("rax"); write("rdx"); write("flags");
+        } else if (is({"rdtsc", "rdtscp", "xgetbv", "cpuid"})) {
+            write("rax"); write("rdx");
+            if (is({"rdtscp", "cpuid"})) write("rcx");
+            if (mnemonic == "cpuid") write("rbx");
+        } else if (is({"lahf", "sahf", "cld", "std"}) ||
+                   sized({"cmp", "test", "bt"}) || mnemonic.starts_with("ktest") ||
+                   mnemonic.starts_with("kortest") || mnemonic.starts_with("ucomis") ||
+                   mnemonic.starts_with("comis") || mnemonic.starts_with("vucomis") ||
+                   mnemonic.starts_with("vcomis") || is({"ptest", "vptest", "vtestps", "vtestpd",
+                                                        "fcomi", "fucomi", "fcomip", "fucomip"})) {
+            write(mnemonic == "lahf" ? "rax" : "flags");
+        } else if (mnemonic.starts_with('j') || is({"nop", "ud2", "int3", "pause",
+                    "lfence", "sfence", "mfence", "vzeroupper", "endbr64"})) {
+            // Upper-vector and ordered-stack state have their own contracts.
+        } else if (is({"call", "callq", "ret", "retq", "pushq", "popq", "leave"})) {
+            // The architectural stack update is handled by frame and call verification.
+            if (mnemonic == "popq" && !fields.empty()) destination(fields.back());
+            if (mnemonic == "leave") write("rbp");
+        } else {
+            const bool flags = sized({"add", "adc", "sub", "sbb", "cmp", "test", "inc", "dec", "neg",
+                                      "and", "or", "xor", "sar", "shr", "shl", "sal", "ror", "rol",
+                                      "rcr", "rcl", "shld", "shrd", "imul", "bsf", "bsr", "popcnt",
+                                      "lzcnt", "tzcnt", "btc", "btr", "bts", "andn", "blsi", "blsr",
+                                      "blsmsk", "bzhi"});
+            const bool known = flags || sized({"mov", "lea", "not", "bswap", "sarx", "shrx", "shlx", "rorx"}) ||
+                mnemonic.starts_with("mov") || mnemonic.starts_with("cmov") || mnemonic.starts_with("set") ||
+                audited_mnemonics_.contains(mnemonic);
+            if (known) {
+                if (flags) write("flags");
+                if (!fields.empty()) destination(fields.back());
+            } else {
+                diagnostics_.error(emitted_->location, "x86-64 write audit has no effects for '" +
+                    std::string(opcode) + "'");
+            }
+        }
+        actual.each([&](std::size_t unit) {
+            const auto declares = [&](const auto& registers) {
+                return std::ranges::any_of(registers, [&](auto reg) {
+                    return register_unit(*active_function_, reg) == unit;
+                });
+            };
+            if (!audit_reserved_.contains(unit) && !declares(emitted_->defs) && !declares(emitted_->clobbers)) {
+                const auto* view = canonical_storage_view({static_cast<std::uint32_t>(unit)});
+                diagnostics_.error(emitted_->location, "x86-64 emission writes undeclared register " +
+                    std::string(view ? view->storage_name : "flags") + " in '" +
+                    std::string(opcode) + " " + std::string(operands) + "'");
+            }
+        });
+    }
+
     void instruction(std::string_view opcode,
                      std::string_view operands = {}) {
         if (unavailable_.contains(opcode) &&
@@ -23590,12 +23712,14 @@ private:
         if (uses_wide_vectors_) {
             if (const auto vex = vex_spelling(opcode, operands)) {
                 verify_preserved_vector_encoding(vex->first, vex->second);
+                if (audit_writes_) check_writes(vex->first, vex->second);
                 output_ << '\t' << vex->first << '\t' << vex->second << '\n';
                 if (debug_) debug_->instruction_end(output_);
                 return;
             }
         }
         verify_preserved_vector_encoding(opcode, operands);
+        if (audit_writes_) check_writes(opcode, operands);
         output_ << '\t' << opcode;
         if (!operands.empty()) output_ << '\t' << operands;
         output_ << '\n';
@@ -25464,6 +25588,13 @@ private:
 
     void emit_target(const machine::Function& function,
                      const machine::Instruction& value) {
+        const auto* previous = std::exchange(emitted_, &value);
+        print_target(function, value);
+        emitted_ = previous;
+    }
+
+    void print_target(const machine::Function& function,
+                      const machine::Instruction& value) {
         const auto selected = decode_opcode(value.opcode);
         if (selected >= Opcode::ScalarFoldedLoad && selected <= Opcode::ScalarFoldedXor) {
             static constexpr std::array mnemonics{"mov", "add", "sub", "imul", "and", "or", "xor"};
@@ -25839,6 +25970,15 @@ private:
 
     void emit_function(machine::Function& function) {
         active_function_ = &function;
+        if (audit_writes_) {
+            const auto identity = [](std::string_view name) -> std::optional<machine::PhysicalRegisterId> {
+                if (name == "flags") return flags_storage;
+                if (const auto* view = find_register_view(name)) return machine::PhysicalRegisterId{view->storage_id};
+                return std::nullopt;
+            };
+            audit_reserved_ = native::build_register_file(
+                subtarget_.target(), options_, *abi_model(function.abi), identity).reserved;
+        }
         check_vector_encoding_ = false;
         unsavable_vector_views_.fill(false);
         const auto available = subtarget_.has_feature(Feature::Avx512f) ? 512U
@@ -26112,6 +26252,10 @@ private:
     ObjectFormat format_;
     // Null without -g.
     native::DebugInfo* debug_{};
+    bool audit_writes_{resolved_bool(options_, "f.check-machine-writes")};
+    const machine::Instruction* emitted_{};
+    native::DenseSet audit_reserved_;
+    std::unordered_set<std::string_view> audited_mnemonics_;
     // The stack the function being emitted uses.
     mir::StackUsage stack_usage_;
     // The source position of the instructions being printed, and the
