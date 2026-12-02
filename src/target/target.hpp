@@ -784,14 +784,15 @@ struct SelectCostQuery {
     bool constant_operands{};
 };
 
-// One load or store of an integer of `bytes` bytes, or of a vector when
-// `vector`, at an address aligned to `alignment` bytes.
+// Contiguous loads or stores of `bytes` bytes each, scalar or vector,
+// starting at an address aligned to `alignment` bytes.
 struct MemoryAccessCostQuery {
     unsigned bytes{};
     unsigned alignment{};
     bool store{};
     bool vector{};
     bool constant_zero{};
+    unsigned count{1};
 };
 
 // A packed operation that target-independent vectorization creates on

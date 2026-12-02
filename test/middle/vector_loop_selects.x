@@ -26,6 +26,13 @@ DEFINE_CLAMP(u64)
     }
 }
 
+[[noinline]] global void raise_words(in i32 *dst, in uptr n, in i32 threshold) {
+    for (uptr i = 0; i < n; ++i) {
+        const i32 v = dst[i];
+        dst[i] = v < threshold ? threshold : v;
+    }
+}
+
 #define DEFINE_CHOOSE(T) \
 [[noinline]] global void choose_##T(in T *dst, in const T *src, in uptr n) { \
     for (uptr i = 0; i < n; ++i) { \
@@ -77,9 +84,9 @@ static volatile uptr lengths[12] = {0, 1, 2, 3, 4, 5, 7, 15, 16, 31, 64, 65};
 }
 
 static u32 left32[6] = {0u32, 0x80000000u32, 0x7fc01234u32, 0x3f800000u32, 0x40000000u32, 0x3f800000u32};
-static u32 right32[6] = {0x80000000u32, 0u32, 0x3f800000u32, 0xffc05432u32, 0x3f800000u32, 0x40000000u32};
+static u32 right32[6] = {0x80000000u32, 0u32, 0x3f800000u32, 0xff805432u32, 0x3f800000u32, 0x40000000u32};
 static u64 left64[6] = {0u64, 0x8000000000000000u64, 0x7ff8000000001234u64, 0x3ff0000000000000u64, 0x4000000000000000u64, 0x3ff0000000000000u64};
-static u64 right64[6] = {0x8000000000000000u64, 0u64, 0x3ff0000000000000u64, 0xfff8000000005432u64, 0x3ff0000000000000u64, 0x4000000000000000u64};
+static u64 right64[6] = {0x8000000000000000u64, 0u64, 0x3ff0000000000000u64, 0xfff0000000005432u64, 0x3ff0000000000000u64, 0x4000000000000000u64};
 
 global i32 test_main() {
     f32 a[66], b[66], dot_a[65], dot_b[65];
@@ -128,6 +135,11 @@ global i32 test_main() {
         choose_words(overlap, expected_overlap, n, 2, 31);
         for (uptr i = 0; i < n; ++i) {
             if (overlap[i] != (expected_overlap[i] < 2 ? 31 : expected_overlap[i])) return 12;
+        }
+        raise_words(overlap, n, 42);
+        for (uptr i = 0; i < n; ++i) {
+            const i32 v = expected_overlap[i] < 2 ? 31 : expected_overlap[i];
+            if (overlap[i] != (v < 42 ? 42 : v)) return 15;
         }
         const volatile f32 *x = dot_a;
         const volatile f32 *y = dot_b;

@@ -27898,6 +27898,8 @@ std::optional<PackedLoopCost> packed_loop_cost(
     unsigned vector_bits, const Subtarget& subtarget,
     const CompilerOptions& options, bool ordered) {
     PackedLoopCost cost;
+    const auto element_bits = type_bits(hir_module, pattern.element_type);
+    const auto lanes = vector_bits / element_bits;
     bool lanewise = false;
     const auto query = [&](CostedVectorOperation operation, hir::TypeId type,
                            bool uniform_shift = false) {
@@ -27908,7 +27910,7 @@ std::optional<PackedLoopCost> packed_loop_cost(
         const auto length = instructions ? instructions->size() : 1U;
         cost.longest = std::max(cost.longest, length);
         cost.packed += length;
-        ++cost.scalar;
+        cost.scalar += lanes;
     };
     const auto binary_operation = [](BinaryOperation operation)
         -> std::optional<CostedVectorOperation> {
@@ -27948,7 +27950,7 @@ std::optional<PackedLoopCost> packed_loop_cost(
                         value.kind == ValueKind::IndexedLoad)) {
             const auto bytes = type_bits(hir_module, value.type) / 8;
             const auto scalar = subtarget.memory_access_instructions(
-                options, {bytes, value.memory_alignment, false, false});
+                options, {bytes, value.memory_alignment, false, false, false, lanes});
             const auto packed = subtarget.memory_access_instructions(
                 options, {vector_bits / 8, value.memory_alignment, false, true});
             if (!scalar || !packed) return std::nullopt;
@@ -27984,15 +27986,13 @@ std::optional<PackedLoopCost> packed_loop_cost(
     }
     if (lanewise) return std::nullopt;
     if (ordered) {
-        const auto element_bits = type_bits(hir_module, reduction_type);
         const auto extraction = subtarget.vector_operation({
             CostedVectorOperation::ExtractOrdered, element_bits, vector_bits, true, false,
             options.machine_combine && pattern.reduction->accumulator_first});
         if (!extraction || extraction->empty()) return std::nullopt;
         // The ordered add chain is identical on both paths. Require a
         // saving over an unrolled scalar body even before loop control.
-        if (cost.packed + extraction->size() >=
-            cost.scalar * (vector_bits / element_bits)) return std::nullopt;
+        if (cost.packed + extraction->size() >= cost.scalar) return std::nullopt;
     }
     return cost;
 }
@@ -28310,65 +28310,70 @@ bool vectorize_reduction_loop(
     for (unsigned lane = 0; lane < lanes; ++lane) {
         lane_constants.push_back(add_integer_constant(index_type, lane));
     }
-    ManagedValue index_offsets_splat;
-    index_offsets_splat.location = vector_header.location;
-    index_offsets_splat.type = vector_type_for(index_type);
-    index_offsets_splat.kind = ValueKind::Splat;
-    index_offsets_splat.operands = {lane_constants.front()};
-    auto index_lane_offsets =
-        append_value(preheader_values, std::move(index_offsets_splat));
-    for (unsigned lane = 1; lane < lanes; ++lane) {
-        ManagedValue insert;
-        insert.location = vector_header.location;
-        insert.type = vector_type_for(index_type);
-        insert.kind = ValueKind::InsertElement;
-        insert.operands = {
-            index_lane_offsets, lane_constants[lane],
-            lane_constants[lane]};
-        index_lane_offsets =
-            append_value(preheader_values, std::move(insert));
-    }
+    const bool uses_index_lanes = required.contains(pattern.index.value);
+    ValueId initial_lane_index;
+    ValueId index_lane_step;
+    if (uses_index_lanes) {
+        ManagedValue index_offsets_splat;
+        index_offsets_splat.location = vector_header.location;
+        index_offsets_splat.type = vector_type_for(index_type);
+        index_offsets_splat.kind = ValueKind::Splat;
+        index_offsets_splat.operands = {lane_constants.front()};
+        auto index_lane_offsets =
+            append_value(preheader_values, std::move(index_offsets_splat));
+        for (unsigned lane = 1; lane < lanes; ++lane) {
+            ManagedValue insert;
+            insert.location = vector_header.location;
+            insert.type = vector_type_for(index_type);
+            insert.kind = ValueKind::InsertElement;
+            insert.operands = {
+                index_lane_offsets, lane_constants[lane],
+                lane_constants[lane]};
+            index_lane_offsets =
+                append_value(preheader_values, std::move(insert));
+        }
 
-    // Carry the packed induction through the vector loop instead of
-    // rebuilding it from the scalar induction with a splat on every trip.
-    // Besides removing the scalar-to-SIMD transfer, this also keeps the lane
-    // offsets in a register across iterations.  The scalar induction remains
-    // available for addressing, the loop test, and scalar cleanup.
-    auto initial_lane_index = index_lane_offsets;
-    const auto& initial_index_value =
-        function.values[pattern.initial_index.value];
-    const bool zero_initial_index =
-        initial_index_value.kind == ValueKind::ConstantInteger &&
-        initial_index_value.integer == 0 &&
-        initial_index_value.integer_high == 0;
-    if (!zero_initial_index) {
-        ManagedValue initial_index_splat;
-        initial_index_splat.location = vector_header.location;
-        initial_index_splat.type = vector_type_for(index_type);
-        initial_index_splat.kind = ValueKind::Splat;
-        initial_index_splat.operands = {pattern.initial_index};
-        const auto initial_index_vector = append_value(
-            preheader_values, std::move(initial_index_splat));
-        ManagedValue initial_indices;
-        initial_indices.location = vector_header.location;
-        initial_indices.type = vector_type_for(index_type);
-        initial_indices.kind = ValueKind::Binary;
-        initial_indices.binary = BinaryOperation::Add;
-        initial_indices.operands = {
-            initial_index_vector, index_lane_offsets};
-        initial_lane_index = append_value(
-            preheader_values, std::move(initial_indices));
+        // Carry the packed induction through the vector loop instead of
+        // rebuilding it from the scalar induction with a splat on every trip.
+        // Besides removing the scalar-to-SIMD transfer, this also keeps the lane
+        // offsets in a register across iterations.  The scalar induction remains
+        // available for addressing, the loop test, and scalar cleanup.
+        initial_lane_index = index_lane_offsets;
+        const auto& initial_index_value =
+            function.values[pattern.initial_index.value];
+        const bool zero_initial_index =
+            initial_index_value.kind == ValueKind::ConstantInteger &&
+            initial_index_value.integer == 0 &&
+            initial_index_value.integer_high == 0;
+        if (!zero_initial_index) {
+            ManagedValue initial_index_splat;
+            initial_index_splat.location = vector_header.location;
+            initial_index_splat.type = vector_type_for(index_type);
+            initial_index_splat.kind = ValueKind::Splat;
+            initial_index_splat.operands = {pattern.initial_index};
+            const auto initial_index_vector = append_value(
+                preheader_values, std::move(initial_index_splat));
+            ManagedValue initial_indices;
+            initial_indices.location = vector_header.location;
+            initial_indices.type = vector_type_for(index_type);
+            initial_indices.kind = ValueKind::Binary;
+            initial_indices.binary = BinaryOperation::Add;
+            initial_indices.operands = {
+                initial_index_vector, index_lane_offsets};
+            initial_lane_index = append_value(
+                preheader_values, std::move(initial_indices));
+        }
+        // One lane-group step serves both interleaved groups and the latch. After
+        // the final group, adding it once more reaches the next iteration. This
+        // avoids keeping a second `lanes * interleave` vector live in the loop.
+        ManagedValue index_lane_step_splat;
+        index_lane_step_splat.location = vector_header.location;
+        index_lane_step_splat.type = vector_type_for(index_type);
+        index_lane_step_splat.kind = ValueKind::Splat;
+        index_lane_step_splat.operands = {lanes_constant};
+        index_lane_step = append_value(
+            preheader_values, std::move(index_lane_step_splat));
     }
-    // One lane-group step serves both interleaved groups and the latch. After
-    // the final group, adding it once more reaches the next iteration. This
-    // avoids keeping a second `lanes * interleave` vector live in the loop.
-    ManagedValue index_lane_step_splat;
-    index_lane_step_splat.location = vector_header.location;
-    index_lane_step_splat.type = vector_type_for(index_type);
-    index_lane_step_splat.kind = ValueKind::Splat;
-    index_lane_step_splat.operands = {lanes_constant};
-    const auto index_lane_step = append_value(
-        preheader_values, std::move(index_lane_step_splat));
     // Narrowed comparisons of the index read lanes of the reduction's width,
     // which count from zero like the index.
     const auto narrow_type = *hir_module.builtin(
@@ -28549,15 +28554,18 @@ bool vectorize_reduction_loop(
         {vector_body_id, ValueId{}}};
     const auto vector_index =
         append_value(vector_header.values, std::move(vector_index_phi));
-    ManagedValue vector_lane_index_phi;
-    vector_lane_index_phi.location = vector_header.location;
-    vector_lane_index_phi.type = vector_type_for(index_type);
-    vector_lane_index_phi.kind = ValueKind::Phi;
-    vector_lane_index_phi.incoming = {
-        {vector_entry_id, initial_lane_index},
-        {vector_body_id, ValueId{}}};
-    const auto vector_lane_index = append_value(
-        vector_header.values, std::move(vector_lane_index_phi));
+    ValueId vector_lane_index;
+    if (uses_index_lanes) {
+        ManagedValue vector_lane_index_phi;
+        vector_lane_index_phi.location = vector_header.location;
+        vector_lane_index_phi.type = vector_type_for(index_type);
+        vector_lane_index_phi.kind = ValueKind::Phi;
+        vector_lane_index_phi.incoming = {
+            {vector_entry_id, initial_lane_index},
+            {vector_body_id, ValueId{}}};
+        vector_lane_index = append_value(
+            vector_header.values, std::move(vector_lane_index_phi));
+    }
     std::optional<ValueId> narrow_lane_index;
     if (narrow_lane_offsets) {
         ManagedValue phi;
@@ -29058,16 +29066,18 @@ bool vectorize_reduction_loop(
                 add_integer_constant(index_type, group * lanes)};
             active_vector_index = append_value(
                 vector_body.values, std::move(group_index));
-            ManagedValue group_lane_index;
-            group_lane_index.location =
-                function.values[pattern.index_next.value].location;
-            group_lane_index.type = vector_type_for(index_type);
-            group_lane_index.kind = ValueKind::Binary;
-            group_lane_index.binary = BinaryOperation::Add;
-            group_lane_index.operands = {
-                active_lane_index, index_lane_step};
-            active_lane_index = append_value(
-                vector_body.values, std::move(group_lane_index));
+            if (uses_index_lanes) {
+                ManagedValue group_lane_index;
+                group_lane_index.location =
+                    function.values[pattern.index_next.value].location;
+                group_lane_index.type = vector_type_for(index_type);
+                group_lane_index.kind = ValueKind::Binary;
+                group_lane_index.binary = BinaryOperation::Add;
+                group_lane_index.operands = {
+                    active_lane_index, index_lane_step};
+                active_lane_index = append_value(
+                    vector_body.values, std::move(group_lane_index));
+            }
             if (active_narrow_lane_index) {
                 ManagedValue narrow_lanes;
                 narrow_lanes.location =
@@ -29232,18 +29242,20 @@ bool vectorize_reduction_loop(
         append_value(vector_body.values, std::move(vector_index_next));
     function.values[vector_index.value].incoming[1].value =
         vector_index_next_id;
-    ManagedValue vector_lane_index_next;
-    vector_lane_index_next.location =
-        function.values[pattern.index_next.value].location;
-    vector_lane_index_next.type = vector_type_for(index_type);
-    vector_lane_index_next.kind = ValueKind::Binary;
-    vector_lane_index_next.binary = BinaryOperation::Add;
-    vector_lane_index_next.operands = {
-        active_lane_index, index_lane_step};
-    const auto vector_lane_index_next_id = append_value(
-        vector_body.values, std::move(vector_lane_index_next));
-    function.values[vector_lane_index.value].incoming[1].value =
-        vector_lane_index_next_id;
+    if (uses_index_lanes) {
+        ManagedValue vector_lane_index_next;
+        vector_lane_index_next.location =
+            function.values[pattern.index_next.value].location;
+        vector_lane_index_next.type = vector_type_for(index_type);
+        vector_lane_index_next.kind = ValueKind::Binary;
+        vector_lane_index_next.binary = BinaryOperation::Add;
+        vector_lane_index_next.operands = {
+            active_lane_index, index_lane_step};
+        const auto vector_lane_index_next_id = append_value(
+            vector_body.values, std::move(vector_lane_index_next));
+        function.values[vector_lane_index.value].incoming[1].value =
+            vector_lane_index_next_id;
+    }
     if (narrow_lane_index) {
         ManagedValue next;
         next.location = function.values[pattern.index_next.value].location;

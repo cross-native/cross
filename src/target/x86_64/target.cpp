@@ -161,10 +161,10 @@ unsigned integer_register_bits(const Subtarget&) { return 64; }
 // Moves take any alignment; a vector needs the feature of its width.
 unsigned memory_access_instructions(const Subtarget& subtarget, const CompilerOptions&,
                                     const MemoryAccessCostQuery& query) {
-    if (!query.vector) return query.bytes != 0 && query.bytes <= 8 ? 1U : 0U;
-    if (query.bytes == 16) return 1;
-    if (query.bytes == 32) return subtarget.has_feature(x86_64::Feature::Avx) ? 1U : 0U;
-    if (query.bytes == 64) return subtarget.has_feature(x86_64::Feature::Avx512f) ? 1U : 0U;
+    if (!query.vector) return query.bytes != 0 && query.bytes <= 8 ? query.count : 0U;
+    if (query.bytes == 16) return query.count;
+    if (query.bytes == 32) return subtarget.has_feature(x86_64::Feature::Avx) ? query.count : 0U;
+    if (query.bytes == 64) return subtarget.has_feature(x86_64::Feature::Avx512f) ? query.count : 0U;
     return 0;
 }
 

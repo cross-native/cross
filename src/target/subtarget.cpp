@@ -175,11 +175,17 @@ unsigned Subtarget::selected_integer_bits() const {
 
 unsigned Subtarget::memory_access_instructions(
     const CompilerOptions& options, const MemoryAccessCostQuery& query) const {
-    if (target_ && target_->cost_model.memory_access)
+    if (target_ && target_->cost_model.memory_access) {
+        if (query.count > 1 && target_->native_vector_widths.empty()) {
+            auto single = query;
+            single.count = 1;
+            return query.count * target_->cost_model.memory_access(*this, options, single);
+        }
         return target_->cost_model.memory_access(*this, options, query);
+    }
     return !query.vector && query.alignment >= query.bytes &&
                    query.bytes * 8U <= integer_register_bits()
-               ? 1U : 0U;
+               ? query.count : 0U;
 }
 
 std::optional<InstructionFeatureConflict> Subtarget::form_conflict(

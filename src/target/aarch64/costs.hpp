@@ -96,10 +96,17 @@ inline unsigned memory_access_instructions(const Subtarget& subtarget, const Com
         if ((query.bytes != 8 && query.bytes != 16) || !subtarget.has_feature("simd")) return 0;
         const auto access = !strict || query.alignment >= query.bytes ? 1U : 2U;
         // An unallocated splat goes through a vector home before its store.
-        return access + (query.constant_zero && !options.register_allocation ? 2U : 0U);
+        return query.count * (access + (query.constant_zero && !options.register_allocation ? 2U : 0U));
     }
-    if (query.bytes == 0 || query.bytes > 8 || !std::has_single_bit(query.bytes)) return 0;
-    return !strict || query.alignment >= query.bytes ? 1U : 0U;
+    if (query.bytes == 0 || query.bytes > 8 || !std::has_single_bit(query.bytes) ||
+        (strict && query.alignment < query.bytes)) return 0;
+    // Four- and eight-byte scalar accesses can use LDP/STP when the
+    // unrolled loop exposes the consecutive elements.
+    if (options.peephole2 && options.unroll_loops && options.unroll_factor >= 2 &&
+        (query.bytes == 4 || query.bytes == 8)) {
+        return query.count / 2 + query.count % 2;
+    }
+    return query.count;
 }
 
 // The Advanced SIMD instructions of a packed operation on 64- or 128-bit
