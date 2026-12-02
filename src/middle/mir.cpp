@@ -23975,6 +23975,28 @@ bool reduce_affine_address_inductions(
                 read_elsewhere(update_id, {index_phi_id})) continue;
             const auto [pointer_id, group] = every_pass.front();
             const auto comparison = function.values[condition_id.value].binary;
+            // Keep the integer test when the iteration count can branch
+            // directly on zero and the stream advances its address anyway.
+            // A rounded bound is also used by the remainder, so using it as
+            // the initial count avoids computing a second endpoint.
+            if (options.compare_branch_fusion && target.cost_model.indexed_address &&
+                original && comparison == BinaryOperation::NotEqual &&
+                unsigned_integer_type(hir_module, index_type)) {
+                const auto& finish = function.values[bound->value];
+                const bool rounded = step_elements > 1 &&
+                    finish.kind == ValueKind::Binary &&
+                    finish.binary == BinaryOperation::BitAnd;
+                const bool vector_stream = step_elements == 1 &&
+                    std::any_of(group->accesses.begin(), group->accesses.end(),
+                        [&](const Access& access) {
+                            const auto& memory = function.values[access.load.value];
+                            const auto type = memory.kind == ValueKind::PointerStore
+                                ? function.values[memory.operands[1].value].type : memory.type;
+                            return hir_module.type(type).kind == hir::Type::Kind::Vector;
+                        });
+                if (finish.type == index_type && !integer_constant(*bound) &&
+                    (rounded || vector_stream)) continue;
+            }
             const bool equality = comparison == BinaryOperation::Equal ||
                                   comparison == BinaryOperation::NotEqual;
             const bool extended = !original || group->scale < 0 ||
@@ -24277,7 +24299,7 @@ bool unroll_loop(ManagedFunction& function,
                  const UnrollLoopPattern& pattern,
                  const hir::Module& hir_module,
                  unsigned factor,
-                 bool select_affine_exit) {
+                 bool select_affine_exit, bool reuse_limit) {
     if (factor < 2) return false;
     const auto& old_header = function.blocks[pattern.loop.header.value];
     const auto& old_body = function.blocks[pattern.body.value];
@@ -24848,7 +24870,10 @@ bool unroll_loop(ManagedFunction& function,
         for (auto& incoming : phi.incoming) {
             if (incoming.predecessor != pattern.loop.preheader) continue;
             incoming.predecessor = exit_id;
-            incoming.value = affine_exit && original == pattern.index
+            // The whole groups end exactly at the rounded bound. Reuse
+            // it for the scalar tail so the main index can die at the exit.
+            incoming.value = (affine_exit || reuse_limit) &&
+                    original == pattern.index
                 ? unrolled_limit
                 : new_phis.at(original.value);
         }
@@ -24980,12 +25005,41 @@ bool loop_pressure_fits(const ManagedFunction& function,
     return true;
 }
 
+// A loop whose exit test an exact evaluation of its header recurrences
+// decides, to be replaced by one copy of its body per iteration.
+struct CompletePeel {
+    BlockId header;
+    BlockId preheader;
+    BlockId latch;
+    BlockId exiting;
+    BlockId exit;
+    // The loop's blocks in function order.
+    std::vector<BlockId> blocks;
+    // How often the latch branches back to the header; for a bounded loop,
+    // how often it can.
+    unsigned backedges{};
+    // The exit test reads what the recurrences do not decide: every pass
+    // keeps it, and the last pass leaves.
+    bool bounded{};
+    // A bounded loop's exit that other blocks also reach needs a block of
+    // its own on the exit edge before the loop is peeled.
+    bool dedicate_exit{};
+    std::optional<std::pair<BlockId, BlockId>> early;
+};
+
+void peel_single_iteration_remainders(
+    ManagedFunction& function, const hir::Module& hir_module,
+    std::span<const CompletePeel> remainders);
+
 void unroll_loops(ManagedFunction& function,
                   const hir::Module& hir_module,
                   const CompilerOptions& options,
                   const Subtarget& subtarget,
                   std::span<const CanonicalLoop> loops) {
     if (options.unroll_factor < 2 || loops.empty()) return;
+    const bool native_vectors =
+        preferred_vector_bits(subtarget, options, false, 32) != 0;
+    std::vector<CompletePeel> remainders;
     auto definitions = value_definition_blocks(function);
     for (const auto& loop : loops) {
         const auto pattern =
@@ -25061,8 +25115,30 @@ void unroll_loops(ManagedFunction& function,
         }
         factor /= groups;
         if (factor < 2) continue;
+        // Memory loops can keep their address recurrences when the main
+        // loop index has no consumers past its exit.
+        const bool reuse_limit = native_vectors && (reads_memory || contains_pointer_store);
+        const auto accept_remainder = [&](unsigned selected_factor) {
+            if (reuse_limit && selected_factor == 2 &&
+                function.blocks[pattern->exit.value].predecessors.size() == 1 &&
+                function.values[function.blocks[pattern->loop.header.value]
+                                    .terminator.value->value].binary ==
+                    BinaryOperation::UnsignedLess) {
+                const BlockId entry{
+                    static_cast<std::uint32_t>(function.blocks.size() - 1U)};
+                // The scalar tail takes zero or one pass at factor two.
+                auto blocks = pattern->body_blocks;
+                const auto header = pattern->loop.header;
+                blocks.insert(blocks.begin(), header);
+                remainders.push_back({header, entry, pattern->backedge, header,
+                                      pattern->exit, std::move(blocks), 1, true, false, {}});
+            }
+        };
         if (!options.unroll_register_pressure) {
-            (void)unroll_loop(function, *pattern, hir_module, factor, options.ivopts);
+            if (unroll_loop(function, *pattern, hir_module, factor, options.ivopts,
+                            reuse_limit && std::has_single_bit(factor))) {
+                accept_remainder(factor);
+            }
             // An abandoned in-place clone can already have appended values.
             definitions = value_definition_blocks(function);
             continue;
@@ -25074,40 +25150,20 @@ void unroll_loops(ManagedFunction& function,
             const BlockId header{
                 static_cast<std::uint32_t>(function.blocks.size())};
             const BlockId body{header.value + 1U};
-            if (!unroll_loop(candidate, *pattern, hir_module, factor,
-                             options.ivopts)) break;
+            if (!unroll_loop(candidate, *pattern, hir_module, factor, options.ivopts,
+                             reuse_limit && std::has_single_bit(factor))) break;
             const std::array blocks{header, body};
             if (loop_pressure_fits(candidate, hir_module, subtarget, options,
                                    blocks, 0, false)) {
                 function = std::move(candidate);
+                accept_remainder(factor);
                 definitions = value_definition_blocks(function);
                 break;
             }
         }
     }
+    peel_single_iteration_remainders(function, hir_module, remainders);
 }
-
-// A loop whose exit test an exact evaluation of its header recurrences
-// decides, to be replaced by one copy of its body per iteration.
-struct CompletePeel {
-    BlockId header;
-    BlockId preheader;
-    BlockId latch;
-    BlockId exiting;
-    BlockId exit;
-    // The loop's blocks in function order.
-    std::vector<BlockId> blocks;
-    // How often the latch branches back to the header; for a bounded loop,
-    // how often it can.
-    unsigned backedges{};
-    // The exit test reads what the recurrences do not decide: every pass
-    // keeps it, and the last pass leaves.
-    bool bounded{};
-    // A bounded loop's exit that other blocks also reach needs a block of
-    // its own on the exit edge before the loop is peeled.
-    bool dedicate_exit{};
-    std::optional<std::pair<BlockId, BlockId>> early;
-};
 
 bool iteration_integer(const hir::Module& hir_module, hir::TypeId type) {
     return integer_type(hir_module, type) && type_bits(hir_module, type) != 0;
@@ -26235,6 +26291,18 @@ std::pair<unsigned, unsigned> peel_completely(ManagedFunction& function,
     reorder_blocks(function, order);
     eliminate_unreachable_blocks(function);
     return region;
+}
+
+void peel_single_iteration_remainders(
+    ManagedFunction& function, const hir::Module& hir_module,
+    std::span<const CompletePeel> remainders) {
+    if (remainders.empty()) return;
+    PeelLayout layout(function.blocks.size());
+    for (const auto& remainder : remainders) {
+        peel_completely(function, hir_module, remainder, &layout);
+    }
+    reorder_blocks(function, layout.order());
+    eliminate_unreachable_blocks(function);
 }
 
 // insert_edge_block, with the block following `from` in function order.
@@ -29196,8 +29264,13 @@ bool vectorize_reduction_loop(
         if (incoming == value.incoming.end()) continue;
         const auto original_initial = incoming->value;
         ValueId vector_initial = original_initial;
-        if (id == pattern.index) vector_initial = vector_index;
-        else if (id == pattern.reduction) {
+        if (id == pattern.index) {
+            // Reuse the rounded bound for an address-only index. A packed
+            // computation using the index keeps the original tail edge.
+            vector_initial = !needs_alias_guard && narrowed.empty() &&
+                    !required.contains(pattern.index.value)
+                ? vector_limit : vector_index;
+        } else if (id == pattern.reduction) {
             vector_initial = scalar_reduction;
         } else if (const auto found =
                        scalar_affine_values.find(id.value);

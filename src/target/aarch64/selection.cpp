@@ -6616,7 +6616,30 @@ private:
             holds = swapped(holds);
         }
         const auto known = constant_of(right);
-        if (!known) return false;
+        if (!known) {
+            // An unsigned value and its masked version differ exactly when
+            // a cleared bit was set. For a one-element remainder, test that
+            // bit directly, even when the rounded bound is also live.
+            const auto masked = [&](mir::ValueId rounded, mir::ValueId source,
+                                    Condition relation) {
+                if (relation != Condition::Eq && relation != Condition::Ne &&
+                    relation != Condition::Lo && relation != Condition::Hs) {
+                    return false;
+                }
+                if (!binary_is(rounded, mir::BinaryOperation::BitAnd)) return false;
+                const auto [input, mask] = ordered_operands(value(rounded));
+                if (input != source) return false;
+                const auto width = bits_of(input);
+                if (width != 32 && width != 64) return false;
+                const auto kept = constant_of(mask);
+                if (!kept) return false;
+                const auto removed = ~*kept & low_mask(width);
+                return std::has_single_bit(removed) &&
+                    on_bit(input, static_cast<unsigned>(std::countr_zero(removed)),
+                           relation == Condition::Ne || relation == Condition::Lo);
+            };
+            return masked(left, right, holds) || masked(right, left, swapped(holds));
+        }
         const auto bits = bits_of(left);
         const auto k = *known & low_mask(bits);
         const bool equality = holds == Condition::Eq || holds == Condition::Ne;

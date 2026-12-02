@@ -1111,14 +1111,15 @@ bool pair_accesses(machine::Function& function) {
 }
 
 // An add or subtract of an immediate to a base register that an access of
-// the same block uses with an offset, where nothing between touches the
-// base, merges into the access as writeback (-fpeephole2). An add after
+// the same block uses with an offset merges into the access as writeback
+// (-fpeephole2). An add after
 // the access adds after it when its offset is zero (post-indexed) and
 // before it when the offset equals the amount (pre-indexed); an add before
 // the access, when the access then reads the sum at an offset of zero or of
 // minus the amount. Single accesses take amounts of 9 signed bits; pairs, a
 // multiple of a register's width in 7 signed bits. Volatile accesses keep
-// their form, and no data register may be the base.
+// their form, and no data register may be the base. Intervening accesses
+// using the old base can take a displacement from the updated base.
 bool index_updates(machine::Function& function) {
     const Units units(function, true);
     std::unordered_map<unsigned, machine::Block*> by_id;
@@ -1151,64 +1152,79 @@ bool index_updates(machine::Function& function) {
                                                                : -static_cast<std::int64_t>(magnitude);
             const auto base = units(add.uses.front());
             if (!base || units(add.defs.front()) != base) continue;
-            // The access of `at` with the offset it then has from the
-            // base before the add; whether it takes the amount.
-            const auto merge = [&](Instruction& access, bool after) {
+            const auto uses_base = [&](const Instruction& access) -> std::optional<AccessForm> {
                 if (access.kind != machine::InstructionKind::Target || access.has_side_effects ||
                     !access.clobbers.empty()) {
-                    return false;
+                    return std::nullopt;
                 }
                 const auto form = access_form(decode_opcode(access.opcode));
-                if (!form || access.operands.size() != form->first + 2) return false;
+                if (!form || access.operands.size() != form->first + 2) return std::nullopt;
                 const auto* address = std::get_if<machine::RegisterOperand>(&access.operands[form->first]);
                 if (!address || !std::holds_alternative<machine::ImmediateOperand>(access.operands[form->first + 1]) ||
                     units(address->value) != base) {
-                    return false;
+                    return std::nullopt;
                 }
-                const auto read = address->value;
                 // Every data register differs from the base.
                 const auto loads = form->first == 0;
                 for (std::size_t item = 0; item < (form->pair ? 2U : 1U); ++item) {
                     const auto& data = loads ? access.defs[item]
                                              : std::get<machine::RegisterOperand>(access.operands[item]).value;
-                    if (units(data) == base) return false;
+                    if (units(data) == base) return std::nullopt;
                 }
-                const auto bytes = form->pair ? form->bytes / 2U : form->bytes;
-                const bool fits = form->pair ? amount % bytes == 0 && amount / static_cast<std::int64_t>(bytes) >= -64 &&
-                                                   amount / static_cast<std::int64_t>(bytes) <= 63
-                                             : amount >= -256 && amount <= 255;
+                return form;
+            };
+            const auto fits_pair = [](std::int64_t offset, unsigned bytes) {
+                const auto scale = static_cast<std::int64_t>(bytes / 2U);
+                return offset % scale == 0 && offset / scale >= -64 && offset / scale <= 63;
+            };
+            // The offset is relative to the value the base held before the add.
+            const auto merge = [&](Instruction& access, AccessForm form, bool after) {
+                const auto read = std::get<machine::RegisterOperand>(access.operands[form.first]).value;
+                const bool fits = form.pair ? fits_pair(amount, form.bytes)
+                                            : amount >= -256 && amount <= 255;
                 // The offset from the base as it is where the access runs.
-                const auto offset = signed_immediate(access.operands[form->first + 1]) + (after ? 0 : amount);
+                const auto offset = signed_immediate(access.operands[form.first + 1]) + (after ? 0 : amount);
                 if (!fits || (offset != 0 && offset != amount)) return false;
-                access.operands[form->first + 1] =
+                access.operands[form.first + 1] =
                     machine::ImmediateOperand{static_cast<std::uint64_t>(offset), 0, machine::i64, true};
                 access.operands.push_back(
                     machine::ImmediateOperand{static_cast<std::uint64_t>(amount), 0, machine::i64, true});
                 if (!after) {
                     // It reads the base before the add.
-                    std::get<machine::RegisterOperand>(access.operands[form->first]).value = add.uses.front();
                     std::replace(access.uses.begin(), access.uses.end(), read, add.uses.front());
+                    std::get<machine::RegisterOperand>(access.operands[form.first]).value = add.uses.front();
                 }
                 access.defs.push_back(add.defs.front());
                 return true;
             };
             bool found = false;
+            std::vector<std::pair<machine::Operand*, std::int64_t>> rebased;
             const auto search_back = [&](auto& instructions, std::size_t end) {
                 while (end > 0) {
                     auto& access = instructions[--end];
                     if (access.kind == machine::InstructionKind::Call) return false;
                     if (!touches(units, access, *base)) continue;
-                    found = merge(access, true);
-                    return false;
+                    const auto form = uses_base(access);
+                    if (!form) return false;
+                    if ((found = merge(access, *form, true))) return false;
+                    auto& immediate = access.operands[form->first + 1];
+                    const auto offset = signed_immediate(immediate) - amount;
+                    if (!(form->pair ? fits_pair(offset, form->bytes) : reaches(offset, form->bytes)))
+                        return false;
+                    rebased.emplace_back(&immediate, offset);
                 }
                 return true;
             };
             if (search_back(code, index) && previous)
                 search_back(previous->instructions, previous->instructions.size());
+            if (found) {
+                for (const auto& [operand, offset] : rebased)
+                    std::get<machine::ImmediateOperand>(*operand).value = static_cast<std::uint64_t>(offset);
+            }
             for (auto at = index + 1; !found && at < code.size(); ++at) {
                 if (code[at].kind == machine::InstructionKind::Call) break;
                 if (!touches(units, code[at], *base)) continue;
-                found = merge(code[at], false);
+                if (const auto form = uses_base(code[at])) found = merge(code[at], *form, false);
                 break;
             }
             if (!found) continue;
