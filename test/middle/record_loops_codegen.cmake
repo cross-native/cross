@@ -65,7 +65,9 @@ function_body("${OUTPUT}.a64.s" sum12 a64_lanes)
 set(a64_step "\tadd x[0-9]+, x[0-9]+, #36\n")
 if(NOT a64_records MATCHES "${a64_step}" OR
    NOT a64_records MATCHES "\\[x[0-9]+, #24\\]" OR
-   NOT a64_lanes MATCHES "\\[x[0-9]+, #20\\]" OR
+   NOT (a64_lanes MATCHES "\\[x[0-9]+, #20\\]" OR
+        (a64_lanes MATCHES "\\[x[0-9]+\\], #24" AND
+         a64_lanes MATCHES "\\[x[0-9]+, #-4\\]")) OR
    a64_indexed MATCHES "${a64_step}")
     message(FATAL_ERROR
         "an AArch64 record loop did not step a pointer with its members at "
