@@ -22,8 +22,8 @@ def run(command, *, stdin=None, error=None):
         assert result.returncode and error in result.stderr, result.stderr
 
 
-def assemble(source, target, output, *, error=None, fatal_warnings=False):
-    flags = [assembler, "-target", target, "-march=mips32r2", "-mabi=32", "-o", output]
+def assemble(source, target, output, *, error=None, fatal_warnings=False, march="mips32r2"):
+    flags = [assembler, "-target", target, "-march=" + march, "-mabi=32", "-o", output]
     if fatal_warnings:
         flags.append("--fatal-warnings")
     if isinstance(source, Path):
@@ -105,5 +105,9 @@ for endian, target, emulation in (
     assemble(".set mips16\nli $8,1\n", target, obj, error="fits the operands")
     assemble(".set micromips\naddu16 $8,$3,$4\n", target, obj, error="fits the operands")
     assemble(".set micromips\nandi16 $2,$3,5\n", target, obj, error="fits the operands")
+    assemble(".set micromips\n.set insn32\naddu16 $2,$3,$4\n", target, obj, error="insn32 mode")
+    assemble(".set micromips\n.set insn32\njals ext\n", target, obj, error="fits the operands")
+    assemble(".set micromips\nbeqzc $0,target\ntarget: nop\n", target, obj,
+             error="fits the operands", march="mips32r6")
     assemble(".set mips16\n.set noreorder\njal ext\nli.e $2,900\n", target, obj,
              error="extended instruction in a MIPS16 delay slot", fatal_warnings=True)

@@ -3103,8 +3103,14 @@ void MipsTarget::compressed_instruction(Assembler& as, Statement& statement,
             }
         }
     }
-    if (!m16 && options_.insn32) size = 4;
     const auto location = statement.location;
+    if (!m16 && options_.insn32) {
+        if (size == 2) {
+            as.error(location, "16-bit microMIPS instruction is unavailable in insn32 mode");
+            return;
+        }
+        size = 4;
+    }
     const bool r6 = (options_.architecture.isa & isa_r6) != 0;
     if (r6 && (m16 || options_.architecture.isa == isa_mips64r6)) {
         as.error(location, m16 ? "MIPS16e is unavailable on Release 6"
@@ -3185,6 +3191,9 @@ void MipsTarget::compressed_instruction(Assembler& as, Statement& statement,
     const auto encode_register = [](Operand operand, unsigned number) -> std::optional<std::uint32_t> {
         switch (operand.reg) {
         case Register::Gpr: if (number < 32) return number << operand.reg_shift; break;
+        case Register::Nonzero:
+            if (number > 0 && number < 32) return number << operand.reg_shift;
+            break;
         case Register::Unencoded: if (number < 32) return 0; break;
         case Register::MoveSource: {
             constexpr unsigned registers[]{0, 17, 2, 3, 16, 18, 19, 20};
@@ -3222,6 +3231,7 @@ void MipsTarget::compressed_instruction(Assembler& as, Statement& statement,
     const auto match = [&](const CompressedForm& form, std::span<const Parsed> args) -> std::optional<Match> {
         if (form.name != mnemonic || (form.wide && !options_.gp64)) return {};
         if (size && size != form.size) return {};
+        if (!m16 && options_.insn32 && form.slot == Slot::Short) return {};
         if (form.extended && !options_.autoextend && !explicit_extend) return {};
         if (compressed_slot_ == Slot::Long && size == 0 && form.size != 4 && mnemonic == "nop")
             return {};

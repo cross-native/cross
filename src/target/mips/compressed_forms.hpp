@@ -12,7 +12,10 @@ namespace cross::mips {
 
 namespace compressed {
 
-enum class Register : std::uint8_t { None, Gpr, Fpr, Zero, Compact, Store, Stack, Global, Return, Pc, Split, Unencoded, MoveSource };
+enum class Register : std::uint8_t {
+    None, Gpr, Fpr, Zero, Compact, Store, Stack, Global, Return, Pc, Split, Unencoded,
+    MoveSource, Nonzero,
+};
 enum class Field : std::uint8_t {
     None, Unsigned, Signed, WordShift, MicroShift, MicroByte, MicroLi, MicroAnd,
     MicroAdd, MicroStack, Extend15, Extend16, ExtendShift, ExtendShift64, Branch, PcAddress,
@@ -486,8 +489,8 @@ inline constexpr Form micro_r6[] = {
     {"bnezc", 0b101011U << 10, {a, p7}},
     micro_word("bc", 0b100101U << 26, {imm(Field::Branch, 26, 1)}),
     micro_word("balc", 0b101101U << 26, {imm(Field::Branch, 26, 1)}),
-    micro_word("beqzc", 0b100000U << 26, {rt, imm(Field::Branch, 21, 1)}),
-    micro_word("bnezc", 0b101000U << 26, {rt, imm(Field::Branch, 21, 1)}),
+    micro_word("beqzc", 0b100000U << 26, {reg(21, Register::Nonzero), imm(Field::Branch, 21, 1)}),
+    micro_word("bnezc", 0b101000U << 26, {reg(21, Register::Nonzero), imm(Field::Branch, 21, 1)}),
     micro_word("jic", 0b100000U << 26, {rs, s16}),
     micro_word("jialc", 0b101000U << 26, {rs, s16}),
     {"jrc", pool16c | 0b00011, {reg(5)}},
