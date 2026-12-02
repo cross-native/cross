@@ -52,6 +52,18 @@ global u64 elements[32] [[aligned(16)]];
     return result;
 }
 
+global u32 words[64] [[aligned(16)]];
+[[noinline]] global u32 short_stream(in const u32 *p, in u32 count) {
+    u32 result = 0;
+    for (u32 i = 0; i < (count & 15); ++i) result += p[i] * (i + 1);
+    return result;
+}
+[[noinline]] global u32 repeated_stream(in const u32 *p, in u32 count) {
+    u32 result = 0;
+    for (u32 i = 0; i < (count & 63); ++i) result += p[i] * (i + 1);
+    return result;
+}
+
 typedef u16 padded_half [[aligned(16)]];
 typedef u32 padded_word [[aligned(16)]];
 global padded_half spaced_halves[65];
@@ -106,6 +118,16 @@ global i32 test_main() {
         for (uptr j = count; j != 0; --j) total += elements[j - 1];
         if (sum_stream(elements, count) != total) return 12;
         if (mask_only((u32)count) != ((count & 7) == 0 ? ~0u32 : 0x7fffffu32)) return 13;
+    }
+    for (u32 i = 0; i < 64; ++i) words[i] = 7u32 * i + 11u32;
+    for (u32 n = 0; n <= 64; ++n) {
+        u32 small = 0, repeated = 0;
+        for (u32 j = n & 63; j != 0; --j) {
+            const u32 term = words[j - 1] * j;
+            repeated += term;
+            if (j <= (n & 15)) small += term;
+        }
+        if (short_stream(words, n) != small || repeated_stream(words, n) != repeated) return 16;
     }
     for (u32 j = 0; j < 65; ++j) ((volatile padded_word *)spaced_words)[j] = j;
     if (sum_spaced(spaced_words, 37) != 666u32) return 14;

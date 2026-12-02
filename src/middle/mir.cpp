@@ -28143,7 +28143,9 @@ bool vectorize_reduction_loop(
     // writeback. The rounded limit is already available to the scalar tail.
     // A packed index used as data has its own ascending lane recurrence.
     // Only addresses use the scalar induction in the packed loop.
+    // Writeback can carry an address only if another packed group can run.
     const bool pointer_induction = (!pattern.load_bases.empty() || !pattern.stores.empty()) &&
+        !(trip_limit < UInt128{std::uint64_t{2} * vector_step}) &&
         options.ivopts && narrowed.empty() &&
         pattern.affine_values.empty() && address_cost &&
         address_cost(subtarget, element_bits / 8, vector_bits / 8) != 0;
