@@ -14833,6 +14833,17 @@ if(BUILD_TESTING)
         set_tests_properties(cross_register_record_interop_n64_${endian} PROPERTIES
             LABELS "check.runtime;arch.mips;feature.interop;profile.n64;endian.${endian};${register_record_labels}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        add_test(NAME cross_register_record_models_mips_cross_${endian}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${register_record_dir}/record_piece_models.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                    -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                    -DN64_ENDIAN=${endian} -DMIPS64_ABI=default
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/record-models-mips-cross-${endian}
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(cross_register_record_models_mips_cross_${endian} PROPERTIES
+            LABELS "check.runtime;arch.mips;endian.${endian};${register_record_labels}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
         if(endian STREQUAL "big")
             set(x64_endian b)
         else()

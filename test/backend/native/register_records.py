@@ -54,6 +54,10 @@ cases = {
         (f"x64-{endian}", ["-target", f"{target}-unknown-elf", "-march=vr4300", "-mabi=x64"],
          ("x_pair", "x_quad", "x_words", "x_bytes"))
         for endian, target in (("big", "mips"), ("little", "mipsel"))
+    ] + [
+        (f"cross-{endian}", [f"-mprofile={target}-n64"],
+         ("x_pair", "x_quad", "x_words", "x_bytes"))
+        for endian, target in (("big", "mips64"), ("little", "mips64el"))
     ],
 }
 stack_access = {
