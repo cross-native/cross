@@ -83,6 +83,11 @@ for endian, target, emulation in (
         assert struct.unpack_from(endian + "I", sections[".MIPS.abiflags"][1], 12)[0] == ase
         assert sections[".text"][1] == halfwords(endian, *words), sections[".text"][1].hex()
 
+        nop = 0x6500 if mode == "mips16" else 0x0c00
+        assemble(f".text\n.set noreorder\njal packed\nnop\n.set push\n.set {mode}\n"
+                 f"packed: .insn\n.half {nop}\n.set pop\nstandard: nop\n", target, obj)
+        assert elf(obj)[3][".text"][1] == struct.pack(endian + "IIHHI", 0x0c000000, 0, nop, 0, 0)
+
         assemble(fixtures / f"compressed-{mode}.s", target, obj)
         image = directory / (mode + ".elf")
         run([linker, "-m", emulation, "-T", script, boot, obj, "-o", image])

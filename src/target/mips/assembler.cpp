@@ -1675,6 +1675,10 @@ void MipsTarget::append(Assembler& as, std::uint32_t word,
                         const std::optional<PendingFixup>& fixup, const Effects& effects) {
     using namespace effect;
     started_ = true;
+    if (!last_code_mode_.empty()) {
+        if (const auto mode = last_code_mode_.find(as.current_section().value); mode != last_code_mode_.end())
+            mode->second = IsaMode::Standard;
+    }
     if (model_.gnu) {
         gpr_mask_ |= effects.gpr_read | effects.gpr_write;
         cpr_mask_[1] |= effects.fpr_read | effects.fpr_write;
@@ -2876,7 +2880,7 @@ void MipsTarget::switch_mode(Assembler& as, IsaMode mode) {
     flush(as);
     labels_ = std::move(labels);
     if (mode == IsaMode::Standard && (as.section(as.current_section()).flags & elf::shf_execinstr) != 0) {
-        as.emit_alignment(4, std::nullopt, 0);
+        as.emit_alignment(4, std::uint8_t{0}, 0);
         move_labels(as);
     }
     options_.mode = mode;
