@@ -499,6 +499,13 @@ def sve(table):
     predicate_iteration(table)
     scalable_prefetch(table)
     scalable_indices(table)
+    scalable_counts(table)
+    active_elements(table)
+    replicated_signed_loads(table)
+    vector_prefetch(table)
+    scalable_control(table)
+    scalable_data_motion(table)
+    scalable_mac_and_special_float(table)
     floating_complex(table)
 
 
@@ -597,6 +604,11 @@ def sve2(table):
     scalable_crypto(table)
     sve2_arithmetic(table)
     sve2_widening_multiply(table)
+    scalable2_predicated_arithmetic(table)
+    scalable2_shift_immediates(table)
+    scalable2_vector_base(table)
+    scalable2_while(table)
+    scalable2_absolute_difference(table)
     table.add("fmmla", "f64mm", 0x64E0E400, "%0.d,%1.d,%2.d", (Z, Z, Z),
               ((0, 0, 5), (1, 5, 5), (2, 16, 5)))
     table.add("fmmla", "f32mm", 0x64A0E400, "%0.s,%1.s,%2.s", (Z, Z, Z),
@@ -1096,6 +1108,347 @@ def scalable_indices(table):
                   operands, fields)
         table.add("adr", "sve", base, head + "," + mode + " %3]",
                   (*operands, unsigned(2)), (*fields, (3, 10, 2)))
+
+
+def count_patterns(table, name, gate, word, syntax, operands, ties=()):
+    """Encode an optional pattern and a four-bit multiplier minus one."""
+    fields = ((0, 0, 5),)
+    table.add(name, gate, word | (31 << 5), syntax, operands, fields, ties)
+    pattern = len(operands)
+    syntax += f",%{pattern}"
+    operands = (*operands, PATTERN)
+    fields = (*fields, (pattern, 5, 5))
+    table.add(name, gate, word, syntax, operands, fields, ties)
+    multiplier = len(operands)
+    table.add(name, gate, word, syntax + f",mul %{multiplier}",
+              (*operands, Operand("imm", 1, 16, 1, 1)),
+              (*fields, (multiplier, 16, 4)), ties)
+
+
+def scalable_counts(table):
+    # Vector-length count groups share size, pattern and multiplier. Scalar
+    # saturation selects W or X independently of the element size.
+    for size, (element, suffix) in enumerate(zip(VIEWS, "bhwd")):
+        for down, action in enumerate(("inc", "dec")):
+            sized = size << 22
+            if size:
+                count_patterns(table, action + suffix, SVE, 0x0430C000 | sized | (down << 10),
+                               f"%0.{element}", (Z,))
+            for unsigned_result, sign in enumerate("su"):
+                name = sign + "q" + action + suffix
+                selector = (unsigned_result << 10) | (down << 11)
+                scalar = 0x0420F000 | sized | selector
+                count_patterns(table, name, SVE, scalar | (1 << 20), "%0", (X,))
+                if unsigned_result:
+                    count_patterns(table, name, SVE, scalar, "%0", (W,))
+                else:
+                    count_patterns(table, name, SVE, scalar, "%0,%1", (X, W), ((0, 1),))
+                if size:
+                    count_patterns(table, name, SVE, 0x0420C000 | sized | selector,
+                                   f"%0.{element}", (Z,))
+
+    # The predicate population-count class has independent D, U and scalar
+    # register selector bits. Vector forms also accept an untyped predicate.
+    for size, view in enumerate(VIEWS):
+        for down, action in enumerate(("incp", "decp")):
+            for prefix, operation in (("", 4), ("sq", 0), ("uq", 1)):
+                word = 0x25288000 | (size << 22) | (operation << 16) | (down << (17 if prefix else 16))
+                name = prefix + action
+                fields = ((0, 0, 5), (1, 5, 4))
+                scalar = word | (1 << 11)
+                table.add(name, SVE, scalar | ((1 << 10) if prefix else 0), f"%0,%1.{view}", (X, P), fields)
+                if prefix == "uq":
+                    table.add(name, SVE, scalar, f"%0,%1.{view}", (W, P), fields)
+                if prefix == "sq":
+                    table.add(name, SVE, scalar, f"%0,%1.{view},%2",
+                              (X, P, W), fields, ((0, 2),))
+                if size:
+                    for pred in (f"%1.{view}", "%1"):
+                        table.add(name, SVE, word, f"%0.{view},{pred}", (Z, P), fields)
+
+
+def active_elements(table):
+    # LAST and CLAST use the same source and governing-predicate positions.
+    # CLAST's first source is tied to the destination.
+    for size, view in enumerate(VIEWS):
+        sized = size << 22
+        gpr = X if size == 3 else W
+        scalar = register(view)
+        fields = ((0, 0, 5), (1, 10, 3), (2, 5, 5))
+        for variant, letter in enumerate("ab"):
+            after = variant << 16
+            for word, dest in ((0x0520A000, gpr), (0x05228000, scalar)):
+                table.add("last" + letter, SVE, word | sized | after,
+                          f"%0,%1,%2.{view}", (dest, PG, Z), fields)
+            for word, dest, syntax in (
+                (0x0530A000, gpr, "%0"), (0x052A8000, scalar, "%0"), (0x05288000, Z, f"%0.{view}"),
+            ):
+                table.add("clast" + letter, SVE, word | sized | after,
+                          f"{syntax},%1,{syntax},%2.{view}", (dest, PG, Z), fields)
+        for word, source in ((0x05243800, gpr), (0x05343800, scalar)):
+            table.add("insr", SVE, word | sized, f"%0.{view},%1", (Z, source),
+                      ((0, 0, 5), (1, 5, 5)))
+
+
+def replicated_signed_loads(table):
+    # Signed scalar replication uses the complemented memory and result sizes.
+    for memory_size, suffix in enumerate("bhw"):
+        for size in range(memory_size + 1, 4):
+            view = VIEWS[size]
+            word = 0x84400000 | ((3 - memory_size) << 23) | ((7 - size) << 13)
+            fields = ((0, 0, 5), (1, 10, 3), (2, 5, 5))
+            for reg, target in ((Z, f"%0.{view}"), (vector_list(view, 1), "%0")):
+                operands = (reg, PG, SP)
+                head = f"{target},%1/z,[%2"
+                table.add("ld1rs" + suffix, SVE, word, head + "]", operands, fields)
+                table.add("ld1rs" + suffix, SVE, word, head + ",%3]",
+                          (*operands, unsigned(6, 1 << memory_size)), (*fields, (3, 16, 6)))
+
+
+def vector_prefetch(table):
+    prefetch = Operand("prf", 0, 15)
+    fields = ((0, 0, 4), (1, 10, 3), (2, 5, 5))
+    for size, suffix in enumerate("bhwd"):
+        name = "prf" + suffix
+        for view, bits in (("s", 0x84000000), ("d", 0xC4000000)):
+            base = bits | (size << 23) | 0xE000
+            table.add(name, "sve", base, f"%0,%1,[%2.{view}]", (prefetch, PG, Z), fields)
+            table.add(name, "sve", base, f"%0,%1,[%2.{view},%3]",
+                      (prefetch, PG, Z, unsigned(5, 1 << size)), (*fields, (3, 16, 5)))
+            for ext, modifier in enumerate(("uxtw", "sxtw")):
+                word = bits | (1 << 21) | (ext << 22) | (size << 13)
+                syntax = f"%0,%1,[%2,%3.{view},{modifier}"
+                word_fields = (*fields, (3, 16, 5))
+                operands = (prefetch, PG, SP, Z)
+                table.add(name, "sve", word, syntax + (f" #{size}" if size else "") + "]",
+                          operands, word_fields)
+                if not size:
+                    table.add(name, "sve", word, syntax + " %4]",
+                              (*operands, fixed(0)), word_fields)
+        word = 0xC4608000 | (size << 13)
+        shift = f",lsl #{size}" if size else ""
+        table.add(name, "sve", word, "%0,%1,[%2,%3.d" + shift + "]",
+                  (prefetch, PG, SP, Z), (*fields, (3, 16, 5)))
+        if not size:
+            table.add(name, "sve", 0x8400C000, "%0,%1,[%2,%3,lsl %4]",
+                      (prefetch, PG, SP, INDEX, fixed(0)), (*fields, (3, 16, 5)))
+
+
+def scalable_control(table):
+    table.add("setffr", "sve", 0x252C9000)
+    table.add("wrffr", "sve", 0x25289000, "%0.b", (P,), ((0, 5, 4),))
+    table.add("rdffr", "sve", 0x2519F000, "%0.b", (P,), ((0, 0, 4),))
+    for name, flags in (("rdffr", 0), ("rdffrs", 1)):
+        table.add(name, "sve", 0x2518F000 | (flags << 22), "%0.b,%1/z", (P, P),
+                  ((0, 0, 4), (1, 5, 4)))
+
+    for name, word in (("brka", 0x25104000), ("brkb", 0x25904000)):
+        table.add(name, SVE, word | 0x10, "%0.b,%1/m,%2.b", (P, P, P),
+                  ((0, 0, 4), (1, 10, 4), (2, 5, 4)))
+    for mnemonic, bits in (("brkpa", 0), ("brkpb", 1 << 4)):
+        for flags in (False, True):
+            table.add(mnemonic + ("s" if flags else ""), SVE, 0x2500C000 | bits | (flags << 22),
+                      "%0.b,%1/z,%2.b,%3.b", (P, P, P, P),
+                      ((0, 0, 4), (1, 10, 4), (2, 5, 4), (3, 16, 4)))
+    for flags in (False, True):
+        table.add("brkns" if flags else "brkn", SVE, 0x25184000 | (flags << 22),
+                  "%0.b,%1/z,%2.b,%0.b", (P, P, P), ((0, 0, 4), (1, 10, 4), (2, 5, 4)))
+    for name, word in (
+        ("eor", 0x25004200), ("orr", 0x25804000), ("orn", 0x25804010),
+        ("nor", 0x25804200), ("nand", 0x25804210),
+    ):
+        table.add(name + "s", SVE, word | (1 << 22), "%0.b,%1/z,%2.b,%3.b", (P, P, P, P),
+                  ((0, 0, 4), (1, 10, 4), (2, 5, 4), (3, 16, 4)))
+    for name, word, predication in (
+        ("mov", 0x25004000, "z"), ("movs", 0x25404000, "z"),
+        ("mov", 0x25004210, "m"), ("not", 0x25004200, "z"), ("nots", 0x25404200, "z"),
+    ):
+        # MOV uses an AND or SEL with the source repeated. NOT uses EOR
+        # with the governing predicate as the other source.
+        fields = ((0, 0, 4), (1, 10, 4), (2, 5, 4),
+                  (0 if predication == "m" else 1 if name.startswith("not") else 2, 16, 4))
+        table.add(name, SVE, word, f"%0.b,%1/{predication},%2.b", (P, P, P), fields)
+    table.add("sel", SVE, 0x25004210, "%0.b,%1,%2.b,%3.b", (P, P, P, P),
+              ((0, 0, 4), (1, 10, 4), (2, 5, 4), (3, 16, 4)))
+
+
+def scalable_data_motion(table):
+    for size, view in enumerate(VIEWS):
+        sized = size << 22
+        tied = f"%0.{view},%1,%0.{view},%2.{view}"
+        table.add("splice", SVE, 0x052C8000 | sized, tied, (Z, PG, Z),
+                  ((0, 0, 5), (1, 10, 3), (2, 5, 5)))
+        table.add("tbl", SVE, 0x05203000 | sized, f"%0.{view},%1,%2.{view}",
+                  (Z, vector_list(view, 1), Z), ((0, 0, 5), (1, 5, 5), (2, 16, 5)))
+        table.add("mov", SVE, 0x05202000 | (1 << (16 + size)), f"%0.{view},%1",
+                  (Z, register(view)), ((0, 0, 5), (1, 5, 5)))
+        for name, bits, smallest in (
+            ("revb", 0x05248000, 1), ("revh", 0x05258000, 2),
+            ("revw", 0x05268000, 3), ("rbit", 0x05278000, 0),
+        ):
+            if size >= smallest:
+                table.add(name, SVE, bits | sized, f"%0.{view},%1/m,%2.{view}", (Z, PG, Z),
+                          ((0, 0, 5), (1, 10, 3), (2, 5, 5)))
+        if size >= 2:
+            table.add("compact", "sve|sme2p2", 0x05218000 | sized,
+                      f"%0.{view},%1,%2.{view}", (Z, PG, Z),
+                      ((0, 0, 5), (1, 10, 3), (2, 5, 5)))
+    for name in ("dup", "mov"):
+        table.add(name, SVE, 0x05302000, "%0.q,%1.q[%2]", (Z, Z, Operand("lane", 0, 3)),
+                  ((0, 0, 5), (1, 5, 5), (2, 22, 2)))
+    table.add("mov", SVE, 0x05302000, "%0.q,%1", (Z, register("q")),
+              ((0, 0, 5), (1, 5, 5)))
+
+
+def scalable_mac_and_special_float(table):
+    for name, op in (("mla", 2), ("mls", 3), ("mad", 6), ("msb", 7)):
+        for size, view in enumerate(VIEWS):
+            table.add(name, SVE, 0x04000000 | (size << 22) | (op << 13),
+                      f"%0.{view},%1/m,%2.{view},%3.{view}", (Z, PG, Z, Z),
+                      ((0, 0, 5), (1, 10, 3), (2, 16 if op >= 6 else 5, 5),
+                       (3, 5 if op >= 6 else 16, 5)))
+    for size, view in enumerate(VIEWS[1:], 1):
+        sized = size << 22
+        scalar = register(view)
+        table.add("fadda", SVE, 0x65182000 | sized, f"%0,%1,%0,%2.{view}",
+                  (scalar, PG, Z), ((0, 0, 5), (1, 10, 3), (2, 5, 5)))
+        table.add("frecpx", SVE, 0x650CA000 | sized, f"%0.{view},%1/m,%2.{view}",
+                  (Z, PG, Z), ((0, 0, 5), (1, 10, 3), (2, 5, 5)))
+        table.add("fexpa", "sve|ssve-fexpa", 0x0420B800 | sized, f"%0.{view},%1.{view}",
+                  (Z, Z), ((0, 0, 5), (1, 5, 5)))
+        for mnemonic in ("fcpy", "fmov"):
+            table.add(mnemonic, SVE, 0x0510C000 | sized, f"%0.{view},%1/m,%2",
+                      (Z, P, Operand("fp8", 0, 255)), ((0, 0, 5), (1, 16, 4), (2, 5, 8)))
+        table.add("fmov", SVE, 0x05104000 | sized, f"%0.{view},%1/m,%2",
+                  (Z, P, Operand("fpzero", 0, 0)), ((0, 0, 5), (1, 16, 4)))
+    straight_z(table, "ftssel", "sve", 0x0420B000, "hsd")
+
+
+def scalable2_predicated_arithmetic(table):
+    # Predicated integer arithmetic class: the operation occupies bits 20:16.
+    for offset, name in enumerate((
+        "srshl", "urshl", "srshlr", "urshlr", "sqshl", "uqshl", "sqrshl", "uqrshl",
+        "sqshlr", "uqshlr", "sqrshlr", "uqrshlr",
+    ), 2):
+        operation = offset + 2 if offset >= 4 else offset
+        predicated_z(table, name, SVE2, 0x44008000 | (operation << 16))
+    for operation, name in enumerate((
+        "shadd", "uhadd", "shsub", "uhsub", "srhadd", "urhadd", "shsubr", "uhsubr",
+    )):
+        predicated_z(table, name, SVE2, 0x44108000 | (operation << 16))
+    for name, operation in (
+        ("faddp", 0), ("fmaxnmp", 4), ("fminnmp", 5), ("fmaxp", 6), ("fminp", 7),
+    ):
+        predicated_z(table, name, SVE2, 0x64108000 | (operation << 16), "hsd")
+    for size, view in enumerate(VIEWS):
+        for operation, name in enumerate(("sqabs", "sqneg")):
+            table.add(name, SVE2, 0x4408A000 | (operation << 16) | (size << 22),
+                      f"%0.{view},%1/m,%2.{view}", (Z, PG, Z),
+                      ((0, 0, 5), (1, 10, 3), (2, 5, 5)))
+
+
+def shift_immediate(size, shift, *, left):
+    """The tsize field contains a one-hot size above the shift amount."""
+    bits = 8 << size
+    width = 3 + size
+    marker = 1 << (shift + width if width < 5 else 22 + width - 5)
+    value = unsigned(width) if left else Operand("imm", 1, bits, -1, bits)
+    fields = ((shift, min(width, 5), 0),)
+    if width > 5:
+        fields += ((22, width - 5, 5),)
+    return marker, value, fields
+
+
+def scalable2_shift_immediates(table):
+    for size, view in enumerate(VIEWS):
+        for name, operation, left in (
+            ("srshr", 12, False), ("urshr", 13, False), ("sqshl", 6, True),
+            ("uqshl", 7, True), ("sqshlu", 15, True),
+        ):
+            marker, amount, slices = shift_immediate(size, 5, left=left)
+            table.add(name, SVE2, 0x04008000 | (operation << 16) | marker,
+                      f"%0.{view},%1/m,%0.{view},%2", (Z, PG, amount),
+                      ((0, 0, 5), (1, 10, 3), *((2, *field) for field in slices)))
+        for operation, (name, left) in enumerate((
+            ("ssra", False), ("usra", False), ("srsra", False), ("ursra", False),
+            ("sri", False), ("sli", True),
+        )):
+            marker, amount, slices = shift_immediate(size, 16, left=left)
+            table.add(name, SVE2, 0x4500E000 | (operation << 10) | marker,
+                      f"%0.{view},%1.{view},%2", (Z, Z, amount),
+                      ((0, 0, 5), (1, 5, 5), *((2, *field) for field in slices)))
+
+    for size, (narrow, wide) in enumerate(zip(VIEWS, VIEWS[1:])):
+        marker, amount, slices = shift_immediate(size, 16, left=False)
+        for operation, name in enumerate((
+            "sqshrun", "sqrshrun", "sqshrn", "sqrshrn", "uqshrn", "uqrshrn",
+        )):
+            bases = (0x45200000, 0x45200800, 0x45202000, 0x45202800, 0x45203000, 0x45203800)
+            for top, suffix in enumerate("bt"):
+                table.add(name + suffix, SVE2, bases[operation] | marker | (top << 10),
+                          f"%0.{narrow},%1.{wide},%2", (Z, Z, amount),
+                          ((0, 0, 5), (1, 5, 5), *((2, *field) for field in slices)))
+        marker, amount, slices = shift_immediate(size, 16, left=True)
+        for sign, unsigned_form in enumerate("su"):
+            for top, suffix in enumerate("bt"):
+                table.add(unsigned_form + "shll" + suffix, SVE2,
+                          0x4500A000 | marker | (sign << 11) | (top << 10),
+                          f"%0.{wide},%1.{narrow},%2", (Z, Z, amount),
+                          ((0, 0, 5), (1, 5, 5), *((2, *field) for field in slices)))
+
+
+def scalable2_vector_base(table):
+    # Non-temporal vector-base indexing uses the scalar zero register for
+    # omitted offsets, with a distinct opcode for each address element width.
+    for size, suffix in enumerate("bhwd"):
+        for wide, element in enumerate("sd"):
+            if size > wide + 2:
+                continue
+            for store in (False, True):
+                for signed_result in ((False, True) if not store and size < wide + 2 else (False,)):
+                    if store:
+                        base = 0xE4002000 | ((not wide) << 22)
+                    else:
+                        base = 0xC4008000 if wide else 0x84008000
+                        base |= (0x4000 if wide else 0x2000) if not signed_result else 0
+                    base |= size << 23
+                    name = ("stnt1" if store else "ldnt1") + ("s" if signed_result else "") + suffix
+                    predicate = "%1" if store else "%1/z"
+                    fields = ((0, 0, 5), (1, 10, 3), (2, 5, 5))
+                    for operand, target in ((Z, f"%0.{element}"), (vector_list(element, 1), "%0")):
+                        text = f"{target},{predicate},[%2.{element}"
+                        operands = (operand, PG, Z)
+                        table.add(name, SVE2, base | (31 << 16), text + "]", operands, fields)
+                        table.add(name, SVE2, base, text + ",%3]", (*operands, X), (*fields, (3, 16, 5)))
+
+
+def scalable2_while(table):
+    for size, view in enumerate(VIEWS):
+        for op, name in enumerate(("whilege", "whilegt", "whilehs", "whilehi")):
+            condition = ((op >> 1) << 11) | ((op & 1) << 4)
+            for sf, reg in enumerate((W, X)):
+                table.add(name, SVE2, 0x25200000 | (size << 22) | condition | (sf << 12),
+                          f"%0.{view},%1,%2", (P, reg, reg),
+                          ((0, 0, 4), (1, 5, 5), (2, 16, 5)))
+        for operation, name in enumerate(("whilewr", "whilerw")):
+            table.add(name, SVE2, 0x25203000 | (size << 22) | (operation << 4),
+                      f"%0.{view},%1,%2", (P, X, X), ((0, 0, 4), (1, 5, 5), (2, 16, 5)))
+
+
+def scalable2_absolute_difference(table):
+    for unsigned_result, prefix in enumerate("su"):
+        straight_z(table, prefix + "aba", SVE2, 0x4500F800 | (unsigned_result << 10))
+        for esize, wide in enumerate(VIEWS[1:], 1):
+            narrow = VIEWS[esize - 1]
+            for top, suffix in enumerate("bt"):
+                code = (esize << 22) | (unsigned_result << 11) | (top << 10)
+                for stem, base in (("abdl", 0x45003000), ("abal", 0x4500C000)):
+                    table.add(prefix + stem + suffix, SVE2, base | code,
+                              f"%0.{wide},%1.{narrow},%2.{narrow}", (Z, Z, Z),
+                              ((0, 0, 5), (1, 5, 5), (2, 16, 5)))
+            table.add(prefix + "adalp", SVE2, 0x4404A000 | (esize << 22) | (unsigned_result << 16),
+                      f"%0.{wide},%1/m,%2.{narrow}", (Z, PG, Z),
+                      ((0, 0, 5), (1, 10, 3), (2, 5, 5)))
 
 
 def main():
