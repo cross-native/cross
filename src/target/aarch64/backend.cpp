@@ -537,14 +537,8 @@ private:
                 return (unit > 0 && saved.contains(unit - 1U)) || saved.contains(unit + 1U) ? 0U : 1U;
             };
             const auto own = function_preservation(file, subtarget, options, hir_module, entity);
-            std::uint64_t upper_frame = 32;
-            for (const auto& slot : function.function.stack_slots) upper_frame += slot.size + slot.alignment;
-            for (auto mode : function.function.virtual_registers) upper_frame += (mode.bits + 7U) / 8U + 16U;
-            for (auto bits : own.preserved_bits) upper_frame += (bits + 7U) / 8U + 16U;
-            std::uint32_t incoming_offset = 0;
-            for (const auto& incoming : function.incoming_arguments) incoming_offset = std::max(incoming_offset, incoming.second);
-            upper_frame += incoming_offset;
-            if (upper_frame > 4095) file.reserved.insert(frame_scratch);
+            // Lay out the actual spills and saves before excluding IP0.
+            // Only unencodable body accesses need the second allocation.
             std::optional<SelectedFunction> original;
             if (!file.reserved.contains(frame_scratch)) original = function;
             if (hir::fully_custom(hir_module, entity) &&
@@ -562,19 +556,14 @@ private:
             }
             if (!native::allocate_registers(function.function, file, own, policy, local).valid) return;
             local_printer.print(native::MachinePoint::Allocation, function.function);
-            if (!finalize_frame(function, entity, *abi, own, options, local)) return;
-            const auto far = [&](const machine::Instruction& instruction) {
-                return std::find(instruction.clobbers.begin(), instruction.clobbers.end(), gpr(frame_scratch, 64)) != instruction.clobbers.end();
-            };
-            const bool needs_scratch = std::any_of(function.function.blocks.begin(), function.function.blocks.end(), [&](const auto& block) {
-                return std::any_of(block.instructions.begin(), block.instructions.end(), far);
-            });
+            bool needs_scratch = false;
+            if (!finalize_frame(function, entity, *abi, own, options, local, needs_scratch)) return;
             if (needs_scratch && !file.reserved.contains(frame_scratch)) {
                 function = std::move(*original);
                 file.reserved.insert(frame_scratch);
                 if (!native::allocate_registers(function.function, file, own, policy, local).valid) return;
                 local_printer.print(native::MachinePoint::Allocation, function.function);
-                if (!finalize_frame(function, entity, *abi, own, options, local)) return;
+                if (!finalize_frame(function, entity, *abi, own, options, local, needs_scratch)) return;
             }
             interface.private_layout = !entity.dynamic_unread.empty() || returns_cells(entity);
             if (summaries && summarized(entity, options.position_independent)) {

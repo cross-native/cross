@@ -7706,7 +7706,7 @@ if(BUILD_TESTING)
     endforeach()
 
     foreach(ra_repro phi_temp_width_std phi_temp_width phi_temp_reuse phi_temp_reuse_rotation
-                     phi_temp_store_overflow preserved_x16_frame_scratch)
+                     phi_temp_store_overflow preserved_x16_frame_scratch small_frame_x16)
         set(ra_levels O2)
         set(ra_few "")
         if(ra_repro STREQUAL "phi_temp_reuse_rotation")

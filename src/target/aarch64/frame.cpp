@@ -50,7 +50,7 @@ public:
         : selected_(selected), function_(selected.function), entity_(entity), abi_(abi),
           options_(options), diagnostics_(diagnostics), own_(own) {}
 
-    bool run() {
+    bool run(bool& needs_scratch) {
         for (const auto& slot : function_.stack_slots) {
             if (!slot.elided && slot.kind != machine::StackSlotKind::IncomingArgument)
                 alignment_ = std::max(alignment_, slot.alignment);
@@ -224,12 +224,13 @@ public:
         }
         function_.frame.program = std::move(program);
         function_.frame.finalized = true;
-        if (mark_frame_accesses(function_, abi_, options_, diagnostics_) && !function_.frame.elide_incoming_saves && own_.preserved_bits[frame_scratch] &&
+        needs_scratch = mark_frame_accesses(function_, abi_, options_, diagnostics_);
+        if (needs_scratch && !function_.frame.elide_incoming_saves && own_.preserved_bits[frame_scratch] &&
             std::none_of(saves.begin(), saves.end(), [](auto reg) { return reg.id == frame_scratch; })) {
             const auto reg = gpr(frame_scratch, own_.preserved_bits[frame_scratch]);
             (void)save_slot(reg, 0);
             function_.callee_saved_registers.push_back({frame_scratch});
-            return run();
+            return run(needs_scratch);
         }
         return diagnostics_.errors() == 0;
     }
@@ -609,7 +610,8 @@ void shrink_wrap_frame(machine::Function& function, const hir::Function& entity,
 }
 
 bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, const AbiEntry& abi, const native::CallPreservation& own,
-                    const CompilerOptions& options, Diagnostics& diagnostics) {
+                    const CompilerOptions& options, Diagnostics& diagnostics, bool& needs_scratch) {
+    needs_scratch = false;
     if (entity.naked) {
         auto& function = selected.function;
         bool valid = !function.frame.dynamic_stack &&
@@ -637,7 +639,7 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
         program.entry_alignment = program.body_alignment = 16;
         return valid;
     }
-    return FrameLowering(selected, entity, abi, own, options, diagnostics).run();
+    return FrameLowering(selected, entity, abi, own, options, diagnostics).run(needs_scratch);
 }
 
 } // namespace cross::aarch64

@@ -37,8 +37,17 @@ run([a.cc, '-target', 'x86_64-unknown-linux-gnu', '-O1', '-c', out / 'host.x', '
 run([a.host_cxx, here / 'driver.cpp', out / 'host.o', '-o', out / 'host'])
 expected = run([out / 'host'])
 flags = ['-mprofile=fz-few'] if a.few else []
-run([a.cc, '-target', 'aarch64-none-elf', '-fcheck-machine-writes', '--model=' + str(here / 'models.xm'),
-     '-' + a.level, *flags, '-c', source, '-o', out / 'target.o'])
+target = [a.cc, '-target', 'aarch64-none-elf', '-fcheck-machine-writes',
+          '--model=' + str(here / 'models.xm'), '-' + a.level, *flags, source]
+if a.source == 'small_frame_x16.x':
+    assembly = out / 'target.s'
+    run([*target, '-S', '-o', assembly])
+    body = assembly.read_text().split('update:', 1)[1].split('.size update,', 1)[0]
+    if not re.search(r'\b[wx]16\b', body):
+        raise RuntimeError('the small-frame function did not allocate x16')
+    run([a.assembler, '-target', 'aarch64-none-elf', assembly, '-o', out / 'target.o'])
+else:
+    run([*target, '-c', '-o', out / 'target.o'])
 run([a.assembler, '-target', 'aarch64-none-elf', here / 'start.s', '-o', out / 'start.o'])
 objects = [out / 'start.o', out / 'target.o']
 if a.source == 'preserved_x16_frame_scratch.x':

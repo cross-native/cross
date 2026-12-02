@@ -38,10 +38,11 @@ enum class Opcode : std::uint16_t;
 // Lays out the frame of an allocated function and builds its frame
 // program: a frame record (x29, x30) at the top, the registers of its ABI
 // that the body writes, then the spill homes, locals, and the outgoing
-// argument area at sp, 16-byte aligned. Returns false after a diagnostic.
+// argument area at sp, 16-byte aligned. Reports whether a body access uses
+// the frame scratch. Returns false after a diagnostic.
 [[nodiscard]] bool finalize_frame(SelectedFunction& selected, const hir::Function& entity,
                                   const AbiEntry& abi, const native::CallPreservation& own, const CompilerOptions& options,
-                                  Diagnostics& diagnostics);
+                                  Diagnostics& diagnostics, bool& needs_scratch);
 
 // Place the fixed frame and its independently movable save groups after
 // allocation and PHI copy insertion.
