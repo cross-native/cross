@@ -13080,6 +13080,12 @@ if(BUILD_TESTING)
         set_tests_properties(cross_machine_writes_${audit_arch} PROPERTIES
             LABELS "check.compile;arch.${audit_arch};backend.native;feature.register-allocation")
     endforeach()
+    add_test(NAME cross_x86_64_staging_reservation
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/x86-64-staging-reservation
+            -P "${CMAKE_SOURCE_DIR}/test/backend/machine/staging_reservation.cmake")
+    set_tests_properties(cross_x86_64_staging_reservation PROPERTIES
+        LABELS "check.compile;arch.x86_64;backend.native;feature.register-allocation")
     foreach(print_arch mips aarch64 x86_64)
         if(print_arch STREQUAL "mips")
             set(print_labels "isa.vr4300;endian.big")

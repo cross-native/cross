@@ -3467,6 +3467,7 @@ private:
         inst.location = value_.location;
         inst.inline_site = value_.inline_site;
         inst.debug_state = value_.debug_state;
+        inst.abi_copy_endpoints = value_.abi_copy_endpoints;
         return code_.emplace_back(std::move(inst));
     }
 
@@ -6750,13 +6751,17 @@ private:
 
     static machine::Instruction boundary_copy(
         machine::Register target, machine::Register source,
-        const machine::Instruction& boundary) {
+        const machine::Instruction& boundary, bool abi_transport = true) {
         machine::Instruction copy;
         copy.kind = machine::InstructionKind::Copy;
         copy.location = boundary.location;
         copy.inline_site = boundary.inline_site;
         copy.defs = {target};
         copy.uses = {source};
+        if (abi_transport) for (auto reg : {target, source}) {
+            if (reg.kind == machine::RegisterKind::Physical)
+                copy.abi_copy_endpoints.push_back({reg.id});
+        }
         return copy;
     }
 
@@ -15760,7 +15765,7 @@ private:
                     code.push_back(std::move(step));
                 };
                 const auto copy = [&](Reg to, Reg from) {
-                    auto step = boundary_copy(to, from, op);
+                    auto step = boundary_copy(to, from, op, false);
                     step.debug_state = op.debug_state;
                     code.push_back(std::move(step));
                 };
@@ -16279,7 +16284,7 @@ private:
     static machine::Instruction integer_copy(const machine::Instruction& near,
                                               machine::Register to, machine::Register from,
                                               bool prefer_endpoint = false) {
-        auto result = boundary_copy(to, from, near);
+        auto result = boundary_copy(to, from, near, false);
         result.debug_state = near.debug_state;
         if (!prefer_endpoint) {
             result.kind = machine::InstructionKind::Target;
@@ -23579,6 +23584,32 @@ private:
         if (view && view->register_class == RegisterClass::simd) check(view->storage_id);
     }
 
+    void check_staging(unsigned unit) {
+        if (requested_staging_.contains(unit) && emitted_ &&
+            std::ranges::find(emitted_->abi_copy_endpoints, machine::PhysicalRegisterId{unit}) ==
+                emitted_->abi_copy_endpoints.end()) {
+            requested_staging_.erase(unit);
+            const auto* view = canonical_storage_view({unit});
+            const auto name = view->register_class == RegisterClass::simd
+                ? "xmm" + std::to_string(view->encoding_number) : std::string(view->storage_name);
+            diagnostics_.error(emitted_->location, "reserved register '" + name +
+                "' is required by this function's fixed staging");
+        }
+    }
+
+    void check_staging_operands(std::string_view operands) {
+        if (requested_staging_.count() == 0) return;
+        bool quoted = false;
+        for (std::size_t i = 0; i < operands.size(); ++i) {
+            if (operands[i] == '"') quoted = !quoted;
+            if (quoted || operands[i] != '%') continue;
+            const auto start = i + 1;
+            const auto end = operands.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789", start);
+            const auto* view = find_register_view(operands.substr(start, end - start));
+            if (view) check_staging(view->storage_id);
+        }
+    }
+
     void check_writes(std::string_view opcode, std::string_view operands) {
         if (!emitted_) return;
         // The AT&T destination is last, except for instructions with a
@@ -23675,12 +23706,14 @@ private:
             if (known) {
                 if (flags) write("flags");
                 if (!fields.empty()) destination(fields.back());
-            } else {
+            } else if (audit_writes_) {
                 diagnostics_.error(emitted_->location, "x86-64 write audit has no effects for '" +
                     std::string(opcode) + "'");
             }
         }
         actual.each([&](std::size_t unit) {
+            check_staging(static_cast<unsigned>(unit));
+            if (!audit_writes_) return;
             const auto declares = [&](const auto& registers) {
                 return std::ranges::any_of(registers, [&](auto reg) {
                     return register_unit(*active_function_, reg) == unit;
@@ -23706,20 +23739,21 @@ private:
                                    "' does not have");
         }
         if (debug_) debug_->row(output_, pending_location_, pending_site_);
+        check_staging_operands(operands);
         // While a function's 256- or 512-bit registers are live, a legacy SSE
         // instruction merges with their upper halves (and on some cores
         // stalls), so such a function spells its SSE instructions with VEX.
         if (uses_wide_vectors_) {
             if (const auto vex = vex_spelling(opcode, operands)) {
                 verify_preserved_vector_encoding(vex->first, vex->second);
-                if (audit_writes_) check_writes(vex->first, vex->second);
+                if (audit_writes_ || requested_staging_.count()) check_writes(vex->first, vex->second);
                 output_ << '\t' << vex->first << '\t' << vex->second << '\n';
                 if (debug_) debug_->instruction_end(output_);
                 return;
             }
         }
         verify_preserved_vector_encoding(opcode, operands);
-        if (audit_writes_) check_writes(opcode, operands);
+        if (audit_writes_ || requested_staging_.count()) check_writes(opcode, operands);
         output_ << '\t' << opcode;
         if (!operands.empty()) output_ << '\t' << operands;
         output_ << '\n';
@@ -25970,6 +26004,14 @@ private:
 
     void emit_function(machine::Function& function) {
         active_function_ = &function;
+        requested_staging_ = native::DenseSet(flags_storage.value + 1);
+        if (!hir_.function(function.source).naked) {
+            for (const auto name : {"rax", "rcx", "rdx", "r8", "r9", "r10", "r11",
+                                    "xmm0", "xmm1", "xmm2", "xmm3", "xmm4"}) {
+                if (register_reserved(subtarget_.target(), options_, *abi_model(function.abi), name))
+                    requested_staging_.insert(find_register_view(name)->storage_id);
+            }
+        }
         if (audit_writes_) {
             const auto identity = [](std::string_view name) -> std::optional<machine::PhysicalRegisterId> {
                 if (name == "flags") return flags_storage;
@@ -26254,7 +26296,7 @@ private:
     native::DebugInfo* debug_{};
     bool audit_writes_{resolved_bool(options_, "f.check-machine-writes")};
     const machine::Instruction* emitted_{};
-    native::DenseSet audit_reserved_;
+    native::DenseSet audit_reserved_, requested_staging_;
     std::unordered_set<std::string_view> audited_mnemonics_;
     // The stack the function being emitted uses.
     mir::StackUsage stack_usage_;

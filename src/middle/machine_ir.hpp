@@ -434,6 +434,9 @@ struct Instruction {
     // Original value of a scalar spill transfer, independently of its
     // selected stack operand and the register staging the transfer.
     std::optional<VirtualRegisterId> spill_value;
+    // Physical ABI transport of a selected copy, even when that register
+    // would otherwise be reserved from use as an allocator temporary.
+    std::vector<PhysicalRegisterId> abi_copy_endpoints;
     std::vector<Register> call_preserved_views;
     // Virtual registers whose assigned physical storage must survive this
     // call. A volatile allocation is split through its spill home immediately
