@@ -112,6 +112,7 @@ struct Form {
     Layout layout{Layout::None};
     std::uint32_t flags{};
     Tuple tuple{Tuple::None};
+    bool declarative{};
     [[nodiscard]] unsigned operand_count() const {
         unsigned count = 0;
         while (count < operands.size() && operands[count] != Kind::None) ++count;

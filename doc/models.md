@@ -40,7 +40,7 @@ The shipped models are built into `cc` and `cpp`, so no data files need to be
 installed. Their readable sources are `model/common.xm` (the optimization
 presets), `model/x86_64.xm`, `model/mips.xm`,
 `model/mips_instructions.xm` (the MIPS instruction table), `model/aarch64.xm`,
-and `model/aarch64_instructions.xm` (the AArch64 instruction table). These
+`model/aarch64_instructions.xm`, and `model/x86_64_instructions.xm`. These
 options
 load more files:
 
@@ -1305,10 +1305,9 @@ the machine instruction built-in (`$::_NAME`,
 [spec.md](spec.md#machine-instruction-built-ins)) that exposes it. The entries of
 an architecture form its instruction table, which the assembler, the
 built-ins, `cpu` entries, `cc --print-instructions`, and `cc --print-costs`
-share. Architectures whose instructions have one width take entries: MIPS
-and AArch64, whose shipped tables are `model/mips_instructions.xm` and
-`model/aarch64_instructions.xm`. The x86-64 table is built into the
-compiler, and an x86-64 entry is an error.
+share. The shipped MIPS, AArch64, and x86-64 tables are
+`model/mips_instructions.xm`, `model/aarch64_instructions.xm`, and
+`model/x86_64_instructions.xm`.
 
 ```text
 instruction "addu" {
@@ -1324,8 +1323,8 @@ instruction "addu" {
 | --- | --- | --- | --- |
 | `architecture` | text | none | Required. |
 | `mnemonic` | text | the entry name | The assembler spelling: lower-case letters, digits, `.`, and `_`. |
-| `operands` | list | `[]` | The operands in assembler order ([Operands](#operands)). |
-| `encoding` | text | none | The instruction word ([Encodings](#encodings)); required unless the entry is an alias or a macro. |
+| `operands` | list | `[]` | The operands in the order defined by the architecture. |
+| `encoding` | text | none | The instruction word or x86-64 encoding description. Required except on aliases and macros. |
 | `features` | list | `[]` | The form exists on a CPU with any one of these features, or on every CPU of the architecture without any. |
 | `excludes` | list | `[]` | A CPU with any one of these features lacks the form. |
 | `reads`, `writes` | list | `[]` | The operands, registers, and other resources that the form reads and writes ([Effects](#effects)). |
@@ -1346,8 +1345,8 @@ instruction "addu" {
 | `macro` | text | none | A macro of the target's assembler that the form expands to. |
 | `expands`, `otherwise` | list | `[]` | The instructions that the form expands to. |
 
-Entry names are unique per architecture. The forms of a mnemonic are tried
-in table order: a statement assembles as the first form whose operands it
+Entry names are unique per architecture. Declarative encodings of a mnemonic are tried
+in table order among forms of matching operand size: a statement assembles as the first form whose operands it
 has and that the current CPU has, and is an error, naming the ISA level,
 when the CPU has none of the forms whose operands it has. A file loaded
 later can add instructions and forms but cannot replace an entry. The
@@ -1357,6 +1356,9 @@ them with the operands and effects it expects, and an entry of another file
 that adds a form to one of their mnemonics is an error.
 
 ### Operands
+
+The following operand and encoding rules describe fixed-width instructions.
+The x86-64 rules are described [below](#x86-64-instructions).
 
 An operand is `NAME:TYPE`. `NAME:TYPE=DEFAULT` makes the operand, and every
 operand after it, optional; the default is an integer or the name of an
@@ -1480,7 +1482,7 @@ Each form gives a machine instruction built-in, named `$::_` and its
 mnemonic with `_` for each `.`, as `$::_add_s` for `add.s`, or `$::_NAME`
 with `builtin = "NAME"`; an alias gives the forms of the entry that it
 spells under its own mnemonic. The built-in's operands are the form's
-operands in order without its literal registers, which it prints: a
+operands in the order defined by the architecture, omitting literal registers: a
 register operand that the form writes is an output, one that it also reads
 or keeps, or whose value an omitted operand takes as its default, is both,
 and the others are inputs; an immediate operand is a constant in the range
@@ -1506,18 +1508,168 @@ operand, with the combined effects of both fields. The assembler spelling
 repeats that register.
 
 No built-in is given by a macro or an expansion; by a form whose operand
-types cannot be built-in operands; by a `jump` or `branch` without a label
+types cannot be built-in operands; by a fixed-width `jump` or `branch` without a label
 operand, with effects other than reading the registers it compares, or, for
 a `branch`, without a `condition`; by a form for a target whose allocator cannot accept its register-number
 constraints; or by a form with
 `builtin = false`. Built-in lookup omits the names of those forms.
-A branch built-in compares and transfers control to its label. An
+A fixed-width branch built-in compares and transfers control to its label. An
 integer comparison may lower to other branch instructions. A form with
 `fcc-true`, `fcc-false`, `fpr-bit-zero`, `fpr-bit-nonzero`, `overflow`,
 or `no-overflow` uses the encoding of its instruction. Register constraints
 of equivalent branch encodings select the encoding after allocation. Calling a name that no form gives is an
 error that says why, and so is `builtin = "NAME"` on such a form.
 `cc --print-instructions` lists each form's built-in or why it has none.
+
+### x86-64 instructions
+
+x86-64 instruction operands are listed in Intel order, destination first.
+Intel assembler syntax uses that order and AT&T syntax reverses it.
+Built-ins use Intel order in either case. Each operand is a named
+`NAME:TYPE` with no default. The types have these spellings.
+
+| Type | Assembler operand | As a built-in operand |
+| --- | --- | --- |
+| `gpr8`, `gpr16`, `gpr32`, `gpr64` | A general register of that width. | A register of that width. |
+| `xmm`, `ymm`, `zmm`, `k`, `st` | A SIMD, opmask, or x87 stack register. | A register of that class and width. |
+| `al`, `ax`, `eax`, `rax`, `cl`, `dx`, `st0`, `xmm0` | The specified register. | A register operand bound to that physical register. |
+| `mem`, `memN` | A memory operand, of any width or of width `N`, one of 8, 16, 32, 48, 64, 80, 128, 256, and 512 bits. | A memory lvalue of that width, or of any width for `mem`. |
+| `rm8`, `rm16`, `rm32`, `rm64` | A general register or memory of the given width. | Either operand. |
+| `xm8`, `xm16`, `xm32`, `xm64`, `xm128`, `ym256`, `zm512`, `km8`, `km16`, `km32`, `km64` | An XMM, YMM, ZMM, or opmask register, respectively, or memory of the named width. | Either operand. |
+| `i8`, `i16`, `i32`, `i64` | An immediate field of that width. An assembler constant may be written using the corresponding signed or unsigned range. | An unsigned immediate of that width. |
+| `s8`, `s32` | An immediate field sign-extended from that width. For `s8`, a constant can also spell that signed byte as its sign extension to a `size` of 16 or 32 bits. | A signed immediate of that width. |
+| `one`, `three` | The constant 1 or 3, implied by the opcode. | The same constant. |
+| `rel8`, `rel32` | A target of a short or near relative branch. | A label in the same function. |
+| `moffs`, `vsibx`, `vsiby` | An absolute offset, or VEX memory indexed by an XMM or YMM register. | None. |
+| `mm`, `mm-mem32`, `mm-mem64`, `seg`, `control`, `debug`, `es`, `cs`, `ss`, `ds`, `fs`, `gs` | An MMX register, an MMX register or memory of the given width, a segment or system register, or the named segment register. | None. |
+
+A register type can end in `@REGISTER` to bind its physical storage.
+A declarative encoding with such a binding must use a fixed register
+from the table. A register type ending in `*` prints an indirect-register
+operand in AT&T syntax. Replace `mem` with `atomic` to admit an atomic
+lvalue. A memory-only type can end in `@in`, `@out`, or `@inout` to
+give the built-in operand a role independently of the instruction's
+implicit memory effects.
+
+The shipped x86-64 assembler form tables supply encodings for
+`encoding = "native"` entries. Their operand declarations describe
+the built-in interface. These entries also accept `reg64`, `reg128`,
+`reg256`, and `reg512` for registers of the given width regardless of
+class, `s16` for a signed 16-bit immediate, and `REGISTER-TYPE+IMMEDIATE-TYPE`
+for a built-in operand that admits either a register or an immediate.
+A native `patch64(TYPE,...)` operand is a 64-bit immediate field that
+also admits a patch value of the listed 64-bit source types.
+A user entry can use `native` to expose a built-in for a shipped assembler
+mnemonic. User entries can add forms under new built-in names. The compiler
+selects its own shipped instructions and built-ins. A backend cost key can
+use `native` with `builtin = false` and no operands.
+
+A declarative encoding for a new mnemonic has four space-separated fields
+followed by optional modifiers.
+
+```text
+instruction "swapword" {
+    architecture = "x86-64";
+    operands = ["value:gpr64"];
+    encoding = "legacy 0f c8 o w";
+    reads = ["value"];
+    writes = ["value"];
+    latency = 3;
+}
+```
+
+This defines `swapword %r9` (Intel syntax `swapword r9`) as
+`49 0f c9` and makes `$::_swapword(value)` available.
+A declaratively encoded mnemonic is spelled exactly as declared.
+Its encoding can be reused by an `alias` unless it requires the
+`lock` built-in prefix. Assembler matching and encoding use the
+same operand and field rules as the shipped forms.
+
+- **Space** is `legacy`, `vex`, or `evex`. **Map** is `one`, `0f`,
+  `0f38`, or `0f3a`. The `one` map takes legacy encodings. The map
+  supplies legacy escape bytes or the VEX or EVEX map field.
+- **Opcode** is one two-digit hexadecimal byte. Layout `o` adds the
+  register number's low three bits to its opcode, which must end in
+  three zero bits. `modrm=HH` adds a fixed ModRM byte on a legacy
+  layout `none`. An x87 stack register of type `st` adds its index
+  to that byte.
+- **Layout** assigns operands to fields. The remaining operands are
+  immediates in operand order. Their types select the number of
+  little-endian bytes, including fields sign-extended by the hardware.
+
+| Layout | Field assignment in operand order |
+| --- | --- |
+| `none` | No variable register or memory fields. |
+| `o` | Register in the opcode's low bits. An accumulator operand can be present for an exchange form. |
+| `m` | ModRM.r/m, with ModRM.reg set by `digit=0` through `digit=7`. |
+| `rm`, `mr` | ModRM.reg then ModRM.r/m, or the reverse. |
+| `rvm`, `rmv`, `mvr` | ModRM.reg (`r`), VEX or EVEX.vvvv (`v`), and ModRM.r/m (`m`), in the named order. |
+| `vm` | VEX or EVEX.vvvv and ModRM.r/m, with ModRM.reg set by `digit`. |
+| `rvmr` | VEX `rvm` with a fourth register in bits 7:4 of a trailing byte. |
+| `a` | Fixed accumulator and `moffs`, in either order. |
+| `d` | One relative target and a legacy opcode in map `one`. |
+
+The ModRM.r/m field takes a register or an effective address. The
+assembler derives ModRM.mod, SIB scale, index and base, displacement fields,
+and address-size and segment prefixes from the address. RIP-relative
+fixups account for trailing immediate bytes. The assembler derives R
+from ModRM.reg, B from ModRM.r/m, the SIB base or the opcode register, and
+X from the SIB index. For EVEX it also derives the fifth register bits of
+ModRM.reg, a register ModRM.r/m, and vvvv. VEX and EVEX use the inverted
+register fields. When the map is `0f` and W, X, and B are zero, VEX uses
+two bytes unless the statement requests a three-byte prefix. Unused
+extension fields take their default values.
+
+| Encoding modifier | Meaning |
+| --- | --- |
+| `pp=66`, `pp=f2`, `pp=f3` | Mandatory legacy prefix byte or VEX or EVEX prefix field. The default has no mandatory prefix. |
+| `w` | Set REX.W, VEX.W, or EVEX.W. |
+| `operand16`, `operand32` | Emit a legacy operand-size override outside or inside 16-bit code, respectively. |
+| `size=8`, `size=16`, `size=32`, `size=64` | Operand width used by layouts that depend on it, including near branch displacement selection with `d`. |
+| `l256`, `l512` | Set the vector length to 256 or 512 bits. The default length field is zero. VEX takes at most 256 bits. |
+| `mask`, `zero` | Allow an EVEX writemask on the destination, and also allow zeroing with `zero`. |
+| `broadcast16`, `broadcast32`, `broadcast64` | Allow EVEX memory broadcast at the given element width. The count is the memory operand's unbroadcast width divided by the element width. |
+| `rounding`, `sae` | Allow EVEX embedded rounding or suppression of all exceptions. |
+| `tuple=TYPE` | Select EVEX compressed displacement scaling. Types are `full`, `half`, `full-mem`, `scalar`, `fixed`, `tuple2`, `tuple4`, `tuple8`, `half-mem`, `quarter-mem`, `eighth-mem`, `mem128`, and `dup`. |
+| `element8`, `element16`, `element32`, `element64` | Element width for the EVEX tuple. The default is 32 bits unless the broadcast specifies another width. |
+| `lock` | Allow the legacy LOCK prefix on a memory form. |
+| `legacy-mode`, `long-mode` | Restrict a form to 16- and 32-bit code or to 64-bit code. |
+| `address-count` | Key a legacy branch's counter width to the address size. |
+| `att-only`, `intel-only` | Restrict a form to the named assembly syntax. |
+
+Let `L` be the vector length in bytes, 16 by default, and `E` the
+element width in bytes. An EVEX tuple defines the scale of a signed
+one-byte displacement. An offset that is a multiple of the scale and
+whose quotient fits in a signed byte can use the one-byte field.
+Other offsets take the ordinary displacement form.
+
+| Tuple | Displacement scale |
+| --- | --- |
+| omitted | 1 |
+| `full`, `half` | `L` or `L/2`, respectively, and `E` with a broadcast. |
+| `full-mem`, `dup` | `L` |
+| `half-mem`, `quarter-mem`, `eighth-mem` | `L/2`, `L/4`, `L/8`, respectively. |
+| `scalar` | `E` |
+| `fixed` | 8 for `element64`, otherwise 4. |
+| `tuple2`, `tuple4` | 8 or 16, respectively, doubled when W is set. |
+| `tuple8`, `mem128` | 32 or 16, respectively. |
+
+| x86-64 entry property | Meaning |
+| --- | --- |
+| `requires` | List of features that must all be enabled, in addition to one of `features` when that list is nonempty. `excludes` rules out any of the listed features. The assembler uses these properties when matching declarative encodings. |
+| `stack_delta`, `x87_stack_delta` | Signed changes in stack-pointer bytes and in x87 stack depth, respectively. Both default to zero. |
+| `x87_stack_reset` | Boolean. The instruction empties the ordered x87 stack. |
+| `lock` | Boolean. The built-in emits the LOCK prefix. CPU costs for a form with this property use the prefixed mnemonic, such as `lock xaddq`. |
+| `mask`, `zeroing` | Name a `k` operand to print as the destination's mask and optionally set `zeroing = true`. The mask operand is counted by the built-in and omitted from the encoding's operand list. |
+| `broadcast`, `broadcast_count` | Name the memory operand to print with `{1toN}` and specify its count `N`. The built-in takes an element-width lvalue. |
+| `rounding` | The built-in prints `rn-sae`, `rd-sae`, `ru-sae`, `rz-sae`, or `sae` as an EVEX decorator. |
+
+x86-64 control built-ins use the declared instruction, including when
+they branch on flags. A jump or branch built-in takes a single label,
+or, for an indirect jump, a single indirect register operand. Fixed-word
+field expressions, optional operands, operand-number constraints,
+`condition`, delay slots, hazards and macro expansions are for the
+architectures that define them below.
 
 ### MIPS instructions
 

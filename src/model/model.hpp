@@ -3,6 +3,7 @@
 #pragma once
 
 #include "target/target.hpp"
+#include "target/x86_64/model_instruction.hpp"
 #include "model/cpu.hpp"
 
 #include <cstdint>
@@ -251,6 +252,7 @@ struct ModelInstruction {
     std::uint64_t fixed_bits{};
     std::vector<ModelField> fields;
     bool encoded{};
+    std::optional<x86_64::ModelInstructionForm> x86;
     std::vector<std::string> features;
     std::vector<std::string> excludes;
     std::vector<ModelEffect> reads;

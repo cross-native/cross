@@ -140,6 +140,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
              "${CMAKE_CURRENT_SOURCE_DIR}/model/aarch64.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/aarch64_instructions.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/x86_64.xm"
+             "${CMAKE_CURRENT_SOURCE_DIR}/model/x86_64_instructions.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/mips.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/mips_instructions.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/lib/format.x")
@@ -162,6 +163,8 @@ cross_model_text(CROSS_AARCH64_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/aarch64.
 cross_model_text(CROSS_AARCH64_INSTRUCTIONS_MODEL
                  "${CMAKE_CURRENT_SOURCE_DIR}/model/aarch64_instructions.xm")
 cross_model_text(CROSS_X86_64_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/x86_64.xm")
+cross_model_text(CROSS_X86_64_INSTRUCTIONS_MODEL
+                 "${CMAKE_CURRENT_SOURCE_DIR}/model/x86_64_instructions.xm")
 cross_model_text(CROSS_MIPS_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/mips.xm")
 cross_model_text(CROSS_MIPS_INSTRUCTIONS_MODEL
                  "${CMAKE_CURRENT_SOURCE_DIR}/model/mips_instructions.xm")
@@ -199,6 +202,7 @@ add_library(cross_targets
     src/target/x86_64/encodings.cpp
     src/target/x86_64/linker.cpp
     src/target/x86_64/manual_endpoint.cpp
+    src/target/x86_64/model_instruction.cpp
     src/target/x86_64/target.cpp
     src/target/x86_64/vector_encodings.cpp
 )
@@ -8781,6 +8785,14 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/x86_64/assembler/diagnostics.cmake")
     set_tests_properties(cross_x86_64_assembler_diagnostics PROPERTIES
         LABELS "feature.assembler;arch.x86_64;diagnostics")
+    add_test(NAME cross_x86_64_instruction_entries
+        COMMAND "${CMAKE_COMMAND}"
+                -DAS=$<TARGET_FILE:cross_as>
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/x86-64-instruction-entries
+                -P "${CMAKE_SOURCE_DIR}/test/target/x86_64/instruction_entries.cmake")
+    set_tests_properties(cross_x86_64_instruction_entries PROPERTIES
+        LABELS "feature.model;feature.assembler;arch.x86_64;check.compile")
     add_test(NAME cross_x86_64_assembler_tool
         COMMAND "${CMAKE_COMMAND}"
                 -DAS=$<TARGET_FILE:cross_as>

@@ -92,7 +92,9 @@ constexpr std::string_view instruction_properties[] = {
     "architecture", "mnemonic", "operands", "encoding", "features", "excludes",
     "reads", "writes", "keeps", "distinct", "hazards", "control", "condition", "delay_slot",
     "likely", "privileged", "volatile", "hazard_uses", "hazard_writes", "latency",
-    "issue", "builtin", "alias", "macro", "expands", "otherwise", "constraints", "operation"};
+    "issue", "builtin", "alias", "macro", "expands", "otherwise", "constraints", "operation",
+    "requires", "lock", "stack_delta", "x87_stack_delta", "x87_stack_reset",
+    "mask", "zeroing", "broadcast", "broadcast_count", "rounding"};
 
 // The comparisons of `condition`, by InstructionBranchCondition.
 constexpr std::pair<std::string_view, InstructionBranchCondition> branch_conditions[] = {
@@ -219,6 +221,141 @@ public:
     InstructionMaker(EntryReader& reader, const TargetInfo& target, ModelInstruction& entry)
         : reader_(reader), target_(target), model_(*target.instruction_model),
           entry_(entry) {}
+
+    bool x86_operands() {
+        const auto line = reader_.line("operands");
+        for (const auto& item : reader_.list("operands")) {
+            const auto colon = item.find(':');
+            const auto name = item.substr(0, colon);
+            if (colon == item.npos || !identifier(name) || find_operand(name)) {
+                return fail(line, "expected a unique x86 operand name and type in '" + item + "'");
+            }
+            const auto type_name = item.substr(colon + 1);
+            auto type = x86_64::model_operand(target_, type_name);
+            if (!type) return fail(line, "unknown x86-64 operand type '" + type_name + "'");
+            const auto& field = type->field;
+            ModelOperand operand;
+            operand.spelling = item;
+            operand.name = name;
+            operand.type_name = type_name;
+            operand.type.kind = field.allow_register ? OperandKind::Register
+                : field.allow_memory ? OperandKind::Memory : field.allow_label ? OperandKind::Label
+                : field.allow_immediate ? OperandKind::Immediate : OperandKind::Expression;
+            operand.type.register_class = field.register_class;
+            operand.type.exposable = operand.type.kind != OperandKind::Expression;
+            entry_.operands.push_back(std::move(operand));
+            entry_.x86->operands.push_back(std::move(*type));
+        }
+        return !reader_.failed();
+    }
+
+    bool x86_encoding() {
+        namespace enc = x86_64::encoding;
+        auto& x86 = *entry_.x86;
+        const auto encoding = reader_.text("encoding");
+        if (!encoding) return false;
+
+        const auto signed_property = [&](std::string_view property, int limit) {
+            const auto* value = reader_.find(property);
+            if (!value) return 0;
+            if (value->value.kind != ModelValue::Kind::Integer ||
+                value->value.integer > static_cast<unsigned>(limit)) {
+                fail(value->line, "'" + std::string(property) + "' is out of range");
+                return 0;
+            }
+            const auto magnitude = static_cast<int>(value->value.integer);
+            return value->value.negative ? -magnitude : magnitude;
+        };
+        const auto operand_property = [&](std::string_view property, auto takes) -> std::optional<unsigned> {
+            const auto name = reader_.text(property);
+            if (!name) return std::nullopt;
+            const auto* operand = find_operand(*name);
+            if (operand) {
+                const auto index = static_cast<unsigned>(operand - entry_.operands.data());
+                if (takes(x86.operands[index].field)) return index;
+            }
+            fail(reader_.line(property), "'" + std::string(property) + "' names an unsuitable operand '" +
+                                           *name + "'");
+            return std::nullopt;
+        };
+
+        if (!features("requires", x86.requires_features)) return false;
+        if (reader_.boolean("lock")) x86.locked_mnemonic = "lock " + entry_.mnemonic;
+        x86.stack_delta = signed_property("stack_delta", 65535);
+        x86.x87_stack_delta = signed_property("x87_stack_delta", 8);
+        x86.x87_stack_reset = reader_.boolean("x87_stack_reset");
+        x86.mask = operand_property("mask", [](const auto& field) { return field.register_class == "mask"; });
+        x86.zeroing = reader_.boolean("zeroing");
+        if (x86.mask == 0 || (x86.zeroing && !x86.mask))
+            return fail(reader_.line(x86.mask == 0 ? "mask" : "zeroing"),
+                        "EVEX masking needs a mask operand separate from its destination");
+        x86.broadcast = operand_property("broadcast", [](const auto& field) { return field.allow_memory; });
+        x86.broadcast_count = reader_.integer("broadcast_count", 2, 64).value_or(0);
+        if (x86.broadcast.has_value() != (x86.broadcast_count != 0) ||
+            (x86.broadcast_count != 0 && !std::has_single_bit(x86.broadcast_count)))
+            return fail(reader_.line("broadcast_count"),
+                        "a broadcast needs a memory operand and a power-of-two count");
+        if (const auto rounding = reader_.text("rounding")) {
+            for (const std::string_view mode : {"{rn-sae}", "{rd-sae}", "{ru-sae}", "{rz-sae}", "{sae}"}) {
+                if (*rounding == mode.substr(1, mode.size() - 2)) x86.rounding = mode;
+            }
+            if (x86.rounding.empty()) return fail(reader_.line("rounding"), "unknown EVEX rounding mode");
+        }
+        if (reader_.failed()) return false;
+        if (*encoding == "native") {
+            const auto* builtin = reader_.find("builtin");
+            const bool selected_cost = entry_.operands.empty() && builtin &&
+                builtin->value.kind == ModelValue::Kind::Boolean && !builtin->value.boolean &&
+                std::ranges::find(model_.selected, entry_.mnemonic, &SelectedInstruction::mnemonic) !=
+                    model_.selected.end();
+            if (!selected_cost && !x86_64::has_assembler_mnemonic(entry_.mnemonic))
+                return fail(reader_.line("encoding"), "'native' needs a shipped x86 assembler mnemonic");
+            entry_.encoded = true;
+            return true;
+        }
+        if (x86_64::has_assembler_mnemonic(entry_.mnemonic))
+            return fail(reader_.line("encoding"), "x86 assembler mnemonic '" + entry_.mnemonic +
+                                                 "' already has shipped encodings");
+        enc::Form form;
+        unsigned count = 0;
+        for (unsigned index = 0; index < x86.operands.size(); ++index) {
+            if (index == x86.mask) continue;
+            const auto kind = x86.operands[index].kind;
+            if (kind == enc::Kind::None || count == form.operands.size())
+                return fail(reader_.line("operands"), "x86 encoding needs up to four encodable operands");
+            form.operands[count++] = kind;
+        }
+        const auto line = reader_.line("encoding");
+        if (const auto problem = x86_64::model_encoding(*encoding, form)) return fail(line, *problem);
+        if ((!x86.locked_mnemonic.empty() && !(form.flags & enc::flag::lock_ok)) ||
+            (x86.mask && !(form.flags & enc::flag::mask)) ||
+            (x86.zeroing && !(form.flags & enc::flag::zero)) ||
+            (x86.broadcast && !(form.flags & (enc::flag::broadcast16 | enc::flag::broadcast32 |
+                                              enc::flag::broadcast64))) ||
+            (!x86.rounding.empty() && !(form.flags & enc::flag::rounding) &&
+             !(x86.rounding == "{sae}" && (form.flags & enc::flag::sae))))
+            return fail(line, "the x86 encoding does not support a built-in decoration");
+        if (!x86.locked_mnemonic.empty() &&
+            std::ranges::none_of(x86.operands, [](const auto& operand) {
+                return operand.field.allow_memory && !operand.field.allow_register;
+            }))
+            return fail(reader_.line("lock"), "a locked built-in needs a memory-only operand");
+        if (x86.zeroing && !x86.operands.front().field.allow_register)
+            return fail(reader_.line("zeroing"), "EVEX zeroing needs a register destination");
+        if (std::ranges::any_of(x86.operands, [](const auto& operand) { return operand.field.patchable; }))
+            return fail(reader_.line("operands"), "patchable x86 operands need a native encoding");
+        if (x86.broadcast) {
+            const auto element = (form.flags & enc::flag::broadcast16) ? 16U
+                               : (form.flags & enc::flag::broadcast32) ? 32U : 64U;
+            auto& field = x86.operands[*x86.broadcast].field;
+            if (field.allow_register || field.memory_bits != element * x86.broadcast_count)
+                return fail(reader_.line("broadcast"), "the broadcast must give the encoded memory width");
+            field.memory_bits = element;
+        }
+        x86.encoding = form;
+        entry_.encoded = true;
+        return true;
+    }
 
     bool operands() {
         const auto line = reader_.line("operands");
@@ -1000,6 +1137,8 @@ InstructionOperandRole operand_role(const ModelInstruction& entry, unsigned inde
     bool read = false;
     bool written = false;
     if (entry.operands[index].type.kind == OperandKind::Memory) {
+        if (entry.x86 && entry.x86->operands[index].memory_role)
+            return *entry.x86->operands[index].memory_role;
         read = names_resource(entry.reads, "memory");
         written = names_resource(entry.writes, "memory");
     } else {
@@ -1019,6 +1158,25 @@ InstructionOperandRole operand_role(const ModelInstruction& entry, unsigned inde
 // Why an encoded entry gives no built-in form, completing "has no built-in
 // form: "; empty when it gives forms.
 std::string builtin_unavailability(const TargetInfo& target, const ModelInstruction& entry) {
+    if (entry.x86) {
+        for (const auto& operand : entry.operands) {
+            if (!operand.type.exposable)
+                return "its operand '" + operand.spelling + "' cannot be a built-in operand";
+        }
+        using C = InstructionControlEffect;
+        const auto& fields = entry.x86->operands;
+        const bool label = std::ranges::any_of(fields, [](const auto& f) { return f.field.allow_label; });
+        const bool branch = entry.control == C::ConditionalBranch || entry.control == C::UnconditionalBranch;
+        if ((label || branch) && !(branch && fields.size() == 1 &&
+            (label || (entry.control == C::UnconditionalBranch && fields[0].field.assembly_indirect))))
+            return "its built-in control transfer needs one label or indirect jump operand";
+        for (const auto& effect : entry.writes) {
+            if (effect.kind == ModelEffect::Kind::Operand &&
+                entry.operands[effect.operand].type.kind == OperandKind::Memory)
+                return "it writes the base of a memory operand";
+        }
+        return {};
+    }
     const bool transfers = entry.control == InstructionControlEffect::UnconditionalBranch ||
                            entry.control == InstructionControlEffect::ConditionalBranch;
     for (const auto& effect : entry.writes) {
@@ -1139,7 +1297,10 @@ void add_builtin_forms(const TargetInfo& target, std::string_view name,
             for (auto count = required; count <= entry.operands.size(); ++count) {
                 InstructionEntry form;
                 form.name = name;
-                form.assembly_mnemonic = entry.mnemonic;
+                form.assembly_mnemonic = entry.x86
+                    ? (entry.x86->locked_mnemonic.empty() ? table.entries[index].mnemonic
+                                                         : entry.x86->locked_mnemonic)
+                    : entry.mnemonic;
                 std::vector<std::string_view> required_features;
                 std::vector<std::string_view> forbidden(entry.excludes.begin(),
                                                         entry.excludes.end());
@@ -1164,6 +1325,13 @@ void add_builtin_forms(const TargetInfo& target, std::string_view name,
                         continue;
                     }
                     InstructionOperandEntry field;
+                    if (entry.x86) {
+                        field = entry.x86->operands[slot].field;
+                        field.role = operand_role(entry, static_cast<unsigned>(slot), count);
+                        positions[slot] = static_cast<unsigned>(form.operands.size());
+                        form.operands.push_back(std::move(field));
+                        continue;
+                    }
                     field.role = operand_role(entry, static_cast<unsigned>(slot), count);
                     switch (type.kind) {
                     case OperandKind::Register: {
@@ -1252,6 +1420,18 @@ void add_builtin_forms(const TargetInfo& target, std::string_view name,
                     unique.erase(unique.begin());
                 }
                 form.required_features = std::move(unique);
+                if (entry.x86) {
+                    const auto& x86 = *entry.x86;
+                    form.required_features.assign(x86.requires_features.begin(), x86.requires_features.end());
+                    form.stack_delta = x86.stack_delta;
+                    form.ordered_stack_delta = x86.x87_stack_delta;
+                    form.ordered_stack_reset = x86.x87_stack_reset;
+                    form.assembly_mask_operand = x86.mask;
+                    form.assembly_zeroing = x86.zeroing;
+                    form.assembly_broadcast_operand = x86.broadcast;
+                    form.assembly_broadcast_count = x86.broadcast_count;
+                    form.assembly_operand_prefix = x86.rounding;
+                }
                 std::vector<std::string_view> excluded;
                 for (const auto feature : forbidden) {
                     if (std::find(excluded.begin(), excluded.end(), feature) == excluded.end()) {
@@ -1333,7 +1513,9 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
                             entries[index].name + "'");
         }
     }
+    const bool x86 = target.architecture == "x86-64";
     for (auto& entry : entries) {
+        if (entry.x86 && entry.x86->encoding) entry.x86->encoding->mnemonic = entry.mnemonic;
         if (!entry.is_alias()) continue;
         const auto found = names.find(entry.alias);
         if (found == names.end()) {
@@ -1343,6 +1525,12 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
         }
         if (entries[found->second].is_alias()) {
             return fail(entry.position("alias"), "alias of alias '" + entry.alias + "'");
+        }
+        if (x86 && (!entries[found->second].x86->encoding ||
+                    !entries[found->second].x86->locked_mnemonic.empty() ||
+                    x86_64::has_assembler_mnemonic(entry.mnemonic))) {
+            return fail(entry.position("alias"),
+                        "an x86 alias needs a model encoding without a lock prefix and a new mnemonic");
         }
         entry.alias_entry = found->second;
     }
@@ -1383,6 +1571,9 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
             const auto& second_form = spelled_entry(table, second);
             for (std::size_t earlier = 0; earlier < later; ++earlier) {
                 const auto& first_form = spelled_entry(table, entries[indices[earlier]]);
+                // Native entries describe built-in signatures. The assembler
+                // gets their matching order from its shipped form tables.
+                if (x86 && (!first_form.x86->encoding || !second_form.x86->encoding)) continue;
                 const auto types = [](const ModelInstruction& form) {
                     std::vector<std::string> result;
                     for (const auto& operand : form.operands) result.push_back(operand.type_name);
@@ -1402,6 +1593,9 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
                     return sorted(result);
                 };
                 if (types(first_form) == types(second_form) &&
+                    (!x86 || (first_form.x86->requires_features == second_form.x86->requires_features &&
+                              first_form.x86->encoding->flags == second_form.x86->encoding->flags &&
+                              first_form.x86->mask == second_form.x86->mask)) &&
                     sorted(first_form.features) == sorted(second_form.features) &&
                     sorted(first_form.excludes) == sorted(second_form.excludes) &&
                     constraints(first_form) == constraints(second_form)) {
@@ -1417,6 +1611,10 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
     // expects them.
     for (const auto& selected : model.selected) {
         const auto found = table.forms.find(selected.mnemonic);
+        if (found == table.forms.end() && selected.forms.empty()) {
+            return fail(std::string(target.architecture), "missing selected instruction '" +
+                        std::string(selected.mnemonic) + "'");
+        }
         if (found != table.forms.end()) {
             for (const auto index : found->second) {
                 if (!entries[index].shipped) {
@@ -1482,11 +1680,15 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
         }
     }
     // The costs of a mnemonic come from its first form.
+    const auto cost_name = [](const ModelInstruction& entry) -> std::string_view {
+        if (entry.x86 && !entry.x86->locked_mnemonic.empty()) return entry.x86->locked_mnemonic;
+        return entry.mnemonic;
+    };
     std::unordered_map<std::string_view, std::size_t> first_form;
     for (std::size_t index = 0; index < entries.size(); ++index) {
         const auto& entry = entries[index];
         if (entry.is_alias()) continue;
-        const auto [found, inserted] = first_form.emplace(entry.mnemonic, index);
+        const auto [found, inserted] = first_form.emplace(cost_name(entry), index);
         if (!inserted && (entry.latency || entry.issue)) {
             return fail(entry.position(entry.latency ? "latency" : "issue"),
                         "instruction '" + entry.name + "' states costs, which '" + entry.mnemonic +
@@ -1497,20 +1699,20 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
     const auto add_cost = [&](std::string_view mnemonic) {
         const auto& entry = entries[first_form.at(mnemonic)];
         const InstructionCostId id{static_cast<std::uint16_t>(table.costs.size())};
-        table.costs.push_back({entry.mnemonic, entry.latency.value_or(1), entry.issue.value_or(1)});
-        costs.emplace(entry.mnemonic, id);
+        table.costs.push_back({mnemonic, entry.latency.value_or(1), entry.issue.value_or(1)});
+        costs.emplace(mnemonic, id);
     };
     for (const auto& selected : model.selected) add_cost(selected.mnemonic);
     for (const auto& entry : entries) {
-        if (entry.is_alias() || costs.contains(entry.mnemonic)) continue;
-        add_cost(entry.mnemonic);
+        if (entry.is_alias() || costs.contains(cost_name(entry))) continue;
+        add_cost(cost_name(entry));
     }
     if (table.costs.size() > std::numeric_limits<std::uint16_t>::max()) {
         return fail(entries.back().position(), "too many instructions");
     }
     std::unordered_set<std::string_view> listed;
     for (const auto& entry : entries) {
-        if (!entry.is_alias() && listed.insert(entry.mnemonic).second) {
+        if (!x86 && !entry.is_alias() && listed.insert(entry.mnemonic).second) {
             table.cost_listing.push_back(costs.at(entry.mnemonic));
         }
     }
@@ -1534,7 +1736,7 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
             entry.unexposed = "has no built-in form: " + reason;
             continue;
         }
-        add_builtin_forms(target, entry.builtin, form, costs.at(form.mnemonic), index, table);
+        add_builtin_forms(target, entry.builtin, form, costs.at(cost_name(form)), index, table);
     }
     // Forms of one built-in that take the same operands under the same
     // features would be ambiguous.
@@ -1542,7 +1744,7 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
     for (std::size_t index = 0; index < table.builtins.size(); ++index) {
         by_name[table.builtins[index].name].push_back(index);
     }
-    const auto same_forms = [](const InstructionEntry& a, const InstructionEntry& b) {
+    const auto same_forms = [x86](const InstructionEntry& a, const InstructionEntry& b) {
         if (a.feature != b.feature || a.required_features != b.required_features ||
             a.forbidden_features != b.forbidden_features ||
             a.operands.size() != b.operands.size() ||
@@ -1552,6 +1754,11 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
         for (std::size_t slot = 0; slot < a.operands.size(); ++slot) {
             const auto& x = a.operands[slot];
             const auto& y = b.operands[slot];
+            if (x86 && (x.register_bits != y.register_bits || x.register_storage != y.register_storage ||
+                        x.immediate_bits != y.immediate_bits || x.immediate_signed != y.immediate_signed ||
+                        x.allow_atomic_memory != y.allow_atomic_memory)) {
+                return false;
+            }
             if (x.allow_register != y.allow_register || x.allow_immediate != y.allow_immediate ||
                 x.allow_memory != y.allow_memory || x.allow_label != y.allow_label ||
                 x.register_class != y.register_class || x.value_bits != y.value_bits ||
@@ -1584,6 +1791,12 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
             for (std::size_t earlier = 0; earlier < later; ++earlier) {
                 const auto& first = table.builtins[indices[earlier]];
                 const auto& second = table.builtins[indices[later]];
+                if (x86 && entries[table.builtin_entries[indices[earlier]]].shipped !=
+                           entries[table.builtin_entries[indices[later]]].shipped) {
+                    const auto& entry = entries[table.builtin_entries[indices[later]]];
+                    return fail(entry.position("builtin"), "instruction '" + entry.name +
+                                "' adds a form to shipped built-in '" + std::string(name) + "'");
+                }
                 if (redundant[indices[earlier]] || !same_forms(first, second)) continue;
                 if (same_branch(first, second)) {
                     redundant[indices[later]] = true;
@@ -1689,6 +1902,28 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
         return std::nullopt;
     }
     entry.architecture = *architecture;
+    if (entry.architecture == "x86-64") {
+        entry.x86.emplace();
+        for (const auto property : {"condition", "delay_slot", "likely", "hazards", "hazard_uses",
+                                    "hazard_writes", "distinct", "constraints", "macro",
+                                    "expands", "otherwise"}) {
+            if (reader.find(property)) {
+                reader.fail(reader.line(property), "'" + std::string(property) +
+                                                    "' is unavailable for x86-64 instruction entries");
+                return std::nullopt;
+            }
+        }
+    } else {
+        for (const auto property : {"requires", "lock", "stack_delta", "x87_stack_delta",
+                                    "x87_stack_reset", "mask", "zeroing", "broadcast",
+                                    "broadcast_count", "rounding"}) {
+            if (reader.find(property)) {
+                reader.fail(reader.line(property), "'" + std::string(property) +
+                                                    "' is only for x86-64 instruction entries");
+                return std::nullopt;
+            }
+        }
+    }
     entry.mnemonic = reader.text("mnemonic").value_or(entry.name);
     if (entry.mnemonic.empty() ||
         !std::all_of(entry.mnemonic.begin(), entry.mnemonic.end(), [](char c) {
@@ -1711,7 +1946,7 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
         return entry;
     }
     InstructionMaker maker(reader, *target, entry);
-    if (!maker.operands()) return std::nullopt;
+    if (entry.x86 ? !maker.x86_operands() : !maker.operands()) return std::nullopt;
     const auto& model = *target->instruction_model;
     const bool expansion = reader.find("expands") || reader.find("otherwise");
     if (const auto macro = reader.text("macro")) {
@@ -1779,9 +2014,9 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
             reader.fail(line, "missing required model property 'encoding'");
             return std::nullopt;
         }
-        if (!maker.encoding()) return std::nullopt;
+        if (entry.x86 ? !maker.x86_encoding() : !maker.encoding()) return std::nullopt;
         for (const auto& operand : entry.operands) {
-            if (operand.type.kind == OperandKind::Expression) {
+            if (!entry.x86 && operand.type.kind == OperandKind::Expression) {
                 reader.fail(reader.line("operands"),
                             "operand '" + operand.name + "' of type '" + operand.type_name +
                                 "' is only for macros");

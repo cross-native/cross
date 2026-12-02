@@ -1019,8 +1019,7 @@ struct SelectedInstruction {
     std::vector<std::string_view> forms;
 };
 
-// The facts by which models give a target whose instructions have one
-// width its instruction table.
+// The facts by which models give a target its instruction table.
 struct InstructionModel {
     unsigned instruction_bits{};
     std::optional<OperandType> (*operand_type)(std::string_view name){};
@@ -1165,11 +1164,6 @@ std::optional<UInt128> rebase_constant_pointer(UInt128 value, unsigned address_b
 std::optional<std::uint32_t> join_model_address_spaces(std::uint32_t left, std::uint32_t right);
 const AddressSpaceEntry* find_address_space(const TargetInfo& target,
                                             std::uint32_t number);
-// Sets a target's instruction table to `declared`, then the registry
-// mnemonics it does not already name at latency and issue 1, and maps each
-// registry form to its instruction.
-void set_instruction_costs(TargetInfo& target,
-                           std::vector<InstructionCostEntry> declared);
 std::optional<InstructionCostId> find_instruction_cost(
     const TargetInfo& target, std::string_view name);
 // Source pointer types require an explicitly registered native representation.

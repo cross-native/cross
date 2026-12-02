@@ -404,21 +404,6 @@ const AddressSpaceEntry* find_address_space(const TargetInfo& target,
     return model_address_space(number);
 }
 
-void set_instruction_costs(TargetInfo& target,
-                           std::vector<InstructionCostEntry> declared) {
-    target.instruction_costs = std::move(declared);
-    target.form_instructions.clear();
-    for (const auto& form : target.instructions) {
-        auto instruction = find_instruction_cost(target, form.assembly_mnemonic);
-        if (!instruction) {
-            instruction = InstructionCostId{
-                static_cast<std::uint16_t>(target.instruction_costs.size())};
-            target.instruction_costs.push_back({form.assembly_mnemonic});
-        }
-        target.form_instructions.push_back(*instruction);
-    }
-}
-
 std::optional<InstructionCostId> find_instruction_cost(
     const TargetInfo& target, std::string_view name) {
     for (std::size_t index = 0; index < target.instruction_costs.size();

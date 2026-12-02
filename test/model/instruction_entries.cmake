@@ -320,7 +320,7 @@ instruction "frob" {
     constraints = ["target <= 3"];
 }
 ]=])
-expect_rejected(architecture 2 "architecture 'x86-64' takes no instruction entries" [=[
+expect_rejected(x86-encoding 1 "missing required model property 'encoding'" [=[
 instruction "frob" {
     architecture = "x86-64";
 }

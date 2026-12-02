@@ -3,6 +3,7 @@
 #include "target/x86_64/assembler.hpp"
 
 #include "assembler/assembler.hpp"
+#include "model/model.hpp"
 #include "target/subtarget.hpp"
 #include "target/target.hpp"
 #include "target/x86_64/elf.hpp"
@@ -263,7 +264,9 @@ struct Model {
 
 class X86Target final : public assembler::Target {
 public:
-    explicit X86Target(Model model) : model_(model) {}
+    X86Target(Model model, const Subtarget& subtarget)
+        : model_(model), subtarget_(subtarget),
+          instructions_(model_registry().instruction_table(subtarget.target().architecture)) {}
 
     [[nodiscard]] assembler::ObjectInfo object() const override {
         assembler::ObjectInfo info;
@@ -380,6 +383,8 @@ private:
     assembler::SectionId unwind_section(Assembler& as, bool pdata, assembler::SectionId text);
 
     Model model_;
+    const Subtarget& subtarget_;
+    const InstructionTable* instructions_;
     std::uint8_t mode_{64};
     bool intel_syntax_{};
     bool register_prefix_{true};
@@ -846,6 +851,68 @@ constexpr PredicateName integer_predicates[] = {
     {"eq", 0}, {"lt", 1}, {"le", 2}, {"false", 3}, {"neq", 4}, {"nlt", 5}, {"nle", 6}, {"true", 7},
 };
 
+std::optional<std::pair<std::string_view, int>> pclmul_alias(std::string_view mnemonic) {
+    const bool vector = mnemonic.starts_with("vpclmul");
+    if (vector || mnemonic.starts_with("pclmul")) {
+        const auto suffix = mnemonic.substr(vector ? 7 : 6);
+        for (const auto& [name, selector] : {std::pair{"lqlqdq", 0}, {"hqlqdq", 1}, {"lqhqdq", 16}, {"hqhqdq", 17}}) {
+            if (suffix == name) {
+                return std::pair{vector ? "vpclmulqdq" : "pclmulqdq", selector};
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<std::pair<std::string, unsigned>> comparison_alias(std::string_view mnemonic) {
+    // cmp<predicate>{ps,pd,ss,sd} and the v-prefixed forms.
+    for (const bool vex : {false, true}) {
+        const std::string_view prefix = vex ? "vcmp" : "cmp";
+        if (!mnemonic.starts_with(prefix) || mnemonic.size() < prefix.size() + 3) continue;
+        const auto type = mnemonic.substr(mnemonic.size() - 2);
+        if (type != "ps" && type != "pd" && type != "ss" && type != "sd") continue;
+        const auto predicate = mnemonic.substr(prefix.size(), mnemonic.size() - prefix.size() - 2);
+        for (const auto& [name, value] : compare_predicates) {
+            if (name != predicate || (!vex && value > 7)) continue;
+            return std::pair{std::string(prefix) + std::string(type), value};
+        }
+    }
+    // vpcmp<predicate>[u]{b,w,d,q}.
+    if (mnemonic.starts_with("vpcmp") && mnemonic.size() > 6) {
+        auto rest = mnemonic.substr(5);
+        const char element = rest.back();
+        if (element == 'b' || element == 'w' || element == 'd' || element == 'q') {
+            rest.remove_suffix(1);
+            bool is_unsigned = false;
+            if (rest.ends_with('u')) {
+                is_unsigned = true;
+                rest.remove_suffix(1);
+            }
+            for (const auto& [name, value] : integer_predicates) {
+                if (name != rest) continue;
+                return std::pair{std::string("vpcmp") + (is_unsigned ? "u" : "") + element, value};
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+constexpr std::pair<std::string_view, std::string_view> wait_forms[] = {
+    {"feni", "fneni"}, {"fdisi", "fndisi"}, {"fsetpm", "fnsetpm"},
+    {"fclex", "fnclex"}, {"finit", "fninit"}, {"fstcw", "fnstcw"},
+    {"fstsw", "fnstsw"}, {"fstenv", "fnstenv"}, {"fsave", "fnsave"},
+    {"fstenvs", "fnstenv"}, {"fstcww", "fnstcww"}, {"fstsww", "fnstsww"},
+};
+
+constexpr std::pair<std::string_view, std::string_view> intel_aliases[] = {
+    {"iretd", "iretl"}, {"retf", "lret"}, {"pushfd", "pushfl"}, {"popfd", "popfl"},
+    {"pushad", "pushal"}, {"popad", "popal"},
+};
+
+unsigned mnemonic_suffix(char last) {
+    return last == 'b' ? 8 : last == 'w' ? 16 : last == 'l' ? 32 : last == 'q' ? 64 : 0;
+}
+
 } // namespace
 
 void X86Target::rewrite_aliases(Assembler& as, Instruction& instruction) {
@@ -858,16 +925,10 @@ void X86Target::rewrite_aliases(Assembler& as, Instruction& instruction) {
         immediate.location = instruction.location;
         instruction.operands.insert(instruction.operands.begin(), immediate);
     };
-    const bool vector = mnemonic.starts_with("vpclmul");
-    if (vector || mnemonic.starts_with("pclmul")) {
-        const std::string_view suffix = std::string_view(mnemonic).substr(vector ? 7 : 6);
-        for (const auto& [name, selector] : {std::pair{"lqlqdq", 0}, {"hqlqdq", 1}, {"lqhqdq", 16}, {"hqhqdq", 17}}) {
-            if (suffix == name) {
-                mnemonic = vector ? "vpclmulqdq" : "pclmulqdq";
-                prepend_immediate(selector);
-                return;
-            }
-        }
+    if (const auto alias = pclmul_alias(mnemonic)) {
+        mnemonic = alias->first;
+        prepend_immediate(alias->second);
+        return;
     }
     if (!enc::forms(mnemonic).empty()) {
         // `imul $imm, %reg` multiplies the register in place.
@@ -885,38 +946,9 @@ void X86Target::rewrite_aliases(Assembler& as, Instruction& instruction) {
         instruction.operands.push_back(instruction.operands[1]);
         return;
     }
-    // cmp<predicate>{ps,pd,ss,sd} and the v-prefixed forms.
-    for (const bool vex : {false, true}) {
-        const std::string_view prefix = vex ? "vcmp" : "cmp";
-        if (!mnemonic.starts_with(prefix) || mnemonic.size() < prefix.size() + 3) continue;
-        const auto type = mnemonic.substr(mnemonic.size() - 2);
-        if (type != "ps" && type != "pd" && type != "ss" && type != "sd") continue;
-        const auto predicate = mnemonic.substr(prefix.size(), mnemonic.size() - prefix.size() - 2);
-        for (const auto& [name, value] : compare_predicates) {
-            if (name != predicate || (!vex && value > 7)) continue;
-            mnemonic = std::string(prefix) + type;
-            prepend_immediate(value);
-            return;
-        }
-    }
-    // vpcmp<predicate>[u]{b,w,d,q}.
-    if (mnemonic.starts_with("vpcmp") && mnemonic.size() > 6) {
-        auto rest = std::string_view(mnemonic).substr(5);
-        const char element = rest.back();
-        if (element == 'b' || element == 'w' || element == 'd' || element == 'q') {
-            rest.remove_suffix(1);
-            bool is_unsigned = false;
-            if (rest.ends_with('u')) {
-                is_unsigned = true;
-                rest.remove_suffix(1);
-            }
-            for (const auto& [name, value] : integer_predicates) {
-                if (name != rest) continue;
-                mnemonic = std::string("vpcmp") + (is_unsigned ? "u" : "") + element;
-                prepend_immediate(value);
-                return;
-            }
-        }
+    if (const auto alias = comparison_alias(mnemonic)) {
+        mnemonic = alias->first;
+        prepend_immediate(alias->second);
     }
 }
 
@@ -1051,16 +1083,29 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
     const auto& mnemonic = instruction.mnemonic;
     struct Candidate {
         std::span<const enc::Form> forms;
-        unsigned suffix;
+        unsigned suffix{};
+        const ModelInstruction* model{};
     };
     std::vector<Candidate> candidates;
-    candidates.push_back({enc::forms(mnemonic), 0});
+    if (const auto forms = enc::forms(mnemonic); !forms.empty()) candidates.push_back({forms});
     if (mnemonic.size() > 1) {
-        const char last = mnemonic.back();
-        const unsigned size = last == 'b' ? 8 : last == 'w' ? 16 : last == 'l' ? 32 : last == 'q' ? 64 : 0;
-        if (size != 0) candidates.push_back({enc::forms(mnemonic.substr(0, mnemonic.size() - 1)), size});
+        const auto size = mnemonic_suffix(mnemonic.back());
+        if (size != 0) {
+            const auto forms = enc::forms(std::string_view(mnemonic).substr(0, mnemonic.size() - 1));
+            if (!forms.empty()) candidates.push_back({forms, size});
+        }
     }
-    if (candidates[0].forms.empty() && (candidates.size() < 2 || candidates[1].forms.empty())) {
+    if (candidates.empty() && instructions_) {
+        if (const auto found = instructions_->forms.find(mnemonic); found != instructions_->forms.end()) {
+            for (const auto index : found->second) {
+                const auto& entry = instructions_->entries[index];
+                const auto& source = entry.is_alias() ? instructions_->entries[entry.alias_entry] : entry;
+                if (source.x86->encoding)
+                    candidates.push_back({std::span(&*source.x86->encoding, 1), 0, &source});
+            }
+        }
+    }
+    if (candidates.empty()) {
         as.error(instruction.location, "unknown instruction '" + instruction.mnemonic + "'");
         return nullptr;
     }
@@ -1087,7 +1132,8 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
     const bool explicit_size = std::any_of(intel.begin(), intel.end(), [](const Operand* op) {
         return op->memory_bits || (op->type == Operand::Type::Register && register_size(op->reg));
     });
-    for (const auto& [forms, suffix] : candidates) {
+    bool unavailable = false;
+    for (const auto& [forms, suffix, model] : candidates) {
         for (const auto& form : forms) {
             if (form.operand_count() != count || (form.flags & enc::flag::rev_only) != 0) continue;
             if (suffix != 0 && form.size != suffix) continue;
@@ -1142,6 +1188,17 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
                 ok = operand_matches(form, form.operands[index], *intel[index], instruction);
             }
             if (!ok) continue;
+            if (model) {
+                const auto enabled = [&](std::string_view feature) {
+                    return subtarget_.has_feature(feature);
+                };
+                if ((!model->features.empty() && std::ranges::none_of(model->features, enabled)) ||
+                    !std::ranges::all_of(model->x86->requires_features, enabled) ||
+                    std::ranges::any_of(model->excludes, enabled)) {
+                    unavailable = true;
+                    continue;
+                }
+            }
             if (intel_syntax_ && !suffix) {
                 for (unsigned i = 0; i < count; ++i) {
                     if (intel[i]->memory_bits || (!intel[i]->memory() && intel[i]->type != Operand::Type::Target))
@@ -1153,7 +1210,7 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
                 }
             }
             // The accumulator exchange cannot name %eax: 0x90 is nop.
-            if (form.opcode == 0x90 && form.layout == enc::Layout::O && form.size == 32) {
+            if (!form.declarative && form.opcode == 0x90 && form.layout == enc::Layout::O && form.size == 32) {
                 const bool accumulator_twice = std::all_of(intel.begin(), intel.end(), [](const Operand* operand) {
                     return operand->reg.number == 0;
                 });
@@ -1174,7 +1231,9 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
         }
     }
     if (!first) {
-        as.error(instruction.location, "invalid operands for instruction '" + instruction.mnemonic + "'");
+        as.error(instruction.location, unavailable
+            ? "instruction '" + mnemonic + "' is unavailable with the selected x86-64 features"
+            : "invalid operands for instruction '" + mnemonic + "'");
         return nullptr;
     }
     if (ambiguous) {
@@ -1681,6 +1740,10 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
     if (roles.imm_reg) {
         out.bytes.push_back(static_cast<std::uint8_t>((number(roles.imm_reg) & 0xfU) << 4U));
     }
+    if (form.declarative && out.bytes.size() > 15) {
+        as.error(instruction.location, "x86 instruction exceeds 15 bytes");
+        return;
+    }
     emit(as, out, instruction.location);
 }
 
@@ -1794,12 +1857,6 @@ void X86Target::instruction(Assembler& as, Statement& statement) {
         mnemonic = lower(*next);
     }
     // Waiting x87 forms are fwait (0x9b) followed by the no-wait form.
-    static const std::pair<std::string_view, std::string_view> wait_forms[] = {
-        {"feni", "fneni"}, {"fdisi", "fndisi"}, {"fsetpm", "fnsetpm"},
-        {"fclex", "fnclex"}, {"finit", "fninit"}, {"fstcw", "fnstcw"},
-        {"fstsw", "fnstsw"}, {"fstenv", "fnstenv"}, {"fsave", "fnsave"},
-        {"fstenvs", "fnstenv"}, {"fstcww", "fnstcww"}, {"fstsww", "fnstsww"},
-    };
     for (const auto& [waiting, bare] : wait_forms) {
         if (mnemonic == waiting) {
             Encoded prefix;
@@ -1830,11 +1887,7 @@ void X86Target::instruction(Assembler& as, Statement& statement) {
         std::reverse(instruction.operands.begin(), instruction.operands.end());
     }
     if (intel_syntax_) {
-        static constexpr std::pair<std::string_view, std::string_view> aliases[] = {
-            {"iretd", "iretl"}, {"retf", "lret"}, {"pushfd", "pushfl"}, {"popfd", "popfl"},
-            {"pushad", "pushal"}, {"popad", "popal"},
-        };
-        for (const auto& [from, to] : aliases)
+        for (const auto& [from, to] : intel_aliases)
             if (mnemonic == from) instruction.mnemonic = to;
         if (mnemonic == "retf") instruction.mnemonic += mode_ == 16 ? "w" : "l";
     }
@@ -2448,6 +2501,21 @@ bool X86Target::macho_relocation(Assembler& as, assembler::SectionId section, co
 
 } // namespace
 
+bool has_assembler_mnemonic(std::string_view mnemonic) {
+    if (!enc::forms(mnemonic).empty()) return true;
+    if (mnemonic.size() > 1 && mnemonic_suffix(mnemonic.back()) != 0 &&
+        !enc::forms(mnemonic.substr(0, mnemonic.size() - 1)).empty()) return true;
+    if (pclmul_alias(mnemonic) || comparison_alias(mnemonic)) return true;
+    if (std::ranges::any_of(wait_forms, [&](auto item) { return item.first == mnemonic; }) ||
+        std::ranges::any_of(intel_aliases, [&](auto item) { return item.first == mnemonic; })) return true;
+    constexpr std::string_view reserved[] = {
+        "iret", "lret", "lock", "rep", "repe", "repz", "repne", "repnz", "data16", "data32",
+        "notrack", "rex.w", "rex64", "addr32", "addr16"};
+    if (std::ranges::find(reserved, mnemonic) != std::end(reserved)) return true;
+    const auto reg = parse_register_name(mnemonic);
+    return reg && reg->cls == RegClass::Segment;
+}
+
 std::optional<std::vector<std::uint8_t>> assemble(
     const std::vector<const SourceFile*>& sources, const Subtarget& subtarget,
     const assembler::Options& options, SourceManager& manager, Diagnostics& diagnostics) {
@@ -2460,7 +2528,7 @@ std::optional<std::vector<std::uint8_t>> assemble(
         diagnostics.command_error("the target's object format has no x86-64 assembler");
         return std::nullopt;
     }
-    X86Target target(model);
+    X86Target target(model, subtarget);
     return assembler::assemble(sources, target, options, manager, diagnostics);
 }
 
