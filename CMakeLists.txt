@@ -8441,6 +8441,12 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/frontend/namespace_absolute.cmake")
     set_tests_properties(cross_namespace_absolute PROPERTIES
         LABELS "frontend;feature.names;feature.preprocessor;arch.x86_64;arch.aarch64;arch.mips;check.compile;check.runtime;diagnostics")
+    add_test(NAME cross_namespace_shadow_warning
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/namespace-shadow-warning
+                -P "${CMAKE_SOURCE_DIR}/test/frontend/namespace_shadow_warning.cmake")
+    set_tests_properties(cross_namespace_shadow_warning PROPERTIES
+        LABELS "frontend;feature.names;arch.x86_64;arch.aarch64;arch.mips;check.compile;diagnostics")
     add_test(NAME cross_namespace
         COMMAND $<TARGET_FILE:cross_cc> -S -O2
                 "${CMAKE_SOURCE_DIR}/test/language/namespace.x"

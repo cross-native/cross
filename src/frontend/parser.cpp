@@ -2929,7 +2929,7 @@ void Parser::transfer_alias_rebindings(const Parser& child, const AliasDefinitio
         if (replacement == definition) alias_rebindings_[old] = replacement;
 }
 
-AliasDefinitionPtr Parser::resolve_type_alias(std::string_view name) const {
+AliasDefinitionPtr Parser::resolve_type_alias(std::string_view name, std::string* selected) const {
     if (name.starts_with("::")) {
         const auto found = type_aliases_.find(std::string(name.substr(2)));
         return found == type_aliases_.end() ? AliasDefinitionPtr{} : found->second;
@@ -2968,9 +2968,11 @@ AliasDefinitionPtr Parser::resolve_type_alias(std::string_view name) const {
                     current().location)) return {};
         }
     }
-    const auto find = [&](std::string_view candidate) -> AliasDefinitionPtr {
-        const auto found = type_aliases_.find(std::string(candidate));
-        return found == type_aliases_.end() ? AliasDefinitionPtr{} : found->second;
+    const auto find = [&](const std::string& candidate) -> AliasDefinitionPtr {
+        const auto found = type_aliases_.find(candidate);
+        if (found == type_aliases_.end()) return {};
+        if (selected) *selected = candidate;
+        return found->second;
     };
     if (const auto introduced = fragment_name(name, current().location, FragmentNameDomain::Ordinary))
         return find(introduced->destination);
@@ -3270,6 +3272,18 @@ TypePtr Parser::resolve_tag_type(std::string_view name, const Token& token) cons
         }
     }
     return {};
+}
+
+bool Parser::check_namespace_shadow() const {
+    return !preparing_header_ && !parsing_public_fragment_ && diagnostics_.enabled(Warning::NamespaceShadow);
+}
+
+void Parser::warn_tag_shadow(std::string_view name, const TypePtr& type, SourceLocation location) const {
+    if (!check_namespace_shadow() || !shadows_top_level_name(name, type->nominal_name)) return;
+    const std::string global(name);
+    if (record_types_.contains(global) || enum_types_.contains(global))
+        diagnostics_.warning(Warning::NamespaceShadow, location,
+            namespace_shadow_message(name, type->nominal_name));
 }
 
 const Parser::GenericSignature* Parser::tag_generic_signature(const TypePtr& type, SourceLocation use) const {
@@ -3972,6 +3986,7 @@ EvaluationTask<TypePtr> Parser::parse_type_async(bool record_specifiers,
                                        "record tag '" + *name +
                                            "' was previously declared with the other record kind");
                 }
+                if (!declares_tag) warn_tag_shadow(*name, type, name_location);
                 remember_tag_binding(name_index, *name, type, declares_tag);
                 for (const auto& attribute : record_attributes)
                     type_error(type, attribute.location,
@@ -4090,6 +4105,8 @@ EvaluationTask<TypePtr> Parser::parse_type_async(bool record_specifiers,
                 } else if (type->kind == Type::Kind::Record) {
                     diagnostics_.error(name_location, "tag '" + *name +
                         "' was previously declared as a record");
+                } else {
+                    warn_tag_shadow(*name, type, name_location);
                 }
                 remember_tag_binding(name_index, *name, type, false);
                 for (const auto& attribute : enum_attributes)
@@ -4108,9 +4125,11 @@ EvaluationTask<TypePtr> Parser::parse_type_async(bool record_specifiers,
             !bound_alias && !alias_name.empty() && alias_name.find("::") == std::string::npos &&
             !is_reserved_identifier(alias_name);
         if (uncertain_header_type) public_deferred_header_ = true;
+        std::string selected_alias;
         const auto alias = bound_alias ? bound_alias :
             (alias_name.empty() || generic != active_generic_types_.end() || uncertain_header_type
-                ? AliasDefinitionPtr{} : resolve_type_alias(alias_name));
+                ? AliasDefinitionPtr{} : resolve_type_alias(alias_name,
+                    check_namespace_shadow() ? &selected_alias : nullptr));
         const bool provisional_type = uncertain_header_type || (preparing_header_ &&
             (!parsing_public_fragment_ || probing_header_type_) &&
             !alias_name.empty() && !is_reserved_identifier(alias_name));
@@ -4125,6 +4144,9 @@ EvaluationTask<TypePtr> Parser::parse_type_async(bool record_specifiers,
         }
         if (!type) {
             if (alias) {
+                if (shadows_top_level_name(alias_name, selected_alias) && type_aliases_.contains(alias_name))
+                    diagnostics_.warning(Warning::NamespaceShadow, (co_await current_async()).location,
+                        namespace_shadow_message(alias_name, selected_alias));
                 ProductionScope alias_production(*this, SyntaxProduction::TypedefName);
                 const auto name_index = index_;
                 (void)co_await parse_qualified_name_async(SyntaxProduction::QualifiedName, true);

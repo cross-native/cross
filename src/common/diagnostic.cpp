@@ -25,6 +25,7 @@ std::span<const WarningInfo, warning_count> warning_table() {
         {"maybe-uninitialized", false,
          "reads of automatic objects that some path leaves unassigned"},
         {"missing-field-initializers", false, "trailing members omitted from a positional record initializer"},
+        {"namespace-shadow", false, "namespace members that hide a top-level name at its use"},
         {"return-type", false, "control reaching the end of a non-void function"},
         {"sign-compare", false,
          "comparisons of integers of different signedness"},

@@ -264,12 +264,14 @@ private:
     EvaluationTask<std::string> peek_qualified_name_async();
     std::string peek_qualified_name() const;
     AliasDefinitionPtr bound_type_alias(std::string_view name) const;
-    AliasDefinitionPtr resolve_type_alias(std::string_view name) const;
+    AliasDefinitionPtr resolve_type_alias(std::string_view name, std::string* selected = nullptr) const;
     AliasDefinitionPtr make_alias_definition(const TypePtr& type) const;
     void remember_alias_binding(std::size_t token_index, std::string_view spelling,
                                 AliasDefinitionPtr definition, bool declaration);
     void transfer_alias_rebindings(const Parser& child, const AliasDefinitionPtr& definition);
     TypePtr resolve_tag_type(std::string_view name, const Token& token) const;
+    bool check_namespace_shadow() const;
+    void warn_tag_shadow(std::string_view name, const TypePtr& type, SourceLocation location) const;
     // Block-scope typedef and tag visible to a name at `location`, if any.
     AliasDefinitionPtr block_type_alias(std::string_view name, SourceLocation location) const;
     TypePtr block_tag_type(std::string_view name, SourceLocation location) const;

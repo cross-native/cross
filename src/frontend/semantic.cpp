@@ -20609,8 +20609,7 @@ private:
 
 // The source checks that read the written program before generic
 // instantiation: [[fallthrough]] placement, which is a constraint, and the
-// warnings about unused locals, parameters, and static functions and about
-// implicit fall-through.
+// warnings about unused names, namespace shadowing, and implicit fall-through.
 class SourceWarnings {
 public:
     SourceWarnings(Program& program, Diagnostics& diagnostics)
@@ -20619,7 +20618,9 @@ public:
     void run() {
         const bool unused_variables = diagnostics_.enabled(Warning::UnusedVariable);
         const bool unused_functions = diagnostics_.enabled(Warning::UnusedFunction);
-        const bool names_needed = unused_variables || unused_functions ||
+        namespace_shadow_ = diagnostics_.enabled(Warning::NamespaceShadow);
+        track_references_ = unused_variables || unused_functions;
+        const bool names_needed = track_references_ || namespace_shadow_ ||
             diagnostics_.enabled(Warning::UnusedButSetVariable) ||
             diagnostics_.enabled(Warning::UnusedParameter);
         for (const auto& function : program_.functions) {
@@ -20630,7 +20631,7 @@ public:
             switches(*function->body);
             if (names_needed) names(*function);
         }
-        if (unused_variables || unused_functions) file_scope_references();
+        if (track_references_ || namespace_shadow_) file_scope_references();
         if (unused_functions) static_functions();
         if (unused_variables) static_objects();
         report();
@@ -20807,10 +20808,27 @@ private:
                     else local.used = true;
                     return;
                 }
-        const auto* target = resolve_function(program_, function_, expression,
-            [](const FunctionDecl&) { return true; });
-        if (target && same_function_entity(*function_, *target)) return;
-        reference(expression, function_->source_namespace, function_->imports, function_->source_unit);
+        namespace_shadow(expression, function_);
+        if (track_references_) {
+            const auto* target = resolve_function(program_, function_, expression,
+                [](const FunctionDecl&) { return true; });
+            if (target && same_function_entity(*function_, *target)) return;
+            reference(expression, function_->source_namespace, function_->imports, function_->source_unit);
+        }
+    }
+
+    void namespace_shadow(const Expr& expression, const FunctionDecl* caller,
+                          std::string_view name_space = {}) {
+        if (!namespace_shadow_ || expression.text.starts_with("::") ||
+            expression.text.starts_with('$')) return;
+        if (expression.name_context &&
+            expression.name_context->kind == NameLookupContext::Kind::Local) return;
+        const auto selected = value_namespace(program_, caller, expression, name_space);
+        if (!selected || !shadows_top_level_name(expression.text, *selected)) return;
+        const auto rooted = "::" + expression.text;
+        if (value_namespace(program_, caller, NameUse(rooted, expression.location)))
+            warn(expression.location, Warning::NamespaceShadow,
+                 namespace_shadow_message(expression.text, *selected));
     }
 
     void reference(const Expr& expression, std::string_view name_space,
@@ -20943,16 +20961,22 @@ private:
     // attributes.
     void file_scope_references() {
         for (const auto& object : program_.objects) {
+            library_ = !program_.checker_library_unit.empty() &&
+                object->source_unit == program_.checker_library_unit;
             const auto name_space = namespace_prefix(object->name);
             visit_source_expressions(object->initializer.get(), [&](const Expr& expression) {
-                if (expression.kind == Expr::Kind::Name)
-                    reference(expression, name_space, {}, object->source_unit);
+                if (expression.kind != Expr::Kind::Name) return;
+                namespace_shadow(expression, nullptr, name_space);
+                if (track_references_) reference(expression, name_space, {}, object->source_unit);
             });
         }
         const auto anywhere = [&](const Expr* root) {
             visit_source_expressions(root, [&](const Expr& expression) {
                 if (expression.kind != Expr::Kind::Name || !expression.location.file) return;
-                reference(expression, {}, {}, expression.location.file->source_unit_at(expression.location.line));
+                const auto unit = expression.location.file->source_unit_at(expression.location.line);
+                library_ = !program_.checker_library_unit.empty() && unit == program_.checker_library_unit;
+                namespace_shadow(expression, nullptr);
+                if (track_references_) reference(expression, {}, {}, unit);
             });
         };
         for (const auto& enumeration : program_.enumerations)
@@ -21041,6 +21065,8 @@ private:
     Diagnostics& diagnostics_;
     const FunctionDecl* function_{};
     bool library_{};
+    bool namespace_shadow_{};
+    bool track_references_{};
     std::vector<Report> reports_;
     std::vector<const Statement*> fallthroughs_;
     std::unordered_set<const Statement*> valid_fallthroughs_;

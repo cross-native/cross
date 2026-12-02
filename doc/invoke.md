@@ -646,6 +646,7 @@ keeps that setting whatever groups it also enables, wherever they appear, so
 | `-Wunused-parameter` | `-Wunused` with `-Wextra` | A parameter of a function definition that the body does not use. Unnamed parameters, the parameter of a macro, syntax expander, or call checker, and those of `[[naked]]` functions do not count. |
 | `-Wimplicit-fallthrough` | `-Wextra` | A statement that can complete normally before a `case` or `default` label of the same `switch`. |
 | `-Wsign-compare` | `-Wextra` | A comparison that converts a signed operand to an unsigned type, unless the operand is known to be nonnegative. |
+| `-Wnamespace-shadow` | none | A relative name use resolves to a namespace member that hides a top-level declaration of the same spelling. The diagnostic gives the selected name and the absolute spelling for the top-level declaration. |
 | `-Wconversion` | none | An implicit integer conversion that may change a value: in an initializer, an assignment, an argument, or a `return`. |
 | `-Wsign-conversion` | `-Wconversion` | An implicit integer conversion that may change the sign of a value. |
 | `-Wfloat-conversion` | `-Wconversion` | An implicit conversion from a floating type to an integer or to a narrower floating type. |

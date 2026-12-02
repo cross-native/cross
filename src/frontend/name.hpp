@@ -300,6 +300,16 @@ inline std::vector<std::string> namespace_candidates(
     return result;
 }
 
+inline bool shadows_top_level_name(std::string_view spelling, std::string_view selected) {
+    return !spelling.starts_with("::") && selected.size() > spelling.size() &&
+        selected.ends_with(spelling) && selected.substr(0, selected.size() - spelling.size()).ends_with("::");
+}
+
+inline std::string namespace_shadow_message(std::string_view spelling, std::string_view selected) {
+    return "'" + std::string(spelling) + "' resolves to '" + std::string(selected) +
+        "'. Use '::" + std::string(spelling) + "' for the hidden top-level declaration";
+}
+
 // Source-local lookup uses the defining function, never a destination or a
 // layout caller. A function's label namespace is completed once its own core
 // body has been parsed. Nested captures can retain the handle before that
