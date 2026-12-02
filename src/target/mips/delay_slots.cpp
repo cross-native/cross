@@ -1021,8 +1021,10 @@ bool FunctionPlanner::can_fill_delay_slot(const machine::Function& function,
         // A taken-only move in a one-word bridge can bypass its
         // jump altogether. Leave the conditional slot for that move.
         if (!yes_copies && !no_copies && selects_branch_likely() &&
-            (next == yes || next == no) &&
-            move_bridge(function, predecessor, next == yes ? no : yes)) return false;
+            (((next == yes || next == no) &&
+              move_bridge(function, predecessor, next == yes ? no : yes)) ||
+             (plan_.skipped_layout.contains(yes.value) &&
+              move_bridge(function, predecessor, yes)))) return false;
         // When only one edge has copies, the branch encodes the other
         // edge and the copies follow the architectural delay slot,
         // unless a branch-likely form puts that edge's single copy in
@@ -2074,6 +2076,7 @@ std::optional<ForwardedOperation> FunctionPlanner::forwarded_operation(
 // successor directly. Such arms leave the emitted layout.
 void FunctionPlanner::forward_fallthrough_arms(const machine::Function& function, SlotPlanning& slots) {
     if (!options_.delayed_branch || !selects_branch_likely()) return;
+    std::optional<std::vector<std::optional<std::uint32_t>>> loop_headers;
     for (const auto source_id : function.layout) {
         if (plan_.skipped_layout.contains(source_id.value)) continue;
         const auto arm_id = layout_successor(function, source_id);
@@ -2102,11 +2105,29 @@ void FunctionPlanner::forward_fallthrough_arms(const machine::Function& function
         const auto other = yes->target == arm->id ? no->target
                                                   : yes->target;
         const auto forwarded = forwarded_operation(function, slots, arm->id);
-        if (layout_successor(function, arm->id) != other ||
-            edge_has_phi_copies(function, source->id, arm->id) ||
+        if (edge_has_phi_copies(function, source->id, arm->id) ||
             edge_has_phi_copies(function, source->id, other) ||
-            !forwarded || forwarded->target != other) {
+            !forwarded) {
             continue;
+        }
+        const bool adjacent = layout_successor(function, arm->id) == other;
+        if (!adjacent || forwarded->target != other) {
+            // Give a single PHI move on the latch edge to the annulled
+            // slot. When the exit is out of line, the transfer planner
+            // keeps the true edge taken and gives the exit its own jump.
+            if (!options_.reorder_blocks ||
+                options_.optimize_for != OptimizationGoal::Speed ||
+                yes->target != arm->id ||
+                branch.condition_predicate == Opcode::Machine ||
+                !move_bridge(function, source->id, arm->id) ||
+                (!adjacent && edge_probability(plan_.profile_edges, *source, arm->id) < 0.5)) {
+                continue;
+            }
+            if (!loop_headers) loop_headers = native::innermost_loop_headers(function);
+            if ((*loop_headers)[source->id.value] != forwarded->target.value ||
+                (*loop_headers)[other.value] == forwarded->target.value) {
+                continue;
+            }
         }
         skip_layout(function, arm->id, true);
         if (scan_local_slot(function, *source)) {

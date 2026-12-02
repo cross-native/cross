@@ -10946,12 +10946,23 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/short_circuit_counter_codegen.cmake")
     set_tests_properties(cross_short_circuit_counter_codegen PROPERTIES
         LABELS "check.compile;arch.mips;middle;backend.native;feature.optimization;isa.vr4300;opt.O2")
+    add_test(NAME cross_loop_kernel_edges_codegen COMMAND "${CMAKE_COMMAND}"
+        -DCC=$<TARGET_FILE:cross_cc>
+        -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/loop_kernel_edges.x
+        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/loop-kernel-edges-codegen
+        -P ${CMAKE_SOURCE_DIR}/test/middle/loop_kernel_edges_codegen.cmake)
+    set_tests_properties(cross_loop_kernel_edges_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;middle;feature.optimization;isa.vr4300;opt.O2")
     # Check scalar comparisons and short-circuit tests at every level on
     # the host, AArch64, and MIPS (VR4300 both byte orders, R3000,
     # MIPS32r2, n64).
-    foreach(fixture quotient_comparisons widened_truth masked_thresholds short_circuit_counter)
+    foreach(fixture quotient_comparisons widened_truth masked_thresholds short_circuit_counter loop_kernel_edges)
         set(source ${CMAKE_SOURCE_DIR}/test/middle/${fixture}.x)
-        foreach(level O0 O2 O3 Os Oz)
+        set(levels O0 O2 O3 Os Oz)
+        if(fixture STREQUAL "loop_kernel_edges")
+            set(levels O2 O3)
+        endif()
+        foreach(level IN LISTS levels)
             set(prefix ${CMAKE_CURRENT_BINARY_DIR}/${fixture}-${level})
             set(labels "check.runtime;backend.native;middle;feature.optimization;opt.${level}")
             add_test(NAME cross_${fixture}_host_${level} COMMAND "${CMAKE_COMMAND}"
