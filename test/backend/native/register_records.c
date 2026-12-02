@@ -29,6 +29,7 @@ ABI struct bytes x_bytes(u32);
 ABI struct pair x_addressed(u64);
 ABI struct pair x_volatile(u64);
 ABI u64 x_digest(struct pair);
+ABI u32 x_digest_flags(struct flags);
 ABI u32 drive_cross(u32);
 
 ABI struct pair c_pair(u64 seed) {
@@ -70,6 +71,10 @@ ABI u64 c_digest(struct pair p) {
     return (p.first << 1) + p.last;
 }
 
+ABI u32 c_digest_flags(struct flags f) {
+    return f.a * 7 + f.b * 3 + f.c;
+}
+
 ABI void c_adjust(struct pair *p) {
     p->last += 42;
 }
@@ -104,6 +109,7 @@ int test_entry(void) {
     struct flags flags = x_flags(seed);
     if (flags.a != ((seed >> 3) & 31) || flags.b != ((seed ^ 7) & 511) || flags.c != seed + 31)
         return 17;
+    if (x_digest_flags(flags) != c_digest_flags(flags)) return 21;
     struct bytes bytes = x_bytes(seed);
     if (bytes.a != (u8)seed || bytes.b != (u8)(seed >> 8) || bytes.c != (u8)(seed >> 16)) return 18;
     pair = x_addressed(wide);

@@ -16,6 +16,7 @@ global struct mixed c_mixed(u32 tag, f64 payload);
 global struct flags c_flags(u32 seed);
 global struct bytes c_bytes(u32 seed);
 global u64 c_digest(struct pair p);
+global u32 c_digest_flags(struct flags f);
 global void c_adjust(struct pair *p);
 
 [[noinline]] global struct pair x_pair(u64 seed) {
@@ -106,6 +107,10 @@ global void c_adjust(struct pair *p);
     return (p.first << 1u32) + p.last;
 }
 
+[[noinline]] global u32 x_digest_flags(struct flags f) {
+    return f.a * 7u32 + f.b * 3u32 + f.c;
+}
+
 global u32 drive_cross(u32 seed) {
     const u64 wide = 0x89abcdef00100000u64 | (u64)seed;
     struct words words = c_words(seed);
@@ -123,5 +128,11 @@ global u32 drive_cross(u32 seed) {
     if (x_read_last(wide) != (wide << 3u32)) return 7u32;
     struct pair private_result = private_pair(wide);
     if (c_digest(private_result) != (((wide + 3u64) << 1u32) + (wide << 2u32))) return 8u32;
+    struct flags narrow;
+    narrow.a = seed >> 3u32;
+    narrow.b = seed ^ 7u32;
+    narrow.c = seed + 31u32;
+    if (c_digest_flags(narrow) != ((seed >> 3u32) & 31u32) * 7u32 +
+        ((seed ^ 7u32) & 511u32) * 3u32 + seed + 31u32) return 9u32;
     return 0u32;
 }
