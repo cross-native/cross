@@ -209,6 +209,8 @@
 	rbit w24, w25 // rbit/w
 	rev16 x24, x25 // rev16/x
 	rev16 w24, w25 // rev16/w
+	rev16 v24.8b, v25.8b // rev16/v8b
+	rev16 v24.16b, v25.16b // rev16/v16b
 	rev32 x24, x25 // rev32/x
 	clz x24, x25 // clz/x
 	clz w24, w25 // clz/w
