@@ -2209,9 +2209,6 @@ struct RecordCallWrite {
 std::unordered_map<std::uint32_t, RecordCallWrite> record_call_writes(
     const ManagedFunction& function, const hir::Module& module, const AccessAnalysis& analysis,
     const RecordCallPieces& classify) {
-    if (std::ranges::none_of(function.values, [&](const ManagedValue& call) {
-            return call.kind == ValueKind::Call && copied_record(module, call.type);
-        })) return {};
     const UseLists uses(function);
     std::unordered_map<std::uint32_t, RecordCallWrite> writes;
     for (const auto& call : function.values) {
@@ -2771,6 +2768,9 @@ bool scalarize_record_call_results(ManagedFunction& function, hir::Module& modul
                                    const Subtarget& subtarget, const RecordCallPieces& pieces) {
     const auto& entity = module.function(function.source);
     if (entity.naked || hir::manual_interface(entity)) return false;
+    if (std::ranges::none_of(function.values, [&](const ManagedValue& call) {
+            return call.kind == ValueKind::Call && copied_record(module, call.type);
+        })) return false;
     return scalarize_records(function, module, subtarget, {}, &pieces);
 }
 
