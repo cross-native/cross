@@ -172,6 +172,7 @@ enum class LoweringPass : std::uint16_t {
     FuseBorrowSelects,
     FuseCompareFloatSelects,
     FoldFloatSelectConstants,
+    FoldInvertedMasks,
     FuseVectorSignSelects,
     FuseCompareBranches,
     HoistVectorComparisonSignMasks,
@@ -1672,6 +1673,15 @@ public:
             integer_lanes(shape);
         } else if (value_.opcode == Op::Vselect || value_.opcode == Op::VselectSign) {
             select_vector(shape);
+        } else if (value_.opcode == Op::VandNot) {
+            const auto target = value_.defs.front();
+            const auto width = target.mode.bits;
+            const auto left = load_vector(value_.uses[0], 0, 0, width);
+            const auto right = load_vector(value_.uses[1], 1, 0, width);
+            auto dest = resident(target, width).value_or(xmm(2, width));
+            if (!avx() && dest == right && dest != left) dest = xmm(2, width);
+            packed_operation(Op::SimdPandn, Op::SimdVpandn, left, right, dest, avx());
+            store_vector(target, dest);
         } else if (value_.opcode == Op::Vextremum) {
             vector_extremum(shape);
         } else if (value_.opcode == Op::Vneg || value_.opcode == Op::Vnot || value_.opcode == Op::Viszero) {
@@ -13996,6 +14006,59 @@ private:
         }
     }
 
+    void fold_inverted_masks() {
+        if (!options_.machine_combine) return;
+        const auto count = current_.virtual_registers.size();
+        std::vector<machine::Instruction*> comparisons(count);
+        std::vector<unsigned> reads(count);
+        for (auto& block : current_.blocks) {
+            for (auto& op : block.instructions) {
+                if (packed_vector_compare_predicate(op.opcode) && op.defs.size() == 1)
+                    comparisons[op.defs.front().id] = &op;
+                for (const auto use : op.uses)
+                    if (use.kind == machine::RegisterKind::Virtual) ++reads[use.id];
+            }
+        }
+        for (const auto& state : current_.debug_states)
+            for (const auto& binding : state)
+                if (binding.value && binding.value->kind == machine::RegisterKind::Virtual)
+                    ++reads[binding.value->id];
+
+        for (auto& block : current_.blocks) {
+            for (auto& op : block.instructions) {
+                if (op.opcode != Opcode::Vand || op.uses.size() != 2) continue;
+                for (unsigned i = 0; i < 2; ++i) {
+                    const auto mask = op.uses[i];
+                    if (mask.kind != machine::RegisterKind::Virtual || reads[mask.id] != 1) continue;
+                    auto* compare = comparisons[mask.id];
+                    if (!compare) continue;
+                    const auto shape = vector_shape(*compare);
+                    const auto width = mask.mode.bits;
+                    if (shape.floating || (width != 128 && width != 256) ||
+                        width > preferred_vector_width(options_) ||
+                        !packed_integer_operation_supported(subtarget_, compare->opcode,
+                                                            shape.element_bits, width, false)) continue;
+                    // These integer predicates otherwise invert a packed
+                    // equality or greater-than result with an all-ones mask.
+                    switch (decode_opcode(compare->opcode)) {
+                    case Opcode::VcmpNe:  compare->opcode = Opcode::VcmpEq; break;
+                    case Opcode::VcmpSle: compare->opcode = Opcode::VcmpSgt; break;
+                    case Opcode::VcmpSge: compare->opcode = Opcode::VcmpSlt; break;
+                    case Opcode::VcmpUle: compare->opcode = Opcode::VcmpUgt; break;
+                    case Opcode::VcmpUge: compare->opcode = Opcode::VcmpUlt; break;
+                    default: continue;
+                    }
+                    op.opcode = Opcode::VandNot;
+                    if (i == 1) {
+                        std::swap(op.uses[0], op.uses[1]);
+                        std::swap(op.operands[0], op.operands[1]);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
     void fuse_vector_selects() {
         if (!options_.compare_select_fusion) return;
         const auto count = current_.virtual_registers.size();
@@ -17549,7 +17612,7 @@ private:
                     Opcode::VindexedLoad, Opcode::VindexedStore, Opcode::Vload, Opcode::Vstore, Opcode::VpointerLoad, Opcode::VpointerStore,
                     Opcode::VglobalLoad, Opcode::VglobalStore, Opcode::Vadd, Opcode::Vsub, Opcode::Vand, Opcode::Vor, Opcode::Vxor,
                     Opcode::Vbswap16, Opcode::Vbswap16Mask, Opcode::VsignMask,
-                    Opcode::Vselect, Opcode::VselectSign, Opcode::Vextremum,
+                    Opcode::Vselect, Opcode::VselectSign, Opcode::Vextremum, Opcode::VandNot,
                 };
                 bool vector_register_safe = std::ranges::find(
                     direct_vector_forms, decode_opcode(instruction.opcode)) != direct_vector_forms.end() ||
@@ -18706,6 +18769,7 @@ private:
                                    instruction.opcode == Opcode::Vadd ||
                                    instruction.opcode == Opcode::Vsub ||
                                    instruction.opcode == Opcode::Vand ||
+                                   instruction.opcode == Opcode::VandNot ||
                                    instruction.opcode == Opcode::Vor ||
                                    instruction.opcode == Opcode::Vxor ||
                                    instruction.opcode == Opcode::Vbswap16 ||
@@ -21509,6 +21573,8 @@ private:
         add(LoweringPass::FoldFloatSelectConstants,
             Stage::InstructionCombining, "fold-float-select-constants",
             &MachineLowerer::fold_float_select_constants);
+        add(LoweringPass::FoldInvertedMasks, Stage::InstructionCombining,
+            "fold-inverted-masks", &MachineLowerer::fold_inverted_masks);
         add(LoweringPass::FuseVectorSignSelects,
             Stage::InstructionCombining, "fuse-vector-sign-selects",
             &MachineLowerer::fuse_vector_selects);

@@ -61,6 +61,7 @@ compile(O3)
 function_body(contacts contacts)
 if(NOT contacts MATCHES "vcmpps[\t ]+[$][0-9]+, %ymm" OR
    NOT contacts MATCHES "vpcmpeqd[\t ]+%ymm" OR
+   NOT contacts MATCHES "vpandn[\t ]+%ymm" OR
    contacts MATCHES "comiss")
     message(FATAL_ERROR "contacts was not vectorized in 32-bit lanes\n${contacts}")
 endif()
