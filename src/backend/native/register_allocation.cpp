@@ -1452,12 +1452,13 @@ private:
         unspillable_.push_back(true);
         return Register::virtual_register({id}, model.mode);
     }
-    Instruction access(bool load, Register reg, machine::StackSlotId slot, const Instruction& near) {
+    Instruction access(bool load, Register reg, Register owner, const Instruction& near) {
         Instruction result;
         result.kind = InstructionKind::Copy;
         result.location = near.location;
         result.inline_site = near.inline_site;
-        result.operands.push_back(machine::StackSlotOperand{slot, 0, reg.mode});
+        result.spill_value = machine::VirtualRegisterId{owner.id};
+        result.operands.push_back(machine::StackSlotOperand{home(owner), 0, reg.mode});
         (load ? result.defs : result.uses).push_back(reg);
         result.may_load = load;
         result.may_store = !load;
@@ -1498,12 +1499,12 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
                 recipes_.contains(instruction.defs.front().id)) continue;
             if (instruction.kind == InstructionKind::Copy && instruction.defs.size() == 1 && instruction.uses.size() == 1) {
                 if (selected(instruction.defs[0]) && !virtual_reg(instruction.uses[0])) {
-                    code.push_back(access(false, instruction.uses[0], home(instruction.defs[0]), instruction));
+                    code.push_back(access(false, instruction.uses[0], instruction.defs[0], instruction));
                     continue;
                 }
                 if (selected(instruction.uses[0]) && !virtual_reg(instruction.defs[0]) &&
                     !recipes_.contains(instruction.uses[0].id)) {
-                    code.push_back(access(true, instruction.defs[0], home(instruction.uses[0]), instruction));
+                    code.push_back(access(true, instruction.defs[0], instruction.uses[0], instruction));
                     continue;
                 }
             }
@@ -1517,7 +1518,7 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
                     rematerialized.inline_site = instruction.inline_site;
                     replace(rematerialized, use, reload, true);
                     code.push_back(std::move(rematerialized));
-                } else code.push_back(access(true, reload, home(use), instruction));
+                } else code.push_back(access(true, reload, use, instruction));
                 replace(instruction, use, reload, false);
             }
             std::vector<Instruction> stores;
@@ -1525,7 +1526,7 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
             for (auto def : defs) if (selected(def)) {
                 const auto temporary = fresh(def);
                 replace(instruction, def, temporary, true);
-                stores.push_back(access(false, temporary, home(def), instruction));
+                stores.push_back(access(false, temporary, def, instruction));
             }
             code.push_back(std::move(instruction));
             code.insert(code.end(), std::make_move_iterator(stores.begin()), std::make_move_iterator(stores.end()));
@@ -1580,13 +1581,13 @@ void Allocator::materialize_splits() {
             const auto values = instruction.live_across_call;
             for (auto value : values) {
                 const auto physical = Register::physical_register(*function_.virtual_register_assignments[value.id], value.mode);
-                if (valid_homes.insert(value.id).second) code.push_back(access(false, physical, home(value), instruction));
+                if (valid_homes.insert(value.id).second) code.push_back(access(false, physical, value, instruction));
             }
             const auto near = instruction;
             code.push_back(std::move(instruction));
             for (auto value : values) {
                 const auto physical = Register::physical_register(*function_.virtual_register_assignments[value.id], value.mode);
-                code.push_back(access(true, physical, home(value), near));
+                code.push_back(access(true, physical, value, near));
             }
         }
         block.instructions = std::move(code);
@@ -1733,7 +1734,7 @@ AllocationResult allocate_registers(machine::Function& function, const RegisterF
 
 bool materialize_phi_copies(machine::Function& function, const RegisterFile& file,
     const CallPreservation& own, const InstructionPredicate& is_phi, const RegisterSwap& swap,
-    Diagnostics& diagnostics) {
+    Diagnostics& diagnostics, machine::TargetOpcodeId xor_opcode) {
     const auto same_location = [&](const CopyLocation& a, const CopyLocation& b) {
         if (a.index() != b.index()) return false;
         if (const auto* reg = std::get_if<Register>(&a)) return reg->id == std::get<Register>(b).id;
@@ -1803,6 +1804,7 @@ bool materialize_phi_copies(machine::Function& function, const RegisterFile& fil
                 [](const auto& slot) { return slot.name == "$phi.cycle"; });
             std::vector<Instruction> code;
             std::vector<ParallelSwap> swaps;
+            std::vector<CopyLocation> temporaries;
             const auto& near = from.instructions.back();
             const auto append = [&](const CopyLocation& to, const CopyLocation& source) {
                 Instruction copy;
@@ -1846,7 +1848,7 @@ bool materialize_phi_copies(machine::Function& function, const RegisterFile& fil
                 if (!instructions.empty()) {
                     const auto a = std::get<Register>(first->to), b = std::get<Register>(first->from);
                     auto left_reg = a, right_reg = b; left_reg.mode = right_reg.mode = machine::i64;
-                    swaps.push_back({code.size(), instructions.size(), left_reg, right_reg});
+                    swaps.push_back({code.size(), instructions.size(), left_reg, right_reg, xor_opcode});
                     code.insert(code.end(), std::make_move_iterator(instructions.begin()), std::make_move_iterator(instructions.end()));
                     const auto left = first->to, right = first->from;
                     moves.erase(first);
@@ -1882,6 +1884,13 @@ bool materialize_phi_copies(machine::Function& function, const RegisterFile& fil
                         diagnostics.error(near.location, "a parallel copy cycle has no free register");
                         return false;
                     }
+                    auto prior = std::ranges::find_if(temporaries, [&](const auto& place) {
+                        return same_location(place, *temp);
+                    });
+                    if (prior == temporaries.end()) temporaries.push_back(*temp);
+                    else std::visit([&](auto& place) {
+                        place.mode.bits = std::max(place.mode.bits, mode.bits);
+                    }, *prior);
                     transfer(*temp, saved);
                     for (auto& move : moves) if (same_location(move.from, saved)) {
                         auto read = *temp;
@@ -1891,7 +1900,8 @@ bool materialize_phi_copies(machine::Function& function, const RegisterFile& fil
                     }
                 }
             }
-            if (!verify_parallel_copies(function, parallel, code, swaps, diagnostics)) return false;
+            if (scratch) temporaries.push_back(*scratch);
+            if (!verify_parallel_copies(function, parallel, code, swaps, diagnostics, temporaries)) return false;
             std::erase_if(from.instructions, [](const auto& instruction) { return instruction.kind == InstructionKind::Scratch; });
             from.instructions.insert(from.instructions.end() - 1, std::make_move_iterator(code.begin()), std::make_move_iterator(code.end()));
         }

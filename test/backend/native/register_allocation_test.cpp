@@ -584,11 +584,13 @@ bool phi_cycle_test(bool homes) {
     const auto swapped = [](machine::Register a, machine::Register b, const machine::Instruction&) {
         std::vector<machine::Instruction> code;
         for (unsigned i = 0; i < 3; ++i) {
-            machine::Instruction op; op.opcode = 4; op.defs = {i == 1 ? b : a}; op.uses = {a, b}; code.push_back(op);
+            machine::Instruction op; op.opcode = 4; op.defs = {i == 1 ? b : a}; op.uses = {a, b};
+            op.operands = {machine::RegisterOperand{a}, machine::RegisterOperand{b}};
+            code.push_back(op);
         }
         return code;
     };
-    bool ok = expect(native::materialize_phi_copies(f, file, {{0, 0, 0}}, is_phi, swapped, diagnostics),
+    bool ok = expect(native::materialize_phi_copies(f, file, {{0, 0, 0}}, is_phi, swapped, diagnostics, {4}),
                      "materialize PHI cycle");
     std::uint64_t registers[3] = {30, 20, 0}, memory[4] = {30, 20, 0, 0};
     for (const auto& instruction : f.blocks[0].instructions) {
@@ -704,21 +706,31 @@ bool home_verifier_test() {
     auto file = tiny_file(2);
     native::CallPreservation own{{0, 0}};
     machine::Function f; f.blocks.resize(1);
+    f.virtual_registers.assign(2, machine::i64);
+    f.virtual_register_classes.assign(2, machine::VirtualRegisterClass::Integer);
     for (unsigned i = 0; i < 2; ++i) {
         machine::StackSlot slot; slot.id = {i}; slot.kind = machine::StackSlotKind::Spill;
-        slot.size = 8; slot.frame_offset = static_cast<int>(i * 8);
+        slot.size = 8; slot.spill_for = machine::VirtualRegisterId{i}; slot.frame_offset = static_cast<int>(i * 8);
         f.stack_slots.push_back(slot);
         machine::Instruction store; store.kind = machine::InstructionKind::Copy; store.may_store = true;
+        store.spill_value = machine::VirtualRegisterId{i};
         store.uses = {phys(i)}; store.operands = {machine::StackSlotOperand{{i}, 0, machine::i64}};
         f.blocks[0].instructions.push_back(store);
     }
     for (unsigned i = 0; i < 2; ++i) {
         machine::Instruction reload; reload.kind = machine::InstructionKind::Copy; reload.may_load = true;
+        reload.spill_value = machine::VirtualRegisterId{i};
         reload.defs = {phys(i)}; reload.operands = {machine::StackSlotOperand{{i}, 0, machine::i64}};
         f.blocks[0].instructions.push_back(reload);
     }
     std::ostringstream errors; Diagnostics diagnostics(errors);
     bool ok = expect(native::verify_allocation(f, file, own, is_phi, diagnostics), "disjoint live spill homes are valid");
+    auto wrong = f;
+    wrong.blocks[0].instructions[2].operands = wrong.blocks[0].instructions[3].operands;
+    ok &= expect(!native::verify_allocation(wrong, file, own, is_phi, diagnostics), "reload rejects another value's home");
+    auto uninitialized = f;
+    uninitialized.blocks[0].instructions.erase(uninitialized.blocks[0].instructions.begin());
+    ok &= expect(!native::verify_allocation(uninitialized, file, own, is_phi, diagnostics), "reload needs a reaching store");
     f.stack_slots[1].frame_offset = 0;
     ok &= expect(!native::verify_allocation(f, file, own, is_phi, diagnostics), "independent liveness rejects shared live frame storage");
     return ok;
@@ -752,6 +764,7 @@ bool spill_contract_test() {
     ok &= expect(!verify(), "a split annotation alone cannot carry the high bits");
     const auto transfer = [](unsigned slot, machine::Register value, bool load) {
         machine::Instruction access; access.kind = machine::InstructionKind::Copy;
+        access.spill_value = machine::VirtualRegisterId{slot};
         access.may_load = load; access.may_store = !load;
         (load ? access.defs : access.uses) = {value};
         access.operands = {machine::StackSlotOperand{{slot}, 0, machine::i64}};
@@ -853,10 +866,16 @@ bool parallel_verifier_test() {
     machine::Instruction copy; copy.kind = machine::InstructionKind::Copy; copy.defs = {phys(0)}; copy.uses = {phys(1)};
     machine::Instruction reload; reload.kind = machine::InstructionKind::Copy; reload.may_load = true; reload.defs = {phys(1)};
     reload.operands = save.operands;
-    ok &= expect(!native::verify_parallel_copies(f, moves, {save, copy, overwrite, reload}, {}, diagnostics), "verifier rejects cycle temporary reuse");
+    const std::vector<native::CopyLocation> scratch{std::get<machine::StackSlotOperand>(save.operands.front())};
+    ok &= expect(native::verify_parallel_copies(f, moves, {save, copy, reload}, {}, diagnostics, scratch), "verifier accepts a designated temporary");
+    ok &= expect(!native::verify_parallel_copies(f, moves, {save, copy, overwrite, reload}, {}, diagnostics, scratch), "verifier rejects cycle temporary reuse");
     save.uses.front().mode = machine::i32;
     save.operands = {machine::StackSlotOperand{{1}, 0, machine::i32}};
-    ok &= expect(!native::verify_parallel_copies(f, moves, {save, copy, reload}, {}, diagnostics), "verifier rejects narrow cycle saves");
+    ok &= expect(!native::verify_parallel_copies(f, moves, {save, copy, reload}, {}, diagnostics, scratch), "verifier rejects narrow cycle saves");
+    moves = {{phys(0), phys(1)}};
+    auto stray = copy; stray.defs = {phys(2)};
+    ok &= expect(!native::verify_parallel_copies(f, moves, {stray, copy}, {}, diagnostics), "verifier rejects an extra register write");
+    ok &= expect(!native::verify_parallel_copies(f, moves, {overwrite, copy}, {}, diagnostics), "verifier rejects an extra home write");
     return ok;
 }
 

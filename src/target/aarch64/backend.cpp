@@ -815,7 +815,7 @@ private:
                             code.push_back(std::move(instruction));
                         }
                         return code;
-                    }, diagnostics)) return false;
+                    }, diagnostics, machine_opcode(Opcode::Eor))) return false;
             if (!subtarget.has_feature("simd")) lower_quad_copies(function);
             (void)mark_frame_accesses(function, *abi_model(function.abi), options, diagnostics);
             optimize_allocated(function, options);

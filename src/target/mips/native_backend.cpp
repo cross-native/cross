@@ -9272,9 +9272,7 @@ private:
         using Class = machine::VirtualRegisterClass;
         using Location = native::CopyLocation;
         using Slot = machine::StackSlotOperand;
-        struct Move {
-            Location to, from;
-        };
+        using Move = native::ParallelMove;
         struct Edge {
             machine::BlockId from;
             std::vector<machine::Instruction> code;
@@ -9421,7 +9419,7 @@ private:
                     unavailable.set(unit);
                     if (paired_fprs(subtarget_) && unit >= fpr_physical_base) unavailable.set(unit | 1U);
                 });
-                std::vector<Move> moves;
+                std::vector<Move> moves, parallel;
                 edge.inputs.resize(phis.size());
                 for (std::size_t index = 0; index < phis.size(); ++index) {
                     const auto i = phis[index];
@@ -9433,6 +9431,7 @@ private:
                         unavailable |= register_units(subtarget_, function, to);
                         auto dst = location(to);
                         if (same(dst, location(src))) {
+                            parallel.push_back({dst, location(src)});
                             edge.inputs[index] = src;
                         } else {
                             if (storage(to)) dst = edge_value(to);
@@ -9457,6 +9456,15 @@ private:
                     }
                 }
                 needed |= !moves.empty();
+                parallel.insert(parallel.end(), moves.begin(), moves.end());
+                std::vector<Location> scratch_locations;
+                native::ParallelCopyStorage copy_storage;
+                copy_storage.reuse_dead_sources = true;
+                copy_storage.unit_bytes = [&](R r) {
+                    if (r.id >= fpr_physical_base && r.id < fcc0.value)
+                        return subtarget_.has_feature(Feature::Fp64) ? 8U : 4U;
+                    return subtarget_.has_feature(Feature::Mips3) ? 8U : 4U;
+                };
                 const auto temporary = [&](machine::IntegerMode mode, bool floating) -> std::optional<R> {
                     auto busy = unavailable;
                     for (const auto& m : moves)
@@ -9555,7 +9563,11 @@ private:
                                 return;
                             }
                             saved = add_cell(full.mode);
+                            scratch_locations.push_back(*saved);
+                            copy_storage.borrowed.push_back(full);
                             emit(*saved, full);
+                        } else {
+                            scratch_locations.push_back(work);
                         }
                         for (unsigned w = 0; w < words; ++w) {
                             emit(work, part);
@@ -9595,9 +9607,45 @@ private:
                         return false;
                     }
                     const Location spare = scratch ? Location{*scratch} : Location{add_cell(mode)};
+                    scratch_locations.push_back(spare);
                     transfer(spare, held);
                     for (auto& m : moves) if (same(m.from, held)) m.from = spare;
                 }
+                // Normalize only the selected transfer opcodes, using the
+                // operands of the emitted edge program. A rematerialized
+                // input has a distinct symbolic value instead of a color.
+                const auto color = [&](R reg) {
+                    if (const auto unit = storage(reg)) return R::physical_register(*unit, reg.mode);
+                    return R::physical_register({lo_storage.value + 1 + reg.id}, reg.mode);
+                };
+                for (auto& move : parallel) for (auto* operand : {&move.to, &move.from})
+                    if (auto* reg = std::get_if<R>(operand)) *reg = color(*reg);
+                std::vector<machine::Instruction> copies;
+                for (const auto& op : edge.code) {
+                    auto copy = op;
+                    switch (decode_opcode(op.opcode)) {
+                    case Opcode::MoveGpr: case Opcode::MovS: case Opcode::MovD:
+                    case Opcode::Mtc1: case Opcode::Dmtc1: case Opcode::Mfc1: case Opcode::Dmfc1:
+                    case Opcode::Fload: case Opcode::LoadSigned: case Opcode::Fstore: case Opcode::Store:
+                        copy.kind = K::Copy;
+                        break;
+                    default: break;
+                    }
+                    for (auto* regs : {&copy.defs, &copy.uses})
+                        for (auto& reg : *regs) reg = color(reg);
+                    if ((op.opcode == Opcode::Store || op.opcode == Opcode::Fstore) &&
+                        copy.operands.size() == 2 && copy.uses.size() == 1 &&
+                        op.operands.back() == machine::Operand{machine::RegisterOperand{op.uses.front()}})
+                        copy.operands.pop_back();
+                    if ((copy.may_load || copy.may_store) && copy.operands.size() == 1) {
+                        const auto* field = std::get_if<Slot>(&copy.operands.front());
+                        auto& regs = copy.may_load ? copy.defs : copy.uses;
+                        if (field && regs.size() == 1) regs.front().mode = field->mode;
+                    }
+                    copies.push_back(std::move(copy));
+                }
+                if (!native::verify_parallel_copies(function, parallel, copies, {}, diagnostics_,
+                                                    scratch_locations, copy_storage)) return false;
             }
             if (!needed) continue;
             // If the other arm is already an empty bridge into this same
@@ -9740,12 +9788,14 @@ private:
     }
 
     machine::Instruction spill_access(machine::StackSlotId home, machine::Register reg,
-                                       bool floating, bool load, const machine::Instruction& near) const {
+                                       bool floating, bool load, const machine::Instruction& near,
+                                       machine::VirtualRegisterId owner) const {
         const auto mode = reg.mode.bits > 32 ? machine::i64 : machine::i32;
         const auto opcode = load ? (floating ? Opcode::Fload : Opcode::LoadSigned)
                                  : (floating ? Opcode::Fstore : Opcode::Store);
         auto value = target_instruction(opcode, near.location);
         value.inline_site = near.inline_site;
+        value.spill_value = owner;
         value.operands = {stack_operand(home, mode)};
         if (load) {
             value.defs = {reg};
@@ -10094,7 +10144,7 @@ private:
             }
             const bool floating = function.virtual_register_classes[old.id] ==
                 machine::VirtualRegisterClass::Floating;
-            return spill_access(*homes[old.id], reg, floating, load, near);
+            return spill_access(*homes[old.id], reg, floating, load, near, {old.id});
         };
         const auto virtual_id =
             [](machine::Register reg) -> std::optional<std::size_t> {
@@ -10223,7 +10273,7 @@ private:
                         function.stack_slots[homes[memory.id]->value].size * 8U >= reg.mode.bits &&
                         fp == (function.virtual_register_classes[memory.id] == machine::VirtualRegisterClass::Floating) &&
                         (fp || reg.mode.bits <= subtarget_.selected_integer_bits())) {
-                        auto transfer = spill_access(*homes[memory.id], reg, fp, load, instruction);
+                        auto transfer = spill_access(*homes[memory.id], reg, fp, load, instruction, {memory.id});
                         transfer.debug_state = instruction.debug_state;
                         if (!load) describe_capture(transfer, instruction);
                         code.push_back(std::move(transfer));
@@ -10539,7 +10589,7 @@ private:
                             instruction.opcode = Opcode::Constant;
                             instruction.clobbers.clear();
                             instruction.defs = {bits};
-                            stores.push_back(spill_access(*homes[old.id], bits, false, false, instruction));
+                            stores.push_back(spill_access(*homes[old.id], bits, false, false, instruction, {old.id}));
                             continue;
                         }
                     }
@@ -12017,6 +12067,7 @@ private:
                     // reloads read.
                     const machine::IntegerMode mode{static_cast<std::uint16_t>(
                         floating ? definition.mode.bits : definition.mode.bits > 32 ? 64U : 32U)};
+                    store.spill_value = machine::VirtualRegisterId{definition.id};
                     store.operands.push_back(stack_operand(*homes[definition.id], mode));
                     store.operands.push_back(machine::RegisterOperand{definition});
                     store.uses.push_back(definition);
@@ -12201,7 +12252,7 @@ private:
                     }
                     const bool floating = storage->value >= fpr_physical_base;
                     const auto transfer = [&](bool load) {
-                        auto access = spill_access(*homes[value.id], load ? restored_name(value) : reg, floating, load, call);
+                        auto access = spill_access(*homes[value.id], load ? restored_name(value) : reg, floating, load, call, {value.id});
                         access.debug_state = call.debug_state;
                         return access;
                     };

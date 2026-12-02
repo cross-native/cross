@@ -195,7 +195,7 @@ using RegisterSwap = std::function<std::vector<machine::Instruction>(machine::Re
     machine::Register, const machine::Instruction&)>;
 [[nodiscard]] bool materialize_phi_copies(machine::Function& function, const RegisterFile& file,
     const CallPreservation& own, const InstructionPredicate& is_phi, const RegisterSwap& swap,
-    Diagnostics& diagnostics);
+    Diagnostics& diagnostics, machine::TargetOpcodeId xor_opcode = {});
 void physicalize_registers(machine::Function& function);
 
 } // namespace cross::native

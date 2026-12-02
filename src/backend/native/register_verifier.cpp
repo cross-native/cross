@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <map>
 #include <numeric>
+#include <set>
+#include <tuple>
 
 namespace cross::native {
 namespace {
@@ -194,7 +196,8 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
             if (instruction.kind == machine::InstructionKind::Copy && instruction.operands.size() == 1) {
                 const auto* stack = std::get_if<machine::StackSlotOperand>(&instruction.operands.front());
                 const auto owner = stack ? function.stack_slots[stack->slot.value].spill_for : std::nullopt;
-                if (owner && function.virtual_register_assignments[owner->value]) {
+                if (owner && owner->value < function.virtual_register_assignments.size() &&
+                    function.virtual_register_assignments[owner->value]) {
                     const auto unit = function.virtual_register_assignments[owner->value]->value;
                     for (auto* regs : {&copy.defs, &copy.uses}) std::erase_if(*regs, [&](auto reg) {
                         return reg.kind == RegisterKind::Physical && reg.id == unit;
@@ -420,6 +423,7 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
     memory.entry = function.entry;
     std::vector<std::optional<machine::StackSlotId>> homes(function.virtual_registers.size());
     for (const auto& slot : function.stack_slots) if (slot.spill_for) homes[slot.spill_for->value] = slot.id;
+    LiveSet checked_homes;
     for (const auto& block : function.blocks) {
         machine::Block copy;
         copy.id = block.id; copy.successors = block.successors;
@@ -446,6 +450,16 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                 if (!stack || function.stack_slots[stack->slot.value].kind != machine::StackSlotKind::Spill) continue;
                 const auto reg = Register::virtual_register({stack->slot.value}, machine::i64);
                 const auto& slot = function.stack_slots[stack->slot.value];
+                if (instruction.spill_value || (instruction.kind == machine::InstructionKind::Copy && slot.spill_for)) {
+                    if (!instruction.spill_value || instruction.spill_value != slot.spill_for) {
+                        fail(instruction.location, "spill transfer accesses another value's home or lacks provenance");
+                    } else {
+                        const auto bytes = (stack->mode.bits + 7U) / 8U;
+                        if (slot.elided || stack->offset != 0 || bytes > slot.size)
+                            fail(instruction.location, "spill transfer does not cover its value's home");
+                        checked_homes.insert(slot.id.value);
+                    }
+                }
                 // A byte copy reads one object and writes another. When it
                 // names an object's storage and SSA dependency, the latter
                 // specifies this particular operand's direction.
@@ -468,6 +482,12 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
         memory.blocks.push_back(std::move(copy));
     }
     const auto memory_live = verification_liveness(memory, function.stack_slots.size(), virtual_id, is_phi);
+    if (!memory.blocks.empty()) {
+        const auto entry = memory_live.block_indices.find(memory.entry.value);
+        if (entry != memory_live.block_indices.end()) memory_live.blocks[entry->second].in.each([&](std::size_t slot) {
+            if (checked_homes.contains(slot)) fail(function.location, "spill reload has no reaching store on an entry path");
+        });
+    }
     const auto home_overlap = [&](std::size_t a, std::size_t b) {
         const auto& left = function.stack_slots[a]; const auto& right = function.stack_slots[b];
         if (left.frame_offset && right.frame_offset) {
@@ -516,94 +536,148 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
 
 bool verify_parallel_copies(const machine::Function& function,
     const std::vector<ParallelMove>& moves, const std::vector<machine::Instruction>& code,
-    const std::vector<ParallelSwap>& swaps, Diagnostics& diagnostics) {
-    using Bytes = std::vector<std::uint64_t>;
-    std::unordered_map<std::int64_t, std::uint64_t> memory;
-    std::size_t register_bytes = 0;
-    const auto include = [&](const CopyLocation& place) {
-        if (const auto* reg = std::get_if<Register>(&place)) register_bytes = std::max(register_bytes, (static_cast<std::size_t>(reg->id) + 1) * 32);
-    };
-    for (const auto& move : moves) { include(move.to); include(move.from); }
-    for (const auto& instruction : code) {
-        for (auto reg : instruction.defs) include(reg);
-        for (auto reg : instruction.uses) include(reg);
-    }
-    std::vector<std::uint64_t> registers(register_bytes);
-    for (std::size_t i = 0; i < registers.size(); ++i) registers[i] = i + 1;
+    const std::vector<ParallelSwap>& swaps, Diagnostics& diagnostics,
+    const std::vector<CopyLocation>& temporaries, const ParallelCopyStorage& storage) {
+    // A byte's token is its entry location. Stack aliases resolve to their
+    // frame color before layout and their actual displacement afterwards.
+    enum class Space { Register, Frame, Color, Slot };
+    using Address = std::tuple<Space, std::uint32_t, std::int64_t>;
+    using Byte = std::optional<Address>;
+    std::map<Address, Byte> state, expected;
+    std::set<Address> destinations, scratch, sources;
     bool valid = true;
     const auto fail = [&](const char* message) {
-        diagnostics.error(function.location, std::string("invalid PHI copies: ") + message); valid = false;
+        diagnostics.error(function.location, std::string("invalid PHI copies: ") + message);
+        valid = false;
     };
-    const auto bits = [](const CopyLocation& place) { return std::visit([](const auto& value) { return value.mode.bits; }, place); };
-    const auto address = [&](const CopyLocation& place, unsigned byte) {
-        if (const auto* reg = std::get_if<Register>(&place)) return std::pair{false, static_cast<std::int64_t>(reg->id) * 32 + byte};
-        const auto& home = std::get<machine::StackSlotOperand>(place);
-        return std::pair{true, static_cast<std::int64_t>(*function.stack_slots[home.slot.value].frame_offset) + home.offset + byte};
-    };
-    const auto read = [&](const CopyLocation& place, bool snapshot) {
-        Bytes bytes;
-        const auto width = (bits(place) + 7U) / 8U;
-        if (const auto* home = std::get_if<machine::StackSlotOperand>(&place)) {
-            const auto& slot = function.stack_slots[home->slot.value];
-            if (slot.elided || home->offset < 0 || static_cast<std::uint64_t>(home->offset) + width > slot.size)
-                fail("load exceeds its home");
-        }
-        for (unsigned i = 0; i < width; ++i) {
-            const auto [stack, offset] = address(place, i);
-            const auto token = stack ? (static_cast<std::uint64_t>(offset) | (std::uint64_t{1} << 63)) : static_cast<std::uint64_t>(offset + 1);
-            const auto found = memory.find(offset);
-            bytes.push_back(snapshot ? token : stack ? (found == memory.end() ? token : found->second) : registers[static_cast<std::size_t>(offset)]);
+    const auto addresses = [&](const CopyLocation& place, bool whole_register = false) {
+        auto width = std::visit([](const auto& value) { return (value.mode.bits + 7U) / 8U; }, place);
+        std::vector<Address> bytes;
+        if (const auto* reg = std::get_if<Register>(&place)) {
+            if (reg->kind != RegisterKind::Physical || width > 64) {
+                fail("invalid register in edge program");
+                return bytes;
+            }
+            const auto unit = storage.unit_bytes ? storage.unit_bytes(*reg) : 64U;
+            if (whole_register) width = storage.unit_bytes
+                ? (width + unit - 1) / unit * unit : std::max(width, 16U);
+            for (unsigned i = 0; i < width; ++i)
+                bytes.emplace_back(Space::Register, reg->id + i / unit, i % unit);
+        } else {
+            const auto& home = std::get<machine::StackSlotOperand>(place);
+            if (home.slot.value >= function.stack_slots.size()) {
+                fail("invalid home in edge program");
+                return bytes;
+            }
+            const auto& slot = function.stack_slots[home.slot.value];
+            if (slot.elided || home.offset < 0 || static_cast<std::uint64_t>(home.offset) + width > slot.size) {
+                fail("edge access exceeds its home");
+                return bytes;
+            }
+            const auto space = slot.frame_offset ? Space::Frame : slot.frame_color ? Space::Color : Space::Slot;
+            const auto id = slot.frame_offset ? 0 : slot.frame_color.value_or(slot.id.value);
+            for (unsigned i = 0; i < width; ++i)
+                bytes.emplace_back(space, id, static_cast<std::int64_t>(slot.frame_offset.value_or(0)) + home.offset + i);
         }
         return bytes;
     };
-    const auto write_bytes = [&](const CopyLocation& place, const Bytes& bytes) {
-        const auto width = (bits(place) + 7U) / 8U;
-        if (const auto* home = std::get_if<machine::StackSlotOperand>(&place)) {
-            const auto& slot = function.stack_slots[home->slot.value];
-            if (slot.elided || home->offset < 0 || static_cast<std::uint64_t>(home->offset) + width > slot.size)
-                fail("store exceeds its home");
+    for (const auto& move : moves) {
+        const auto from = addresses(move.from), to = addresses(move.to);
+        sources.insert(from.begin(), from.end());
+        if (to != from) {
+            const auto writes = addresses(move.to, true);
+            destinations.insert(writes.begin(), writes.end());
         }
-        for (unsigned i = 0; i < width; ++i) {
-            const auto [stack, offset] = address(place, i);
-            const auto value = i < bytes.size() ? bytes[i] : 0;
-            if (stack) memory[offset] = value;
-            else registers[static_cast<std::size_t>(offset)] = value;
+        for (std::size_t i = 0; i < to.size(); ++i) {
+            const Byte token = i < from.size() ? Byte{from[i]} : std::nullopt;
+            const auto [at, inserted] = expected.emplace(to[i], token);
+            if (!inserted && at->second != token) fail("parallel results disagree on a destination");
         }
-        if (const auto* reg = std::get_if<Register>(&place)) {
-            for (unsigned i = width; i < 16; ++i) registers[static_cast<std::size_t>(address(*reg, i).second)] = 0;
+    }
+    for (const auto& place : temporaries) for (auto byte : addresses(place, true)) {
+        if ((!storage.reuse_dead_sources && sources.contains(byte)) ||
+            expected.contains(byte) || destinations.contains(byte))
+            fail("temporary overlaps a parallel operand");
+        scratch.insert(byte);
+    }
+    for (auto reg : storage.borrowed) for (auto byte : addresses(reg, true)) {
+        if (!destinations.contains(byte)) expected.try_emplace(byte, byte);
+        destinations.insert(byte);
+    }
+    const auto read = [&](Address byte) -> Byte {
+        if (auto at = state.find(byte); at != state.end()) return at->second;
+        if (!scratch.contains(byte) || sources.contains(byte)) return byte;
+        fail("read of an uninitialized edge temporary");
+        return std::nullopt;
+    };
+    const auto transfer = [&](const CopyLocation& to, const CopyLocation& from) {
+        std::vector<Byte> values;
+        for (auto byte : addresses(from)) values.push_back(read(byte));
+        const auto written = addresses(to, true);
+        for (std::size_t i = 0; i < written.size(); ++i) {
+            const auto byte = written[i];
+            if (!destinations.contains(byte) && !scratch.contains(byte))
+                fail(std::get<0>(byte) == Space::Register ? "write to a non-destination register" :
+                                                           "write to a non-destination home");
+            state[byte] = i < values.size() ? values[i] : std::nullopt;
         }
     };
-    std::vector<Bytes> expected;
-    for (const auto& move : moves) {
-        (void)read(move.to, true);
-        expected.push_back(read(move.from, true));
-    }
+    auto next_swap = swaps.begin();
     for (std::size_t i = 0; i < code.size(); ++i) {
-        const auto swap = std::find_if(swaps.begin(), swaps.end(), [&](const auto& item) { return item.instruction == i; });
-        if (swap != swaps.end()) {
-            const auto left = read(swap->left, false), right = read(swap->right, false);
-            write_bytes(swap->left, right); write_bytes(swap->right, left);
-            i += swap->count - 1;
+        if (next_swap != swaps.end() && next_swap->instruction == i) {
+            const auto& swap = *next_swap++;
+            const auto& a = swap.left;
+            const auto& b = swap.right;
+            if (swap.count != 3 || code.size() - i < 3 || swap.xor_opcode.empty() || a.id == b.id) {
+                fail("invalid register exchange");
+                break;
+            }
+            const std::vector<Register> uses{a, b};
+            const std::vector<machine::Operand> operands{machine::RegisterOperand{a}, machine::RegisterOperand{b}};
+            for (unsigned j = 0; j < 3; ++j) {
+                const auto& op = code[i + j];
+                if (op.kind != machine::InstructionKind::Target || op.opcode != swap.xor_opcode ||
+                    op.defs != std::vector<Register>{j == 1 ? b : a} || op.uses != uses ||
+                    op.operands != operands || !op.clobbers.empty() || op.may_load || op.may_store || op.has_side_effects)
+                    fail("invalid word in register exchange");
+            }
+            const auto left = addresses(a);
+            std::vector<Byte> saved;
+            for (auto byte : left) saved.push_back(read(byte));
+            transfer(a, b);
+            const auto right = addresses(b, true);
+            for (std::size_t j = 0; j < right.size(); ++j) {
+                if (!destinations.contains(right[j])) fail("exchange writes a non-destination register");
+                state[right[j]] = j < saved.size() ? saved[j] : std::nullopt;
+            }
+            i += 2;
             continue;
         }
         const auto& copy = code[i];
-        if (copy.kind != machine::InstructionKind::Copy) { fail("unrecognized copy operation"); continue; }
-        CopyLocation to, from;
-        if (copy.defs.empty()) to = std::get<machine::StackSlotOperand>(copy.operands.front());
-        else to = copy.defs.front();
-        if (copy.uses.empty()) from = std::get<machine::StackSlotOperand>(copy.operands.back());
-        else from = copy.uses.front();
-        if (!copy.operands.empty()) {
-            const auto& access = std::get<machine::StackSlotOperand>(copy.operands.front());
-            const auto reg = copy.may_load ? copy.defs.front() : copy.uses.front();
-            if (access.mode != reg.mode) fail("home and register transfer widths disagree");
+        if (copy.kind == machine::InstructionKind::Copy && !copy.patch && copy.clobbers.empty()) {
+            if (copy.operands.empty() && copy.defs.size() == 1 && copy.uses.size() == 1 &&
+                !copy.may_load && !copy.may_store && !copy.has_side_effects) {
+                transfer(copy.defs.front(), copy.uses.front());
+                continue;
+            }
+            if (copy.operands.size() == 1) if (const auto* home = std::get_if<machine::StackSlotOperand>(&copy.operands.front())) {
+                if (copy.may_load && !copy.may_store && !copy.has_side_effects && copy.uses.empty() &&
+                    copy.defs.size() == 1 && copy.defs.front().mode == home->mode) {
+                    transfer(copy.defs.front(), *home);
+                    continue;
+                }
+                if (copy.may_store && !copy.may_load && copy.defs.empty() &&
+                    copy.uses.size() == 1 && copy.uses.front().mode == home->mode) {
+                    transfer(*home, copy.uses.front());
+                    continue;
+                }
+            }
         }
-        write_bytes(to, read(from, false));
+        fail("unrecognized copy operation");
     }
-    for (std::size_t i = 0; i < moves.size(); ++i) {
-        auto wanted = expected[i]; wanted.resize((bits(moves[i].to) + 7U) / 8U);
-        if (read(moves[i].to, false) != wanted) fail("sequential copies change a parallel result");
-    }
+    if (next_swap != swaps.end()) fail("unmatched register exchange");
+    for (const auto& [byte, token] : expected)
+        if (read(byte) != token) fail("sequential copies change a parallel result");
     return valid;
 }
 

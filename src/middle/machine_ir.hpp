@@ -431,6 +431,9 @@ struct Instruction {
     std::vector<HomeRegisterEffect> home_register_effects;
     // Selected operands or results whose expansion addresses their frame homes.
     std::vector<VirtualRegisterId> required_homes;
+    // Original value of a scalar spill transfer, independently of its
+    // selected stack operand and the register staging the transfer.
+    std::optional<VirtualRegisterId> spill_value;
     std::vector<Register> call_preserved_views;
     // Virtual registers whose assigned physical storage must survive this
     // call. A volatile allocation is split through its spill home immediately
