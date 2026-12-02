@@ -201,10 +201,3 @@ struct Packet [[byte_order("big")]]    { struct Header header; };
         pooled = clean[0].count(b"%hi(.Lcross.mips.0_0.float.0)")
         assert pooled == (2 if goal == "-Os" else 0), (goal, pooled)
         assert warm == clean and counts == [(5 - pooled, pooled)], (goal, counts)
-
-    source.write_text(original)
-    for target in ("x86_64-unknown-linux-gnu", "aarch64-none-elf"):
-        flags = ["-target", target, "-O2", "-fwhole-program", "-ffunction-sections", "-fstack-usage"]
-        clean, _ = build(1, False)
-        actual, counts = build(8, True)
-        assert actual == clean and not counts, target

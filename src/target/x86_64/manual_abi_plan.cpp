@@ -1596,6 +1596,7 @@ private:
 
 const ManualAbiPlan* ManualAbiPlans::find(
     hir::FunctionId function) const {
+    hir::EntityReads::check_function(function.value);
     const auto found = std::find_if(
         entries_.begin(), entries_.end(),
         [function](const ManualAbiPlan& plan) {

@@ -273,6 +273,7 @@ add_library(cross_native_backend
     src/backend/native/jump_tables.cpp
     src/backend/native/literal_pool.cpp
     src/backend/native/machine_pass.cpp
+    src/backend/native/function_cache.cpp
     src/backend/native/machine_pipeline.cpp
     src/backend/native/machine_print.cpp
     src/backend/native/machine_transform.cpp
@@ -300,7 +301,6 @@ add_library(cross_native_backend
     src/target/mips/block_layout.cpp
     src/target/mips/delay_slots.cpp
     src/target/mips/frame_selection.cpp
-    src/target/mips/function_cache.cpp
     src/target/mips/function_plan.cpp
     src/target/mips/issued_stream.cpp
     src/target/mips/machine_description.cpp
@@ -17328,6 +17328,14 @@ if(BUILD_TESTING)
     set_tests_properties(cross_incremental_function_cache_mips PROPERTIES
         LABELS "check.codegen;arch.mips;backend.native;feature.groups;feature.driver;feature.object"
         SKIP_RETURN_CODE 77)
+    foreach(arch IN ITEMS x86_64 aarch64)
+        add_test(NAME cross_incremental_function_cache_${arch}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/language/groups/incremental_elf.py"
+                    $<TARGET_FILE:cross_cc> "${arch}" "${CMAKE_CURRENT_BINARY_DIR}/incremental-function-cache/${arch}")
+        set_tests_properties(cross_incremental_function_cache_${arch} PROPERTIES
+            LABELS "check.codegen;arch.${arch};backend.native;feature.groups;feature.driver;feature.object"
+            SKIP_RETURN_CODE 77)
+    endforeach()
     add_test(NAME cross_incremental_cache_eviction
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/language/groups/incremental_eviction.py"
                 $<TARGET_FILE:cross_cc> "${CMAKE_CURRENT_BINARY_DIR}/incremental-cache-eviction")

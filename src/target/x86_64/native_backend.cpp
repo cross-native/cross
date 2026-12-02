@@ -21697,7 +21697,8 @@ public:
             const bool tables_in_pool = !tables_in_code && !emitted_tables_.empty();
             if (literal_pool_.emit(output_, format_, options_, diagnostics_, tables_in_pool) && tables_in_pool)
                 emit_jump_tables(function, false);
-            result.functions.push_back({function.source, output_.str(), stack_usage_});
+            result.functions.push_back({function.source, output_.str(), stack_usage_,
+                                        literal_pool_.uses_shared_floating()});
             output_.str({});
         }
         return result;

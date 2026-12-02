@@ -25,6 +25,9 @@ class DebugInfo;
 // Verification failures are fatal even in a speculative size observation.
 struct CacheVerificationFailure { std::string function; };
 
+bool prepare_machine_assembly(machine::Module&, const TargetBackend&, const hir::Module&,
+                              const Subtarget&, const CompilerOptions&, Diagnostics&);
+
 mir::ManagedAssembly finish_machine_pipeline(
     machine::Module module, const TargetBackend& backend, const mir::ManagedModule& managed_module,
     const hir::Module& hir_module, const Subtarget& subtarget, const CompilerOptions& options,

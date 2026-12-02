@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/aarch64/backend.hpp"
 
+#include "backend/native/function_cache.hpp"
 #include "backend/native/function_jobs.hpp"
+#include "backend/native/machine_pipeline.hpp"
 #include "backend/native/call_interfaces.hpp"
 #include "common/options.hpp"
 #include "middle/mir_analysis.hpp"
@@ -325,10 +327,84 @@ public:
                                   const hir::Module& hir_module, const Subtarget& subtarget,
                                   const CompilerOptions& options,
                                   Diagnostics& diagnostics) const override {
+        return lower_functions(managed_module, hir_module, subtarget, options, diagnostics);
+    }
+
+    std::optional<mir::ManagedAssembly> incremental_assembly(
+        mir::ManagedModule& managed, hir::Module& hir_module, const Subtarget& subtarget,
+        const CompilerOptions& options, native::DebugInfo& debug, Diagnostics& diagnostics) const override {
+        if (!native::cacheable_functions(*this, managed, subtarget, options, debug)) return {};
+        native::FunctionCache cache(hir_module, subtarget, options);
+        if (!cache.active()) return {};
+        DiagnosticBuffer messages;
+        Diagnostics local(diagnostics, messages);
+        const auto count = managed.functions.size();
+        CachedFunctions jobs{cache, debug, std::vector<std::optional<native::FunctionResult>>(count),
+                             std::vector<unsigned char>(count)};
+        try {
+            lower_functions(managed, hir_module, subtarget, options, local, &jobs);
+        } catch (const native::UnmodeledCacheRead&) {
+            return {};
+        }
+        if (!messages.empty() || std::ranges::any_of(jobs.results, [](const auto& f) { return !f; })) return {};
+
+        const bool summaries = options.ipa_ra && options.register_allocation;
+        mir::ManagedAssembly result;
+        for (auto& function : jobs.results) {
+            if (options.call_interfaces)
+                publish_interface(function->interface, summaries,
+                    options.call_interfaces->functions[function->assembly.function.value]);
+            result.functions.push_back(std::move(function->assembly));
+        }
+        cache.report(jobs.hits);
+        return result;
+    }
+
+private:
+    struct CachedFunctions {
+        const native::FunctionCache& cache;
+        native::DebugInfo& debug;
+        std::vector<std::optional<native::FunctionResult>> results;
+        std::vector<unsigned char> hits;
+    };
+
+    static void publish_interface(const native::AllocatedInterface& interface, bool summaries,
+                                  native::CallInterface& entry) {
+        entry.private_layout = interface.private_layout || !entry.constants.empty();
+        entry.fallback = summaries ? "base-layout" : "disabled";
+        entry.kept.insert(entry.kept.end(), interface.kept.begin(), interface.kept.end());
+    }
+
+    machine::Module lower_functions(const mir::ManagedModule& managed_module,
+                                    const hir::Module& hir_module, const Subtarget& subtarget,
+                                    const CompilerOptions& options, Diagnostics& diagnostics,
+                                    CachedFunctions* cached = nullptr) const {
         machine::Module result;
         const native::MachinePrinter printer(options, machine_names(), hir_module, diagnostics);
         printer.check(selected_passes());
-        auto selected = select_module(managed_module, hir_module, subtarget, options, diagnostics);
+        std::vector<native::FunctionKey> keys;
+        std::vector<SelectedFunction> selected;
+        if (cached) {
+            const auto count = managed_module.functions.size();
+            keys.resize(count);
+            std::vector<std::optional<SelectedFunction>> prepared(count);
+            native::run_function_jobs(count, options.jobs, diagnostics, [&](std::size_t index, Diagnostics& local) {
+                const auto& body = managed_module.functions[index];
+                native::FunctionInputs inputs{body, hir_module, subtarget, options, nullptr, false,
+                                              mir::sample_block_counts(managed_module, body, hir_module), {}};
+                auto& key = keys[index];
+                key = cached->cache.key(inputs);
+                native::FunctionKey::ReadScope scope(key);
+                prepared[index] = select_function(body, inputs.counts, hir_module, subtarget, options, local);
+                if (scope.reads.outside) throw native::UnmodeledCacheRead{};
+            });
+            for (auto& body : prepared) {
+                if (!body) return {};
+                selected.push_back(std::move(*body));
+            }
+        } else {
+            selected = select_module(managed_module, hir_module, subtarget, options, diagnostics);
+        }
         // With -fipa-ra a function that only direct calls reach is lowered
         // before its callers, and their calls of it change only the
         // registers its allocated body writes, instead of all those that
@@ -370,26 +446,27 @@ public:
                 });
             }
         }
-        if (options.call_interfaces) {
+        if (!cached && options.call_interfaces) {
             for (const auto& body : selected)
                 options.call_interfaces->functions.try_emplace(body.function.source.value);
         }
 
         // The units each summarized function's calls change, sorted.
-        std::vector<std::optional<std::vector<std::uint32_t>>> summary(selected.size());
+        std::vector<std::optional<native::PrivateCallSummary>> summary(selected.size());
         std::vector<std::optional<machine::Function>> lowered(selected.size());
-        work.run(jobs, diagnostics, [&](std::size_t position, Diagnostics& local) {
+        const auto lower_one = [&](std::size_t position, Diagnostics& local,
+                                   native::AllocatedInterface& interface) {
             const native::MachinePrinter local_printer(options, machine_names(), hir_module, local);
             auto& function = selected[position];
             const auto& entity = hir_module.function(function.function.source);
             const auto* abi = abi_model(entity.abi);
             if (summaries) {
                 narrow_call_clobbers(function.function, [&](hir::FunctionId callee)
-                    -> const std::vector<std::uint32_t>* {
+                    -> const std::vector<machine::PhysicalRegisterId>* {
                     const auto found = positions.find(callee.value);
                     if (found == positions.end() || !work.precedes(found->second, position)) return nullptr;
                     const auto& written = summary[found->second];
-                    return written ? &*written : nullptr;
+                    return written ? &written->clobbers : nullptr;
                 });
             }
             auto file = allocation_register_file(subtarget, options, *abi);
@@ -499,38 +576,77 @@ public:
                 local_printer.print(native::MachinePoint::Allocation, function.function);
                 if (!finalize_frame(function, entity, *abi, own, options, local)) return;
             }
-            if (options.call_interfaces) {
-                auto& entry = options.call_interfaces->functions.at(entity.id.value);
-                entry.private_layout = !entity.dynamic_unread.empty() || returns_cells(entity) ||
-                                       !entry.constants.empty();
-                entry.fallback = summaries ? "base-layout" : "disabled";
-            }
+            interface.private_layout = !entity.dynamic_unread.empty() || returns_cells(entity);
             if (summaries && summarized(entity, options.position_independent)) {
-                auto& written = summary[position].emplace(written_registers(function.function, file, own));
+                auto& written = summary[position].emplace(native::PrivateCallSummary{written_registers(function.function, file, own), 0}).clobbers;
                 // A returned cell's register changes even where no copy-out
                 // assigns the cell.
                 for (const auto& name : entity.dynamic_outputs) {
                     if (const auto unit = name.empty() ? std::nullopt : physical_register(name)) {
-                        written.push_back(*unit);
+                        written.push_back({*unit});
                     }
                 }
-                std::sort(written.begin(), written.end());
+                std::ranges::sort(written, {}, &machine::PhysicalRegisterId::value);
                 written.erase(std::unique(written.begin(), written.end()), written.end());
-                if (options.call_interfaces) {
-                    auto& kept = options.call_interfaces->functions.at(entity.id.value).kept;
+                if (cached || options.call_interfaces) {
                     const auto layout = classify_function(hir_module, entity, subtarget, *abi);
                     for (const auto& name : abi->call_clobbers) {
                         const auto unit = physical_register(name);
                         if (!unit || file.reserved.contains(*unit) || own.preserved_bits[*unit] ||
                             (vector_register(*unit) && !subtarget.supports_registry_feature("fp")) ||
-                            std::binary_search(written.begin(), written.end(), *unit) ||
+                            std::ranges::binary_search(written, *unit, {}, &machine::PhysicalRegisterId::value) ||
                             (layout && layout_uses_register(*layout, name))) continue;
-                        kept.push_back(name);
+                        interface.kept.push_back(name);
                     }
                 }
             }
             lowered[position] = std::move(function.function);
+        };
+        work.run(jobs, diagnostics, [&](std::size_t position, Diagnostics& local) {
+            const auto id = selected[position].function.source;
+            if (!cached) {
+                native::AllocatedInterface interface;
+                lower_one(position, local, interface);
+                if (lowered[position] && options.call_interfaces)
+                    publish_interface(interface, summaries, options.call_interfaces->functions.at(id.value));
+                return;
+            }
+
+            auto& key = keys[position];
+            std::map<std::uint32_t, std::optional<native::PrivateCallSummary>> callees;
+            if (summaries) {
+                // Use the same selected call edges and serial ranks that the
+                // allocator uses when narrowing a call's clobbers.
+                for (const auto& block : selected[position].function.blocks) {
+                    for (const auto& instruction : block.instructions) {
+                        if (instruction.kind != machine::InstructionKind::Call || !instruction.direct_callee) continue;
+                        const auto callee = instruction.direct_callee->value;
+                        if (!key.functions.contains(callee)) throw native::UnmodeledCacheRead{};
+                        auto& fact = callees[callee];
+                        const auto found = positions.find(callee);
+                        if (found != positions.end() && work.precedes(found->second, position))
+                            fact = summary[found->second];
+                    }
+                }
+            }
+            key.append(callees);
+            auto& result = cached->results[position];
+            result = cached->cache.evaluate(key, hir_module.function(id), local, cached->hits[position],
+                [&](Diagnostics& fresh) -> std::optional<native::FunctionResult> {
+                    native::AllocatedInterface interface;
+                    lower_one(position, fresh, interface);
+                    if (!lowered[position]) return {};
+                    machine::Module module;
+                    module.functions.push_back(std::move(*lowered[position]));
+                    auto emitted = native::finish_machine_pipeline(std::move(module), *this, managed_module,
+                        hir_module, subtarget, options, cached->debug, fresh);
+                    if (emitted.functions.size() != 1) return {};
+                    return native::FunctionResult{std::move(emitted.functions.front()), summary[position],
+                                                  std::move(interface)};
+                });
+            if (result) summary[position] = result->summary;
         });
+        if (cached) return {};
         for (auto& function : lowered) {
             if (function) result.functions.push_back(std::move(*function));
         }
@@ -557,7 +673,7 @@ public:
     // x17), the call itself (x30), and the flags take. A cycle of floating
     // PHI copies may go through any vector register the function's contract
     // lets it write, since the copies are lowered after this.
-    static std::vector<std::uint32_t> written_registers(const machine::Function& function,
+    static std::vector<machine::PhysicalRegisterId> written_registers(const machine::Function& function,
                                                         const native::RegisterFile& file,
                                                         const native::CallPreservation& own) {
         std::vector<bool> written(flags + 1U);
@@ -596,9 +712,9 @@ public:
         for (const auto saved : function.callee_saved_registers) {
             if (saved.value < written.size()) written[saved.value] = false;
         }
-        std::vector<std::uint32_t> result;
+        std::vector<machine::PhysicalRegisterId> result;
         for (std::uint32_t unit = 0; unit < written.size(); ++unit) {
-            if (written[unit]) result.push_back(unit);
+            if (written[unit]) result.push_back({unit});
         }
         return result;
     }
@@ -607,7 +723,7 @@ public:
     // names; the registers it keeps in part keep their views.
     static void narrow_call_clobbers(
         machine::Function& function,
-        const std::function<const std::vector<std::uint32_t>*(hir::FunctionId)>& summary) {
+        const std::function<const std::vector<machine::PhysicalRegisterId>*(hir::FunctionId)>& summary) {
         for (auto& block : function.blocks) {
             for (auto& instruction : block.instructions) {
                 if (instruction.kind != machine::InstructionKind::Call ||
@@ -618,7 +734,7 @@ public:
                 if (!written) continue;
                 std::erase_if(instruction.clobbers, [&](const machine::Register& reg) {
                     return reg.kind == machine::RegisterKind::Physical &&
-                           !std::binary_search(written->begin(), written->end(), reg.id);
+                           !std::ranges::binary_search(*written, reg.id, {}, &machine::PhysicalRegisterId::value);
                 });
             }
         }

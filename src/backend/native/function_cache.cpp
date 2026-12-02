@@ -1,13 +1,17 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "target/mips/function_cache.hpp"
+#include "backend/native/function_cache.hpp"
 
+#include "backend/native/debug_info.hpp"
+#include "backend/native/machine_pipeline.hpp"
 #include "model/model.hpp"
+#include "target/backend.hpp"
 
 #include <cstdlib>
+#include <fstream>
 #include <set>
 
-namespace cross::mips::detail {
+namespace cross::native {
 namespace {
 
 class Encoder {
@@ -282,8 +286,8 @@ private:
 FunctionCache::FunctionCache(const hir::Module& hir, const Subtarget& target,
                              const CompilerOptions& options) : disk_(options) {
     Encoder out;
-    out.put(std::string_view("cross-native-v4"));
-    out.fields(options.target, target.abi(), target.cpu(), target.tune(), target.enabled_features(),
+    out.put(std::string_view("cross-native-v5"));
+    out.fields(options.target, target.target().architecture, target.object_format(), target.abi(), target.cpu(), target.tune(), target.enabled_features(),
                options.cpu_facts, options.profile, options.fixed_registers, options.reserved_registers,
                options.file_prefix_maps, options.data_bases, options.floating_environment.traps,
                options.floating_environment.behavior, options.floating_environment.flush_denormal_results,
@@ -396,7 +400,8 @@ FunctionKey FunctionCache::key(const FunctionInputs& inputs) const {
                    o.literal, o.data_base, o.discarded, o.provides_storage, o.definition != nullptr);
         if (effects) out.put(static_cast<bool>(effects->named_objects.at(id)));
     }
-    return {std::move(out.bytes), std::move(out.functions), std::move(out.objects)};
+    return {std::move(out.bytes), std::move(out.functions), std::move(out.objects),
+            std::move(out.labels), std::move(signatures)};
 }
 
 std::optional<FunctionResult> FunctionCache::read(std::string_view key, hir::FunctionId id) const {
@@ -448,4 +453,76 @@ void FunctionCache::store(std::string_view key, const FunctionResult& result) co
     disk_.store(directory_, key, record.bytes);
 }
 
-} // namespace cross::mips::detail
+void FunctionKey::append(std::string_view extra) {
+    Encoder framed;
+    framed.put(extra);
+    bytes += framed.bytes;
+}
+
+void FunctionKey::append(const std::map<std::uint32_t, std::optional<PrivateCallSummary>>& summaries) {
+    Encoder framed;
+    framed.number(summaries.size());
+    for (const auto& [id, summary] : summaries) framed.fields(id, summary);
+    append(framed.bytes);
+}
+
+FunctionKey::ReadScope::ReadScope(const FunctionKey& key)
+    : reads{key.functions, key.objects, false, &key.labels},
+      outer(std::exchange(hir::EntityReads::active, &reads)) {}
+
+FunctionKey::ReadScope::~ReadScope() { hir::EntityReads::active = outer; }
+
+bool cacheable_functions(const TargetBackend& backend, const mir::ManagedModule& managed,
+                         const Subtarget& target, const CompilerOptions& options,
+                         const DebugInfo& debug) {
+    return target.object_format() == ObjectFormat::Elf && !debug.active() &&
+           !options.group_sections && options.print_machine_after.empty() &&
+           options.model_files.empty() && options.model_paths.empty() &&
+           managed.probe_functions.empty() && !target.lacks_instructions() &&
+           std::ranges::none_of(managed.functions, [&](const auto& body) {
+               return (body.interface_registers && body.interface_registers != backend.interface_registers()) ||
+                   std::ranges::any_of(body.values, [](const auto& value) { return value.patch_sink.has_value(); });
+           });
+}
+
+std::optional<FunctionResult> FunctionCache::evaluate(
+    const FunctionKey& key, const hir::Function& entity, Diagnostics& local, unsigned char& hit,
+    const std::function<std::optional<FunctionResult>(Diagnostics&)>& compile) const {
+    auto previous = read(key.bytes, entity.id);
+    hit = previous.has_value();
+    if (previous && !verify_) return previous;
+
+    DiagnosticBuffer messages;
+    Diagnostics fresh(local, messages);
+    std::optional<FunctionResult> actual;
+    FunctionKey::ReadScope scope(key);
+    try {
+        actual = compile(fresh);
+    } catch (const UnmodeledCacheRead&) {
+        if (previous) throw CacheVerificationFailure{entity.link_symbol};
+        throw;
+    }
+    if (previous) {
+        if (!actual || scope.reads.outside || !messages.empty() || actual->assembly.unit_literals ||
+            actual->assembly.text != previous->assembly.text ||
+            actual->assembly.stack.bytes != previous->assembly.stack.bytes ||
+            actual->assembly.stack.dynamic != previous->assembly.stack.dynamic ||
+            actual->summary != previous->summary || actual->interface != previous->interface)
+            throw CacheVerificationFailure{entity.link_symbol};
+        return previous;
+    }
+    if (scope.reads.outside) throw UnmodeledCacheRead{};
+    messages.replay(local);
+    if (actual && !actual->assembly.unit_literals && messages.empty()) store(key.bytes, *actual);
+    return actual;
+}
+
+void FunctionCache::report(std::span<const unsigned char> hits) const {
+    if (const auto* path = std::getenv("CROSS_INCREMENTAL_CACHE_STATS")) {
+        const auto count = static_cast<std::size_t>(std::ranges::count(hits, 1));
+        std::ofstream(path, std::ios::app) << count << ' ' << hits.size() - count << ' '
+                                           << (verify_ ? count : 0) << '\n';
+    }
+}
+
+} // namespace cross::native

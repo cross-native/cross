@@ -7,6 +7,7 @@
 #include "middle/hir.hpp"
 #include "middle/machine_ir.hpp"
 #include "middle/mir.hpp"
+#include "middle/mir_profile.hpp"
 #include "target/subtarget.hpp"
 
 #include <cstdint>
@@ -34,6 +35,10 @@ struct SelectedFunction {
 // Selects managed MIR into AArch64 Machine IR. Interface values move
 // through explicit copies to and from the physical registers the ABI model
 // places them in; every other value is a virtual register.
+[[nodiscard]] std::optional<SelectedFunction> select_function(
+    const mir::ManagedFunction&, std::span<const sample::BlockCount>,
+    const hir::Module&, const Subtarget&, const CompilerOptions&, Diagnostics&);
+
 [[nodiscard]] std::vector<SelectedFunction> select_module(
     const mir::ManagedModule& managed, const hir::Module& hir_module,
     const Subtarget& subtarget, const CompilerOptions& options, Diagnostics& diagnostics);

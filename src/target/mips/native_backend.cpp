@@ -5,7 +5,7 @@
 
 #include "backend/native/machine_pipeline.hpp"
 #include "target/backend.hpp"
-#include "target/mips/function_cache.hpp"
+#include "backend/native/function_cache.hpp"
 
 #include "backend/native/function_jobs.hpp"
 #include "backend/native/call_interfaces.hpp"
@@ -2808,13 +2808,18 @@ void select_registry_fields(machine::Instruction& value, const ModelInstruction&
     }
 }
 
-void publish_interface(const AllocatedInterface& allocated, native::CallInterface& entry) {
+void publish_interface(const native::AllocatedInterface& allocated, native::CallInterface& entry) {
     entry.fallback = "base-layout";
     entry.private_layout = allocated.private_layout || !entry.constants.empty();
     entry.kept.insert(entry.kept.end(), allocated.kept.begin(), allocated.kept.end());
 }
 
-struct UnmodeledCacheRead {};
+using native::AllocatedInterface;
+using native::FunctionCache;
+using native::FunctionInputs;
+using native::FunctionResult;
+using native::PrivateCallSummary;
+using native::UnmodeledCacheRead;
 
 struct CachedJobs {
     const TargetBackend& backend;
@@ -2992,61 +2997,38 @@ private:
                 at->second = group.summaries[callee];
         }
         const auto key = jobs.cache.key(inputs);
-        auto previous = jobs.cache.read(key.bytes, body.source);
-        jobs.hits[index] = previous.has_value();
-        if (previous && !jobs.cache.verify()) {
-            group.summaries[id] = previous->summary;
-            jobs.functions[index] = std::move(*previous);
-            return;
+        auto result = jobs.cache.evaluate(key, hir_.function(body.source), local, jobs.hits[index],
+            [&](Diagnostics& fresh) -> std::optional<FunctionResult> {
+                // Only this body is visible to frame planning and bound scheduling.
+                mir::ManagedModule single;
+                single.functions.push_back(body);
+                single.definitions.insert(id);
+                FunctionPlan plan(subtarget_);
+                FunctionPlanner planner(single, inputs.hir, inputs.target, inputs.options, fresh, plan);
+                MachineLowerer worker(single, inputs.hir, inputs.target, inputs.options, fresh,
+                    [&](machine::Function& function) { return planner.lower_frame(function); });
+                worker.inputs_ = &inputs;
+                auto function = worker.lower_function(single.functions.front());
+                if (fresh.errors()) return {};
+                FunctionPlan pinned(subtarget_);
+                FunctionPlanner final_frames(single, inputs.hir, inputs.target, inputs.options, fresh, pinned);
+                final_frames.select_final_frames_and_calls(function);
+                std::optional<machine::Function> pooled;
+                if (final_frames.shares_unit_literals(hir_.function(body.source))) pooled = function;
+                machine::Module module;
+                module.functions.push_back(std::move(function));
+                auto assembly = native::finish_machine_pipeline(std::move(module), jobs.backend,
+                    single, inputs.hir, inputs.target, inputs.options, jobs.debug, fresh);
+                if (fresh.errors()) return {};
+                if (assembly.functions.size() != 1) throw UnmodeledCacheRead{};
+                if (assembly.functions.front().unit_literals) jobs.pooled[index] = std::move(pooled);
+                return FunctionResult{std::move(assembly.functions.front()), std::move(worker.summary_),
+                                      std::move(worker.allocated_interface_)};
+            });
+        if (result) {
+            group.summaries[id] = result->summary;
+            jobs.functions[index] = std::move(*result);
         }
-
-        hir::EntityReads reads{key.functions, key.objects};
-        struct ReadScope {
-            hir::EntityReads* outer;
-            ~ReadScope() { hir::EntityReads::active = outer; }
-        } scope{std::exchange(hir::EntityReads::active, &reads)};
-        DiagnosticBuffer messages;
-        Diagnostics fresh(local, messages);
-        // Only this body is visible to frame planning and bound scheduling.
-        mir::ManagedModule single;
-        single.functions.push_back(body);
-        single.definitions.insert(id);
-        FunctionPlan plan(subtarget_);
-        FunctionPlanner planner(single, inputs.hir, inputs.target, inputs.options, fresh, plan);
-        MachineLowerer worker(single, inputs.hir, inputs.target, inputs.options, fresh,
-            [&](machine::Function& function) { return planner.lower_frame(function); });
-        worker.inputs_ = &inputs;
-        auto function = worker.lower_function(single.functions.front());
-        group.summaries[id] = worker.summary_;
-        if (fresh.errors()) { messages.replay(local); return; }
-        FunctionPlan pinned(subtarget_);
-        FunctionPlanner final_frames(single, inputs.hir, inputs.target, inputs.options, fresh, pinned);
-        final_frames.select_final_frames_and_calls(function);
-        std::optional<machine::Function> pooled;
-        if (final_frames.shares_unit_literals(hir_.function(body.source))) pooled = function;
-        machine::Module module;
-        module.functions.push_back(std::move(function));
-        auto assembly = native::finish_machine_pipeline(std::move(module), jobs.backend,
-            single, inputs.hir, inputs.target, inputs.options, jobs.debug, fresh);
-        messages.replay(local);
-        if (fresh.errors()) return;
-        if (assembly.functions.size() != 1 || reads.outside) throw UnmodeledCacheRead{};
-        FunctionResult result{std::move(assembly.functions.front()), std::move(worker.summary_),
-                              std::move(worker.allocated_interface_)};
-        if (previous) {
-            if (result.assembly.text != previous->assembly.text ||
-                result.assembly.stack.bytes != previous->assembly.stack.bytes ||
-                result.assembly.stack.dynamic != previous->assembly.stack.dynamic ||
-                result.summary != previous->summary || result.interface != previous->interface) {
-                throw native::CacheVerificationFailure{hir_.function(body.source).link_symbol};
-            }
-            result = std::move(*previous);
-        } else if (result.assembly.unit_literals) {
-            jobs.pooled[index] = std::move(pooled);
-        } else if (messages.empty()) {
-            jobs.cache.store(key.bytes, result);
-        }
-        jobs.functions[index] = std::move(result);
     }
 
     const PrivateCallSummary* earlier_summary(const hir::Function& callee) const {
@@ -25582,16 +25564,8 @@ std::optional<mir::ManagedAssembly> incremental_managed_assembly(
     const TargetBackend& backend, mir::ManagedModule& managed, hir::Module& hir,
     const Subtarget& subtarget, const CompilerOptions& options, native::DebugInfo& debug,
     Diagnostics& diagnostics) {
-    // Sample probe emission consults descriptors and profile identity for the group.
-    if (subtarget.object_format() != ObjectFormat::Elf || debug.active() ||
-        options.group_sections || !options.print_machine_after.empty() ||
-        !options.model_files.empty() || !managed.probe_functions.empty() ||
-        subtarget.lacks_instructions() ||
-        pic_model(subtarget, options) != PicModel::None ||
-        std::ranges::any_of(managed.functions, [&](const auto& f) {
-            return (f.interface_registers && f.interface_registers != interface_registers) ||
-                std::ranges::any_of(f.values, [](const auto& v) { return v.patch_sink.has_value(); });
-        })) return {};
+    if (!native::cacheable_functions(backend, managed, subtarget, options, debug) ||
+        pic_model(subtarget, options) != PicModel::None) return {};
     FunctionCache cache(hir, subtarget, options);
     if (!cache.active()) return {};
     const auto count = managed.functions.size();
@@ -25632,11 +25606,7 @@ std::optional<mir::ManagedAssembly> incremental_managed_assembly(
             publish_interface(f.interface, options.call_interfaces->functions[f.assembly.function.value]);
         result.functions.push_back(std::move(f.assembly));
     }
-    if (const auto* path = std::getenv("CROSS_INCREMENTAL_CACHE_STATS")) {
-        const auto hits = static_cast<std::size_t>(std::ranges::count(jobs.hits, 1));
-        std::ofstream(path, std::ios::app) << hits << ' ' << jobs.hits.size() - hits << ' '
-                                           << (cache.verify() ? hits : 0) << '\n';
-    }
+    cache.report(jobs.hits);
     return result;
 }
 

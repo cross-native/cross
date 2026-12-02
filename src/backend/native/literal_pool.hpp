@@ -38,6 +38,8 @@ public:
                  std::string_view label_prefix, bool split_section,
                  bool include_rematerialized);
 
+    bool uses_shared_floating() const { return uses_shared_floating_; }
+
     [[nodiscard]] std::string reference(const machine::LiteralPoolOperand& operand) const;
 
     // Continue in the function's data section if jump tables follow the pool.
@@ -57,6 +59,7 @@ private:
     const machine::Function* function_{};
     const hir::Function* entity_{};
     bool split_section_{};
+    bool uses_shared_floating_{};
     std::vector<Entry> entries_;
     std::unordered_map<std::uint32_t, std::vector<Entry>> unit_entries_;
     std::vector<Entry>* shared_{};

@@ -324,7 +324,7 @@ private:
 
 void disk_context(KeyWriter& out, const CompilerOptions& opt, const Subtarget& target,
                   const data::Module& data, const sample::Profile* profile) {
-    out(opt.target, opt.profile, opt.cpu_facts, opt.fixed_registers, opt.reserved_registers,
+    out(opt.target, target.target().architecture, target.object_format(), opt.profile, opt.cpu_facts, opt.fixed_registers, opt.reserved_registers,
         opt.file_prefix_maps, opt.data_bases, target.abi(), target.cpu(), target.tune(),
         target.enabled_features(), opt.floating_environment.traps, opt.floating_environment.behavior,
         opt.floating_environment.flush_denormal_results, opt.if_conversion_limit_explicit,
@@ -391,9 +391,11 @@ FitCache::FitCache(const CompilerOptions& options, const Subtarget& target,
     if (!directory.empty() && options.whole_program && !options.debug_info &&
         !options.group_sections && options.model_files.empty() && options.model_paths.empty() &&
         managed.probe_functions.empty() && (!profile || profile->probes.empty()) &&
-        target.target().architecture == "mips" && target.object_format() == ObjectFormat::Elf) {
+        target.object_format() == ObjectFormat::Elf &&
+        (target.target().architecture == "mips" || target.target().architecture == "x86-64" ||
+         target.target().architecture == "aarch64")) {
         KeyWriter context;
-        context(std::string_view("cross-mir-v1"));
+        context(std::string_view("cross-mir-v2"));
         disk_context(context, options, target, data, profile.get());
         state_->disk = incremental::DiskCache(options);
         state_->directory = state_->disk.open(context.key.bytes);

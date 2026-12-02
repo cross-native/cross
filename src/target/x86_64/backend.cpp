@@ -3,6 +3,9 @@
 #include "target/x86_64/backend.hpp"
 
 #include "backend/native/call_interfaces.hpp"
+#include "backend/native/function_cache.hpp"
+#include "backend/native/function_jobs.hpp"
+#include "backend/native/machine_pipeline.hpp"
 #include "middle/data_ir.hpp"
 #include "middle/machine_ir.hpp"
 #include "middle/mir_transform.hpp"
@@ -61,6 +64,75 @@ void list_call_interfaces(const mir::ManagedModule& managed_module, const hir::M
             if (view) entry.kept.emplace_back(view->name);
     }
 }
+
+// Dynamic layouts can change when a different function changes the
+// group-wide preservation plan. Capture the actual contract for each
+// boundary the native job can query.
+struct DynamicAbiKey {
+    std::string bytes;
+
+    template<class... T> void fields(const T&... values) { (put(values), ...); }
+    template<class T> requires (std::is_integral_v<T> || std::is_enum_v<T>)
+    void put(T value) {
+        bytes += std::to_string(static_cast<std::uint64_t>(value));
+        bytes += ':';
+    }
+    void put(std::string_view value) {
+        put(value.size());
+        bytes += value;
+    }
+    template<class T> void put(const std::vector<T>& values) {
+        put(values.size());
+        for (const auto& value : values) put(value);
+    }
+    template<class T> void put(const std::optional<T>& value) {
+        put(value.has_value());
+        if (value) put(*value);
+    }
+    void put(const ScalarMode& value) {
+        const auto& [kind, bits] = value;
+        fields(kind, bits);
+    }
+    void put(const AbiValue& value) {
+        const auto& [mode, transport, alignment, count, elements, offsets, is_union, order, signed_] = value;
+        fields(mode, transport, alignment, count, elements, offsets, is_union, order, signed_);
+    }
+    void put(const Location& value) {
+        const auto& [kind, reg, offset] = value;
+        fields(kind, reg, offset);
+    }
+    void put(const ValuePiece& value) {
+        const auto& [loc, offset, bits, carrier, indirect, extension, copies, promotion] = value;
+        fields(loc, offset, bits, carrier, indirect, extension, copies, promotion);
+    }
+    void put(const ArgumentAssignment& value) {
+        const auto& [index, mode, pieces, shadows, indirect, size, align] = value;
+        fields(index, mode, pieces, shadows, indirect, size, align);
+    }
+    void put(const AbiCursorUsage& value) {
+        const auto& [cursor, count] = value;
+        fields(cursor, count);
+    }
+    void put(const AbiImplicitRegisterValue& value) {
+        const auto& [reg, bits, width] = value;
+        fields(reg, bits, width);
+    }
+    void put(const CallLayout& value) {
+        const auto& [args, stack_base, spill, used, out, align, named, cursors, variadic, hidden] = value;
+        fields(args, stack_base, spill, used, out, align, named, cursors, variadic, hidden);
+    }
+    void put(const ReturnAssignment& value) {
+        const auto& [index, mode, carrier, pieces, indirect, reg, size, align, error] = value;
+        fields(index, mode, carrier, pieces, indirect, reg, size, align, error);
+    }
+    void put(const DynamicAbiPlan* plan) {
+        put(plan != nullptr);
+        if (!plan) return;
+        const auto& [id, call, result, clobbers, preserved, ranges] = *plan;
+        fields(id.value, call, result, clobbers, preserved);
+        for (const auto& [begin, end] : ranges) fields(begin, end);
+    }
+};
 
 class Backend final : public TargetBackend {
 public:
@@ -292,6 +364,75 @@ public:
         return x86_64::lower_managed_machine(
             managed_module, hir_module, manual_plans, dynamic_plans,
             subtarget, options, diagnostics);
+    }
+
+    std::optional<mir::ManagedAssembly> incremental_assembly(
+        mir::ManagedModule& managed, hir::Module& hir_module, const Subtarget& subtarget,
+        const CompilerOptions& options, native::DebugInfo& debug, Diagnostics& diagnostics) const override {
+        if (!native::cacheable_functions(*this, managed, subtarget, options, debug)) return {};
+        native::FunctionCache cache(hir_module, subtarget, options);
+        if (!cache.active()) return {};
+        DiagnosticBuffer messages;
+        Diagnostics local(diagnostics, messages);
+        const auto manual = build_manual_abi_plans(hir_module, subtarget.target(), subtarget, options, local, &managed);
+        const auto dynamic = build_dynamic_abi_plans(managed, hir_module, manual, subtarget, options, local);
+        if (!messages.empty()) return {};
+
+        const auto count = managed.functions.size();
+        std::vector<std::optional<native::FunctionResult>> functions(count);
+        std::vector<std::optional<machine::Function>> pooled(count);
+        std::vector<unsigned char> hits(count);
+        try {
+            native::run_function_jobs(count, options.jobs, local, [&](std::size_t index, Diagnostics& worker) {
+                const auto& body = managed.functions[index];
+                const auto& entity = hir_module.function(body.source);
+                const native::FunctionInputs inputs{body, hir_module, subtarget, options, nullptr, false,
+                    mir::sample_block_counts(managed, body, hir_module), {}};
+                auto key = cache.key(inputs);
+                DynamicAbiKey plans;
+                for (auto id : key.functions) plans.put(dynamic.find({id}));
+                key.append(plans.bytes);
+                functions[index] = cache.evaluate(key, entity, worker, hits[index],
+                    [&](Diagnostics& fresh) -> std::optional<native::FunctionResult> {
+                        mir::ManagedModule single;
+                        single.functions.push_back(body);
+                        single.sample_profile = managed.sample_profile;
+                        auto module = lower_managed_machine(single, hir_module, manual, dynamic,
+                                                            subtarget, options, fresh);
+                        if (!native::prepare_machine_assembly(module, *this, hir_module, subtarget, options, fresh))
+                            return {};
+                        auto emitted = x86_64::emit_managed_machine_assembly(
+                            module, hir_module, manual, dynamic, subtarget, options, fresh);
+                        if (emitted.functions.size() != 1) return {};
+                        auto assembly = std::move(emitted.functions.front());
+                        if (assembly.unit_literals) pooled[index] = std::move(module.functions.front());
+                        return native::FunctionResult{std::move(assembly), {}, {}};
+                    });
+            });
+        } catch (const native::UnmodeledCacheRead&) {
+            return {};
+        }
+        if (!messages.empty() || std::ranges::any_of(functions, [](const auto& f) { return !f; })) return {};
+
+        machine::Module shared;
+        std::vector<std::size_t> indices;
+        for (std::size_t index = 0; index < count; ++index) {
+            if (!pooled[index]) continue;
+            indices.push_back(index);
+            shared.functions.push_back(std::move(*pooled[index]));
+        }
+        if (!indices.empty()) {
+            auto emitted = x86_64::emit_managed_machine_assembly(shared, hir_module, manual, dynamic, subtarget, options, local);
+            if (!messages.empty() || emitted.functions.size() != indices.size()) return {};
+            for (std::size_t i = 0; i < indices.size(); ++i)
+                functions[indices[i]]->assembly = std::move(emitted.functions[i]);
+        }
+        if (options.call_interfaces)
+            list_call_interfaces(managed, hir_module, manual, dynamic, subtarget, options);
+        mir::ManagedAssembly result;
+        for (auto& function : functions) result.functions.push_back(std::move(function->assembly));
+        cache.report(hits);
+        return result;
     }
 
     bool verify_machine(

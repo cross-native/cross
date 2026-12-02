@@ -199,20 +199,23 @@ private calls and pointer cells preserve the object. See
 With `-fwhole-program -ffunction-sections`, `-fincremental-cache=DIR`
 lets the native compiler reuse eligible function results across builds.
 Use a directory owned by the build user. The default is off. On Linux,
-the MIPS ELF back end can reuse independently emitted managed functions
-with shipped models. User models, debug information, sample probe maps,
-named groups and position-independent layout use ordinary compilation, and
-so does a function in an explicit section that loads constants from the
-literal pool it shares with its unit. The compiler checks each function's current inputs,
-including its callees' allocated register summaries. Hits also supply
+the MIPS, x86-64 and AArch64 ELF back ends can reuse independently
+emitted managed functions with shipped models. User models, debug
+information, sample probe maps, named groups and MIPS abicalls or PIC use
+ordinary compilation. Functions that use a shared unit literal pool also
+emit in the current compilation. The compiler checks each function's
+current inputs, including the private calling conventions or allocated
+register summaries its target uses. Hits also supply
 stack usage and the allocated registers in call-interface reports. A
 missing, incompatible or unreadable entry triggers normal compilation.
 The inlining-budget fit reuses eligible per-function MIR pass groups
-within one compilation. With the cache enabled, whole-program MIPS ELF
-builds with shipped models can also reuse these MIR results across builds.
+within one compilation. With the cache enabled, whole-program MIPS,
+x86-64 and AArch64 ELF builds with shipped models can also reuse these
+MIR results across builds.
 The compiler checks the current MIR, type layout, profile, and group facts
 for each result. Group analyses run on the current bodies.
-The budget runs the same search with the cache enabled. Unbudgeted
+Set `CROSS_VERIFY_INCREMENTAL_CACHE=1` to recompute hits and report a
+mismatch as an error. The budget runs the same search with the cache enabled. Unbudgeted
 parallel rebuilds can take longer with the cache.
 
 `-fincremental-cache-size=BYTES` sets the shared limit for native and MIR

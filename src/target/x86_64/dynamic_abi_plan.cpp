@@ -476,6 +476,7 @@ bool build_plan(const hir::Module& module,
 } // namespace
 
 const DynamicAbiPlan* DynamicAbiPlans::find(hir::FunctionId id) const {
+    hir::EntityReads::check_function(id.value);
     const auto found = std::find_if(
         entries_.begin(), entries_.end(),
         [id](const DynamicAbiPlan& entry) {
@@ -507,6 +508,7 @@ const PreservedRegisterRanges& DynamicAbiPlans::preserved_ranges(
     std::optional<hir::TypeId> signature) const {
     static const PreservedRegisterRanges empty{};
     if (!direct && !signature) return empty;
+    if (direct) hir::EntityReads::check_function(direct->value);
     const auto key = direct ? std::uint64_t{direct->value}
                            : (std::uint64_t{1} << 32U) | signature->value;
     const std::lock_guard lock(*boundary_mutex_);

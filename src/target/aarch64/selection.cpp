@@ -6948,6 +6948,19 @@ bool reaches_through_got(const hir::Module& module, const CompilerOptions& optio
     return false;
 }
 
+std::optional<SelectedFunction> select_function(
+    const mir::ManagedFunction& function, std::span<const sample::BlockCount> counts,
+    const hir::Module& hir_module, const Subtarget& subtarget, const CompilerOptions& options,
+    Diagnostics& diagnostics) {
+    auto narrowed = options.machine_combine && subtarget.has_feature("simd")
+        ? mir::narrow_vector_expressions(function, hir_module, 64) : std::nullopt;
+    auto body = Selector(hir_module, subtarget, options, diagnostics).select(narrowed ? *narrowed : function);
+    if (!body) return {};
+    for (auto& block : body->function.blocks)
+        if (block.id.value < counts.size()) block.count = counts[block.id.value];
+    return body;
+}
+
 std::vector<SelectedFunction> select_module(const mir::ManagedModule& managed,
                                             const hir::Module& hir_module,
                                             const Subtarget& subtarget,
@@ -6957,15 +6970,8 @@ std::vector<SelectedFunction> select_module(const mir::ManagedModule& managed,
     native::run_function_jobs(selected.size(), options.jobs, diagnostics,
         [&](std::size_t index, Diagnostics& local) {
             const auto& function = managed.functions[index];
-            auto narrowed = options.machine_combine && subtarget.has_feature("simd")
-                ? mir::narrow_vector_expressions(function, hir_module, 64) : std::nullopt;
-            auto body = Selector(hir_module, subtarget, options, local).select(narrowed ? *narrowed : function);
-            if (!body) return;
             const auto counts = mir::sample_block_counts(managed, function, hir_module);
-            for (auto& block : body->function.blocks) {
-                if (block.id.value < counts.size()) block.count = counts[block.id.value];
-            }
-            selected[index] = std::move(body);
+            selected[index] = select_function(function, counts, hir_module, subtarget, options, local);
         });
     std::vector<SelectedFunction> result;
     result.reserve(selected.size());

@@ -106,7 +106,10 @@ void LiteralPool::intern(const machine::LiteralPoolOperand& operand, std::string
             found->literal.value.mode.bits = std::max(found->literal.value.mode.bits, operand.value.mode.bits);
         return;
     }
-    if (operand.kind == Kind::Floating && shared_ && std::ranges::any_of(*shared_, matches_operand)) return;
+    if (operand.kind == Kind::Floating && shared_) {
+        uses_shared_floating_ = true;
+        if (std::ranges::any_of(*shared_, matches_operand)) return;
+    }
     std::string label;
     if (operand.kind == Kind::Vector) label = std::string(prefix) + ".vector." + std::to_string(next_vector++);
     if (operand.kind == Kind::BytePattern) label = std::string(prefix) + ".swap16";
@@ -119,6 +122,7 @@ void LiteralPool::prepare(const machine::Function& function, const hir::Function
     entity_ = &entity;
     split_section_ = split_section;
     shared_ = split_section ? nullptr : &unit_entries_[entity.unit_index];
+    uses_shared_floating_ = false;
     entries_.clear();
     std::size_t next_vector = 0;
     if (include_rematerialized)

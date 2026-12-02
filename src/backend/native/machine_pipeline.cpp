@@ -10,20 +10,17 @@
 
 namespace cross::native {
 
-mir::ManagedAssembly finish_machine_pipeline(
-    machine::Module module,
-    const TargetBackend& backend, const mir::ManagedModule& managed_module,
-    const hir::Module& hir_module, const Subtarget& subtarget,
-    const CompilerOptions& options, DebugInfo& debug,
-    Diagnostics& diagnostics) {
+bool prepare_machine_assembly(machine::Module& module, const TargetBackend& backend,
+                              const hir::Module& hir_module, const Subtarget& subtarget,
+                              const CompilerOptions& options, Diagnostics& diagnostics) {
     if (diagnostics.errors() != 0 || !machine::verify(module, diagnostics)) {
-        return {};
+        return false;
     }
     if (!backend.finalize_machine(module, hir_module, subtarget, options, diagnostics) ||
-        !machine::verify(module, diagnostics)) return {};
+        !machine::verify(module, diagnostics)) return false;
     if (!backend.verify_machine(module, subtarget, options, diagnostics) ||
         !audit_standalone(module, hir_module, backend, subtarget, diagnostics)) {
-        return {};
+        return false;
     }
     if (!backend.prints_final_machine_layout()) {
         const MachinePrinter printer(options, backend.machine_names(), hir_module,
@@ -32,6 +29,15 @@ mir::ManagedAssembly finish_machine_pipeline(
             printer.print(MachinePoint::Final, function);
         }
     }
+    return true;
+}
+
+mir::ManagedAssembly finish_machine_pipeline(
+    machine::Module module,
+    const TargetBackend& backend, const mir::ManagedModule& managed_module,
+    const hir::Module& hir_module, const Subtarget& subtarget,
+    const CompilerOptions& options, DebugInfo& debug, Diagnostics& diagnostics) {
+    if (!prepare_machine_assembly(module, backend, hir_module, subtarget, options, diagnostics)) return {};
     return backend.emit_machine_assembly_with_debug(
         module, managed_module, hir_module, subtarget, options, debug,
         diagnostics);
