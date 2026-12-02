@@ -23092,11 +23092,14 @@ bool reduce_affine_address_inductions(
             const auto address_index_type = index_bits == hir_module.address_bits
                 ? index_type : *hir_module.builtin(BuiltinType::Iptr);
             const auto index_location = index_phi.location;
+            const auto start = integer_constant(initial_id);
+            const auto end = bounds ? integer_constant(bounds->bound) : std::nullopt;
+            const bool guaranteed_entry = entered || (start && end &&
+                (step_elements > 0 ? *start < *end : *start > *end));
             // A unit walk biased to i starts at the base when i is zero.
             // Otherwise the first access to i - 1 witnesses that address.
             const auto base_on_empty_walk = [&](const Group& group) {
-                return bounds && step_elements < 0 &&
-                    integer_constant(bounds->bound) == 0 &&
+                return step_elements < 0 && end == 0 &&
                     group.anchor == 0 && group.scale > 0 &&
                     unsigned_integer_type(hir_module, index_type);
             };
@@ -23584,8 +23587,6 @@ bool reduce_affine_address_inductions(
                 std::uint64_t setup = 0;
                 bool extended = false;
                 bool guarded = false;
-                const auto start = integer_constant(initial_id);
-                const auto end = bounds ? integer_constant(bounds->bound) : std::nullopt;
                 const auto endpoint_cost = [&](const Group& group, ValueId index) {
                     if (const auto c = integer_constant(index)) {
                         return *c == 0 && group.anchor == 0 ? 0U : 1U;
@@ -23629,8 +23630,7 @@ bool reduce_affine_address_inductions(
                     if (!new_shape) continue;
                     extended = true;
                     if (group.start_address) continue;
-                    const bool guard = !group.header_access && !entered && !(start && end &&
-                        (step_elements > 0 ? *start < *end : *start > *end)) &&
+                    const bool guard = !group.header_access && !guaranteed_entry &&
                         !base_on_empty_walk(group);
                     setup += 100U * (endpoint_cost(group, initial_id) + (guard ? select : 0U));
                     guarded = guarded || guard;
@@ -23804,10 +23804,7 @@ bool reduce_affine_address_inductions(
             };
             std::optional<ValueId> entry_test;
             const auto endpoint = [&](const Group& group, ValueId index, bool guard) {
-                const auto start = integer_constant(initial_id);
-                const auto end = bounds ? integer_constant(bounds->bound) : std::nullopt;
-                if (entered || (start && end && (step_elements > 0 ? *start < *end : *start > *end)) ||
-                    base_on_empty_walk(group)) guard = false;
+                if (guaranteed_entry || base_on_empty_walk(group)) guard = false;
                 ValueId offset;
                 if (const auto source = folded_integer_constant(function, hir_module, index)) {
                     auto bits = source->low;
@@ -23983,7 +23980,11 @@ bool reduce_affine_address_inductions(
                     }
                 };
                 for (const auto block : loop.blocks) rewrite_addresses(block, true);
-                if (!exit_blocks) {
+                const bool exact_start = !extended || group.start_address ||
+                    group.header_access || guaranteed_entry || base_on_empty_walk(group);
+                // An entry guard can substitute the base for the address
+                // of the starting index on a zero-trip execution.
+                if (exact_start && !exit_blocks) {
                     exit_blocks.emplace();
                     for (const auto block : loop.blocks) {
                         for (const auto successor : function.blocks[block].terminator.successors) {
@@ -23995,7 +23996,9 @@ bool reduce_affine_address_inductions(
                         }
                     }
                 }
-                for (const auto block : *exit_blocks) rewrite_addresses(block.value, false);
+                if (exact_start) {
+                    for (const auto block : *exit_blocks) rewrite_addresses(block.value, false);
+                }
                 if (std::abs(group.scale) == 1 &&
                     std::any_of(group.accesses.begin(), group.accesses.end(),
                                 [&](const Access& access) {

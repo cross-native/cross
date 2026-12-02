@@ -20,6 +20,18 @@ struct Sample {
     return samples[i].data;
 }
 
+// The body pointer may start at the base on a zero-trip path, but the
+// exit must still address the original index.
+[[noinline]] global u32 mark_exit(in u32 *cells, in uptr first, in uptr end) {
+    uptr i = first;
+    while (i < end) {
+        cells[i] = 1u32 + cells[i];
+        ++i;
+    }
+    cells[i] = 37u32;
+    return (u32)i;
+}
+
 // The quotient crosses the back edge, while the count reaches the padding
 // loop on exit. The two paths have different live registers.
 [[noinline]] global u32 encode_digits(in u8 *scratch, in u32 value,
@@ -49,6 +61,12 @@ global i32 test_entry() {
         partial[3].data != 8 || partial[4].data != 16) return 2;
     if (walk_back(partial, 0, 10) != 0 || partial[0].data != 0 ||
         partial[1].data != 4) return 3;
+
+    u32 cells[5] = {4, 8, 12, 16, 20};
+    if (mark_exit(cells, 3, 2) != 3 || cells[0] != 4 ||
+        cells[2] != 12 || cells[3] != 37) return 8;
+    if (mark_exit(cells, 1, 3) != 3 || cells[0] != 4 ||
+        cells[1] != 9 || cells[2] != 13 || cells[3] != 37) return 9;
 
     u8 digits[10];
     if (encode_digits(digits, 0u32, 0u32) != 9u32 || digits[0] != 1u8)
