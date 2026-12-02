@@ -105,26 +105,20 @@ foreach(architecture mips x86)
     endif()
 endforeach()
 
-foreach(staging_case x86 x86_r11 x86_xmm3 mips)
-    if(staging_case STREQUAL "x86")
-        set(target x86_64-unknown-linux-gnu)
-        set(reg eax)
-    elseif(staging_case STREQUAL "x86_r11")
-        set(target x86_64-unknown-linux-gnu)
-        set(reg r11)
-    elseif(staging_case STREQUAL "x86_xmm3")
-        set(target x86_64-unknown-linux-gnu)
-        set(reg xmm3)
-    else()
-        set(target mips-unknown-elf)
-        set(reg t0)
-    endif()
-    execute_process(COMMAND "${CC}" -target ${target} -ffixed-${reg} -O2 -S "${OUTPUT}/simple.x" -o -
+foreach(reg eax r11 xmm3)
+    execute_process(COMMAND "${CC}" -target x86_64-unknown-linux-gnu -ffixed-${reg}
+                    -O2 -S "${OUTPUT}/simple.x" -o -
                     RESULT_VARIABLE status OUTPUT_QUIET ERROR_VARIABLE errors)
-    if(status EQUAL 0 OR NOT errors MATCHES "fixed staging registers")
-        message(FATAL_ERROR "${target} ignored staging reservation: ${errors}")
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "unused x86-64 staging reservation -ffixed-${reg} rejected: ${errors}")
     endif()
 endforeach()
+execute_process(COMMAND "${CC}" -target mips-unknown-elf -ffixed-t0
+                -O2 -S "${OUTPUT}/simple.x" -o -
+                RESULT_VARIABLE status OUTPUT_QUIET ERROR_VARIABLE errors)
+if(status EQUAL 0 OR NOT errors MATCHES "fixed staging registers")
+    message(FATAL_ERROR "MIPS ignored staging reservation: ${errors}")
+endif()
 
 # A reserved FR=0 register still names its pair in a save: an o32 entry that
 # calls a function preserving no FPR saves each even/odd pair as a doubleword,
