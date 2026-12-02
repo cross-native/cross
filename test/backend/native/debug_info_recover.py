@@ -100,7 +100,8 @@ pc = int(re.search(r"^(0x[\da-f]+)\s+" + str(line) + r"\s+", lines, re.M)[1], 16
 saved = info.split('("saved")', 1)[1].split("\n0x", 1)[0]
 assert any(int(a, 16) <= pc < int(b, 16) for a, b in
            re.findall(r"\[(0x[\da-f]+), (0x[\da-f]+)\): DW_OP_reg", saved)), arch
-assert re.search(r'DW_AT_abstract_origin\s+\(0x\w+ "bias"\)\s+DW_AT_location[^\n]*DW_OP_constu 0x11', info), arch
+bias = re.search(r'DW_AT_abstract_origin\s+\(0x\w+ "bias"\)(.*?)(?=\n0x|\Z)', info, re.S)
+assert bias and re.search(r'DW_AT_location.*DW_OP_constu 0x11\b', bias[1], re.S), arch
 assert re.search(r'DW_AT_call_value\s+\(DW_OP_constu 0x29\)', info), arch
 if arch == "mips":
     assert "DW_OP_constu 0x11223344)" in info and "DW_OP_constu 0x55667788)" in info

@@ -585,13 +585,18 @@ remain valid past the last use and across a block boundary when all incoming
 paths preserve the same value there. A spill or call-save cell is valid once
 a store establishes its contents and until another write invalidates it.
 On MIPS the cell can remain valid after a reload into either register bank.
+An integer literal can remain available after the compiler removes its
+unused computation.
 
 On ELF and COFF, an unmodified by-value parameter passed entirely in
 registers can use its incoming register contents when its current location
 is unavailable. This also applies to unread parameters and parameters split
 across registers. The compiler describes the values of register arguments
 at direct calls where it can reconstruct them from constants, incoming
-arguments or preserved storage. A debugger can use that call-site
+arguments or preserved storage. It can also describe address-sized or
+narrower integer arithmetic and bitwise operations on constants and values
+that remain readable in the caller's registers or frame cells. A debugger can
+use that call-site
 information to recover incoming values. Where recovery is unavailable,
 the debugger may report a variable as optimized out.
 

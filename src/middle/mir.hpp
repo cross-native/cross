@@ -115,6 +115,8 @@ struct DebugBinding {
     BlockId block;
     std::vector<ValueId> after;
     std::vector<ValueId> before;
+    // The bits of a scalar integer constant whose instruction was removed.
+    std::optional<std::uint64_t> constant{};
 };
 
 enum class ValueKind {

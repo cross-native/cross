@@ -159,6 +159,7 @@ void refresh_debug_bindings(ManagedFunction& function) {
             anchor = *first;
             binding.block = BlockId{blocks[anchor->value]};
             binding.value.reset();
+            binding.constant.reset();
         }
         binding.after.clear();
         binding.before.clear();
@@ -179,7 +180,10 @@ void refresh_debug_bindings(ManagedFunction& function) {
         kept.push_back(std::move(binding));
     }
     for (auto& binding : kept) {
-        if (binding.variable.value < lost.size() && lost[binding.variable.value]) binding.value.reset();
+        if (lost[binding.variable.value]) {
+            binding.value.reset();
+            binding.constant.reset();
+        }
     }
     function.debug_bindings = std::move(kept);
 }
@@ -236,7 +240,10 @@ void lose_copied_variables(ManagedFunction& function, const DebugCopyCounts& bef
             lost[binding.variable.value] = true;
     }
     for (auto& binding : function.debug_bindings) {
-        if (lost[binding.variable.value]) binding.value.reset();
+        if (lost[binding.variable.value]) {
+            binding.value.reset();
+            binding.constant.reset();
+        }
     }
 }
 
@@ -283,7 +290,7 @@ std::size_t copy_debug_bindings(ManagedFunction& function, BlockId source,
             }
         }
         DebugBinding copy{binding.variable, located && binding.value ? map(*binding.value) : std::nullopt,
-                          destination.id, {}, {}};
+                          destination.id, {}, {}, located ? binding.constant : std::nullopt};
         const auto next = boundaries[at];
         for (auto i = next; i > 0 && copy.after.size() < anchor_count; --i)
             copy.after.push_back(values[i - 1]);

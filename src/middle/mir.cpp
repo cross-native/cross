@@ -11594,7 +11594,7 @@ std::vector<BlockId> inline_call(ManagedFunction& caller, BlockId site,
             if (callee.debug_variables[binding.variable.value].output_channel) continue;
             DebugBinding copy{DebugVariableId{variable_base + binding.variable.value},
                               binding.value ? value_map[binding.value->value] : std::nullopt,
-                              block_map[binding.block.value], {}, {}};
+                              block_map[binding.block.value], {}, {}, binding.constant};
             const auto copy_anchors = [&](const std::vector<ValueId>& from, std::vector<ValueId>& to) {
                 for (const auto anchor : from) {
                     if (callee.values[anchor.value].kind != ValueKind::Parameter && value_map[anchor.value])
@@ -12632,6 +12632,22 @@ void eliminate_dead_values(ManagedFunction& function,
             if (argument.value) mark(*argument.value);
         }
         for (const auto& incoming : value.incoming) mark(incoming.value);
+    }
+    if (!function.debug_bindings.empty()) {
+        // Keep a dead literal for a variable with a single known assignment.
+        // Its source binding, including its later unavailability markers,
+        // survives independently of the eliminated instruction.
+        std::vector<unsigned> assignments(function.debug_variables.size());
+        for (const auto& binding : function.debug_bindings)
+            if (binding.value || binding.constant) ++assignments[binding.variable.value];
+        for (auto& binding : function.debug_bindings) {
+            if (!binding.value || live[binding.value->value] ||
+                assignments[binding.variable.value] != 1) continue;
+            const auto& value = function.values[binding.value->value];
+            if (value.kind == ValueKind::ConstantInteger &&
+                value.type == function.debug_variables[binding.variable.value].type)
+                binding.constant = value.integer;
+        }
     }
     // The lifetime of a slot nothing else accesses or addresses marks no
     // storage.

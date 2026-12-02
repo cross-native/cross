@@ -18,6 +18,7 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace cross::native {
@@ -209,11 +210,12 @@ private:
     };
     using Parameters = std::vector<std::vector<EntryPiece>>;
     std::unordered_map<std::uint32_t, Parameters> interfaces_;
+    using CallValue = std::vector<std::variant<DebugLocation, std::uint8_t>>;
     struct CallSite {
         std::optional<hir::FunctionId> callee;
         std::string pc;
         bool tail;
-        std::vector<std::pair<unsigned, DebugLocation>> arguments;
+        std::vector<std::pair<unsigned, CallValue>> arguments;
     };
     std::vector<CallSite> calls_;
     // Variables bound to one SSA value, usable as a witness at a call.

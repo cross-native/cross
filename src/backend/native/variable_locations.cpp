@@ -40,79 +40,108 @@ DebugBindingSelection::DebugBindingSelection(const mir::ManagedFunction& source,
     // What each variable holds on entry to each block: what every
     // predecessor leaves it holding.
     const auto count = source.debug_variables.size();
-    entries_.assign(source.blocks.size(), State(count));
-    std::vector<State> exits(source.blocks.size(), State(count));
-    for (auto& held : entries_[source.entry.value]) held.kind = Held::Kind::None;
     const auto run = [&](const mir::ManagedBlock& block, State state) {
         if (const auto found = starts_.find(block.id.value); found != starts_.end())
             apply(found->second, state);
         for (const auto value : block.values) advance(value, state);
         return state;
     };
-    for (bool changed = true; changed;) {
-        changed = false;
-        for (const auto& block : source.blocks) {
-            State state(count);
-            if (block.id == source.entry) {
-                state = entries_[block.id.value];
-            } else {
-                std::vector<bool> differ(count);
-                bool first = true;
-                for (const auto predecessor : block.predecessors) {
-                    if (predecessor.value >= exits.size()) continue;
-                    const auto& out = exits[predecessor.value];
+    const auto solve = [&](bool conservative) {
+        entries_.assign(source.blocks.size(), State(count));
+        std::vector<State> exits(source.blocks.size(), State(count));
+        for (auto& held : entries_[source.entry.value]) held.kind = Held::Kind::None;
+        std::optional<std::vector<State>> checkpoint;
+        for (std::size_t span = 1, remaining = 1;;) {
+            bool changed = false;
+            for (const auto& block : source.blocks) {
+                State state(count);
+                if (block.id == source.entry) {
+                    state = entries_[block.id.value];
+                } else {
+                    std::vector<bool> differ(count), partial(count);
+                    for (const auto predecessor : block.predecessors) {
+                        if (predecessor.value >= exits.size()) continue;
+                        const auto& out = exits[predecessor.value];
+                        for (std::size_t variable = 0; variable < count; ++variable) {
+                            const auto& incoming = out[variable];
+                            auto& merged = state[variable];
+                            if (incoming.kind == Held::Kind::Unknown) {
+                                partial[variable] = true;
+                                continue;
+                            }
+                            if (merged.kind == Held::Kind::Unknown) {
+                                merged = incoming;
+                            } else if (merged != incoming) {
+                                merged = Held{Held::Kind::None};
+                                differ[variable] = true;
+                            }
+                        }
+                    }
+                    // Prefer a matching phi while backedges are unknown, so a
+                    // loop can establish its own incoming value in one step.
                     for (std::size_t variable = 0; variable < count; ++variable) {
-                        const auto& incoming = out[variable];
-                        auto& merged = state[variable];
-                        if (incoming.kind == Held::Kind::Unknown) continue;
-                        if (first || merged.kind == Held::Kind::Unknown) {
-                            merged = incoming;
-                        } else if (merged != incoming) {
-                            merged = Held{Held::Kind::None};
-                            differ[variable] = true;
+                        if (!differ[variable] && !(conservative && partial[variable] &&
+                            state[variable].kind == Held::Kind::Value)) continue;
+                        for (const auto id : block.values) {
+                            const auto& phi = source.values[id.value];
+                            if (phi.kind != mir::ValueKind::Phi) break;
+                            const bool joins = phi.incoming.size() == block.predecessors.size() &&
+                                std::all_of(phi.incoming.begin(), phi.incoming.end(),
+                                            [&](const mir::PhiIncoming& incoming) {
+                                                if (incoming.predecessor.value >= exits.size()) return false;
+                                                const auto& held = exits[incoming.predecessor.value][variable];
+                                                return held.kind == Held::Kind::Unknown ||
+                                                       (held.kind == Held::Kind::Value &&
+                                                        held.value == incoming.value);
+                                            });
+                            if (joins) {
+                                state[variable] = Held{Held::Kind::Value, id};
+                                break;
+                            }
                         }
                     }
-                    first = false;
                 }
-                // A phi that joins exactly what each predecessor leaves a
-                // variable holding holds the variable.
-                for (std::size_t variable = 0; variable < count; ++variable) {
-                    if (!differ[variable]) continue;
-                    for (const auto id : block.values) {
-                        const auto& phi = source.values[id.value];
-                        if (phi.kind != mir::ValueKind::Phi) break;
-                        const bool joins = phi.incoming.size() == block.predecessors.size() &&
-                            std::all_of(phi.incoming.begin(), phi.incoming.end(),
-                                        [&](const mir::PhiIncoming& incoming) {
-                                            if (incoming.predecessor.value >= exits.size()) return false;
-                                            const auto& held = exits[incoming.predecessor.value][variable];
-                                            return held.kind == Held::Kind::Unknown ||
-                                                   (held.kind == Held::Kind::Value &&
-                                                    held.value == incoming.value);
-                                        });
-                        if (joins) {
-                            state[variable] = Held{Held::Kind::Value, id};
-                            break;
-                        }
+                // A tentative fact can lose its proof as a backedge becomes
+                // known. Discard conflicting facts permanently at this join,
+                // otherwise mutually dependent phis can cycle between values.
+                if (conservative) {
+                    const auto& previous = entries_[block.id.value];
+                    for (std::size_t variable = 0; variable < count; ++variable) {
+                        if (previous[variable].kind != Held::Kind::Unknown &&
+                            previous[variable] != state[variable])
+                            state[variable] = Held{Held::Kind::None};
                     }
+                }
+                auto out = run(block, state);
+                if (state != entries_[block.id.value] || out != exits[block.id.value]) {
+                    entries_[block.id.value] = std::move(state);
+                    exits[block.id.value] = std::move(out);
+                    changed = true;
                 }
             }
-            auto out = run(block, state);
-            if (state != entries_[block.id.value] || out != exits[block.id.value]) {
-                entries_[block.id.value] = std::move(state);
-                exits[block.id.value] = std::move(out);
-                changed = true;
+            if (!changed) return true;
+            if (conservative) continue;
+            // Exits are a function of the entries after each sweep. Compare
+            // increasingly spaced snapshots to detect a repeated state without
+            // retaining a history of every iteration.
+            if (checkpoint && entries_ == *checkpoint) return false;
+            if (--remaining == 0) {
+                checkpoint = entries_;
+                span *= 2;
+                remaining = span;
             }
         }
-    }
+    };
+    if (!solve(false)) solve(true);
 }
 
 void DebugBindingSelection::apply(const std::vector<std::size_t>& bindings, State& state) const {
     for (const auto index : bindings) {
         const auto& binding = source_.debug_bindings[index];
-        state[binding.variable.value] = binding.value
-            ? Held{Held::Kind::Value, *binding.value}
-            : Held{Held::Kind::None};
+        auto& held = state[binding.variable.value];
+        if (binding.value) held = {Held::Kind::Value, *binding.value};
+        else if (binding.constant) held = {Held::Kind::Constant, {}, *binding.constant};
+        else held = {Held::Kind::None};
     }
 }
 
@@ -159,10 +188,23 @@ void DebugBindingSelection::finish(
     if (!active_) return;
     // What holds each bound MIR value in the machine code.
     std::unordered_map<std::uint32_t, std::optional<machine::DebugValue>> holders;
+    const auto literal = [&](hir::TypeId type_id, std::uint64_t bits)
+        -> std::optional<machine::ImmediateOperand> {
+        const auto& type = module.type(type_id);
+        const auto bytes = hir::natural_size(module, type_id, target);
+        if (!bytes || *bytes > 8 ||
+            (type.kind != hir::Type::Kind::Builtin && type.kind != hir::Type::Kind::Pointer))
+            return {};
+        const bool is_signed = type.kind == hir::Type::Kind::Builtin &&
+            (type.builtin == BuiltinType::I8 || type.builtin == BuiltinType::I16 ||
+             type.builtin == BuiltinType::I32 || type.builtin == BuiltinType::I64 ||
+             type.builtin == BuiltinType::Iptr);
+        return machine::ImmediateOperand{bits, 0,
+            machine::IntegerMode{static_cast<std::uint16_t>(*bytes * 8)}, is_signed};
+    };
     const auto holder = [&](std::uint32_t variable, mir::ValueId id) -> std::optional<machine::DebugValue> {
         if (id.value >= source_.values.size()) return std::nullopt;
         const auto& value = source_.values[id.value];
-        const auto& type = module.type(value.type);
         const auto bytes = hir::natural_size(module, value.type, target);
         // A value narrowed or widened since it was bound is not the
         // variable's.
@@ -170,16 +212,9 @@ void DebugBindingSelection::finish(
             return std::nullopt;
         machine::DebugValue result;
         result.variable = variable;
-        if (value.kind == mir::ValueKind::ConstantInteger && *bytes <= 8 &&
-            (type.kind == hir::Type::Kind::Builtin || type.kind == hir::Type::Kind::Pointer)) {
-            const bool is_signed = type.kind == hir::Type::Kind::Builtin &&
-                (type.builtin == BuiltinType::I8 || type.builtin == BuiltinType::I16 ||
-                 type.builtin == BuiltinType::I32 || type.builtin == BuiltinType::I64 ||
-                 type.builtin == BuiltinType::Iptr);
-            result.constant = machine::ImmediateOperand{
-                value.integer, 0, machine::IntegerMode{static_cast<std::uint16_t>(*bytes * 8)},
-                is_signed};
-            return result;
+        if (value.kind == mir::ValueKind::ConstantInteger) {
+            result.constant = literal(value.type, value.integer);
+            if (result.constant) return result;
         }
         const auto found = reg(id);
         if (!found) return std::nullopt;
@@ -210,6 +245,14 @@ void DebugBindingSelection::finish(
                 local.spill = machine::StackSlotId{source_.debug_variables[variable].slot->value};
                 values.push_back(local);
                 continue;
+            }
+            if (state[variable].kind == Held::Kind::Constant) {
+                if (const auto bits = literal(declared.type, state[variable].constant)) {
+                    machine::DebugValue value;
+                    value.variable = variable;
+                    value.constant = bits;
+                    values.push_back(value);
+                }
             }
             if (state[variable].kind != Held::Kind::Value) continue;
             const auto key = state[variable].value.value;

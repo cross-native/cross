@@ -108,6 +108,11 @@ constexpr unsigned op_deref = 0x06;
 constexpr unsigned op_constu = 0x10;
 constexpr unsigned op_consts = 0x11;
 constexpr unsigned op_and = 0x1a;
+constexpr unsigned op_minus = 0x1c;
+constexpr unsigned op_mul = 0x1e;
+constexpr unsigned op_or = 0x21;
+constexpr unsigned op_plus = 0x22;
+constexpr unsigned op_xor = 0x27;
 constexpr unsigned op_reg0 = 0x50;
 constexpr unsigned op_breg0 = 0x70;
 constexpr unsigned op_deref_size = 0x94;
@@ -901,6 +906,51 @@ void DebugInfo::call_site(std::ostream& out, std::optional<mir::ValueId> id, boo
     site.callee = call.callee;
     if (!interfaces_.contains(call.callee->value)) return;
     const auto& parameters = interfaces_.at(call.callee->value);
+    const auto stored = [&](mir::ValueId id) -> DebugLocation {
+        const auto& source = body_->values[id.value];
+        for (const auto& [var, place] : surviving) {
+            if (single_values_[var] == id && body_->debug_variables[var].type == source.type &&
+                (place.kind == DebugLocation::Kind::Register || place.kind == DebugLocation::Kind::Memory))
+                return place;
+        }
+        return {};
+    };
+    const auto address_bytes = (module_.address_bits + 7U) / 8U;
+    // The supported integer operations commute with truncation. Restrict the
+    // tree to a single width and mask the result to that width, even if an
+    // unwound register contains unspecified high bits.
+    const auto reconstruct = [&](auto&& self, mir::ValueId id, hir::TypeId type,
+                                 unsigned bytes, unsigned& budget, CallValue& code) -> bool {
+        if (!budget) return false;
+        --budget;
+        const auto& value = body_->values[id.value];
+        if (value.type != type) return false;
+        if (value.kind == mir::ValueKind::ConstantInteger) {
+            code.emplace_back(DebugLocation{DebugLocation::Kind::Constant, 0,
+                                            static_cast<std::int64_t>(value.integer)});
+            return true;
+        }
+        if (auto place = stored(id); place.kind != DebugLocation::Kind::None) {
+            place.bytes = bytes;
+            code.emplace_back(std::move(place));
+            return true;
+        }
+        if (value.kind != mir::ValueKind::Binary || value.operands.size() != 2) return false;
+        std::uint8_t op;
+        switch (value.binary) {
+        case mir::BinaryOperation::Add: op = dw::op_plus; break;
+        case mir::BinaryOperation::Subtract: op = dw::op_minus; break;
+        case mir::BinaryOperation::Multiply: op = dw::op_mul; break;
+        case mir::BinaryOperation::BitAnd: op = dw::op_and; break;
+        case mir::BinaryOperation::BitOr: op = dw::op_or; break;
+        case mir::BinaryOperation::BitXor: op = dw::op_xor; break;
+        default: return false;
+        }
+        if (!self(self, value.operands[0], type, bytes, budget, code) ||
+            !self(self, value.operands[1], type, bytes, budget, code)) return false;
+        code.emplace_back(op);
+        return true;
+    };
     std::size_t operand = call.call_signature ? 1 : 0;
     for (std::size_t i = 0; i < std::min(parameters.size(), call.call_arguments.size()); ++i) {
         const auto& arg = call.call_arguments[i];
@@ -921,15 +971,8 @@ void DebugInfo::call_site(std::ostream& out, std::optional<mir::ValueId> id, boo
             if (!piece.bytes || piece.bytes > 8 || offset + piece.bytes > bytes ||
                 (arg.native_piece_count && piece.bytes != bytes)) continue;
             DebugLocation value;
-            if (!offset && piece.bytes == bytes && bytes <= (module_.address_bits + 7U) / 8U) {
-                for (const auto& [var, place] : surviving) {
-                    if (single_values_[var] == actual && body_->debug_variables[var].type == source.type &&
-                        (place.kind == DebugLocation::Kind::Register || place.kind == DebugLocation::Kind::Memory)) {
-                        value = place;
-                        break;
-                    }
-                }
-            }
+            const bool whole = !offset && piece.bytes == bytes && bytes <= address_bytes;
+            if (whole) value = stored(actual);
             if (source.kind == mir::ValueKind::ConstantInteger || source.kind == mir::ValueKind::ConstantFloating) {
                 const auto shift = 8 * (subtarget_.target().data_layout.byte_order == ByteOrder::Big
                     ? bytes - offset - piece.bytes : offset);
@@ -949,7 +992,32 @@ void DebugInfo::call_site(std::ostream& out, std::optional<mir::ValueId> id, boo
             }
             if (value.kind != DebugLocation::Kind::None) {
                 value.bytes = piece.bytes;
-                site.arguments.emplace_back(piece.reg, std::move(value));
+                CallValue code;
+                code.emplace_back(std::move(value));
+                site.arguments.emplace_back(piece.reg, std::move(code));
+            } else if (whole && !surviving.empty() && source.kind == mir::ValueKind::Binary) {
+                const auto& type = module_.type(source.type);
+                if (type.kind != hir::Type::Kind::Builtin) continue;
+                // Integer operations on address-sized or smaller values use
+                // the same low bits in MIR and on the DWARF expression stack.
+                switch (type.builtin) {
+                case BuiltinType::I8: case BuiltinType::U8:
+                case BuiltinType::I16: case BuiltinType::U16:
+                case BuiltinType::I32: case BuiltinType::U32:
+                case BuiltinType::I64: case BuiltinType::U64:
+                case BuiltinType::Iptr: case BuiltinType::Uptr:
+                    break;
+                default: continue;
+                }
+                CallValue code;
+                unsigned budget = 15;
+                if (!reconstruct(reconstruct, actual, source.type, piece.bytes, budget, code)) continue;
+                if (bytes < address_bytes) {
+                    code.emplace_back(DebugLocation{DebugLocation::Kind::Constant, 0,
+                        static_cast<std::int64_t>((std::uint64_t{1} << (bytes * 8U)) - 1U)});
+                    code.emplace_back(static_cast<std::uint8_t>(dw::op_and));
+                }
+                site.arguments.emplace_back(piece.reg, std::move(code));
             }
         }
     }
@@ -1762,6 +1830,11 @@ std::string DebugInfo::finish(std::string assembly) {
         path.pop_back();
         Die declaration{dw::tag_subprogram, {}, {}, subprogram_label(callee.id)};
         add_identity(declaration, callee, name);
+        // An external call target has no address in this unit. Give the
+        // debugger the symbol even when the source name spells it verbatim.
+        if (callee.link_symbol == name)
+            declaration.attributes.push_back({dw::at_linkage_name, dw::form_strp,
+                                              writer.string(callee.link_symbol)});
         declaration.attributes.push_back({dw::at_declaration, dw::form_flag_present, {}});
         scopes.add(path, std::move(declaration));
     }
@@ -1873,22 +1946,30 @@ std::string DebugInfo::finish(std::string assembly) {
                 call.attributes.push_back({dw::at_call_origin, dw::form_ref4, writer.reference(subprogram_label(*site.callee))});
             if (site.tail) call.attributes.push_back({dw::at_call_tail_call, dw::form_flag_present, {}});
             call.attributes.push_back({site.tail ? dw::at_call_pc : dw::at_call_return_pc, dw::form_addr, writer.address(site.pc)});
-            for (const auto& [reg, value] : site.arguments) {
+            for (const auto& [reg, code] : site.arguments) {
                 Die arg{dw::tag_call_site_parameter, {}, {}};
                 arg.attributes.push_back({dw::at_location, dw::form_exprloc, expression(register_bytes(reg))});
                 std::vector<std::uint8_t> bytes;
-                if (value.kind == DebugLocation::Kind::Register) {
-                    bytes.push_back(dw::op_bregx);
-                    append_uleb(bytes, value.reg);
-                    append_sleb(bytes, 0);
-                } else {
-                    bytes = location_bytes(location_bytes, function, value, value.bytes);
-                    if (value.kind == DebugLocation::Kind::Memory) {
-                        bytes.push_back(dw::op_deref_size);
-                        bytes.push_back(static_cast<std::uint8_t>(value.bytes));
+                for (const auto& part : code) {
+                    if (const auto op = std::get_if<std::uint8_t>(&part)) {
+                        bytes.push_back(*op);
+                        continue;
+                    }
+                    const auto& value = std::get<DebugLocation>(part);
+                    if (value.kind == DebugLocation::Kind::Register) {
+                        bytes.push_back(dw::op_bregx);
+                        append_uleb(bytes, value.reg);
+                        append_sleb(bytes, 0);
                     } else {
-                        // DW_AT_call_value is a value expression.
-                        bytes.pop_back();
+                        auto leaf = location_bytes(location_bytes, function, value, value.bytes);
+                        if (value.kind == DebugLocation::Kind::Memory) {
+                            leaf.push_back(dw::op_deref_size);
+                            leaf.push_back(static_cast<std::uint8_t>(value.bytes));
+                        } else {
+                            // DW_AT_call_value is a value expression.
+                            leaf.pop_back();
+                        }
+                        bytes.insert(bytes.end(), leaf.begin(), leaf.end());
                     }
                 }
                 arg.attributes.push_back({dw::at_call_value, dw::form_exprloc, expression(bytes)});

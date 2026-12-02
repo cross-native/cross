@@ -39,9 +39,10 @@ public:
 private:
     // The value a variable holds; Unknown before a block is reached.
     struct Held {
-        enum class Kind : std::uint8_t { Unknown, None, Value, Local };
+        enum class Kind : std::uint8_t { Unknown, None, Value, Local, Constant };
         Kind kind{Kind::Unknown};
         mir::ValueId value{};
+        std::uint64_t constant{};
         friend bool operator==(const Held&, const Held&) = default;
     };
     using State = std::vector<Held>;
