@@ -22769,6 +22769,57 @@ public:
             if (options_.machine_combine && subtarget_.has_feature(Feature::Movbe))
                 fold_byte_reversing_accesses(function);
             select_vector_literals(function);
+            if (options_.peephole2) reuse_edge_register_copies(function);
+        }
+    }
+
+    // A copy hoisted ahead of a flags branch initializes the destination on
+    // either arm. A single-predecessor arm need not repeat that exact write
+    // before its destructive update while both physical registers survive.
+    void reuse_edge_register_copies(machine::Function& function) const {
+        using Reg = machine::Register;
+        using Copy = std::pair<Reg, Reg>;
+        const auto copy = [](const machine::Instruction& op) -> std::optional<Copy> {
+            if (op.patch || op.operands.size() != 2 || op.defs.size() != 1) return {};
+            const auto* from = std::get_if<machine::RegisterOperand>(&op.operands[0]);
+            const auto* to = std::get_if<machine::RegisterOperand>(&op.operands[1]);
+            if (!from || !to || from->value.kind != machine::RegisterKind::Physical ||
+                to->value.kind != machine::RegisterKind::Physical || op.defs[0] != to->value ||
+                to->value.mode != from->value.mode || (to->value.mode.bits != 32 && to->value.mode.bits != 64) ||
+                canonical_storage_view({to->value.id})->register_class != RegisterClass::integer ||
+                canonical_storage_view({from->value.id})->register_class != RegisterClass::integer) return {};
+            return Copy{from->value, to->value};
+        };
+        const auto invalidate = [&](auto& known, Reg reg) {
+            const auto unit = register_unit(function, reg);
+            std::erase_if(known, [&](const Copy& item) { return unit == item.first.id || unit == item.second.id; });
+        };
+        for (auto& block : function.blocks) {
+            if (block.predecessors.size() != 1) continue;
+            const auto& pred = function.blocks[block.predecessors[0].value];
+            if (pred.edge_programs.empty() || pred.instructions.empty() ||
+                flags_condition(pred.instructions.back().condition_predicate).empty() ||
+                edge_program(function, pred.id, block.id)) continue;
+            const auto* prefix = edge_program(function, pred.id, std::nullopt);
+            if (!prefix) continue;
+            std::vector<Copy> known;
+            for (const auto& op : prefix->instructions) {
+                const auto move = copy(op);
+                if (op.opcode != Opcode::PhiMove || !move) { known.clear(); continue; }
+                invalidate(known, move->second);
+                known.push_back(*move);
+            }
+            std::erase_if(block.instructions, [&](const auto& op) {
+                if (known.empty()) return false;
+                if (op.patch || !explicit_simd_form(op.opcode)) { known.clear(); return false; }
+                if (op.opcode == Opcode::SimdMovl || op.opcode == Opcode::SimdMovq) {
+                    if (const auto move = copy(op); move && std::ranges::find(known, *move) != known.end())
+                        return true;
+                }
+                for (const auto reg : op.defs) invalidate(known, reg);
+                for (const auto reg : op.clobbers) invalidate(known, reg);
+                return false;
+            });
         }
     }
 
