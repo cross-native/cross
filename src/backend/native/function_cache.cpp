@@ -148,8 +148,9 @@ public:
     }
     void put(const mir::DebugVariable& node) {
         const auto& [name, type, location, parameter, slot, inline_site, origin, fragment,
-            argument] = node;
-        fields(name, type, location, parameter, slot, inline_site, origin, fragment, argument);
+            argument, output_channel] = node;
+        fields(name, type, location, parameter, slot, inline_site, origin, fragment, argument,
+               output_channel);
     }
     void put(const mir::DebugBinding& node) {
         const auto& [variable, value, block, after, before] = node;

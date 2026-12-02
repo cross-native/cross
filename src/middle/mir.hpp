@@ -100,6 +100,8 @@ struct DebugVariable {
     std::uint32_t origin{};
     std::optional<DebugFragment> fragment{};
     std::optional<DebugArgument> argument{};
+    // An out-of-line parameter's pointer into the caller's copy-back storage.
+    bool output_channel{};
 };
 
 // From its position on, `variable` holds `value`, or no value that remains.

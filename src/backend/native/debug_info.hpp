@@ -22,6 +22,10 @@
 
 namespace cross::native {
 
+inline bool returns_parameter_cell(const hir::Function& function, std::size_t index) {
+    return index < function.dynamic_outputs.size() && !function.dynamic_outputs[index].empty();
+}
+
 // Where a variable's value is at a point of the code.
 struct DebugLocation {
     enum class Kind : std::uint8_t { None, Register, Memory, Constant, Composite, EntryRegister, LocalSlot };

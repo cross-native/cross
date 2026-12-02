@@ -856,12 +856,14 @@ void DebugInfo::parameter_layouts(
         if (entity.naked) return;
         const auto layout = classify(entity);
         if (!layout) return;
+        const bool pointer_transport = !hir::manual_interface(entity);
         auto& parameters = it->second;
         parameters.resize(entity.parameters.size());
         for (const auto& arg : layout->arguments) {
             const auto index = arg.argument_index;
-            if (index >= parameters.size() || entity.parameters[index].mode != ParameterMode::In ||
-                arg.indirect) continue;
+            if (index >= parameters.size() || arg.indirect) continue;
+            if (entity.parameters[index].mode != ParameterMode::In &&
+                (!pointer_transport || returns_parameter_cell(entity, index))) continue;
             for (std::size_t part = 0; part < arg.pieces.size(); ++part) {
                 const auto& piece = arg.pieces[part];
                 if (piece.location.kind != LocationKind::Register || piece.indirect_value_bits ||
@@ -1481,8 +1483,10 @@ std::string DebugInfo::finish(std::string assembly) {
         const auto it = interfaces_.find(function.value);
         if (it == interfaces_.end() || index >= it->second.size()) return {};
         const auto& pieces = it->second[index];
-        const auto type = module_.function(function).parameters[index].type;
-        const auto size = hir::natural_size(module_, type, subtarget_.target()).value_or(0);
+        const auto& parameter = module_.function(function).parameters[index];
+        const auto size = parameter.mode == ParameterMode::In
+            ? hir::natural_size(module_, parameter.type, subtarget_.target()).value_or(0)
+            : writer.address_bytes();
         if (pieces.empty() || !size) return {};
         DebugLocation composite{DebugLocation::Kind::Composite};
         std::uint64_t cursor = 0;
@@ -1692,7 +1696,7 @@ std::string DebugInfo::finish(std::string assembly) {
             }
             if (entry.variables) for (std::uint32_t index = 0; index < body.debug_variables.size(); ++index) {
                 const auto& var = body.debug_variables[index];
-                if (var.fragment || (var.parameter && !var.inline_site)) continue;
+                if (var.fragment || var.output_channel || (var.parameter && !var.inline_site)) continue;
                 const auto node = tree.variables[index];
                 if (node ? !nodes[node] : cold) continue;
                 Die child{var.parameter ? dw::tag_formal_parameter : dw::tag_variable, {}, {}};
@@ -1786,8 +1790,10 @@ std::string DebugInfo::finish(std::string assembly) {
             const auto* variables = body ? &body->debug_variables : nullptr;
             std::vector<std::optional<std::uint32_t>> parameter_variables(entity.parameters.size());
             for (std::uint32_t index = 0; variables && index < variables->size(); ++index) {
-                const auto parameter = (*variables)[index].parameter;
-                if (!(*variables)[index].inline_site && parameter && *parameter < parameter_variables.size())
+                const auto& var = (*variables)[index];
+                const auto parameter = var.parameter;
+                if (!var.inline_site && parameter && *parameter < parameter_variables.size() &&
+                    !(var.output_channel && returns_parameter_cell(entity, *parameter)))
                     parameter_variables[*parameter] = index;
             }
             const auto held_slot = [&](const mir::DebugVariable& variable) -> const mir::ManagedSlot* {
@@ -1798,16 +1804,21 @@ std::string DebugInfo::finish(std::string assembly) {
             };
             for (std::size_t index = 0; index < entity.parameters.size(); ++index) {
                 const auto& parameter = entity.parameters[index];
+                const auto variable = parameter_variables[index];
+                const auto* var = variable ? &(*variables)[*variable] : nullptr;
                 Die item{dw::tag_formal_parameter, {}, {}};
-                if (origin != abstracts.end())
+                if (origin != abstracts.end()) {
                     add_origin(item, abstract_variable(function.source, static_cast<std::uint32_t>(index)));
-                else describe_variable(item, parameter.name, parameter.location, parameter.type);
+                    if (var && var->output_channel) add_type(item, var->type);
+                } else {
+                    describe_variable(item, parameter.name, parameter.location,
+                                      var && var->output_channel ? var->type : parameter.type);
+                }
                 // A parameter cell holds the current value; an `in` value
                 // without one keeps the value's own home.
                 const mir::ManagedSlot* cell{};
-                const auto variable = parameter_variables[index];
-                if (variable) {
-                    cell = held_slot((*variables)[*variable]);
+                if (var) {
+                    cell = held_slot(*var);
                 } else {
                     for (std::size_t slot = 0; body && !cell && slot < body->slots.size(); ++slot) {
                         if (body->slots[slot].source_parameter == index && used[slot])
@@ -1822,10 +1833,9 @@ std::string DebugInfo::finish(std::string assembly) {
                            !captured && parameter.mode == ParameterMode::In &&
                            found != function.parameter_homes.end()) {
                     add_location(item, function, found->second);
-                } else if (variable) {
-                    const auto& var = (*variables)[*variable];
+                } else if (var) {
                     // A scalarized record only has reads of its original value.
-                    const auto fallback = captured || !var.slot
+                    const auto fallback = captured || !var->slot
                         ? parameter_entry(function.source, static_cast<unsigned>(index)) : std::nullopt;
                     auto ranges = code_ranges(function);
                     const bool physical_entry = fallback && !function.entry_end.label.empty();

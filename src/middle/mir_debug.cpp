@@ -55,6 +55,20 @@ void describe_debug_variables(ManagedFunction& function, const hir::Module& modu
         if (slot.source_parameter || slot.name.empty() || slot.name.front() == '$') continue;
         function.debug_variables.push_back({slot.name, slot.type, slot.location, {}, slot.id, {}});
     }
+    if (hir::manual_interface(entity)) return;
+    // Inlined instances retain the source cell. The real call boundary also
+    // has an immutable pointer to the caller's copy-back storage.
+    for (const auto value : function.parameters) {
+        const auto& source = function.values[value.value];
+        const auto index = source.parameter_index;
+        const auto& parameter = entity.parameters[index];
+        if (parameter.mode == ParameterMode::In) continue;
+        const DebugVariableId id{static_cast<std::uint32_t>(function.debug_variables.size())};
+        DebugVariable channel{parameter.name, source.type, parameter.location, index, {}, {}};
+        channel.output_channel = true;
+        function.debug_variables.push_back(std::move(channel));
+        function.debug_bindings.push_back({id, value, function.entry, {}, {}});
+    }
 }
 
 std::optional<DebugArgument> inline_debug_argument(const ManagedFunction& caller,

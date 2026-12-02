@@ -11592,6 +11592,7 @@ std::vector<BlockId> inline_call(ManagedFunction& caller, BlockId site,
         block.values.resize(position);
         block.values.insert(block.values.end(), prefix.begin(), prefix.end());
         for (const auto& binding : callee.debug_bindings) {
+            if (callee.debug_variables[binding.variable.value].output_channel) continue;
             DebugBinding copy{DebugVariableId{variable_base + binding.variable.value},
                               binding.value ? value_map[binding.value->value] : std::nullopt,
                               block_map[binding.block.value], {}, {}};

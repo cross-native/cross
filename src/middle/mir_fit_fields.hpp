@@ -87,8 +87,9 @@ void mir_fields(Archive& archive, T&& node) {
 template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::DebugVariable>
 void mir_fields(Archive& archive, T&& node) {
     auto&& [name, type, location, parameter, slot, inline_site, origin, fragment,
-        argument] = node;
-    archive(name, type, location, parameter, slot, inline_site, origin, fragment, argument);
+        argument, output_channel] = node;
+    archive(name, type, location, parameter, slot, inline_site, origin, fragment, argument,
+            output_channel);
 }
 template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::DebugBinding>
 void mir_fields(Archive& archive, T&& node) {

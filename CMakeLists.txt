@@ -13400,6 +13400,19 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/native/zero_init_in_data.cmake")
     set_tests_properties(cross_zero_init_in_data PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;backend.native;feature.object")
+    foreach(arch x86_64 aarch64 mips)
+        add_test(NAME cross_debug_info_channels_${arch}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_channels.py"
+                    $<TARGET_FILE:cross_cc> structure ${arch}
+                    "${CMAKE_CURRENT_BINARY_DIR}/debug-info-channels-${arch}")
+        set_tests_properties(cross_debug_info_channels_${arch} PROPERTIES SKIP_RETURN_CODE 77
+            LABELS "check.compile;arch.${arch};backend.native;feature.debug;opt.O0;opt.O2")
+    endforeach()
+    add_test(NAME cross_debug_info_channels_gdb
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_channels.py"
+                $<TARGET_FILE:cross_cc> runtime x86_64 "${CMAKE_CURRENT_BINARY_DIR}/debug-info-channels-gdb")
+    set_tests_properties(cross_debug_info_channels_gdb PROPERTIES SKIP_RETURN_CODE 77
+        LABELS "check.runtime;arch.x86_64;backend.native;feature.debug;opt.O0;opt.O2")
     foreach(arch x86_64 aarch64 mips32 mips64)
         set(tls_arch ${arch})
         if(arch MATCHES "^mips")

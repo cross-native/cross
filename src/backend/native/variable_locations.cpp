@@ -186,16 +186,24 @@ void DebugBindingSelection::finish(
         result.value = *found;
         return result;
     };
-    const auto& parameters = module.function(source_.source).parameters;
+    const auto& entity = module.function(source_.source);
+    const auto& parameters = entity.parameters;
+    const bool pointer_transport = !hir::manual_interface(entity);
     std::vector<std::optional<machine::Register>> entry_registers(parameters.size());
     for (unsigned index = 0; index < parameters.size(); ++index) {
-        if (parameters[index].mode != ParameterMode::In) continue;
-        if (const auto bytes = hir::natural_size(module, parameters[index].type, target))
-            entry_registers[index] = entry(index, *bytes);
+        const auto& parameter = parameters[index];
+        if (parameter.mode == ParameterMode::In) {
+            if (const auto bytes = hir::natural_size(module, parameter.type, target))
+                entry_registers[index] = entry(index, *bytes);
+        } else if (pointer_transport) {
+            entry_registers[index] = entry(index, (module.address_bits + 7U) / 8U);
+        }
     }
     for (const auto& state : states_) {
         std::vector<machine::DebugValue> values;
         for (std::uint32_t variable = 0; variable < state.size(); ++variable) {
+            const auto& declared = source_.debug_variables[variable];
+            if (declared.output_channel && returns_parameter_cell(entity, *declared.parameter)) continue;
             if (state[variable].kind == Held::Kind::Local) {
                 machine::DebugValue local;
                 local.variable = variable;
@@ -209,7 +217,6 @@ void DebugBindingSelection::finish(
             if (found == holders.end())
                 found = holders.emplace(key, holder(variable, state[variable].value)).first;
             const auto& source = source_.values[key];
-            const auto& declared = source_.debug_variables[variable];
             auto value = found->second.value_or(machine::DebugValue{});
             value.variable = variable;
             if (source.kind == mir::ValueKind::Parameter && source.parameter_index < parameters.size() &&
