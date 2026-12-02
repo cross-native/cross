@@ -27,6 +27,7 @@ X(ReleaseArguments, "aarch64.release.arguments")
 // page, and the GOT entry; a block address.
 X(PatchLoad, "aarch64.patch.load")
 X(AbsoluteAddress, "aarch64.absolute.address")
+X(PageAddress, "aarch64.page.address")
 X(MovzAddress, "aarch64.movz.address")
 X(MovkAddress, "aarch64.movk.address")
 X(LoadGotLiteral, "aarch64.ldr.got.literal")

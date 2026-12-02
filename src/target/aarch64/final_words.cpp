@@ -422,6 +422,15 @@ private:
             keep_ = false;
             return;
         }
+        case Opcode::PageAddress: {
+            const auto to = instruction.defs.front();
+            const auto& symbol = instruction.operands.front();
+            debug_anchor();
+            word(Opcode::Adrp, {to}, {}, {symbol});
+            word(Opcode::AddLow, {to}, {to}, {reg(to), symbol});
+            keep_ = false;
+            return;
+        }
         case Opcode::AbsoluteAddress:
             debug_anchor();
             absolute_address(instruction.defs.front(), instruction.operands.front());

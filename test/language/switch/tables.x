@@ -196,7 +196,7 @@
 // A state machine: each step's case updates the accumulator and the next
 // state; state 4 continues the loop directly.
 [[noinline]] global u32 machine_run(in u32 steps, in u32 seed) {
-    u32 state = seed % 10u32;
+    u32 state = seed % 14u32;
     u32 acc = seed;
     for (u32 i = 0u32; i < steps; ++i) {
         switch (state) {
@@ -210,6 +210,10 @@
         case 7: acc = acc * 5u32 + 1u32; state = 6u32; break;
         case 8: acc >>= 1; state = 9u32; break;
         case 9: acc += 11u32; state = 7u32; break;
+        case 10: acc ^= 10u32; state = 9u32; break;
+        case 11: acc ^= 11u32; state = 10u32; break;
+        case 12: acc ^= 12u32; state = 11u32; break;
+        case 13: acc ^= 13u32; state = 12u32; break;
         default: state = 0u32; break;
         }
         acc += state;
@@ -218,9 +222,10 @@
 }
 
 // The machine as arithmetic over state tables, without a switch.
-global u32 machine_next[10] = {3u32, 4u32, 0u32, 5u32, 2u32, 1u32, 8u32, 6u32, 9u32, 7u32};
+global u32 machine_next[14] = {3u32, 4u32, 0u32, 5u32, 2u32, 1u32, 8u32,
+                              6u32, 9u32, 7u32, 9u32, 10u32, 11u32, 12u32};
 [[noinline]] global u32 machine_model(in u32 steps, in u32 seed) {
-    u32 state = seed % 10u32;
+    u32 state = seed % 14u32;
     u32 acc = seed;
     for (u32 i = 0u32; i < steps; ++i) {
         const u32 now = state;
@@ -233,7 +238,8 @@ global u32 machine_next[10] = {3u32, 4u32, 0u32, 5u32, 2u32, 1u32, 8u32, 6u32, 9
         else if (now < 7u32) acc += i;
         else if (now < 8u32) acc = acc * 5u32 + 1u32;
         else if (now < 9u32) acc >>= 1;
-        else acc += 11u32;
+        else if (now == 9u32) acc += 11u32;
+        else acc ^= now;
         state = machine_next[now];
         if (now != 4u32) acc += state;
     }
@@ -329,7 +335,7 @@ global i32 test_entry() {
         if (by_u64(s + 0x8000000000000000u64, wide) != wide + 1000u64) return 14;
         if (by_u64(0u64 - s - 1u64, wide) != wide + 1000u64) return 15;
     }
-    for (u32 seed = 0u32; seed < 12u32; ++seed) {
+    for (u32 seed = 0u32; seed < 14u32; ++seed) {
         if (machine_run(57u32, seed * 13u32) != machine_model(57u32, seed * 13u32)) return 16;
     }
     return 0;

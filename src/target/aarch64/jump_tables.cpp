@@ -192,18 +192,11 @@ void expand(machine::Function& function, const hir::Module& module, std::size_t 
     machine::SymbolOperand symbol;
     symbol.name = jump_table_label(module, function, table_index);
     symbol.jump_table = static_cast<std::uint32_t>(table_index);
-    Register address;
-    if (model == CodeModel::Small) {
-        const auto page = new_register(function, 64);
-        address = new_register(function, 64);
-        body.push_back(make(Opcode::Adrp, dispatch, {symbol}, {}, page));
-        body.push_back(make(Opcode::AddLow, dispatch, {machine::RegisterOperand{page}, symbol}, {page}, address));
-    } else {
-        address = new_register(function, 64);
-        body.push_back(make(model == CodeModel::Tiny ? Opcode::Adr : Opcode::AbsoluteAddress,
-                            dispatch, {symbol}, {}, address));
-    }
+    const auto address = new_register(function, 64);
     const bool absolute = model == CodeModel::Large;
+    const auto materialize = absolute ? Opcode::AbsoluteAddress :
+        model == CodeModel::Tiny ? Opcode::Adr : Opcode::PageAddress;
+    body.push_back(make(materialize, dispatch, {symbol}, {}, address));
     const auto entry = new_register(function, 64);
     auto load = make(absolute ? Opcode::Load64 : Opcode::LoadS32, dispatch,
                      {machine::RegisterOperand{address}, machine::RegisterOperand{index},

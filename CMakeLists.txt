@@ -1823,6 +1823,17 @@ if(BUILD_TESTING)
     set_tests_properties(cross_mips_jump_tables_ladder_r3000 PROPERTIES
         LABELS "check.runtime;arch.mips;backend.native;feature.control;isa.r3000;endian.big;endian.little;opt.O2"
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    foreach(tables_mode mips_pic mips_large aarch64_pic aarch64_large)
+        string(REGEX REPLACE "_.*" "" tables_arch "${tables_mode}")
+        add_test(NAME cross_${tables_mode}_jump_tables_hoist COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DMODE=${tables_mode}
+            -DSOURCE=${tables_source}
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/jump-tables-hoist-${tables_mode}
+            -P "${CMAKE_SOURCE_DIR}/test/language/switch/hoist.cmake")
+        set_tests_properties(cross_${tables_mode}_jump_tables_hoist PROPERTIES
+            LABELS "check.compile;arch.${tables_arch};backend.native;feature.control;feature.loop;opt.O2")
+    endforeach()
     add_test(NAME cross_mips_jump_tables_codegen COMMAND "${CMAKE_COMMAND}"
         -DCC=$<TARGET_FILE:cross_cc>
         -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/switch/dispatch.x
@@ -7326,7 +7337,7 @@ if(BUILD_TESTING)
     # allocation, in position-independent code, and for the Linux triple;
     # and the table forms and relocations.
     foreach(tables_case "O0|-O0|" "O2|-O2|" "Os|-Os|" "O0_forced|-O0|-fjump-tables"
-                        "pic|-O2|-fpic")
+                        "pic|-O2|-fpic" "large|-O2|-mcmodel=large")
         string(REPLACE "|" ";" tables_fields "${tables_case}")
         list(GET tables_fields 0 tables_name)
         list(GET tables_fields 1 tables_level)

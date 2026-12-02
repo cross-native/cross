@@ -541,9 +541,14 @@ bool hoist_constants(machine::Function& function, std::pair<unsigned, unsigned> 
         switch (decode_opcode(instruction.opcode)) {
         case Opcode::MovImmediate:
         case Opcode::FmovImmediate:
+        case Opcode::PageAddress:
         case Opcode::Adrp:
         case Opcode::AdrpGot:
         case Opcode::Adr: return true;
+        case Opcode::AbsoluteAddress: {
+            const auto* symbol = std::get_if<machine::SymbolOperand>(&instruction.operands.front());
+            return symbol && symbol->jump_table.has_value();
+        }
         default: return false;
         }
     };
