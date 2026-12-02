@@ -39,7 +39,6 @@
 #include <charconv>
 #include <cstdint>
 #include <functional>
-#include <fstream>
 #include <iomanip>
 #include <initializer_list>
 #include <iterator>
@@ -2821,6 +2820,8 @@ using native::FunctionResult;
 using native::PrivateCallSummary;
 using native::UnmodeledCacheRead;
 
+struct RetryBranchBases {};
+
 struct CachedJobs {
     const TargetBackend& backend;
     const FunctionCache& cache;
@@ -3013,6 +3014,19 @@ private:
                 FunctionPlan pinned(subtarget_);
                 FunctionPlanner final_frames(single, inputs.hir, inputs.target, inputs.options, fresh, pinned);
                 final_frames.select_final_frames_and_calls(function);
+                if (pic_ == PicModel::Pic) {
+                    FunctionPlan probe_plan(subtarget_);
+                    FunctionPlanner probe(single, hir_, subtarget_, options_, fresh, probe_plan);
+                    MachineLowerer scheduler(single, hir_, subtarget_, options_, fresh, {});
+                    if (probe.requires_branch_base(function, [&](auto& candidate, const auto& bound) {
+                            scheduler.schedule_bound_transfers(candidate, bound);
+                        })) {
+                        // A new GOT base can affect callee summaries and the
+                        // following round's caller frames. Retry in group order.
+                        throw RetryBranchBases{};
+                    }
+                    if (fresh.errors()) return {};
+                }
                 std::optional<machine::Function> pooled;
                 if (final_frames.shares_unit_literals(hir_.function(body.source))) pooled = function;
                 machine::Module module;
@@ -25564,8 +25578,7 @@ std::optional<mir::ManagedAssembly> incremental_managed_assembly(
     const TargetBackend& backend, mir::ManagedModule& managed, hir::Module& hir,
     const Subtarget& subtarget, const CompilerOptions& options, native::DebugInfo& debug,
     Diagnostics& diagnostics) {
-    if (!native::cacheable_functions(backend, managed, subtarget, options, debug) ||
-        pic_model(subtarget, options) != PicModel::None) return {};
+    if (!native::cacheable_functions(backend, managed, subtarget, options, debug)) return {};
     FunctionCache cache(hir, subtarget, options);
     if (!cache.active()) return {};
     const auto count = managed.functions.size();
@@ -25576,6 +25589,8 @@ std::optional<mir::ManagedAssembly> incremental_managed_assembly(
     try {
         MachineLowerer(managed, hir, subtarget, options, local, {}).run({}, &jobs);
     } catch (const UnmodeledCacheRead&) {
+        return {};
+    } catch (const RetryBranchBases&) {
         return {};
     }
     // The ordinary pipeline determines the order and suppression of messages.

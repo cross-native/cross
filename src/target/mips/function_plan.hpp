@@ -797,6 +797,7 @@ public:
                     native::DebugInfo* debug = nullptr);
     bool lower_frame(machine::Function& function);
     void select_final_frames_and_calls(machine::Function& function);
+    bool requires_branch_base(const machine::Function& function, const BoundScheduler& scheduler);
     std::unordered_set<std::uint32_t> probe_branch_bases(const machine::Module& module, const BoundScheduler& scheduler);
     mir::ManagedAssembly run(machine::Module& module,
                              const std::function<BoundScheduler(Diagnostics&)>& make_scheduler);

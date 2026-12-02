@@ -41,17 +41,20 @@ FunctionPlanner::FunctionPlanner(const mir::ManagedModule& managed,
     }
 }
 
+bool FunctionPlanner::requires_branch_base(const machine::Function& original, const BoundScheduler& scheduler) {
+    if (original.needs_branch_base || !branch_scratch_available(original)) return false;
+    auto function = original;
+    plan_.next_label = 0;
+    bool needs_branch_base = false;
+    plan_function_code(function, scheduler, &needs_branch_base);
+    plan_.directives.str({});
+    return needs_branch_base;
+}
+
 std::unordered_set<std::uint32_t> FunctionPlanner::probe_branch_bases(const machine::Module& module, const BoundScheduler& scheduler) {
     std::unordered_set<std::uint32_t> bases;
-    for (const auto& original : module.functions) {
-        if (original.needs_branch_base || !branch_scratch_available(original)) continue;
-        auto function = original;
-        plan_.next_label = 0;
-        bool needs_branch_base = false;
-        plan_function_code(function, scheduler, &needs_branch_base);
-        if (needs_branch_base) bases.insert(function.source.value);
-        plan_.directives.str({});
-    }
+    for (const auto& function : module.functions)
+        if (requires_branch_base(function, scheduler)) bases.insert(function.source.value);
     return bases;
 }
 

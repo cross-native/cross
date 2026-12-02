@@ -201,9 +201,10 @@ lets the native compiler reuse eligible function results across builds.
 Use a directory owned by the build user. The default is off. On Linux,
 the MIPS, x86-64 and AArch64 ELF back ends can reuse independently
 emitted managed functions with shipped models. User models, debug
-information, sample probe maps, named groups and MIPS abicalls or PIC use
-ordinary compilation. Functions that use a shared unit literal pool also
-emit in the current compilation. The compiler checks each function's
+information, sample probe maps and named groups use ordinary compilation.
+Functions that use a shared unit literal pool emit in the current
+compilation. MIPS PIC groups that require a new GOT base during branch
+relaxation run the ordinary group-wide retry. The compiler checks each function's
 current inputs, including the private calling conventions or allocated
 register summaries its target uses. Hits also supply
 stack usage and the allocated registers in call-interface reports. A

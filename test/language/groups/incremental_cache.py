@@ -201,3 +201,32 @@ struct Packet [[byte_order("big")]]    { struct Header header; };
         pooled = clean[0].count(b"%hi(.Lcross.mips.0_0.float.0)")
         assert pooled == (2 if goal == "-Os" else 0), (goal, pooled)
         assert warm == clean and counts == [(5 - pooled, pooled)], (goal, counts)
+
+    # The PIC header belongs to the group. Calls and data accesses use
+    # the same GOT and stack sequences with or without function hits.
+    source.write_text("""global u32 remote(in u32 x);
+global u32 tally;
+[[export]] global u32 accumulate(in u32 x) { return remote(x) + tally; }
+[[export]] global u32 independent(in u32 x) { return x ^ 7u32; }
+""")
+    flags = ["-target", "mips-unknown-elf", "-march=mips32r2", "-mabi=o32",
+             "-O2", "-fwhole-program", "-ffunction-sections", "-fstack-usage"]
+    for pic in (["-mabicalls", "-mno-shared"], ["-mabicalls", "-fPIC"]):
+        clean, _ = build(1, False, extra=pic, assembly=True)
+        cold, counts = build(4, True, extra=pic, assembly=True)
+        assert clean == cold and counts == [(0, 2)], counts
+        assert b".abicalls\n.option pic2" in clean[0] and b"%call16(remote)" in clean[0]
+        warm, counts = build(4, True, extra=pic, assembly=True)
+        assert warm == clean and counts == [(2, 0)], counts
+
+    # A leaf whose first GOT use comes from a far conditional edge needs
+    # the ordinary group-level frame and branch-base retry.
+    source.write_text(
+        "[[export]] global u32 far_edge(in u32 selector) {\n"
+        "    if (selector) {\n" + "        $::_nop();\n" * 32780 +
+        "        return 42u32;\n    }\n    return 19u32;\n}\n")
+    pic = ["-fPIC", "-O0"]
+    clean, _ = build(1, False, extra=pic, assembly=True)
+    assert b"%got(.L" in clean[0]
+    actual, counts = build(4, True, extra=pic, assembly=True)
+    assert actual == clean and not counts, counts
