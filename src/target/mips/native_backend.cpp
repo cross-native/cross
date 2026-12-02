@@ -16728,8 +16728,13 @@ private:
         // A 16-bit or `lui` constant, a floating constant, or the
         // high part of a global address costs an instruction on
         // every trip, an FPR transfer a hazard delay too.
-        policy.is_constant = [](const machine::Instruction& value) {
+        policy.is_constant = [&](const machine::Instruction& value) {
             const auto opcode = decode_opcode(value.opcode);
+            if (opcode == Opcode::GlobalAddress && options_.code_model == CodeModel::Tiny) {
+                const auto* symbol = std::get_if<machine::SymbolOperand>(&value.operands.front());
+                return symbol && !object_data_base(hir_, options_, *symbol) &&
+                    pcrel_object(subtarget_, options_, hir_, *symbol);
+            }
             return opcode == Opcode::Constant ||
                 opcode == Opcode::Fconstant ||
                 opcode == Opcode::GlobalHigh || pic_invariant(opcode);
@@ -16798,7 +16803,8 @@ private:
         policy.is_constant = [&](const machine::Instruction& value) {
             if (!all_constants(value)) return false;
             const auto opcode = decode_opcode(value.opcode);
-            if (opcode == Opcode::Fconstant || pic_invariant(opcode)) return true;
+            if (opcode == Opcode::Fconstant || opcode == Opcode::GlobalAddress ||
+                pic_invariant(opcode)) return true;
             const auto* immediate = value.operands.size() == 1
                 ? std::get_if<machine::ImmediateOperand>(
                       &value.operands.front())
