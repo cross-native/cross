@@ -91,7 +91,6 @@ enum : std::uint16_t {
     fixup_riprel4_relax_rex,
     fixup_riprel4_movq_load,
     fixup_riprel4_code4,
-    fixup_riprel4_code5,
     fixup_riprel4_code6,
     // A 32-bit field sign-extended to 64 bits (displacements, 64-bit
     // operations' immediates).
@@ -101,7 +100,7 @@ enum : std::uint16_t {
 bool riprel(std::uint16_t kind) {
     return kind == fixup_riprel4 || kind == fixup_riprel4_relax || kind == fixup_riprel4_relax_rex ||
            kind == fixup_riprel4_movq_load || kind == fixup_riprel4_code4 ||
-           kind == fixup_riprel4_code5 || kind == fixup_riprel4_code6;
+           kind == fixup_riprel4_code6;
 }
 
 // Registers.
@@ -1855,21 +1854,34 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
             if (memory->expression) {
                 const auto& expression = as.expression(*memory->expression);
                 const auto specifier = expression.specifier;
-                if (specifier == spec_gotpcrel) {
-                    if (model_.format == Format::Elf && (rex2 || form.apx != enc::Apx::None)) {
-                        // The psABI records the distance from the instruction
-                        // start to the displacement for a relaxable GOT access.
-                        const bool relaxable = form.mnemonic == "mov" || form.mnemonic == "test" ||
-                            form.mnemonic == "call" || form.mnemonic == "jmp" ||
-                            (form.opcode < 0x40 && (form.opcode & 7U) == 3) ||
-                            (form.opcode < 0x40 && (form.opcode & 7U) == 2);
-                        const auto distance = out.bytes.size() + 1;
-                        if (relaxable && distance >= 4 && distance <= 6)
-                            rip_kind = FixupKind{static_cast<std::uint16_t>(fixup_riprel4_code4 + distance - 4)};
-                    } else if (!form.declarative) {
-                        rip_kind = form.opcode == 0x8b && !vex && !evex && w
-                            ? FixupKind{fixup_riprel4_movq_load} : FixupKind{fixup_riprel4_relax_rex};
+                const bool extended = rex2 || form.apx != enc::Apx::None;
+                if (model_.format == Format::Elf && (extended || form.declarative)) {
+                    const bool mov_load = form.mnemonic == "mov" && form.opcode == 0x8b;
+                    const bool tls_offset = specifier == spec_gottpoff;
+                    const bool tls_descriptor = specifier == spec_tlsdesc;
+                    if ((tls_offset && !(w && (mov_load || form.mnemonic == "add") &&
+                                         intel[0]->type == Operand::Type::Register)) ||
+                        (tls_descriptor && !(w && form.mnemonic == "lea"))) {
+                        as.error(memory->location, tls_offset
+                            ? "@GOTTPOFF needs a 64-bit MOV or ADD register destination"
+                            : "@TLSDESC needs a 64-bit LEA register destination");
+                        return;
                     }
+                    const bool wide = form.size == 32 || form.size == 64;
+                    const bool arithmetic_load = form.opcode < 0x40 && (form.opcode & 7U) == 3 &&
+                                                 form.apx != enc::Apx::Conditional;
+                    const bool got_relaxable = specifier == spec_gotpcrel &&
+                        ((wide && (mov_load || arithmetic_load ||
+                                   (form.mnemonic == "test" && form.opcode == 0x85))) ||
+                         form.mnemonic == "call" || form.mnemonic == "jmp");
+                    if (extended && (tls_offset || tls_descriptor || got_relaxable)) {
+                        // The psABI counts from the REX2 or EVEX prefix to the
+                        // displacement. Legacy segment overrides precede it.
+                        rip_kind = FixupKind{rex2 ? fixup_riprel4_code4 : fixup_riprel4_code6};
+                    }
+                } else if (specifier == spec_gotpcrel && !form.declarative) {
+                    rip_kind = form.opcode == 0x8b && !vex && !evex && w
+                        ? FixupKind{fixup_riprel4_movq_load} : FixupKind{fixup_riprel4_relax_rex};
                 }
             }
             const unsigned vector_length = (form.flags & fl::l512) != 0 ? 2U
@@ -2234,7 +2246,6 @@ std::optional<assembler::RelocationChoice> X86Target::relocation(
     case fixup_riprel4_relax:
     case fixup_riprel4_relax_rex:
     case fixup_riprel4_code4:
-    case fixup_riprel4_code5:
     case fixup_riprel4_code6:
     case fixup_riprel4_movq_load:
         switch (specifier) {
@@ -2242,7 +2253,6 @@ std::optional<assembler::RelocationChoice> X86Target::relocation(
         case spec_plt: return choice(r_x86_64_plt32, -4);
         case spec_gotpcrel:
             if (kind == fixup_riprel4_code4) return choice(r_x86_64_code4_gotpcrelx, -4, true);
-            if (kind == fixup_riprel4_code5) return choice(r_x86_64_code5_gotpcrelx, -4, true);
             if (kind == fixup_riprel4_code6) return choice(r_x86_64_code6_gotpcrelx, -4, true);
             return choice(kind == fixup_riprel4_relax ? r_x86_64_gotpcrelx
                           : kind == fixup_riprel4_relax_rex || kind == fixup_riprel4_movq_load
@@ -2250,10 +2260,14 @@ std::optional<assembler::RelocationChoice> X86Target::relocation(
                               : r_x86_64_gotpcrel,
                           -4, true);
         case spec_gotpcrel_norelax: return choice(r_x86_64_gotpcrel, -4, true);
-        case spec_gottpoff: return choice(r_x86_64_gottpoff, -4, true);
+        case spec_gottpoff:
+            return choice(kind == fixup_riprel4_code4 ? r_x86_64_code4_gottpoff :
+                          kind == fixup_riprel4_code6 ? r_x86_64_code6_gottpoff : r_x86_64_gottpoff, -4, true);
         case spec_tlsgd: return choice(r_x86_64_tlsgd, -4, true);
         case spec_tlsld: return choice(r_x86_64_tlsld, -4, true);
-        case spec_tlsdesc: return choice(r_x86_64_gotpc32_tlsdesc, -4, true);
+        case spec_tlsdesc:
+            return choice(kind == fixup_riprel4_code4 ? r_x86_64_code4_tlsdesc :
+                          kind == fixup_riprel4_code6 ? r_x86_64_code6_tlsdesc : r_x86_64_gotpc32_tlsdesc, -4, true);
         default: break;
         }
         break;

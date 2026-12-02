@@ -9,7 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 
-def text_section(path):
+def elf_sections(path):
     data = path.read_bytes()
     headers = struct.unpack_from("<Q", data, 40)[0]
     size, count, strings = struct.unpack_from("<HHH", data, 58)
@@ -18,13 +18,13 @@ def text_section(path):
         for index in range(count)
     ]
     names = sections[strings][1]
-    for name, offset, length in sections:
-        if data.startswith(b".text\x00", names + name):
-            return data[offset:offset + length]
-    raise AssertionError("object has no .text section")
+    return {
+        data[names + name:data.index(0, names + name)].decode(): data[offset:offset + length]
+        for name, offset, length in sections
+    }
 
 
-def assemble(source, options, expected=None, error=None, warning=None):
+def assemble(source, options, expected=None, error=None, warning=None, relocations=None):
     with TemporaryDirectory() as work:
         obj = Path(work) / "out.o"
         result = subprocess.run(
@@ -37,8 +37,13 @@ def assemble(source, options, expected=None, error=None, warning=None):
             assert result.returncode == 0, (source, result.stderr)
             if warning:
                 assert warning in result.stderr, (source, result.stderr)
-            actual = text_section(obj)
+            sections = elf_sections(obj)
+            actual = sections[".text"]
             assert actual == bytes.fromhex(expected), (source, actual.hex(), expected)
+            if relocations is not None:
+                got = [(offset, info & 0xffffffff, addend)
+                       for offset, info, addend in struct.iter_unpack("<QQq", sections[".rela.text"])]
+                assert got == relocations, (source, got, relocations)
 
 
 assemble(
@@ -153,3 +158,31 @@ for text in (
     "pop2 %r20,%r20",
 ):
     assemble(text + "\n", ["-mapx-f"], error="invalid operands")
+
+assemble(
+    """
+movq tls_a@GOTTPOFF(%rip),%r16
+{evex} addq tls_b@GOTTPOFF(%rip),%r17
+addq tls_c@GOTTPOFF(%rip),%r17,%r18
+leaq tls_d@TLSDESC(%rip),%r18
+movq %fs:got_a@GOTPCREL(%rip),%r16
+movw got_b@GOTPCREL(%rip),%r16w
+movq %r17,got_c@GOTPCREL(%rip)
+""",
+    ["-mapx-f"],
+    """
+d5 48 8b 05 00 00 00 00
+62 e4 fc 08 03 0d 00 00 00 00
+62 e4 ec 10 03 0d 00 00 00 00
+d5 48 8d 15 00 00 00 00
+64 d5 48 8b 05 00 00 00 00
+66 d5 40 8b 05 00 00 00 00
+d5 48 89 0d 00 00 00 00
+""",
+    relocations=[(4, 44, -4), (14, 50, -4), (24, 50, -4), (32, 45, -4),
+                 (41, 43, -4), (50, 9, -4), (58, 9, -4)],
+)
+assemble("vaddph slot@GOTTPOFF(%rip), %zmm2, %zmm3\n", ["-mavx10.1"],
+         error="@GOTTPOFF needs a 64-bit MOV or ADD register destination")
+assemble("addq slot@TLSDESC(%rip), %r17\n", ["-mapx-f"],
+         error="@TLSDESC needs a 64-bit LEA register destination")
