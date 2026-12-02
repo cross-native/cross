@@ -22293,7 +22293,7 @@ private:
     // test is the constant and BNE, whose delay slot takes the next test's
     // constant. The dispatch is SLTIU and BEQ, whose delay slot takes the
     // table's high part; SLL, ADDU, the entry's load, and JR and its delay
-    // slot; under PIC the GOT page load, its offset, and the add of $gp,
+    // slot; under PIC the GOT page load and the add of $gp,
     // and under the large code model the whole address and a doubleword
     // entry. Without load interlocks the load delays JR by one instruction.
     native::JumpTableCosts jump_table_costs() const {
@@ -22317,7 +22317,6 @@ private:
         native::SequenceCost address;
         if (gp_relative) {
             address = cost({wide ? Instruction::Ld : Instruction::Lw,
-                            wide ? Instruction::Daddiu : Instruction::Addiu,
                             Instruction::Lw, add});
         } else if (large) {
             address = cost({Instruction::Lui, Instruction::Daddiu, Instruction::Dsll,
@@ -22530,8 +22529,9 @@ private:
     // and in a block of its own the load of the entry at the scaled index
     // and JR. The table's address is a `lui %hi`, placed before the check
     // where it can fill the branch's delay slot, and the load's `%lo`;
-    // under PIC it comes from the GOT and the entries, which .gpword gives
-    // relative to _gp, add $gp; under the large code model it is the whole
+    // under PIC the base is the GOT page and the load applies its offset.
+    // The .gpword entries are relative to _gp and add $gp. Under the large
+    // code model the base is the whole
     // address. Entries are words, which LW sign-extends to the sym32
     // addresses of 64-bit code, except under the large code model. A
     // table without a range check dispatches in its block.
@@ -22665,7 +22665,7 @@ private:
             "jump.target");
         auto load = make(Opcode::PointerLoadSigned,
                          {register_operand(address),
-                          absolute ? machine::Operand{symbol}
+                          absolute || gp_relative ? machine::Operand{symbol}
                                    : machine::Operand{machine::ImmediateOperand{0, 0, machine::i32, true}}},
                          {address}, target);
         load.may_load = true;
@@ -24197,10 +24197,11 @@ private:
                             : Opcode::LoadGot,
                        target, {fixed(28, target.mode)}, {std::move(got)});
                 words.back().may_load = true;
-                if (local)
-                    append(wide ? Opcode::AddGotOfst : Opcode::AddLo,
-                           target, {target}, {operand});
-                else if (symbol->addend) {
+                if (local) {
+                    if (!symbol || !symbol->jump_table)
+                        append(wide ? Opcode::AddGotOfst : Opcode::AddLo,
+                               target, {target}, {operand});
+                } else if (symbol->addend) {
                     // A non-local GOT entry has already applied all relocations.
                     append_immediate(wide ? Opcode::Daddiu : Opcode::Addiu,
                                      target, {target}, symbol->addend);

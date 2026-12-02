@@ -716,9 +716,11 @@ private:
         else if (const auto* nearby = symbol ? pcrel_object(subtarget_, options_, hir_, *symbol) : nullptr) {
             pcrel_global(op, result, *symbol, *nearby);
             return;
-        } else if (symbol ? got_symbol(pic_, hir_, *symbol) : pic_ == PicModel::Pic)
+        } else if (symbol ? got_symbol(pic_, hir_, *symbol) : pic_ == PicModel::Pic) {
             address = got(result, referenced_symbol(expr), !symbol || local_symbol(hir_, *symbol));
-        else materialize_absolute(result, referenced_symbol(expr));
+            // The entry load supplies the displacement from the GOT page.
+            if (address_only && symbol && symbol->jump_table) return;
+        } else materialize_absolute(result, referenced_symbol(expr));
 
         if (address_only) add(result, address, true);
         else {
@@ -774,8 +776,10 @@ private:
                 const auto table = sym->jump_table;
                 const bool based = table && *table < function_.jump_tables.size() && pic_ != PicModel::Pic &&
                     !large_model() && jump_table_data_base(options_, function_.jump_tables[*table].entries.size() * 4U);
-                address.reference = sym->relocation.value ? *sym :
-                    relocated(*sym, based ? MipsRelocation::GpRel : MipsRelocation::Lo);
+                auto relocation = based ? MipsRelocation::GpRel : MipsRelocation::Lo;
+                if (table && pic_ == PicModel::Pic && wide_address())
+                    relocation = MipsRelocation::GotOfst;
+                address.reference = sym->relocation.value ? *sym : relocated(*sym, relocation);
             }
         }
         if (op == O::PointerOffset) {
