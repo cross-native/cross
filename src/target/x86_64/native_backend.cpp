@@ -15650,6 +15650,8 @@ private:
     }
 
     using BankPressure = std::array<unsigned, 2>;
+    static constexpr std::initializer_list<std::string_view> ordinary_integer_names{
+        "r8", "r9", "r10", "r11", "rdx", "rdi", "rsi", "rbx", "r12", "r13", "r14", "r15"};
     static constexpr BankPressure ordinary_bank_colors{12, 13};
 
     std::optional<unsigned> scheduling_bank(machine::Register reg) const {
@@ -16431,6 +16433,18 @@ private:
         // registers that expansions stage through.
         policy.capacity = {9U, 11U};
         policy.colors.assign(ordinary_bank_colors.begin(), ordinary_bank_colors.end());
+        if (options_.optimize_for == OptimizationGoal::Size ||
+            options_.optimize_for == OptimizationGoal::MinimumSize) {
+            // Extending a materialization to the preheader saves no bytes
+            // if it introduces a preserved register with a push and pop.
+            const auto* abi = abi_model(current_.abi);
+            policy.colors[0] = static_cast<unsigned>(std::ranges::count_if(ordinary_integer_names,
+                [&](auto name) {
+                    return current_function_may_clobber(*find_register_view(name)) &&
+                        (!abi || !register_reserved(subtarget_.target(), options_, *abi, name));
+                }));
+            policy.capacity[0] = policy.colors[0] > 3 ? policy.colors[0] - 3 : 0;
+        }
         (void)native::hoist_loop_constants(current_, policy);
     }
 
@@ -18996,9 +19010,7 @@ private:
                 }
                 return result;
             };
-        auto integer_colors = collect_colors(
-            {"r8", "r9", "r10", "r11", "rdx", "rdi", "rsi",
-             "rbx", "r12", "r13", "r14", "r15"}, true);
+        auto integer_colors = collect_colors(ordinary_integer_names, true);
         auto floating_colors = collect_colors(
             {"xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8",
              "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14",
@@ -22783,11 +22795,14 @@ public:
             if (op.patch || op.operands.size() != 2 || op.defs.size() != 1) return {};
             const auto* from = std::get_if<machine::RegisterOperand>(&op.operands[0]);
             const auto* to = std::get_if<machine::RegisterOperand>(&op.operands[1]);
-            if (!from || !to || from->value.kind != machine::RegisterKind::Physical ||
-                to->value.kind != machine::RegisterKind::Physical || op.defs[0] != to->value ||
-                to->value.mode != from->value.mode || (to->value.mode.bits != 32 && to->value.mode.bits != 64) ||
-                canonical_storage_view({to->value.id})->register_class != RegisterClass::integer ||
-                canonical_storage_view({from->value.id})->register_class != RegisterClass::integer) return {};
+            const auto integer = [](const machine::RegisterOperand* operand) {
+                if (!operand || operand->value.kind != machine::RegisterKind::Physical) return false;
+                const auto* view = canonical_storage_view({operand->value.id});
+                return view && view->register_class == RegisterClass::integer;
+            };
+            if (!integer(from) || !integer(to) || op.defs[0] != to->value ||
+                to->value.mode != from->value.mode ||
+                (to->value.mode.bits != 32 && to->value.mode.bits != 64)) return {};
             return Copy{from->value, to->value};
         };
         const auto invalidate = [&](auto& known, Reg reg) {
@@ -22795,7 +22810,7 @@ public:
             std::erase_if(known, [&](const Copy& item) { return unit == item.first.id || unit == item.second.id; });
         };
         for (auto& block : function.blocks) {
-            if (block.predecessors.size() != 1) continue;
+            if (block.id == function.entry || block.predecessors.size() != 1) continue;
             const auto& pred = function.blocks[block.predecessors[0].value];
             if (pred.edge_programs.empty() || pred.instructions.empty() ||
                 flags_condition(pred.instructions.back().condition_predicate).empty() ||

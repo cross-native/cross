@@ -28,24 +28,53 @@ foreach(order scheduled original)
     endif()
 endforeach()
 
-# The inner guarded update in the control benchmark must not execute on
-# both earlier exits. Check its position relative to the first guard.
 get_filename_component(root "${SOURCE}/../../../.." ABSOLUTE)
-file(READ "${root}/benchmark/x86_64/kernels/control.x.in" template)
+function(compile_body input function_name variable)
+    execute_process(COMMAND "${CC}" -S -target x86_64-unknown-linux-gnu
+            ${ARGN} "${input}" -o "${OUTPUT}-${variable}.s"
+        RESULT_VARIABLE status ERROR_VARIABLE stderr)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "${function_name} compilation failed\n${stderr}")
+    endif()
+    file(READ "${OUTPUT}-${variable}.s" assembly)
+    string(FIND "${assembly}" "\n${function_name}:\n" start)
+    string(FIND "${assembly}" "\n.size ${function_name}," end)
+    if(start LESS 0 OR end LESS start)
+        message(FATAL_ERROR "missing ${function_name}")
+    endif()
+    math(EXPR length "${end} - ${start}")
+    string(SUBSTRING "${assembly}" ${start} ${length} body)
+    set(${variable} "${body}" PARENT_SCOPE)
+endfunction()
+
 set(ABI sysv_abi)
 set(PREFIX pressure_)
-string(CONFIGURE "${template}" input @ONLY)
-file(WRITE "${OUTPUT}-guards.x" "${input}")
-execute_process(COMMAND "${CC}" -S -O3 -target x86_64-unknown-linux-gnu
-    -march=x86-64-v3 -mabi=sysv_abi "${OUTPUT}-guards.x" -o "${OUTPUT}-guards.s"
-    RESULT_VARIABLE status ERROR_VARIABLE stderr)
-if(NOT status EQUAL 0)
-    message(FATAL_ERROR "guard scheduling compilation failed\n${stderr}")
-endif()
-file(READ "${OUTPUT}-guards.s" assembly)
-string(REGEX MATCH "pressure_classify4:\n[^;]+\\.size pressure_classify4," body "${assembly}")
-string(FIND "${body}" "andl\t$3" guard)
-string(FIND "${body}" "xorq\t" update)
+foreach(unit control game)
+    configure_file("${root}/benchmark/x86_64/kernels/${unit}.x.in"
+                   "${OUTPUT}-${unit}.x" @ONLY)
+endforeach()
+
+# The inner guarded update must not execute on both earlier exits.
+compile_body("${OUTPUT}-control.x" pressure_classify4 guards -O3 -march=x86-64-v3 -mabi=sysv_abi)
+string(FIND "${guards}" "andl\t$3" guard)
+string(FIND "${guards}" "xorq\t" update)
 if(guard LESS 0 OR update LESS guard)
-    message(FATAL_ERROR "the guarded XOR moved above both predicates\n${body}")
+    message(FATAL_ERROR "the guarded XOR moved above both predicates\n${guards}")
+endif()
+
+# A copy before the branch already initialized the in-place negation.
+compile_body("${OUTPUT}-game.x" pressure_game_fixed bounce -O2 -march=x86-64-v3 -mabi=sysv_abi)
+string(REGEX MATCH "movl\t([^,]+), ([^\n]+)\n\tmovl\t[^\n]+\n\tjns\t" copies "${bounce}")
+if(NOT copies STREQUAL "")
+    set(duplicate "movl\t${CMAKE_MATCH_1}, ${CMAKE_MATCH_2}\n\tnegl\t${CMAKE_MATCH_2}")
+    string(FIND "${bounce}" "${duplicate}" repeated)
+    if(NOT repeated EQUAL -1)
+        message(FATAL_ERROR "bounce arm repeats its incoming PHI copy\n${bounce}")
+    endif()
+endif()
+
+# The size preset can keep the loop constant local and avoid two saves.
+compile_body("${root}/test/middle/record_loops.x" integrate36 size_loop -Os)
+if(size_loop MATCHES "\tpushq\t")
+    message(FATAL_ERROR "size-oriented constant motion introduced a save\n${size_loop}")
 endif()
