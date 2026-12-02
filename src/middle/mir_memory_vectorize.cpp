@@ -53,6 +53,7 @@ struct MemoryLoop {
     std::vector<ValueId> sources;
     unsigned alignment{1};
     bool countdown{};
+    bool pointer_end{};
     std::vector<std::pair<ValueId, ValueId>> pointers;
 };
 
@@ -78,16 +79,25 @@ std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
         return value.kind == ValueKind::ConstantInteger && value.integer == integer &&
                value.integer_high == 0;
     };
-    if (condition.kind != ValueKind::Binary || condition.operands.size() != 2 ||
-        (condition.binary != BinaryOperation::UnsignedLess &&
-         condition.binary != BinaryOperation::SignedLess &&
-         !(packed && condition.binary == BinaryOperation::NotEqual &&
-           constant(condition.operands[1], 0)))) return std::nullopt;
-    const bool countdown = condition.binary == BinaryOperation::NotEqual;
-    const auto index = condition.operands[0];
+    if (condition.kind != ValueKind::Binary || condition.operands.size() != 2) return std::nullopt;
+    auto index = condition.operands[0];
+    auto limit = condition.operands[1];
+    const bool pointer_end = packed &&
+        module.type(function.values[index.value].type).kind == hir::Type::Kind::Pointer;
+    const bool countdown = !pointer_end && packed && condition.binary == BinaryOperation::NotEqual &&
+                           constant(limit, 0);
+    if (pointer_end) {
+        const bool reversed = function.values[index.value].kind != ValueKind::Phi;
+        if (reversed) std::swap(index, limit);
+        if (condition.binary != BinaryOperation::NotEqual && condition.binary !=
+            (reversed ? BinaryOperation::UnsignedGreater : BinaryOperation::UnsignedLess))
+            return std::nullopt;
+    } else if (!countdown && condition.binary != BinaryOperation::UnsignedLess &&
+               condition.binary != BinaryOperation::SignedLess) return std::nullopt;
     const auto& induction = function.values[index.value];
-    if (induction.kind != ValueKind::Phi || integer_bits(module, induction.type) == 0 ||
-        integer_bits(module, induction.type) > module.address_bits) return std::nullopt;
+    const auto bits = integer_bits(module, induction.type);
+    if (induction.kind != ValueKind::Phi || (!pointer_end && (!bits || bits > module.address_bits)))
+        return std::nullopt;
     const auto body = term.successors[0];
     auto latch = body;
     const auto& body_block = function.blocks[body.value];
@@ -107,16 +117,15 @@ std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
     if (!initial || !next) return std::nullopt;
     const auto& start = function.values[initial->value];
     const auto& update = function.values[next->value];
-    if (update.kind != ValueKind::Binary || update.operands.size() != 2)
+    if ((!pointer_end && update.kind != ValueKind::Binary) || update.operands.size() != 2)
         return std::nullopt;
     if (countdown) {
         if (update.operands[0] != index) return std::nullopt;
-        const auto bits = integer_bits(module, induction.type);
         const auto minus_one = UINT64_MAX >> (64 - bits);
         if (!(update.binary == BinaryOperation::Subtract && constant(update.operands[1], 1)) &&
             !(update.binary == BinaryOperation::Add && constant(update.operands[1], minus_one)))
             return std::nullopt;
-    } else {
+    } else if (!pointer_end) {
         if (start.kind != ValueKind::ConstantInteger || !constant(*initial, 0) ||
             update.binary != BinaryOperation::Add) return std::nullopt;
         const auto step = update.operands[0] == index ? update.operands[1]
@@ -124,8 +133,8 @@ std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
         if (!constant(step, 1)) return std::nullopt;
     }
 
-    MemoryLoop result{loop, body, latch, index, *initial, countdown ? *initial : condition.operands[1],
-                      {}, {}, 0, {}, {}, {}, 1, countdown, {}};
+    MemoryLoop result{loop, body, latch, index, *initial, countdown ? *initial : limit,
+                      {}, {}, 0, {}, {}, {}, 1, countdown, pointer_end, {}};
     for (const auto block : loop.blocks)
         for (const auto id : function.blocks[block].values) result.values.insert(id.value);
     for (const auto block : loop.blocks) {
@@ -162,7 +171,7 @@ std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
     for (const auto id : header.values) {
         const auto& value = function.values[id.value];
         if (value.effect_input || value.effect_output) return std::nullopt;
-        if (value.kind != ValueKind::Phi || id == index) continue;
+        if (value.kind != ValueKind::Phi || (!pointer_end && id == index)) continue;
         if (!packed || module.type(value.type).kind != hir::Type::Kind::Pointer)
             return std::nullopt;
         const auto base = incoming_from(value, loop.preheader);
@@ -200,7 +209,7 @@ std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
                 return std::nullopt;
             return base;
         }
-        if (countdown) return std::nullopt;
+        if (countdown || pointer_end) return std::nullopt;
         const auto& address = function.values[id.value];
         if (address.kind != ValueKind::IndexedAddress || address.operands.size() != 2 ||
             !invariant(address.operands[0])) return std::nullopt;
@@ -247,7 +256,7 @@ std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
             if (extension.kind == ValueKind::Cast && extension.operands.size() == 1 &&
                 (extension.cast == CastOperation::ZeroExtend ||
                  extension.cast == CastOperation::SignExtend)) subscript = extension.operands[0];
-            if (countdown || subscript != index || !invariant(value.operands[0]) ||
+            if (countdown || pointer_end || subscript != index || !invariant(value.operands[0]) ||
                 pointer.kind != hir::Type::Kind::Pointer || pointer.address_space != 0 ||
                 !pointer.pointee || integer_bits(module, *pointer.pointee) != result.element_bits ||
                 hir::layout_size(module, *pointer.pointee, target).value_or(0) != result.element_bits / 8)
@@ -279,10 +288,15 @@ std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
     if (!expression(store.operands[1])) return std::nullopt;
     if (packed) {
         // Only stream pointers represented in the wide loop may advance.
-        for (const auto& [phi, base] : result.pointers)
+        for (const auto& [phi, base] : result.pointers) {
+            const auto& pointer = module.type(function.values[phi.value].type);
+            if (!pointer.pointee || pointer.address_space != 0 ||
+                hir::layout_size(module, *pointer.pointee, target) != result.element_bits / 8)
+                return std::nullopt;
             if (base != result.destination &&
                 std::find(result.sources.begin(), result.sources.end(), base) == result.sources.end())
                 return std::nullopt;
+        }
     }
     bool stored = false;
     for (const auto block : {body, latch}) {
@@ -300,8 +314,8 @@ std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
         }
         if (latch == body) break;
     }
-    // Only the induction can escape: the unchanged scalar tail defines its
-    // final value even when it executes no iterations.
+    // The scalar tail resumes each induction at the first unprocessed element,
+    // including when the last wide group reaches the exit.
     const auto escapes = [&](ValueId id) {
         return id != index && result.values.contains(id.value) &&
             std::none_of(result.pointers.begin(), result.pointers.end(),
@@ -414,8 +428,8 @@ void widen_memory_loop(ManagedFunction& function, hir::Module& module,
     LoopBuilder b{function, function.blocks[pattern.loop.header.value].location};
     const auto pre = pattern.loop.preheader;
     const auto header = pattern.loop.header;
-    const auto index_type = function.values[pattern.index.value].type;
     const auto address_type = *module.builtin(BuiltinType::Uptr);
+    const auto index_type = function.values[pattern.index.value].type;
     const auto bool_type = *module.builtin(BuiltinType::Bool);
     const auto unit_type = memory_unit_type(module, {0, bytes, false});
     const auto lanes = bytes * 8 / pattern.element_bits;
@@ -663,15 +677,16 @@ bool pack_stream(ManagedFunction& function, hir::Module& module, const Subtarget
     const auto pre = pattern.loop.preheader;
     const auto header = pattern.loop.header;
     const auto element = pattern.element_bits / 8;
-    const auto index_type = function.values[pattern.index.value].type;
     const auto address_type = *module.builtin(BuiltinType::Uptr);
+    const auto index_type = pattern.pointer_end ? address_type : function.values[pattern.index.value].type;
     const auto truth = *module.builtin(BuiltinType::Bool);
     const auto stored = function.values[pattern.store.value].operands[1];
     const auto scalar = module.unqualified(function.values[stored.value].type);
     const bool copy = !pattern.sources.empty();
     if (function.blocks[pre.value].terminator.successors != std::vector{header}) return false;
     const auto count_bits = integer_bits(module, index_type);
-    const auto significant = count_bits - known_leading_zeros(function, module, pattern.bound);
+    const auto significant = pattern.pointer_end ? count_bits :
+        count_bits - known_leading_zeros(function, module, pattern.bound);
     const auto maximum = UINT64_MAX >> (64 - std::max(significant, 1U));
     const auto group = bytes * 2 / element;
     const auto access_cost = [&](unsigned width, bool vector, unsigned count) {
@@ -702,10 +717,18 @@ bool pack_stream(ManagedFunction& function, hir::Module& module, const Subtarget
         guard = dst.base == MemoryAddress::Base::Value || src.base == MemoryAddress::Base::Value ||
                 (dst.base == src.base && dst.id == src.id);
     }
-    const auto guard_cost = guard ? 2 + subtarget.integer_operation_instructions(
-        CostedIntegerOperation::Subtract, {module.address_bits, false, {}, true}).value_or(group) : 0;
+    const auto condition = function.values[function.blocks[header.value].terminator.value->value].binary;
+    const auto subtract_cost = subtarget.integer_operation_instructions(
+        CostedIntegerOperation::Subtract, {module.address_bits, false, {}, true}).value_or(group);
+    const auto guard_cost = guard ? 2 + subtract_cost : 0;
+    const auto distance_cost = pattern.pointer_end ?
+        subtract_cost + (element > 1 ? 1U : 0U) + (condition != BinaryOperation::NotEqual ? 2U : 0U) : 0U;
     const auto wide_cost = use_pairs ? pair_cost : access_cost(tail_width, true, 1);
-    if (wide_cost + guard_cost >= access_cost(element, false, use_pairs ? group : tail_width / element))
+    const auto scalar_cost = access_cost(element, false, use_pairs ? group : tail_width / element);
+    // End-pointer loops pay to compute the distance once. Require the
+    // first two groups to cover all setup, even for an unknown trip count.
+    const auto groups = pattern.pointer_end ? 2U : 1U;
+    if (groups * wide_cost + guard_cost + distance_cost >= groups * scalar_cost)
         return false;
 
     LoopBuilder b{function, function.blocks[header.value].location};
@@ -721,15 +744,29 @@ bool pack_stream(ManagedFunction& function, hir::Module& module, const Subtarget
     };
     const auto bound = invariant(pattern.bound);
     auto count = bound;
-    if (!pattern.countdown && function.values[function.blocks[header.value].terminator.value->value].binary ==
-            BinaryOperation::SignedLess) {
+    const auto clamp = [&](ValueId positive, ValueId zero) {
+        ManagedValue value;
+        value.kind = ValueKind::Select;
+        value.type = index_type;
+        value.operands = {positive, count, zero};
+        count = b.append(pre, std::move(value));
+    };
+    if (pattern.pointer_end) {
+        const auto start = b.cast(pre, address_type, CastOperation::Reinterpret, pattern.initial);
+        const auto end = b.cast(pre, address_type, CastOperation::Reinterpret, bound);
+        // Whole elements up to the end pointer are safe to advance. The
+        // original scalar test decides any remaining iteration.
+        count = b.binary(pre, address_type, BinaryOperation::Subtract, end, start);
+        if (element > 1)
+            count = b.binary(pre, address_type, BinaryOperation::ShiftRightLogical, count,
+                             b.constant(pre, address_type, static_cast<unsigned>(std::countr_zero(element))));
+        if (condition != BinaryOperation::NotEqual) {
+            const auto zero = b.constant(pre, address_type, 0);
+            clamp(b.binary(pre, truth, BinaryOperation::UnsignedLess, start, end), zero);
+        }
+    } else if (condition == BinaryOperation::SignedLess) {
         const auto zero = b.constant(pre, index_type, 0);
-        const auto positive = b.binary(pre, truth, BinaryOperation::SignedGreater, bound, zero);
-        ManagedValue clamp;
-        clamp.kind = ValueKind::Select;
-        clamp.type = index_type;
-        clamp.operands = {positive, bound, zero};
-        count = b.append(pre, std::move(clamp));
+        clamp(b.binary(pre, truth, BinaryOperation::SignedGreater, bound, zero), zero);
     }
     const auto total = count;
     std::vector<ValueId> bases{invariant(pattern.destination)};
@@ -826,8 +863,9 @@ bool pack_stream(ManagedFunction& function, hir::Module& module, const Subtarget
         if (!guard) std::erase_if(incoming, [&](const PhiIncoming& edge) { return edge.predecessor == pre; });
         incoming.push_back({entry, value});
     };
-    resume(pattern.index, pattern.countdown ? count :
-           b.binary(entry, index_type, BinaryOperation::Subtract, total, count));
+    if (!pattern.pointer_end)
+        resume(pattern.index, pattern.countdown ? count :
+               b.binary(entry, index_type, BinaryOperation::Subtract, total, count));
     for (const auto& [phi, base] : pattern.pointers)
         resume(phi, bases[base == pattern.destination ? 0 : 1]);
     return true;

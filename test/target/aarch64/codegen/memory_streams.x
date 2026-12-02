@@ -15,6 +15,15 @@
     return d;
 }
 
+[[noinline]] global u8 *copy_until(in u8 *d, in const u8 *s, in const u8 *end) {
+    while (end != s) { *d = *s; ++d; ++s; }
+    return d;
+}
+
+[[noinline]] global void fill_until(in u32 *d, in u32 *end, in u32 value) {
+    while (d < end) { *d = value; ++d; }
+}
+
 [[noinline]] global void copy_volatile(in volatile u8 *d, in const volatile u8 *s, in u32 n) {
     while (n != 0u32) { *d = *s; ++d; ++s; --n; }
 }
@@ -48,6 +57,13 @@ global i32 test_main() {
             for (u32 k = 0; k < 160u32; ++k) {
                 if (bytes[k] != reference[k] || words[k] != reference_words[k]) return 2;
             }
+            if (copy_until(bytes + dst, bytes + src, bytes + src + n) != bytes + dst + n) return 6;
+            for (u32 k = 0; k < n; ++k) reference[dst + k] = reference[src + k];
+            for (u32 k = 0; k < 160u32; ++k) if (bytes[k] != reference[k]) return 7;
+            fill_until(words + dst, words + dst + n, 0xfedc0000u32 + n);
+            fill_until(words + dst + 1u32, words + dst, 0u32);
+            for (u32 k = 0; k < n; ++k) reference_words[dst + k] = 0xfedc0000u32 + n;
+            for (u32 k = 0; k < 160u32; ++k) if (words[k] != reference_words[k]) return 8;
             if (fill_bytes(bytes + dst, (u8)n, n) != bytes + dst + n) return 3;
             for (u32 k = 0; k < n; ++k) reference[dst + k] = (u8)n;
             for (u32 k = 0; k < 160u32; ++k) if (bytes[k] != reference[k]) return 4;
