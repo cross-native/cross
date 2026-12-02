@@ -686,7 +686,8 @@ void FunctionPlanner::instruction(const machine::Instruction& selected, std::str
         const auto* actual_form = word.form;
         // The stream's hazard form can have a different ISA alternative
         // with the same spelling, such as Release 6's three-register DIV.
-        if (!enabled(*actual_form)) {
+        // Emulated RDHWR is printed in a scoped MIPS32r2 assembler mode.
+        if (!enabled(*actual_form) && selected.opcode != Opcode::DataEmulatedRdhwr) {
             const auto& table = *model_registry().instruction_table(subtarget_.target().architecture);
             actual_form = nullptr;
             for (auto index : table.forms.at(opcode)) {

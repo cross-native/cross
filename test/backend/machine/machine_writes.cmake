@@ -9,6 +9,12 @@ global i32 quotient32(in i32 a, in i32 b) { return a / b; }
 global f32 product(in f32 a, in f32 b) { return a * b; }
 global bool ordered(in f32 a, in f32 b) { return a < b; }
 ]=])
+if(EMULATED_TLS)
+    file(APPEND "${OUTPUT}/writes.x" [=[
+[[thread_local, tls_model("local-exec")]] static u64 thread_cell;
+[[runtime_only]] global u64 *thread_cell_address() { return &thread_cell; }
+]=])
+endif()
 foreach(mode -fno-check-machine-writes -fcheck-machine-writes)
     execute_process(
         COMMAND "${CC}" -target "${TARGET}" ${FLAGS} -O2 -S "${mode}"

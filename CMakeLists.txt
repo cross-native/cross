@@ -13063,9 +13063,11 @@ if(BUILD_TESTING)
         LABELS "check.compile;arch.x86_64;backend.native;feature.register_allocation")
     foreach(audit_case mips mips32r6 mips64r6 aarch64 x86_64)
         set(audit_arch ${audit_case})
+        set(audit_emulated_tls OFF)
         if(audit_case STREQUAL "mips")
             set(audit_target mips-unknown-elf)
             set(audit_flags -mprofile=vr4300-o32)
+            set(audit_emulated_tls ON)
         elseif(audit_case STREQUAL "mips32r6")
             set(audit_arch mips)
             set(audit_target mips-unknown-elf)
@@ -13083,7 +13085,7 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME cross_machine_writes_${audit_case}
             COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
-                -DTARGET=${audit_target} "-DFLAGS=${audit_flags}"
+                -DTARGET=${audit_target} "-DFLAGS=${audit_flags}" -DEMULATED_TLS=${audit_emulated_tls}
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/machine-writes-${audit_case}
                 -P "${CMAKE_SOURCE_DIR}/test/backend/machine/machine_writes.cmake")
         set_tests_properties(cross_machine_writes_${audit_case} PROPERTIES
