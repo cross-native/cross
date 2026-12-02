@@ -7889,9 +7889,11 @@ if(BUILD_TESTING)
         set_tests_properties(cross_aarch64_shrink_wrap_${mode} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;feature.frame;feature.debug;opt.O2")
     endforeach()
-    foreach(variant combined no-machine-combine no-ivopts)
+    foreach(variant combined no-machine-combine no-ivopts strict-align no-tree-loop-vectorize)
         set(flags "-fcheck-machine-writes")
-        if(NOT variant STREQUAL "combined")
+        if(variant STREQUAL "strict-align")
+            string(APPEND flags " -mstrict-align")
+        elseif(NOT variant STREQUAL "combined")
             string(APPEND flags " -f${variant}")
         endif()
         add_test(NAME cross_aarch64_codegen_operand_folding_${variant}

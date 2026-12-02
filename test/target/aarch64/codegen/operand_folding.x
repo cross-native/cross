@@ -41,6 +41,18 @@ global u64 elements[32] [[aligned(16)]];
     return sum;
 }
 
+global u8 bytes[68] [[aligned(16)]];
+global u16 halves[68] [[aligned(16)]];
+[[noinline]] global void fill_bytes(in u8 *p, in u8 value, in u32 count) {
+    for (u32 i = 0; i < count; ++i) p[i] = value;
+}
+[[noinline]] global void fill_halves(in u16 *p, in u16 value, in u32 count) {
+    for (u32 i = 0; i < count; ++i) p[i] = value;
+}
+[[noinline]] global void fill_volatile(in volatile u16 *p, in u16 value, in u32 count) {
+    for (u32 i = 0; i < count; ++i) p[i] = value;
+}
+
 volatile u64 input = 0x1032547698badcfeu64;
 global i32 test_main() {
     const u64 x = input;
@@ -66,6 +78,19 @@ global i32 test_main() {
         u64 reference = 0;
         for (uptr j = count; j != 0; --j) reference += elements[j - 1] ^ (j - 1);
         if (indexed_sum(elements, count) != reference) return 9;
+    }
+    for (u32 count = 0; count <= 65; ++count) {
+        const u8 byte = (u8)(count + 1u32);
+        const u16 half = (u16)(0xa100u32 + count);
+        fill_volatile(halves, 0, 68);
+        for (u32 j = 0; j < 68; ++j) ((volatile u8 *)bytes)[j] = 0;
+        // Both destinations are naturally aligned but offset from a Q boundary.
+        fill_bytes(bytes + 1, byte, count);
+        fill_halves(halves + 1, half, count);
+        for (u32 j = 0; j < 68; ++j) {
+            if (bytes[j] != ((j > 0 && j <= count) ? byte : 0)) return 10;
+            if (halves[j] != ((j > 0 && j <= count) ? half : 0)) return 11;
+        }
     }
     return 0;
 }

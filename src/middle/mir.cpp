@@ -29407,8 +29407,8 @@ bool vectorize_reduction_loop(
         const auto original_initial = incoming->value;
         ValueId vector_initial = original_initial;
         if (id == pattern.index) {
-            // Reuse the rounded bound for an address-only index. A packed
-            // computation using the index keeps the original tail edge.
+            // A packed countdown finishes at zero. Its scalar tail starts
+            // at the rounded bound, including when the lanes carry indices.
             vector_initial = pointer_induction ||
                 (!needs_alias_guard && narrowed.empty() && !required.contains(pattern.index.value))
                 ? vector_limit : vector_index;
@@ -30032,12 +30032,30 @@ std::optional<ReductionVectorPlan> plan_reduction_vectorization(
                 store.value, required, narrowed);
     }
     if (!term_vectorizable) return std::nullopt;
+    const auto element_bits = type_bits(hir_module, scalar_type);
+    const auto width =
+        preferred_vector_bits(subtarget, options, floating, element_bits);
+    if (width == 0) return std::nullopt;
     if (!reduction && std::none_of(required.begin(), required.end(),
             [&](std::uint32_t id) {
                 return definitions[id] && pattern->loop.blocks.contains(definitions[id]->value) &&
                        function.values[id].kind == ValueKind::Select;
             })) {
-        return std::nullopt;
+        // An invariant fill splats its value once. Price one vector store
+        // and its index against the stores covering the same scalar lanes,
+        // including any pairs the target can form after unrolling.
+        const auto& store = pattern->stores.front();
+        const auto& access = function.values[store.store.value];
+        const auto address_cost = subtarget.target().cost_model.indexed_address;
+        if (!address_cost || access.bit_field_region ||
+            !loop_invariant_value(*pattern, definitions, function, store.value)) return std::nullopt;
+        const auto bytes = element_bits / 8;
+        const auto alignment = access.memory_alignment ? access.memory_alignment : bytes;
+        const auto scalar = subtarget.memory_access_instructions(
+            options, {bytes, alignment, true, false, false, width / element_bits});
+        const auto packed = subtarget.memory_access_instructions(
+            options, {width / 8, alignment, true, true});
+        if (!packed || packed + address_cost(subtarget, bytes, width / 8) >= scalar) return std::nullopt;
     }
     if ((ordered || !reduction) && std::any_of(required.begin(), required.end(),
             [&](std::uint32_t id) {
@@ -30102,10 +30120,6 @@ std::optional<ReductionVectorPlan> plan_reduction_vectorization(
             return std::nullopt;
         }
     }
-    const auto element_bits = type_bits(hir_module, scalar_type);
-    const auto width =
-        preferred_vector_bits(subtarget, options, floating, element_bits);
-    if (width == 0) return std::nullopt;
     // A zero-based loop needs at least one full vector. The known-zero
     // high bits bound the trip count even when the bound varies at runtime.
     const auto bound_bits = type_bits(hir_module, function.values[pattern->bound.value].type);
