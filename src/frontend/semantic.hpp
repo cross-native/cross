@@ -46,7 +46,7 @@ bool expand_semantics(Program& program, Diagnostics& diagnostics,
                       std::string_view default_abi = "default",
                       const GenericPointerResolver& pointer_resolver = {},
                       const GenericAbiCanonicalizer& canonical_abi = {},
-                      const EvaluationLayoutInstaller& install_layout = {});
+                      const EvaluationLayoutInstaller& install_layout = {}, unsigned jobs = 1);
 
 using LayoutQuery = EvaluationLayoutQuery;
 // Connected host traversals await LayoutQuery::async and the *_async required

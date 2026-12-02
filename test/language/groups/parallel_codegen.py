@@ -104,3 +104,22 @@ for inputs, expected in [
         assert serial[0] != 0 and expected in serial[2], serial[2]
     for jobs in (["-j2"], ["-j8"], ["-j"]):
         assert group(inputs, jobs) == serial, (inputs, jobs)
+
+# Function and statement diagnostics from different inputs retain source order.
+decl = write("decl", "[[noreturn]] void halt(out u32 declared);\n")
+use = write("use", "void halt(out u32 inherited);\n"
+                   "[[hot, cold]] void conflict_in_use() {}\n")
+tail = write("tail", "global u32 bad_tail() { [[musttail]] return 1u32; }\n")
+for flags in ([], ["-Werror"], ["-Werror", "-Wfatal-errors"]):
+    inputs = [decl, use, tail]
+    serial = group(inputs, ["-j1", *flags])
+    assert serial[0] != 0 and b"output of parameter 'declared'" in serial[2], serial
+    if "-Wfatal-errors" in flags:
+        assert b"output of parameter 'inherited'" not in serial[2], serial
+    else:
+        ordered = (b"output of parameter 'declared'", b"output of parameter 'inherited'",
+                   b"both hot and cold", b"musttail requires")
+        positions = [serial[2].index(message) for message in ordered]
+        assert positions == sorted(positions), serial
+    for jobs in ("-j2", "-j8"):
+        assert group(inputs, [jobs, *flags]) == serial, (jobs, flags)

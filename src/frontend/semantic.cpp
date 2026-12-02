@@ -3,6 +3,7 @@
 #include "frontend/semantic.hpp"
 
 #include "common/uint128.hpp"
+#include "common/workers.hpp"
 #include "common/floating_semantics.hpp"
 #include "common/integer_semantics.hpp"
 #include "common/relocation_addend.hpp"
@@ -389,93 +390,122 @@ void validate_table_attributes(const std::vector<Attribute>& attributes,
 }
 
 bool validate_attribute_names(const Program& program,
-                              Diagnostics& diagnostics) {
+                              Diagnostics& diagnostics, unsigned jobs) {
     enum class Subject { General, Function, Object, Statement };
-    const auto validate = [&](const std::vector<Attribute>& attributes, Subject subject = Subject::General) {
+    const auto validate = [](Diagnostics& messages, const std::vector<Attribute>& attributes,
+                             Subject subject = Subject::General) {
         for (const auto& attribute : attributes) {
             const auto* only = misplaced_attribute_subject(attribute.name);
             if (!is_known_attribute(attribute.name)) {
-                diagnostics.error(attribute.location,
-                                  "unknown attribute '" + attribute.name + "'");
+                messages.error(attribute.location,
+                               "unknown attribute '" + attribute.name + "'");
             } else if (only && !(subject == Subject::Function && attribute.name != "fallthrough") &&
                        !(subject == Subject::Object && (attribute.name == "maybe_unused" ||
                                                         attribute.name == "export")) &&
                        !(subject == Subject::Statement && attribute.name == "fallthrough")) {
-                diagnostics.error(attribute.location, "attribute '" + attribute.name +
+                messages.error(attribute.location, "attribute '" + attribute.name +
                     "' is valid only on " + std::string(only));
             } else if (attribute.name == "storage" &&
                        subject != Subject::Object && subject != Subject::Function) {
-                diagnostics.error(attribute.location,
-                                  "attribute 'storage' is valid only on an object definition");
+                messages.error(attribute.location,
+                               "attribute 'storage' is valid only on an object definition");
             } else if (attribute.name == "syntax_expander") {
-                diagnostics.error(attribute.location,
+                messages.error(attribute.location,
                     "syntax_expander requires a dedicated static expansion-function declaration");
             } else if (const auto error = subject == Subject::Function ? function_attribute_error(attribute)
                                                                       : attribute_argument_error(attribute)) {
-                diagnostics.error(attribute.location, *error);
+                messages.error(attribute.location, *error);
             } else if (subject == Subject::Object &&
                        (attribute.name == "packed" || attribute.name == "underlying" ||
                         attribute.name == "may_alias" || attribute.name == "exhaustive")) {
-                diagnostics.error(attribute.location,
+                messages.error(attribute.location,
                     "attribute '" + attribute.name + "' is not valid on an object");
             }
         }
     };
     for (const auto& enumeration : program.enumerations) {
-        validate(enumeration.attributes);
+        validate(diagnostics, enumeration.attributes);
     }
     for (const auto& record : program.records) {
-        validate(record.attributes);
+        validate(diagnostics, record.attributes);
         for (const auto& member : record.members) {
-            validate(member.attributes);
+            validate(diagnostics, member.attributes);
         }
     }
-    for (const auto& function : program.functions) {
-        validate(function->attributes, Subject::Function);
-        validate_table_attributes(function->attributes, function.get(), nullptr, diagnostics);
-        if (const auto error = function_attribute_conflict(*function))
-            diagnostics.error(function->location, *error);
-        if (const auto* attribute = function->attribute("fp_exceptions");
-            attribute && !function->body)
-            diagnostics.error(attribute->location,
-                              "fp_exceptions is valid only on a function definition");
-        if (function->has_meta_signature())
-            for (const auto& attribute : function->attributes)
+    const auto warns_outputs = [&](const FunctionDecl& function) {
+        return std::ranges::any_of(function.parameters, [](const ParameterDecl& parameter) {
+            return parameter.mode != ParameterMode::In;
+        }) && function_entity_attribute(program, function, "noreturn");
+    };
+    const auto check = [&](const FunctionDecl& function, bool noreturn_outputs, Diagnostics& messages) {
+        validate(messages, function.attributes, Subject::Function);
+        validate_table_attributes(function.attributes, &function, nullptr, messages);
+        if (const auto error = function_attribute_conflict(function))
+            messages.error(function.location, *error);
+        if (const auto* attribute = function.attribute("fp_exceptions");
+            attribute && !function.body)
+            messages.error(attribute->location,
+                           "fp_exceptions is valid only on a function definition");
+        if (function.has_meta_signature())
+            for (const auto& attribute : function.attributes)
                 if (runtime_contract_attribute(attribute.name))
-                    diagnostics.error(attribute.location,
+                    messages.error(attribute.location,
                         runtime_contract_error(attribute, "a translation-only helper"));
-        if (function_entity_attribute(program, *function, "noreturn")) {
-            for (const auto& parameter : function->parameters)
+        if (noreturn_outputs) {
+            for (const auto& parameter : function.parameters)
                 if (parameter.mode != ParameterMode::In)
-                    diagnostics.warning(parameter.location, "output of parameter '" + parameter.name +
+                    messages.warning(parameter.location, "output of parameter '" + parameter.name +
                         "' is unobservable in a noreturn function");
         }
-        if (function->attribute("checker")) {
-            if (function->linkage != Linkage::Static || !function->generic_parameters.empty() ||
-                !function->body || function->variadic || function->parameters.size() != 1 ||
-                function->parameters.front().mode != ParameterMode::In ||
-                !function->parameters.front().type ||
-                function->parameters.front().type->kind != Type::Kind::CallSite ||
-                !function->return_type || function->return_type->kind != Type::Kind::Builtin ||
-                function->return_type->builtin != BuiltinType::Void)
-                diagnostics.error(function->location, "a [[checker]] function is a static, nongeneric "
+        if (function.attribute("checker")) {
+            if (function.linkage != Linkage::Static || !function.generic_parameters.empty() ||
+                !function.body || function.variadic || function.parameters.size() != 1 ||
+                function.parameters.front().mode != ParameterMode::In ||
+                !function.parameters.front().type ||
+                function.parameters.front().type->kind != Type::Kind::CallSite ||
+                !function.return_type || function.return_type->kind != Type::Kind::Builtin ||
+                function.return_type->builtin != BuiltinType::Void)
+                messages.error(function.location, "a [[checker]] function is a static, nongeneric "
                     "definition with one 'in $::meta::call' parameter and a void result");
         }
         const auto visit_statement = [&](const auto& self,
                                          const Statement& statement) -> void {
-            validate(statement.attributes, Subject::Statement);
+            validate(messages, statement.attributes, Subject::Statement);
             if (const auto* attribute = malformed_tail_return(statement))
-                diagnostics.error(attribute->location,
+                messages.error(attribute->location,
                     "musttail requires returning a call expression directly");
             for (const auto& child : statement.statements) self(self, *child);
             if (statement.first) self(self, *statement.first);
             if (statement.second) self(self, *statement.second);
         };
-        if (function->body) visit_statement(visit_statement, *function->body);
+        if (function.body) visit_statement(visit_statement, *function.body);
+    };
+    if (worker_count(program.source_units.size(), jobs) < 2 || program.functions.empty()) {
+        for (const auto& function : program.functions)
+            check(*function, warns_outputs(*function), diagnostics);
+    } else {
+        // Resolve cross-declaration attributes before workers read the
+        // bodies. The group name indexes grow lazily on lookup.
+        std::vector<unsigned char> noreturn_outputs;
+        std::vector<std::size_t> units{0};
+        for (std::size_t i = 0; i < program.functions.size(); ++i) {
+            const auto& function = *program.functions[i];
+            if (i && function.source_unit != program.functions[i - 1]->source_unit)
+                units.push_back(i);
+            noreturn_outputs.push_back(warns_outputs(function));
+        }
+        units.push_back(program.functions.size());
+        std::vector<DiagnosticBuffer> reports(units.size() - 1);
+        run_jobs(reports.size(), jobs, [&](std::size_t unit) {
+            Diagnostics local(diagnostics, reports[unit]);
+            for (auto i = units[unit]; i < units[unit + 1]; ++i)
+                check(*program.functions[i], noreturn_outputs[i], local);
+        });
+        for (const auto& report : reports) report.replay(diagnostics);
     }
-    for (const auto& label : program.global_labels) validate(label.attributes);
+    for (const auto& label : program.global_labels) validate(diagnostics, label.attributes);
     for (const auto& object : program.objects) {
-        validate(object->attributes, Subject::Object);
+        validate(diagnostics, object->attributes, Subject::Object);
         for (const auto& attribute : object->attributes) {
             if (attribute.name == "storage" && !object->initializer &&
                 (object->linkage == Linkage::Group ||
@@ -22371,6 +22401,7 @@ void resolve_raw_inline_statement(Statement& statement, FunctionDecl& caller,
 
 bool expand_raw_inline(Program& program, Diagnostics& diagnostics) {
     for (const auto& function : program.functions) {
+        if (!function->attribute("always_inline") && !function->attribute("raw_inline")) continue;
         std::vector<const Expr*> patches;
         if (function->body) {
             collect_patch_expressions(*function->body, patches);
@@ -23100,7 +23131,7 @@ bool expand_semantics(Program& program, Diagnostics& diagnostics,
                       std::string_view default_abi,
                       const GenericPointerResolver& pointer_resolver,
                       const GenericAbiCanonicalizer& canonical_abi,
-                      const EvaluationLayoutInstaller& install_layout) {
+                      const EvaluationLayoutInstaller& install_layout, unsigned jobs) {
     struct RestoreAbiResolver {
         Program& program;
         GenericAbiCanonicalizer previous;
@@ -23125,7 +23156,7 @@ bool expand_semantics(Program& program, Diagnostics& diagnostics,
         return enumeration.carried && !defined.insert(enumeration.nominal_key()).second;
     });
     program.enumerator_index = {};
-    if (!validate_attribute_names(program, diagnostics)) return false;
+    if (!validate_attribute_names(program, diagnostics, jobs)) return false;
     if (!validate_check_attributes(program, diagnostics)) return false;
     SourceWarnings(program, diagnostics).run();
     if (diagnostics.errors() != 0) return false;

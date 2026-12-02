@@ -2077,7 +2077,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         };
         if (!expand_semantics(program, diagnostics, options.evaluate_calls,
                               options.mangling, options.abi, group.pointer_resolver,
-                              canonical_abi, group.install_layout)) return false;
+                              canonical_abi, group.install_layout, group_options.jobs)) return false;
         group.constant_addresses = {};
         if (options.verbose) std::cerr << "cc: building HIR\n";
         group.hir = hir::build(program, group_options, *target, diagnostics);
