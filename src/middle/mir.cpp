@@ -25134,7 +25134,7 @@ void unroll_loops(ManagedFunction& function,
         // loop index has no consumers past its exit.
         const bool reuse_limit = native_vectors && (reads_memory || contains_pointer_store);
         const auto accept_remainder = [&](unsigned selected_factor) {
-            if (reuse_limit && selected_factor == 2 &&
+            if (options.peel_loops && reuse_limit && selected_factor == 2 &&
                 function.blocks[pattern->exit.value].predecessors.size() == 1 &&
                 function.values[function.blocks[pattern->loop.header.value]
                                     .terminator.value->value].binary ==
