@@ -371,7 +371,9 @@ a signaling one, then the larger significand, then the positive one; `f128`
 operations and `f32` and `f64` subtraction and division take the left one,
 and `f32` and `f64` `+` and `*` either one, because the compiler may swap
 their operands. Compile-time evaluation produces the same NaNs, taking the
-left operand of `+` and `*`. FTZ does not apply to hardware `f80` results.
+left operand of `+` and `*`. Under a flush profile, x87 arithmetic and
+narrowing conversions replace denormal results with signed zero and raise
+underflow and inexact. MXCSR.FTZ controls the SSE instructions.
 The inline integer expansion of `f128` follows the profile's denormal-result
 rule and leaves hardware status flags unchanged. An operation that must
 reproduce an enabled trap under strict or maytrap behavior is diagnosed.
@@ -383,8 +385,11 @@ Because those instructions raise the invalid-operation exception for a quiet
 NaN, under a profile that traps that exception the two intrinsics compare with
 `ucomiss` or `ucomisd` and branch instead. The integer expansion implements
 `$::sqrt`, `$::fabs`, `$::copysign`, `$::fmin`, and `$::fmax` on `f128`.
-The `f80` hardware forms round as the x87 precision
-control selects, which must be the 64-bit significand.
+The `f80` hardware forms that use x87 precision control require a 64-bit
+significand. On Windows, the compiler selects that precision for those
+instructions and restores the incoming control word before subsequent code.
+It diagnoses a temporary precision change when the operation may raise an
+enabled trap under `strict` or `maytrap`.
 
 Within an x86-64 naked body, the scalar bit intrinsics on integers through
 64 bits and the floating intrinsics on `f32` and `f64` use registers.
@@ -489,12 +494,16 @@ signaling NaN operand, otherwise the first NaN operand, quieted, with its
 sign and the leading bits of its payload. Compile-time evaluation follows
 the selected encoding.
 
-`neg.s` and `neg.d` are arithmetic on these FPUs: they raise the
-invalid-operation exception for a signaling NaN, need not keep a NaN's sign
-and payload, and trap on a VR4300 for a denormal or quiet NaN operand. Unary
-`-` uses them only under a profile that traps neither the invalid-operation
-exception nor denormal operands and keeps denormal results; otherwise it
-flips the sign bit in general registers, as `$::fabs` does.
+Unary `-` and `$::fabs` use `neg.fmt` and `abs.fmt` when the CPU model
+declares `abs2008`, as on Release 6. A custom CPU entry that declares this
+feature requires the FPU to run with IEEE 754-2008 sign operations.
+On legacy FPUs, the operations change the sign bit in general registers.
+Under `-ffinite-math-only` the compiler may use the legacy arithmetic
+instructions on a CPU whose model declares `legacy-sign-denormals`, when the
+profile keeps denormals. The general-register forms preserve the payload of
+a NaN and the magnitude of a denormal. A naked function using these forms
+needs their scratch registers in its clobber contract. A double sign
+operation requiring a carrier cell is diagnosed in a naked function.
 
 ABIs:
 
@@ -800,9 +809,9 @@ call a software floating-point library.
 `$::trap()`, like a failed `-fbounds-trap` check, executes `break 7`.
 
 `$::sqrt` executes `sqrt.s` or `sqrt.d`, which MIPS I lacks: there it is an
-error and `$::has_intrinsic($::sqrt)` is 0. `$::fabs` and `$::copysign` change
-the sign bit in general registers rather than with `abs.fmt` or `neg.fmt`, so
-they keep a NaN operand's payload and raise no exception. `$::fmin` and
+error and `$::has_intrinsic($::sqrt)` is 0. `$::copysign` transfers the sign
+bit in general registers. `$::fabs` clears it using the sign-operation
+rules above. Both preserve the NaN payload. `$::fmin` and
 `$::fmax` branch on quiet comparisons, which compare the second operand also
 when the first is a NaN, and copy the selected operand.
 

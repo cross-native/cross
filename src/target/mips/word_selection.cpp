@@ -223,7 +223,7 @@ public:
                              : (wide(use()) ? O::DataTruncWD : O::DataTruncWS), {def(), use()});
         } else if (op == O::CvtWord) {
             word(wide(def()) ? O::DataCvtDW : O::DataCvtSW, {def(), use()});
-        } else if (op == O::FabsFinite) {
+        } else if (op == O::FabsNative) {
             word(wide(def()) ? O::DataAbsD : O::DataAbsS, {def(), use()});
         } else if (op == O::Fabs || op == O::Fcopysign || op == O::FnegSign) {
             sign_bits(op);
@@ -896,6 +896,11 @@ private:
         const bool memory = pair && !high_move && feature(Feature::Mips2);
         machine::StackSlotOperand carrier, high;
         if (memory) {
+            if (hir_.function(function_.source).naked) {
+                diagnostics_.error(value_->location,
+                    "MIPS double sign operation requires a frame on the selected naked target");
+                return;
+            }
             const auto found = std::ranges::find(function_.stack_slots, "$aggregate.carrier", &machine::StackSlot::name);
             if (found == function_.stack_slots.end()) {
                 diagnostics_.error(value_->location, "MIPS aggregate ABI transport has no carrier cell");

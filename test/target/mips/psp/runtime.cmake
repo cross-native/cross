@@ -3,7 +3,7 @@
 
 cmake_minimum_required(VERSION 3.20)
 
-foreach(required CC SOURCE PAIR_SOURCE BIT_SOURCE BUILTIN_SOURCE RUNTIME MODULE_INFO LINKER
+foreach(required CC SOURCE PAIR_SOURCE BIT_SOURCE BUILTIN_SOURCE SIGN_SOURCE RUNTIME MODULE_INFO LINKER
                  OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")
@@ -59,6 +59,7 @@ set(functions "${OUTPUT}.functions.o")
 set(pairs "${OUTPUT}.pairs.o")
 set(bits "${OUTPUT}.bits.o")
 set(builtins "${OUTPUT}.builtins.o")
+set(signs "${OUTPUT}.signs.o")
 set(runtime "${OUTPUT}.runtime.o")
 set(metadata_object "${OUTPUT}.metadata.o")
 set(metadata_binary "${OUTPUT}.metadata.bin")
@@ -72,6 +73,8 @@ run_checked(cross-bits "${CC}" -c -O2 -mprofile=psp-allegrex
             "${BIT_SOURCE}" -o "${bits}")
 run_checked(cross-builtins "${CC}" -c -O2 -mprofile=psp-allegrex
             "${BUILTIN_SOURCE}" -o "${builtins}")
+run_checked(cross-signs "${CC}" -c -O2 -mprofile=psp-allegrex -DSINGLE_ONLY
+            -Dtest_entry=psp_sign_entry "${SIGN_SOURCE}" -o "${signs}")
 run_checked(cross-runtime "${CC}" -c -O2 -mprofile=psp-allegrex
             "${RUNTIME}" -o "${runtime}")
 run_checked(module-metadata "${LLVM_MC}" --filetype=obj
@@ -81,7 +84,7 @@ run_checked(flatten-module-metadata "${LLVM_OBJCOPY}"
             "--dump-section=.rodata.sceModuleInfo=${metadata_binary}"
             "${metadata_object}")
 run_checked(link "${LLD}" -m elf32ltsmip -T "${LINKER}"
-            "${runtime}" "${functions}" "${pairs}" "${bits}" "${builtins}"
+            "${runtime}" "${functions}" "${pairs}" "${bits}" "${builtins}" "${signs}"
             --format=binary "${metadata_binary}"
             -o "${executable}")
 

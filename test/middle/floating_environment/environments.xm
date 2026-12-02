@@ -25,3 +25,22 @@ profile "trapping-fp-maytrap" {
     fp_denormal_result = "flush";
     f.fp-exception-behavior = "maytrap";
 }
+
+profile "flush-fp" {
+    fp_denormal_result = "flush";
+}
+
+profile "flush-inexact-fp" {
+    fp_traps = ["inexact"];
+    fp_denormal_result = "flush";
+}
+
+cpu "abs2008-fpu" {
+    architecture = "mips";
+    features = ["abs2008"];
+}
+
+cpu "custom-abs2008" {
+    architecture = "mips";
+    inherits = ["mips32r2", "abs2008-fpu"];
+}

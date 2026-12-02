@@ -7,6 +7,8 @@ global f32 minimum(in f32 a, in f32 b) { return $::fmin(a, b); }
 global f64 maximum(in f64 a, in f64 b) { return $::fmax(a, b); }
 global f32 negated(in f32 a) { return -a; }
 global f64 negated64(in f64 a) { return -a; }
+global f32 absolute(in f32 a) { return $::fabs(a); }
+global f64 absolute64(in f64 a) { return $::fabs(a); }
 #if defined(X87)
 global bool less80(in f80 a, in f80 b) { return a < b; }
 #endif

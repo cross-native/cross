@@ -445,6 +445,9 @@ const SubtargetTable subtargets{
         // FCSR.NAN2008: Release 2 FPUs may implement the IEEE 754-2008 NaN
         // encoding; earlier ones have only the legacy encoding.
         {"nan2008", false, true, {}, {}, {{"mips32r2", "mips64r2"}}},
+        // CPU facts about ABS.fmt and NEG.fmt, independent of NaN encoding.
+        {"abs2008", false, false, {}, {}},
+        {"legacy-sign-denormals", false, false, {}, {}},
         // Errata workarounds, which the entries of the affected CPUs enable.
         {"fix-r4000", false, true, {"mips1"}, {}},
         {"fix-r4400", false, true, {"mips1"}, {}},

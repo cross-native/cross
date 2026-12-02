@@ -13,6 +13,8 @@ global i32 bit_intrinsics_entry();
 [[runtime_only, noinline, link_name("allegrex_builtins_entry")]]
 global u32 allegrex_builtins_entry();
 
+global u32 psp_sign_entry();
+
 // Keep the import stub observable to Cross. PPSSPP replaces its first two
 // instructions before execution, so this store is never reached at runtime.
 global volatile u32 psp_stub_observable;
@@ -32,7 +34,7 @@ global i32 psp_test_start() {
     i32 bits = bit_intrinsics_entry();
     u32 builtins = allegrex_builtins_entry();
     if ((result != 6i32) || (pairs != 0xfffffi32) || (bits != 0i32) ||
-        (builtins != 0u32)) {
+        (builtins != 0u32) || (psp_sign_entry() != 0u32)) {
         while (1) {}
     }
     psp_exit_stub();

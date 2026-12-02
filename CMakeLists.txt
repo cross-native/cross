@@ -3145,6 +3145,7 @@ if(BUILD_TESTING)
                     -DPAIR_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/i64_pair.x
                     -DBIT_SOURCE=${CMAKE_SOURCE_DIR}/test/language/semantics/bit_intrinsics.x
                     -DBUILTIN_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/psp/builtins.x
+                    -DSIGN_SOURCE=${CMAKE_SOURCE_DIR}/test/middle/floating_environment/sign_mips.x
                     -DRUNTIME=${CMAKE_SOURCE_DIR}/test/target/mips/psp/runtime.x
                     -DMODULE_INFO=${CMAKE_SOURCE_DIR}/test/target/mips/psp/module_info.s
                     -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/psp/link.ld
@@ -13054,6 +13055,56 @@ if(BUILD_TESTING)
             -P "${floating_environment}/lowering.cmake")
     set_tests_properties(cross_floating_environment_lowering PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;middle;backend.native;feature.floating;feature.model;isa.avx;isa.vr4300;isa.r6000;opt.O2")
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        foreach(case gradual flush trap)
+            add_test(NAME cross_runtime_floating_x87_${case}
+                COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DHOST_CXX=${CMAKE_CXX_COMPILER} -DCASE=${case}
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-floating-x87-${case}
+                    -P "${floating_environment}/x87_result.cmake")
+            set_tests_properties(cross_runtime_floating_x87_${case} PROPERTIES
+                LABELS "check.runtime;arch.x86_64;backend.native;feature.floating;feature.evaluation;opt.O2")
+        endforeach()
+    endif()
+    foreach(case vr4300 n64 r3000 r6000 mips32r2 74kf mips32r6 mips64r6)
+        set(sign_cpu ${case})
+        set(sign_options -DTEST_NAKED)
+        set(sign_qemu R4000)
+        set(sign_r6 OFF)
+        set(sign_endians b l)
+        if(case STREQUAL n64)
+            set(sign_cpu vr4300)
+            set(sign_endians b)
+            list(APPEND sign_options -DTRAPPING -mprofile=n64 -ffp-exception-behavior=strict)
+        elseif(case STREQUAL mips32r2)
+            set(sign_qemu MIPS64R2-generic)
+        elseif(case STREQUAL 74kf)
+            set(sign_qemu 74Kf)
+            list(APPEND sign_options -ffinite-math-only -DFINITE -DNATIVE_SIGN)
+        elseif(case MATCHES "r6$")
+            set(sign_r6 ON)
+            list(APPEND sign_options -DNAN2008 -DNATIVE_SIGN)
+            if(case STREQUAL mips32r6)
+                set(sign_qemu mips32r6-generic)
+            else()
+                set(sign_qemu I6400)
+            endif()
+        endif()
+        foreach(endian IN LISTS sign_endians)
+            set(name cross_runtime_floating_sign_mips_${case}_${endian})
+            add_test(NAME ${name}
+                COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${floating_environment}/sign_mips.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-floating-sign-${case}-${endian}
+                    -DMIPS_CPUS=${sign_cpu} -DMIPS_ENDIANS=${endian} -DEXPECTED=P
+                    "-DCC_FLAGS=${sign_options}" -DQEMU_CPU=${sign_qemu} -DMIPS_RELEASE6=${sign_r6}
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.floating;feature.evaluation;isa.${sign_cpu};opt.O2"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
     # The floating exception behavior of options, profiles, and
     # [[fp_exceptions]], and inlining across behaviors.
     add_test(NAME cross_floating_environment_behavior

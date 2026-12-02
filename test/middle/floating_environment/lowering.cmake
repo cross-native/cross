@@ -4,8 +4,8 @@
 # The relational operators are signaling comparisons and equality and truth
 # tests quiet ones. Where the environment traps invalid, x86-64 $::fmin and
 # $::fmax use quiet comparisons instead of MINSS/MAXSS; where it traps invalid
-# or denormal operands or flushes, MIPS negation flips the sign bit in general
-# registers instead of executing NEG.fmt, under every exception behavior. An
+# or denormal operands or flushes, MIPS sign operations still preserve their
+# operands' magnitudes and NaN payloads. An
 # operation that may raise a trapped exception is kept even when its result
 # is unused under -ffp-exception-behavior=strict, and fast-math identities
 # keep it under maytrap and strict.
@@ -109,8 +109,14 @@ expect(x86-fast-ignore scaled "!\tmulsd\t")
 
 set(vr4300 -target mips-unknown-elf -march=vr4300 -mabi=o32)
 compile(mips-default ${vr4300})
-expect(mips-default negated "\tneg[.]s\t")
-expect(mips-default negated64 "\tneg[.]d\t")
+expect(mips-default negated "!\tneg[.]s\t")
+expect(mips-default negated "\txor\t")
+expect(mips-default negated64 "!\tneg[.]d\t")
+expect(mips-default negated64 "\tdmfc1\t")
+expect(mips-default absolute "!\tabs[.]s\t")
+expect(mips-default absolute "\tmfc1\t")
+expect(mips-default absolute64 "!\tabs[.]d\t")
+expect(mips-default absolute64 "\tdmfc1\t")
 expect(mips-default discarded "!\t(sqrt|mul|c[.]lt|cvt[.]s)[.]d\t")
 
 compile(mips-trapping ${vr4300} ${strict})
@@ -132,3 +138,56 @@ expect(mips-ignore discarded "!\t(sqrt|mul|c[.]lt|cvt[.]s)[.]d\t")
 compile(r6000-trapping -target mips-unknown-elf -march=r6000 -mabi=o32 ${strict})
 expect(r6000-trapping negated64 "!\tneg[.]d\t")
 expect(r6000-trapping negated64 "\tsdc1\t")
+
+# The VR4300 still needs bitwise forms under finite-only assumptions,
+# since denormals are finite and the arithmetic forms can trap on them.
+compile(vr4300-finite ${vr4300} -ffinite-math-only)
+expect(vr4300-finite negated "!\tneg[.]s\t")
+expect(vr4300-finite absolute "!\tabs[.]s\t")
+compile(74kf-finite -target mips-unknown-elf -march=74kf -mabi=o32 -ffinite-math-only)
+expect(74kf-finite negated "\tneg[.]s\t")
+expect(74kf-finite absolute64 "\tabs[.]d\t")
+compile(74kf-strict -target mips-unknown-elf -march=74kf -mabi=o32 -ffinite-math-only ${strict})
+expect(74kf-strict negated "!\tneg[.]s\t")
+expect(74kf-strict absolute64 "!\tabs[.]d\t")
+compile(74kf-honor-nan -target mips-unknown-elf -march=74kf -mabi=o32 -ffinite-math-only -fno-finite-math-only)
+expect(74kf-honor-nan negated "!\tneg[.]s\t")
+expect(74kf-honor-nan absolute64 "!\tabs[.]d\t")
+
+foreach(cpu mips32r6 mips64r6 custom-abs2008)
+    compile(${cpu} -target mips-unknown-elf -march=${cpu} -mabi=o32 ${strict})
+    expect(${cpu} negated "\tneg[.]s\t")
+    expect(${cpu} negated64 "\tneg[.]d\t")
+    expect(${cpu} absolute "\tabs[.]s\t")
+    expect(${cpu} absolute64 "\tabs[.]d\t")
+endforeach()
+# A selectable NaN encoding alone does not establish ABS2008 mode.
+compile(nan2008 -target mips-unknown-elf -march=mips32r2 -mnan2008 -mabi=o32)
+expect(nan2008 negated "!\tneg[.]s\t")
+expect(nan2008 absolute64 "!\tabs[.]d\t")
+
+set(sign_source "${CMAKE_CURRENT_LIST_DIR}/sign_mips.x")
+foreach(operation NEGATE ABSOLUTE)
+    if(operation STREQUAL NEGATE)
+        set(scratch t1)
+    else()
+        set(scratch t0)
+    endif()
+    execute_process(COMMAND "${CC}" -mprofile=n64 -O2 -DTRAPPING -DTEST_NAKED
+        -DMISSING_${operation}_SCRATCH -S "${sign_source}" -o "${OUTPUT}/missing-${operation}.s"
+        RESULT_VARIABLE status ERROR_VARIABLE errors)
+    if(status EQUAL 0 OR NOT errors MATCHES "writes '[$]${scratch}'.*outside its clobber contract")
+        message(FATAL_ERROR "expected a diagnostic for the missing ${scratch} clobber\n${errors}")
+    endif()
+endforeach()
+
+execute_process(COMMAND "${CC}" -mprofile=psp-allegrex -O2 -DSINGLE_ONLY
+    -S "${sign_source}" -o "${OUTPUT}/allegrex.s" RESULT_VARIABLE status ERROR_VARIABLE errors)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "Allegrex sign operations failed to compile\n${errors}")
+endif()
+file(READ "${OUTPUT}/allegrex.s" assembly)
+expect(allegrex negate32 "!\tneg[.]s\t")
+expect(allegrex negate32 "\txor\t")
+expect(allegrex absolute32 "!\tabs[.]s\t")
+expect(allegrex absolute32 "\tmfc1\t")

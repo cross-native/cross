@@ -61,17 +61,14 @@
 namespace cross::mips {
 namespace detail {
 
-// NEG.fmt is arithmetic on these FPUs: it signals invalid on a signaling
-// NaN, a VR4300 traps on a denormal operand, and FCSR.FS may flush one.
-// Where the environment traps either exception or flushes, negation flips
-// the sign bit in general registers instead, like $::fabs.
-bool negation_flips_sign_in_gpr(const CompilerOptions& options) {
-    using floating::Exception;
+bool has_native_float_sign(const Subtarget& subtarget, const CompilerOptions& options) {
+    if (subtarget.has_feature(Feature::Abs2008)) return true;
+    // Finite-only still admits denormals. Legacy forms must copy them
+    // without trapping or flushing, even under masked exceptions.
     const auto& environment = options.floating_environment;
-    return (environment.traps &
-            (floating::exception_set(Exception::Invalid) |
-             floating::exception_set(Exception::DenormalOperand))) != 0 ||
-           environment.flush_denormal_results;
+    return options.finite_math_only && subtarget.has_feature(Feature::LegacySignDenormals) &&
+           !(environment.traps & floating::exception_set(floating::Exception::DenormalOperand)) &&
+           !environment.flush_denormal_results;
 }
 
 // Whether a function's floating operations that may raise a trapped
@@ -3184,12 +3181,13 @@ private:
     bool sign_word_in_memory(const mir::ManagedValue& value) const {
         const bool sign_operation =
             (value.kind == mir::ValueKind::Intrinsic &&
-             (value.intrinsic == mir::IntrinsicOperation::Fabs ||
-              value.intrinsic == mir::IntrinsicOperation::Copysign)) ||
+             (value.intrinsic == mir::IntrinsicOperation::Copysign ||
+              (value.intrinsic == mir::IntrinsicOperation::Fabs &&
+               !has_native_float_sign(subtarget_, options_)))) ||
             (value.kind == mir::ValueKind::Unary &&
              value.unary == mir::UnaryOperation::Negate &&
              is_floating(hir_, value.type) &&
-             negation_flips_sign_in_gpr(options_));
+             !has_native_float_sign(subtarget_, options_));
         return sign_operation &&
                type_bits(hir_, value.type) == 64 &&
                subtarget_.has_feature(Feature::Mips2) &&
@@ -6577,7 +6575,9 @@ private:
         if (value.kind == ValueKind::Intrinsic &&
             mir::floating_intrinsic_operation(value.intrinsic)) {
             auto result = target_instruction(
-                value.intrinsic == mir::IntrinsicOperation::Fabs ? Opcode::Fabs
+                value.intrinsic == mir::IntrinsicOperation::Fabs
+                    ? (has_native_float_sign(subtarget_, options_) ? Opcode::FabsNative
+                                                                   : Opcode::Fabs)
                 : value.intrinsic == mir::IntrinsicOperation::Copysign
                     ? Opcode::Fcopysign
                 : value.intrinsic == mir::IntrinsicOperation::Fmin
@@ -6642,8 +6642,8 @@ private:
                 hir_, source_->values[value.operands.front().value].type);
             const auto opcode = floating
                 ? value.unary == mir::UnaryOperation::Negate
-                      ? (negation_flips_sign_in_gpr(options_) ? Opcode::FnegSign
-                                                              : Opcode::Fneg)
+                      ? (has_native_float_sign(subtarget_, options_) ? Opcode::Fneg
+                                                                      : Opcode::FnegSign)
                       : Opcode::Fiszero
                 : value.unary == mir::UnaryOperation::Negate
                       ? Opcode::Neg
@@ -7579,7 +7579,7 @@ private:
                     instruction.defs.front() = temp;
                     instruction.operands[1] = register_operand(temp);
                     prelude_.push_back(std::move(instruction));
-                    instruction = target_instruction(Opcode::FabsFinite, managed_value.location);
+                    instruction = target_instruction(Opcode::FabsNative, managed_value.location);
                     instruction.defs = {result};
                     instruction.uses = {temp};
                     instruction.operands = {register_operand(temp)};

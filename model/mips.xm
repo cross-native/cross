@@ -1300,14 +1300,14 @@ cpu "isa-mips64r2" {
 cpu "isa-mips32r6" {
     architecture = "mips";
     inherits = "isa-mips32r2";
-    features = ["mips32r6", "llsc", "rotate", "unaligned-access",
+    features = ["mips32r6", "abs2008", "llsc", "rotate", "unaligned-access",
                 "load-interlocks", "fpu-transfer-interlocks",
                 "fpu-compare-interlocks", "hilo-interlocks"];
 }
 
 cpu "isa-mips64r6" {
     architecture = "mips";
-    features = ["mips64r6", "llsc", "rotate", "unaligned-access",
+    features = ["mips64r6", "abs2008", "llsc", "rotate", "unaligned-access",
                 "load-interlocks", "fpu-transfer-interlocks",
                 "fpu-compare-interlocks", "hilo-interlocks"];
 }
@@ -2140,9 +2140,14 @@ cpu "1004kf1_1" {
     inherits = "24kf1_1";
 }
 
+cpu "fpu-legacy-sign-denormals" {
+    architecture = "mips";
+    features = ["legacy-sign-denormals"];
+}
+
 cpu "74kf2_1" {
     architecture = "mips";
-    inherits = "mips32r2";
+    inherits = ["mips32r2", "fpu-legacy-sign-denormals"];
 }
 
 cpu "74kf" {
@@ -2152,7 +2157,7 @@ cpu "74kf" {
 
 cpu "74kf1_1" {
     architecture = "mips";
-    inherits = "mips32r2";
+    inherits = ["mips32r2", "fpu-legacy-sign-denormals"];
 }
 
 cpu "74kfx" {

@@ -1397,6 +1397,40 @@ machine::Register vector_scratch(unsigned index, machine::IntegerMode width) {
     return machine::Register::physical_register({find_register_view(names[index])->storage_id}, width);
 }
 
+bool x87_binary_arithmetic(machine::TargetOpcodeId opcode) {
+    return opcode == Opcode::Fadd || opcode == Opcode::Fsub ||
+           opcode == Opcode::Fmul || opcode == Opcode::Fdiv;
+}
+
+struct X87EnvironmentChanges {
+    bool precision;
+    bool flush;
+};
+
+X87EnvironmentChanges x87_environment_changes(const machine::Instruction& operation,
+                                              const Subtarget& subtarget,
+                                              const CompilerOptions& options) {
+    const auto op = operation.opcode;
+    const bool extended_result =
+        !operation.defs.empty() && operation.defs.front().mode.bits == 80;
+    const bool arithmetic = extended_result && x87_binary_arithmetic(op);
+    const bool narrowing = op == Opcode::Ftruncate && operation.uses.front().mode.bits == 80;
+    const bool integer_conversion = extended_result &&
+        (op == Opcode::Sitofp || op == Opcode::Uitofp) && operation.uses.front().mode.bits >= 64;
+    return {
+        subtarget.object_format() == ObjectFormat::Coff &&
+            (arithmetic || (extended_result && op == Opcode::Fsqrt) || integer_conversion),
+        options.floating_environment.flush_denormal_results && (arithmetic || narrowing),
+    };
+}
+
+bool x87_precision_sensitive(machine::TargetOpcodeId opcode) {
+    return opcode == Opcode::X87Add || opcode == Opcode::X87Sub ||
+           opcode == Opcode::X87Mul || opcode == Opcode::X87Div ||
+           opcode == Opcode::SimdFaddp || opcode == Opcode::SimdFmulp ||
+           opcode == Opcode::SimdFsqrt;
+}
+
 std::string_view x87_arithmetic_mnemonic(machine::TargetOpcodeId opcode) {
     switch (decode_opcode(opcode)) {
     case Opcode::X87Add: return "faddp";
@@ -1705,6 +1739,37 @@ public:
         }
         bind_result(start);
         return true;
+    }
+
+    void select_x87_environment(std::size_t start,
+                                std::optional<machine::StackSlotId> control,
+                                std::optional<machine::StackSlotId> underflow) {
+        if (control) {
+            // Bracket only the instructions that observe precision control.
+            // The saved word retains the rounding mode and exception masks.
+            const machine::StackSlotOperand saved{*control, 0, mode(16)};
+            const machine::StackSlotOperand extended{*control, 2, mode(16)};
+            std::vector<machine::Instruction> selected(
+                std::make_move_iterator(code_.begin() + start),
+                std::make_move_iterator(code_.end()));
+            code_.resize(start);
+            for (auto& inst : selected) {
+                const bool adjust = x87_precision_sensitive(inst.opcode);
+                if (adjust) {
+                    form(Op::SimdFnstcw, {}, saved);
+                    form(Op::SimdFnstcw, {}, extended);
+                    wide_form(Op::SimdOrw, {imm(0x300)}, extended, true);
+                    form(Op::SimdFldcw, {extended}).has_side_effects = true;
+                }
+                code_.push_back(std::move(inst));
+                if (adjust) form(Op::SimdFldcw, {saved}).has_side_effects = true;
+            }
+        }
+        if (underflow) {
+            std::erase(code_.back().defs, value_.defs.front());
+            flush_x87_result(*underflow);
+            bind_result(start);
+        }
     }
 
     bool storage_access(SymbolAddress kind, const machine::SymbolOperand* symbol,
@@ -5532,6 +5597,56 @@ private:
         auto& store = form(opcode, {}, cell);
         store.uses = store.clobbers = {st(0)};
         store.may_trap = value_.may_trap;
+    }
+
+    void flush_x87_result(machine::StackSlotId underflow) {
+        const auto target = value_.defs.front();
+        const auto bits = target.mode.bits;
+        const auto done = new_label();
+        if (bits == 80) {
+            wide_form(Op::SimdTestw, {imm(0x7fff), slot(target, 16, 8)});
+            branch(Op::FlagsNe, done);
+            wide_form(Op::SimdCmpq, {imm(0), slot(target, 64)});
+            branch(Op::FlagsEq, done);
+        } else {
+            // FSTP can defer an unmasked exception until the next waiting
+            // x87 instruction. Observe it before inspecting the result.
+            if (value_.may_trap) step(Op::SimdFwait).has_side_effects = true;
+            const auto high = slot(target, 32, bits == 64 ? 4 : 0);
+            const auto nonzero = new_label();
+            wide_form(Op::SimdTestl, {imm(bits == 64 ? 0x7ff00000 : 0x7f800000), high});
+            branch(Op::FlagsNe, done);
+            wide_form(Op::SimdTestl, {imm(0x7fffffff), high});
+            if (bits == 64) {
+                branch(Op::FlagsNe, nonzero);
+                wide_form(Op::SimdCmpl, {imm(0), slot(target, 32)});
+            }
+            branch(Op::FlagsEq, done);
+            if (bits == 64) place_label(nonzero);
+        }
+
+        // Flushing an exact denormal must also raise underflow and inexact.
+        // Square the smallest *normal* f80 to raise both without consuming
+        // a denormal operand. The pop waits for an enabled exception.
+        form(Op::SimdMovq, {imm(0)}, machine::StackSlotOperand{underflow, 0, mode(64)});
+        form(Op::SimdMovl, {imm(0x00018000)}, machine::StackSlotOperand{underflow, 6, mode(32)});
+        x87_push(Op::SimdFldt, {underflow, 0, mode(80)}, 0);
+        const auto top = x87_top();
+        auto& square = form(Op::SimdFmul, {r(top)}, r(top), true);
+        square.may_trap = value_.may_trap;
+        square.has_side_effects = value_.has_side_effects;
+        auto& discard = form(Op::SimdFstp, {r(top)});
+        discard.clobbers = {top};
+        discard.may_trap = value_.may_trap;
+        discard.has_side_effects = value_.has_side_effects;
+
+        if (bits == 80) {
+            form(Op::SimdMovq, {imm(0)}, slot(target, 64));
+        } else {
+            if (bits == 64) form(Op::SimdMovl, {imm(0)}, slot(target, 32));
+            wide_form(Op::SimdAndl, {imm(0x80000000)}, slot(target, 32, bits == 64 ? 4 : 0), true);
+        }
+        place_label(done);
     }
 
     void integer_to_extended(Reg source, Reg target, bool signed_value) {
@@ -10979,6 +11094,11 @@ private:
                     if (is_vector(hir_, type)) frame.reset();
                 }
                 auto instruction = lower_value(managed_value, frame);
+                const auto environment = x87_environment_changes(instruction, subtarget_, options_);
+                if (environment.precision || environment.flush) {
+                    instruction.clobbers.push_back(
+                        machine::Register::physical_register(flags_storage, machine::i64));
+                }
                 if (frame) instruction.memory = accesses->access(managed_value);
                 // A floating operation that may raise a trapped exception
                 // runs only where the source runs it, and under `strict`
@@ -19589,6 +19709,8 @@ private:
         auto arithmetic = target_instruction(opcode, operation.location);
         arithmetic.inline_site = operation.inline_site;
         arithmetic.debug_state = operation.debug_state;
+        arithmetic.may_trap = operation.may_trap;
+        arithmetic.has_side_effects = operation.has_side_effects;
         arithmetic.defs = {st0};
         arithmetic.uses = {st0};
         if (opcode != Opcode::X87Neg) {
@@ -19664,13 +19786,45 @@ private:
         }
 
         unsigned next_local_label = 0;
+        std::optional<machine::StackSlotId> control_word, underflow_operand;
+        const auto scratch = [&](auto& id, unsigned size, unsigned alignment,
+                                 std::string_view name) {
+            if (!id) {
+                id = machine::StackSlotId{static_cast<std::uint32_t>(current_.stack_slots.size())};
+                machine::StackSlot slot;
+                slot.id = *id;
+                slot.kind = machine::StackSlotKind::Local;
+                slot.size = size;
+                slot.alignment = alignment;
+                slot.location = current_.location;
+                slot.name = name;
+                current_.stack_slots.push_back(std::move(slot));
+            }
+            return id;
+        };
         for (auto& block : current_.blocks) {
             std::vector<machine::Instruction> code;
             code.reserve(block.instructions.size());
             for (auto& operation : block.instructions) {
-                if (SimdSelection(current_, subtarget_, options_, homes, operation, code,
-                                  &next_local_label, comparison_mask_).run(diagnostics_)) continue;
-                if (materialize_x87_arithmetic(operation, homes, code)) continue;
+                const auto start = code.size();
+                SimdSelection selection(current_, subtarget_, options_, homes, operation, code,
+                                        &next_local_label, comparison_mask_);
+                if (selection.run(diagnostics_) || materialize_x87_arithmetic(operation, homes, code)) {
+                    const auto [precision, flush] =
+                        x87_environment_changes(operation, subtarget_, options_);
+                    if (precision && operation.may_trap) {
+                        diagnostics_.error(operation.location,
+                            "x86-64 Windows f80 operation requires a temporary x87 precision "
+                            "change with a potentially enabled trap");
+                        continue;
+                    }
+                    if (precision || flush) {
+                        selection.select_x87_environment(start,
+                            precision ? scratch(control_word, 4, 2, "$x87.control") : std::nullopt,
+                            flush ? scratch(underflow_operand, 10, 8, "$x87.underflow") : std::nullopt);
+                    }
+                    continue;
+                }
                 const bool slot_load = operation.opcode == Opcode::Vload ||
                     (operation.opcode == Opcode::Fload && operation.defs.front().mode.bits == 80);
                 const bool slot_store = operation.opcode == Opcode::Vstore ||
