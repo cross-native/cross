@@ -2598,6 +2598,41 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
             offset += bytes;
         }
     }
+    // Retain a register result's whole piece while it survives. The
+    // narrower promoted cells can still describe parts after it is lost.
+    struct DebugCarrier {
+        unsigned offset, bytes;
+        hir::TypeId type;
+        DebugVariableId variable;
+    };
+    std::vector<std::vector<DebugCarrier>> debug_carriers(original_slots);
+    if (!variables.empty() && !calls.empty()) {
+        for (const auto& block : function.blocks) for (const auto id : block.values) {
+            const auto write = calls.find(id.value);
+            if (write == calls.end()) continue;
+            const auto slot = write->second.slot.value;
+            const auto variable = variables.find(slot);
+            if (!eligible[slot] || variable == variables.end()) continue;
+            auto& carriers = debug_carriers[slot];
+            for (const auto& piece : write->second.pieces) {
+                if (piece.low_padding_bits ||
+                    hir::natural_size(module, piece.type, target) != piece.bytes) continue;
+                // Avoid overlapping a scalar cell at either boundary.
+                const auto begin = std::ranges::find(cells[slot], piece.offset, &Cell::offset);
+                if (begin == cells[slot].end() || begin->bytes >= piece.bytes) continue;
+                const auto end = std::ranges::find(cells[slot], piece.offset + piece.bytes, &Cell::offset);
+                if (end == cells[slot].end() &&
+                    cells[slot].back().offset + cells[slot].back().bytes != piece.offset + piece.bytes) continue;
+                if (std::ranges::any_of(carriers, [&](const DebugCarrier& carrier) {
+                        return carrier.offset == piece.offset && carrier.bytes == piece.bytes &&
+                               carrier.type == piece.type;
+                    })) continue;
+                const auto fragment = add_debug_fragment(function, variable->second, piece.type,
+                                                         piece.offset, piece.bytes, {});
+                carriers.push_back({piece.offset, piece.bytes, piece.type, fragment});
+            }
+        }
+    }
     const bool big = target.data_layout.byte_order == ByteOrder::Big;
     std::unordered_set<std::uint32_t> removed;
     for (const auto& [id, returned] : returns) {
@@ -2674,6 +2709,17 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
     };
     for (auto& block : function.blocks) {
         std::vector<ValueId> values;
+        struct PendingBinding {
+            DebugVariableId variable;
+            std::optional<ValueId> value;
+            std::size_t at;
+        };
+        std::vector<PendingBinding> bindings;
+        const auto overwrite = [&](SlotId slot, std::uint64_t offset, std::uint64_t bytes) {
+            for (const auto& carrier : debug_carriers[slot.value])
+                if (carrier.offset < offset + bytes && offset < carrier.offset + carrier.bytes)
+                    bindings.push_back({carrier.variable, {}, values.size()});
+        };
         if (block.id == function.entry) {
             ManagedValue anchor;
             anchor.location = block.location;
@@ -2692,6 +2738,8 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
             if (block.id == function.entry && original.kind == ValueKind::Parameter) continue;
             if (original.slot && eligible[original.slot->value] &&
                 (original.kind == ValueKind::LifetimeStart || original.kind == ValueKind::LifetimeEnd)) {
+                const auto& slot = function.slots[original.slot->value];
+                overwrite(slot.id, 0, module.record(*module.type(slot.type).record).size);
                 if (original.kind == ValueKind::LifetimeStart)
                     initialize(values, original, original.slot->value);
                 removed.insert(id.value);
@@ -2869,6 +2917,17 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
                     carriers.push_back(add(std::move(capture)));
                 }
                 std::vector<std::optional<ValueId>> floating_images(write.pieces.size());
+                const auto& slot = function.slots[write.slot.value];
+                overwrite(slot.id, 0, module.record(*module.type(slot.type).record).size);
+                for (const auto& carrier : debug_carriers[write.slot.value]) {
+                    for (std::size_t i = 0; i < write.pieces.size(); ++i) {
+                        const auto& piece = write.pieces[i];
+                        if (!piece.low_padding_bits && piece.offset == carrier.offset &&
+                            piece.bytes == carrier.bytes &&
+                            function.values[carriers[i].value].type == carrier.type)
+                            bindings.push_back({carrier.variable, carriers[i], values.size()});
+                    }
+                }
                 for (const auto& cell : cells[write.slot.value]) {
                     const auto type = function.slots[cell.slot.value].type;
                     std::optional<ValueId> assembled;
@@ -2994,8 +3053,17 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
                         *assembled, part) : part;
                 }
             }
-            if (!access.store) replacements.add(id, cast(*assembled, access.type, CastOperation::Reinterpret));
+            if (access.store) overwrite(access.slot, access.offset, access.bytes);
+            else replacements.add(id, cast(*assembled, access.type, CastOperation::Reinterpret));
             removed.insert(id.value);
+        }
+        for (const auto& marker : bindings) {
+            DebugBinding binding{marker.variable, marker.value, block.id, {}, {}};
+            for (auto at = marker.at; at > 0 && binding.after.size() < 4; --at)
+                binding.after.push_back(values[at - 1]);
+            for (auto at = marker.at; at < values.size() && binding.before.size() < 4; ++at)
+                binding.before.push_back(values[at]);
+            function.debug_bindings.push_back(std::move(binding));
         }
         block.values = std::move(values);
     }

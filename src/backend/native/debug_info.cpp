@@ -1165,7 +1165,8 @@ DebugInfo::LocationState DebugInfo::combine_fragments(const LocationState& state
         const auto size = hir::natural_size(module_, body_->debug_variables[id].type, subtarget_.target());
         if (!size) continue;
         std::sort(parts.begin(), parts.end(), [](const auto& left, const auto& right) {
-            return left.first < right.first;
+            if (left.first != right.first) return left.first < right.first;
+            return left.second.bytes > right.second.bytes;
         });
         DebugLocation location{DebugLocation::Kind::Composite};
         std::uint64_t cursor = 0;

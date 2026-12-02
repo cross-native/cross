@@ -15,4 +15,3 @@ static volatile u32 effect;
     effect = tick + 5u32;
     return tick;
 }
-

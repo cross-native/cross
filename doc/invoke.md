@@ -587,6 +587,9 @@ a store establishes its contents and until another write invalidates it.
 On MIPS the cell can remain valid after a reload into either register bank.
 An integer literal can remain available after the compiler removes its
 unused computation.
+For a record returned in registers, each intact result register can
+describe all the bytes it carries. After that register is overwritten,
+available fields can still have individual locations.
 
 On ELF and COFF, an unmodified by-value parameter passed entirely in
 registers can use its incoming register contents when its current location
