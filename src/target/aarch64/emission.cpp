@@ -530,7 +530,7 @@ private:
             else if (opcode == Opcode::LoadTlsDescriptor) line("ldr x1, [x0, :tlsdesc_lo12:" + target + "]");
             else if (opcode == Opcode::AddTlsDescriptor) line("add x0, x0, :tlsdesc_lo12:" + target);
             else {
-                line(".reloc ., R_AARCH64_TLSDESC_CALL, " + target);
+                line(".reloc ., R_AARCH64_TLSDESC_CALL, " + target, false);
                 line("blr x1");
             }
             return;

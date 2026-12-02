@@ -21,6 +21,12 @@ if(EMULATED_TLS)
 }
 ]=])
 endif()
+if("${TARGET}" STREQUAL "aarch64-none-elf")
+    file(APPEND "${OUTPUT}/writes.x" [=[
+[[thread_local, tls_model("global-dynamic")]] static u64 thread_cell;
+[[runtime_only]] global u64 *thread_cell_address() { return &thread_cell; }
+]=])
+endif()
 foreach(mode -fno-check-machine-writes -fcheck-machine-writes)
     execute_process(
         COMMAND "${CC}" -target "${TARGET}" ${FLAGS} -O2 -S "${mode}"
@@ -34,4 +40,7 @@ file(READ "${OUTPUT}/-fcheck-machine-writes.s" audited)
 file(READ "${OUTPUT}/-fno-check-machine-writes.s" ordinary)
 if(NOT audited STREQUAL ordinary)
     message(FATAL_ERROR "write auditing changed generated assembly")
+endif()
+if("${TARGET}" STREQUAL "aarch64-none-elf" AND NOT audited MATCHES "R_AARCH64_TLSDESC_CALL")
+    message(FATAL_ERROR "missing the AArch64 TLS descriptor calling sequence")
 endif()
