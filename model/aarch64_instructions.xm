@@ -1876,6 +1876,26 @@ instruction "rev16/w" {
     writes = ["rd"];
 }
 
+instruction "rev16/v8b" {
+    architecture = "aarch64";
+    mnemonic = "rev16";
+    operands = ["rd:v8b", "rn:v8b"];
+    encoding = "00001110 00100000 000110 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "rev16/v16b" {
+    architecture = "aarch64";
+    mnemonic = "rev16";
+    operands = ["rd:v16b", "rn:v16b"];
+    encoding = "01001110 00100000 000110 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
 instruction "rev32/x" {
     architecture = "aarch64";
     mnemonic = "rev32";

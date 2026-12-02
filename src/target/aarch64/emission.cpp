@@ -590,7 +590,7 @@ private:
                  def(bits) + ", " + operand(0, bits));
             return;
         }
-        case Opcode::Rev16: two("rev16", 32, 32); return;
+        case Opcode::Rev16: two("rev16", width, width); return;
         case Opcode::Ubfx:
         case Opcode::Sbfx:
             line(std::string(opcode == Opcode::Ubfx ? "ubfx " : "sbfx ") + def(width) + ", " +
@@ -605,10 +605,12 @@ private:
                  (shift != 0 ? ", lsl #" + std::to_string(shift) : ""));
             return;
         }
-        case Opcode::AddExtended: {
+        case Opcode::AddExtended:
+        case Opcode::SubExtended: {
+            static constexpr const char* names[] = {"uxtb", "uxth", "uxtw", "sxtb", "sxth", "sxtw"};
             const auto shift = immediate_at(instruction, 2);
-            line("add " + def(64) + ", " + operand(0, 64) + ", " + operand(1, 32) +
-                 (immediate_at(instruction, 3) == 2 ? ", sxtw" : ", uxtw") +
+            line(std::string(opcode == Opcode::AddExtended ? "add " : "sub ") + def(width) + ", " +
+                 operand(0, width) + ", " + operand(1, 32) + ", " + names[immediate_at(instruction, 3)] +
                  (shift != 0 ? " #" + std::to_string(shift) : ""));
             return;
         }
@@ -912,6 +914,7 @@ private:
         case Opcode::VectorFcmgt: lanes("fcmgt", 2); return;
         case Opcode::VectorFaddp: lanes("faddp", 2); return;
         case Opcode::VectorNeg: lanes("neg", 1); return;
+        case Opcode::VectorRev16: lanes("rev16", 1); return;
         case Opcode::VectorNot: lanes("not", 1); return;
         case Opcode::VectorFneg: lanes("fneg", 1); return;
         case Opcode::VectorCmeqZero: lanes("cmeq", 1, ", #0"); return;

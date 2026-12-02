@@ -58,6 +58,7 @@ X(AddShifted, "aarch64.add.shifted")
 // x = x + a w register zero- or sign-extended and shifted left by 0-4: its
 // immediates are the shift and the extension (1 unsigned, 2 signed).
 X(AddExtended, "aarch64.add.extended")
+X(SubExtended, "aarch64.sub.extended")
 X(Sub, "aarch64.sub")
 X(SubImmediate, "aarch64.sub.immediate")
 X(Neg, "aarch64.neg")
@@ -266,6 +267,7 @@ X(VectorFcmgt, "aarch64.vector.fcmgt")
 X(VectorFaddp, "aarch64.vector.faddp")
 // Lane-wise operations of one register; the comparisons with zero.
 X(VectorNeg, "aarch64.vector.neg")
+X(VectorRev16, "aarch64.vector.rev16")
 X(VectorNot, "aarch64.vector.not")
 X(VectorFneg, "aarch64.vector.fneg")
 X(VectorCmeqZero, "aarch64.vector.cmeq.zero")

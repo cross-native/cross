@@ -131,7 +131,7 @@ foreach(bits 32 64)
 endforeach()
 # Narrow operations, which compute in w registers.
 expect(fused madd8 "madd w[0-9]+, w[0-9]+, w[0-9]+, w[0-9]+\n")
-expect(fused add_lsl16 "add w[0-9]+, w[0-9]+, w[0-9]+, lsl #3\n")
+expect(fused add_lsl16 "add w[0-9]+, w[0-9]+, w[0-9]+, uxth #3\n")
 expect(fused tst_imm8 "tst w[0-9]+, #0x30\n")
 expect(fused tst_zero8 "tst w[0-9]+, #0xff\n")
 expect(fused tst_zero_signed16 "tst w[0-9]+, #0xffff\n")

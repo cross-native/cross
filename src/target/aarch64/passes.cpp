@@ -32,6 +32,7 @@ enum class Pass : std::uint16_t {
     CopyRotatingPhis,
     RebaseUpdates,
     ClusterAccesses,
+    FoldExtendedRegisters,
 };
 
 bool virtual_register(const Register& value) {
@@ -311,6 +312,67 @@ bool eliminate_redundant_extensions(machine::Function& function) {
             copy.defs = instruction.defs;
             copy.uses = instruction.uses;
             instruction = std::move(copy);
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+std::optional<Extend> register_extension(Opcode opcode) {
+    switch (opcode) {
+    case Opcode::Uxtb: return Extend::Uxtb;
+    case Opcode::Uxth: return Extend::Uxth;
+    case Opcode::Uxtw: return Extend::Uxtw;
+    case Opcode::Sxtb: return Extend::Sxtb;
+    case Opcode::Sxth: return Extend::Sxth;
+    case Opcode::Sxtw: return Extend::Sxtw;
+    default: return std::nullopt;
+    }
+}
+
+// Combine an adjacent extension after known-bit simplification. This keeps
+// extending loads and the free upper zeros of W definitions available first.
+bool fold_extended_registers(machine::Function& function) {
+    std::vector<unsigned> uses(function.virtual_registers.size());
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block.instructions) {
+            for (const auto& use : instruction.uses) {
+                if (virtual_register(use)) ++uses[use.id];
+            }
+        }
+    }
+    bool changed = false;
+    for (auto& block : function.blocks) {
+        auto& code = block.instructions;
+        for (std::size_t at = 1; at < code.size(); ++at) {
+            const auto& extension = code[at - 1];
+            auto& alu = code[at];
+            const bool add = alu.opcode == Opcode::Add;
+            if ((!add && alu.opcode != Opcode::Sub) || alu.uses.size() != 2 ||
+                extension.defs.size() != 1 || extension.uses.size() != 1) continue;
+            const auto kind = register_extension(decode_opcode(extension.opcode));
+            const auto result = extension.defs.front();
+            if (!kind || !virtual_register(result) || uses[result.id] != 1 ||
+                (result.mode.bits > 32) != (alu.defs.front().mode.bits > 32)) continue;
+
+            const bool swap = add && alu.uses[0] == result && alu.operands.size() == 2;
+            if (!swap && alu.uses[1] != result) continue;
+            const auto first = alu.uses[swap ? 1 : 0];
+            // The extended encoding interprets Rn=31 as SP.
+            if (first.kind == machine::RegisterKind::Physical && first.id == zero_register) continue;
+            std::uint64_t shift = 0;
+            if (alu.operands.size() == 4) {
+                if (std::get<machine::ImmediateOperand>(alu.operands[2]).value != 0) continue;
+                shift = std::get<machine::ImmediateOperand>(alu.operands[3]).value;
+                if (shift > 4) continue;
+            }
+            const auto input = extension.uses.front();
+            alu.opcode = add ? Opcode::AddExtended : Opcode::SubExtended;
+            alu.uses = {first, input};
+            alu.operands = {machine::RegisterOperand{first}, machine::RegisterOperand{input},
+                            machine::ImmediateOperand{shift, 0, machine::i64, false},
+                            machine::ImmediateOperand{static_cast<unsigned>(*kind), 0, machine::i64, false}};
+            code.erase(code.begin() + static_cast<std::ptrdiff_t>(at - 1));
             changed = true;
         }
     }
@@ -1321,6 +1383,7 @@ constexpr native::MachinePassInfo pass_infos[] = {
     {Pass::CopyRotatingPhis, Stage::Scheduling, "copy-rotating-phis"},
     {Pass::RebaseUpdates, Stage::InstructionCombining, "rebase-updates"},
     {Pass::ClusterAccesses, Stage::Scheduling, "cluster-accesses"},
+    {Pass::FoldExtendedRegisters, Stage::InstructionCombining, "fold-extended-registers"},
 };
 
 } // namespace
@@ -1387,6 +1450,9 @@ void optimize_selected(machine::Function& function, const hir::Module& module,
     passes.add(pass_infos[10], [&](machine::Function& target) {
         return options.schedule_insns && options.peephole2 && options.register_allocation &&
                cluster_accesses(target);
+    });
+    passes.add(pass_infos[11], [&](machine::Function& target) {
+        return options.machine_combine && fold_extended_registers(target);
     });
     (void)passes.run(function, observer);
 }

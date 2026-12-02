@@ -773,7 +773,8 @@ private:
             const auto sum = new_register(64);
             if (address.extend != IndexExtend::None) {
                 define(Opcode::AddExtended, sum, {address.base, address.index},
-                       {address.shift, static_cast<std::uint64_t>(address.extend)});
+                       {address.shift, static_cast<std::uint64_t>(address.extend == IndexExtend::Signed
+                                                                    ? Extend::Sxtw : Extend::Uxtw)});
             } else {
                 define(Opcode::AddShifted, sum, {address.base, address.index}, {address.shift});
             }
@@ -1483,6 +1484,7 @@ private:
     // end of a block, so an operation that a user absorbs absorbs nothing.
     void find_folds() {
         folded_.clear();
+        halfword_reversals_.clear();
         extended_loads_.clear();
         load_extensions_.clear();
         calls_.assign(source_->values.size(), 0);
@@ -1505,6 +1507,7 @@ private:
             for (auto at = block.values.rbegin(); at != block.values.rend(); ++at) {
                 if (folded_.contains(at->value)) continue;
                 const auto& item = value(*at);
+                if (fold_halfword_reverse(item)) continue;
                 if (const auto operand = folded_operand(item)) folded_.insert(operand->value);
                 // A comparison that cset sets as its zero extension, or that
                 // csetm sets as the negation of that.
@@ -1582,6 +1585,67 @@ private:
         return std::any_of(item.operands.begin(), item.operands.end(), [&](mir::ValueId operand) {
             return is_floating(hir_, value(operand).type);
         });
+    }
+
+    // REV16 exchanges the two bytes of every halfword. Prove which bits
+    // each shift contributes, whether its mask is before or after it.
+    bool fold_halfword_reverse(const mir::ManagedValue& item) {
+        using B = mir::BinaryOperation;
+        if (item.kind != mir::ValueKind::Binary || (item.binary != B::BitOr && item.binary != B::BitXor) ||
+            !registers_[item.id.value]) return false;
+        const auto shape = shape_of(item.id);
+        if (shape ? shape->floating || !subtarget_.has_feature("simd") : !is_general_scalar(hir_, item.type))
+            return false;
+        const auto bits = shape ? shape->element_bits : bits_of(item.id);
+        if (bits != 16 && bits != 32 && bits != 64) return false;
+        const auto constant = [&](mir::ValueId id) {
+            if (const auto scalar = constant_of(id)) return scalar;
+            return splat_constant(id);
+        };
+        const auto masked = [&](mir::ValueId id, std::uint64_t& mask) -> std::optional<mir::ValueId> {
+            if (!binary_is(id, B::BitAnd)) return std::nullopt;
+            const auto& inputs = value(id).operands;
+            for (unsigned side = 0; side != 2; ++side) {
+                if (const auto k = constant(inputs[side])) {
+                    mask = *k & low_mask(bits);
+                    return inputs[1 - side];
+                }
+            }
+            return std::nullopt;
+        };
+        const auto low = UINT64_C(0x00ff00ff00ff00ff) & low_mask(bits);
+        std::optional<mir::ValueId> input;
+        bool first_left{};
+        std::array<mir::ValueId, 2> inner;
+        for (unsigned side = 0; side != 2; ++side) {
+            const auto arm = item.operands[side];
+            if (!foldable(arm, item)) return false;
+            std::uint64_t mask{};
+            const auto shift = masked(arm, mask);
+            const auto& op = value(shift.value_or(arm));
+            const bool left = op.kind == mir::ValueKind::Binary && op.binary == B::ShiftLeft;
+            if ((!left && !binary_is(op.id, B::ShiftRightLogical)) || constant(op.operands[1]) != 8)
+                return false;
+            auto source = op.operands[0];
+            inner[side] = shift.value_or(source);
+            if (!foldable(inner[side], value(arm))) return false;
+            if (!shift) {
+                const auto unmasked = masked(source, mask);
+                if (!unmasked) return false;
+                source = *unmasked;
+            }
+            const auto moved = [&](std::uint64_t v) { return left ? (v << 8) & low_mask(bits) : v >> 8; };
+            const auto contribution = shift ? mask & moved(low_mask(bits)) : moved(mask);
+            if (contribution != (left ? low << 8 : low)) return false;
+            if (side == 0) first_left = left;
+            else if (left == first_left || source != *input) return false;
+            input = source;
+        }
+        if (!registers_[input->value]) return false;
+        for (const auto id : inner) folded_.insert(id.value);
+        for (const auto id : item.operands) folded_.insert(id.value);
+        halfword_reversals_.emplace(item.id.value, *input);
+        return true;
     }
 
     bool binary_is(mir::ValueId id, mir::BinaryOperation operation) const {
@@ -2070,6 +2134,12 @@ private:
     void lower_value(const mir::ManagedValue& item) {
         using mir::ValueKind;
         if (item.parameter_unused) return;
+        if (const auto found = halfword_reversals_.find(item.id.value); found != halfword_reversals_.end()) {
+            if (const auto shape = shape_of(item.id))
+                define(Opcode::VectorRev16, reg(item.id), {reg(found->second)}, {shape->bytes()});
+            else define(Opcode::Rev16, reg(item.id), {reg(found->second)});
+            return;
+        }
         if (item.slot) {
             if (const auto hard = hard_slots_.find(item.slot->value); hard != hard_slots_.end()) {
                 if (item.kind == ValueKind::Load) move(reg(item.id), hard->second);
@@ -3098,7 +3168,7 @@ private:
                    bits_of(index) == 64 && bits_of(*source) == 32) {
             // An index that extends a 32-bit value, which the add extends.
             define(Opcode::AddExtended, to, {base, reg(*source)},
-                   {shift, static_cast<std::uint64_t>(is_signed ? IndexExtend::Signed : IndexExtend::Unsigned)});
+                   {shift, static_cast<std::uint64_t>(is_signed ? Extend::Sxtw : Extend::Uxtw)});
         } else if (std::has_single_bit(size)) {
             define(Opcode::AddShifted, to, {base, scaled}, {shift});
         } else {
@@ -6981,6 +7051,7 @@ private:
     // Operations that their user's instruction computes, and the calls
     // before each value in its block.
     std::unordered_set<std::uint32_t> folded_;
+    std::unordered_map<std::uint32_t, mir::ValueId> halfword_reversals_;
     std::vector<std::uint32_t> calls_;
     // Narrow loads that define the extension that is their only use, and
     // those extensions.

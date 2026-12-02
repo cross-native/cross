@@ -7889,6 +7889,21 @@ if(BUILD_TESTING)
         set_tests_properties(cross_aarch64_shrink_wrap_${mode} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;feature.frame;feature.debug;opt.O2")
     endforeach()
+    foreach(variant combined no-machine-combine no-ivopts)
+        set(flags "-fcheck-machine-writes")
+        if(NOT variant STREQUAL "combined")
+            string(APPEND flags " -f${variant}")
+        endif()
+        add_test(NAME cross_aarch64_codegen_operand_folding_${variant}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${aarch64_codegen}/operand_folding.x
+                -DOPT_LEVEL=-O2 "-DFLAGS=${flags}"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/operand-folding-${variant}
+                -P "${aarch64_codegen}/operand_folding.cmake")
+        set_tests_properties(cross_aarch64_codegen_operand_folding_${variant} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.optimization;opt.O2")
+    endforeach()
     # Instructions that compute an operation with its single-use operand
     # (-fmachine-combine), at every width: their forms, and their results
     # with the option, without it, and without the passes and fusions that

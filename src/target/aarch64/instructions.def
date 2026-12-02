@@ -8,12 +8,15 @@ X(Add, "add",
   "rd:w, rn:w, rm:w, shift:shift32=0 | reads=rn,rm writes=rd",
   "rd:xsp, rn:xsp, imm:uimm12_lsl12 | reads=rn writes=rd",
   "rd:wsp, rn:wsp, imm:uimm12_lsl12 | reads=rn writes=rd",
-  "rd:xsp, rn:xsp, rm:w, extend:extend64_w | reads=rn,rm writes=rd")
+  "rd:xsp, rn:xsp, rm:w, extend:extend64_w | reads=rn,rm writes=rd",
+  "rd:wsp, rn:wsp, rm:w, extend:extend32 | reads=rn,rm writes=rd")
 X(Sub, "sub",
   "rd:x, rn:x, rm:x, shift:shift64=0 | reads=rn,rm writes=rd",
   "rd:w, rn:w, rm:w, shift:shift32=0 | reads=rn,rm writes=rd",
   "rd:xsp, rn:xsp, imm:uimm12_lsl12 | reads=rn writes=rd",
-  "rd:wsp, rn:wsp, imm:uimm12_lsl12 | reads=rn writes=rd")
+  "rd:wsp, rn:wsp, imm:uimm12_lsl12 | reads=rn writes=rd",
+  "rd:xsp, rn:xsp, rm:w, extend:extend64_w | reads=rn,rm writes=rd",
+  "rd:wsp, rn:wsp, rm:w, extend:extend32 | reads=rn,rm writes=rd")
 X(Neg, "neg",
   "rd:x, rm:x, shift:shift64=0 | reads=rm writes=rd",
   "rd:w, rm:w, shift:shift32=0 | reads=rm writes=rd")
@@ -105,7 +108,10 @@ X(Rev, "rev",
   "rd:x, rn:x | reads=rn writes=rd",
   "rd:w, rn:w | reads=rn writes=rd")
 X(Rev16, "rev16",
-  "rd:w, rn:w | reads=rn writes=rd")
+  "rd:x, rn:x | reads=rn writes=rd",
+  "rd:w, rn:w | reads=rn writes=rd",
+  "rd:v8b, rn:v8b | reads=rn writes=rd",
+  "rd:v16b, rn:v16b | reads=rn writes=rd")
 X(Sxtb, "sxtb",
   "rd:w, rn:w | reads=rn writes=rd",
   "rd:x, rn:w | reads=rn writes=rd")

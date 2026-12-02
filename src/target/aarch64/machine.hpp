@@ -31,6 +31,8 @@ bool naked_writable(const hir::Function& entity, std::uint32_t unit);
 
 [[nodiscard]] std::string patch_cell_label(std::uint32_t identity);
 
+enum class Extend : std::uint8_t { Uxtb, Uxth, Uxtw, Sxtb, Sxth, Sxtw };
+
 enum class Opcode : std::uint16_t {
     None,
 #define X(name, spelling) name,

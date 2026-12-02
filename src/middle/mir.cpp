@@ -28134,8 +28134,9 @@ bool vectorize_reduction_loop(
     // Where a packed access cannot use the scalar index directly, advance
     // a pointer by the group width and let it share the memory instruction's
     // writeback. The rounded limit is already available to the scalar tail.
-    const bool pointer_induction = (ordered || !reduction) && options.ivopts &&
-        !required.contains(pattern.index.value) && narrowed.empty() &&
+    // A packed index used as data has its own ascending lane recurrence.
+    // Only addresses use the scalar induction in the packed loop.
+    const bool pointer_induction = options.ivopts && narrowed.empty() &&
         pattern.affine_values.empty() && address_cost &&
         address_cost(subtarget, element_bits / 8, vector_bits / 8) != 0;
     ManagedBlock alias_guard;
@@ -28743,6 +28744,7 @@ bool vectorize_reduction_loop(
         hir::TypeId type;
         ValueId phi;
     };
+    const auto address_type = *hir_module.builtin(BuiltinType::Uptr);
     std::vector<PackedPointer> pointers;
     const auto pointer_address = [&](ValueId base, hir::TypeId access_type) {
         const auto space = hir_module.type(function.values[base.value].type).address_space;
@@ -28774,7 +28776,7 @@ bool vectorize_reduction_loop(
         offset.location = vector_body.location;
         offset.type = type;
         offset.kind = ValueKind::IndexedAddress;
-        offset.operands = {at->phi, add_integer_constant(index_type, active_group)};
+        offset.operands = {at->phi, add_integer_constant(address_type, active_group)};
         return append_value(vector_body.values, std::move(offset));
     };
     std::unordered_map<std::uint32_t, ValueId> active_affine_values;
@@ -29261,7 +29263,7 @@ bool vectorize_reduction_loop(
         advance.location = vector_body.location;
         advance.type = pointer.type;
         advance.kind = ValueKind::IndexedAddress;
-        advance.operands = {pointer.phi, add_integer_constant(index_type, interleave)};
+        advance.operands = {pointer.phi, add_integer_constant(address_type, interleave)};
         const auto next = append_value(vector_body.values, std::move(advance));
         function.values[pointer.phi.value].incoming[1].value = next;
     }
