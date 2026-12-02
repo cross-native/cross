@@ -292,7 +292,8 @@ std::optional<std::string> model_encoding(std::string_view text, encoding::Form&
                                           flag::lock_ok | flag::address_count) || *map == Map::One)) ||
         (*space == Space::Legacy && has(flag::l256)) ||
         (has(flag::l256) && has(flag::l512)) || (has(flag::zero) && !has(flag::mask)) ||
-        (has(flag::legacy_mode) && has(flag::long_mode)) ||
+        (has(flag::legacy_mode) &&
+         (has(flag::long_mode) || (*space == Space::Legacy && has(flag::w)))) ||
         (has(flag::att_only) && has(flag::intel_only)) ||
         std::popcount(form.flags & (flag::broadcast16 | flag::broadcast32 | flag::broadcast64)) > 1 ||
         std::popcount(form.flags & (flag::element8 | flag::element16 |

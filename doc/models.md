@@ -36,7 +36,7 @@ properties, options, and entry names are errors.
 
 ## Loading and selection
 
-The shipped models are built into `cc` and `cpp`, so no data files need to be
+The shipped models are built into `cc`, `cpp`, and `as`, so no data files need to be
 installed. Their readable sources are `model/common.xm` (the optimization
 presets), `model/x86_64.xm`, `model/mips.xm`,
 `model/mips_instructions.xm` (the MIPS instruction table), `model/aarch64.xm`,
@@ -1350,10 +1350,11 @@ in table order among forms of matching operand size: a statement assembles as th
 has and that the current CPU has, and is an error, naming the ISA level,
 when the CPU has none of the forms whose operands it has. A file loaded
 later can add instructions and forms but cannot replace an entry. The
-instructions that the compiler itself emits keep the forms of the shipped
-table: after loading, the compiler checks that the table defines each of
-them with the operands and effects it expects, and an entry of another file
-that adds a form to one of their mnemonics is an error.
+instructions that the compiler itself emits keep their shipped forms. For
+fixed-width targets, the compiler checks their operands and effects after
+loading. On x86-64, the shipped assembler tables supply the compiler's
+encodings. An entry of another file that adds a form to a selected mnemonic
+is an error.
 
 ### Operands
 
@@ -1579,7 +1580,8 @@ instruction "swapword" {
 ```
 
 This defines `swapword %r9` (Intel syntax `swapword r9`) as
-`49 0f c9` and makes `$::_swapword(value)` available.
+`49 0f c9` and makes `$::_swapword(value)` available in a naked function.
+A built-in requires an encoding usable in 64-bit AT&T assembly.
 A declaratively encoded mnemonic is spelled exactly as declared.
 Its encoding can be reused by an `alias` unless it requires the
 `lock` built-in prefix. Assembler matching and encoding use the

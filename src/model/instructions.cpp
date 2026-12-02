@@ -1159,6 +1159,11 @@ InstructionOperandRole operand_role(const ModelInstruction& entry, unsigned inde
 // form: "; empty when it gives forms.
 std::string builtin_unavailability(const TargetInfo& target, const ModelInstruction& entry) {
     if (entry.x86) {
+        namespace flags = x86_64::encoding::flag;
+        if (entry.x86->encoding &&
+            (entry.x86->encoding->flags & (flags::legacy_mode | flags::intel_only))) {
+            return "its encoding is unavailable in 64-bit AT&T assembly";
+        }
         for (const auto& operand : entry.operands) {
             if (!operand.type.exposable)
                 return "its operand '" + operand.spelling + "' cannot be a built-in operand";

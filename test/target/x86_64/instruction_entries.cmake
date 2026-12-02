@@ -179,3 +179,12 @@ instruction "bswapq" {
 }
 ]=])
 reject("already has shipped encodings" "${CC}" ${target} "--model=${invalid}" --print-instructions)
+
+file(WRITE "${invalid}" [=[
+instruction "intelonly" {
+    architecture = "x86-64";
+    encoding = "legacy one 90 none intel-only";
+    builtin = "intelonly";
+}
+]=])
+reject("unavailable in 64-bit AT&T assembly" "${CC}" ${target} "--model=${invalid}" --print-instructions)
