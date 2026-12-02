@@ -92,6 +92,20 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
     const Subtarget& subtarget, const VectorOperationCostQuery& query) {
     using I = Instruction;
     using O = CostedVectorOperation;
+    if (query.operation == O::ExtractOrdered) {
+        const auto lanes = query.vector_bits / query.element_bits;
+        const auto lanes_per_chunk = 128U / query.element_bits;
+        const auto chunks = query.vector_bits / 128U;
+        const bool avx = subtarget.has_feature(Feature::Avx);
+        const bool combined = query.ordered_chain && (avx || query.element_bits == 64);
+        // The fused chain extracts each 128-bit chunk once. Independent
+        // extracts can repeat that work for each lane of the upper chunks.
+        const auto moves = (combined ? chunks - 1 : lanes - lanes_per_chunk + chunks) +
+            (avx ? 0U : lanes - chunks);
+        std::vector<InstructionCostId> cost(lanes - chunks, I::Pshufd);
+        cost.insert(cost.end(), moves, I::Movdqa);
+        return cost;
+    }
     if (query.operation == O::Select) {
         // VBLENDV (VPBLENDVB for narrow lanes, which needs AVX2), else the
         // SSE mask logic.

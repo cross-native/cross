@@ -297,6 +297,7 @@ X(VectorFcvtn, "aarch64.vector.fcvtn")
 // rest from the third: bsl, bit, or bif by which register the result
 // shares, else a copy of the mask and bsl.
 X(VectorSelect, "aarch64.vector.select")
+X(VectorExtremum, "aarch64.vector.extremum")
 // The accumulator plus or minus a product, rounded once (fmla, fmls); the
 // result shares no register with the factors and copies the accumulator
 // where it differs.

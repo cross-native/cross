@@ -117,6 +117,11 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
         !lanes || (query.floating && query.element_bits < 32)) {
         return {};
     }
+    if (query.operation == O::ExtractOrdered) {
+        // Lane zero is already a scalar register view.
+        return std::vector<InstructionCostId>(
+            query.vector_bits / query.element_bits - 1, I::VectorDup);
+    }
     if (query.operation == O::Select) return {I::VectorBsl};
     if (query.floating) {
         switch (query.operation) {

@@ -1556,7 +1556,7 @@ private:
         const auto& item = value(id);
         return options_.machine_combine &&
                (item.kind == mir::ValueKind::Binary || item.kind == mir::ValueKind::Unary ||
-                item.kind == mir::ValueKind::Cast) &&
+                item.kind == mir::ValueKind::Cast || low_floating_lane(id)) &&
                uses_[id.value] == 1 && registers_[id.value] && block_of(id) == block_of(user.id) &&
                calls_[id.value] == calls_[user.id.value] &&
                std::all_of(item.operands.begin(), item.operands.end(),
@@ -1761,6 +1761,10 @@ private:
         using mir::BinaryOperation;
         if (!registers_[item.id.value]) return std::nullopt;
         if (vector_operation(item)) {
+            if (item.kind == mir::ValueKind::Select && vector_extreme(item) &&
+                foldable(item.operands[0], item)) {
+                return item.operands[0];
+            }
             // A product that mla or fmla adds, or mls or fmls subtracts: of
             // integer lanes up to 32 bits, or of floating lanes where
             // contraction is permitted.
@@ -1780,6 +1784,13 @@ private:
             return std::nullopt;
         }
         if (floating_operands(item)) {
+            if (!floating_reassociation(options_) && item.kind == mir::ValueKind::Binary &&
+                (item.binary == BinaryOperation::Add || item.binary == BinaryOperation::Subtract ||
+                 item.binary == BinaryOperation::Multiply || item.binary == BinaryOperation::SignedDivide)) {
+                for (const auto operand : item.operands) {
+                    if (low_floating_lane(operand) && foldable(operand, item)) return operand;
+                }
+            }
             // A product that a fused multiply-add adds or subtracts, where
             // contraction is permitted.
             if (item.kind != mir::ValueKind::Binary || !floating_contraction(options_) ||
@@ -4137,15 +4148,32 @@ private:
         return condition;
     }
 
+    // Lane zero already occupies the register's scalar view.
+    std::optional<mir::ValueId> low_floating_lane(mir::ValueId id) const {
+        const auto& extract = value(id);
+        if (extract.kind != mir::ValueKind::ExtractElement ||
+            constant_of(extract.operands[1]) != 0) return std::nullopt;
+        const auto source = extract.operands[0];
+        const auto shape = shape_of(source);
+        if (!shape || !shape->floating || shape->bits > 128 || shape->lanes < 2) return std::nullopt;
+        return source;
+    }
+
     void lower_floating_binary(const mir::ManagedValue& item) {
         using mir::BinaryOperation;
         const auto to = reg(item.id);
         const auto left = item.operands[0];
         const auto right = item.operands[1];
+        const auto input = [&](mir::ValueId id) {
+            if (folded_.contains(id.value)) {
+                if (const auto source = low_floating_lane(id)) return reg(*source);
+            }
+            return reg(id);
+        };
         // A product that the instruction adds or subtracts, rounding once:
         // fmadd adds it, fmsub subtracts it, and fnmsub subtracts from it.
         for (const auto side : {right, left}) {
-            if (!folded_.contains(side.value)) continue;
+            if (!folded_.contains(side.value) || low_floating_lane(side)) continue;
             const auto& product = value(side);
             const auto other = side == right ? left : right;
             const auto opcode = item.binary == BinaryOperation::Add ? Opcode::Fmadd
@@ -4162,7 +4190,7 @@ private:
         case BinaryOperation::SignedDivide: opcode = Opcode::Fdiv; break;
         default: unsupported(item.location, "this floating-point operation"); return;
         }
-        define(opcode, to, {reg(left), reg(right)});
+        define(opcode, to, {input(left), input(right)});
     }
 
     // --- Vectors ---
@@ -5105,6 +5133,14 @@ private:
     void lower_vector_select(const mir::ManagedValue& item) {
         const auto shape = *shape_of(item.id);
         const auto condition = item.operands[0];
+        if (folded_.contains(condition.value)) {
+            if (const auto choice = vector_extreme(item)) {
+                const auto kind = (choice->minimum ? 0U : 1U) | (choice->is_signed ? 2U : 0U);
+                define(Opcode::VectorExtremum, reg(item.id),
+                       {reg(choice->first), reg(choice->second)}, {kind, shape.arrangement()});
+                return;
+            }
+        }
         Register mask;
         if (const auto lanes = shape_of(condition)) {
             if (lanes->bits != shape.bits) {
@@ -5178,6 +5214,13 @@ private:
         if (item.operands[1] == x && item.operands[2] == y) return Choice{less, is_signed, x, y, std::nullopt};
         if (item.operands[1] == y && item.operands[2] == x) return Choice{!less, is_signed, x, y, std::nullopt};
         return std::nullopt;
+    }
+
+    std::optional<Choice> vector_extreme(const mir::ManagedValue& item) const {
+        const auto shape = shape_of(item.id);
+        if (!shape || shape->floating || shape->element_bits > 32 ||
+            !shape_of(item.operands[0])) return std::nullopt;
+        return choice_of(item.id);
     }
 
     // The vector whose every lane a tree of choices of the root's kind

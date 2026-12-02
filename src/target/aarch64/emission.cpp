@@ -185,7 +185,7 @@ private:
             "sshl", "ushl", "shl", "sshr", "ushr", "addp", "umaxp", "addv", "faddp", "fcmeq", "fcmgt",
             "fcmge", "fcmle", "fcmlt", "uxtl", "sxtl", "xtn", "fcvtl", "fcvtn", "bsl", "bit", "bif",
             "fmla", "fmls", "ld1", "ld1r", "cmtst", "mla", "mls", "uminv", "umaxv", "sminv", "smaxv",
-            "uminp", "sminp", "smaxp"};
+            "uminp", "sminp", "smaxp", "umin", "umax", "smin", "smax"};
         if (std::find(std::begin(vector_first_def), std::end(vector_first_def), mnemonic) !=
             std::end(vector_first_def)) {
             if (auto unit = reg_at(end + 1 + (text.substr(end + 1).starts_with('{') ? 1U : 0U))) {
@@ -982,6 +982,11 @@ private:
             line("ld1r {" + vector(instruction.defs.front(), immediate_at(instruction, 1)) + "}, [" +
                  operand(0, 64) + "]");
             return;
+        case Opcode::VectorExtremum: {
+            static constexpr std::string_view names[] = {"umin", "umax", "smin", "smax"};
+            lanes(names[immediate_at(instruction, 2)], 2);
+            return;
+        }
         case Opcode::VectorMinMax:
         case Opcode::VectorMinMaxPair: {
             static constexpr std::string_view across[] = {"uminv", "umaxv", "sminv", "smaxv"};

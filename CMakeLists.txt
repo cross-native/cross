@@ -7673,6 +7673,46 @@ if(BUILD_TESTING)
                 LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.vector;feature.optimization;opt.${entry_level}")
         endif()
     endforeach()
+    foreach(select_level O2 O3)
+        add_test(NAME cross_aarch64_vector_loop_selects_${select_level}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/vector_loop_selects.x
+                    -DOPT_LEVEL=-${select_level}
+                    "-DFLAGS=-ffp-contract=off -fcheck-machine-writes"
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/vector-loop-selects-${select_level}
+                    -P "${aarch64_codegen}/runtime.cmake")
+        set_tests_properties(cross_aarch64_vector_loop_selects_${select_level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.vector;feature.optimization;opt.${select_level}")
+        add_test(NAME cross_aarch64_vector_loop_selects_codegen_${select_level}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/vector_loop_selects.x
+                    -DTARGET=aarch64-none-elf -DLEVEL=${select_level}
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/vector-selects-asm-${select_level}
+                    -P "${CMAKE_SOURCE_DIR}/test/middle/vector_loop_selects.cmake")
+        set_tests_properties(cross_aarch64_vector_loop_selects_codegen_${select_level} PROPERTIES
+            LABELS "arch.aarch64;backend.native;middle;feature.codegen;feature.vector;feature.optimization;opt.${select_level}")
+        if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+            add_test(NAME cross_x86_64_vector_loop_selects_${select_level}
+                COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                        -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/vector_loop_selects.x
+                        -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/x86-vector-loop-selects-${select_level}
+                        -DENTRY=test_main -DEXPECTED=0
+                        "-DCC_FLAGS=-${select_level};-ffp-contract=off;-march=x86-64-v3"
+                        -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+            set_tests_properties(cross_x86_64_vector_loop_selects_${select_level} PROPERTIES
+                LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.vector;feature.optimization;opt.${select_level}")
+            add_test(NAME cross_x86_64_vector_loop_selects_codegen_${select_level}
+                COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                        -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/vector_loop_selects.x
+                        -DTARGET=x86_64-unknown-linux-gnu -DLEVEL=${select_level}
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/x86-vector-selects-asm-${select_level}
+                        -P "${CMAKE_SOURCE_DIR}/test/middle/vector_loop_selects.cmake")
+            set_tests_properties(cross_x86_64_vector_loop_selects_codegen_${select_level} PROPERTIES
+                LABELS "arch.x86_64;backend.native;middle;feature.codegen;feature.vector;feature.optimization;opt.${select_level}")
+        endif()
+    endforeach()
     set_property(TEST cross_aarch64_codegen_vector_abi_O0 cross_aarch64_codegen_vector_abi_O2
                  APPEND PROPERTY LABELS "feature.abi;feature.model")
     foreach(runtime_level O0 O2)

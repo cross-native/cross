@@ -1386,8 +1386,14 @@ loops while registers remain. The vectorizers (`-ftree-loop-vectorize`,
 `-ftree-slp-vectorize`, `-ftree-early-exit-vectorize`) form 128-bit vectors
 where the packed operations cost less than the scalar ones, but not where
 A64 computes them a lane at a time, as a multiplication of 64-bit lanes or
-an integer division. With `-freorder-blocks`, blocks that only jump
-are bypassed, blocks are laid out by static branch frequencies so that a
+an integer division. The loop vectorizer packs contiguous stores of select
+trees. It uses integer minimum and maximum instructions where available,
+and otherwise selects lanes using a comparison mask. Floating selects
+preserve the chosen operand's NaN payload and signed zero. With floating
+reassociation disabled, a reduction can compute its independent terms
+in packed lanes and add them to the scalar accumulator in source order.
+With `-freorder-blocks`, blocks that only jump are bypassed,
+blocks are laid out by static branch frequencies so that a
 loop tests at its bottom, and when optimizing for speed a jump to a block
 that only compares and branches takes a copy of that test.
 

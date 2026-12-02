@@ -1631,6 +1631,8 @@ public:
             integer_lanes(shape);
         } else if (value_.opcode == Op::Vselect || value_.opcode == Op::VselectSign) {
             select_vector(shape);
+        } else if (value_.opcode == Op::Vextremum) {
+            vector_extremum(shape);
         } else if (value_.opcode == Op::Vneg || value_.opcode == Op::Vnot || value_.opcode == Op::Viszero) {
             unary_vector(shape);
         } else if (value_.opcode == Op::Vcast) {
@@ -4067,7 +4069,10 @@ private:
             auto part = view(source, 128);
             if (quarter) {
                 if ((width == 256 && quarter == 1) || width == 512) {
-                    part = xmm(2);
+                    // Keep the quarter intact while each of its lanes is
+                    // shuffled into XMM2 for the next scalar addition.
+                    part = Reg::physical_register(
+                        {find_register_view("xmm3")->storage_id}, machine::i128);
                     form(width == 256 ? Op::SimdVextractf128 : Op::SimdVextractf32x4,
                          {imm(quarter), r(source)}, r(part));
                 } else {
@@ -4078,7 +4083,7 @@ private:
                 if (!local) {
                     scalar_add(part, acc, bits);
                 } else if (avx()) {
-                    if (bits == 32) form(Op::SimdVshufps, {imm(local * 0x55U), r(part)}, r(xmm(2)));
+                    if (bits == 32) form(Op::SimdVpermilps, {imm(local * 0x55U), r(part)}, r(xmm(2)));
                     else form(Op::SimdVunpckhpd, {r(part), r(part)}, r(xmm(2)));
                     scalar_add(xmm(2), acc, bits);
                 } else {
@@ -4475,6 +4480,34 @@ private:
             form(Op::SimdPunpckldq, {r(x0)}, r(x2), true);
             store_vector(target, x2, chunk);
         }
+    }
+
+    void vector_extremum(const VectorShape& shape) {
+        static constexpr Op legacy[][3] = {
+            {Op::SimdPminub, Op::SimdPminuw, Op::SimdPminud},
+            {Op::SimdPmaxub, Op::SimdPmaxuw, Op::SimdPmaxud},
+            {Op::SimdPminsb, Op::SimdPminsw, Op::SimdPminsd},
+            {Op::SimdPmaxsb, Op::SimdPmaxsw, Op::SimdPmaxsd},
+        };
+        static constexpr Op vex[][3] = {
+            {Op::SimdVpminub, Op::SimdVpminuw, Op::SimdVpminud},
+            {Op::SimdVpmaxub, Op::SimdVpmaxuw, Op::SimdVpmaxud},
+            {Op::SimdVpminsb, Op::SimdVpminsw, Op::SimdVpminsd},
+            {Op::SimdVpmaxsb, Op::SimdVpmaxsw, Op::SimdVpmaxsd},
+        };
+        const auto target = value_.defs.front();
+        const auto width = target.mode.bits;
+        const auto kind = std::get<machine::ImmediateOperand>(value_.operands[2]).value;
+        const auto lane = std::countr_zero(shape.element_bits) - 3;
+        const auto left = load_vector(value_.uses[0], 0, 0, width);
+        const auto right = load_vector(value_.uses[1], 1, 0, width);
+        const auto result = resident(target, width).value_or(xmm(2, width));
+        if (avx() || result != right) {
+            packed_operation(legacy[kind][lane], vex[kind][lane], left, right, result, avx());
+        } else {
+            packed_operation(legacy[kind][lane], vex[kind][lane], right, left, result, false);
+        }
+        store_vector(target, result);
     }
 
     void select_vector(const VectorShape& shape) {
@@ -11627,8 +11660,7 @@ private:
                     (element_bits == 8 || element_bits == 16 ||
                      element_bits == 32 || element_bits == 64) &&
                     (!floating || element_bits == 64 ||
-                     (floating_reassociation(options_) &&
-                      subtarget_.has_feature(Feature::Avx))) &&
+                     subtarget_.has_feature(Feature::Avx)) &&
                     (!floating || !floating_reassociation(options_) ||
                      first_extract.uses.front().mode.bits <= 256);
                 if (first_extract.opcode != Opcode::Vextract ||
@@ -11774,10 +11806,15 @@ private:
                 reduction.operands.push_back(*shape);
                 reduction.uses.push_back(vector);
                 reduction.defs.push_back(final);
-                if (const auto* scratch = find_register_view("xmm2")) {
-                    reduction.clobbers.push_back(
-                        machine::Register::physical_register(
+                for (const auto name : {"xmm2", "xmm3"}) {
+                    if (name == std::string_view("xmm3") &&
+                        (reduction_opcode != Opcode::VreduceAddOrdered || vector.mode.bits <= 128)) {
+                        continue;
+                    }
+                    if (const auto* scratch = find_register_view(name)) {
+                        reduction.clobbers.push_back(machine::Register::physical_register(
                             {scratch->storage_id}, machine::i128));
+                    }
                 }
                 rewritten.push_back(std::move(reduction));
                 index = cursor;
@@ -13173,11 +13210,8 @@ private:
         }
     }
 
-    void fuse_vector_sign_selects() {
-        if (!options_.compare_select_fusion ||
-            !subtarget_.has_feature(Feature::Avx)) {
-            return;
-        }
+    void fuse_vector_selects() {
+        if (!options_.compare_select_fusion) return;
         const auto count = current_.virtual_registers.size();
         using Definition = std::pair<std::uint32_t, std::size_t>;
         std::vector<std::optional<Definition>> definitions(count);
@@ -13256,10 +13290,45 @@ private:
                         break;
                     }
                 }
-                if (!shape || (shape->high & (1ULL << 32U)) != 0 ||
-                    (shape->value != 32 && shape->value != 64)) {
+                if (!shape || (shape->high & (1ULL << 32U)) != 0) continue;
+                const auto bits = shape->value;
+                const auto truth = select.uses[1];
+                const auto falsity = select.uses[2];
+                const auto left = compare->uses[0];
+                const auto right = compare->uses[1];
+                const bool direct = truth == left && falsity == right;
+                const bool exchanged = truth == right && falsity == left;
+                const bool less = compare->opcode == Opcode::VcmpSlt ||
+                    compare->opcode == Opcode::VcmpSle ||
+                    compare->opcode == Opcode::VcmpUlt ||
+                    compare->opcode == Opcode::VcmpUle;
+                const bool greater = compare->opcode == Opcode::VcmpSgt ||
+                    compare->opcode == Opcode::VcmpSge ||
+                    compare->opcode == Opcode::VcmpUgt ||
+                    compare->opcode == Opcode::VcmpUge;
+                const bool signed_order = compare->opcode == Opcode::VcmpSlt ||
+                    compare->opcode == Opcode::VcmpSle ||
+                    compare->opcode == Opcode::VcmpSgt ||
+                    compare->opcode == Opcode::VcmpSge;
+                const auto width = select.defs.front().mode.bits;
+                if ((direct || exchanged) && (less || greater) &&
+                    (bits == 8 || bits == 16 || bits == 32) &&
+                    ((width == 128 &&
+                      (subtarget_.has_feature(Feature::Sse41) ||
+                       (signed_order ? bits == 16 : bits == 8))) ||
+                     (width == 256 && subtarget_.has_feature(Feature::Avx2)))) {
+                    const auto metadata = *shape;
+                    const bool minimum = less == direct;
+                    select.opcode = Opcode::Vextremum;
+                    select.uses = {left, right};
+                    select.operands = {register_operand(left), register_operand(right),
+                        immediate_operand((signed_order ? 2U : 0U) | (minimum ? 0U : 1U),
+                                          0, machine::i8), metadata};
+                    select.clobbers.clear();
+                    removed_definitions.insert(condition.id);
                     continue;
                 }
+                if (!subtarget_.has_feature(Feature::Avx) || (bits != 32 && bits != 64)) continue;
                 const auto rhs = vector_constant(compare->uses[1]);
                 bool true_when_sign{};
                 bool matched{};
@@ -16687,7 +16756,8 @@ private:
                     Opcode::VbroadcastIndexed, Opcode::VbroadcastPointer, Opcode::VlaneStoreIndexed, Opcode::VlaneStorePointer,
                     Opcode::VindexedLoad, Opcode::VindexedStore, Opcode::Vload, Opcode::Vstore, Opcode::VpointerLoad, Opcode::VpointerStore,
                     Opcode::VglobalLoad, Opcode::VglobalStore, Opcode::Vadd, Opcode::Vsub, Opcode::Vand, Opcode::Vor, Opcode::Vxor,
-                    Opcode::Vbswap16, Opcode::Vbswap16Mask, Opcode::VsignMask, Opcode::Vselect, Opcode::VselectSign,
+                    Opcode::Vbswap16, Opcode::Vbswap16Mask, Opcode::VsignMask,
+                    Opcode::Vselect, Opcode::VselectSign, Opcode::Vextremum,
                 };
                 bool vector_register_safe = std::ranges::find(
                     direct_vector_forms, decode_opcode(instruction.opcode)) != direct_vector_forms.end();
@@ -20603,7 +20673,7 @@ private:
             &MachineLowerer::fold_float_select_constants);
         add(LoweringPass::FuseVectorSignSelects,
             Stage::InstructionCombining, "fuse-vector-sign-selects",
-            &MachineLowerer::fuse_vector_sign_selects);
+            &MachineLowerer::fuse_vector_selects);
         add(LoweringPass::FuseCompareBranches, Stage::InstructionCombining,
             "fuse-compare-branches",
             &MachineLowerer::fuse_compare_branches);

@@ -5,6 +5,7 @@
 #include "backend/native/function_cache.hpp"
 #include "backend/native/function_jobs.hpp"
 #include "backend/native/machine_pipeline.hpp"
+#include "backend/native/machine_transform.hpp"
 #include "backend/native/call_interfaces.hpp"
 #include "common/options.hpp"
 #include "middle/mir_analysis.hpp"
@@ -516,6 +517,84 @@ private:
             policy.enabled = options.register_allocation || entity.naked;
             policy.track_fixed_operands = entity.naked;
             policy.is_phi = [](const machine::Instruction& instruction) { return instruction.opcode == Opcode::Phi; };
+            // Seed a packed loop's copy webs from its ABI registers. Without
+            // reserving the web, a hot backedge can acquire its default color
+            // before the parameter or return copy has a chance to choose it.
+            std::unordered_map<std::uint32_t, std::vector<native::RankedEndpoint>> endpoints;
+            const auto packed = [](const machine::Instruction& instruction) {
+                const auto opcode = decode_opcode(instruction.opcode);
+                return (opcode >= Opcode::VectorAdd && opcode <= Opcode::VectorFaddp) ||
+                       opcode == Opcode::VectorSelect || opcode == Opcode::VectorExtremum;
+            };
+            auto& body = function.function;
+            if (options.optimize_for == OptimizationGoal::Speed && !entity.naked &&
+                std::ranges::any_of(body.blocks, [&](const machine::Block& block) {
+                    return std::ranges::any_of(block.instructions, packed);
+                })) {
+                const auto depths = native::loop_depths(body);
+                const auto packed_loops = std::ranges::count_if(body.blocks, [&](const machine::Block& block) {
+                    return depths[block.id.value] != 0 && std::ranges::any_of(block.instructions, packed);
+                });
+                if (packed_loops != 0) {
+                    const auto memory_blocks = std::ranges::count_if(body.blocks, [](const machine::Block& block) {
+                        return std::ranges::any_of(block.instructions, [](const machine::Instruction& instruction) {
+                            return instruction.may_load || instruction.may_store;
+                        });
+                    });
+                    const bool direct_entry = packed_loops == 1 && memory_blocks == 1;
+                    using K = machine::RegisterKind;
+                    using Endpoint = native::RankedEndpoint;
+                    std::vector<std::pair<std::uint32_t, Endpoint>> seeds;
+                    std::vector<std::vector<std::uint32_t>> partners(body.virtual_registers.size());
+                    const auto link = [&](machine::Register a, machine::Register b) {
+                        if (a.kind != K::Virtual || b.kind != K::Virtual || a.mode != b.mode) return;
+                        partners[a.id].push_back(b.id);
+                        partners[b.id].push_back(a.id);
+                    };
+                    for (const auto& block : body.blocks) {
+                        const bool returns = !block.instructions.empty() &&
+                            block.instructions.back().kind == machine::InstructionKind::Return;
+                        for (const auto& instruction : block.instructions) {
+                            if (instruction.opcode == Opcode::Phi) {
+                                for (std::size_t i = 1; i < instruction.operands.size(); i += 2) {
+                                    link(instruction.defs.front(),
+                                         std::get<machine::RegisterOperand>(instruction.operands[i]).value);
+                                }
+                                continue;
+                            }
+                            if (instruction.kind != machine::InstructionKind::Copy ||
+                                instruction.defs.size() != 1 || instruction.uses.size() != 1) continue;
+                            const auto to = instruction.defs.front();
+                            const auto from = instruction.uses.front();
+                            link(to, from);
+                            if (direct_entry && block.id == body.entry && from.kind == K::Physical && to.kind == K::Virtual) {
+                                seeds.emplace_back(to.id, Endpoint{static_cast<std::uint16_t>(from.id), 1});
+                            }
+                            if (returns && to.kind == K::Physical && from.kind == K::Virtual &&
+                                vector_register(to.id) && from.mode.bits <= 64) {
+                                seeds.emplace_back(from.id, Endpoint{static_cast<std::uint16_t>(to.id), 2});
+                            }
+                        }
+                    }
+                    for (const auto& [seed, endpoint] : seeds) {
+                        std::vector<std::uint32_t> pending{seed};
+                        while (!pending.empty()) {
+                            const auto id = pending.back();
+                            pending.pop_back();
+                            auto& choices = endpoints[id];
+                            if (std::ranges::any_of(choices, [&](const Endpoint& choice) {
+                                    return choice.unit == endpoint.unit && choice.priority == endpoint.priority;
+                                })) continue;
+                            choices.push_back(endpoint);
+                            pending.insert(pending.end(), partners[id].begin(), partners[id].end());
+                        }
+                    }
+                    policy.ranked_endpoints = [&](std::uint32_t id) {
+                        const auto found = endpoints.find(id);
+                        return found != endpoints.end() ? found->second : std::vector<native::RankedEndpoint>{};
+                    };
+                }
+            }
             if (options.rematerialize) policy.is_rematerializable = [](const machine::Instruction& instruction) {
                 return instruction.opcode == Opcode::MovImmediate || instruction.opcode == Opcode::Adrp ||
                        instruction.opcode == Opcode::AdrpGot || instruction.opcode == Opcode::Adr ||

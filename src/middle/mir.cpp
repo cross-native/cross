@@ -21680,27 +21680,32 @@ struct VectorLoopStore {
     ValueId value;
 };
 
-struct ReductionLoopPattern {
+struct LoopReduction {
+    ValueId phi;
+    ValueId initial;
+    ValueId term;
+    ValueId next;
+    BinaryOperation operation;
+    // A conditional integer update combines the term only where its
+    // condition selects the updated recurrence.
+    std::optional<ValueId> condition;
+    bool update_on_false{};
+    bool accumulator_first{};
+};
+
+struct VectorLoopPattern {
     CanonicalLoop loop;
     BlockId body;
     BlockId exit;
     ValueId index;
     ValueId initial_index;
     ValueId bound;
-    ValueId reduction;
-    ValueId initial_reduction;
-    ValueId term;
     ValueId index_next;
-    ValueId reduction_next;
-    BinaryOperation reduction_operation{BinaryOperation::Add};
+    hir::TypeId element_type;
+    std::optional<LoopReduction> reduction;
     std::vector<AffineLoopValue> affine_values;
     std::vector<VectorLoopStore> stores;
     std::vector<ValueId> load_bases;
-    // A conditional update, select(condition, reduction op term,
-    // reduction), with the arms exchanged when update_on_false, which
-    // combines the term only where it is selected.
-    std::optional<ValueId> condition;
-    bool update_on_false{};
 };
 
 std::vector<std::optional<BlockId>> value_definition_blocks(
@@ -27391,7 +27396,7 @@ bool vector_lane_compatible(const hir::Module& hir_module, hir::TypeId left,
             type_bits(hir_module, left) == type_bits(hir_module, right));
 }
 
-std::optional<ReductionLoopPattern> find_reduction_loop(
+std::optional<VectorLoopPattern> find_vector_loop(
     const ManagedFunction& function, const hir::Module& hir_module,
     const CanonicalLoop& loop) {
     if (loop.blocks.size() < 2 || loop.blocks.size() > 3 ||
@@ -27510,16 +27515,7 @@ std::optional<ReductionLoopPattern> find_reduction_loop(
         };
     if (!invariant_expression(condition.operands[1])) return std::nullopt;
 
-    struct ReductionCandidate {
-        ValueId phi;
-        ValueId initial;
-        ValueId term;
-        ValueId next;
-        BinaryOperation operation;
-        std::optional<ValueId> condition;
-        bool update_on_false{};
-    };
-    std::optional<ReductionCandidate> reduction;
+    std::optional<LoopReduction> reduction;
     std::vector<AffineLoopValue> affine_values;
     for (const auto id : header.values) {
         if (id == index_id) continue;
@@ -27583,32 +27579,21 @@ std::optional<ReductionLoopPattern> find_reduction_loop(
             continue;
         }
         if (reduction) return std::nullopt;
-        reduction = ReductionCandidate{
+        reduction = LoopReduction{
             id, *initial, *term, *carried, update.binary, update_condition,
-            update_on_false};
+            update_on_false, update.operands[0] == id};
     }
-    if (!reduction) return std::nullopt;
 
-    ReductionLoopPattern result{
+    VectorLoopPattern result{
         loop, body_id, exit_id, index_id, *initial_index,
-        condition.operands[1], reduction->phi, reduction->initial,
-        reduction->term, *index_next, reduction->next,
-        reduction->operation,
-        std::move(affine_values), {}, {}, reduction->condition,
-        reduction->update_on_false};
-
-    for (const auto& affine : result.affine_values) {
-        if (!vector_element_compatible(
-                hir_module, function.values[affine.phi.value].type,
-                function.values[result.reduction.value].type)) {
-            return std::nullopt;
-        }
-    }
+        condition.operands[1], *index_next, {},
+        reduction, std::move(affine_values), {}, {}};
+    if (reduction) result.element_type = function.values[reduction->phi.value].type;
 
     // Skipping several scalar iterations is legal only when every other phi
     // is invariant or is one of the affine recurrences advanced below.
     for (const auto id : header.values) {
-        if (id == result.index || id == result.reduction ||
+        if (id == result.index || (reduction && id == reduction->phi) ||
             std::any_of(result.affine_values.begin(),
                         result.affine_values.end(),
                         [&](const AffineLoopValue& affine) {
@@ -27629,7 +27614,7 @@ std::optional<ReductionLoopPattern> find_reduction_loop(
         const auto& store = function.values[id.value];
         if (store.kind != ValueKind::PointerStore) continue;
         if (store.is_volatile_access || store.operands.size() != 2 ||
-            !result.stores.empty()) {
+            store.access_offset.value_or(0) != 0 || !result.stores.empty()) {
             return std::nullopt;
         }
         const auto address_id = store.operands[0];
@@ -27637,16 +27622,28 @@ std::optional<ReductionLoopPattern> find_reduction_loop(
         if (address.kind != ValueKind::IndexedAddress ||
             address.operands.size() != 2 ||
             !is_vector_address_index(function, address.operands[1],
-                                     result.index) ||
-            loop_values.contains(address.operands[0].value) ||
-            !vector_element_compatible(
-                hir_module,
-                function.values[store.operands[1].value].type,
-                function.values[result.reduction.value].type)) {
+                                     result.index,
+                                     condition.binary == BinaryOperation::SignedLess) ||
+            loop_values.contains(address.operands[0].value)) {
             return std::nullopt;
         }
+        const auto element = function.values[store.operands[1].value].type;
+        if (!scalar_vector_element(hir_module, element) ||
+            (reduction && !vector_element_compatible(
+                hir_module, element, result.element_type))) {
+            return std::nullopt;
+        }
+        if (!reduction) result.element_type = element;
         result.stores.push_back(
             {id, address_id, address.operands[0], store.operands[1]});
+    }
+    if (!reduction && result.stores.empty()) return std::nullopt;
+    for (const auto& affine : result.affine_values) {
+        if (!vector_element_compatible(
+                hir_module, function.values[affine.phi.value].type,
+                result.element_type)) {
+            return std::nullopt;
+        }
     }
     return result;
 }
@@ -27683,7 +27680,7 @@ unsigned preferred_vector_bits(const Subtarget& subtarget,
 
 namespace {
 
-bool loop_invariant_value(const ReductionLoopPattern& pattern,
+bool loop_invariant_value(const VectorLoopPattern& pattern,
                           const std::vector<std::optional<BlockId>>& definitions,
                           const ManagedFunction& function, ValueId id) {
     return !definitions[id.value] ||
@@ -27697,12 +27694,12 @@ bool loop_invariant_value(const ReductionLoopPattern& pattern,
 // the bound keeps equality and unsigned order.
 bool narrowable_index_comparison(
     const ManagedFunction& function, const hir::Module& hir_module,
-    const ReductionLoopPattern& pattern,
+    const VectorLoopPattern& pattern,
     const std::vector<std::optional<BlockId>>& definitions,
     const ManagedValue& comparison) {
     const auto index_type = function.values[pattern.index.value].type;
     const auto element_bits = type_bits(
-        hir_module, function.values[pattern.reduction.value].type);
+        hir_module, pattern.element_type);
     if (comparison.kind != ValueKind::Binary ||
         comparison.operands.size() != 2 ||
         type_bits(hir_module, index_type) <= element_bits ||
@@ -27727,10 +27724,9 @@ bool narrowable_index_comparison(
 
 bool vectorizable_reduction_term(
     const ManagedFunction& function, const hir::Module& hir_module,
-    const ReductionLoopPattern& pattern,
+    const VectorLoopPattern& pattern,
     const std::vector<std::optional<BlockId>>& definitions,
     ValueId id, std::unordered_set<std::uint32_t>& required,
-    unsigned& arithmetic_operations,
     std::unordered_set<std::uint32_t>& narrowed);
 
 // Whether the boolean ID vectorizes into a lane mask: a comparison of
@@ -27738,10 +27734,9 @@ bool vectorizable_reduction_term(
 // or, or exclusive or of such masks.
 bool vectorizable_reduction_mask(
     const ManagedFunction& function, const hir::Module& hir_module,
-    const ReductionLoopPattern& pattern,
+    const VectorLoopPattern& pattern,
     const std::vector<std::optional<BlockId>>& definitions,
     ValueId id, std::unordered_set<std::uint32_t>& required,
-    unsigned& arithmetic_operations,
     std::unordered_set<std::uint32_t>& narrowed) {
     const auto& value = function.values[id.value];
     if (loop_invariant_value(pattern, definitions, function, id) ||
@@ -27749,18 +27744,15 @@ bool vectorizable_reduction_mask(
         return false;
     }
     if (!required.insert(id.value).second) return true;
-    ++arithmetic_operations;
     if (value.binary == BinaryOperation::BitAnd ||
         value.binary == BinaryOperation::BitOr ||
         value.binary == BinaryOperation::BitXor) {
         return vectorizable_reduction_mask(
                    function, hir_module, pattern, definitions,
-                   value.operands[0], required, arithmetic_operations,
-                   narrowed) &&
+                   value.operands[0], required, narrowed) &&
                vectorizable_reduction_mask(
                    function, hir_module, pattern, definitions,
-                   value.operands[1], required, arithmetic_operations,
-                   narrowed);
+                   value.operands[1], required, narrowed);
     }
     if (!comparison(value.binary)) return false;
     if (narrowable_index_comparison(function, hir_module, pattern,
@@ -27770,21 +27762,20 @@ bool vectorizable_reduction_mask(
     }
     return vectorizable_reduction_term(
                function, hir_module, pattern, definitions, value.operands[0],
-               required, arithmetic_operations, narrowed) &&
+               required, narrowed) &&
            vectorizable_reduction_term(
                function, hir_module, pattern, definitions, value.operands[1],
-               required, arithmetic_operations, narrowed);
+               required, narrowed);
 }
 
 bool vectorizable_reduction_term(
     const ManagedFunction& function, const hir::Module& hir_module,
-    const ReductionLoopPattern& pattern,
+    const VectorLoopPattern& pattern,
     const std::vector<std::optional<BlockId>>& definitions,
     ValueId id, std::unordered_set<std::uint32_t>& required,
-    unsigned& arithmetic_operations,
     std::unordered_set<std::uint32_t>& narrowed) {
     if (!required.insert(id.value).second) return true;
-    if (id == pattern.reduction) return false;
+    if (pattern.reduction && id == pattern.reduction->phi) return false;
     if (id == pattern.index ||
         std::any_of(pattern.affine_values.begin(),
                     pattern.affine_values.end(),
@@ -27793,18 +27784,17 @@ bool vectorizable_reduction_term(
                     })) {
         return vector_element_compatible(
             hir_module, function.values[id.value].type,
-            function.values[pattern.reduction.value].type);
+            pattern.element_type);
     }
     if (!definitions[id.value] ||
         !pattern.loop.blocks.contains(definitions[id.value]->value)) {
         return vector_lane_compatible(
             hir_module, function.values[id.value].type,
-            function.values[pattern.reduction.value].type);
+            pattern.element_type);
     }
     const auto& value = function.values[id.value];
-    if (!vector_lane_compatible(
-            hir_module, value.type,
-            function.values[pattern.reduction.value].type)) {
+    if (value.access_offset.value_or(0) != 0 ||
+        !vector_lane_compatible(hir_module, value.type, pattern.element_type)) {
         return false;
     }
     if (value.kind == ValueKind::ConstantInteger ||
@@ -27816,7 +27806,7 @@ bool vectorizable_reduction_term(
         value.operands.size() == 1) {
         return vectorizable_reduction_term(
             function, hir_module, pattern, definitions,
-            value.operands.front(), required, arithmetic_operations, narrowed);
+            value.operands.front(), required, narrowed);
     }
     const bool nonnegative = function.values[
         function.blocks[pattern.loop.header.value].terminator.value->value]
@@ -27847,7 +27837,7 @@ bool vectorizable_reduction_term(
     if (value.kind == ValueKind::Unary && value.operands.size() == 1) {
         return vectorizable_reduction_term(
             function, hir_module, pattern, definitions,
-            value.operands.front(), required, arithmetic_operations, narrowed);
+            value.operands.front(), required, narrowed);
     }
     if (value.kind == ValueKind::Cast && value.operands.size() == 1 &&
         (value.cast == CastOperation::Reinterpret ||
@@ -27856,21 +27846,18 @@ bool vectorizable_reduction_term(
          value.cast == CastOperation::SignExtend)) {
         return vectorizable_reduction_term(
             function, hir_module, pattern, definitions,
-            value.operands.front(), required, arithmetic_operations, narrowed);
+            value.operands.front(), required, narrowed);
     }
     if (value.kind == ValueKind::Select && value.operands.size() == 3) {
         return vectorizable_reduction_mask(
                    function, hir_module, pattern, definitions,
-                   value.operands[0], required, arithmetic_operations,
-                   narrowed) &&
+                   value.operands[0], required, narrowed) &&
                vectorizable_reduction_term(
                    function, hir_module, pattern, definitions,
-                   value.operands[1], required,
-                   arithmetic_operations, narrowed) &&
+                   value.operands[1], required, narrowed) &&
                vectorizable_reduction_term(
                    function, hir_module, pattern, definitions,
-                   value.operands[2], required,
-                   arithmetic_operations, narrowed);
+                   value.operands[2], required, narrowed);
     }
     if (value.kind != ValueKind::Binary || value.operands.size() != 2) {
         return false;
@@ -27887,36 +27874,41 @@ bool vectorizable_reduction_term(
         value.binary == BinaryOperation::ShiftRightLogical ||
         (floating && value.binary == BinaryOperation::SignedDivide);
     if (!supported) return false;
-    ++arithmetic_operations;
     return vectorizable_reduction_term(
                function, hir_module, pattern, definitions,
-               value.operands[0], required, arithmetic_operations, narrowed) &&
+               value.operands[0], required, narrowed) &&
            vectorizable_reduction_term(
                function, hir_module, pattern, definitions,
-               value.operands[1], required, arithmetic_operations, narrowed);
+               value.operands[1], required, narrowed);
 }
 
-// The longest packed form, in target instructions, of the operations a
-// vectorized loop body performs at VECTOR_BITS, or no value when the target
-// computes one of them a lane at a time. Operations the target does not
-// describe count one instruction.
-std::optional<std::size_t> packed_operation_length(
+struct PackedLoopCost {
+    std::size_t longest{1};
+    std::size_t scalar{};
+    std::size_t packed{};
+};
+
+// A lane-by-lane legalization is unsuitable for a packed loop.
+std::optional<PackedLoopCost> packed_loop_cost(
     const ManagedFunction& function, const hir::Module& hir_module,
-    const ReductionLoopPattern& pattern,
+    const VectorLoopPattern& pattern,
     const std::vector<std::optional<BlockId>>& definitions,
     const std::unordered_set<std::uint32_t>& required,
     const std::unordered_set<std::uint32_t>& narrowed,
-    unsigned vector_bits, const Subtarget& subtarget) {
-    std::size_t longest = 1;
+    unsigned vector_bits, const Subtarget& subtarget,
+    const CompilerOptions& options, bool ordered) {
+    PackedLoopCost cost;
     bool lanewise = false;
     const auto query = [&](CostedVectorOperation operation, hir::TypeId type,
                            bool uniform_shift = false) {
         const auto instructions = subtarget.vector_operation(
             {operation, type_bits(hir_module, type), vector_bits,
              floating_type(hir_module, type), uniform_shift});
-        if (!instructions) return;
-        if (instructions->empty()) lanewise = true;
-        longest = std::max(longest, instructions->size());
+        if (instructions && instructions->empty()) lanewise = true;
+        const auto length = instructions ? instructions->size() : 1U;
+        cost.longest = std::max(cost.longest, length);
+        cost.packed += length;
+        ++cost.scalar;
     };
     const auto binary_operation = [](BinaryOperation operation)
         -> std::optional<CostedVectorOperation> {
@@ -27939,18 +27931,30 @@ std::optional<std::size_t> packed_operation_length(
             return std::nullopt;
         }
     };
-    const auto reduction_type = function.values[pattern.reduction.value].type;
-    if (const auto operation = binary_operation(pattern.reduction_operation)) {
-        query(*operation, reduction_type);
+    const auto reduction_type = pattern.element_type;
+    if (pattern.reduction && !ordered) {
+        if (const auto operation = binary_operation(pattern.reduction->operation)) {
+            query(*operation, reduction_type);
+        }
+        if (pattern.reduction->condition) query(CostedVectorOperation::Select, reduction_type);
     }
-    if (pattern.condition) query(CostedVectorOperation::Select, reduction_type);
     for (const auto raw : required) {
         if (!definitions[raw] ||
             !pattern.loop.blocks.contains(definitions[raw]->value)) {
             continue;
         }
         const auto& value = function.values[raw];
-        if (value.kind == ValueKind::Select) {
+        if (ordered && (value.kind == ValueKind::PointerLoad ||
+                        value.kind == ValueKind::IndexedLoad)) {
+            const auto bytes = type_bits(hir_module, value.type) / 8;
+            const auto scalar = subtarget.memory_access_instructions(
+                options, {bytes, value.memory_alignment, false, false});
+            const auto packed = subtarget.memory_access_instructions(
+                options, {vector_bits / 8, value.memory_alignment, false, true});
+            if (!scalar || !packed) return std::nullopt;
+            cost.scalar += scalar;
+            cost.packed += packed;
+        } else if (value.kind == ValueKind::Select) {
             query(CostedVectorOperation::Select, value.type);
         } else if (value.kind == ValueKind::Unary &&
                    value.operands.size() == 1) {
@@ -27979,26 +27983,39 @@ std::optional<std::size_t> packed_operation_length(
         }
     }
     if (lanewise) return std::nullopt;
-    return longest;
+    if (ordered) {
+        const auto element_bits = type_bits(hir_module, reduction_type);
+        const auto extraction = subtarget.vector_operation({
+            CostedVectorOperation::ExtractOrdered, element_bits, vector_bits, true, false,
+            options.machine_combine && pattern.reduction->accumulator_first});
+        if (!extraction || extraction->empty()) return std::nullopt;
+        // The ordered add chain is identical on both paths. Require a
+        // saving over an unrolled scalar body even before loop control.
+        if (cost.packed + extraction->size() >=
+            cost.scalar * (vector_bits / element_bits)) return std::nullopt;
+    }
+    return cost;
 }
 
 bool vectorize_reduction_loop(
     ManagedFunction& function, hir::Module& hir_module,
-    const ReductionLoopPattern& pattern,
+    const VectorLoopPattern& pattern,
     const std::vector<std::optional<BlockId>>& definitions,
     const std::unordered_set<std::uint32_t>& required,
     const std::unordered_set<std::uint32_t>& narrowed,
     unsigned vector_bits,
     std::size_t packed_length, UInt128 trip_limit,
-    const CompilerOptions& options) {
+    const Subtarget& subtarget, const CompilerOptions& options) {
     const auto scalar_type =
-        function.values[pattern.reduction.value].type;
+        pattern.element_type;
     const auto element_bits = type_bits(hir_module, scalar_type);
     if (element_bits == 0 || vector_bits % element_bits != 0) return false;
     const auto lanes = vector_bits / element_bits;
     if (lanes < 2) return false;
     const bool floating = floating_type(hir_module, scalar_type);
-    const bool reassociate = !floating || floating_reassociation(options);
+    const auto* reduction = pattern.reduction ? &*pattern.reduction : nullptr;
+    const bool reassociate = reduction && (!floating || floating_reassociation(options));
+    const bool ordered = reduction && !reassociate;
     std::unordered_map<std::uint32_t, unsigned> select_depths;
     std::function<unsigned(ValueId)> select_depth = [&](ValueId id) {
         if (id.value >= function.values.size()) return 0U;
@@ -28021,10 +28038,10 @@ bool vectorize_reduction_loop(
         return result;
     };
     // A conditional update selects once more, after its condition.
-    const auto conditional_depth = pattern.condition
-        ? std::max(select_depth(pattern.term),
-                   select_depth(*pattern.condition)) + 1U
-        : select_depth(pattern.term);
+    const auto conditional_depth = !reduction ? 0U : reduction->condition
+        ? std::max(select_depth(reduction->term),
+                   select_depth(*reduction->condition)) + 1U
+        : select_depth(reduction->term);
     // Independent accumulators hide packed-add latency and let targets issue
     // several loads per cycle. The model-defined vector-interleave budget can
     // permit four streams for store loops too. A packed operation that the
@@ -28039,7 +28056,7 @@ bool vectorize_reduction_loop(
     const unsigned memory_interleave = packed_length > 4
         ? std::min(options.vector_interleave, 2U)
         : options.vector_interleave;
-    unsigned interleave = reassociate
+    unsigned interleave = !ordered
         ? (conditional_depth >= 2U
                ? 1U
                : conditional_depth != 0U
@@ -28058,7 +28075,7 @@ bool vectorize_reduction_loop(
     if (!std::has_single_bit(vector_step)) return false;
     const auto vector_type = hir_module.vector_of(scalar_type, lanes);
     const auto vector_type_for = [&](hir::TypeId element) {
-        return hir_module.vector_of(element, lanes);
+        return hir_module.vector_of(reduction ? element : hir_module.unqualified(element), lanes);
     };
     const auto bool_type =
         function.values[function.blocks[pattern.loop.header.value]
@@ -28079,6 +28096,14 @@ bool vectorize_reduction_loop(
     const BlockId vector_exit_id{vector_header_id.value + 2U};
     const auto vector_entry_id = needs_alias_guard
         ? alias_guard_id : pattern.loop.preheader;
+    const auto address_cost = subtarget.target().cost_model.indexed_address;
+    // Where a packed access cannot use the scalar index directly, advance
+    // a pointer by the group width and let it share the memory instruction's
+    // writeback. The rounded limit is already available to the scalar tail.
+    const bool pointer_induction = (ordered || !reduction) && options.ivopts &&
+        !required.contains(pattern.index.value) && narrowed.empty() &&
+        pattern.affine_values.empty() && address_cost &&
+        address_cost(subtarget, element_bits / 8, vector_bits / 8) != 0;
     ManagedBlock alias_guard;
     if (needs_alias_guard) {
         alias_guard.id = alias_guard_id;
@@ -28385,7 +28410,7 @@ bool vectorize_reduction_loop(
         identity.type = scalar_type;
         identity.kind = floating ? ValueKind::ConstantFloating
                                  : ValueKind::ConstantInteger;
-        if (pattern.reduction_operation == BinaryOperation::BitAnd) {
+        if (reduction->operation == BinaryOperation::BitAnd) {
             const auto all_bits = mask_to(
                 bit_not(UInt128{}), element_bits);
             identity.integer = all_bits.low;
@@ -28520,7 +28545,7 @@ bool vectorize_reduction_loop(
     vector_index_phi.type = index_type;
     vector_index_phi.kind = ValueKind::Phi;
     vector_index_phi.incoming = {
-        {vector_entry_id, pattern.initial_index},
+        {vector_entry_id, pointer_induction ? vector_limit : pattern.initial_index},
         {vector_body_id, ValueId{}}};
     const auto vector_index =
         append_value(vector_header.values, std::move(vector_index_phi));
@@ -28546,14 +28571,14 @@ bool vectorize_reduction_loop(
     }
     std::vector<ValueId> carriers;
     carriers.reserve(interleave);
-    for (unsigned group = 0; group < interleave; ++group) {
+    for (unsigned group = 0; reduction && group < interleave; ++group) {
         ManagedValue carrier_phi;
         carrier_phi.location = vector_header.location;
         carrier_phi.type = reassociate ? vector_type : scalar_type;
         carrier_phi.kind = ValueKind::Phi;
         carrier_phi.incoming = {
             {vector_entry_id,
-             reassociate ? vector_identity : pattern.initial_reduction},
+             reassociate ? vector_identity : reduction->initial},
             {vector_body_id, ValueId{}}};
         carriers.push_back(
             append_value(vector_header.values, std::move(carrier_phi)));
@@ -28574,8 +28599,10 @@ bool vectorize_reduction_loop(
     vector_condition.location = vector_header.location;
     vector_condition.type = bool_type;
     vector_condition.kind = ValueKind::Binary;
-    vector_condition.binary = BinaryOperation::UnsignedLess;
-    vector_condition.operands = {vector_index, vector_limit};
+    vector_condition.binary = pointer_induction ? BinaryOperation::NotEqual
+                                                 : BinaryOperation::UnsignedLess;
+    vector_condition.operands = {vector_index, pointer_induction
+        ? pattern.initial_index : vector_limit};
     const auto vector_condition_id =
         append_value(vector_header.values, std::move(vector_condition));
 
@@ -28667,6 +28694,45 @@ bool vectorize_reduction_loop(
         offset.binary = BinaryOperation::Add;
         offset.operands = {extended->second,
                            add_integer_constant(offset.type, active_group * lanes)};
+        return append_value(vector_body.values, std::move(offset));
+    };
+    struct PackedPointer {
+        ValueId base;
+        hir::TypeId type;
+        ValueId phi;
+    };
+    std::vector<PackedPointer> pointers;
+    const auto pointer_address = [&](ValueId base, hir::TypeId access_type) {
+        const auto space = hir_module.type(function.values[base.value].type).address_space;
+        const auto type = hir_module.pointer_to(access_type, space);
+        auto at = std::find_if(pointers.begin(), pointers.end(), [&](const PackedPointer& pointer) {
+            return pointer.base == base && pointer.type == type;
+        });
+        if (at == pointers.end()) {
+            ManagedValue cast;
+            cast.location = vector_header.location;
+            cast.type = type;
+            cast.kind = ValueKind::Cast;
+            cast.cast = CastOperation::Reinterpret;
+            cast.operands = {base};
+            const auto initial = append_value(preheader_values, std::move(cast));
+            ManagedValue pointer;
+            pointer.location = vector_header.location;
+            pointer.type = type;
+            pointer.kind = ValueKind::Phi;
+            pointer.incoming = {{vector_entry_id, initial}, {vector_body_id, ValueId{}}};
+            const auto phi = append_value(vector_header.values, std::move(pointer));
+            // The header's phis precede its first ordinary value.
+            std::iter_swap(std::prev(vector_header.values.end()),
+                           std::prev(vector_header.values.end(), 2));
+            at = pointers.insert(pointers.end(), {base, type, phi});
+        }
+        if (active_group == 0) return at->phi;
+        ManagedValue offset;
+        offset.location = vector_body.location;
+        offset.type = type;
+        offset.kind = ValueKind::IndexedAddress;
+        offset.operands = {at->phi, add_integer_constant(index_type, active_group)};
         return append_value(vector_body.values, std::move(offset));
     };
     std::unordered_map<std::uint32_t, ValueId> active_affine_values;
@@ -28767,6 +28833,14 @@ bool vectorize_reduction_loop(
             return found->second;
         }
         const auto source = function.values[id.value];
+        if (!reduction && source.kind == ValueKind::Cast &&
+            source.cast == CastOperation::Reinterpret &&
+            unqualified_representation_compatible(
+                hir_module, source.type, function.values[source.operands.front().value].type)) {
+            const auto result = vectorize_value(source.operands.front());
+            vector_values.emplace(id.value, result);
+            return result;
+        }
         if (!definitions[id.value] ||
             !pattern.loop.blocks.contains(definitions[id.value]->value) ||
             source.kind == ValueKind::ConstantInteger ||
@@ -28786,15 +28860,15 @@ bool vectorize_reduction_loop(
                 ? function.values[source.operands.front().value].operands
                 : source.operands;
             const auto base = operands.front();
-            const auto index = vector_address_index(operands[1]);
             ManagedValue load;
             load.location = source.location;
             load.inline_site = source.inline_site;
             load.type = vector_type_for(source.type);
-            load.kind = ValueKind::IndexedLoad;
+            load.kind = pointer_induction ? ValueKind::PointerLoad : ValueKind::IndexedLoad;
             load.is_volatile_access = false;
             load.memory_alignment = source.memory_alignment;
-            load.operands = {base, index};
+            load.operands = pointer_induction ? std::vector{pointer_address(base, load.type)}
+                : std::vector{base, vector_address_index(operands[1])};
             const auto result = append_effectful(std::move(load));
             vector_values.emplace(id.value, result);
             return result;
@@ -28890,7 +28964,7 @@ bool vectorize_reduction_loop(
                 vector_values.emplace(id.value, result);
                 return result;
             }
-            if (signed_operation && integer_type(hir_module, element_type) &&
+            if (reduction && signed_operation && integer_type(hir_module, element_type) &&
                 bits >= 8 && bits <= 64) {
                 const auto bias = comparison_bias(element_type);
                 const auto append_biased = [&](std::size_t position) {
@@ -29030,65 +29104,65 @@ bool vectorize_reduction_loop(
             active_affine_values.emplace(
                 affine.source.phi.value, active);
         }
-        auto vector_term = vectorize_value(pattern.term);
-        auto update_operation = pattern.reduction_operation;
-        if (pattern.condition) {
-            const auto lane_mask = vectorize_value(*pattern.condition);
-            const auto& step = function.values[pattern.term.value];
-            if (!pattern.update_on_false &&
-                update_operation == BinaryOperation::Add &&
-                step.kind == ValueKind::ConstantInteger &&
-                step.integer == 1 && step.integer_high == 0) {
-                // A selected lane's mask is all ones, -1, so a count
-                // subtracts the mask.
-                ManagedValue lanes_selected;
-                lanes_selected.location =
-                    function.values[pattern.reduction_next.value].location;
-                lanes_selected.type = vector_type;
-                lanes_selected.kind = ValueKind::Cast;
-                lanes_selected.cast = CastOperation::Reinterpret;
-                lanes_selected.operands = {lane_mask};
-                vector_term = append_value(vector_body.values,
-                                           std::move(lanes_selected));
-                update_operation = BinaryOperation::Subtract;
-            } else {
-                // Where the update is not selected, combine the identity.
-                ManagedValue selected;
-                selected.location =
-                    function.values[pattern.reduction_next.value].location;
-                selected.type = vector_type;
-                selected.kind = ValueKind::Select;
-                selected.operands = {
-                    lane_mask,
-                    pattern.update_on_false ? vector_identity : vector_term,
-                    pattern.update_on_false ? vector_term : vector_identity};
-                vector_term =
-                    append_value(vector_body.values, std::move(selected));
+        if (reduction) {
+            auto vector_term = vectorize_value(reduction->term);
+            auto update_operation = reduction->operation;
+            if (reduction->condition) {
+                const auto lane_mask = vectorize_value(*reduction->condition);
+                const auto& step = function.values[reduction->term.value];
+                if (!reduction->update_on_false &&
+                    update_operation == BinaryOperation::Add &&
+                    step.kind == ValueKind::ConstantInteger &&
+                    step.integer == 1 && step.integer_high == 0) {
+                    // A selected lane's mask is all ones, -1, so a count
+                    // subtracts the mask.
+                    ManagedValue lanes_selected;
+                    lanes_selected.location =
+                        function.values[reduction->next.value].location;
+                    lanes_selected.type = vector_type;
+                    lanes_selected.kind = ValueKind::Cast;
+                    lanes_selected.cast = CastOperation::Reinterpret;
+                    lanes_selected.operands = {lane_mask};
+                    vector_term = append_value(vector_body.values,
+                                               std::move(lanes_selected));
+                    update_operation = BinaryOperation::Subtract;
+                } else {
+                    // Where the update is not selected, combine the identity.
+                    ManagedValue selected;
+                    selected.location =
+                        function.values[reduction->next.value].location;
+                    selected.type = vector_type;
+                    selected.kind = ValueKind::Select;
+                    selected.operands = {
+                        lane_mask,
+                        reduction->update_on_false ? vector_identity : vector_term,
+                        reduction->update_on_false ? vector_term : vector_identity};
+                    vector_term =
+                        append_value(vector_body.values, std::move(selected));
+                }
             }
-        }
-        if (reassociate) {
-            ManagedValue update;
-            update.location =
-                function.values[pattern.reduction_next.value].location;
-            update.type = vector_type;
-            update.kind = ValueKind::Binary;
-            update.binary = update_operation;
-            update.operands = {carriers[group], vector_term};
-            carrier_next.push_back(
-                append_value(vector_body.values, std::move(update)));
-        } else {
-            vector_terms.push_back(vector_term);
+            if (reassociate) {
+                ManagedValue update;
+                update.location =
+                    function.values[reduction->next.value].location;
+                update.type = vector_type;
+                update.kind = ValueKind::Binary;
+                update.binary = update_operation;
+                update.operands = {carriers[group], vector_term};
+                carrier_next.push_back(
+                    append_value(vector_body.values, std::move(update)));
+            } else {
+                vector_terms.push_back(vector_term);
+            }
         }
         for (const auto& store : pattern.stores) {
             const auto stored = vectorize_value(store.value);
-            auto address = function.values[store.address.value];
-            address.id = {};
-            address.effect_input.reset();
-            address.effect_output.reset();
-            address.operands = {store.base,
-                                vector_address_index(address.operands[1])};
-            const auto address_id = append_value(
-                vector_body.values, std::move(address));
+            const auto address_id = [&] {
+                if (pointer_induction) return pointer_address(store.base, function.values[stored.value].type);
+                auto address = function.values[store.address.value];
+                address.operands = {store.base, vector_address_index(address.operands[1])};
+                return append_value(vector_body.values, std::move(address));
+            }();
             auto vector_store = function.values[store.store.value];
             vector_store.id = {};
             vector_store.effect_input.reset();
@@ -29097,11 +29171,11 @@ bool vectorize_reduction_loop(
             (void)append_effectful(std::move(vector_store));
         }
     }
-    if (!reassociate) {
+    if (ordered) {
         auto next = carriers.front();
         for (unsigned lane = 0; lane < lanes; ++lane) {
             ManagedValue extract;
-            extract.location = function.values[pattern.term.value].location;
+            extract.location = function.values[reduction->term.value].location;
             extract.type = scalar_type;
             extract.kind = ValueKind::ExtractElement;
             extract.operands = {
@@ -29110,11 +29184,12 @@ bool vectorize_reduction_loop(
                 append_value(vector_body.values, std::move(extract));
             ManagedValue update;
             update.location =
-                function.values[pattern.reduction_next.value].location;
+                function.values[reduction->next.value].location;
             update.type = scalar_type;
             update.kind = ValueKind::Binary;
             update.binary = BinaryOperation::Add;
-            update.operands = {next, element};
+            update.operands = reduction->accumulator_first
+                ? std::vector{next, element} : std::vector{element, next};
             next =
                 append_value(vector_body.values, std::move(update));
         }
@@ -29137,12 +29212,21 @@ bool vectorize_reduction_loop(
         function.values[affine.carrier.value].incoming[1].value =
             affine.next;
     }
+    for (const auto& pointer : pointers) {
+        ManagedValue advance;
+        advance.location = vector_body.location;
+        advance.type = pointer.type;
+        advance.kind = ValueKind::IndexedAddress;
+        advance.operands = {pointer.phi, add_integer_constant(index_type, interleave)};
+        const auto next = append_value(vector_body.values, std::move(advance));
+        function.values[pointer.phi.value].incoming[1].value = next;
+    }
     ManagedValue vector_index_next;
     vector_index_next.location =
         function.values[pattern.index_next.value].location;
     vector_index_next.type = index_type;
     vector_index_next.kind = ValueKind::Binary;
-    vector_index_next.binary = BinaryOperation::Add;
+    vector_index_next.binary = pointer_induction ? BinaryOperation::Subtract : BinaryOperation::Add;
     vector_index_next.operands = {vector_index, vector_step_constant};
     const auto vector_index_next_id =
         append_value(vector_body.values, std::move(vector_index_next));
@@ -29170,12 +29254,12 @@ bool vectorize_reduction_loop(
         function.values[narrow_lane_index->value].incoming[1].value =
             append_value(vector_body.values, std::move(next));
     }
-    for (unsigned group = 0; group < interleave; ++group) {
+    for (unsigned group = 0; reduction && group < interleave; ++group) {
         function.values[carriers[group].value].incoming[1].value =
             carrier_next[group];
     }
 
-    ValueId scalar_reduction = carriers.front();
+    ValueId scalar_reduction = reduction ? carriers.front() : ValueId{};
     if (reassociate) {
         auto combined_carrier = carriers.front();
         for (unsigned group = 1; group < interleave; ++group) {
@@ -29183,13 +29267,13 @@ bool vectorize_reduction_loop(
             combine_vectors.location = vector_exit.location;
             combine_vectors.type = vector_type;
             combine_vectors.kind = ValueKind::Binary;
-            combine_vectors.binary = pattern.reduction_operation;
+            combine_vectors.binary = reduction->operation;
             combine_vectors.operands = {
                 combined_carrier, carriers[group]};
             combined_carrier = append_value(
                 vector_exit.values, std::move(combine_vectors));
         }
-        scalar_reduction = pattern.initial_reduction;
+        scalar_reduction = reduction->initial;
         for (unsigned lane = 0; lane < lanes; ++lane) {
             ManagedValue extract;
             extract.location = vector_exit.location;
@@ -29202,7 +29286,7 @@ bool vectorize_reduction_loop(
             combine.location = vector_exit.location;
             combine.type = scalar_type;
             combine.kind = ValueKind::Binary;
-            combine.binary = pattern.reduction_operation;
+            combine.binary = reduction->operation;
             combine.operands = {scalar_reduction, element};
             scalar_reduction =
                 append_value(vector_exit.values, std::move(combine));
@@ -29277,10 +29361,10 @@ bool vectorize_reduction_loop(
         if (id == pattern.index) {
             // Reuse the rounded bound for an address-only index. A packed
             // computation using the index keeps the original tail edge.
-            vector_initial = !needs_alias_guard && narrowed.empty() &&
-                    !required.contains(pattern.index.value)
+            vector_initial = pointer_induction ||
+                (!needs_alias_guard && narrowed.empty() && !required.contains(pattern.index.value))
                 ? vector_limit : vector_index;
-        } else if (id == pattern.reduction) {
+        } else if (pattern.reduction && id == pattern.reduction->phi) {
             vector_initial = scalar_reduction;
         } else if (const auto found =
                        scalar_affine_values.find(id.value);
@@ -29315,8 +29399,8 @@ bool vectorize_reduction_loop(
     }
     copy_debug_bindings(function, pattern.loop.header, vector_header, 0,
         [&](ValueId id) -> std::optional<ValueId> {
-            if (id == pattern.index) return vector_index;
-            if (id == pattern.reduction && !reassociate) return carriers.front();
+            if (id == pattern.index && !pointer_induction) return vector_index;
+            if (ordered && id == reduction->phi) return carriers.front();
             if (const auto found = scalar_clones.find(id.value); found != scalar_clones.end())
                 return found->second;
             if (definitions[id.value] && !pattern.loop.blocks.contains(definitions[id.value]->value))
@@ -29770,18 +29854,106 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
     return changed;
 }
 
+// Narrow the select tree produced by integer promotion before packing a
+// byte or halfword store. An extension may be discarded from the stored
+// bits. Comparisons may discard it only if both operands use the same
+// extension, so they still compare in the original order.
+bool narrow_promoted_store(ManagedFunction& function, const hir::Module& module,
+                           const VectorLoopPattern& pattern) {
+    const auto& store = pattern.stores.front();
+    const auto root = function.values[store.value.value];
+    if (root.kind != ValueKind::Cast || root.cast != CastOperation::Truncate ||
+        !integer_type(module, root.type) || type_bits(module, root.type) >= 32 ||
+        function.values[root.operands.front().value].kind != ValueKind::Select) {
+        return false;
+    }
+    const auto bits = type_bits(module, root.type);
+    struct NarrowValue {
+        ValueId id;
+        std::optional<CastOperation> extension;
+    };
+    std::unordered_map<std::uint32_t, NarrowValue> known;
+    std::vector<ValueId> copies;
+    const auto append = [&](ManagedValue value) {
+        value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+        copies.push_back(value.id);
+        function.values.push_back(std::move(value));
+        return copies.back();
+    };
+    const std::function<std::optional<NarrowValue>(ValueId)> narrow =
+        [&](ValueId id) -> std::optional<NarrowValue> {
+            if (const auto at = known.find(id.value); at != known.end()) return at->second;
+            auto value = function.values[id.value];
+            NarrowValue result;
+            if (value.kind == ValueKind::Cast &&
+                (value.cast == CastOperation::SignExtend || value.cast == CastOperation::ZeroExtend) &&
+                integer_type(module, function.values[value.operands.front().value].type) &&
+                type_bits(module, function.values[value.operands.front().value].type) == bits) {
+                const auto input = value.operands.front();
+                if (function.values[input.value].type == root.type) {
+                    result = {input, value.cast};
+                } else {
+                    const auto extension = value.cast;
+                    value.cast = CastOperation::Reinterpret;
+                    value.type = root.type;
+                    result = {append(std::move(value)), extension};
+                }
+            } else if (value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret &&
+                       type_bits(module, value.type) ==
+                           type_bits(module, function.values[value.operands.front().value].type)) {
+                return narrow(value.operands.front());
+            } else if (value.kind == ValueKind::Select) {
+                auto compare = function.values[value.operands[0].value];
+                if (compare.kind != ValueKind::Binary || !comparison(compare.binary) ||
+                    !integer_type(module, function.values[compare.operands[0].value].type)) {
+                    return std::nullopt;
+                }
+                const auto left = narrow(compare.operands[0]);
+                const auto right = narrow(compare.operands[1]);
+                const auto truth = narrow(value.operands[1]);
+                const auto falsity = narrow(value.operands[2]);
+                if (!left || !right || !truth || !falsity ||
+                    !left->extension || left->extension != right->extension) {
+                    return std::nullopt;
+                }
+                if (left->extension == CastOperation::ZeroExtend) {
+                    switch (compare.binary) {
+                    case BinaryOperation::SignedLess: compare.binary = BinaryOperation::UnsignedLess; break;
+                    case BinaryOperation::SignedLessEqual: compare.binary = BinaryOperation::UnsignedLessEqual; break;
+                    case BinaryOperation::SignedGreater: compare.binary = BinaryOperation::UnsignedGreater; break;
+                    case BinaryOperation::SignedGreaterEqual: compare.binary = BinaryOperation::UnsignedGreaterEqual; break;
+                    default: break;
+                    }
+                }
+                compare.operands = {left->id, right->id};
+                value.type = root.type;
+                value.operands = {append(std::move(compare)), truth->id, falsity->id};
+                result = {append(std::move(value)), truth->extension == falsity->extension
+                                                       ? truth->extension : std::nullopt};
+            } else {
+                return std::nullopt;
+            }
+            known.emplace(id.value, result);
+            return result;
+        };
+    const auto value = narrow(root.operands.front());
+    if (!value) return false;
+    auto& body = function.blocks[pattern.body.value].values;
+    body.insert(std::find(body.begin(), body.end(), store.store), copies.begin(), copies.end());
+    function.values[store.store.value].operands[1] = value->id;
+    return true;
+}
+
 // A reduction loop the vectorizer accepts, with what vectorizing it needs.
 struct ReductionVectorPlan {
-    ReductionLoopPattern pattern;
+    VectorLoopPattern pattern;
     std::unordered_set<std::uint32_t> required;
     std::unordered_set<std::uint32_t> narrowed;
     unsigned width{};
     std::size_t packed_length{};
     UInt128 trip_limit;
-    [[nodiscard]] unsigned lanes(const ManagedFunction& function,
-                                 const hir::Module& hir_module) const {
-        return width / type_bits(hir_module,
-                                 function.values[pattern.reduction.value].type);
+    [[nodiscard]] unsigned lanes(const hir::Module& hir_module) const {
+        return width / type_bits(hir_module, pattern.element_type);
     }
 };
 
@@ -29789,32 +29961,49 @@ std::optional<ReductionVectorPlan> plan_reduction_vectorization(
     const ManagedFunction& function, const hir::Module& hir_module,
     const Subtarget& subtarget, const CompilerOptions& options,
     const std::vector<std::optional<BlockId>>& definitions,
-    const CanonicalLoop& loop) {
-    auto pattern = find_reduction_loop(function, hir_module, loop);
+    std::optional<VectorLoopPattern> pattern) {
     if (!pattern) return std::nullopt;
-    const auto scalar_type =
-        function.values[pattern->reduction.value].type;
+    const auto scalar_type = pattern->element_type;
     const bool floating = floating_type(hir_module, scalar_type);
-    unsigned arithmetic_operations{};
     std::unordered_set<std::uint32_t> required;
     std::unordered_set<std::uint32_t> narrowed;
-    bool term_vectorizable = vectorizable_reduction_term(
-            function, hir_module, *pattern, definitions,
-            pattern->term, required, arithmetic_operations, narrowed) &&
-        (!pattern->condition ||
-         vectorizable_reduction_mask(
-             function, hir_module, *pattern, definitions,
-             *pattern->condition, required, arithmetic_operations,
-             narrowed));
+    const auto* reduction = pattern->reduction ? &*pattern->reduction : nullptr;
+    const bool ordered = reduction && floating && !floating_reassociation(options);
+    bool term_vectorizable = !reduction ||
+        (vectorizable_reduction_term(function, hir_module, *pattern, definitions,
+                                     reduction->term, required, narrowed) &&
+         (!reduction->condition ||
+          vectorizable_reduction_mask(function, hir_module, *pattern, definitions,
+                                      *reduction->condition, required, narrowed)));
     for (const auto& store : pattern->stores) {
         required.insert(store.store.value);
         required.insert(store.address.value);
         term_vectorizable = term_vectorizable &&
             vectorizable_reduction_term(
                 function, hir_module, *pattern, definitions,
-                store.value, required, arithmetic_operations, narrowed);
+                store.value, required, narrowed);
     }
     if (!term_vectorizable) return std::nullopt;
+    if (!reduction && std::none_of(required.begin(), required.end(),
+            [&](std::uint32_t id) {
+                return definitions[id] && pattern->loop.blocks.contains(definitions[id]->value) &&
+                       function.values[id].kind == ValueKind::Select;
+            })) {
+        return std::nullopt;
+    }
+    if ((ordered || !reduction) && std::any_of(required.begin(), required.end(),
+            [&](std::uint32_t id) {
+                return definitions[id] && pattern->loop.blocks.contains(definitions[id]->value) &&
+                    traps_where_speculated(function.values[id], function, hir_module,
+                                           options.floating_environment);
+            })) {
+        return std::nullopt;
+    }
+    if (ordered && traps_where_speculated(function.values[reduction->next.value],
+                                          function, hir_module,
+                                          options.floating_environment)) {
+        return std::nullopt;
+    }
     pattern->load_bases.clear();
     for (const auto id :
          function.blocks[pattern->body.value].values) {
@@ -29865,13 +30054,6 @@ std::optional<ReductionVectorPlan> plan_reduction_vectorization(
             return std::nullopt;
         }
     }
-    // Strict floating reductions preserve scalar addition order. The
-    // vectorized expression must contain enough arithmetic to amortize
-    // lane extraction and those ordered additions.
-    if (floating && !floating_reassociation(options) &&
-        arithmetic_operations < 2) {
-        return std::nullopt;
-    }
     const auto element_bits = type_bits(hir_module, scalar_type);
     const auto width =
         preferred_vector_bits(subtarget, options, floating, element_bits);
@@ -29884,12 +30066,12 @@ std::optional<ReductionVectorPlan> plan_reduction_vectorization(
                          bound_bits - known_leading_zeros(function, hir_module, pattern->bound)));
     if (trip_limit < UInt128{width / element_bits}) return std::nullopt;
     // Lanes computed one at a time cost more than the scalar loop.
-    const auto packed_length = packed_operation_length(
+    const auto cost = packed_loop_cost(
         function, hir_module, *pattern, definitions, required, narrowed,
-        width, subtarget);
-    if (!packed_length) return std::nullopt;
+        width, subtarget, options, ordered);
+    if (!cost) return std::nullopt;
     return ReductionVectorPlan{std::move(*pattern), std::move(required),
-                               std::move(narrowed), width, *packed_length, trip_limit};
+                               std::move(narrowed), width, cost->longest, trip_limit};
 }
 
 void vectorize_reduction_loops(ManagedFunction& function,
@@ -29897,15 +30079,32 @@ void vectorize_reduction_loops(ManagedFunction& function,
                                const Subtarget& subtarget,
                                const CompilerOptions& options,
                                std::span<const CanonicalLoop> loops) {
-    if (options.optimize_for != OptimizationGoal::Speed) return;
-    const auto definitions = value_definition_blocks(function);
-    for (const auto& loop : loops) {
+    if (options.optimize_for != OptimizationGoal::Speed ||
+        subtarget.target().native_vector_widths.empty()) return;
+    auto definitions = value_definition_blocks(function);
+    const auto vectorize = [&](ManagedFunction& candidate,
+                               const std::vector<std::optional<BlockId>>& defs,
+                               std::optional<VectorLoopPattern> shape) {
         const auto plan = plan_reduction_vectorization(
-            function, hir_module, subtarget, options, definitions, loop);
-        if (!plan) continue;
-        (void)vectorize_reduction_loop(
-            function, hir_module, plan->pattern, definitions, plan->required,
-            plan->narrowed, plan->width, plan->packed_length, plan->trip_limit, options);
+            candidate, hir_module, subtarget, options, defs, std::move(shape));
+        return plan && vectorize_reduction_loop(
+            candidate, hir_module, plan->pattern, defs, plan->required,
+            plan->narrowed, plan->width, plan->packed_length, plan->trip_limit, subtarget, options);
+    };
+    for (const auto& loop : loops) {
+        auto shape = find_vector_loop(function, hir_module, loop);
+        if (!shape) continue;
+        if (!shape->reduction && type_bits(hir_module, shape->element_type) < 32) {
+            auto trial = function;
+            if (narrow_promoted_store(trial, hir_module, *shape) &&
+                vectorize(trial, value_definition_blocks(trial),
+                          find_vector_loop(trial, hir_module, loop))) {
+                function = std::move(trial);
+                definitions = value_definition_blocks(function);
+                continue;
+            }
+        }
+        (void)vectorize(function, definitions, std::move(shape));
     }
 }
 
@@ -29975,10 +30174,11 @@ bool if_convert_vectorizable_loops(ManagedFunction& function,
                 if (converted == trial_forest.canonical_loops().end()) break;
                 const auto plan = plan_reduction_vectorization(
                     trial, hir_module, subtarget, options,
-                    value_definition_blocks(trial), *converted);
+                    value_definition_blocks(trial),
+                    find_vector_loop(trial, hir_module, *converted));
                 if (!plan) break;
                 // A wider reduction has fewer lanes to share the arms.
-                if (const auto planned = plan->lanes(trial, hir_module);
+                if (const auto planned = plan->lanes(hir_module);
                     planned < lanes) {
                     lanes = planned;
                     continue;

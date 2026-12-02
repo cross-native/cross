@@ -13386,6 +13386,246 @@ instruction "st1/lane_d" {
 
 # Minima and maxima across the lanes of a vector and of pairs of lanes.
 
+instruction "smin/v8b" {
+    architecture = "aarch64";
+    mnemonic = "smin";
+    operands = ["rd:v8b", "rn:v8b", "rm:v8b"];
+    encoding = "0 0 0 01110 00 1 rm:5 01101 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "smin/v16b" {
+    architecture = "aarch64";
+    mnemonic = "smin";
+    operands = ["rd:v16b", "rn:v16b", "rm:v16b"];
+    encoding = "0 1 0 01110 00 1 rm:5 01101 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "smin/v4h" {
+    architecture = "aarch64";
+    mnemonic = "smin";
+    operands = ["rd:v4h", "rn:v4h", "rm:v4h"];
+    encoding = "0 0 0 01110 01 1 rm:5 01101 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "smin/v8h" {
+    architecture = "aarch64";
+    mnemonic = "smin";
+    operands = ["rd:v8h", "rn:v8h", "rm:v8h"];
+    encoding = "0 1 0 01110 01 1 rm:5 01101 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "smin/v2s" {
+    architecture = "aarch64";
+    mnemonic = "smin";
+    operands = ["rd:v2s", "rn:v2s", "rm:v2s"];
+    encoding = "0 0 0 01110 10 1 rm:5 01101 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "smin/v4s" {
+    architecture = "aarch64";
+    mnemonic = "smin";
+    operands = ["rd:v4s", "rn:v4s", "rm:v4s"];
+    encoding = "0 1 0 01110 10 1 rm:5 01101 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "smax/v8b" {
+    architecture = "aarch64";
+    mnemonic = "smax";
+    operands = ["rd:v8b", "rn:v8b", "rm:v8b"];
+    encoding = "0 0 0 01110 00 1 rm:5 01100 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "smax/v16b" {
+    architecture = "aarch64";
+    mnemonic = "smax";
+    operands = ["rd:v16b", "rn:v16b", "rm:v16b"];
+    encoding = "0 1 0 01110 00 1 rm:5 01100 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "smax/v4h" {
+    architecture = "aarch64";
+    mnemonic = "smax";
+    operands = ["rd:v4h", "rn:v4h", "rm:v4h"];
+    encoding = "0 0 0 01110 01 1 rm:5 01100 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "smax/v8h" {
+    architecture = "aarch64";
+    mnemonic = "smax";
+    operands = ["rd:v8h", "rn:v8h", "rm:v8h"];
+    encoding = "0 1 0 01110 01 1 rm:5 01100 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "smax/v2s" {
+    architecture = "aarch64";
+    mnemonic = "smax";
+    operands = ["rd:v2s", "rn:v2s", "rm:v2s"];
+    encoding = "0 0 0 01110 10 1 rm:5 01100 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "smax/v4s" {
+    architecture = "aarch64";
+    mnemonic = "smax";
+    operands = ["rd:v4s", "rn:v4s", "rm:v4s"];
+    encoding = "0 1 0 01110 10 1 rm:5 01100 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "umin/v8b" {
+    architecture = "aarch64";
+    mnemonic = "umin";
+    operands = ["rd:v8b", "rn:v8b", "rm:v8b"];
+    encoding = "0 0 1 01110 00 1 rm:5 01101 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "umin/v16b" {
+    architecture = "aarch64";
+    mnemonic = "umin";
+    operands = ["rd:v16b", "rn:v16b", "rm:v16b"];
+    encoding = "0 1 1 01110 00 1 rm:5 01101 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "umin/v4h" {
+    architecture = "aarch64";
+    mnemonic = "umin";
+    operands = ["rd:v4h", "rn:v4h", "rm:v4h"];
+    encoding = "0 0 1 01110 01 1 rm:5 01101 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "umin/v8h" {
+    architecture = "aarch64";
+    mnemonic = "umin";
+    operands = ["rd:v8h", "rn:v8h", "rm:v8h"];
+    encoding = "0 1 1 01110 01 1 rm:5 01101 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "umin/v2s" {
+    architecture = "aarch64";
+    mnemonic = "umin";
+    operands = ["rd:v2s", "rn:v2s", "rm:v2s"];
+    encoding = "0 0 1 01110 10 1 rm:5 01101 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "umin/v4s" {
+    architecture = "aarch64";
+    mnemonic = "umin";
+    operands = ["rd:v4s", "rn:v4s", "rm:v4s"];
+    encoding = "0 1 1 01110 10 1 rm:5 01101 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "umax/v8b" {
+    architecture = "aarch64";
+    mnemonic = "umax";
+    operands = ["rd:v8b", "rn:v8b", "rm:v8b"];
+    encoding = "0 0 1 01110 00 1 rm:5 01100 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "umax/v16b" {
+    architecture = "aarch64";
+    mnemonic = "umax";
+    operands = ["rd:v16b", "rn:v16b", "rm:v16b"];
+    encoding = "0 1 1 01110 00 1 rm:5 01100 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "umax/v4h" {
+    architecture = "aarch64";
+    mnemonic = "umax";
+    operands = ["rd:v4h", "rn:v4h", "rm:v4h"];
+    encoding = "0 0 1 01110 01 1 rm:5 01100 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "umax/v8h" {
+    architecture = "aarch64";
+    mnemonic = "umax";
+    operands = ["rd:v8h", "rn:v8h", "rm:v8h"];
+    encoding = "0 1 1 01110 01 1 rm:5 01100 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "umax/v2s" {
+    architecture = "aarch64";
+    mnemonic = "umax";
+    operands = ["rd:v2s", "rn:v2s", "rm:v2s"];
+    encoding = "0 0 1 01110 10 1 rm:5 01100 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "umax/v4s" {
+    architecture = "aarch64";
+    mnemonic = "umax";
+    operands = ["rd:v4s", "rn:v4s", "rm:v4s"];
+    encoding = "0 1 1 01110 10 1 rm:5 01100 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
 instruction "uminv/b-v8b" {
     architecture = "aarch64";
     mnemonic = "uminv";

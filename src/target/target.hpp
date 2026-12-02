@@ -810,6 +810,7 @@ enum class CostedVectorOperation {
     ShiftRightLogical,
     Compare,
     Select,
+    ExtractOrdered,
 };
 
 struct VectorOperationCostQuery {
@@ -818,6 +819,9 @@ struct VectorOperationCostQuery {
     unsigned vector_bits{};
     bool floating{};
     bool uniform_shift{};
+    // The target may select an ordered accumulator-first extract/add chain
+    // as one unit. The extraction cost excludes the additions themselves.
+    bool ordered_chain{};
 };
 
 // Function facts that affect the target's allocation palette before selection.
