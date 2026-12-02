@@ -277,8 +277,46 @@ private:
             return size(left) != size(right) ? size(left) < size(right)
                                             : left.value < right.value;
         });
-        offset = machine::place_frame_slots(function_, order, offset);
-        return align_up(offset, alignment_);
+        const auto natural = align_up(machine::place_frame_slots(function_, order, offset), alignment_);
+        if (natural <= 256 || function_.frame.dynamic_stack) return natural;
+
+        // A large positive displacement must be a multiple of the transfer
+        // width. Align the local when that makes its field directly reachable
+        // within the same frame and keeps the other direct accesses in range.
+        struct DirectAccess { machine::StackSlotOperand slot; unsigned bytes; };
+        std::vector<DirectAccess> direct;
+        std::vector<std::pair<machine::StackSlotId, unsigned>> original;
+        const auto encodable = [&](const machine::StackSlotOperand& at, unsigned bytes) {
+            const auto& slot = function_.stack_slots[at.slot.value];
+            return encodable_memory_offset(std::int64_t{*slot.frame_offset} + at.offset, bytes);
+        };
+        for (const auto& block : function_.blocks) for (const auto& inst : block.instructions) {
+            auto bytes = memory_access_bytes(decode_opcode(inst.opcode));
+            if (inst.kind == machine::InstructionKind::Copy && (inst.may_load || inst.may_store))
+                bytes = scalar_access_bytes(inst.defs.empty() ? inst.uses.front() : inst.defs.front());
+            if (!bytes) continue;
+            for (const auto& operand : inst.operands) {
+                const auto* at = std::get_if<machine::StackSlotOperand>(&operand);
+                if (!at) continue;
+                auto& slot = function_.stack_slots[at->slot.value];
+                if (!slot.frame_offset || slot.kind == machine::StackSlotKind::IncomingArgument) continue;
+                if (encodable(*at, bytes)) direct.push_back({*at, bytes});
+                else if (slot.kind == machine::StackSlotKind::Local && slot.alignment < bytes &&
+                         at->offset % static_cast<int>(bytes) == 0) {
+                    original.emplace_back(slot.id, slot.alignment);
+                    slot.alignment = bytes;
+                }
+            }
+        }
+        if (original.empty()) return natural;
+        const auto aligned = align_up(machine::place_frame_slots(function_, order, offset), alignment_);
+        if (aligned <= natural && std::ranges::all_of(direct, [&](const auto& access) {
+                return encodable(access.slot, access.bytes);
+            })) return aligned;
+        for (auto it = original.rbegin(); it != original.rend(); ++it)
+            function_.stack_slots[it->first.value].alignment = it->second;
+        (void)machine::place_frame_slots(function_, order, offset);
+        return natural;
     }
 
     machine::StackSlotId save_slot(const Register& reg, std::uint32_t offset) {

@@ -212,12 +212,9 @@ private:
                 instruction.debug_continuation = true;
                 instruction.clobbers.erase(clobber);
                 const auto low = at.offset & 0xfff;
-                add_offset(scratch, at.base, at.offset - low);
-                at = {scratch, low};
-                if (!encodable_memory_offset(low, bytes)) {
-                    add_offset(scratch, scratch, low);
-                    at.offset = 0;
-                }
+                const auto displacement = encodable_memory_offset(low, bytes) ? low : 0;
+                add_offset(scratch, at.base, at.offset - displacement);
+                at = {scratch, displacement};
             }
             instruction.uses.push_back(at.base);
             operand = machine::FrameAddressOperand{at.base, static_cast<std::int32_t>(at.offset)};
