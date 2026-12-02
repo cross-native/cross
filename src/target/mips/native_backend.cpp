@@ -23184,6 +23184,91 @@ private:
         return changed;
     }
 
+    // The allocated body scheduler sees one opaque unaligned load. Once
+    // selection exposes its final merge word, a colored integer move can
+    // separate that word from an immediate consumer.
+    bool schedule_merge_load_gaps(const machine::Function& function,
+                                  const machine::Block& block,
+                                  std::vector<machine::Instruction>& words) const {
+        const auto fallthrough_condition = [&]() -> PhysicalSet {
+            // A final move cannot go into the following branch's slot if
+            // that branch reads the register it defines.
+            if (words.back().kind != machine::InstructionKind::Branch ||
+                words.back().delay_slot || block.successors.size() != 1 ||
+                !block.edge_programs.empty()) return {};
+            auto next = std::ranges::find(function.layout, block.id);
+            if (next == function.layout.end() || ++next == function.layout.end() ||
+                *next != block.successors.front()) return {};
+            const auto& successor = function.blocks[next->value];
+            if (block.cold != successor.cold || successor.instructions.empty()) return {};
+            const auto& branch = successor.instructions.back();
+            if (branch.kind != machine::InstructionKind::ConditionalBranch) return {};
+            const auto framed = machine::framed_blocks(function);
+            if (framed[block.id.value] != framed[next->value]) return {};
+            return register_units(subtarget_, function, branch.uses);
+        };
+        std::optional<PhysicalSet> condition_units;
+        bool changed = false;
+        for (std::size_t at = 0; at + 2 < words.size(); ++at) {
+            const auto opcode = words[at].opcode;
+            if (opcode != Opcode::MemoryLwr && opcode != Opcode::MemoryLdr) continue;
+            const auto load = opcode == Opcode::MemoryLwr ? Instruction::Lwr : Instruction::Ldr;
+            if (subtarget_.latency(load) < 2 || words[at].defs.size() != 1) continue;
+            const auto loaded = register_units(subtarget_, function, words[at].defs);
+            if (loaded.none()) continue;
+            auto consumer = at + 1;
+            while (consumer < words.size() && emits_nothing(function, words[consumer])) ++consumer;
+            if (consumer == words.size() ||
+                (register_units(subtarget_, function, words[consumer].uses) & loaded).none()) continue;
+            PhysicalSet reads;
+            PhysicalSet writes = loaded;
+            const auto limit = std::min(words.size(), at + 12);
+            for (auto next = at + 1; next < limit; ++next) {
+                const auto& word = words[next];
+                if (allocated_barrier(function, word, false)) break;
+                const auto uses = register_units(subtarget_, function, word.uses);
+                const auto defs = register_units(subtarget_, function, word.defs) |
+                    register_units(subtarget_, function, word.clobbers);
+                const auto* offset = word.opcode == Opcode::PointerOffset &&
+                    word.operands.size() == 2
+                    ? std::get_if<machine::ImmediateOperand>(&word.operands[1])
+                    : nullptr;
+                const bool move = word.opcode == Opcode::MoveGpr ||
+                    word.kind == machine::InstructionKind::Copy ||
+                    (offset && std::in_range<std::int16_t>(
+                                   static_cast<std::int64_t>(offset->value)));
+                if (move && next > consumer && word.clobbers.empty() &&
+                    word.defs.size() == 1 && word.uses.size() == 1 &&
+                    assigned_gpr(function, word.defs.front()) &&
+                    assigned_gpr(function, word.uses.front()) &&
+                    word.defs.front().mode.bits <= subtarget_.selected_integer_bits() &&
+                    word.uses.front().mode.bits <= subtarget_.selected_integer_bits() &&
+                    (uses & writes).none() && (defs & (reads | writes)).none() &&
+                    !emits_nothing(function, word)) {
+                    const bool body_work_follows = std::ranges::any_of(
+                        words.begin() + static_cast<std::ptrdiff_t>(next + 1),
+                        words.begin() + static_cast<std::ptrdiff_t>(limit),
+                        [&](const auto& later) {
+                            return later.kind == machine::InstructionKind::Target &&
+                                !emits_nothing(function, later);
+                        });
+                    if (!body_work_follows && !condition_units) {
+                        condition_units = fallthrough_condition();
+                    }
+                    if (!body_work_follows && (defs & *condition_units).none()) break;
+                    std::rotate(words.begin() + static_cast<std::ptrdiff_t>(at + 1),
+                                words.begin() + static_cast<std::ptrdiff_t>(next),
+                                words.begin() + static_cast<std::ptrdiff_t>(next + 1));
+                    changed = true;
+                    break;
+                }
+                reads |= uses;
+                writes |= defs;
+            }
+        }
+        return changed;
+    }
+
     bool split_allocated_materializations(machine::Function& function) const {
         // Diagnosed interfaces can have no carrier for a result. Their
         // storage operands were never formed, so there is nothing to split.
@@ -23192,6 +23277,8 @@ private:
         // move these integer constants.
         const bool count_integer_words = (options_.schedule_insns2 || options_.delayed_branch) &&
             options_.register_allocation && !naked_ && !has_hazard_forms(function);
+        const bool fill_merge_gaps = count_integer_words && options_.schedule_insns2 &&
+            options_.optimize_for == OptimizationGoal::Speed;
         bool changed = false;
         for (auto& block : function.blocks) {
             std::vector<machine::Instruction> words;
@@ -23204,6 +23291,9 @@ private:
                     words.push_back(std::move(instruction));
                 else
                     changed = true;
+            }
+            if (fill_merge_gaps) {
+                changed = schedule_merge_load_gaps(function, block, words) || changed;
             }
             block.instructions = std::move(words);
         }

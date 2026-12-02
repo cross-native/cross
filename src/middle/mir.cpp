@@ -14766,6 +14766,87 @@ bool keep_packed_byte_division(ManagedFunction& function, const hir::Module& mod
     return !removed.empty();
 }
 
+// Compose two unsigned affine maps when no other value reads either
+// intermediate result. All arithmetic is modulo the original width.
+bool fold_affine_integer_chains(ManagedFunction& function,
+                                const hir::Module& hir_module) {
+    struct ConstantOperand {
+        ValueId input;
+        UInt128 constant;
+    };
+    const auto with_constant = [&](ValueId id, hir::TypeId type,
+                                   BinaryOperation operation) -> std::optional<ConstantOperand> {
+        const auto& value = function.values[id.value];
+        if (value.kind != ValueKind::Binary || value.binary != operation ||
+            value.type != type || value.operands.size() != 2) {
+            return std::nullopt;
+        }
+        for (unsigned side = 0; side != 2; ++side) {
+            const auto& constant = function.values[value.operands[side].value];
+            if (constant.kind == ValueKind::ConstantInteger) {
+                return ConstantOperand{value.operands[1 - side],
+                                       {constant.integer, constant.integer_high}};
+            }
+        }
+        return std::nullopt;
+    };
+    std::optional<UseLists> uses;
+    const auto read_only_by = [&](ValueId value, ValueId user) {
+        if (!uses) uses.emplace(function);
+        const auto& readers = uses->uses(value);
+        return readers.size() == 1 && readers.front().user == user;
+    };
+    const auto append = [&](ManagedValue value) {
+        const auto id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+        value.id = id;
+        function.values.push_back(std::move(value));
+        return id;
+    };
+    bool changed = false;
+    for (auto& block : function.blocks) {
+        for (std::size_t position = 0; position < block.values.size(); ++position) {
+            const auto id = block.values[position];
+            const auto type = function.values[id.value].type;
+            if (!unsigned_integer_type(hir_module, type)) continue;
+            const auto offset = with_constant(id, type, BinaryOperation::Add);
+            const auto factor = offset ? with_constant(
+                offset->input, type, BinaryOperation::Multiply) : std::nullopt;
+            const auto inner_offset = factor ? with_constant(
+                factor->input, type, BinaryOperation::Add) : std::nullopt;
+            const auto inner_factor = inner_offset ? with_constant(
+                inner_offset->input, type, BinaryOperation::Multiply) : std::nullopt;
+            if (!inner_factor || !read_only_by(offset->input, id) ||
+                !read_only_by(factor->input, offset->input) ||
+                !read_only_by(inner_offset->input, factor->input)) {
+                continue;
+            }
+
+            const auto bits = type_bits(hir_module, type);
+            const auto constant = [&](UInt128 integer) {
+                ManagedValue value;
+                value.location = function.values[id.value].location;
+                value.inline_site = function.values[id.value].inline_site;
+                value.type = type;
+                make_integer_constant(value, mask_to(integer, bits));
+                return append(std::move(value));
+            };
+            const auto scale = constant(multiply(factor->constant, inner_factor->constant));
+            const auto bias = constant(add(multiply(factor->constant, inner_offset->constant),
+                                           offset->constant));
+            auto product = function.values[offset->input.value];
+            product.operands = {inner_factor->input, scale};
+            const auto result = append(std::move(product));
+            function.values[id.value].operands = {result, bias};
+            block.values.insert(block.values.begin() + static_cast<std::ptrdiff_t>(position),
+                                {scale, bias, result});
+            position += 3;
+            uses.reset();
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 void simplify_integer_operations(ManagedFunction& function,
                                  const hir::Module& hir_module,
                                  const TargetInfo& target,
@@ -22713,12 +22794,14 @@ bool reduce_affine_address_inductions(
 
     // The bound an index tests when the chosen groups' recurrences leave it
     // counting passes only: the header tests it against an invariant bound, a chosen unit-scale group accesses in every pass,
-    // the loop has no other exit, and everything else that reads the index
-    // is an address of a chosen group.
+    // everything else that reads the index is an address of a chosen group.
+    // With an early exit, only an exact recurrence ending at its base can
+    // use the pointer test: the untaken bound need not be in the object.
     const auto counting_bound =
         [&](ValueId index_phi_id, ValueId update_id, const CanonicalLoop& loop,
             BlockId latch, const std::vector<Group>& groups,
-            const std::vector<bool>& selected) -> std::optional<ValueId> {
+            const std::vector<bool>& selected,
+            bool base_endpoint = false) -> std::optional<ValueId> {
         // Splitting an entry edge only proves the header access. Keep the
         // integer exit there, including when a bound gives zero passes.
         if (function.blocks[loop.preheader.value].terminator.kind != TerminatorKind::Branch) {
@@ -22732,6 +22815,8 @@ bool reduce_affine_address_inductions(
             for (const auto& access : groups[index].accesses) {
                 every_pass_unit = every_pass_unit ||
                     (std::abs(groups[index].scale) == 1 &&
+                     (!base_endpoint || (groups[index].scale == 1 &&
+                                         groups[index].anchor == 0)) &&
                      dominators.dominates(access.block, latch));
             }
         }
@@ -22772,7 +22857,7 @@ bool reduce_affine_address_inductions(
                                            successor.value);
                                    });
             });
-        if (!single_exit) return std::nullopt;
+        if (!base_endpoint && !single_exit) return std::nullopt;
         const UseLists uses(function);
         std::vector<ValueId> pending{index_phi_id};
         std::unordered_set<std::uint32_t> seen{index_phi_id.value};
@@ -23126,6 +23211,8 @@ bool reduce_affine_address_inductions(
                     group.anchor == 0 && group.scale > 0 &&
                     unsigned_integer_type(hir_module, index_type);
             };
+            const bool base_endpoint = !single_exit && step_elements == -1 &&
+                end == 0 && unsigned_integer_type(hir_module, index_type);
             const auto exact_affine = [&](const Affine& affine, hir::TypeId type) {
                 const auto bits = type_bits(hir_module, type);
                 // The body range excludes the index on a failed header
@@ -23603,7 +23690,7 @@ bool reduce_affine_address_inductions(
             }
             const auto profitable_setup = [&](const std::vector<bool>& choices) {
                 const auto bound = counting_bound(index_phi_id, update_id, loop,
-                                                   latch, groups, choices);
+                                                   latch, groups, choices, base_endpoint);
                 const bool shared = options.tree_reassoc && options.risc_cisc_balance <= 50U;
                 std::unordered_set<std::uint64_t> scales;
                 std::int64_t saving = bound ? 100 : 0;
@@ -23727,7 +23814,7 @@ bool reduce_affine_address_inductions(
                 std::count(selected.begin(), selected.end(), true));
             if (chosen != 0) {
                 const auto bound = counting_bound(index_phi_id, update_id, loop,
-                                                   latch, groups, selected);
+                                                   latch, groups, selected, base_endpoint);
                 bool extended = !original;
                 for (std::size_t index = 0; index < groups.size(); ++index) {
                     if (selected[index]) extended = extended || groups[index].scale < 0 || groups[index].anchor != 0;
@@ -24023,6 +24110,7 @@ bool reduce_affine_address_inductions(
                     for (const auto block : *exit_blocks) rewrite_addresses(block.value, false);
                 }
                 if (std::abs(group.scale) == 1 &&
+                    (!base_endpoint || base_on_empty_walk(group)) &&
                     std::any_of(group.accesses.begin(), group.accesses.end(),
                                 [&](const Access& access) {
                                     return dominators.dominates(access.block,
@@ -24035,14 +24123,14 @@ bool reduce_affine_address_inductions(
 
             // When the index only counts passes, test the pointer instead:
             // `index != bound` becomes `pointer != base + bound` and the
-            // index dies. Each pass that continues accesses the array
-            // through the pointer, so the array, and no wrapping offset,
-            // spans the `bound` elements; that needs a single exit.
+            // index dies. For a single exit the accesses witness the full
+            // span to the bound. For an early-exit walk to zero the chosen
+            // recurrence ends at the base, an already available address.
             auto& header = function.blocks[loop.header.value];
             if (every_pass.empty() || !header.terminator.value) continue;
             const auto condition_id = *header.terminator.value;
             const auto bound = counting_bound(index_phi_id, update_id, loop,
-                                               latch, groups, selected);
+                                               latch, groups, selected, base_endpoint);
             if (!bound || read_elsewhere(index_phi_id, {condition_id, update_id}) ||
                 read_elsewhere(update_id, {index_phi_id})) continue;
             const auto [pointer_id, group] = every_pass.front();
@@ -33073,6 +33161,11 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 eliminate_dead_values(function, hir_module,
                                       options.floating_environment);
+                if (!size_goal && options.tree_reassoc && options.tree_slsr &&
+                    fold_affine_integer_chains(function, hir_module)) {
+                    eliminate_dead_values(function, hir_module,
+                                          options.floating_environment);
+                }
                 return PassResult::changed_values();
             });
     }
