@@ -664,6 +664,10 @@ The preprocessor is C99's with these changes:
   `#line 200 "grammar.y"` makes the next line appear as line 200 of
   `grammar.y` in `$::source::line` and `$::source::file`, diagnostics,
   and debug line tables. Omitting the file name keeps the current name.
+- A macro defined in a namespace is a member, so `#define RATE 2` inside
+  `namespace net` defines `net::RATE`. Macro uses, conditional checks and
+  `#undef` search the enclosing namespaces, active `using` imports, and the
+  global namespace. Macro definitions persist across reopened namespaces.
 - Includes search only the including file's directory and explicit `-I` and
   `-isystem` directories. `#pragma once` is supported.
 - `#require condition, "reason"` fails translation when the condition is

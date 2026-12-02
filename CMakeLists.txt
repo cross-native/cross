@@ -8425,6 +8425,13 @@ if(BUILD_TESTING)
         set_tests_properties(cross_namespace_declarations_${arch} PROPERTIES
             LABELS "frontend;feature.names;arch.${arch};check.compile;diagnostics")
     endforeach()
+    add_test(NAME cross_namespace_macros
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DCPP=$<TARGET_FILE:cross_cpp>
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/namespace-macros
+                -P "${CMAKE_SOURCE_DIR}/test/frontend/namespace_macros.cmake")
+    set_tests_properties(cross_namespace_macros PROPERTIES
+        LABELS "frontend;feature.names;feature.preprocessor;arch.x86_64;arch.aarch64;arch.mips;check.compile")
     add_test(NAME cross_namespace
         COMMAND $<TARGET_FILE:cross_cc> -S -O2
                 "${CMAKE_SOURCE_DIR}/test/language/namespace.x"

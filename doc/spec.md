@@ -1798,9 +1798,15 @@ whatever token follows it, so `case K1:` expands an object-like macro `K1`;
 labels are a parser concept. Only `::` followed by an identifier continues a
 qualified macro name.
 
-An unqualified macro defined in a namespace is its member and uses the
-preprocessor's namespace/import scope tracking. This affects macro lookup only;
-it does not qualify ordinary Cross identifiers in replacement text. Macro
+A macro definition's name is relative to the current namespace. For example,
+`#define RATE 2` inside `namespace net` defines `net::RATE`, and
+`#define net::RATE 2` at file scope defines the same macro before or after a
+`namespace net` declaration. Redefinition replaces that namespace member.
+Macro uses, `defined`, `#ifdef`, `#ifndef`, and `#undef` use the namespace and
+import lookup order above. `#undef` removes the first match, if any. Macro
+definitions persist when their namespace closes. Imports expire with their
+lexical scope. Replacement text is rescanned in the invocation's scope;
+ordinary Cross identifiers in it are unchanged by preprocessing, and macro
 parameters are replacement-list locals.
 
 Preprocessing conditions implement unary `+ - ! ~`, multiplicative `* / %`,

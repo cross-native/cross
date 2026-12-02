@@ -87,19 +87,21 @@ private:
         bool paste{};
         unsigned presumed_line{};
     };
+    struct MacroScope;
+    using MacroTable = std::unordered_map<std::string, Macro>;
+    MacroTable::const_iterator find_macro(const std::string& name, const MacroScope& scope) const;
     static std::vector<Token> tokenize(std::string_view text);
-    std::vector<Token> expand_tokens(std::vector<Token> tokens, unsigned depth,
+    std::vector<Token> expand_tokens(std::vector<Token> tokens, MacroScope& scope, unsigned depth,
                             std::optional<SourceLocation> condition,
                             std::optional<SourceLocation> origin,
                             std::optional<OpenInvocation>* open = nullptr) const;
     std::vector<Token> substitute(const Macro& macro,
                            const std::vector<std::vector<Token>>& arguments,
-                           unsigned depth,
+                           MacroScope& scope, unsigned depth,
                            std::optional<SourceLocation> condition,
                            std::optional<SourceLocation> origin) const;
     std::string expand_text(std::string_view text,
-                            std::unordered_set<std::string>& disabled,
-                            unsigned depth,
+                            MacroScope& scope,
                             std::optional<SourceLocation> condition = {},
                             std::optional<SourceLocation> origin = {},
                             std::optional<OpenInvocation>* open = nullptr,
@@ -113,7 +115,7 @@ private:
     Diagnostics& diagnostics_;
     const CompilerOptions& options_;
     Dialect dialect_;
-    std::unordered_map<std::string, Macro> macros_;
+    MacroTable macros_;
     std::unordered_set<std::string> pragma_once_files_;
     std::unordered_set<std::string> already_included_;
     std::vector<SourceLocation> unterminated_comments_;

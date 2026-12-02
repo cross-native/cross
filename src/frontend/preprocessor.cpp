@@ -4,6 +4,7 @@
 
 #include "frontend/ast.hpp"
 #include "frontend/builtin_registry.hpp"
+#include "frontend/name.hpp"
 #include "frontend/preprocessor_expression.hpp"
 #include "frontend/semantic.hpp"
 #include "model/model.hpp"
@@ -359,6 +360,80 @@ SourceFile* Preprocessor::load_file(const std::filesystem::path& path, std::vect
     return file;
 }
 
+struct Preprocessor::MacroScope {
+    enum class Header { None, Namespace, Using };
+    struct Brace {
+        std::size_t namespace_size{};
+        std::size_t imports{};
+        bool namespace_body{};
+    };
+    NameLookupContext lookup;
+    std::vector<Brace> braces;
+    std::size_t scope_imports{};
+    Header header{Header::None};
+    std::string header_name;
+    bool needs_component{};
+
+    void consume(const Token& token);
+};
+
+void Preprocessor::MacroScope::consume(const Token& token) {
+    if (token.space) return;
+    const auto& text = token.text;
+    std::string nested;
+    if (header != Header::None) {
+        if (needs_component && token.identifier && valid_macro_name(text, Dialect::Cross) &&
+            !is_reserved_identifier(text)) {
+            header_name += text;
+            needs_component = false;
+            return;
+        }
+        if (!needs_component && text == "::") {
+            header_name += text;
+            needs_component = true;
+            return;
+        }
+        if (!needs_component && header == Header::Namespace && text == "{")
+            nested = std::move(header_name);
+        if (!needs_component && header == Header::Using && text == ";") {
+            lookup.imports.insert(lookup.imports.begin() + static_cast<std::ptrdiff_t>(scope_imports),
+                                  std::move(header_name));
+            ++scope_imports;
+        }
+        header = Header::None;
+        header_name.clear();
+    }
+    if (text == "{") {
+        braces.push_back({lookup.name_space.size(), scope_imports, !nested.empty()});
+        scope_imports = 0;
+        if (!nested.empty()) {
+            if (!lookup.name_space.empty()) lookup.name_space += "::";
+            lookup.name_space += nested;
+        }
+    } else if (text == "}" && !braces.empty()) {
+        lookup.imports.erase(lookup.imports.begin(),
+                             lookup.imports.begin() + static_cast<std::ptrdiff_t>(scope_imports));
+        lookup.name_space.resize(braces.back().namespace_size);
+        scope_imports = braces.back().imports;
+        braces.pop_back();
+    } else if (text == "using" ||
+               (text == "namespace" && (braces.empty() || braces.back().namespace_body))) {
+        header = text == "namespace" ? Header::Namespace : Header::Using;
+        needs_component = true;
+    }
+}
+
+Preprocessor::MacroTable::const_iterator Preprocessor::find_macro(
+    const std::string& name, const MacroScope& scope) const {
+    if ((scope.lookup.name_space.empty() && scope.lookup.imports.empty()) || name.starts_with("$::"))
+        return macros_.find(name);
+    NameUse use(name);
+    use.context = &scope.lookup;
+    for (const auto& candidate : namespace_candidates(use))
+        if (const auto found = macros_.find(candidate); found != macros_.end()) return found;
+    return macros_.end();
+}
+
 std::vector<Preprocessor::Token> Preprocessor::tokenize(std::string_view text) {
     std::vector<Token> tokens;
     for (std::size_t i = 0; i < text.size();) {
@@ -408,7 +483,7 @@ std::vector<Preprocessor::Token> Preprocessor::tokenize(std::string_view text) {
 
 std::vector<Preprocessor::Token> Preprocessor::substitute(
     const Macro& macro, const std::vector<std::vector<Token>>& arguments,
-    unsigned depth, std::optional<SourceLocation> condition,
+    MacroScope& scope, unsigned depth, std::optional<SourceLocation> condition,
     std::optional<SourceLocation> origin) const {
     std::unordered_map<std::string, std::vector<Token>> raw;
     for (std::size_t i = 0; i < macro.parameters.size(); ++i)
@@ -465,7 +540,7 @@ std::vector<Preprocessor::Token> Preprocessor::substitute(
         if (!paste) {
             auto [cached, inserted] = expanded.try_emplace(token.text);
             if (inserted)
-                cached->second = expand_tokens(*value, depth + 1, condition, origin);
+                cached->second = expand_tokens(*value, scope, depth + 1, condition, origin);
             value = &cached->second;
         }
         if (paste && value->empty()) output.push_back({{}, false, false, {}, {}});
@@ -656,7 +731,7 @@ std::string Preprocessor::evaluate_query(
 }
 
 std::vector<Preprocessor::Token> Preprocessor::expand_tokens(
-    std::vector<Token> tokens, unsigned depth,
+    std::vector<Token> tokens, MacroScope& scope, unsigned depth,
     std::optional<SourceLocation> condition, std::optional<SourceLocation> origin,
     std::optional<OpenInvocation>* open_invocation) const {
     if (depth > 100) return tokens;
@@ -664,9 +739,15 @@ std::vector<Preprocessor::Token> Preprocessor::expand_tokens(
         while (i < tokens.size() && tokens[i].space) ++i;
         return i;
     };
+    // Argument prescan and directive operands share lookup but cannot
+    // introduce source scopes of their own.
+    const auto advance = [&](std::size_t& i) {
+        if (open_invocation && dialect_ == Dialect::Cross) scope.consume(tokens[i]);
+        ++i;
+    };
     for (std::size_t i = 0; i < tokens.size();) {
         const auto token = tokens[i];
-        if (!token.identifier) { ++i; continue; }
+        if (!token.identifier) { advance(i); continue; }
         const auto& name = token.text;
         auto end = i + 1;
         std::vector<Token> replacement;
@@ -682,7 +763,7 @@ std::vector<Preprocessor::Token> Preprocessor::expand_tokens(
                 return tokenize("0");
             }
             if (parenthesized) ++end;
-            replacement = tokenize(macros_.contains(tokens[operand].text) ? "1 " : "0 ");
+            replacement = tokenize(find_macro(tokens[operand].text, scope) != macros_.end() ? "1 " : "0 ");
         } else if (origin && origin->valid() && name == "$::source::file") {
             const auto file = presumed_location(*origin).file;
             replacement = tokenize(quote_source_filename(mapped_source_path(options_, *file)));
@@ -690,9 +771,12 @@ std::vector<Preprocessor::Token> Preprocessor::expand_tokens(
             const auto line = token.presumed_line ? token.presumed_line : presumed_location(*origin).line;
             replacement = tokenize(std::to_string(line));
         } else {
-            const auto found = macros_.find(name);
+            const auto found = find_macro(name, scope);
             if (found == macros_.end() ||
-                std::find(hidden.begin(), hidden.end(), name) != hidden.end()) { ++i; continue; }
+                std::find(hidden.begin(), hidden.end(), found->first) != hidden.end()) {
+                advance(i);
+                continue;
+            }
             const auto& macro = found->second;
             if (!macro.function_like) replacement = tokenize(macro.replacement);
             else {
@@ -700,7 +784,7 @@ std::vector<Preprocessor::Token> Preprocessor::expand_tokens(
                 if (open == tokens.size() || tokens[open].text != "(") {
                     if (open_invocation && open == tokens.size())
                         *open_invocation = OpenInvocation{name, false};
-                    ++i;
+                    advance(i);
                     continue;
                 }
                 std::vector<std::vector<Token>> arguments(1);
@@ -739,14 +823,14 @@ std::vector<Preprocessor::Token> Preprocessor::expand_tokens(
                     std::vector<std::string> spellings;
                     for (auto& argument : arguments) {
                         std::string spelling;
-                        for (const auto& part : expand_tokens(std::move(argument), depth + 1, condition, origin))
+                        for (const auto& part : expand_tokens(std::move(argument), scope, depth + 1, condition, origin))
                             spelling += part.text;
                         spellings.push_back(std::move(spelling));
                     }
                     replacement = tokenize(evaluate_query(name, spellings, origin));
-                } else replacement = substitute(macro, arguments, depth + 1, condition, origin);
+                } else replacement = substitute(macro, arguments, scope, depth + 1, condition, origin);
             }
-            hidden.push_back(name);
+            hidden.push_back(found->first);
         }
         for (auto& part : replacement) {
             part.origin = {token.origin.input, true};
@@ -765,8 +849,7 @@ std::vector<Preprocessor::Token> Preprocessor::expand_tokens(
 }
 
 std::string Preprocessor::expand_text(std::string_view text,
-                                      std::unordered_set<std::string>& disabled,
-                                      unsigned depth,
+                                      MacroScope& scope,
                                       std::optional<SourceLocation> condition,
                                       std::optional<SourceLocation> origin,
                                       std::optional<OpenInvocation>* open_invocation,
@@ -780,8 +863,7 @@ std::string Preprocessor::expand_text(std::string_view text,
                     run_location(*origin, runs, text_offset + token.origin.input)).line;
         }
     }
-    for (auto& token : input) token.hidden.assign(disabled.begin(), disabled.end());
-    const auto tokens = expand_tokens(std::move(input), depth, condition, origin, open_invocation);
+    const auto tokens = expand_tokens(std::move(input), scope, 0, condition, origin, open_invocation);
     std::string output;
     const Token* previous{};
     for (const auto& token : tokens) {
@@ -831,6 +913,7 @@ void Preprocessor::record_columns(const std::vector<ExpandedOrigin>& origins,
 
 std::string Preprocessor::expand_macros(std::vector<PreprocessingLine> lines) {
     std::ostringstream output;
+    MacroScope scope;
     // One past the last line of each file an active #include inserted.
     std::vector<std::size_t> included_ends;
     struct ConditionalGroup {
@@ -859,12 +942,12 @@ std::string Preprocessor::expand_macros(std::vector<PreprocessingLine> lines) {
                 // matching parenthesis. Its expansion takes the first line.
                 auto& runs = item.runs;
                 for (;;) {
-                    std::unordered_set<std::string> disabled;
+                    auto next_scope = scope;
                     std::optional<OpenInvocation> open;
                     std::vector<ExpandedOrigin> origins;
                     const auto presumed_runs = item.file->line_directives.empty()
                         ? std::span<const TextRun>{} : std::span<const TextRun>(runs);
-                    auto expanded = expand_text(line, disabled, 0, {}, location, &open, &origins,
+                    auto expanded = expand_text(line, next_scope, {}, location, &open, &origins,
                                                 presumed_runs);
                     const auto next = line_number < lines.size()
                         ? trim(lines[line_number].text) : std::string{};
@@ -885,6 +968,7 @@ std::string Preprocessor::expand_macros(std::vector<PreprocessingLine> lines) {
                     if (open && open->arguments)
                         diagnostics_.error(location, "unterminated argument list invoking macro '" +
                                                          open->name + "'");
+                    scope = std::move(next_scope);
                     output << expanded << '\n';
                     output_line_locations_.push_back(location);
                     record_columns(origins, location, runs);
@@ -895,10 +979,9 @@ std::string Preprocessor::expand_macros(std::vector<PreprocessingLine> lines) {
         }
         const auto command = directive(stripped);
         const auto expand_operand = [&](bool condition) {
-            std::unordered_set<std::string> disabled;
             const auto runs = command.name == "line" || !item.file->line_directives.empty()
                 ? std::span<const TextRun>(item.runs) : std::span<const TextRun>{};
-            return expand_text(command.operand, disabled, 0, condition ? std::optional(location) : std::nullopt,
+            return expand_text(command.operand, scope, condition ? std::optional(location) : std::nullopt,
                                location, nullptr, nullptr, runs, line.rfind(command.operand));
         };
         const auto evaluate = [&] {
@@ -914,7 +997,7 @@ std::string Preprocessor::expand_macros(std::vector<PreprocessingLine> lines) {
                 else if (!valid_macro_name(command.operand, dialect_)) {
                     diagnostics_.error(location, "#" + command.name + " requires exactly one macro name");
                 } else {
-                    selected = macros_.contains(command.operand);
+                    selected = find_macro(command.operand, scope) != macros_.end();
                     if (command.name == "ifndef") selected = !selected;
                 }
             }
@@ -1028,13 +1111,14 @@ std::string Preprocessor::expand_macros(std::vector<PreprocessingLine> lines) {
                 cursor = close + 1;
             }
             macro.replacement = trim(std::string_view(definition).substr(cursor));
-            macros_[name] = std::move(macro);
+            macros_[scope.lookup.name_space.empty() ? name : scope.lookup.name_space + "::" + name] = std::move(macro);
             continue;
         }
         if (command.name == "undef") {
             if (!valid_macro_name(command.operand, dialect_) || command.operand.starts_with("$::"))
                 diagnostics_.error(location, "#undef requires a non-builtin macro name");
-            else macros_.erase(command.operand);
+            else if (const auto found = find_macro(command.operand, scope); found != macros_.end())
+                macros_.erase(found);
             continue;
         }
         if (command.name == "error") {
@@ -1107,9 +1191,6 @@ std::string Preprocessor::process(const std::filesystem::path& input) {
     for (const auto& name : options_.forced_includes) forced(name, lines);
     const auto* primary = load_file(input, lines);
     if (diagnostics_.errors() != 0) return {};
-    // Namespace canonicalization is represented structurally by the parser in
-    // this first implementation stage; macro expansion still observes the
-    // required namespace -> macro phase boundary.
     auto result = expand_macros(std::move(lines));
     if (primary && !primary->line_directives.empty()) {
         output_line_locations_.push_back({primary, primary->text.size(),
