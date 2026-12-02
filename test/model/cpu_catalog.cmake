@@ -195,14 +195,14 @@ expect_features(mips mips32r2 branch-likely cond-move fp32
 expect_features(mips mips3 branch-likely fp32 hard-float llsc load-interlocks
     mips3)
 # Release 6 has no branch-likely or conditional moves, misaligned ordinary
-# accesses work, and the FPU has 64-bit registers.
+# accesses work, and the FPU has 64-bit registers and 2008 sign operations.
 foreach(cpu mips32r6 mips64r6 i6400 i6500 p6600)
     if(cpu STREQUAL "mips32r6")
         set(level mips32r6)
     else()
         set(level mips64r6)
     endif()
-    expect_features(mips ${cpu} ${level} fp64 fpu-compare-interlocks
+    expect_features(mips ${cpu} ${level} abs2008 fp64 fpu-compare-interlocks
         fpu-transfer-interlocks hard-float hilo-interlocks llsc load-interlocks
         odd-spreg rotate unaligned-access)
 endforeach()
