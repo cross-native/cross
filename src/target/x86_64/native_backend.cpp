@@ -16041,7 +16041,13 @@ private:
                         }
                         reusable_later = reusable_later || independent;
                     }
-                    if (reusable_later && !reusable_now) score -= 32;
+                    // Saving a destructive copy is secondary to releasing
+                    // a register when this bank has reached its capacity.
+                    const auto bank = candidate.defs.empty() ? std::nullopt
+                        : scheduling_bank(candidate.defs.front());
+                    if (reusable_later && !reusable_now &&
+                        !(bank && pressure[*bank] >= ordinary_bank_colors[*bank] &&
+                          next_pressure[*bank] <= pressure[*bank])) score -= 32;
                 }
                 if (prefer_early[index]) score += 64;
                 for (const auto& use : candidate.uses) {
@@ -16457,6 +16463,7 @@ private:
         // Work pulled across a branch that leaves a loop would run on every
         // iteration instead of once.
         const auto depths = native::loop_depths(current_);
+        native::LiveSet speculated;
         // Walk traces backward so a pure prefix pulled across a linear edge
         // can immediately become the candidate prefix for its predecessor.
         for (std::size_t tail = current_.layout.size(); tail-- > 1;) {
@@ -16501,11 +16508,20 @@ private:
                 }
                 if (scheduling_barrier(candidate) ||
                     (speculate &&
-                     !safely_speculatable_across_branch(candidate))) {
+                     (!safely_speculatable_across_branch(candidate) ||
+                      std::ranges::any_of(candidate.defs, [&](auto reg) {
+                          return reg.kind == machine::RegisterKind::Virtual && speculated.contains(reg.id);
+                      })))) {
                     break;
                 }
                 candidates.push_back(scan);
-                if (speculate && candidates.size() == 4) break;
+                // The next backward step can cross another guard. Avoid
+                // paying for the same speculative result on a second exit.
+                if (speculate) {
+                    for (const auto reg : candidate.defs)
+                        if (reg.kind == machine::RegisterKind::Virtual) speculated.insert(reg.id);
+                    if (candidates.size() == 4) break;
+                }
             }
             if (candidates.empty()) continue;
 
