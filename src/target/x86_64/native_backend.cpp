@@ -12326,10 +12326,11 @@ private:
                                        instruction.call_signature)) {
                     return;
                 }
+                // Floating PHI copies can read a literal pool entry directly.
+                // The parallel-copy expander stages it if the destination spills.
                 const bool storage_boundary =
                     instruction.kind == machine::InstructionKind::Call ||
                     instruction.opcode == Opcode::Phi ||
-                    instruction.opcode == Opcode::Fphi ||
                     instruction.opcode == Opcode::Vphi;
                 if (storage_boundary) {
                     for (const auto& use : instruction.uses) {
