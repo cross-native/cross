@@ -79,6 +79,12 @@ for abi, flags, functions in cases[arch]:
     for name in functions:
         selected = body(asm, name)
         assert not re.search(stack_access, selected), (abi, name, selected)
+    if abi != "win64":
+        for name in ("x_send_bytes", "x_send_shared", "x_digest_bytes", "x_send_floats", "x_digest_floats"):
+            selected = body(asm, name)
+            selected = re.sub(r"^\s*(?:str|ldr) x30,.*$", "", selected, flags=re.M)
+            selected = re.sub(r"^\s*(?:sd|ld|sw|lw)\s+\$(?:31|ra),.*$", "", selected, flags=re.M)
+            assert not re.search(stack_access, selected), (abi, name, selected)
     for name in ("x_volatile", "x_addressed"):
         assert re.search(stack_access, body(asm, name)), (abi, name)
     if arch == "x86_64" and abi in ("sysv", "cross"):
@@ -126,3 +132,30 @@ if arch == "x86_64":
     assert re.search(r"%(?:e|r)bx\b", registers) and not re.search(stack_access, registers), registers
     stack = body(asm, "make_stack")
     assert re.search(stack_access, stack), stack
+
+# The configured ABI chooses both the register names and the stack path.
+source = source.with_name("record_argument_models.x")
+model = source.parents[2] / "model" / "record_arguments.y"
+custom_options, register = {
+    "x86_64": (["-target", "x86_64-unknown-linux-gnu", "-DRECORD_X86"], r"%r10d?\b"),
+    "aarch64": (["-target", "aarch64-none-elf", "-DRECORD_ARM"], r"\b[wx]9\b"),
+    "mips": (["-mprofile=mips64-n64", "-mabi=n64"], r"\$(?:t2|10|14)\b"),
+}[arch]
+for mode in ("tree-sra", "no-tree-sra"):
+    assembly = work / f"custom-arguments-{mode}.s"
+    flags = ["-O2", f"-f{mode}", *custom_options, f"--model={model}"]
+    run(cc, "-S", *flags, source, "-o", assembly)
+    asm = assembly.read_text()
+    regs = body(asm, "register_fields")
+    stack = body(asm, "stack_fields")
+    assert re.search(register, regs), (arch, mode, regs)
+    assert re.search(stack_access, stack), (arch, mode, stack)
+    if mode == "tree-sra":
+        caller = body(asm, "send_registers")
+        caller = re.sub(r"^\s*(?:str|ldr) x30,.*$", "", caller, flags=re.M)
+        caller = re.sub(r"^\s*(?:sd|ld|sw|lw)\s+\$(?:31|ra),.*$", "", caller, flags=re.M)
+        assert not re.search(stack_access, caller), (arch, mode, caller)
+    if dump:
+        obj = assembly.with_suffix(".o")
+        run(cc, "-g", "-c", *flags, source, "-o", obj)
+        run(dump, "--verify", obj)

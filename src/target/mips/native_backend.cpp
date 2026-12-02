@@ -2381,9 +2381,11 @@ bool register_record_argument(const hir::Module& module, const machine::Function
         (!call.call_memory_alignments.empty() && call.call_memory_alignments[index] != 0)) return false;
     const auto operands = machine::call_argument_operands(call, index);
     const auto* source = std::get_if<machine::RegisterOperand>(&call.operands[operands.first]);
-    return source && (source->value.kind == machine::RegisterKind::Physical
-        ? source->value.id < 32
-        : function.virtual_register_classes[source->value.id] == machine::VirtualRegisterClass::Integer);
+    if (!source) return false;
+    const auto reg = source->value;
+    const bool integer = reg.kind == machine::RegisterKind::Physical ? reg.id < 32
+        : function.virtual_register_classes[reg.id] == machine::VirtualRegisterClass::Integer;
+    return integer || (assignment.pieces.size() == 1 && fpr_id(assignment.pieces.front().location.reg));
 }
 
 // Whether an argument travels in one register that receives the source
@@ -24816,6 +24818,8 @@ std::optional<std::vector<std::string_view>> interface_registers(
     return result;
 }
 
+static mir::RecordPieceBank record_piece_bank(const ValuePiece& piece, const Subtarget& subtarget);
+
 bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module& module,
                                      const Subtarget& subtarget, const CompilerOptions& options) {
     return mir::lower_record_parameter_storage(function, module, subtarget, options,
@@ -24823,7 +24827,7 @@ bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module&
             const auto* abi = managed_abi_model(module, entity, subtarget, options);
             return abi ? classify_managed_interface(module, entity, subtarget, *abi)
                        : std::nullopt;
-        });
+        }, [&](const ValuePiece& piece) { return record_piece_bank(piece, subtarget); });
 }
 
 static mir::RecordPieceBank record_piece_bank(const ValuePiece& piece, const Subtarget& subtarget) {
@@ -24835,40 +24839,46 @@ static mir::RecordPieceBank record_piece_bank(const ValuePiece& piece, const Sub
     return Bank::Unsupported;
 }
 
-bool lower_register_record_returns(mir::ManagedFunction& function, hir::Module& module,
-                                   const Subtarget& subtarget, const CompilerOptions& options,
-                                   Diagnostics& diagnostics) {
-    if (!options.tree_sra || module.type(function.result_type).kind != hir::Type::Kind::Record)
-        return false;
-    const auto& entity = module.function(function.source);
-    const auto* abi = managed_abi_model(module, entity, subtarget, options);
-    const auto layout = abi ? classify_managed_interface(module, entity, subtarget, *abi)
-                            : std::nullopt;
-    if (!layout || layout->results.size() != 1) return false;
-    const auto pieces = mir::record_register_pieces(module, subtarget, layout->results.front(),
-        [&](const ValuePiece& piece) { return record_piece_bank(piece, subtarget); });
-    if (!mir::scalarize_record_returns(function, module, subtarget, pieces)) return false;
-    mir::optimize_record_arguments(function, module, subtarget, options, diagnostics);
-    return true;
-}
-
-bool lower_register_record_results(mir::ManagedFunction& function, hir::Module& module,
-                                   const Subtarget& subtarget, const CompilerOptions& options,
-                                   Diagnostics& diagnostics) {
+bool lower_register_record_values(mir::ManagedFunction& function, hir::Module& module,
+                                  const Subtarget& subtarget, const CompilerOptions& options,
+                                  Diagnostics& diagnostics) {
     if (!options.tree_sra) return false;
+    const auto bank = [&](const ValuePiece& piece) { return record_piece_bank(piece, subtarget); };
+    std::vector<mir::RecordRegisterPiece> returns;
+    if (module.type(function.result_type).kind == hir::Type::Kind::Record) {
+        const auto& entity = module.function(function.source);
+        const auto* abi = managed_abi_model(module, entity, subtarget, options);
+        const auto layout = abi ? classify_managed_interface(module, entity, subtarget, *abi) : std::nullopt;
+        if (layout && layout->results.size() == 1)
+            returns = mir::record_register_pieces(module, subtarget, layout->results.front(), bank);
+    }
     const auto classify = [&](const mir::ManagedValue& call) {
         machine::Instruction site;
         site.direct_callee = call.callee;
         site.call_signature = call.call_signature;
         for (const auto& argument : call.call_arguments)
             site.call_argument_types.push_back(argument.type);
-        const auto layout = classify_call_site(module, subtarget, options, site);
+        return classify_call_site(module, subtarget, options, site);
+    };
+    const auto results = [&](const mir::ManagedValue& call) {
+        const auto layout = classify(call);
         return layout && layout->second.results.size() == 1
-            ? mir::record_register_pieces(module, subtarget, layout->second.results.front(),
-                [&](const ValuePiece& piece) { return record_piece_bank(piece, subtarget); })
+            ? mir::record_register_pieces(module, subtarget, layout->second.results.front(), bank)
             : std::vector<mir::RecordRegisterPiece>{};
     };
-    if (!mir::scalarize_record_call_results(function, module, subtarget, classify)) return false;
+    const auto arguments = [&](const mir::ManagedValue& call, std::size_t index) {
+        const auto layout = classify(call);
+        if (!layout || index >= layout->second.call.arguments.size())
+            return std::vector<mir::RecordRegisterPiece>{};
+        const auto& arg = layout->second.call.arguments[index];
+        // Word extension follows the existing scalar argument placement.
+        if (std::ranges::any_of(arg.pieces, [](const ValuePiece& piece) {
+            return (piece.promotion != AbiExtensionKind::None || piece.extension != AbiExtensionKind::None) &&
+                !std::has_single_bit(piece.carrier_bits);
+        })) return std::vector<mir::RecordRegisterPiece>{};
+        return mir::record_register_pieces(module, subtarget, arg, bank);
+    };
+    if (!mir::scalarize_record_boundaries(function, module, subtarget, returns, results, arguments)) return false;
     mir::optimize_record_arguments(function, module, subtarget, options, diagnostics);
     return true;
 }

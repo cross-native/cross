@@ -576,9 +576,7 @@ public:
             options.emit != EmitKind::GimpleTextDebug &&
             options.emit != EmitKind::GimpleRtlTextDebug) {
             for (auto& function : managed_module.functions) {
-                boundaries = lower_register_record_returns(function, hir_module, subtarget,
-                                                            options, diagnostics) || boundaries;
-                boundaries = lower_register_record_results(function, hir_module, subtarget,
+                boundaries = lower_register_record_values(function, hir_module, subtarget,
                                                             options, diagnostics) || boundaries;
                 boundaries = lower_register_record_arguments(function, hir_module, subtarget,
                                                                options, diagnostics) || boundaries;

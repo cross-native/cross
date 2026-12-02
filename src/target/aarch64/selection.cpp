@@ -2187,6 +2187,10 @@ private:
         case ValueKind::RecordPieces:
         case ValueKind::RecordResultPiece:
         case ValueKind::VoidValue: return;
+        case ValueKind::RecordFloatPair:
+        case ValueKind::RecordFloatLane:
+            unsupported(item.location, "packed floating record pieces");
+            return;
         case ValueKind::Load: {
             // The copy-out of a returned cell reads what its call defined.
             if (const auto found = cell_loads_.find(item.id.value); found != cell_loads_.end()) {
@@ -2780,9 +2784,10 @@ private:
                        physical && vector_register(*physical)) {
                 // The unit's fmov dies where its reads take the floating
                 // register.
-                const auto unit = new_floating(bits);
+                const auto destination = reg(item.id);
+                const auto unit = floating_register(destination) ? destination : new_floating(bits);
                 capture_into(unit, *physical);
-                move(reg(item.id), unit);
+                if (unit != destination) move(destination, unit);
             } else if (const auto part = incoming_piece(*piece, bits, item.location)) {
                 copy(reg(item.id), *part);
             }
@@ -5889,6 +5894,21 @@ private:
         return extend(from, piece.carrier_bits, piece.extension == AbiExtensionKind::Sign, 64);
     }
 
+    Register extend_record_piece(Register from, const ValuePiece& piece) {
+        if (floating_register(from)) return from;
+        const auto fill = [&](AbiExtensionKind kind, unsigned bits, unsigned width) {
+            if (kind == AbiExtensionKind::None || bits >= width) return;
+            if (bits == 8 || bits == 16 || bits == 32)
+                from = extend(from, bits, kind == AbiExtensionKind::Sign, width);
+            else
+                from = compute(kind == AbiExtensionKind::Sign ? Opcode::Sbfx : Opcode::Ubfx,
+                               operation_bits(width), {from}, {0, bits});
+        };
+        fill(piece.promotion, piece.value_bits, piece.carrier_bits);
+        fill(piece.extension, piece.carrier_bits, 64);
+        return from;
+    }
+
     native::CallPreservation call_preservation(const hir::FunctionSignature& signature,
                                               const AbiEntry& abi) {
         const auto [cached, inserted] = call_preservations_.try_emplace(abi.id.value);
@@ -6115,9 +6135,16 @@ private:
                 deliver_cell(slot, out, delivered);
             }
         }
+        std::size_t input = item.call_signature.has_value();
         for (std::size_t index = 0; index < item.call_arguments.size(); ++index) {
             const auto& argument = item.call_arguments[index];
             const auto& assignment = layout.call.arguments[index];
+            if (argument.native_piece_count) {
+                for (const auto& piece : assignment.pieces)
+                    placements.push_back({extend_record_piece(reg(item.operands[input++]), piece), &piece});
+                continue;
+            }
+            input += argument.value.has_value();
             const bool forwarded = tail_cells && index < signature->parameters.size() &&
                                    signature->parameters[index].mode != ParameterMode::In;
             if (forwarded || (manual && argument.cell && index < signature->parameters.size())) {
@@ -6817,7 +6844,7 @@ private:
                     if (!held(operands[i])) return;
                     const auto physical = transport_register(pieces[i].location.reg, terminator.location);
                     if (!physical) return;
-                    const auto source = extend_for_piece(reg(operands[i]), pieces[i]);
+                    const auto source = extend_record_piece(reg(operands[i]), pieces[i]);
                     const auto destination = gpr(*physical, source.mode.bits);
                     move(destination, source);
                     result.uses.push_back(destination);

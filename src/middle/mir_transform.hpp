@@ -234,6 +234,8 @@ struct RecordRegisterPiece {
     unsigned low_padding_bits;
     hir::TypeId type;
     bool packed_floats{};
+
+    friend bool operator==(const RecordRegisterPiece&, const RecordRegisterPiece&) = default;
 };
 
 using RecordPieceBankFor = std::function<RecordPieceBank(const ValuePiece&)>;
@@ -241,13 +243,17 @@ std::vector<RecordRegisterPiece> record_register_pieces(
     hir::Module& module, const Subtarget& subtarget, const ReturnAssignment& assignment,
     const RecordPieceBankFor& bank_for);
 
-bool scalarize_record_returns(ManagedFunction& function, hir::Module& module,
-                              const Subtarget& subtarget,
-                              std::span<const RecordRegisterPiece> pieces);
+std::vector<RecordRegisterPiece> record_register_pieces(
+    hir::Module& module, const Subtarget& subtarget, const ArgumentAssignment& assignment,
+    const RecordPieceBankFor& bank_for);
 
 using RecordCallPieces = std::function<std::vector<RecordRegisterPiece>(const ManagedValue& call)>;
-bool scalarize_record_call_results(ManagedFunction& function, hir::Module& module,
-                                   const Subtarget& subtarget, const RecordCallPieces& pieces);
+using RecordCallArgumentPieces =
+    std::function<std::vector<RecordRegisterPiece>(const ManagedValue& call, std::size_t index)>;
+bool scalarize_record_boundaries(ManagedFunction& function, hir::Module& module,
+                                 const Subtarget& subtarget,
+                                 std::span<const RecordRegisterPiece> returns,
+                                 const RecordCallPieces& results, const RecordCallArgumentPieces& arguments);
 
 // A call's surviving ABI result captures, in piece order.
 using RecordResultCaptures =
@@ -271,15 +277,16 @@ void optimize_record_arguments(ManagedFunction& function, hir::Module& module,
 // Resolve record parameter storage after ABI planning and ordinary MIR passes.
 bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
                              const Subtarget& subtarget, const CompilerOptions& options,
-                             const std::vector<ArgumentAssignment>& arguments);
+                             const std::vector<ArgumentAssignment>& arguments,
+                             const RecordPieceBankFor& bank_for);
 
 template <class Classify>
 bool lower_record_parameter_storage(ManagedFunction& function, hir::Module& module,
                                     const Subtarget& subtarget, const CompilerOptions& options,
-                                    Classify classify) {
+                                    Classify classify, const RecordPieceBankFor& bank_for) {
     const auto layout = classify(module.function(function.source));
     return layout && lower_record_parameters(function, module, subtarget, options,
-                                              layout->call.arguments);
+                                              layout->call.arguments, bank_for);
 }
 
 // After optimization, for targets that place records at call and return

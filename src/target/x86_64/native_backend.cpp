@@ -6910,6 +6910,35 @@ private:
             step.defs = {carrier};
             code.push_back(std::move(step));
         };
+        if ((!std::has_single_bit(piece.value_bits) || !std::has_single_bit(piece.carrier_bits)) &&
+            (piece.extension != AbiExtensionKind::None || piece.promotion != AbiExtensionKind::None)) {
+            // The packed image is zero above the payload. Extend from the
+            // model's exact sign bit, which may be inside a machine word.
+            const auto fill = [&](unsigned bits, bool sign) {
+                if (bits == 64) return;
+                extend(AbiExtensionKind::Zero, 64);
+                for (const auto opcode : {Opcode::ShlImm, sign ? Opcode::ShrSImm : Opcode::ShrUImm}) {
+                    auto step = target_instruction(opcode, boundary.location);
+                    step.inline_site = boundary.inline_site;
+                    step.uses = {carrier};
+                    step.operands = {register_operand(carrier), immediate_operand(64U - bits, 0, machine::i64)};
+                    carrier = integer_temporary(machine::i64, boundary.location);
+                    step.defs = {carrier};
+                    code.push_back(std::move(step));
+                }
+            };
+            if (piece.promotion == AbiExtensionKind::Sign) {
+                fill(piece.value_bits, true);
+                if (piece.extension == AbiExtensionKind::Zero) fill(piece.carrier_bits, false);
+            } else if (piece.extension == AbiExtensionKind::Sign && piece.value_bits == piece.carrier_bits) {
+                fill(piece.carrier_bits, true);
+            } else if (piece.extension != AbiExtensionKind::None) {
+                extend(AbiExtensionKind::Zero, 64);
+            } else if (piece.promotion == AbiExtensionKind::Zero) {
+                extend(AbiExtensionKind::Zero, std::bit_ceil(piece.carrier_bits));
+            }
+            return carrier;
+        }
         if (piece.extension == AbiExtensionKind::None) {
             extend(piece.promotion, piece.carrier_bits);
         } else if (piece.value_bits == piece.carrier_bits) {
@@ -27128,35 +27157,25 @@ static mir::RecordPieceBank record_piece_bank(const ValuePiece& piece) {
     const auto* view = find_register_view(piece.location.reg);
     if (!view || view->bit_offset != 0 || piece.value_bits > view->bits)
         return Bank::Unsupported;
-    if (view->register_class == RegisterClass::integer &&
-        ((piece.extension == AbiExtensionKind::None && piece.promotion == AbiExtensionKind::None) ||
-         (std::has_single_bit(piece.value_bits) && std::has_single_bit(piece.carrier_bits))))
-        return Bank::Integer;
-    if (view->register_class == RegisterClass::simd)
+    if (view->register_class == RegisterClass::integer) return Bank::Integer;
+    if (view->register_class == RegisterClass::simd && piece.extension == AbiExtensionKind::None &&
+        piece.promotion == AbiExtensionKind::None)
         return Bank::PackedFloating;
     return Bank::Unsupported;
 }
 
-bool lower_register_record_returns(mir::ManagedFunction& function, hir::Module& module,
-                                   const DynamicAbiPlans& dynamic_plans, const Subtarget& subtarget,
-                                   const CompilerOptions& options, Diagnostics& diagnostics) {
-    if (!options.tree_sra || module.type(function.result_type).kind != hir::Type::Kind::Record)
-        return false;
-    const auto* dynamic = dynamic_plans.find(function.source);
-    const auto assignment = dynamic && dynamic->result ? dynamic->result
-        : classify_function_result(module, module.function(function.source), subtarget);
-    if (!assignment) return false;
-    const auto pieces = mir::record_register_pieces(module, subtarget, *assignment, record_piece_bank);
-    if (!mir::scalarize_record_returns(function, module, subtarget, pieces)) return false;
-    mir::optimize_record_arguments(function, module, subtarget, options, diagnostics);
-    return true;
-}
-
-bool lower_register_record_results(mir::ManagedFunction& function, hir::Module& module,
-                                   const DynamicAbiPlans& dynamic_plans, const Subtarget& subtarget,
-                                   const CompilerOptions& options, Diagnostics& diagnostics) {
+bool lower_register_record_values(mir::ManagedFunction& function, hir::Module& module,
+                                  const DynamicAbiPlans& dynamic_plans, const Subtarget& subtarget,
+                                  const CompilerOptions& options, Diagnostics& diagnostics) {
     if (!options.tree_sra) return false;
-    const auto classify = [&](const mir::ManagedValue& call) {
+    std::vector<mir::RecordRegisterPiece> returns;
+    if (module.type(function.result_type).kind == hir::Type::Kind::Record) {
+        const auto* dynamic = dynamic_plans.find(function.source);
+        const auto assignment = dynamic && dynamic->result ? dynamic->result
+            : classify_function_result(module, module.function(function.source), subtarget);
+        if (assignment) returns = mir::record_register_pieces(module, subtarget, *assignment, record_piece_bank);
+    }
+    const auto results = [&](const mir::ManagedValue& call) {
         const auto* dynamic = call.callee ? dynamic_plans.find(*call.callee) : nullptr;
         if (dynamic && dynamic->result)
             return mir::record_register_pieces(module, subtarget, *dynamic->result, record_piece_bank);
@@ -27165,7 +27184,13 @@ bool lower_register_record_results(mir::ManagedFunction& function, hir::Module& 
             ? mir::record_register_pieces(module, subtarget, layout->results.front(), record_piece_bank)
             : std::vector<mir::RecordRegisterPiece>{};
     };
-    if (!mir::scalarize_record_call_results(function, module, subtarget, classify)) return false;
+    const auto arguments = [&](const mir::ManagedValue& call, std::size_t index) {
+        const auto layout = record_call_layout(module, subtarget, call);
+        return layout && index < layout->call.arguments.size()
+            ? mir::record_register_pieces(module, subtarget, layout->call.arguments[index], record_piece_bank)
+            : std::vector<mir::RecordRegisterPiece>{};
+    };
+    if (!mir::scalarize_record_boundaries(function, module, subtarget, returns, results, arguments)) return false;
     mir::optimize_record_arguments(function, module, subtarget, options, diagnostics);
     return true;
 }
@@ -27205,7 +27230,8 @@ bool lower_register_record_arguments(mir::ManagedFunction& function, hir::Module
 bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module& module,
                                      const Subtarget& subtarget, const CompilerOptions& options) {
     return mir::lower_record_parameter_storage(function, module, subtarget, options,
-        [&](const hir::Function& entity) { return stable_function_layout(module, entity, subtarget); });
+        [&](const hir::Function& entity) { return stable_function_layout(module, entity, subtarget); },
+        record_piece_bank);
 }
 
 machine::Module lower_managed_machine(const mir::ManagedModule& managed,

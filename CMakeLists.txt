@@ -15009,6 +15009,39 @@ if(BUILD_TESTING)
         LABELS "check.runtime;arch.aarch64;${register_record_labels}"
         SKIP_REGULAR_EXPRESSION "skipping:")
 
+    set(record_argument_source "${register_record_dir}/record_argument_models.x")
+    set(record_argument_model "--model=${CMAKE_SOURCE_DIR}/test/model/record_arguments.y")
+    foreach(sra tree-sra no-tree-sra)
+        foreach(arch x86_64 aarch64 mips)
+            set(name cross_record_argument_model_${arch}_${sra})
+            set(out "${CMAKE_CURRENT_BINARY_DIR}/record-argument-model-${arch}-${sra}")
+            if(arch STREQUAL "x86_64")
+                add_test(NAME "${name}" COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                    -DSOURCE=${record_argument_source} -DENTRY=test_entry -DEXPECTED=0
+                    -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp -DOUTPUT=${out}
+                    "-DCC_FLAGS=-O2;-mabi=x;-f${sra};-DRECORD_X86;${record_argument_model}"
+                    -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+            elseif(arch STREQUAL "aarch64")
+                add_test(NAME "${name}" COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${record_argument_source} -DOUTPUT=${out}
+                    "-DFLAGS=-mabi=x -f${sra} -DRECORD_ARM ${record_argument_model}"
+                    -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+            else()
+                add_test(NAME "${name}" COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${record_argument_source} -DOUTPUT=${out}
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                    -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                    "-DEXTRA_FLAGS=-f${sra} ${record_argument_model}"
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+            endif()
+            set_tests_properties("${name}" PROPERTIES
+                LABELS "check.runtime;arch.${arch};profile.custom;${register_record_labels}"
+                SKIP_REGULAR_EXPRESSION "skipping")
+        endforeach()
+    endforeach()
+
     add_native_matrix_runtime(loop_test_reload loop-test-reload middle "middle;feature.optimization")
     add_native_matrix_runtime(loop_edge_facts loop-edge-facts middle "middle;feature.optimization")
     add_native_matrix_runtime(partial_load_joins partial-load-joins middle "middle;feature.optimization")

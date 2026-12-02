@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <map>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -2285,9 +2286,99 @@ std::unordered_map<std::uint32_t, RecordReturnRead> record_return_reads(
     return reads;
 }
 
+struct RecordArgumentRead {
+    struct Argument {
+        ValueId call;
+        std::size_t index;
+        std::vector<RecordRegisterPiece> pieces;
+    };
+    std::optional<SlotId> slot;
+    std::uint64_t offset;
+    std::unordered_set<std::uint32_t> conversions;
+    std::vector<Argument> arguments;
+};
+
+std::unordered_map<std::uint32_t, RecordArgumentRead> record_argument_reads(
+    const ManagedFunction& function, const hir::Module& module, const AccessAnalysis& analysis,
+    const RecordCallArgumentPieces& classify, const RecordCallPieces& results) {
+    std::unordered_map<std::uint32_t, RecordArgumentRead> reads;
+    for (const auto& call : function.values) {
+        if (call.kind != ValueKind::Call || call.must_tail ||
+            std::ranges::any_of(call.call_arguments, [](const CallArgument& arg) { return arg.native_piece_count; }))
+            continue;
+        const auto signature = hir::call_signature(module, call.callee, call.call_signature);
+        if (!signature || hir::manual_interface(*signature) ||
+            (call.callee && module.function(*call.callee).naked)) continue;
+        for (std::size_t index = 0; index < call.call_arguments.size(); ++index) {
+            const auto& argument = call.call_arguments[index];
+            if (!argument.value || argument.in_memory || !copied_record(module, argument.type) ||
+                (index < signature->parameters.size() && signature->parameters[index].mode != ParameterMode::In))
+                continue;
+            auto id = *argument.value;
+            std::vector<std::uint32_t> conversions;
+            while (true) {
+                const auto& value = function.values[id.value];
+                if (value.kind != ValueKind::Cast || value.cast != CastOperation::Reinterpret ||
+                    value.operands.size() != 1 || module.type(function.values[value.operands.front().value].type).record !=
+                        module.type(argument.type).record) break;
+                conversions.push_back(id.value);
+                id = value.operands.front();
+            }
+            const auto& load = function.values[id.value];
+            RecordArgumentRead candidate{};
+            if (load_kind(load.kind)) {
+                const auto access = analysis.access(load);
+                if (!access || access->address.base != MemoryAddress::Base::Slot || access->address.index ||
+                    access->address.offset < 0) continue;
+                const auto& slot = function.slots[access->address.id];
+                if (!local_scalar_record(module, slot, analysis)) continue;
+                candidate.slot = slot.id;
+                candidate.offset = static_cast<std::uint64_t>(access->address.offset);
+                if (candidate.offset + access->size > module.record(*module.type(slot.type).record).size) continue;
+            } else if (load.kind == ValueKind::Call && !load.must_tail && !load.slot && !load.register_record_result()) {
+                const auto producer = hir::call_signature(module, load.callee, load.call_signature);
+                if (!producer || hir::manual_interface(*producer) ||
+                    (load.callee && module.function(*load.callee).naked)) continue;
+            } else {
+                continue;
+            }
+            auto pieces = classify(call, index);
+            if (pieces.empty() || (!candidate.slot && results(load) != pieces)) continue;
+            auto& read = reads.try_emplace(id.value, std::move(candidate)).first->second;
+            read.conversions.insert(conversions.begin(), conversions.end());
+            read.arguments.push_back({call.id, index, std::move(pieces)});
+        }
+    }
+    if (reads.empty()) return reads;
+    const UseLists uses(function);
+    std::erase_if(reads, [&](const auto& entry) {
+        const auto& [id, read] = entry;
+        const auto rewritten = [&](std::uint32_t member) {
+            return std::ranges::all_of(uses.uses(ValueId{member}), [&](const ValueUse& use) {
+                if (!use.user) return false;
+                if (read.conversions.contains(use.user->value)) return true;
+                const auto& call = function.values[use.user->value];
+                return std::ranges::any_of(read.arguments, [&](const RecordArgumentRead::Argument& arg) {
+                    if (arg.call != *use.user) return false;
+                    if (use.kind == UseKind::CallArgument) return arg.index == use.index;
+                    // A call also lists its value arguments in the ordinary operand array.
+                    if (use.kind != UseKind::Operand) return false;
+                    std::size_t operand = call.call_signature.has_value();
+                    for (std::size_t index = 0; index < arg.index; ++index)
+                        operand += call.call_arguments[index].value.has_value();
+                    return operand == use.index;
+                });
+            });
+        };
+        return !rewritten(id) || !std::ranges::all_of(read.conversions, rewritten);
+    });
+    return reads;
+}
+
 bool scalarize_records(ManagedFunction& function, hir::Module& module, const Subtarget& subtarget,
                        std::span<const RecordRegisterPiece> return_pieces,
-                       const RecordCallPieces* call_pieces = nullptr) {
+                       const RecordCallPieces* call_pieces = nullptr,
+                       const RecordCallArgumentPieces* argument_pieces = nullptr) {
     if (!function.labels.empty()) return false;
     const auto& target = subtarget.target();
     const AccessAnalysis analysis(function, module, target);
@@ -2297,8 +2388,11 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
     const auto calls = call_pieces
         ? record_call_writes(function, module, analysis, *call_pieces)
         : std::unordered_map<std::uint32_t, RecordCallWrite>{};
-    const bool abi = call_pieces || !return_pieces.empty();
-    if (abi && returns.empty() && calls.empty()) return false;
+    const auto arguments = argument_pieces
+        ? record_argument_reads(function, module, analysis, *argument_pieces, *call_pieces)
+        : std::unordered_map<std::uint32_t, RecordArgumentRead>{};
+    const bool abi = call_pieces || argument_pieces || !return_pieces.empty();
+    if (abi && returns.empty() && calls.empty() && arguments.empty()) return false;
     const auto original_slots = function.slots.size();
     const auto original_values = function.values.size();
     std::vector<bool> eligible(original_slots);
@@ -2311,6 +2405,9 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
         }
         for (const auto& [id, received] : calls) {
             eligible[received.slot.value] = true;
+        }
+        for (const auto& [id, argument] : arguments) {
+            if (argument.slot) eligible[argument.slot->value] = true;
         }
     }
     struct Access {
@@ -2339,7 +2436,8 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
             ? MemoryAddress{MemoryAddress::Base::Slot, value.slot->value, std::nullopt, 0, 0}
             : !value.operands.empty() ? analysis.decompose(value.operands[0]) : MemoryAddress{};
         if (address.base != MemoryAddress::Base::Slot || !eligible[address.id]) continue;
-        if (returns.contains(value.id.value) || calls.contains(value.id.value)) {
+        if (returns.contains(value.id.value) || calls.contains(value.id.value) ||
+            arguments.contains(value.id.value)) {
             used[address.id] = true;
             continue;
         }
@@ -2357,6 +2455,9 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
             static_cast<unsigned>(memory->size), type, store};
         used[address.id] = true;
         const auto& access = *accesses[value.id.value];
+        // A zero fill writes every cell it covers without changing how the
+        // field accesses can be represented.
+        if (abi && store && zero_splat(function, value.operands[stored_operand(value)])) continue;
         auto& width = widths[address.id][access.offset];
         width.widest = std::max(width.widest, access.bytes);
         width.narrowest = width.narrowest == 0 ? access.bytes : std::min(width.narrowest, access.bytes);
@@ -2368,7 +2469,8 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
     }
     for (std::size_t index = 0; index < original_slots; ++index)
         eligible[index] = eligible[index] && used[index];
-    if (std::none_of(eligible.begin(), eligible.end(), [](bool x) { return x; })) return false;
+    if (std::none_of(eligible.begin(), eligible.end(), [](bool x) { return x; }) &&
+        std::ranges::none_of(arguments, [](const auto& item) { return !item.second.slot; })) return false;
 
     struct Cell { SlotId slot; std::uint64_t offset; unsigned bytes; bool floating; };
     std::vector<std::vector<Cell>> cells(original_slots);
@@ -2429,6 +2531,13 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
         function.values[received.call.value].integer = received.pieces.size();
         for (auto conversion : received.conversions) removed.insert(conversion.value);
     }
+    for (const auto& [id, argument] : arguments) {
+        if (argument.slot && !eligible[argument.slot->value]) continue;
+        removed.insert(argument.conversions.begin(), argument.conversions.end());
+    }
+    // Edits are applied after every snapshot has been packed. Calls can
+    // consume snapshots from different blocks or repeat one argument value.
+    std::map<std::pair<std::uint32_t, std::size_t>, std::vector<ValueId>> argument_carriers;
     ValueReplacements replacements;
     // New cell operations join the effect chain below, before promotion.
     const auto append = [&](std::vector<ValueId>& list, const ManagedValue& anchor, ManagedValue value) {
@@ -2484,6 +2593,8 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
             for (std::size_t slot = 0; slot < original_slots; ++slot)
                 if (eligible[slot]) initialize(values, anchor, slot);
         }
+        const RecordArgumentRead* previous_read = nullptr;
+        std::optional<EffectId> previous_effect;
         for (const auto id : block.values) {
             const auto original = function.values[id.value];
             if (removed.contains(id.value)) continue;
@@ -2502,9 +2613,13 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
             }
             const auto returned = returns.find(id.value);
             const bool pack = returned != returns.end() && eligible[returned->second.slot.value];
+            const auto sent = arguments.find(id.value);
+            const bool pack_argument = sent != arguments.end() &&
+                (!sent->second.slot || eligible[sent->second.slot->value]);
             const auto received = calls.find(id.value);
             const bool unpack = received != calls.end() && eligible[received->second.slot.value];
-            if (!pack && !unpack && (!accesses[id.value] || !eligible[accesses[id.value]->slot.value])) {
+            if (!pack && !pack_argument && !unpack &&
+                (!accesses[id.value] || !eligible[accesses[id.value]->slot.value])) {
                 values.push_back(id);
                 continue;
             }
@@ -2551,15 +2666,14 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
                                     source, add(constant(unsigned_type(to), mask(size))));
                 return shift(source, to_shift, unsigned_type(to), true);
             };
-            if (pack) {
-                ManagedValue record;
-                record.kind = ValueKind::RecordPieces;
-                record.type = function.result_type;
-                for (const auto& piece : return_pieces) {
-                    const auto start = returned->second.offset + piece.offset;
+            const auto pack_pieces = [&](SlotId slot, std::uint64_t offset,
+                                         std::span<const RecordRegisterPiece> pieces) {
+                std::vector<ValueId> operands;
+                for (const auto& piece : pieces) {
+                    const auto start = offset + piece.offset;
                     const auto stop = start + piece.bytes;
                     const auto width = std::bit_ceil(piece.bytes + piece.low_padding_bits / 8U);
-                    const auto& source_cells = cells[returned->second.slot.value];
+                    const auto& source_cells = cells[slot.value];
                     if (piece.packed_floats) {
                         const auto low = std::ranges::lower_bound(source_cells, start, {}, &Cell::offset);
                         if (low != source_cells.end() && low->offset == start && low->floating && low->bytes == 4 &&
@@ -2571,7 +2685,7 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
                             pair.kind = ValueKind::RecordFloatPair;
                             pair.type = piece.type;
                             pair.operands = big ? std::vector{second, first} : std::vector{first, second};
-                            record.operands.push_back(add(std::move(pair)));
+                            operands.push_back(add(std::move(pair)));
                             continue;
                         }
                     }
@@ -2595,9 +2709,57 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
                         assembled = assembled
                             ? binary(BinaryOperation::BitOr, unsigned_type(width), *assembled, part) : part;
                     }
-                    record.operands.push_back(cast(*assembled, piece.type, CastOperation::Reinterpret));
+                    operands.push_back(cast(*assembled, piece.type, CastOperation::Reinterpret));
                 }
+                return operands;
+            };
+            if (pack) {
+                ManagedValue record;
+                record.kind = ValueKind::RecordPieces;
+                record.type = function.result_type;
+                record.operands = pack_pieces(returned->second.slot, returned->second.offset, return_pieces);
                 function.blocks[returned->second.block.value].terminator.value = add(std::move(record));
+                removed.insert(id.value);
+                continue;
+            }
+            if (pack_argument) {
+                const auto& read = sent->second;
+                if (!read.slot) {
+                    // A register result can feed matching argument layouts
+                    // directly. Capture it before another call can clobber it.
+                    const auto& layout = read.arguments.front().pieces;
+                    function.values[id.value].integer = layout.size();
+                    values.push_back(id);
+                    std::vector<ValueId> carriers;
+                    for (std::size_t index = 0; index < layout.size(); ++index) {
+                        ManagedValue capture;
+                        capture.kind = ValueKind::RecordResultPiece;
+                        capture.type = layout[index].type;
+                        capture.operands = {id};
+                        capture.integer = index;
+                        carriers.push_back(add(std::move(capture)));
+                    }
+                    for (const auto& argument : read.arguments)
+                        argument_carriers.emplace(std::pair{argument.call.value, argument.index}, carriers);
+                    continue;
+                }
+                const bool same_snapshot = previous_read && previous_effect &&
+                    previous_effect == original.effect_input && previous_read->slot == read.slot &&
+                    previous_read->offset == read.offset;
+                for (auto current = read.arguments.begin(); current != read.arguments.end(); ++current) {
+                    const auto matches = [&](const auto& arg) { return arg.pieces == current->pieces; };
+                    const auto prior = std::find_if(read.arguments.begin(), current, matches);
+                    const RecordArgumentRead::Argument* shared = prior != current ? &*prior : nullptr;
+                    if (!shared && same_snapshot) {
+                        const auto previous = std::ranges::find_if(previous_read->arguments, matches);
+                        if (previous != previous_read->arguments.end()) shared = &*previous;
+                    }
+                    auto carriers = shared ? argument_carriers.at({shared->call.value, shared->index})
+                        : pack_pieces(*read.slot, read.offset, current->pieces);
+                    argument_carriers.emplace(std::pair{current->call.value, current->index}, std::move(carriers));
+                }
+                previous_read = &read;
+                previous_effect = original.effect_output;
                 removed.insert(id.value);
                 continue;
             }
@@ -2717,6 +2879,23 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
         }
         block.values = std::move(values);
     }
+    for (auto next = argument_carriers.begin(); next != argument_carriers.end();) {
+        auto& call = function.values[next->first.first];
+        std::vector<ValueId> operands;
+        if (call.call_signature) operands.push_back(call.operands.front());
+        for (std::size_t index = 0; index < call.call_arguments.size(); ++index) {
+            auto& argument = call.call_arguments[index];
+            if (next != argument_carriers.end() && next->first == std::pair{call.id.value, index}) {
+                const auto& carriers = next++->second;
+                argument.value = carriers.front();
+                argument.native_piece_count = static_cast<unsigned>(carriers.size());
+                operands.insert(operands.end(), carriers.begin(), carriers.end());
+            } else if (argument.value) {
+                operands.push_back(*argument.value);
+            }
+        }
+        call.operands = std::move(operands);
+    }
     replacements.apply(function);
     remove_effectful_values(function, removed);
     for (auto& block : function.blocks) {
@@ -2747,17 +2926,16 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
 
 } // namespace
 
-std::vector<RecordRegisterPiece> record_register_pieces(
-    hir::Module& module, const Subtarget& subtarget, const ReturnAssignment& assignment,
-    const RecordPieceBankFor& bank_for) {
-    if (assignment.indirect || assignment.pieces.empty()) return {};
+static std::vector<RecordRegisterPiece> record_register_pieces(
+    hir::Module& module, const Subtarget& subtarget, std::span<const ValuePiece> layout,
+    unsigned bits, const RecordPieceBankFor& bank_for) {
     const bool big = subtarget.target().data_layout.byte_order == ByteOrder::Big;
     std::vector<RecordRegisterPiece> pieces;
-    for (const auto& piece : assignment.pieces) {
+    for (const auto& piece : layout) {
         if (piece.location.kind != LocationKind::Register || piece.indirect_value_bits != 0 ||
             piece.value_bits == 0 || piece.value_bits % 8 != 0 || piece.value_bit_offset % 8 != 0 ||
             piece.carrier_bits < piece.value_bits || piece.carrier_bits > 64 || piece.carrier_bits % 8 != 0 ||
-            std::uint64_t{piece.value_bit_offset} + piece.value_bits > assignment.value.mode.bits)
+            std::uint64_t{piece.value_bit_offset} + piece.value_bits > bits)
             return {};
         const auto bank = bank_for(piece);
         const auto padding = big ? piece.carrier_bits - piece.value_bits : 0U;
@@ -2778,28 +2956,42 @@ std::vector<RecordRegisterPiece> record_register_pieces(
     return pieces;
 }
 
+std::vector<RecordRegisterPiece> record_register_pieces(
+    hir::Module& module, const Subtarget& subtarget, const ReturnAssignment& assignment,
+    const RecordPieceBankFor& bank_for) {
+    if (assignment.indirect) return {};
+    return record_register_pieces(module, subtarget, assignment.pieces, assignment.value.mode.bits, bank_for);
+}
+
+std::vector<RecordRegisterPiece> record_register_pieces(
+    hir::Module& module, const Subtarget& subtarget, const ArgumentAssignment& assignment,
+    const RecordPieceBankFor& bank_for) {
+    if (assignment.indirect || !assignment.shadows.empty()) return {};
+    return record_register_pieces(module, subtarget, assignment.pieces, assignment.value.mode.bits, bank_for);
+}
+
 bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
                              const Subtarget& subtarget) {
     return scalarize_records(function, module, subtarget, {});
 }
 
-bool scalarize_record_returns(ManagedFunction& function, hir::Module& module,
-                              const Subtarget& subtarget,
-                              std::span<const RecordRegisterPiece> pieces) {
-    const auto& entity = module.function(function.source);
-    if (pieces.empty() || entity.naked || hir::manual_interface(entity) ||
-        !copied_record(module, function.result_type)) return false;
-    return scalarize_records(function, module, subtarget, pieces);
-}
-
-bool scalarize_record_call_results(ManagedFunction& function, hir::Module& module,
-                                   const Subtarget& subtarget, const RecordCallPieces& pieces) {
+bool scalarize_record_boundaries(ManagedFunction& function, hir::Module& module,
+                                 const Subtarget& subtarget,
+                                 std::span<const RecordRegisterPiece> returns,
+                                 const RecordCallPieces& results, const RecordCallArgumentPieces& arguments) {
     const auto& entity = module.function(function.source);
     if (entity.naked || hir::manual_interface(entity)) return false;
-    if (std::ranges::none_of(function.values, [&](const ManagedValue& call) {
-            return call.kind == ValueKind::Call && copied_record(module, call.type);
-        })) return false;
-    return scalarize_records(function, module, subtarget, {}, &pieces);
+    if (!copied_record(module, function.result_type)) returns = {};
+    const bool calls = std::ranges::any_of(function.values, [&](const ManagedValue& call) {
+        return call.kind == ValueKind::Call && !call.must_tail &&
+            (copied_record(module, call.type) ||
+             std::ranges::any_of(call.call_arguments, [&](const CallArgument& arg) {
+                 return arg.value && !arg.in_memory && copied_record(module, arg.type);
+             }));
+    });
+    if (returns.empty() && !calls) return false;
+    return scalarize_records(function, module, subtarget, returns, calls ? &results : nullptr,
+                             calls ? &arguments : nullptr);
 }
 
 RecordResultCaptures record_result_captures(const ManagedFunction& function) {
@@ -2814,7 +3006,8 @@ RecordResultCaptures record_result_captures(const ManagedFunction& function) {
 
 bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
                              const Subtarget& subtarget, const CompilerOptions& options,
-                             const std::vector<ArgumentAssignment>& arguments) {
+                             const std::vector<ArgumentAssignment>& arguments,
+                             const RecordPieceBankFor& bank_for) {
     const auto& entity = module.function(function.source);
     if (entity.naked || hir::manual_interface(entity)) return false;
     const auto record_parameter = [&](const ManagedSlot& slot) {
@@ -2909,12 +3102,17 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
         // An indirect record arrives as one pointer to all of its bytes.
         const bool indirect = assignment.indirect && assignment.pieces.size() == 1 &&
             assignment.pieces.front().value_bit_offset == 0;
-        // A register piece is captured whole, as an integer of at least 32 bits.
+        // Capture each register piece once, using its bank when possible.
         const auto register_piece = [](const ValuePiece& piece) {
             return piece.location.kind == LocationKind::Register && piece.indirect_value_bits == 0;
         };
         const auto carrier = [](const ValuePiece& piece) {
             return std::bit_ceil(std::max(32U, static_cast<unsigned>(piece.carrier_bits)));
+        };
+        const auto floating_piece = [&](const ValuePiece& piece) {
+            const auto bank = bank_for(piece);
+            return (bank == RecordPieceBank::Floating || bank == RecordPieceBank::PackedFloating) &&
+                piece.value_bits == piece.carrier_bits && (piece.value_bits == 32 || piece.value_bits == 64);
         };
         bool scalar = options.tree_sra && relocatable && !written && !analysis.addressed(slot.id);
         const auto alignment = natural_alignment_of(module, slot.type, target);
@@ -2937,7 +3135,8 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
                     static_cast<std::uint32_t>(byte), 1, nullptr, {});
                 if (!piece || piece->value_bit_offset % 8U != 0 || piece->value_bits % 8U != 0 ||
                     piece->indirect_value_bits % 8U != 0 || (piece->indirect_value_bits != 0) != indirect ||
-                    (register_piece(*piece) && carrier(*piece) > subtarget.integer_register_bits())) {
+                    (register_piece(*piece) && !floating_piece(*piece) &&
+                     carrier(*piece) > subtarget.integer_register_bits())) {
                     scalar = false;
                     break;
                 }
@@ -3045,7 +3244,9 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
                         if (found == entry_parts.end()) {
                             ManagedValue capture;
                             capture.kind = ValueKind::Parameter;
-                            capture.type = unsigned_type(bits / 8U);
+                            capture.type = floating_piece(piece)
+                                ? *module.builtin(bits == 32 ? BuiltinType::F32 : BuiltinType::F64)
+                                : unsigned_type(bits / 8U);
                             capture.parameter_index = index;
                             capture.parameter_byte_offset = start;
                             found = entry_parts.emplace(start * 16U,
@@ -3057,9 +3258,29 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
                         const auto held = static_cast<unsigned>(piece.carrier_bits);
                         const auto shift = big ? held - (static_cast<unsigned>(unit.offset - start) + unit.bytes) * 8U
                                                : static_cast<unsigned>(unit.offset - start) * 8U;
+                        if (read.units.size() == 1 && floating_copy_type(module, load.type) &&
+                            floating_piece(piece)) {
+                            if (size == bits / 8U) {
+                                assembled = part;
+                                break;
+                            }
+                            if (size == 4 && bits == 64 && shift % 32U == 0 &&
+                                bank_for(piece) == RecordPieceBank::PackedFloating) {
+                                ManagedValue lane;
+                                lane.kind = ValueKind::RecordFloatLane;
+                                lane.type = load.type;
+                                lane.operands = {part};
+                                lane.integer = shift / 32U;
+                                assembled = at_read(std::move(lane));
+                                break;
+                            }
+                        }
+                        const auto image = unsigned_type(bits / 8U);
+                        if (function.values[part.value].type != image)
+                            part = at_read(cast(CastOperation::Reinterpret, image, part));
                         if (shift) {
-                            part = at_read(binary(BinaryOperation::ShiftRightLogical, unsigned_type(bits / 8U),
-                                part, at_read(constant(unsigned_type(bits / 8U), shift))));
+                            part = at_read(binary(BinaryOperation::ShiftRightLogical, image,
+                                part, at_read(constant(image, shift))));
                         }
                         if (unit.bytes * 8U < bits)
                             part = at_read(cast(CastOperation::Truncate, unsigned_type(unit.bytes), part));
@@ -3101,7 +3322,7 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
             if (!indirect && variable != function.debug_variables.end()) {
                 const DebugVariableId id{static_cast<std::uint32_t>(variable - function.debug_variables.begin())};
                 for (const auto& piece : assignment.pieces) {
-                    if (!register_piece(piece) || piece.value_bits != carrier(piece)) continue;
+                    if (!register_piece(piece) || (big && piece.value_bits != piece.carrier_bits)) continue;
                     const auto start = piece.value_bit_offset / 8U;
                     const auto found = entry_parts.find(start * 16U);
                     if (found == entry_parts.end()) continue;

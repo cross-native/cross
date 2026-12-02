@@ -10200,9 +10200,13 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                                     } else {
                                         for (std::size_t part = 0; part < argument.native_piece_count; ++part) {
                                             const auto piece = value.operands[ordinary_index + part];
-                                            if (piece.value >= function.values.size() ||
-                                                !integer_type(hir_module, function.values[piece.value].type))
-                                                fail(value.location, "native record argument piece is not an integer");
+                                            if (piece.value >= function.values.size()) {
+                                                fail(value.location, "native record argument piece has no value");
+                                                continue;
+                                            }
+                                            const auto type = function.values[piece.value].type;
+                                            if (!integer_type(hir_module, type) && !floating_type(hir_module, type))
+                                                fail(value.location, "native record argument piece is not scalar");
                                         }
                                     }
                                 } else if (argument.in_memory) {
@@ -31815,11 +31819,153 @@ void round_overaligned_slots(ManagedModule& module, hir::Module& hir_module,
     }
 }
 
+// Undo a pack when its fields came from matching slices of one integer.
+// Padding is zero, including bits discarded by narrowing or by a shift.
+static void fold_record_piece_images(ManagedFunction& function, const hir::Module& module) {
+    std::unordered_set<std::uint32_t> carriers;
+    for (const auto& value : function.values) {
+        if (value.kind == ValueKind::RecordPieces) {
+            for (const auto operand : value.operands) carriers.insert(operand.value);
+        } else if (value.kind == ValueKind::Call) {
+            std::size_t input = value.call_signature.has_value();
+            for (const auto& argument : value.call_arguments) {
+                for (unsigned i = 0; i < argument.native_piece_count; ++i)
+                    carriers.insert(value.operands[input++].value);
+                if (!argument.native_piece_count && argument.value) ++input;
+            }
+        }
+    }
+    if (carriers.empty()) return;
+
+    const auto mask = [](unsigned bits) {
+        return bits >= 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << bits) - 1U;
+    };
+    struct Image {
+        ValueId source;
+        int shift;
+        std::uint64_t copied;
+        std::uint64_t sign_bits;
+        bool joined;
+    };
+    const auto image = [&](const auto& self, ValueId id, unsigned depth) -> Image {
+        const auto& value = function.values[id.value];
+        const auto bits = type_bits(module, value.type);
+        const Image identity{id, 0, mask(bits), 0, false};
+        if (depth == 0 || !integer_type(module, value.type) || bits > 64) return identity;
+        if (value.kind == ValueKind::Cast &&
+            (value.cast == CastOperation::Truncate || value.cast == CastOperation::Reinterpret ||
+             value.cast == CastOperation::ZeroExtend || value.cast == CastOperation::SignExtend)) {
+            const auto input = value.operands.front();
+            const auto input_type = function.values[input.value].type;
+            if (!integer_type(module, input_type) || type_bits(module, input_type) > 64) return identity;
+            auto part = self(self, input, depth - 1U);
+            if (value.cast == CastOperation::SignExtend)
+                part.sign_bits |= mask(bits) & ~mask(type_bits(module, input_type));
+            part.copied &= mask(bits);
+            part.sign_bits &= mask(bits);
+            return part;
+        }
+        if (value.kind != ValueKind::Binary) return identity;
+        const auto left = value.operands[0];
+        const auto right = value.operands[1];
+        if (value.binary == BinaryOperation::BitOr) {
+            auto a = self(self, left, depth - 1U);
+            const auto b = self(self, right, depth - 1U);
+            if (a.source != b.source || a.shift != b.shift) return identity;
+            return {a.source, a.shift, a.copied | b.copied, a.sign_bits | b.sign_bits, true};
+        }
+        if (value.binary != BinaryOperation::ShiftLeft && value.binary != BinaryOperation::ShiftRightLogical &&
+            value.binary != BinaryOperation::BitAnd) return identity;
+        const auto& constant = function.values[right.value];
+        if (constant.kind != ValueKind::ConstantInteger || constant.integer_high != 0) return identity;
+        auto part = self(self, left, depth - 1U);
+        if (value.binary == BinaryOperation::BitAnd) {
+            part.copied &= constant.integer;
+            part.sign_bits &= constant.integer;
+        } else {
+            const auto amount = static_cast<unsigned>(constant.integer % bits);
+            if (value.binary == BinaryOperation::ShiftLeft) {
+                part.copied = (part.copied << amount) & mask(bits);
+                part.sign_bits = (part.sign_bits << amount) & mask(bits);
+                part.shift += static_cast<int>(amount);
+            } else {
+                part.copied >>= amount;
+                part.sign_bits >>= amount;
+                part.shift -= static_cast<int>(amount);
+            }
+        }
+        return part;
+    };
+    ValueReplacements replacements;
+    for (auto& block : function.blocks) {
+        std::vector<ValueId> values;
+        for (const auto id : block.values) {
+            values.push_back(id);
+            if (!carriers.contains(id.value)) continue;
+            const auto part = image(image, id, 12);
+            if (!part.joined || part.sign_bits || !part.copied) continue;
+            const auto original = function.values[id.value];
+            const auto input_type = function.values[part.source.value].type;
+            const auto input_bits = type_bits(module, input_type);
+            const auto bits = type_bits(module, original.type);
+            const auto add = [&](ManagedValue value) {
+                value.location = original.location;
+                value.inline_site = original.inline_site;
+                value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+                values.push_back(value.id);
+                function.values.push_back(std::move(value));
+                return values.back();
+            };
+            const auto binary = [&](ValueId input, BinaryOperation op, std::uint64_t amount) {
+                const auto type = function.values[input.value].type;
+                ManagedValue constant;
+                constant.kind = ValueKind::ConstantInteger;
+                constant.type = type;
+                constant.integer = amount;
+                ManagedValue result;
+                result.kind = ValueKind::Binary;
+                result.type = type;
+                result.binary = op;
+                result.operands = {input, add(std::move(constant))};
+                return add(std::move(result));
+            };
+            auto result = part.source;
+            auto available = mask(input_bits);
+            if (part.shift < 0) {
+                const auto amount = static_cast<unsigned>(-part.shift);
+                result = binary(result, BinaryOperation::ShiftRightLogical, amount);
+                available >>= amount;
+            }
+            if (original.type != input_type) {
+                ManagedValue cast;
+                cast.kind = ValueKind::Cast;
+                cast.type = original.type;
+                cast.cast = input_bits == bits ? CastOperation::Reinterpret
+                    : input_bits > bits ? CastOperation::Truncate : CastOperation::ZeroExtend;
+                cast.operands = {result};
+                result = add(std::move(cast));
+            }
+            if (part.shift > 0) {
+                const auto amount = static_cast<unsigned>(part.shift);
+                result = binary(result, BinaryOperation::ShiftLeft, amount);
+                available <<= amount;
+            }
+            if ((available & mask(bits)) != part.copied)
+                result = binary(result, BinaryOperation::BitAnd, part.copied);
+            replacements.add(id, result);
+        }
+        block.values = std::move(values);
+    }
+    replacements.apply(function);
+}
+
 void optimize_record_arguments(ManagedFunction& function, hir::Module& module,
                                const Subtarget& subtarget, const CompilerOptions& options,
                                Diagnostics& diagnostics) {
     (void)scalarize_local_records(function, module, subtarget);
     promote_scalar_slots(function, module);
+    propagate_trivial_copies(function);
+    fold_record_piece_images(function, module);
     const bool size_goal = options.optimize_for == OptimizationGoal::Size ||
                            options.optimize_for == OptimizationGoal::MinimumSize;
     for (unsigned round = 0; round < 3; ++round) {

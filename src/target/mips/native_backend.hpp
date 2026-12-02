@@ -46,11 +46,7 @@ enum class PicModel : std::uint8_t { None, Pic, Executable };
 bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module& module,
                                      const Subtarget& subtarget, const CompilerOptions& options);
 
-bool lower_register_record_returns(mir::ManagedFunction& function, hir::Module& module,
-                                   const Subtarget& subtarget, const CompilerOptions& options,
-                                   Diagnostics& diagnostics);
-
-bool lower_register_record_results(mir::ManagedFunction& function, hir::Module& module,
+bool lower_register_record_values(mir::ManagedFunction& function, hir::Module& module,
                                    const Subtarget& subtarget, const CompilerOptions& options,
                                    Diagnostics& diagnostics);
 
