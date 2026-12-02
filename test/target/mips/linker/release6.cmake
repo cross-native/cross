@@ -87,6 +87,29 @@ foreach(case "beqzc $4, dest;23;4;4" "bc dest;28;4;4" "ldpc $5, dest;21;8;0" "lw
     endforeach()
 endforeach()
 
+# The signed high and low halves of AUIPC plus ADDIU cover an
+# ELF64 interval centered around the rounded high half.
+file(WRITE "${OUTPUT}/pair.s" [=[
+.text
+.globl start
+start:
+    auipc $7, %pcrel_hi(dest)
+    addiu $7, $7, %pcrel_lo(dest+4)
+]=])
+file(WRITE "${OUTPUT}/pair.ld" "ENTRY(start)\nSECTIONS { .text 0x100400000 : { *(.text) } }\n")
+run_checked(pair "${AS}" -target mips64-unknown-elf -march=mips64r6 -mabi=64
+            "${OUTPUT}/pair.s" -o "${OUTPUT}/pair.o")
+foreach(delta -0x80008000 0x7fff7fff -0x80008001 0x7fff8000)
+    math(EXPR dest "0x100400000 + (${delta})" OUTPUT_FORMAT HEXADECIMAL)
+    set(args -T "${OUTPUT}/pair.ld" --defsym dest=${dest} "${OUTPUT}/pair.o" -o "${OUTPUT}/pair.elf")
+    if(delta STREQUAL "-0x80008000" OR delta STREQUAL "0x7fff7fff")
+        run_checked(pair-boundary "${LD}" ${args})
+    else()
+        run_failing(pair-overflow "${LD}" ${args})
+        expect(pair-overflow "${run_stderr}" "R_MIPS_PCHI16.*out of range")
+    endif()
+endforeach()
+
 # Both members of the R6 ISA family can contribute to one o32 link.
 file(WRITE "${OUTPUT}/first.s" ".text\n.globl start\nstart: lwpc $2, dest\n")
 file(WRITE "${OUTPUT}/second.s" ".text\n.globl dest\ndest: nop\n")

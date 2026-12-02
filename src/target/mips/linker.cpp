@@ -677,6 +677,7 @@ public:
         if (symbol.undefined || symbol.removed || offset > bytes.size() || bytes.size() - offset < 4) {
             return;
         }
+        if (context.position_independent() && (!symbol.local || symbol.absolute)) return;
         const auto target = mask(address(context, symbol, context.section().rela ? relocation.addend : 0));
         if ((target & 3U) != 0) return;
         const auto from = mask(context.place(offset) + 4);
@@ -1803,6 +1804,15 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
             write_bytes(bytes, offset, wide ? value : static_cast<std::uint64_t>(sign_extend(value, 32)), 8);
             break;
         case r_mips_pchi16:
+            // AUIPC adds a signed upper half and its paired low instruction
+            // adds a signed lower half. In ELF32 the sum wraps at 32 bits.
+            if (wide && !symbol.undefined &&
+                (signed_value < -0x80008000LL || signed_value > 0x7fff7fffLL)) {
+                out_of_range("", -0x80008000LL, 0x7fff7fffLL);
+                continue;
+            }
+            replace(high16(value), 0xffffU);
+            break;
         case r_mips_hi16:
         case r_mips_got_hi16:
         case r_mips_call_hi16:
