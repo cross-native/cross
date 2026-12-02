@@ -18,6 +18,7 @@
 #include "target/subtarget.hpp"
 
 #include <algorithm>
+#include <bitset>
 #include <cstdint>
 #include <limits>
 #include <string>
@@ -25,6 +26,42 @@
 
 namespace cross::mips {
 namespace {
+
+// Verify the selected jump still reads the original address. A PIC
+// transfer may first copy that address to the ABI call-target register.
+bool valid_indirect_transfer(const machine::Function& function, const machine::Instruction& call) {
+    if (call.operands.empty() || !call.local_program) return true;
+    const auto* target = std::get_if<machine::RegisterOperand>(&call.operands.front());
+    if (!target) return true;
+    const auto unit = [&](machine::Register reg) -> std::optional<unsigned> {
+        if (reg.kind == machine::RegisterKind::Physical) return reg.id;
+        if (auto storage = machine::storage_register(function, reg.id)) return storage->value;
+        return std::nullopt;
+    };
+    const auto input = unit(target->value);
+    if (!input || *input >= 32) return false;
+    std::bitset<32> carrying;
+    carrying.set(*input);
+    for (const auto& word : *call.local_program) {
+        const auto opcode = decode_opcode(word.opcode);
+        const auto reads_target = [&](machine::Register reg) {
+            const auto id = unit(reg);
+            return id && *id < carrying.size() && carrying.test(*id);
+        };
+        if (opcode == Opcode::LateJalr) {
+            return word.uses.size() == 1 && reads_target(word.uses.front());
+        }
+        const bool copy = opcode == Opcode::LateMove && word.uses.size() == 1 &&
+            word.defs.size() == 1 && reads_target(word.uses.front());
+        for (const auto* writes : {&word.defs, &word.clobbers}) for (auto reg : *writes) {
+            if (const auto id = unit(reg); id && *id < carrying.size()) carrying.reset(*id);
+        }
+        if (copy) {
+            if (const auto id = unit(word.defs.front()); id && *id < carrying.size()) carrying.set(*id);
+        }
+    }
+    return false;
+}
 
 unsigned type_bits(const hir::Module& module, hir::TypeId id) {
     const auto& type = module.type(id);
@@ -584,6 +621,11 @@ public:
             const auto verify_instruction = [&](const auto& verify, const machine::Instruction& instruction) -> void {
                     if (instruction.local_program) {
                         for (const auto& word : *instruction.local_program) verify(verify, word);
+                    }
+                    if (instruction.kind == machine::InstructionKind::Call &&
+                        !valid_indirect_transfer(function, instruction)) {
+                        diagnostics.error(instruction.location, "MIPS indirect transfer does not read the selected call target");
+                        valid = false;
                     }
                     if (instruction.kind == machine::InstructionKind::Target &&
                         !describe_opcode(instruction.opcode)) {

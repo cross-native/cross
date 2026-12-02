@@ -243,9 +243,12 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
             [&](std::size_t index, const LiveSet& before, const LiveSet& after) {
                 const auto& instruction = block.instructions[index];
                 if (instruction.kind == machine::InstructionKind::Call && instruction.fixed_arguments) {
-                    for (const auto& operand : instruction.operands) {
-                        if (const auto* argument = std::get_if<machine::RegisterOperand>(&operand);
-                            argument && std::ranges::find(instruction.uses, argument->value) == instruction.uses.end())
+                    for (std::size_t i = 0; i < instruction.operands.size(); ++i) {
+                        const auto* argument = std::get_if<machine::RegisterOperand>(&instruction.operands[i]);
+                        if (!argument) continue;
+                        if (i != 0 && argument->value.kind != RegisterKind::Physical)
+                            fail(instruction.location, "fixed call argument has no physical endpoint");
+                        if (std::ranges::find(instruction.uses, argument->value) == instruction.uses.end())
                             fail(instruction.location, "fixed call register is missing from its uses");
                     }
                 }

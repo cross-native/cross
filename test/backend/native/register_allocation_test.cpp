@@ -1089,6 +1089,11 @@ bool fixed_boundary_verifier_test() {
     code[0].operands = {machine::RegisterOperand{reg(0)}, machine::RegisterOperand{phys(0)}};
     code[0].uses = {reg(0), phys(0)};
     ok &= expect(verify(), "selected call reads its fixed argument and allocated indirect target");
+    code[0].operands[1] = machine::RegisterOperand{reg(1)};
+    code[0].uses[1] = reg(1);
+    ok &= expect(!verify(), "fixed argument must name the physical ABI endpoint");
+    code[0].operands[1] = machine::RegisterOperand{phys(0)};
+    code[0].uses[1] = phys(0);
     code[0].uses.pop_back();
     ok &= expect(!verify(), "a selected call must declare each physical argument read");
     code[0].uses = {reg(0), phys(0)};
