@@ -13,6 +13,12 @@ if(EMULATED_TLS)
     file(APPEND "${OUTPUT}/writes.x" [=[
 [[thread_local, tls_model("local-exec")]] static u64 thread_cell;
 [[runtime_only]] global u64 *thread_cell_address() { return &thread_cell; }
+[[runtime_only]] global void write_special(in u32 word, in f32 a, in f32 b) {
+    $::_mthi(word);
+    $::_mtlo(word);
+    $::_ctc1(word, 31);
+    $::_c_eq_s(a, b);
+}
 ]=])
 endif()
 foreach(mode -fno-check-machine-writes -fcheck-machine-writes)

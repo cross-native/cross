@@ -702,7 +702,15 @@ void FunctionPlanner::instruction(const machine::Instruction& selected, std::str
             diagnostics_.error(selected.location, "MIPS write audit has no effects for '" +
                 std::string(opcode) + " " + std::string(operands) + "'");
         } else {
-            auto extra = issued_writes(subtarget_, word, *actual_form) & ~word.effects.writes;
+            auto declared = word.effects.writes;
+            if (form) for (auto name : form->implicit_writes) {
+                // Registry builtins retain these resources on their typed
+                // form instead of adding allocator register operands.
+                if (name == "hi") declared.set(hi_storage.value);
+                if (name == "lo") declared.set(lo_storage.value);
+                if (name == "fcsr") declared.set(fcc0.value);
+            }
+            auto extra = issued_writes(subtarget_, word, *actual_form) & ~declared;
             // The assembler temporary is excluded from allocation.
             extra.reset(1);
             for (unsigned unit = 0; unit < extra.size(); ++unit) {
