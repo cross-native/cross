@@ -26141,8 +26141,7 @@ private:
                                            true);
         const auto profile_label = assembly_local_prefix(format_) + "cross.x86." + hir::label_stem(entity) + ".profile";
         block_profile.begin(output_, profile_label);
-        // Mach-O block labels are not temporary symbols, and llvm-mc takes
-        // no CFI directive after one; -g describes no Mach-O frames.
+        // Mach-O temporary block labels keep every CFI row in the function's atom.
         cfi_ = describe_frame_with_cfi();
         const auto& program = *function.frame.program;
         cfi_state_ = cfi_body_ = frame_cfi().entry();

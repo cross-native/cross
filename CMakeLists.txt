@@ -13412,6 +13412,11 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/native/zero_init_in_data.cmake")
     set_tests_properties(cross_zero_init_in_data PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;backend.native;feature.object")
+    add_test(NAME cross_debug_info_macho_frames
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_macho_frames.py"
+                $<TARGET_FILE:cross_cc> "${CMAKE_CURRENT_BINARY_DIR}/debug-info-macho-frames")
+    set_tests_properties(cross_debug_info_macho_frames PROPERTIES SKIP_RETURN_CODE 77
+        LABELS "check.compile;arch.x86_64;backend.native;feature.debug;feature.frame;opt.O2")
     foreach(arch x86_64 aarch64 mips)
         add_test(NAME cross_debug_info_channels_${arch}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_channels.py"

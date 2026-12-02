@@ -116,7 +116,9 @@ beside the SEH records of COFF unwind tables. Mach-O objects describe frames in
 `__DWARF,__debug_frame`. With unwind tables they also carry
 `__TEXT,__eh_frame`. On x86-64 the Mach-O frame rows locate the incoming
 `r10` and `r11` while a static stack probe borrows them and follow the
-stack adjustment back to the caller's CFA at the return.
+stack adjustment back to the caller's CFA at the return. A shrink-wrapped
+function has its entry unwind rules on paths that skip the prologue and
+its frame rules where the stack and saved registers have changed.
 
 On MIPS, AArch64 and x86-64, variable location lists follow recoverable
 register values and frame homes across machine blocks. On ELF and COFF,
