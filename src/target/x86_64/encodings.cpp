@@ -753,6 +753,143 @@ void vector_forms(std::vector<Form>& forms, std::deque<std::string>& names);
 
 namespace {
 
+
+// APX promotes explicit operands from the legacy integer encodings. ND
+// inserts its destination before the old Intel operand list. Map 0
+// opcodes carry over, while selected opcodes in other maps are reassigned.
+void apx_forms(Table& table) {
+    struct Promotion {
+        std::string_view name;
+        bool nd, nf;
+        std::string_view feature{};
+    };
+    constexpr Promotion integer[] = {
+        {"add", true, true}, {"or", true, true}, {"adc", true, false}, {"sbb", true, false},
+        {"and", true, true}, {"sub", true, true}, {"xor", true, true},
+        {"inc", true, true}, {"dec", true, true}, {"neg", true, true}, {"not", true, false},
+        {"rol", true, true}, {"ror", true, true}, {"rcl", true, false}, {"rcr", true, false},
+        {"shl", true, true}, {"sal", true, true}, {"shr", true, true}, {"sar", true, true},
+        {"shld", true, true}, {"shrd", true, true},
+        {"imul", true, true}, {"mul", false, true}, {"div", false, true}, {"idiv", false, true},
+        {"adcx", true, false, "adx"}, {"adox", true, false, "adx"},
+        {"lzcnt", false, true, "lzcnt"}, {"tzcnt", false, true, "bmi"},
+        {"popcnt", false, true, "popcnt"}, {"movbe", false, false, "movbe"},
+        {"crc32", false, false, "sse4.2"}, {"invpcid", false, false, "invpcid"},
+        {"movdiri", false, false, "movdiri"}, {"movdir64b", false, false, "movdir64b"},
+        {"enqcmd", false, false, "enqcmd"}, {"enqcmds", false, false, "enqcmd"},
+    };
+    constexpr Promotion bmi[] = {
+        {"andn", false, true, "bmi"}, {"bextr", false, true, "bmi"},
+        {"blsi", false, true, "bmi"}, {"blsmsk", false, true, "bmi"},
+        {"blsr", false, true, "bmi"}, {"bzhi", false, true, "bmi2"},
+        {"pdep", false, false, "bmi2"}, {"pext", false, false, "bmi2"}, {"mulx", false, false, "bmi2"},
+        {"rorx", false, false, "bmi2"}, {"sarx", false, false, "bmi2"},
+        {"shlx", false, false, "bmi2"}, {"shrx", false, false, "bmi2"},
+    };
+
+    const auto promote = [](Form form, Apx apx, bool nf, std::string_view feature = {}) {
+        form.apx = apx;
+        form.apx_nf = nf;
+        form.apx_requires = feature;
+        if (form.space == Space::Legacy) {
+            form.map = Mp::M4;
+            if (form.flags & f::operand16) form.prefix = P::P66;
+        }
+        form.space = Space::Evex;
+        form.flags = (form.flags & ~(f::operand16 | f::operand32 | f::lock_ok)) | f::long_mode;
+        return form;
+    };
+    const std::size_t base_forms = table.forms.size();
+    for (std::size_t i = 0; i < base_forms; ++i) {
+        const Form form = table.forms[i];
+        if (form.flags & f::legacy_mode) continue;
+        const auto name = form.mnemonic;
+        if (form.space == Space::Vex) {
+            const auto item = std::ranges::find(bmi, name, &Promotion::name);
+            if (item != std::end(bmi))
+                table.forms.push_back(promote(form, Apx::Promoted, item->nf, item->feature));
+            // KMOV VEX forms with a GPR or memory can use extended GPRs.
+            if (name.starts_with("kmov") && std::ranges::any_of(form.operands, [](Kind kind) {
+                    return (kind >= K::R8 && kind <= K::Rm64) ||
+                           (kind >= K::Km8 && kind <= K::Km64) ||
+                           (kind >= K::M8 && kind <= K::M64);
+                }))
+                table.forms.push_back(promote(form, Apx::Promoted, false, "avx512f"));
+            continue;
+        }
+        if (form.space != Space::Legacy || (form.layout != L::M && form.layout != L::MR &&
+            form.layout != L::RM)) continue;
+        if (name == "cmp" || name == "test") {
+            for (const auto& [suffix, code] : conditions) {
+                if (code == 10 || code == 11) continue;
+                auto cond = promote(form, Apx::Conditional, false);
+                cond.condition = static_cast<std::uint8_t>(code);
+                cond.mnemonic = table.name("c" + std::string(name == "cmp" ? "cmp" : "test") +
+                                           std::string(suffix));
+                table.forms.push_back(cond);
+            }
+            for (const auto& [suffix, code] : {std::pair{'t', 10}, {'f', 11}}) {
+                auto cond = promote(form, Apx::Conditional, false);
+                cond.condition = static_cast<std::uint8_t>(code);
+                cond.mnemonic = table.name("c" + std::string(name) + suffix);
+                table.forms.push_back(cond);
+            }
+            continue;
+        }
+
+        const auto found = std::ranges::find(integer, name, &Promotion::name);
+        const bool cmov = name.starts_with("cmov");
+        if (!cmov && found == std::end(integer)) continue;
+        const auto item = cmov ? Promotion{name, true, false} : *found;
+        // The legacy assembler also accepts omitted counts. APX shifts
+        // spell their immediate or CL operand explicitly.
+        if ((form.opcode >= 0xd0 && form.opcode <= 0xd1 && form.operand_count() == 1) ||
+            ((name == "shld" || name == "shrd") && form.operand_count() == 2)) continue;
+        auto promoted = promote(form, Apx::Promoted, item.nf, item.feature);
+        if (name == "adcx" || name == "adox") promoted.opcode = 0x66;
+        if (name == "shld" || name == "shrd") {
+            if (form.operands[2] == K::I8) promoted.opcode &= 0x7f;
+        }
+        if (name == "lzcnt" || name == "tzcnt" || name == "popcnt") {
+            promoted.opcode = name == "lzcnt" ? 0xf5 : name == "tzcnt" ? 0xf4 : 0x88;
+            promoted.prefix = form.size == 16 ? P::P66 : P::None;
+        }
+        if (name == "invpcid") {
+            promoted.opcode = 0xf2;
+            promoted.prefix = P::PF3;
+        }
+        if (name == "crc32") promoted.prefix = form.size == 16 ? P::P66 : P::None;
+        if (name == "movbe") {
+            promoted.opcode -= 0x90;
+            promoted.operands[form.layout == L::RM ? 1 : 0] = rm(form.size);
+        }
+
+        // CMOVcc with ND=0 has the separately named CFCMOV semantics.
+        if (!cmov) table.forms.push_back(promoted);
+        if (!item.nd || (name == "imul" && form.map != Mp::M0F)) continue;
+        promoted.apx = Apx::Ndd;
+        promoted.layout = form.layout == L::M ? L::VM : form.layout == L::MR ? L::VMR : L::VRM;
+        std::move_backward(promoted.operands.begin(), promoted.operands.end() - 1,
+                           promoted.operands.end());
+        promoted.operands[0] = gpr(form.size);
+        table.forms.push_back(promoted);
+    }
+
+    for (const bool pop : {false, true}) {
+        const auto single = pop ? "popp" : "pushp";
+        auto& ppx = table.legacy(single, {K::R64}, 64, Mp::One, P::None, pop ? 0x58 : 0x50,
+                                 -1, L::O, f::w | f::long_mode);
+        ppx.apx = Apx::Rex2;
+        for (const bool hint : {false, true}) {
+            const auto name = pop ? (hint ? "pop2p" : "pop2") : (hint ? "push2p" : "push2");
+            auto& pair = table.add(name, {K::R64, K::R64}, 64, Space::Evex, Mp::M4, P::None,
+                                   pop ? 0x8f : 0xff, pop ? 0 : 6, L::VM,
+                                   f::long_mode | (hint ? f::w : 0));
+            pair.apx = pop ? Apx::Pop2 : Apx::Push2;
+        }
+    }
+}
+
 struct Index {
     std::vector<Form> forms;
     std::unordered_map<std::string_view, std::pair<std::size_t, std::size_t>> by_mnemonic;
@@ -767,6 +904,7 @@ const Index& index() {
         x87(t);
         static std::deque<std::string> vector_names;
         vector_forms(t.forms, vector_names);
+        apx_forms(t);
         Index result;
         result.forms = std::move(t.forms);
         std::stable_sort(result.forms.begin(), result.forms.end(),

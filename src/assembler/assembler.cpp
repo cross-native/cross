@@ -155,6 +155,15 @@ std::optional<std::string_view> Cursor::identifier() {
     return text_.substr(start, position_ - start);
 }
 
+std::optional<std::string_view> Cursor::braced_word() {
+    auto probe = *this;
+    if (!probe.consume("{")) return std::nullopt;
+    const auto word = probe.identifier();
+    if (!word || !probe.consume("}")) return std::nullopt;
+    *this = probe;
+    return word;
+}
+
 std::optional<std::string> Cursor::symbol_name() {
     skip_space();
     if (position_ < text_.size() && text_[position_] == '"') {
@@ -1618,6 +1627,8 @@ void Assembler::Impl::statement(std::string_view text, SourceLocation location,
     cursor.skip_space();
     const auto name_location = cursor.location();
     auto name = cursor.symbol_name();
+    const auto prefix = name ? std::nullopt : cursor.braced_word();
+    if (prefix) name = "{" + std::string(*prefix) + "}";
     if (!name) {
         if (active) as.error(name_location, "expected a statement");
         return;

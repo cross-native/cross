@@ -1636,7 +1636,7 @@ extension fields take their default values.
 | `l256`, `l512` | Set the vector length to 256 or 512 bits. The default length field is zero. VEX takes at most 256 bits. |
 | `mask`, `zero` | Allow an EVEX writemask on the destination, and also allow zeroing with `zero`. |
 | `mask-required` | Require a nonzero EVEX writemask. The form also needs `mask`. |
-| `distinct-vsib` | Require a gather destination with a different register number from its vector index. |
+| `distinct-vsib` | Warn when a gather destination and its vector index have the same register number. |
 | `vector-suffix` | Allow AT&T `x`, `y`, or `z` to specify 128, 256, or 512 encoded vector bits. |
 | `att-default32` | When AT&T gives neither a size suffix nor an operand width, use the 32-bit form. |
 | `broadcast16`, `broadcast32`, `broadcast64` | Allow EVEX memory broadcast at the given element width. The count is the memory operand's unbroadcast width divided by the element width. |
@@ -1657,7 +1657,7 @@ Other offsets take the ordinary displacement form.
 | Tuple | Displacement scale |
 | --- | --- |
 | omitted | 1 |
-| `full`, `half` | `L` or `L/2`, respectively, and `E` with a broadcast. |
+| `full`, `half`, `quarter` | `L`, `L/2`, or `L/4`, respectively, and `E` with a broadcast. |
 | `full-mem`, `dup` | `L` |
 | `half-mem`, `quarter-mem`, `eighth-mem` | `L/2`, `L/4`, `L/8`, respectively. |
 | `scalar` | `E` |

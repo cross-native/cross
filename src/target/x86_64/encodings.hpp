@@ -53,6 +53,8 @@ enum class Layout : std::uint8_t {
     RVMR,  // reg = 0, vvvv = 1, rm = 2, register 3 in imm8[7:4]
     A,     // accumulator and absolute offset without ModRM
     D,     // operand 0 is a relative branch target
+    VRM,   // vvvv = 0, reg = 1, rm = 2
+    VMR,   // vvvv = 0, rm = 1, reg = 2
     // A register in ModRM.rm alone with a fixed ModRM.reg (`/digit`) and
     // mod = 3, such as 0F 01 F9 (rdtscp): encoded through `digit` and the
     // opcode's ModRM byte.
@@ -99,6 +101,8 @@ inline constexpr std::uint32_t mask_required = 1U << 30;   // EVEX opmask must b
 inline constexpr std::uint32_t distinct_vsib = 1U << 31;  // gather destination cannot be the index
 } // namespace flag
 
+enum class Apx : std::uint8_t { None, Rex2, Promoted, Ndd, Conditional, Push2, Pop2 };
+
 struct Form {
     std::string_view mnemonic;
     std::array<Kind, 4> operands{};
@@ -118,6 +122,10 @@ struct Form {
     bool declarative{};
     bool vector_suffix{};
     bool att_default32{};
+    Apx apx{Apx::None};
+    bool apx_nf{};
+    std::uint8_t condition{};
+    std::string_view apx_requires;
     [[nodiscard]] unsigned operand_count() const {
         unsigned count = 0;
         while (count < operands.size() && operands[count] != Kind::None) ++count;

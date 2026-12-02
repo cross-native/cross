@@ -24,7 +24,7 @@ def text_section(path):
     raise AssertionError("object has no .text section")
 
 
-def assemble(source, options, expected=None, error=None):
+def assemble(source, options, expected=None, error=None, warning=None):
     with TemporaryDirectory() as work:
         obj = Path(work) / "out.o"
         result = subprocess.run(
@@ -35,6 +35,8 @@ def assemble(source, options, expected=None, error=None):
             assert result.returncode and error in result.stderr, (source, result.stderr)
         else:
             assert result.returncode == 0, (source, result.stderr)
+            if warning:
+                assert warning in result.stderr, (source, result.stderr)
             actual = text_section(obj)
             assert actual == bytes.fromhex(expected), (source, actual.hex(), expected)
 
@@ -89,7 +91,6 @@ assemble(
 )
 for text in (
     "vpgatherdd (%rax,%zmm2,4), %zmm4",
-    "vpgatherdd (%rax,%zmm2,4), %zmm2{%k1}",
     "vpscatterdd %zmm4, (%rax,%zmm2,4){%k1}{z}",
     "vpscatterdd %zmm4, (%rax,%zmm2,4)",
     "vgatherpf1qps (%rax,%zmm2,4)",
@@ -97,3 +98,58 @@ for text in (
 ):
     assemble(text + "\n", ["-mavx10.2", "-mavx512pf", "-mavx5124fmaps"],
              error="invalid operands")
+
+assemble("vpgatherdd (%rax,%zmm4,4), %zmm4{%k1}\n", ["-mavx512f"],
+         "62 f2 7d 49 90 24 a0", warning="index and destination registers should be distinct")
+assemble(
+    """
+addq %r16, %rax
+movq 64(%r21,%r20,2), %r28
+bswapq %r31
+addq %r17, %r18, %r19
+{nf} subq $1234, 17(%r20,%r25,8), %r24
+{rex2} addb %bl, %dil
+{evex} addq %r17, %r19
+ccmpneq {dfv=of,cf} %r20, %r21
+ctesttq {dfv=} %r20, %r21
+push2 %r20, %r21
+pop2p %r20, %r21
+pushp %r20
+vaddph 32(%r20,%r25,2), %zmm18, %zmm17{%k3}
+.intel_syntax noprefix
+shld r23, qword ptr [r21 + r20*4], r25, 7
+{nf} andn r23, r25, qword ptr [r21 + r20*4]
+ccmpbe {dfv=zf,sf} r22d, dword ptr [r20 - 4]
+""",
+    ["-mapx-f", "-mbmi", "-mavx10.2"],
+    """
+d5 48 01 c0
+d5 7c 8b 64 65 40
+d5 99 cf
+62 ec e4 10 01 ca
+62 bc b8 14 81 6c cc 11 d2 04 00 00
+d5 00 00 df
+62 ec fc 08 01 cb
+62 ec cc 05 39 e5
+62 ec 84 0a 85 e5
+62 fc 54 10 ff f4
+62 fc d4 10 8f c4
+d5 18 54
+62 ad 68 43 58 8c 4c 20 00 00 00
+62 6c c0 10 24 4c a5 00 07
+62 ea b0 04 f2 7c a5 00
+62 ec 34 06 3b 74 24 fc
+""",
+)
+assemble("addq %r16,%rax\n", ["-march=novalake"], "d5 48 01 c0")
+assemble("addq %r16,%rax\n", ["-march=novalake", "-mno-apx-f"], error="unavailable")
+assemble("addq %r16,%rax\n", [], error="unavailable")
+assemble(".code32\n{nf} addl %eax,%edx\n", ["-mapx-f"], error="invalid operands")
+for text in (
+    "movb %ah, %r16b",
+    "{nf} cmpq %rax, %rbx",
+    "{rex2} xsave (%rax)",
+    "push2 %rsp,%r21",
+    "pop2 %r20,%r20",
+):
+    assemble(text + "\n", ["-mapx-f"], error="invalid operands")

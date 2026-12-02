@@ -324,6 +324,7 @@ public:
     [[nodiscard]] std::string_view text() const { return text_; }
     // An unquoted name: letters, digits, '_', '.', and '$'.
     std::optional<std::string_view> identifier();
+    std::optional<std::string_view> braced_word();
     // An unquoted or double-quoted symbol name.
     std::optional<std::string> symbol_name();
     // A double-quoted string with C escapes; nullopt when none is next.

@@ -90,6 +90,9 @@ enum : std::uint16_t {
     fixup_riprel4_relax,
     fixup_riprel4_relax_rex,
     fixup_riprel4_movq_load,
+    fixup_riprel4_code4,
+    fixup_riprel4_code5,
+    fixup_riprel4_code6,
     // A 32-bit field sign-extended to 64 bits (displacements, 64-bit
     // operations' immediates).
     fixup_signed4,
@@ -97,7 +100,8 @@ enum : std::uint16_t {
 
 bool riprel(std::uint16_t kind) {
     return kind == fixup_riprel4 || kind == fixup_riprel4_relax || kind == fixup_riprel4_relax_rex ||
-           kind == fixup_riprel4_movq_load;
+           kind == fixup_riprel4_movq_load || kind == fixup_riprel4_code4 ||
+           kind == fixup_riprel4_code5 || kind == fixup_riprel4_code6;
 }
 
 // Registers.
@@ -151,11 +155,13 @@ std::optional<Register> parse_register_name(std::string_view text) {
         }
         return static_cast<std::uint8_t>(value);
     };
+    if (const auto number = numbered("r", "", 32); number && *number >= 16)
+        return Register{RegClass::Gpr64, *number};
     for (const auto& [suffix, cls] : {std::pair{std::string_view{"d"}, RegClass::Gpr32},
                                       std::pair{std::string_view{"w"}, RegClass::Gpr16},
                                       std::pair{std::string_view{"b"}, RegClass::Gpr8},
                                       std::pair{std::string_view{"l"}, RegClass::Gpr8}}) {
-        if (const auto number = numbered("r", suffix, 16); number && *number >= 8) return Register{cls, *number};
+        if (const auto number = numbered("r", suffix, 32); number && *number >= 8) return Register{cls, *number};
     }
     if (const auto number = numbered("xmm", "", 32)) return Register{RegClass::Xmm, *number};
     if (const auto number = numbered("ymm", "", 32)) return Register{RegClass::Ymm, *number};
@@ -211,6 +217,7 @@ struct Instruction {
     std::string mnemonic;
     std::vector<Operand> operands;  // AT&T order
     int rounding{-1};
+    unsigned rounding_position{};
     // Explicit prefixes.
     bool lock{};
     bool rep{};
@@ -222,6 +229,9 @@ struct Instruction {
     bool notrack{};
     bool force_vex3{};
     bool force_evex{};
+    bool force_rex2{};
+    bool no_flags{};
+    unsigned default_flags{};
     bool force_disp32{};
     SourceLocation location;
 };
@@ -403,6 +413,7 @@ std::optional<unsigned> X86Target::dwarf_register(std::string_view text) const {
     switch (reg->cls) {
     case RegClass::Gpr64:
     case RegClass::Gpr32:
+        if (reg->number >= 16) return 130U + (reg->number - 16U);
         return reg->number < 8 ? low[reg->number] : reg->number;
     case RegClass::Rip: return 16;
     case RegClass::Xmm: return reg->number < 16 ? 17U + reg->number : 67U + (reg->number - 16U);
@@ -788,6 +799,30 @@ std::optional<Operand> X86Target::intel_operand(Assembler& as, Cursor& cursor) {
 }
 
 bool X86Target::parse_operands(Assembler& as, Cursor& cursor, Instruction& instruction) {
+    if ((instruction.mnemonic.starts_with("ccmp") || instruction.mnemonic.starts_with("ctest")) &&
+        cursor.consume("{")) {
+        const auto location = cursor.location();
+        if (!consume_word(cursor, "dfv") || !cursor.consume("=")) {
+            as.error(location, "expected {dfv=...} for the default flags");
+            return false;
+        }
+        if (!cursor.consume("}")) {
+            do {
+                constexpr std::string_view flags[] = {"cf", "zf", "sf", "of"};
+                const auto word = cursor.identifier();
+                const auto found = word ? std::ranges::find(flags, lower(*word)) : std::end(flags);
+                if (found == std::end(flags)) {
+                    as.error(cursor.location(), "default flags must be of, sf, zf, or cf");
+                    return false;
+                }
+                instruction.default_flags |= 1U << (found - std::begin(flags));
+            } while (cursor.consume(","));
+            if (!cursor.consume("}")) {
+                as.error(cursor.location(), "expected '}' after default flags");
+                return false;
+            }
+        }
+    }
     if (cursor.at_end()) return true;
     for (;;) {
         cursor.skip_space();
@@ -803,7 +838,12 @@ bool X86Target::parse_operands(Assembler& as, Cursor& cursor, Instruction& instr
                 as.error(location, "expected a rounding operand such as {rn-sae}");
                 return false;
             }
+            if (instruction.rounding >= 0) {
+                as.error(location, "repeated rounding operand");
+                return false;
+            }
             instruction.rounding = static_cast<int>(found - names.begin());
+            instruction.rounding_position = static_cast<unsigned>(instruction.operands.size());
             cursor.set_position(cursor.position() + close + 1);
         } else {
             auto operand = intel_syntax_ ? intel_operand(as, cursor) : parse_operand(as, cursor);
@@ -1081,6 +1121,25 @@ bool X86Target::operand_matches(const enc::Form& form, enc::Kind kind, const Ope
     return false;
 }
 
+namespace {
+
+bool extended_gpr(Register reg) {
+    return reg.number >= 16 && register_size(reg) != 0;
+}
+
+bool rex2_eligible(const enc::Form& form, bool explicit_operands) {
+    if (form.space != enc::Space::Legacy || form.map > enc::Map::M0F ||
+        !explicit_operands || form.layout == enc::Layout::A || form.layout == enc::Layout::D ||
+        form.layout == enc::Layout::None || form.mnemonic.starts_with("xsave") ||
+        form.mnemonic.starts_with("xrstor"))
+        return false;
+    const unsigned row = form.opcode >> 4;
+    return form.map == enc::Map::One ? row != 4 && row != 7 && row != 10 && row != 14
+                                    : row != 3 && row != 8;
+}
+
+} // namespace
+
 const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
                                   std::vector<const Operand*>& intel) {
     const auto& mnemonic = instruction.mnemonic;
@@ -1140,6 +1199,12 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
                reg.number >= 16;
     };
     const bool uses_high = std::any_of(intel.begin(), intel.end(), high_register);
+    const bool has_egpr = std::ranges::any_of(intel, [](const Operand* operand) {
+        return extended_gpr(operand->reg) || extended_gpr(operand->base) || extended_gpr(operand->index);
+    });
+    const bool explicit_gpr_or_mem = std::ranges::any_of(intel, [](const Operand* operand) {
+        return register_size(operand->reg) != 0 || operand->memory() || operand->type == Operand::Type::Target;
+    });
     const enc::Form* first = nullptr;
     unsigned first_size = 0;
     bool size_pinned = false;
@@ -1170,16 +1235,39 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
                                       mode_ == 64 && (form.flags & fl::long_default32) ? 32U : mode_;
             const bool sized = explicit_size && form.operands[0] != enc::Kind::Mem && !port;
             if (!suffix && !sized && (form.flags & fl::default_size) && form.size != default_size) continue;
+            using Apx = enc::Apx;
             if (form.space != enc::Space::Evex && (decorated || uses_high || instruction.force_evex)) continue;
+            if (instruction.no_flags && !form.apx_nf) continue;
+            if (form.apx == Apx::Promoted && !has_egpr && !instruction.force_evex && !instruction.no_flags)
+                continue;
+            if (form.apx != Apx::None && (instruction.lock || instruction.rep || instruction.repne ||
+                instruction.operand_bits || instruction.rex64)) continue;
+            if (instruction.force_rex2 || (has_egpr && form.space == enc::Space::Legacy)) {
+                if (!rex2_eligible(form, explicit_gpr_or_mem)) continue;
+            }
+            if (has_egpr && form.space == enc::Space::Vex) continue;
+            if (form.apx == Apx::Push2 || form.apx == Apx::Pop2) {
+                if (intel[0]->reg.number == 4 || intel[1]->reg.number == 4 ||
+                    (form.apx == Apx::Pop2 && intel[0]->reg.number == intel[1]->reg.number)) continue;
+            }
+            if ((form.apx != Apx::None || has_egpr || instruction.force_rex2) &&
+                std::ranges::any_of(intel, [](const Operand* operand) {
+                    return operand->reg.cls == RegClass::Gpr8High;
+                })) continue;
             if (form.space == enc::Space::Evex) {
                 if ((form.flags & fl::mask_required) && (count == 0 || !intel[0]->mask)) continue;
-                if ((form.flags & fl::distinct_vsib) && intel[0]->reg.number == intel[1]->index.number)
-                    continue;
                 if (instruction.rounding >= 0) {
-                    const auto allowed = instruction.rounding == rounding_sae_only
-                                             ? (form.flags & (enc::flag::sae | enc::flag::rounding)) != 0
-                                             : (form.flags & enc::flag::rounding) != 0;
-                    if (!allowed) continue;
+                    const bool shipped_model = model && model->shipped;
+                    const auto flags = instruction.rounding != rounding_sae_only ? fl::rounding :
+                        shipped_model ? fl::sae : fl::sae | fl::rounding;
+                    if ((form.flags & flags) == 0) continue;
+                    if (shipped_model) {
+                        const auto immediates = std::ranges::count_if(intel, [](const Operand* operand) {
+                            return operand->type == Operand::Type::Immediate;
+                        });
+                        const auto position = intel_syntax_ ? count - immediates : immediates;
+                        if (instruction.rounding_position != position) continue;
+                    }
                     if (std::any_of(intel.begin(), intel.end(), [](const Operand* operand) {
                             return operand->type != Operand::Type::Register &&
                                    operand->type != Operand::Type::Immediate;
@@ -1192,6 +1280,7 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
                     const auto* operand = intel[index];
                     if (operand->mask != 0 && (index != 0 || (form.flags & enc::flag::mask) == 0)) fits = false;
                     if (operand->zeroing && (index != 0 || operand->type != Operand::Type::Register ||
+                                             (form.declarative && !operand->mask) ||
                                              (form.flags & enc::flag::zero) == 0)) fits = false;
                     if (operand->broadcast != 0) {
                         const unsigned element =
@@ -1212,6 +1301,12 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
                 ok = operand_matches(form, form.operands[index], *intel[index], instruction);
             }
             if (!ok) continue;
+            if ((form.apx != Apx::None || has_egpr || instruction.force_rex2) &&
+                (mode_ != 64 || !subtarget_.has_feature("apx-f") ||
+                 !subtarget_.supports_registry_feature(form.apx_requires))) {
+                unavailable = true;
+                continue;
+            }
             if (model) {
                 const auto enabled = [&](std::string_view feature) {
                     if (subtarget_.has_feature(feature)) return true;
@@ -1486,6 +1581,8 @@ Roles assign_roles(const enc::Form& form, const std::vector<const Operand*>& int
     case L::RVM: roles.reg = at(0); roles.vvvv = at(1); roles.rm = at(2); break;
     case L::RMV: roles.reg = at(0); roles.rm = at(1); roles.vvvv = at(2); break;
     case L::VM: roles.vvvv = at(0); roles.rm = at(1); break;
+    case L::VRM: roles.vvvv = at(0); roles.reg = at(1); roles.rm = at(2); break;
+    case L::VMR: roles.vvvv = at(0); roles.rm = at(1); roles.reg = at(2); break;
     case L::MVR: roles.rm = at(0); roles.vvvv = at(1); roles.reg = at(2); break;
     case L::RVMR: roles.reg = at(0); roles.vvvv = at(1); roles.rm = at(2); roles.imm_reg = at(3); break;
     case L::A: roles.rm = form.operands[0] == enc::Kind::Moffs ? at(0) : at(1); break;
@@ -1568,9 +1665,15 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
     }
 
     // REX bits (also VEX/EVEX R/X/B).
-    const unsigned rex_r = reg >= 8;
-    const unsigned rex_x = index_reg >= 8;
-    const unsigned rex_b = (rm_is_memory ? base_reg : rm_reg) >= 8;
+    const unsigned base_or_rm = rm_is_memory ? base_reg : rm_reg;
+    const unsigned rex_r = (reg >> 3U) & 1U;
+    const unsigned rex_x = (index_reg >> 3U) & 1U;
+    const unsigned rex_b = (base_or_rm >> 3U) & 1U;
+    const unsigned r4 = (reg >> 4U) & 1U;
+    const unsigned x4 = (index_reg >> 4U) & 1U;
+    const unsigned b4 = (base_or_rm >> 4U) & 1U;
+    const bool rex2 = !vex && !evex &&
+        (instruction.force_rex2 || form.apx == enc::Apx::Rex2 || r4 || x4 || b4);
 
     Encoded out;
     // Prefixes from the statement.
@@ -1633,7 +1736,7 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
             return operand->type == Operand::Type::Register && operand->reg.cls == RegClass::Gpr8High;
         });
         const unsigned rex = (w || instruction.rex64 ? 8U : 0U) | (rex_r << 2U) | (rex_x << 1U) | rex_b;
-        if (rex != 0 || needs_rex_8bit || instruction.rex64) {
+        if (rex2 || rex != 0 || needs_rex_8bit || instruction.rex64) {
             if (mode_ != 64) {
                 as.error(instruction.location, "REX prefix requires 64-bit mode");
                 return;
@@ -1642,10 +1745,17 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
                 as.error(instruction.location, "cannot use a high 8-bit register with a REX prefix");
                 return;
             }
-            out.bytes.push_back(static_cast<std::uint8_t>(0x40 | rex));
+            if (rex2) {
+                const unsigned map = form.map == enc::Map::M0F ? 0x80U : 0;
+                out.bytes.push_back(0xd5);
+                out.bytes.push_back(static_cast<std::uint8_t>(map | (r4 << 6U) | (x4 << 5U) |
+                                                              (b4 << 4U) | rex));
+            } else {
+                out.bytes.push_back(static_cast<std::uint8_t>(0x40 | rex));
+            }
         }
         // Opcode map escape.
-        if (form.map == enc::Map::M0F || form.map == enc::Map::M0F38 || form.map == enc::Map::M0F3A) {
+        if (!rex2 && form.map != enc::Map::One) {
             out.bytes.push_back(0x0f);
         }
         if (form.map == enc::Map::M0F38) out.bytes.push_back(0x38);
@@ -1681,6 +1791,8 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
             // EVEX. The register fields split across P1 (bits 3 and 4) and,
             // for vvvv, P2 and P3 (bit 4).
             const bool broadcast = memory && memory->broadcast != 0;
+            const bool vsib_index = memory && (memory->index.cls == RegClass::Xmm ||
+                                    memory->index.cls == RegClass::Ymm || memory->index.cls == RegClass::Zmm);
             // With EVEX.b on a register form, LL carries rounding control.
             // SAE without an explicit rounding direction has LL=0.
             const unsigned ll = instruction.rounding < 0 ? length : instruction.rounding == rounding_sae_only
@@ -1688,23 +1800,32 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
             const unsigned mask = intel.empty() ? 0 : intel[0]->mask;
             const unsigned zeroing = (!intel.empty() && intel[0]->zeroing) ? 1U : 0U;
             const unsigned b_bit = broadcast || instruction.rounding >= 0 ? 1U : 0U;
-            const unsigned reg_b3 = (reg >> 3U) & 1U;
-            const unsigned reg_b4 = (reg >> 4U) & 1U;
-            const unsigned rm_b3 = rm_is_memory ? (base_reg >> 3U) & 1U : (rm_reg >> 3U) & 1U;
-            const unsigned rm_b4 = rm_is_memory ? (index_reg >> 3U) & 1U : (rm_reg >> 4U) & 1U;
+            const bool rm_gpr = rm_operand && register_size(rm_operand->reg) != 0;
+            const unsigned b4_field = rm_is_memory || rm_gpr ? b4 : 0;
+            const unsigned x3_field = rm_is_memory ? rex_x : rm_gpr ? 0 : b4;
+            const unsigned u = rm_is_memory && !vsib_index ? 1U ^ x4 : 1U;
             // In VSIB addressing V' extends the vector index, even when
             // its low SIB bits are 4 (an ordinary vector register).
-            const bool vsib = memory && (memory->index.cls == RegClass::Xmm || memory->index.cls == RegClass::Ymm ||
-                                         memory->index.cls == RegClass::Zmm);
-            const unsigned v_b4 = ((vsib ? index_reg : vvvv) >> 4U) & 1U;
+            const unsigned v_b4 = ((vsib_index ? index_reg : vvvv) >> 4U) & 1U;
+            unsigned payload_v = ~vvvv & 0xfU;
+            unsigned payload_control = (zeroing << 7U) | (ll << 5U) | (b_bit << 4U) |
+                                       ((v_b4 ^ 1U) << 3U) | mask;
+            if (form.apx == enc::Apx::Conditional) {
+                payload_v = instruction.default_flags;
+                payload_control = form.condition;
+            } else if (form.apx != enc::Apx::None) {
+                const bool nd = form.apx == enc::Apx::Ndd || form.apx == enc::Apx::Push2 ||
+                                form.apx == enc::Apx::Pop2;
+                payload_control = (unsigned(nd) << 4U) | ((v_b4 ^ 1U) << 3U) |
+                                  (unsigned(instruction.no_flags) << 2U);
+            }
             out.bytes.push_back(0x62);
-            out.bytes.push_back(static_cast<std::uint8_t>(((reg_b3 ? 0U : 1U) << 7U) | ((rm_b4 ? 0U : 1U) << 6U) |
-                                                          ((rm_b3 ? 0U : 1U) << 5U) | ((reg_b4 ? 0U : 1U) << 4U) |
-                                                          mm));
-            out.bytes.push_back(static_cast<std::uint8_t>(((w ? 1U : 0U) << 7U) | ((~vvvv & 0xfU) << 3U) |
-                                                          (1U << 2U) | pp));
-            out.bytes.push_back(static_cast<std::uint8_t>((zeroing << 7U) | (ll << 5U) | (b_bit << 4U) |
-                                                          ((v_b4 ? 0U : 1U) << 3U) | (mask & 7U)));
+            out.bytes.push_back(static_cast<std::uint8_t>(((rex_r ^ 1U) << 7U) |
+                ((x3_field ^ 1U) << 6U) | ((rex_b ^ 1U) << 5U) | ((r4 ^ 1U) << 4U) |
+                (b4_field << 3U) | mm));
+            out.bytes.push_back(static_cast<std::uint8_t>((unsigned(w) << 7U) | (payload_v << 3U) |
+                                                          (u << 2U) | pp));
+            out.bytes.push_back(static_cast<std::uint8_t>(payload_control));
         }
         if (form.map == enc::Map::One) out.bytes.push_back(0x0f);  // only for XOP-like, unused here
         out.bytes.push_back(opcode);
@@ -1735,14 +1856,28 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
                 const auto& expression = as.expression(*memory->expression);
                 const auto specifier = expression.specifier;
                 if (specifier == spec_gotpcrel) {
-                    rip_kind = form.opcode == 0x8b && !vex && !evex && w ? FixupKind{fixup_riprel4_movq_load}
-                                                                        : FixupKind{fixup_riprel4_relax_rex};
+                    if (model_.format == Format::Elf && (rex2 || form.apx != enc::Apx::None)) {
+                        // The psABI records the distance from the instruction
+                        // start to the displacement for a relaxable GOT access.
+                        const bool relaxable = form.mnemonic == "mov" || form.mnemonic == "test" ||
+                            form.mnemonic == "call" || form.mnemonic == "jmp" ||
+                            (form.opcode < 0x40 && (form.opcode & 7U) == 3) ||
+                            (form.opcode < 0x40 && (form.opcode & 7U) == 2);
+                        const auto distance = out.bytes.size() + 1;
+                        if (relaxable && distance >= 4 && distance <= 6)
+                            rip_kind = FixupKind{static_cast<std::uint16_t>(fixup_riprel4_code4 + distance - 4)};
+                    } else if (!form.declarative) {
+                        rip_kind = form.opcode == 0x8b && !vex && !evex && w
+                            ? FixupKind{fixup_riprel4_movq_load} : FixupKind{fixup_riprel4_relax_rex};
+                    }
                 }
             }
             const unsigned vector_length = (form.flags & fl::l512) != 0 ? 2U
                                            : (form.flags & fl::l256) != 0 ? 1U : 0U;
             const unsigned scale = evex ? compressed_scale(form, *memory, 16U << vector_length) : 0U;
-            if (!encode_memory(as, out, reg, *memory, rip_kind, FixupKind{fixup_signed4},
+            const auto disp_kind = address_bits == 32 && (form.declarative || rex2 ||
+                form.apx != enc::Apx::None) ? assembler::fixup::data4 : FixupKind{fixup_signed4};
+            if (!encode_memory(as, out, reg, *memory, rip_kind, disp_kind,
                           instruction.force_disp32, evex, scale, trailing, address_bits)) return;
         } else {
             out.bytes.push_back(modrm(3, reg, rm_reg));
@@ -1772,7 +1907,7 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
     if (roles.imm_reg) {
         out.bytes.push_back(static_cast<std::uint8_t>((number(roles.imm_reg) & 0xfU) << 4U));
     }
-    if (form.declarative && out.bytes.size() > 15) {
+    if ((form.declarative || rex2 || form.apx != enc::Apx::None) && out.bytes.size() > 15) {
         as.error(instruction.location, "x86 instruction exceeds 15 bytes");
         return;
     }
@@ -1850,6 +1985,8 @@ void X86Target::instruction(Assembler& as, Statement& statement) {
             instruction.segment = *reg;
         else if (mnemonic == "{vex3}" || mnemonic == "{vex}") instruction.force_vex3 = true;
         else if (mnemonic == "{evex}") instruction.force_evex = true;
+        else if (mnemonic == "{rex2}") instruction.force_rex2 = true;
+        else if (mnemonic == "{nf}") instruction.no_flags = true;
         else if (mnemonic == "{disp32}") instruction.force_disp32 = true;
         else prefix = false;
         if (!prefix) break;
@@ -1878,8 +2015,16 @@ void X86Target::instruction(Assembler& as, Statement& statement) {
             if (instruction.notrack) out.bytes.push_back(0x3e);
             if (instruction.address_bits) out.bytes.push_back(0x67);
             if (instruction.rex64) out.bytes.push_back(0x48);
+            if (instruction.force_rex2 || instruction.no_flags) {
+                as.error(instruction.location, "expected an instruction after the APX prefix");
+                return;
+            }
             if (!out.bytes.empty()) emit(as, out, instruction.location);
             return;
+        }
+        if (const auto decorator = cursor.braced_word()) {
+            mnemonic = "{" + lower(*decorator) + "}";
+            continue;
         }
         const auto next = cursor.identifier();
         if (!next) {
@@ -1943,6 +2088,8 @@ void X86Target::instruction(Assembler& as, Statement& statement) {
         as.error(instruction.location, "lock requires an instruction that modifies memory");
         return;
     }
+    if ((form->flags & enc::flag::distinct_vsib) && intel[0]->reg.number == intel[1]->index.number)
+        as.warning(instruction.location, "index and destination registers should be distinct");
     encode(as, instruction, *form, intel);
 }
 
@@ -2086,11 +2233,17 @@ std::optional<assembler::RelocationChoice> X86Target::relocation(
     case fixup_riprel4:
     case fixup_riprel4_relax:
     case fixup_riprel4_relax_rex:
+    case fixup_riprel4_code4:
+    case fixup_riprel4_code5:
+    case fixup_riprel4_code6:
     case fixup_riprel4_movq_load:
         switch (specifier) {
         case spec_none: return choice(r_x86_64_pc32, -4);
         case spec_plt: return choice(r_x86_64_plt32, -4);
         case spec_gotpcrel:
+            if (kind == fixup_riprel4_code4) return choice(r_x86_64_code4_gotpcrelx, -4, true);
+            if (kind == fixup_riprel4_code5) return choice(r_x86_64_code5_gotpcrelx, -4, true);
+            if (kind == fixup_riprel4_code6) return choice(r_x86_64_code6_gotpcrelx, -4, true);
             return choice(kind == fixup_riprel4_relax ? r_x86_64_gotpcrelx
                           : kind == fixup_riprel4_relax_rex || kind == fixup_riprel4_movq_load
                               ? r_x86_64_rex_gotpcrelx

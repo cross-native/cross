@@ -19,6 +19,7 @@ enum : std::uint32_t {
     r_x86_64_gotpcrel64 = 28, r_x86_64_gotpc64 = 29, r_x86_64_pltoff64 = 31, r_x86_64_size32 = 32, r_x86_64_size64 = 33,
     r_x86_64_gotpc32_tlsdesc = 34, r_x86_64_tlsdesc_call = 35, r_x86_64_gotpcrelx = 41,
     r_x86_64_rex_gotpcrelx = 42,
+    r_x86_64_code4_gotpcrelx = 43, r_x86_64_code5_gotpcrelx = 46, r_x86_64_code6_gotpcrelx = 49,
 };
 
 } // namespace cross::x86_64

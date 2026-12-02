@@ -965,7 +965,35 @@ debug register transfers, x87, MMX, SSE through AVX2, FMA, and selected
 AVX-512 forms with mask, zeroing, broadcast, and rounding operands. It also
 includes BMI1 and BMI2, MOVBE, CRC32, AES-NI, PCLMULQDQ, SHA, RDRAND,
 RDSEED, and the XSAVE family. Prefixes include `lock`, `rep`, `repe`,
-`repne`, and segment overrides. APX and AVX10 are unsupported.
+`repne`, and segment overrides.
+
+Newer vector forms use the ISA features selected by `-march` and the
+individual `-m` switches. Use `-mavx512f` for EVEX gather and scatter
+and `-mavx512vl` for their 128- and 256-bit forms. Gather, scatter,
+and the sparse prefetch forms require a writemask from `k1` to `k7`.
+Sparse prefetch requires `-mavx512pf`. Four-register source groups
+require `-mavx5124fmaps` or `-mavx5124vnniw`. The source register
+selects the containing block of four consecutive registers.
+
+Use `-mavx512fp16` for FP16 forms and `-mavx512vl` for their
+packed 128- and 256-bit forms. `-mavx10.1` enables the corresponding
+modeled EVEX forms at 128, 256, and 512 bits. `-mavx10.2` also
+enables additional BF16, FP8, VNNI, MINMAX, conversion, and partial
+vector-copy forms.
+
+`-mapx-f` enables REX2, extended EVEX, and APX integer instructions
+in 64-bit code. The extended integer registers use `r16` through
+`r31` and the `b`, `w`, and `d` views. The assembler chooses REX2
+or EVEX based on the instruction's operands. Use `{rex2}` or
+`{evex}` to select the prefix explicitly and `{nf}` to suppress
+flags on forms that support it. A new data destination goes first
+in Intel syntax and last in AT&T syntax. `pushp`, `popp`, `push2p`,
+and `pop2p` encode push/pop acceleration hints.
+
+Conditional compare and test append the condition to `ccmp` or
+`ctest`. Use `t` for true or `f` for false. After the mnemonic,
+`{dfv=of,sf,zf,cf}` sets the named flags when the condition is
+false. The default flags value is zero.
 
 Use `.code16`, `.code32`, and `.code64` to mix instruction modes within an
 x86-64 object. These directives set the default operand and address sizes
