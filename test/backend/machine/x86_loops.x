@@ -431,6 +431,18 @@ global f32 sum_converted(const i32 *values, uptr count) {
     return sum;
 }
 
+global u32 mix_latch(u32 *data, in u32 count, in u32 state) {
+    for (u32 i = 0; i < count; ++i) {
+        u32 word = data[i];
+        if ((i32)word < 0) {
+            state = (state ^ word) * 251u32;
+            word += state;
+        }
+        data[i] = word ^ state;
+    }
+    return state;
+}
+
 global u64 store_double(in u64 x, u64 *p) {
     *p = x << 1;
     return x;

@@ -2211,6 +2211,44 @@ bool carry_loop_operations(machine::Function& function,
     return changed;
 }
 
+void rotate_copy_free_latches(machine::Function& function) {
+    auto& layout = function.layout;
+    if (layout.size() < 3 || !function.labels.empty() ||
+        std::ranges::any_of(function.blocks, [](const machine::Block& block) {
+            return block.cold || block.sampled_executions().has_value();
+        })) return;
+    const auto has_edge_copies = [](const machine::Block& block) {
+        return std::ranges::any_of(block.edge_programs, [](const auto& program) {
+            return program.target.has_value();
+        });
+    };
+    for (const auto& loop : natural_loops(function, block_dominance(function))) {
+        if (loop.size < 2) continue;
+        const auto member = [&](machine::BlockId id) { return loop.members[id.value]; };
+        const auto first = std::ranges::find_if(layout, member);
+        if (first == layout.begin() || first == layout.end()) continue;
+        const auto end = std::find_if_not(first, layout.end(), member);
+        if (static_cast<std::size_t>(end - first) != loop.size) continue;
+        const auto header = std::find(first, end, machine::BlockId{loop.header});
+        if (header == first || header == end) continue;
+        const auto& latch = function.blocks[header[-1].value];
+        const auto& tail = function.blocks[end[-1].value];
+        // The conditional latch falls through to the header, leaving the
+        // loop's last block to branch back into its middle. Rotate the
+        // existing chain so that only the latch needs a taken back edge.
+        if (latch.instructions.empty() ||
+            latch.instructions.back().kind != machine::InstructionKind::ConditionalBranch ||
+            latch.successors.size() != 2 || std::ranges::count_if(latch.successors, member) != 1 ||
+            std::ranges::find(latch.successors, *header) == latch.successors.end() ||
+            tail.instructions.empty() ||
+            tail.instructions.back().kind != machine::InstructionKind::ConditionalBranch ||
+            !std::ranges::all_of(tail.successors, member) ||
+            std::ranges::find(tail.successors, *first) == tail.successors.end() ||
+            has_edge_copies(latch) || has_edge_copies(tail)) continue;
+        std::rotate(first, header, end);
+    }
+}
+
 bool schedule_block_layout(
     machine::Function& function,
     const MachineBlockPredicate& is_addressable,

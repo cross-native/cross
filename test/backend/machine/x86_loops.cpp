@@ -10,6 +10,7 @@ using i64 = std::int64_t;
 struct Bits { const unsigned char *src; std::uintptr_t len, pos; u32 buf; i32 cnt; };
 struct Huff { std::int16_t count[16], sym[288]; };
 extern "C" {
+u32 mix_latch(u32*, u32, u32);
 u64 store_double(u64, u64*);
 u32 store_double32(u32, u32*);
 u64 store_byte(u64, u64*);
@@ -126,6 +127,20 @@ int main() {
         if (store_byte(x, &wide) != x || wide != (x & 255) ||
             store_word(u32(x), &narrow) != u32(x) || narrow != (x & 65535))
             return fail("mask with live input");
+    }
+    for (unsigned count = 0; count <= 4; ++count) {
+        std::array<u32, 4> actual{0x80000000U, 17U, UINT32_MAX, 29U};
+        auto expected = actual;
+        u32 state = 31;
+        for (unsigned i = 0; i < count; ++i) {
+            if (expected[i] >> 31) {
+                state = (state ^ expected[i]) * 251U;
+                expected[i] += state;
+            }
+            expected[i] ^= state;
+        }
+        if (mix_latch(actual.data(), count, 31) != state || actual != expected)
+            return fail("conditional latch");
     }
     const u64 values[] = {0, 1, 16, 17, 18, 0x7fffffff, 0x80000000, 0xffffffff,
         0x7fffffffffffffff, 0x8000000000000000, 0xffffffffffffffff};

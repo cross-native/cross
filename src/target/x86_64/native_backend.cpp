@@ -21102,6 +21102,10 @@ private:
         }
         select_sibling_calls(dynamic_stack);
         prepare_edge_programs();
+        if (options_.reorder_blocks && options_.optimize_for == OptimizationGoal::Speed &&
+            std::ranges::find(current_.virtual_register_classes, machine::VirtualRegisterClass::Vector) ==
+                current_.virtual_register_classes.end())
+            native::rotate_copy_free_latches(current_);
         std::size_t largest_outgoing = 0;
         std::size_t largest_outgoing_alignment = 16;
         bool has_call = false;

@@ -57,6 +57,11 @@ struct SpillForwardingPolicy {
     const MachineBlockPredicate& is_addressable = {},
     bool late_conditional_back_edges = false);
 
+// Finish the layout after PHI copies have been planned. Put the latch at
+// the end of a contiguous loop when its back edge and the new fallthrough
+// need no edge-specific instructions.
+void rotate_copy_free_latches(machine::Function& function);
+
 // What a target tells branch duplication: which instructions are PHIs
 // (their uses arrive on predecessor edges) and which emit no code, whether
 // an edge needs no PHI copies under the register assignment, and which

@@ -152,6 +152,11 @@ foreach(width 32 64)
     endif()
 endforeach()
 
+body("${branches}" mix_latch code)
+if(NOT code MATCHES "\ttestl[^\n]*\n\tjge[^\n]*\n[^\t]*\txorl")
+    message(FATAL_ERROR "the conditional loop arm should fall through from its test\n${code}")
+endif()
+
 foreach(pair "store_byte;movzbl" "store_word;movzwl")
     list(GET pair 0 name)
     list(GET pair 1 opcode)

@@ -451,6 +451,41 @@ bool block_layout_test() {
     return ok;
 }
 
+// An arm and its conditional latch precede the header in the initial layout.
+bool rotate_latch_test() {
+    machine::Function function;
+    function.entry = {0};
+    function.layout = {{0}, {2}, {3}, {1}, {4}};
+    function.blocks.resize(5);
+    for (std::uint32_t index = 0; index < 5; ++index) {
+        function.blocks[index].id = {index};
+        function.blocks[index].reachable = true;
+    }
+    const auto edge = [&](unsigned from, unsigned to) {
+        function.blocks[from].successors.push_back({to});
+        function.blocks[to].predecessors.push_back({from});
+    };
+    edge(0, 1);
+    edge(1, 2);
+    edge(1, 3);
+    edge(2, 3);
+    edge(3, 1);
+    edge(3, 4);
+    machine::Instruction branch;
+    branch.kind = machine::InstructionKind::ConditionalBranch;
+    function.blocks[1].instructions.push_back(branch);
+    function.blocks[3].instructions.push_back(branch);
+    const auto prior = function.layout;
+    function.blocks[3].edge_programs.push_back({machine::BlockId{1}, {target(1, {}, {})}});
+    native::rotate_copy_free_latches(function);
+    bool ok = expect(function.layout == prior, "a back-edge copy must keep the latch inline");
+    function.blocks[3].edge_programs.front().target.reset();
+    native::rotate_copy_free_latches(function);
+    ok &= expect(function.layout == std::vector<machine::BlockId>{{0}, {1}, {2}, {3}, {4}},
+                 "a copy before the condition allows the header to lead the loop");
+    return ok;
+}
+
 // entry -> outer header 1 -> inner header 2 <-> inner body 3; the inner
 // exit 4 branches back to 1, whose exit is 5.
 bool loop_depth_test() {
@@ -840,6 +875,7 @@ int main() {
     ok &= spill_elision_test();
     ok &= entry_capture_test();
     ok &= block_layout_test();
+    ok &= rotate_latch_test();
     ok &= loop_depth_test();
     ok &= block_frequency_test();
     ok &= call_sinking_test();
