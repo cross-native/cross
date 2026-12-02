@@ -468,9 +468,15 @@ EvaluationTask<bool> Parser::parse_syntax_registration_async(Program* program) {
 
 bool Parser::macro_start() const {
     // A keyword never names a macro: `return !(x)` negates.
-    if (!syntax_ || current().kind != TokenKind::Identifier ||
-        is_reserved_identifier(current().text)) return false;
-    auto at = index_ + 1;
+    if (!syntax_) return false;
+    const bool absolute = current().is("::");
+    // A fragment can expose a separator after an already written name.
+    // Let name normalization assemble the complete qualified invocation.
+    if (absolute && index_ && tokens_[index_ - 1].kind == TokenKind::Identifier &&
+        !is_reserved_identifier(tokens_[index_ - 1].text)) return false;
+    const auto& first = current(absolute ? 1 : 0);
+    if (first.kind != TokenKind::Identifier || is_reserved_identifier(first.text)) return false;
+    auto at = index_ + (absolute ? 2 : 1);
     while (at + 1 < tokens_.size() && tokens_[at].is("::") &&
            tokens_[at + 1].kind == TokenKind::Identifier) at += 2;
     return at + 1 < tokens_.size() && tokens_[at].is("!") &&
@@ -498,7 +504,7 @@ EvaluationTask<std::optional<SyntaxExecution::Output>> Parser::expand_at_positio
     // where the expansion runs.
     execution->publish_declarations(Program{}, pending_records_, pending_enumerations_);
     if (macro_start()) {
-        auto name = (co_await parse_qualified_name_async());
+        auto name = co_await parse_qualified_name_async(SyntaxProduction::QualifiedName, true);
         ++index_; // '!'
         const auto opening = (co_await current_async()).text;
         std::vector<std::string_view> stack;
@@ -577,7 +583,7 @@ EvaluationTask<void> Parser::expand_inline_macro_fragments_async() {
             // Consume a failed invocation persistently, including its raw
             // input, so it cannot execute again or leak nested input into
             // recovery when normal parsing revisits this position.
-            auto after = first + 1;
+            auto after = first + (tokens_[first].is("::") ? 2 : 1);
             while (after + 1 < tokens_.size() && tokens_[after].is("::")) after += 2;
             ++after; // '!' (macro_start already recognized the opening group)
             unsigned depth = 0;
@@ -1968,6 +1974,7 @@ EvaluationTask<std::shared_ptr<const SyntaxNode>> Parser::parse_opaque_invocatio
             : SyntaxProduction::Declaration;
     if (macro_start()) {
         node->kind = SyntaxNode::Kind::Macro;
+        if ((co_await current_async()).is("::")) ++index_;
         ++index_;
         while ((co_await current_async()).is("::")) index_ += 2;
         (co_await expect_async("!"));
@@ -2778,13 +2785,19 @@ EvaluationTask<void> Parser::validate_captured_type_async(TypePtr type) {
         [&](const CapturedTypeError& error) { diagnostics_.error(error.location, error.message); });
 }
 
-EvaluationTask<std::optional<std::string>> Parser::parse_qualified_name_async(SyntaxProduction production_name) {
-    (co_await normalize_qualified_name_async());
-    if ((co_await current_async()).kind != TokenKind::Identifier) co_return std::nullopt;
+EvaluationTask<std::optional<std::string>> Parser::parse_qualified_name_async(
+    SyntaxProduction production_name, bool allow_absolute) {
+    co_await normalize_qualified_name_async();
+    const auto token = co_await current_async();
+    const bool absolute = allow_absolute && token.is("::") &&
+        (co_await current_async(1)).kind == TokenKind::Identifier;
+    if (!absolute && token.kind != TokenKind::Identifier) co_return std::nullopt;
     ProductionScope production(*this, production_name);
-    const auto first = (co_await consume_kind_async(TokenKind::Identifier));
+    if (absolute) ++index_;
+    const auto first = co_await consume_kind_async(TokenKind::Identifier);
     if (!first) co_return std::nullopt;
-    std::string name = identifier_binding_name(*first);
+    std::string name = absolute ? "::" : "";
+    name += identifier_binding_name(*first);
     for (;;) {
         if (!(co_await current_async()).is("::")) break;
         if ((co_await current_async(1)).kind != TokenKind::Identifier) break;
@@ -2817,6 +2830,10 @@ EvaluationTask<void> Parser::normalize_qualified_name_async() {
     };
     for (;;) {
         (co_await expand_inline_macro_fragments_async());
+        if (std::as_const(*this).current().is("::")) {
+            ++index_;
+            co_await expand_inline_macro_fragments_async();
+        }
         if (diagnostics_.errors() != errors ||
             std::as_const(*this).current().kind != TokenKind::Identifier) co_return;
         ++index_;
@@ -2845,9 +2862,12 @@ EvaluationTask<std::string> Parser::peek_qualified_name_async() {
 }
 
 std::string Parser::peek_qualified_name() const {
-    if (current().kind != TokenKind::Identifier) return {};
-    std::string result = identifier_binding_name(current());
-    auto position = index_ + 1;
+    const bool absolute = current().is("::");
+    const auto& first = current(absolute ? 1 : 0);
+    if (first.kind != TokenKind::Identifier) return {};
+    std::string result = absolute ? "::" : "";
+    result += identifier_binding_name(first);
+    auto position = index_ + (absolute ? 2 : 1);
     while (position + 1 < tokens_.size() &&
            tokens_[position].is("::") &&
            tokens_[position + 1].kind == TokenKind::Identifier) {
@@ -2910,6 +2930,10 @@ void Parser::transfer_alias_rebindings(const Parser& child, const AliasDefinitio
 }
 
 AliasDefinitionPtr Parser::resolve_type_alias(std::string_view name) const {
+    if (name.starts_with("::")) {
+        const auto found = type_aliases_.find(std::string(name.substr(2)));
+        return found == type_aliases_.end() ? AliasDefinitionPtr{} : found->second;
+    }
     if (const auto binding = bound_type_alias(name)) return binding;
     const auto origin = token_origin(current().location);
     const bool prototype_context = !prototype_scopes_.empty() ||
@@ -3185,6 +3209,17 @@ void Parser::import_carried(const std::shared_ptr<const CarriedDefinitions>& car
 }
 
 TypePtr Parser::resolve_tag_type(std::string_view name, const Token& token) const {
+    if (name.starts_with("::")) {
+        const std::string global(name.substr(2));
+        if (const auto found = record_types_.find(global); found != record_types_.end())
+            return record_type(global, found->second.is_union);
+        if (const auto found = enum_types_.find(global); found != enum_types_.end()) {
+            auto type = enum_type(global, found->second.underlying);
+            type->captured_tag_errors = found->second.errors;
+            return type;
+        }
+        return {};
+    }
     const auto location = token.location;
     const auto origin = token_origin(location);
     const auto binding = token.tag_binding ? token.tag_binding : origin.tag_binding;
@@ -3516,7 +3551,7 @@ EvaluationTask<bool> Parser::type_start_async(TypeProbe probe) {
     }
     const auto name = std::as_const(*this).peek_qualified_name();
     if (preparing_header_ && (!parsing_public_fragment_ || probing_header_type_) &&
-        token.kind == TokenKind::Identifier && !is_reserved_identifier(token.text)) {
+        !name.empty() && !is_reserved_identifier(name)) {
         if (probe == TypeProbe::Required || probe == TypeProbe::GenericTypeArgumentAlternative)
             co_return true;
         if (!parsing_public_fragment_)
@@ -3777,7 +3812,7 @@ EvaluationTask<TypePtr> Parser::parse_type_async(bool record_specifiers,
                 (co_await consume_async("struct"));
             const auto name_index = index_;
             const auto name_location = (co_await current_async()).location;
-            const auto name = (co_await parse_qualified_name_async());
+            const auto name = co_await parse_qualified_name_async(SyntaxProduction::QualifiedName, true);
             if (name) for (auto at = name_index; at < index_; ++at) reject_keyword_name(tokens_[at]);
             // After a tag, `<` starts the parameter list of a generic
             // definition or block-scope forward declaration, or arguments.
@@ -3806,9 +3841,14 @@ EvaluationTask<TypePtr> Parser::parse_type_async(bool record_specifiers,
             }
             const bool block_tag = name && !binds_at_file_scope();
             const bool local_tag = block_tag && name->find("::") == std::string::npos;
-            const bool standalone_tag = tag_declaration && (co_await current_async()).is(";");
-            if (block_tag && !local_tag && (standalone_tag || (co_await current_async()).is("{")))
-                diagnostics_.error(name_location, "a block-scope tag declaration name must be unqualified");
+            const bool absolute_tag = name && name->starts_with("::");
+            const bool standalone_tag = (tag_declaration || absolute_tag) && (co_await current_async()).is(";");
+            if (standalone_tag || (co_await current_async()).is("{")) {
+                if (absolute_tag)
+                    diagnostics_.error(name_location, "a tag declaration name cannot begin with '::'");
+                else if (block_tag && !local_tag)
+                    diagnostics_.error(name_location, "a block-scope tag declaration name must be unqualified");
+            }
             if ((co_await current_async()).is("{")) {
                 if (generic_arguments)
                     diagnostics_.error(name_location,
@@ -3902,8 +3942,11 @@ EvaluationTask<TypePtr> Parser::parse_type_async(bool record_specifiers,
                 type = declares_tag
                     ? declare_local_tag(record_type(*name, is_union), name_location, false, signature)
                     : resolve_tag_type(*name, tokens_[name_index]);
-                if (!type && block_tag && !local_tag && !standalone_tag)
-                    diagnostics_.error(name_location, "unknown record type '" + *name + "'");
+                if (!type && (absolute_tag || (block_tag && !local_tag))) {
+                    if (!standalone_tag)
+                        diagnostics_.error(name_location, "unknown record type '" + *name + "'");
+                    co_return {};
+                }
                 if (!type && !declares_tag && token_origin(name_location).value_context_captured) {
                     type = declare_retained_implicit_tag(*name, name_location, is_union);
                     if (!type) co_return {};
@@ -3956,7 +3999,7 @@ EvaluationTask<TypePtr> Parser::parse_type_async(bool record_specifiers,
             (co_await consume_async("enum"));
             const auto name_index = index_;
             const auto name_location = (co_await current_async()).location;
-            const auto name = (co_await parse_qualified_name_async());
+            const auto name = co_await parse_qualified_name_async(SyntaxProduction::QualifiedName, true);
             if (name) for (auto at = name_index; at < index_; ++at) reject_keyword_name(tokens_[at]);
             if ((co_await current_async()).is("<")) {
                 (co_await error_here_async("an enumeration cannot be generic"));
@@ -3973,9 +4016,14 @@ EvaluationTask<TypePtr> Parser::parse_type_async(bool record_specifiers,
             }
             const bool block_tag = name && !binds_at_file_scope();
             const bool local_tag = block_tag && name->find("::") == std::string::npos;
-            const bool standalone_tag = tag_declaration && (co_await current_async()).is(";");
-            if (block_tag && !local_tag && (standalone_tag || (co_await current_async()).is("{")))
-                diagnostics_.error(name_location, "a block-scope tag declaration name must be unqualified");
+            const bool absolute_tag = name && name->starts_with("::");
+            const bool standalone_tag = (tag_declaration || absolute_tag) && (co_await current_async()).is(";");
+            if (standalone_tag || (co_await current_async()).is("{")) {
+                if (absolute_tag)
+                    diagnostics_.error(name_location, "a tag declaration name cannot begin with '::'");
+                else if (block_tag && !local_tag)
+                    diagnostics_.error(name_location, "a block-scope tag declaration name must be unqualified");
+            }
             if ((co_await current_async()).is("{")) {
                 if (active_record_parameters_)
                     diagnostics_.error(location,
@@ -4065,7 +4113,7 @@ EvaluationTask<TypePtr> Parser::parse_type_async(bool record_specifiers,
                 ? AliasDefinitionPtr{} : resolve_type_alias(alias_name));
         const bool provisional_type = uncertain_header_type || (preparing_header_ &&
             (!parsing_public_fragment_ || probing_header_type_) &&
-            (co_await current_async()).kind == TokenKind::Identifier && !is_reserved_identifier((co_await current_async()).text));
+            !alias_name.empty() && !is_reserved_identifier(alias_name));
         if (!type && !kind && generic == active_generic_types_.end() && !alias && !provisional_type) {
             if (const auto message = familiar_c_spelling((co_await current_async()).text)) {
                 (co_await error_here_async(*message));
@@ -4079,7 +4127,7 @@ EvaluationTask<TypePtr> Parser::parse_type_async(bool record_specifiers,
             if (alias) {
                 ProductionScope alias_production(*this, SyntaxProduction::TypedefName);
                 const auto name_index = index_;
-                (void)(co_await parse_qualified_name_async());
+                (void)co_await parse_qualified_name_async(SyntaxProduction::QualifiedName, true);
                 remember_alias_binding(name_index, alias_name, alias, false);
                 type = alias->instantiate();
                 type->is_const = type->is_const || is_const;
@@ -4087,12 +4135,13 @@ EvaluationTask<TypePtr> Parser::parse_type_async(bool record_specifiers,
             } else {
                 ProductionScope leaf(*this, kind ? SyntaxProduction::ScalarType
                                                  : SyntaxProduction::TypedefName);
-                const auto spelling = identifier_binding_name((co_await current_async()));
                 const auto generic_location = (co_await current_async()).location;
+                const auto spelling = alias_name.starts_with("::")
+                    ? alias_name : identifier_binding_name((co_await current_async()));
                 if (kind)
                     ++index_;
                 else
-                    (void)(co_await parse_qualified_name_async());
+                    (void)co_await parse_qualified_name_async(SyntaxProduction::QualifiedName, true);
                 type = kind ? builtin_type(*kind, is_const, is_volatile)
                             : generic_type(spelling, is_const, is_volatile);
                 if (!kind) {
@@ -4180,6 +4229,7 @@ EvaluationTask<std::vector<std::string>> Parser::preview_generic_types_async(boo
     };
     const auto expose_async = [&](std::size_t at)  -> EvaluationTask<void> {
         if (pending_fragments) {
+            if (at < tokens_.size() && tokens_[at].is("::")) ++at;
             if (at >= tokens_.size() || tokens_[at].kind != TokenKind::Identifier ||
                 is_reserved_identifier(tokens_[at].text)) co_return;
             while (at + 2 < tokens_.size() && tokens_[at + 1].is("::") &&
@@ -4282,8 +4332,9 @@ EvaluationTask<std::vector<std::string>> Parser::preview_generic_types_async(boo
             // surviving expansions run through normal grammar preparation.
             auto at = cursor + 1;
             (co_await expose_async(at));
-            if (at < tokens_.size() && tokens_[at].kind == TokenKind::Identifier) {
-                const auto last_name = name_end(at);
+            const auto first_component = at < tokens_.size() && tokens_[at].is("::") ? at + 1 : at;
+            if (first_component < tokens_.size() && tokens_[first_component].kind == TokenKind::Identifier) {
+                const auto last_name = name_end(first_component);
                 for (; at <= last_name; ++at)
                     if (!work(at)) co_return result;
                 if (const auto end = (co_await macro_end_async(last_name))) at = *end + 1;
@@ -4708,7 +4759,7 @@ EvaluationTask<TypePtr> Parser::parse_declarator_async(TypePtr base, std::option
     (co_await expand_inline_macro_fragments_async());
     const auto next_token = co_await current_async();
     const bool written = next_token.is("*") || next_token.is("(") || next_token.is("[") ||
-                         (!abstract_only && next_token.kind == TokenKind::Identifier);
+                         (!abstract_only && (next_token.kind == TokenKind::Identifier || next_token.is("::")));
     ProductionScope declarator(*this,
                                written ? SyntaxProduction::Declarator : SyntaxProduction::None);
     auto pending_address_space = base ? base->pending_address_space
@@ -4762,8 +4813,8 @@ EvaluationTask<TypePtr> Parser::parse_declarator_async(TypePtr base, std::option
         (co_await expand_inline_macro_fragments_async());
         const auto grouped = co_await current_async();
         if (grouped.is("*") || grouped.is("(") || grouped.is("[")) co_return true;
-        if (grouped.kind != TokenKind::Identifier || is_reserved_identifier(grouped.text))
-            co_return false;
+        if ((grouped.kind != TokenKind::Identifier && !grouped.is("::")) ||
+            is_reserved_identifier(grouped.text)) co_return false;
         // A required declared name can shadow a type. In optional/abstract
         // contexts an established type instead starts an unnamed parameter
         // list, preserving the existing callable-type interpretation.
@@ -4800,13 +4851,15 @@ EvaluationTask<TypePtr> Parser::parse_declarator_async(TypePtr base, std::option
     } else if (!abstract_only) {
         const auto location = (co_await current_async()).location;
         const auto token_index = index_;
-        name = (co_await parse_qualified_name_async());
+        name = co_await parse_qualified_name_async(SyntaxProduction::QualifiedName, true);
         if (probing_header_type_ && context == DeclaratorContext::TypeName && name)
             throw HeaderProbeRejected{};
         if (name)
             for (auto at = token_index; at < index_; ++at) reject_keyword_name(tokens_[at]);
         if (name && name->find("::") != std::string::npos) {
-            if (context == DeclaratorContext::Parameter)
+            if (name->starts_with("::"))
+                diagnostics_.error(location, "a declarator name cannot begin with '::'");
+            else if (context == DeclaratorContext::Parameter)
                 diagnostics_.error(location, "a parameter name must be unqualified");
             else if (context == DeclaratorContext::Block)
                 diagnostics_.error(location, "a block-scope declaration name must be unqualified");
@@ -9100,10 +9153,13 @@ Parser::ExpressionTask Parser::parse_primary_async() {
         co_return result;
     }
     else if (item.kind == TokenKind::Character) result->kind = Expr::Kind::Character;
-    else if (item.kind == TokenKind::Identifier || item.kind == TokenKind::BuiltinName) {
+    else if (item.kind == TokenKind::Identifier || item.kind == TokenKind::BuiltinName ||
+             (item.is("::") && (co_await current_async(1)).kind == TokenKind::Identifier)) {
         result->kind = Expr::Kind::Name;
-        if (item.kind == TokenKind::Identifier) {
-            if (auto name = (co_await parse_qualified_name_async())) result->text = *name;
+        if (item.kind != TokenKind::BuiltinName) {
+            if (auto name = co_await parse_qualified_name_async(SyntaxProduction::QualifiedName, true))
+                result->text = *name;
+            if (result->text.starts_with("::")) co_return result;
             const auto origin = token_origin(item.location);
             auto context = std::make_shared<NameLookupContext>();
             context->name_space = origin.context ? origin.context->name_space : active_namespace_;

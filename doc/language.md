@@ -650,8 +650,22 @@ Parameters, block-scope declarations, and record members take unqualified
 names. Unqualified lookup searches the local scope, the
 enclosing namespaces from the innermost, `using` imports, and then the global
 namespace. `using` imports a whole namespace for the rest of the enclosing
-block, namespace body, or file. There are no anonymous namespaces, aliases,
-absolute `::name` spellings, or single-name imports.
+block, namespace body, or file. There are no anonymous namespaces, namespace
+aliases, or single-name imports.
+
+Use `::name` or `::ns::name` to start lookup in the global namespace. The root
+applies to expressions, type names, tag references, and macro uses. Leave it
+off names you declare. Spaces around `::` are optional, so `a ::b` means
+`a::b`. Write `cond ? a : ::b` with a space between the two punctuators.
+Compiler built-ins still use `$::`.
+
+```x
+global i32 rate(void) { return 4; }
+namespace sampling {
+    i32 rate(void) { return 8; }
+    global i32 combined_rate(void) { return rate() + ::rate(); }
+}
+```
 
 ## Preprocessor
 

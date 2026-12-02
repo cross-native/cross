@@ -142,9 +142,12 @@ std::optional<ExpansionFunctionHead> expansion_function_head(
 namespace {
 
 std::string qualified_name(const std::vector<Token>& tokens, std::size_t& index,
-                           std::size_t end) {
+                           std::size_t end, bool allow_absolute = false) {
+    const bool absolute = allow_absolute && index + 1 < end && tokens[index].is("::");
+    if (absolute) ++index;
     if (index >= end || tokens[index].kind != TokenKind::Identifier) return {};
-    std::string result(tokens[index++].text);
+    std::string result = absolute ? "::" : "";
+    result += tokens[index++].text;
     while (index + 1 < end && tokens[index].text == "::" &&
            tokens[index + 1].kind == TokenKind::Identifier) {
         result += "::";
@@ -405,6 +408,7 @@ const TokenMacro* find_macro(const std::vector<TokenMacro>& macros,
             });
         return found == macros.end() ? nullptr : &*found;
     };
+    if (written_name.starts_with("::")) return exact(written_name.substr(2));
     for (const auto& prefix :
          namespace_prefixes(std::move(current_namespace))) {
         if (const auto* macro =
@@ -432,17 +436,21 @@ std::optional<Replacement> find_expansion(SourceManager& sources,
                                            EvaluationLayout layout) {
     const auto regions = namespace_regions(tokens);
     for (std::size_t index = 0; index + 2 < tokens.size(); ++index) {
-        if (tokens[index].kind == TokenKind::Identifier) {
+        const bool absolute_start = tokens[index].is("::") &&
+            (index == 0 || tokens[index - 1].kind != TokenKind::Identifier ||
+             is_reserved_identifier(tokens[index - 1].text));
+        if (tokens[index].kind == TokenKind::Identifier || absolute_start) {
             auto cursor = index;
-            const auto name = qualified_name(tokens, cursor, tokens.size());
+            const auto name = qualified_name(tokens, cursor, tokens.size(), true);
             const auto source_origin = token_origin(tokens[index].location);
+            const bool absolute = name.starts_with("::");
             const auto current_namespace = source_origin.context
                 ? source_origin.context->name_space : namespace_at(regions, index);
             const auto imports = source_origin.context
                 ? source_origin.context->imports : active_imports(tokens, index);
-            if (const auto* macro =
-                    find_macro(macros, name, current_namespace, imports);
-                macro && cursor + 1 < tokens.size() &&
+            const auto* macro = find_macro(macros, name, current_namespace, imports);
+            if (absolute && !macro) index = cursor - 1;
+            if (macro && cursor + 1 < tokens.size() &&
                 tokens[cursor].text == "!" &&
                 (tokens[cursor + 1].text == "(" ||
                  tokens[cursor + 1].text == "[" ||

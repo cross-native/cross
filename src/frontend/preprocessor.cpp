@@ -425,6 +425,7 @@ void Preprocessor::MacroScope::consume(const Token& token) {
 
 Preprocessor::MacroTable::const_iterator Preprocessor::find_macro(
     const std::string& name, const MacroScope& scope) const {
+    if (name.starts_with("::")) return macros_.find(name.substr(2));
     if ((scope.lookup.name_space.empty() && scope.lookup.imports.empty()) || name.starts_with("$::"))
         return macros_.find(name);
     NameUse use(name);
@@ -434,7 +435,7 @@ Preprocessor::MacroTable::const_iterator Preprocessor::find_macro(
     return macros_.end();
 }
 
-std::vector<Preprocessor::Token> Preprocessor::tokenize(std::string_view text) {
+std::vector<Preprocessor::Token> Preprocessor::tokenize(std::string_view text) const {
     std::vector<Token> tokens;
     for (std::size_t i = 0; i < text.size();) {
         const auto begin = i;
@@ -463,6 +464,13 @@ std::vector<Preprocessor::Token> Preprocessor::tokenize(std::string_view text) {
             }
         } else if (identifier) {
             i = name_end(text, i);
+            if (dialect_ == Dialect::Cross) {
+                const auto spelling = text.substr(begin, i - begin);
+                const auto separator = spelling.find("::");
+                if (separator != std::string_view::npos &&
+                    is_reserved_identifier(spelling.substr(0, separator)))
+                    i = begin + separator;
+            }
         } else {
             static constexpr std::string_view punctuation[] = {
                 "<<=", ">>=", "...", "##", "++", "--", "->", "&&", "||", "<=", ">=",
@@ -479,6 +487,52 @@ std::vector<Preprocessor::Token> Preprocessor::tokenize(std::string_view text) {
                           {begin, false}, {}});
     }
     return tokens;
+}
+
+std::string Preprocessor::macro_name_at(std::span<const Token> tokens, std::size_t& at) const {
+    if (at >= tokens.size()) return {};
+    if (dialect_ == Dialect::LinkerScript)
+        return tokens[at].identifier ? tokens[at++].text : std::string{};
+    const auto next = [&](std::size_t index) {
+        while (index < tokens.size() && tokens[index].space) ++index;
+        return index;
+    };
+    const bool absolute = tokens[at].text == "::";
+    auto component = absolute ? next(at + 1) : at;
+    if (component >= tokens.size() || !tokens[component].identifier ||
+        (absolute && tokens[component].text.starts_with('$'))) return {};
+    std::string name = absolute ? "::" : "";
+    name += tokens[component].text;
+    at = component + 1;
+    for (auto separator = next(at); separator < tokens.size() && tokens[separator].text == "::" &&
+         !is_reserved_identifier(name); separator = next(at)) {
+        component = next(separator + 1);
+        if (component >= tokens.size() || !tokens[component].identifier ||
+            tokens[component].text.starts_with('$')) break;
+        name += "::";
+        name += tokens[component].text;
+        at = component + 1;
+    }
+    return name;
+}
+
+std::string Preprocessor::directive_macro_name(std::string_view operand) const {
+    const auto tokens = tokenize(operand);
+    std::size_t at = 0;
+    auto name = macro_name_at(tokens, at);
+    const std::string_view spelling = name;
+    const auto bare = spelling.starts_with("::") ? spelling.substr(2) : spelling;
+    return at == tokens.size() && valid_macro_name(bare, dialect_) ? name : std::string{};
+}
+
+bool Preprocessor::joins_qualified_name(std::string_view line, std::string_view next) const {
+    if (dialect_ != Dialect::Cross || next.empty() || next.front() == '#') return false;
+    while (!line.empty() && std::isspace(static_cast<unsigned char>(line.back()))) line.remove_suffix(1);
+    if (line.empty()) return false;
+    if (line.ends_with("::")) return identifier_start(next.front());
+    if (!next.starts_with("::") || !identifier_continue(line.back())) return false;
+    const auto tokens = tokenize(line);
+    return !tokens.empty() && tokens.back().identifier && !is_reserved_identifier(tokens.back().text);
 }
 
 std::vector<Preprocessor::Token> Preprocessor::substitute(
@@ -747,25 +801,31 @@ std::vector<Preprocessor::Token> Preprocessor::expand_tokens(
     };
     for (std::size_t i = 0; i < tokens.size();) {
         const auto token = tokens[i];
-        if (!token.identifier) { advance(i); continue; }
-        const auto& name = token.text;
-        auto end = i + 1;
+        if (!token.identifier && token.text != "::") { advance(i); continue; }
+        const bool defined = condition && token.text == "defined";
+        auto end = defined ? i + 1 : i;
+        const auto name = defined ? token.text : macro_name_at(tokens, end);
+        if (name.empty()) { advance(i); continue; }
         std::vector<Token> replacement;
         std::vector<std::string> hidden = token.hidden;
-        if (condition && name == "defined") {
+        if (defined) {
             auto operand = next(end);
             const bool parenthesized = operand < tokens.size() && tokens[operand].text == "(";
             if (parenthesized) operand = next(operand + 1);
-            end = next(operand + 1);
-            if (operand >= tokens.size() || !valid_macro_name(tokens[operand].text, dialect_) ||
+            end = operand;
+            const auto tested = macro_name_at(tokens, end);
+            const std::string_view spelling = tested;
+            const auto bare = spelling.starts_with("::") ? spelling.substr(2) : spelling;
+            end = next(end);
+            if (!valid_macro_name(bare, dialect_) ||
                 (parenthesized && (end == tokens.size() || tokens[end].text != ")"))) {
                 diagnostics_.error(*condition, "defined requires a macro name, optionally parenthesized");
                 return tokenize("0");
             }
             if (parenthesized) ++end;
-            replacement = tokenize(find_macro(tokens[operand].text, scope) != macros_.end() ? "1 " : "0 ");
+            replacement = tokenize(find_macro(tested, scope) != macros_.end() ? "1 " : "0 ");
         } else if (origin && origin->valid() && name == "$::source::file") {
-            const auto file = presumed_location(*origin).file;
+            const auto* file = token.presumed_file ? token.presumed_file : presumed_location(*origin).file;
             replacement = tokenize(quote_source_filename(mapped_source_path(options_, *file)));
         } else if (origin && origin->valid() && name == "$::source::line") {
             const auto line = token.presumed_line ? token.presumed_line : presumed_location(*origin).line;
@@ -774,7 +834,7 @@ std::vector<Preprocessor::Token> Preprocessor::expand_tokens(
             const auto found = find_macro(name, scope);
             if (found == macros_.end() ||
                 std::find(hidden.begin(), hidden.end(), found->first) != hidden.end()) {
-                advance(i);
+                while (i < end) advance(i);
                 continue;
             }
             const auto& macro = found->second;
@@ -784,7 +844,7 @@ std::vector<Preprocessor::Token> Preprocessor::expand_tokens(
                 if (open == tokens.size() || tokens[open].text != "(") {
                     if (open_invocation && open == tokens.size())
                         *open_invocation = OpenInvocation{name, false};
-                    advance(i);
+                    while (i < end) advance(i);
                     continue;
                 }
                 std::vector<std::vector<Token>> arguments(1);
@@ -835,6 +895,7 @@ std::vector<Preprocessor::Token> Preprocessor::expand_tokens(
         for (auto& part : replacement) {
             part.origin = {token.origin.input, true};
             part.presumed_line = token.presumed_line;
+            part.presumed_file = token.presumed_file;
             for (const auto& item : hidden)
                 if (std::find(part.hidden.begin(), part.hidden.end(), item) == part.hidden.end())
                     part.hidden.push_back(item);
@@ -858,9 +919,11 @@ std::string Preprocessor::expand_text(std::string_view text,
     auto input = tokenize(text);
     if (origin && !runs.empty()) {
         for (auto& token : input) {
-            if (token.identifier)
-                token.presumed_line = presumed_location(
-                    run_location(*origin, runs, text_offset + token.origin.input)).line;
+            if (!token.identifier && token.text != "::") continue;
+            const auto presumed = presumed_location(
+                run_location(*origin, runs, text_offset + token.origin.input));
+            token.presumed_line = presumed.line;
+            token.presumed_file = presumed.file;
         }
     }
     const auto tokens = expand_tokens(std::move(input), scope, 0, condition, origin, open_invocation);
@@ -941,28 +1004,39 @@ std::string Preprocessor::expand_macros(std::vector<PreprocessingLine> lines) {
                 // An invocation's arguments may span lines; it ends at the
                 // matching parenthesis. Its expansion takes the first line.
                 auto& runs = item.runs;
+                bool joined_qualified_name = false;
                 for (;;) {
                     auto next_scope = scope;
                     std::optional<OpenInvocation> open;
                     std::vector<ExpandedOrigin> origins;
-                    const auto presumed_runs = item.file->line_directives.empty()
-                        ? std::span<const TextRun>{} : std::span<const TextRun>(runs);
-                    auto expanded = expand_text(line, next_scope, {}, location, &open, &origins,
-                                                presumed_runs);
+                    const auto presumed_runs = joined_qualified_name || !item.file->line_directives.empty()
+                        ? std::span<const TextRun>(runs) : std::span<const TextRun>{};
                     const auto next = line_number < lines.size()
                         ? trim(lines[line_number].text) : std::string{};
-                    if (open && line_number < lines.size() && !next.starts_with('#') &&
-                        (open->arguments || next.starts_with('('))) {
-                        const auto& continuation = lines[line_number++];
-                        const auto joined = continuation.location();
-                        runs.push_back({line.size(), joined});
-                        line += ' ';
-                        runs.push_back({line.size(), joined});
-                        for (auto run : continuation.runs) {
-                            run.index += line.size();
-                            runs.push_back(run);
-                        }
-                        line += continuation.text;
+                    auto name_line = line_number;
+                    if (!stripped.empty() && next.empty())
+                        while (name_line < lines.size() && trim(lines[name_line].text).empty())
+                            ++name_line;
+                    const bool join_name = name_line < lines.size() &&
+                        joins_qualified_name(line, name_line == line_number ? next : trim(lines[name_line].text));
+                    auto expanded = join_name ? std::string{} :
+                        expand_text(line, next_scope, {}, location, &open, &origins, presumed_runs);
+                    if (join_name || (open && line_number < lines.size() && !next.starts_with('#') &&
+                        (open->arguments || next.starts_with('(')))) {
+                        joined_qualified_name |= join_name;
+                        const auto last_line = join_name ? name_line : line_number;
+                        do {
+                            const auto& continuation = lines[line_number++];
+                            const auto joined = continuation.location();
+                            runs.push_back({line.size(), joined});
+                            line += ' ';
+                            runs.push_back({line.size(), joined});
+                            for (auto run : continuation.runs) {
+                                run.index += line.size();
+                                runs.push_back(run);
+                            }
+                            line += continuation.text;
+                        } while (line_number <= last_line);
                         continue;
                     }
                     if (open && open->arguments)
@@ -994,11 +1068,11 @@ std::string Preprocessor::expand_macros(std::vector<PreprocessingLine> lines) {
             bool selected = false;
             if (active) {
                 if (command.name == "if") selected = evaluate();
-                else if (!valid_macro_name(command.operand, dialect_)) {
-                    diagnostics_.error(location, "#" + command.name + " requires exactly one macro name");
-                } else {
-                    selected = find_macro(command.operand, scope) != macros_.end();
+                else if (const auto name = directive_macro_name(command.operand); !name.empty()) {
+                    selected = find_macro(name, scope) != macros_.end();
                     if (command.name == "ifndef") selected = !selected;
+                } else {
+                    diagnostics_.error(location, "#" + command.name + " requires exactly one macro name");
                 }
             }
             conditions.push_back({location, active, selected, active && selected, false});
@@ -1115,9 +1189,10 @@ std::string Preprocessor::expand_macros(std::vector<PreprocessingLine> lines) {
             continue;
         }
         if (command.name == "undef") {
-            if (!valid_macro_name(command.operand, dialect_) || command.operand.starts_with("$::"))
+            const auto name = directive_macro_name(command.operand);
+            if (name.empty() || name.starts_with("$::"))
                 diagnostics_.error(location, "#undef requires a non-builtin macro name");
-            else if (const auto found = find_macro(command.operand, scope); found != macros_.end())
+            else if (const auto found = find_macro(name, scope); found != macros_.end())
                 macros_.erase(found);
             continue;
         }

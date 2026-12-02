@@ -264,6 +264,8 @@ inline std::uint64_t fragment_lookup_storage(const std::shared_ptr<const Fragmen
 inline std::vector<std::string> namespace_candidates(
     NameUse name, std::string_view fallback_namespace,
     const std::vector<std::string>& fallback_imports) {
+    if (name.spelling.starts_with("::"))
+        return {std::string(name.spelling.substr(2))};
     std::vector<std::string> result;
     if (name.context &&
         (name.context->value_binding.kind == ValueBinding::Kind::Object ||

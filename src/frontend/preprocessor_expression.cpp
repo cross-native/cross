@@ -69,25 +69,36 @@ private:
         const auto begin = position_;
         if (begin == text_.size()) { kind_ = Kind::End; token_ = {}; return; }
         const auto ch = text_[position_++];
-        if (std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || ch == '$') {
+        const auto skip_space = [&](std::size_t at) {
+            while (at < text_.size() && std::isspace(static_cast<unsigned char>(text_[at]))) ++at;
+            return at;
+        };
+        const auto identifier_at = [&](std::size_t at) {
+            return at < text_.size() &&
+                (std::isalpha(static_cast<unsigned char>(text_[at])) || text_[at] == '_');
+        };
+        const bool absolute = ch == ':' && position_ < text_.size() && text_[position_] == ':';
+        if (absolute || std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || ch == '$') {
             kind_ = std::isdigit(static_cast<unsigned char>(ch)) ? Kind::Number : Kind::Identifier;
+            if (absolute) {
+                position_ = skip_space(position_ + 1);
+                if (!identifier_at(position_)) kind_ = Kind::Invalid;
+            }
             if (ch == '$') {
                 if (text_.substr(position_, 2) != "::") kind_ = Kind::Invalid;
                 else position_ += 2;
-                if (position_ >= text_.size() ||
-                    !(std::isalpha(static_cast<unsigned char>(text_[position_])) || text_[position_] == '_'))
-                    kind_ = Kind::Invalid;
+                if (!identifier_at(position_)) kind_ = Kind::Invalid;
             }
-            while (position_ < text_.size()) {
-                const auto next = text_[position_];
-                if (kind_ == Kind::Identifier && text_.substr(position_, 2) == "::" &&
-                    position_ + 2 < text_.size() &&
-                    (std::isalpha(static_cast<unsigned char>(text_[position_ + 2])) || text_[position_ + 2] == '_')) {
-                    position_ += 2;
-                    continue;
-                }
-                if (!std::isalnum(static_cast<unsigned char>(next)) && next != '_') break;
-                ++position_;
+            for (;;) {
+                while (position_ < text_.size() &&
+                       (std::isalnum(static_cast<unsigned char>(text_[position_])) || text_[position_] == '_'))
+                    ++position_;
+                if (kind_ != Kind::Identifier) break;
+                const auto separator = ch == '$' ? position_ : skip_space(position_);
+                if (text_.substr(separator, 2) != "::") break;
+                const auto component = ch == '$' ? separator + 2 : skip_space(separator + 2);
+                if (!identifier_at(component)) break;
+                position_ = component;
             }
         } else if (ch == '\'') {
             kind_ = Kind::Character;

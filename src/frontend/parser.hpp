@@ -260,7 +260,7 @@ private:
     void apply_record_byte_order(RecordDecl& declaration);
     void request_type_alignment(TypePtr& type, const Attribute& attribute);
     EvaluationTask<std::optional<std::string>> parse_qualified_name_async(
-        SyntaxProduction production = SyntaxProduction::QualifiedName);
+        SyntaxProduction production = SyntaxProduction::QualifiedName, bool allow_absolute = false);
     EvaluationTask<std::string> peek_qualified_name_async();
     std::string peek_qualified_name() const;
     AliasDefinitionPtr bound_type_alias(std::string_view name) const;

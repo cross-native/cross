@@ -1641,14 +1641,25 @@ identifier       = letter { letter | decimal_digit } .
 letter           = "A" ... "Z" | "a" ... "z" | "_" .
 decimal_digit    = "0" ... "9" .
 namespace_name   = identifier { "::" identifier } .
-qualified_name   = identifier "::" identifier { "::" identifier } .
+qualified_name   = identifier "::" namespace_name .
+absolute_name    = "::" namespace_name .
 ```
 
 Qualified names are accepted in type names, expressions, tag references,
 namespace-member declarations and declarators, and supported macro directives.
-There are no absolute names beginning with `::`.
 
-For a qualified reference, the first component is resolved from the current
+An absolute reference such as `::state` or `::device::state` starts in the
+global namespace. It skips lexical declarations, enclosing namespaces, and
+imports. Absolute references are accepted in expressions, type names, tag
+references, and macro uses. Declarators, tag declarations, namespace headers,
+and macro definitions use the relative spelling. A macro definition writes
+its name without spaces around `::`.
+
+The lexer takes the longest punctuator. `a ::b` is a qualified name, and a
+conditional such as `cond ? a : ::b` needs whitespace between `:` and `::`.
+The built-in root `$::` retains its own spelling and lookup.
+
+For a relative qualified reference, the first component is resolved from the current
 namespace context. Lookup tries the current namespace from innermost to
 outermost, then active imports, then the written global spelling. Once a
 complete qualified name matches, its final component is not subjected to a
@@ -1905,8 +1916,8 @@ Because there are no implicit system directories, `-MM` is equivalent to
 - there are no trigraphs, and namespace components cannot use universal
   character names.
 
-C++ constructs, C++ namespace variants, single-entity `using`, and absolute
-`::` names are rejected rather than reinterpreted.
+C++ constructs, C++ namespace variants, and single-entity `using` are rejected
+rather than reinterpreted.
 
 ## Compile-time execution and generation
 

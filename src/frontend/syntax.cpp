@@ -586,6 +586,7 @@ std::optional<SyntaxExecution::FunctionId> SyntaxExecution::find_function(
                 functions_[index].declaration.name == candidate) return FunctionId{static_cast<std::uint32_t>(index)};
         return {};
     };
+    if (name.starts_with("::")) return exact(name.substr(2));
     for (const auto& prefix : namespaces(std::string(name_space)))
         if (auto result = exact(join(prefix, name))) return result;
     for (auto scope = imports.rbegin(); scope != imports.rend(); ++scope)

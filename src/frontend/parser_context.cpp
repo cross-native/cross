@@ -169,6 +169,7 @@ void Parser::open_fragment_namespace(std::string_view spelling, const std::strin
 
 std::shared_ptr<const FragmentNamespaceLookup> Parser::fragment_lookup(
     std::string_view spelling, SourceLocation location) const {
+    if (spelling.starts_with("::")) return {};
     const auto origin = token_origin(location);
     if (origin.fragment_lookup && origin.fragment_lookup->key.spelling == spelling)
         return origin.fragment_lookup;

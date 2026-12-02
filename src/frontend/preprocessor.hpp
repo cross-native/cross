@@ -86,11 +86,15 @@ private:
         std::vector<std::string> hidden;
         bool paste{};
         unsigned presumed_line{};
+        const SourceFile* presumed_file{};
     };
     struct MacroScope;
     using MacroTable = std::unordered_map<std::string, Macro>;
     MacroTable::const_iterator find_macro(const std::string& name, const MacroScope& scope) const;
-    static std::vector<Token> tokenize(std::string_view text);
+    std::vector<Token> tokenize(std::string_view text) const;
+    std::string macro_name_at(std::span<const Token> tokens, std::size_t& at) const;
+    std::string directive_macro_name(std::string_view operand) const;
+    bool joins_qualified_name(std::string_view line, std::string_view next) const;
     std::vector<Token> expand_tokens(std::vector<Token> tokens, MacroScope& scope, unsigned depth,
                             std::optional<SourceLocation> condition,
                             std::optional<SourceLocation> origin,
