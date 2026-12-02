@@ -1703,13 +1703,224 @@ def scalable2_fp_misc(table):
             table.add(name, SVE2, word, f"%0.{dest},%1/m,%2.{source}", (Z, PG, Z), fields)
 
 
+def scalable_bfloat_and_matrix(table):
+    bfloat = "sve&bf16|sme&bf16"
+    fields = ((0, 0, 5), (1, 5, 5), (2, 16, 5))
+    for name, word in (("bfcvt", 0x658AA000), ("bfcvtnt", 0x648AA000)):
+        table.add(name, bfloat, word, "%0.h,%1/m,%2.s", (Z, PG, Z),
+                  ((0, 0, 5), (1, 10, 3), (2, 5, 5)))
+    for name, word, view, gate in (
+        ("bfdot", 0x64604000, "h", bfloat),
+        ("usdot", 0x44A01800, "b", "sve&i8mm"),
+        ("sudot", 0x44A01C00, "b", "sve&i8mm"),
+    ):
+        table.add(name, gate, word, f"%0.s,%1.{view},%2.{view}[%3]",
+                  (Z, Z, register("z", 7), Operand("lane", 0, 3)),
+                  (*fields[:2], (2, 16, 3), (3, 19, 2)))
+    for top, name in enumerate(("bfmlalb", "bfmlalt")):
+        table.add(name, bfloat, 0x64E08000 | (top << 10), "%0.s,%1.h,%2.h", (Z, Z, Z), fields)
+        table.add(name, bfloat, 0x64E04000 | (top << 10), "%0.s,%1.h,%2.h[%3]",
+                  (Z, Z, register("z", 7), Operand("lane", 0, 7)),
+                  (*fields[:2], (2, 16, 3), (3, 19, 2, 1), (3, 11, 1)))
+    for op, name in ((0, "zip"), (2, "uzp"), (6, "trn")):
+        for high in range(2):
+            table.add(name + str(high + 1), "f64mm", 0x05A00000 | ((op + high) << 10),
+                      "%0.q,%1.q,%2.q", (Z, Z, Z), fields)
+
+
+def predicate_counter_memory(table):
+    gate = "sve2p1|sme2"
+    # Bit 15 selects a group of four. The register group and signed VL
+    # displacement are both represented after division by the group size.
+    for store, mnemonic in enumerate(("ld", "st")):
+        for nontemporal, access in enumerate(("1", "nt1")):
+            for size, view in enumerate(VIEWS):
+                name = mnemonic + access + "bhwd"[size]
+                for four, count in enumerate((2, 4)):
+                    word = 0xA0000000 | (store << 21) | (four << 15) | (size << 13) | nontemporal
+                    operands = (vector_list(view, count, count), PN, SP)
+                    fields = ((0, 1 + four, 4 - four), (1, 10, 3), (2, 5, 5))
+                    predicate = "%1" if store else "%1/z"
+                    address = f"%0,{predicate},[%2"
+                    table.add(name, gate, word | (1 << 22), address + "]", operands, fields)
+                    table.add(name, gate, word | (1 << 22), address + ",%3,mul vl]",
+                              (*operands, signed(4, count)), (*fields, (3, 16, 4)))
+                    for shift in ((f",lsl #{size}",) if size else ("", ",lsl #0")):
+                        table.add(name, gate, word, address + ",%3" + shift + "]",
+                                  (*operands, X), (*fields, (3, 16, 5)))
+
+
+def paired_predicates(table):
+    gate = "sve2p1|sme2"
+    vl = Operand("vl", 0, 1)
+    condition = ("ge", "gt", "lt", "le", "hs", "hi", "lo", "ls")
+    for size, view in enumerate(VIEWS):
+        pair = Operand(f"plist2{view}1", 0, 14, 2)
+        for op, suffix in enumerate(condition):
+            word = 0x25204000 | (size << 22) | ((op >> 1) << 10)
+            fields = ((1, 5, 5), (2, 16, 5))
+            table.add("while" + suffix, gate, word | 0x10 | ((op & 1) << 3),
+                      f"%0.{view},%1,%2,%3", (PN, X, X, vl),
+                      ((0, 0, 3), *fields, (3, 13, 1)))
+            table.add("while" + suffix, gate, word | 0x1010 | (op & 1),
+                      "%0,%1,%2", (pair, X, X), ((0, 1, 3), *fields))
+
+        # PSEL packs a one-hot element size below the lane index and splits
+        # the result around the fixed bit at position 21.
+        lanes = unsigned(4 - size)
+        select = Operand("w", 12, 15, 1, 12)
+        size_bit = (18, 19, 20, 22)[size]
+        lane_fields = (((4, size_bit + 1, 2 - size), (4, 22, 2, 2 - size)) if size < 2 else
+                       ((4, 20 + size, 4 - size),))
+        table.add("psel", "sve2p1|sme", 0x25204000 | (1 << size_bit),
+                  f"%0,%1,%2.{view}[%3,%4]", (P, P, P, select, lanes),
+                  ((0, 0, 4), (1, 10, 4), (2, 5, 4), (3, 16, 2), *lane_fields))
+        word = 0x25207010 | (size << 22)
+        table.add("pext", gate, word, f"%0.{view},%1[%2]", (P, PN, Operand("lane", 0, 3)),
+                  ((0, 0, 4), (1, 5, 3), (2, 8, 2)))
+        pair = Operand(f"plist2{view}1", 0, 15)
+        table.add("pext", gate, word | 0x400, "%0,%1[%2]", (pair, PN, Operand("lane", 0, 1)),
+                  ((0, 0, 4), (1, 5, 3), (2, 8, 1)))
+        table.add("cntp", gate, 0x25208200 | (size << 22), f"%0,%1.{view},%2",
+                  (X, register("pn", 15), vl), ((0, 0, 5), (1, 5, 4), (2, 10, 1)))
+
+
+def predicate_portion_moves(table):
+    gate = "sve2p1|sme2p1"
+    for size, (view, word) in enumerate(zip(VIEWS, (0x052A3800, 0x052C3800, 0x05683800, 0x05A83800))):
+        lane = Operand("lane", 0, (1 << size) - 1)
+        lane_fields = ((2, 17, min(size, 2)),) if size else ()
+        if size == 3:
+            lane_fields += ((2, 22, 1, 2),)
+        for to_vector in (False, True):
+            fields = ((0, 5, 4), (1, 0, 5)) if to_vector else ((0, 0, 4), (1, 5, 5))
+            base = word | (to_vector << 16)
+            for explicit in (False, True):
+                vector = "%1[%2]" if explicit else "%1"
+                predicate = f"%0.{view}"
+                syntax = f"{vector},{predicate}" if to_vector else f"{predicate},{vector}"
+                table.add("pmov", gate, base, syntax, (P, Z, lane) if explicit else (P, Z),
+                          (*fields, *lane_fields) if explicit else fields)
+
+
+def quadword_operations(table):
+    gate = "sve2p1|sme2p1"
+    reductions = (
+        ("addqv", 0b000101001), ("andqv", 0b011110001),
+        ("eorqv", 0b011101001), ("orqv", 0b011100001),
+        ("smaxqv", 0b001100001), ("umaxqv", 0b001101001),
+        ("sminqv", 0b001110001), ("uminqv", 0b001111001),
+    )
+    float_reductions = (
+        ("faddqv", 0b010000101), ("fmaxnmqv", 0b010100101),
+        ("fminnmqv", 0b010101101), ("fmaxqv", 0b010110101),
+        ("fminqv", 0b010111101),
+    )
+    fields = ((0, 0, 5), (1, 10, 3), (2, 5, 5))
+    for size, view in enumerate(VIEWS):
+        syntax = f"%0.{16 >> size}{view},%1,%2.{view}"
+        for name, op in reductions:
+            table.add(name, gate, 0x04000000 | (size << 22) | (op << 13),
+                      syntax, (register("v"), PG, Z), fields)
+        if size:
+            for name, op in float_reductions:
+                table.add(name, gate, 0x64000000 | (size << 22) | (op << 13),
+                          syntax, (register("v"), PG, Z), fields)
+        table.add("dupq", gate, 0x05202400 | (1 << (16 + size)), f"%0.{view},%1.{view}[%2]",
+                  (Z, Z, Operand("lane", 0, (16 >> size) - 1)),
+                  ((0, 0, 5), (1, 5, 5), (2, 17 + size, 4 - size)))
+        table.add("tblq", gate, 0x4400F800 | (size << 22), f"%0.{view},%1,%2.{view}",
+                  (Z, vector_list(view, 1), Z), ((0, 0, 5), (1, 5, 5), (2, 16, 5)))
+    for op, name in enumerate(("zipq1", "zipq2", "uzpq1", "uzpq2")):
+        straight_z(table, name, gate, 0x4400E000 | (op << 10))
+    straight_z(table, "tbxq", gate, 0x05203400)
+    straight_z(table, "sclamp", "sve2p1|sme", 0x4400C000)
+    straight_z(table, "uclamp", "sve2p1|sme", 0x4400C400)
+    straight_z(table, "fclamp", "sve2p1|sme2", 0x64202400, VIEWS[1:])
+    table.add("extq", gate, 0x05602400, "%0.b,%0.b,%1.b,%2", (Z, Z, unsigned(4)),
+              ((0, 0, 5), (1, 5, 5), (2, 16, 4)))
+    table.add("revd", "sve2p1|sme", 0x052E8000, "%0.q,%1/m,%2.q", (Z, PG, Z), fields)
+
+
+def scalable2p1_products(table):
+    gate = "sve2p1|sme2"
+    fields = ((0, 0, 5), (1, 5, 5))
+    for name, word, indexed in (
+        ("fdot", 0x64208000, 0x64204000),
+        ("sdot", 0x4400C800, 0x4480C800),
+        ("udot", 0x4400CC00, 0x4480CC00),
+        ("bfmlslb", 0x64E0A000, 0x64E06000),
+        ("bfmlslt", 0x64E0A400, 0x64E06400),
+    ):
+        syntax = "%0.s,%1.h,%2.h"
+        table.add(name, gate, word, syntax, (Z, Z, Z), (*fields, (2, 16, 5)))
+        bfloat = name.startswith("bf")
+        size = 3 if bfloat else 2
+        lanes = ((3, 19, 2, 1), (3, 11, 1)) if bfloat else ((3, 19, 2),)
+        table.add(name, gate, indexed, syntax + "[%3]",
+                  (Z, Z, register("z", 7), Operand("lane", 0, (1 << size) - 1)),
+                  (*fields, (2, 16, 3), *lanes))
+
+
+def quadword_transfers(table):
+    def contiguous(name, gate, imm, reg, shift, count, store):
+        pg = "%1" if store else "%1/z"
+        fields = ((0, 0, 5), (1, 10, 3), (2, 5, 5))
+        targets = (("%0.q", Z), ("%0", vector_list("q", count))) if count == 1 else (
+            ("%0", vector_list("q", count)),)
+        for target, transfer in targets:
+            head = f"{target},{pg},[%2"
+            ops = (transfer, PG, SP)
+            table.add(name, gate, imm, head + "]", ops, fields)
+            table.add(name, gate, imm, head + ",%3,mul vl]",
+                      (*ops, signed(4, count)), (*fields, (3, 16, 4)))
+            table.add(name, gate, reg, head + f",%3,lsl #{shift}]",
+                      (*ops, INDEX), (*fields, (3, 16, 5)))
+
+    for size, suffix in ((2, "w"), (3, "d")):
+        wide = (size == 3) << 23
+        contiguous("ld1" + suffix, "sve2p1", 0xA5102000 | wide, 0xA5008000 | wide, size, 1, False)
+        contiguous("st1" + suffix, "sve2p1", 0xE500E000 | wide | (wide >> 1),
+                   0xE5004000 | wide | (wide >> 1), size, 1, True)
+    for count, load in enumerate((0xA4900000, 0xA5100000, 0xA5900000), 2):
+        gate = "sve2p1|sme2p1"
+        contiguous(f"ld{count}q", gate, load | 0xE000, (load + 0x100000) | 0x8000, 4, count, False)
+        store = 0xE4000000 | ((count - 1) << 22)
+        contiguous(f"st{count}q", gate, store, store | (1 << 21), 4, count, True)
+    for name, word, pg in (("ld1q", 0xC400A000, "%1/z"), ("st1q", 0xE4202000, "%1")):
+        ops = (vector_list("q", 1), PG, Z)
+        fields = ((0, 0, 5), (1, 10, 3), (2, 5, 5))
+        head = f"%0,{pg},[%2.d"
+        table.add(name, "sve2p1", word | (31 << 16), head + "]", ops, fields)
+        table.add(name, "sve2p1", word, head + ",%3]", (*ops, X), (*fields, (3, 16, 5)))
+
+
+def interleaved_narrowing(table):
+    fields = ((0, 0, 5), (1, 6, 4))
+    regs = (Z, vector_list("s", 2, 2))
+    gate = "sve2p1|sme2"
+    for operation, narrow, shift in (
+        ("sqcvtn", 0x45314000, 0x45B02800),
+        ("sqcvtun", 0x45315000, 0x45B00800),
+        ("uqcvtn", 0x45314800, 0x45B03800),
+    ):
+        table.add(operation, gate, narrow, "%0.h,%1", regs, fields)
+        name = operation.replace("cvt", "rshr")
+        table.add(name, gate, shift, "%0.h,%1,%2", (*regs, Operand("imm", 1, 16, -1, 16)),
+                  (*fields, (2, 16, 4)))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="check the checked-in table")
     parser.add_argument("output", nargs="?", type=Path, default=Path(__file__).with_name("extension_table.inc"))
     args = parser.parse_args()
     table = Table()
-    for family in (rcpc, memtag, pauth, sve, sve2, matrix, tile_transfers, matrix_transfers, system_registers):
+    for family in (rcpc, memtag, pauth, sve, sve2, scalable_bfloat_and_matrix,
+                   predicate_counter_memory, paired_predicates, predicate_portion_moves,
+                   quadword_operations, scalable2p1_products, quadword_transfers, interleaved_narrowing,
+                   matrix, tile_transfers,
+                   matrix_transfers, system_registers):
         family(table)
     contents = table.emit()
     if args.check:
