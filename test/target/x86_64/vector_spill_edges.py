@@ -1,0 +1,37 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+cc, cxx, abi, arch, directory = sys.argv[1:]
+fixture = Path(__file__).resolve().with_suffix(".x")
+directory = Path(directory)
+directory.mkdir(parents=True, exist_ok=True)
+lanes = {"x86-64": 4, "x86-64-v3": 8, "x86-64-v4": 16}[arch]
+required = {"x86-64": set(), "x86-64-v3": {"avx2", "bmi2", "fma"},
+            "x86-64-v4": {"avx512f", "avx512bw", "avx512dq", "avx512vl", "avx512cd"}}[arch]
+host = set(Path("/proc/cpuinfo").read_text().split())
+for mode, flags in (("colored", []), ("spilled", ["-fno-register-allocation"])):
+    args = [cc, "-O2", "-fno-eval-calls", "-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi",
+            f"-march={arch}", f'-DTEST_ABI="{abi}"', f"-DLANES={lanes}", *flags]
+    asm = directory / (mode + ".s")
+    result = subprocess.run([*args, "-S", "--print-machine-after=final", fixture, "-o", asm],
+                            check=True, capture_output=True, text=True)
+    code = asm.read_text().split("\nvector_edges:\n")[1].split("\n.size vector_edges,")[0]
+    if arch == "x86-64-v3":
+        assert re.search(r"\bvpandn\s", code), code
+    if mode == "spilled" and lanes > 4:
+        machine = result.stderr.split("function vector_edges\n")[1].split("\nfunction ")[0]
+        homes = re.findall(rf"spill size {lanes*4} align (\d+) offset (-?\d+) spill-for", machine)
+        assert homes and all(int(a) == lanes*4 and int(o) % int(a) == 0 for a, o in homes), homes
+    obj, exe = directory / (mode + ".o"), directory / mode
+    subprocess.run([*args, "-c", fixture, "-o", obj], check=True)
+    if required <= host:
+        runner = fixture.parents[2] / "support/native_entry.cpp"
+        subprocess.run([cxx, "-DCROSS_ENTRY=test_entry", runner, obj, "-o", exe], check=True)
+        subprocess.run([exe], check=True)
+if not required <= host:
+    sys.exit(77)

@@ -15862,6 +15862,18 @@ if(BUILD_TESTING)
                     LABELS "check.compile;check.runtime;arch.x86_64;backend.native;feature.floating;feature.control;abi.${operand_abi};isa.${simd_isa};opt.O3")
             endforeach()
         endforeach()
+        foreach(edge_abi sysv_abi ms_abi x)
+            foreach(edge_arch x86-64 x86-64-v3 x86-64-v4)
+                set(edge_test cross_x86_64_vector_spill_edges_${edge_abi}_${edge_arch})
+                add_test(NAME ${edge_test}
+                    COMMAND "${Python3_EXECUTABLE}"
+                            "${CMAKE_SOURCE_DIR}/test/target/x86_64/vector_spill_edges.py"
+                            $<TARGET_FILE:cross_cc> "${CMAKE_CXX_COMPILER}" ${edge_abi} ${edge_arch}
+                            "${CMAKE_CURRENT_BINARY_DIR}/${edge_test}")
+                set_tests_properties(${edge_test} PROPERTIES SKIP_RETURN_CODE 77
+                    LABELS "check.runtime;check.codegen;arch.x86_64;backend.native;feature.vector;feature.abi;opt.O2")
+            endforeach()
+        endforeach()
         foreach(pair_abi sysv win64 cross)
             foreach(pair_arch x86-64 x86-64-v3)
                 set(pair_test cross_x86_64_register_pairs_${pair_abi}_${pair_arch})

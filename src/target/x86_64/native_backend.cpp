@@ -21312,9 +21312,6 @@ private:
         if (has_call && options_.code_model == CodeModel::Large) {
             add_dynamic_save_slot("$large.call.target");
         }
-        if (dynamic_stack && has_over_aligned_slot(current_)) {
-            add_dynamic_save_slot("$dynamic.frame.anchor");
-        }
         std::unordered_set<std::uint32_t> call_live_homes;
         for (const auto& block : current_.blocks) {
             for (const auto& instruction : block.instructions) {
@@ -21346,31 +21343,45 @@ private:
                  slot.name == "$edge.parallel");
         };
         if (std::ranges::any_of(current_.stack_slots, wide_home)) {
-            const auto& fp = *find_register_view("rbp");
-            const auto occupies_fp = [&](machine::Register reg) {
-                return register_unit(current_, reg) == fp.storage_id;
-            };
-            const bool existing = dynamic_stack ? current_.frame.cfa_anchor_register.has_value()
-                : has_over_aligned_slot(current_) || largest_outgoing_alignment > 16;
-            const bool available = existing || (!dynamic_stack && !hard_register_boundaries_ &&
-                !manual_plans_.find(current_.source) &&
-                !parameter_storage_.used.contains(fp.storage_id) &&
-                std::ranges::none_of(current_.blocks, [&](const auto& block) {
+            const auto available = [&](const RegisterView& view) {
+                if (hard_register_boundaries_ || manual_plans_.find(current_.source) ||
+                    parameter_storage_.used.contains(view.storage_id)) return false;
+                const auto occupies = [&](machine::Register reg) {
+                    return register_unit(current_, reg) == view.storage_id;
+                };
+                return std::ranges::none_of(current_.blocks, [&](const auto& block) {
                     return std::ranges::any_of(block.instructions, [&](const auto& op) {
                         if (op.kind == machine::InstructionKind::Call && !op.tail_transfer) {
                             const auto range = preserved_register_range(hir_, dynamic_plans_,
-                                op.direct_callee, op.call_signature, fp);
-                            if (range.begin != 0 || range.end < fp.bits) return true;
+                                op.direct_callee, op.call_signature, view);
+                            if (range.begin != 0 || range.end < view.bits) return true;
                         }
-                        return std::ranges::any_of(op.uses, occupies_fp) ||
-                               std::ranges::any_of(op.defs, occupies_fp) ||
-                               std::ranges::any_of(op.clobbers, occupies_fp);
+                        return std::ranges::any_of(op.uses, occupies) ||
+                               std::ranges::any_of(op.defs, occupies) ||
+                               std::ranges::any_of(op.clobbers, occupies);
                     });
-                }));
-            if (available)
+                });
+            };
+            bool aligned = has_over_aligned_slot(current_) || (!dynamic_stack && largest_outgoing_alignment > 16);
+            if (!aligned && dynamic_stack) {
+                // RBP already addresses the VLA. The realigned prologue also
+                // needs an untouched register for the incoming caller's CFA.
+                for (const auto name : {"r15", "r14", "r13", "r12", "rbx"}) {
+                    const auto& view = *find_register_view(name);
+                    if (!available(view)) continue;
+                    current_.frame.cfa_anchor_register = machine::PhysicalRegisterId{view.storage_id};
+                    aligned = true;
+                    break;
+                }
+            } else if (!aligned) {
+                aligned = available(*find_register_view("rbp"));
+            }
+            if (aligned)
                 for (auto& slot : current_.stack_slots)
                     if (wide_home(slot)) slot.alignment = slot.size;
         }
+        if (dynamic_stack && has_over_aligned_slot(current_))
+            add_dynamic_save_slot("$dynamic.frame.anchor");
         const bool realigned_local_frame =
             (!dynamic_stack && largest_outgoing_alignment > 16) ||
             std::any_of(
