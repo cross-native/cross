@@ -495,6 +495,18 @@ private:
                 instruction.uses = {zero};
             }
             return;
+        case Opcode::Bfi: {
+            const auto to = instruction.defs.front();
+            const auto base = reg(instruction, 0);
+            if (to.id != base.id) {
+                debug_anchor();
+                move(to, base);
+                instruction.debug_continuation = true;
+            }
+            instruction.uses[0] = to;
+            instruction.operands[0] = reg(to);
+            return;
+        }
         case Opcode::VectorInsert:
         case Opcode::VectorInsertLane:
         case Opcode::VectorFmla:

@@ -16484,6 +16484,25 @@ bool reduce_constant_multiplications(ManagedFunction& function,
                 subtarget, options, bits,
                 !unsigned_integer_type(hir_module, source.type), multiplier,
                 speed && carried.contains(id.value));
+            // A loop can reuse the multiplier in a register. One MSUB
+            // replaces the product and its sole subtracting consumer.
+            const auto fused = subtarget.target().cost_model.multiply_subtract;
+            const auto& users = uses.uses(id);
+            if (expansion && speed && options.machine_combine && fused &&
+                subtarget.has_instruction(*fused) && (bits == 32 || bits == 64) &&
+                expansion->digits.size() >= 2 &&
+                subtarget.instruction_cost(*fused).issue < expansion->digits.size() + 1 &&
+                users.size() == 1 &&
+                users.front().user && users.front().block == block.id &&
+                users.front().kind == UseKind::Operand && users.front().index == 1 &&
+                function.values[users.front().user->value].kind == ValueKind::Binary &&
+                function.values[users.front().user->value].binary == BinaryOperation::Subtract &&
+                std::any_of(loops.begin(), loops.end(), [&](const CanonicalLoop& loop) {
+                    return loop.blocks.contains(block.id.value);
+                })) {
+                rewritten.push_back(id);
+                continue;
+            }
             if (!expansion) {
                 rewritten.push_back(id);
                 continue;
@@ -18388,7 +18407,7 @@ void absorb_linear_successor(
 bool if_convert_one_diamond(ManagedFunction& function,
                             const hir::Module& hir_module,
                             const Subtarget& subtarget,
-                            std::size_t owner_index,
+                            std::size_t owner_index, bool hoisted_constants,
                             std::optional<DominatorTree>& dominance,
                             const CompilerOptions& options,
                             std::unordered_map<std::uint32_t, EffectId>& forwarded) {
@@ -18503,11 +18522,15 @@ bool if_convert_one_diamond(ManagedFunction& function,
     auto falsity_source = falsity_id;
     const bool returns = truth.terminator.kind == TerminatorKind::Return &&
                          falsity.terminator.kind == TerminatorKind::Return;
+    const auto branch = subtarget.target().cost_model.conditional_branch;
+    const bool price_shared_join = branch && subtarget.has_instruction(*branch) &&
+        options.optimize_for == OptimizationGoal::Speed;
     const bool joins = truth.terminator.kind == TerminatorKind::Branch &&
                        falsity.terminator.kind == TerminatorKind::Branch &&
                        truth.terminator.successors.size() == 1 &&
                        truth.terminator.successors == falsity.terminator.successors &&
-                       function.blocks[truth.terminator.successors.front().value].predecessors.size() == 2;
+                       (price_shared_join ||
+                        function.blocks[truth.terminator.successors.front().value].predecessors.size() == 2);
     if (returns || joins) {
         arms = {&truth, &falsity};
     } else {
@@ -18517,7 +18540,7 @@ bool if_convert_one_diamond(ManagedFunction& function,
             const auto& join = function.blocks[join_id.value];
             if (arm.terminator.kind == TerminatorKind::Branch &&
                 arm.terminator.successors == std::vector<BlockId>{join_id} &&
-                join.predecessors.size() == 2 &&
+                (price_shared_join || join.predecessors.size() == 2) &&
                 std::find(join.predecessors.begin(), join.predecessors.end(),
                           owner.id) != join.predecessors.end()) {
                 arms = {&arm};
@@ -18609,8 +18632,9 @@ bool if_convert_one_diamond(ManagedFunction& function,
     const auto arm_cost = [&](const ManagedBlock& arm) {
         unsigned result{};
         for (const auto id : arm.values) {
-            result += if_conversion_cost(
-                function.values[id.value], hir_module, options);
+            const auto& value = function.values[id.value];
+            if (hoisted_constants && value.kind == ValueKind::ConstantInteger) continue;
+            result += if_conversion_cost(value, hir_module, options);
         }
         return result;
     };
@@ -18685,7 +18709,8 @@ bool if_convert_one_diamond(ManagedFunction& function,
         return false;
     }
     auto& merge = function.blocks[merge_id.value];
-    if (merge.predecessors.size() != 2 ||
+    const bool shared_join = merge.predecessors.size() > 2;
+    if ((shared_join && !price_shared_join) ||
         std::find(merge.predecessors.begin(), merge.predecessors.end(),
                   truth_source) == merge.predecessors.end() ||
         std::find(merge.predecessors.begin(), merge.predecessors.end(),
@@ -18703,10 +18728,7 @@ bool if_convert_one_diamond(ManagedFunction& function,
     for (const auto id : merge.values) {
         const auto& value = function.values[id.value];
         if (value.kind != ValueKind::Phi) continue;
-        if (value.incoming.size() != 2) return false;
-        const auto selection_cost = select_cost(
-            value.type, value.incoming[0].value, value.incoming[1].value);
-        if (!selection_cost) return false;
+        if (value.incoming.size() != merge.predecessors.size()) return false;
         const auto truth_value = std::find_if(
             value.incoming.begin(), value.incoming.end(),
             [&](const PhiIncoming& incoming) {
@@ -18721,6 +18743,9 @@ bool if_convert_one_diamond(ManagedFunction& function,
             falsity_value == value.incoming.end()) {
             return false;
         }
+        const auto selection_cost =
+            select_cost(value.type, truth_value->value, falsity_value->value);
+        if (!selection_cost) return false;
         // Phis with equal incoming values become one select once value
         // numbering merges them, and a phi of one value needs none.
         if (truth_value->value != falsity_value->value &&
@@ -18739,6 +18764,10 @@ bool if_convert_one_diamond(ManagedFunction& function,
     auto speculative_cost = selections_cost;
     for (const auto* arm : arms) speculative_cost += arm_cost(*arm);
     if (!profitable(speculative_cost)) return false;
+    // A partial diamond still enters the shared join. Charge its selects
+    // against the removed branch, and keep the ordinary speculation budget.
+    if (shared_join && (selects_branch ||
+        selections_cost > subtarget.latency(*branch) * cost_scale)) return false;
 
     for (const auto* arm : arms) {
         const auto values = arm->values;
@@ -18753,7 +18782,19 @@ bool if_convert_one_diamond(ManagedFunction& function,
                candidate.integer == truth_value && candidate.integer_high == 0;
     };
     for (const auto& selection : selections) {
-        auto& value = function.values[selection.result.value];
+        auto selected = selection.result;
+        if (shared_join) {
+            auto value = function.values[selected.value];
+            value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+            selected = value.id;
+            function.values.push_back(std::move(value));
+            auto& incoming = function.values[selection.result.value].incoming;
+            std::erase_if(incoming, [&](const PhiIncoming& edge) {
+                return edge.predecessor == truth_source || edge.predecessor == falsity_source;
+            });
+            incoming.push_back({owner.id, selected});
+        }
+        auto& value = function.values[selected.value];
         value.incoming.clear();
         // A boolean chosen against false or true is the condition's and or
         // or: `a && b` and `a || b` as values.
@@ -18771,8 +18812,8 @@ bool if_convert_one_diamond(ManagedFunction& function,
             value.kind = ValueKind::Select;
             value.operands = {condition, selection.truth, selection.falsity};
         }
-        owner.values.push_back(selection.result);
-        selected_ids.insert(selection.result.value);
+        owner.values.push_back(selected);
+        if (!shared_join) selected_ids.insert(selected.value);
     }
     std::erase_if(merge.values, [&](ValueId id) {
         return selected_ids.contains(id.value);
@@ -18782,10 +18823,16 @@ bool if_convert_one_diamond(ManagedFunction& function,
     owner.terminator.kind = TerminatorKind::Branch;
     owner.terminator.value.reset();
     owner.terminator.successors = {merge_id};
-    merge.predecessors = {owner.id};
+    const auto replaced = [&](BlockId source) {
+        return source == truth_source || source == falsity_source;
+    };
+    std::erase_if(merge.predecessors, replaced);
+    merge.predecessors.push_back(owner.id);
     auto& merge_effect = function.effects[merge.effect.value];
-    merge_effect.incoming = {
-        {owner.id, owner.terminator.effect}};
+    std::erase_if(merge_effect.incoming, [&](const EffectIncoming& edge) {
+        return replaced(edge.predecessor);
+    });
+    merge_effect.incoming.push_back({owner.id, owner.terminator.effect});
 
     for (auto* arm : arms) disconnect(*arm);
 
@@ -18794,7 +18841,7 @@ bool if_convert_one_diamond(ManagedFunction& function,
     // jump, this keeps chains of source-level `if` statements in one MIR loop
     // body so the loop vectorizer can see nested selects as a single packed
     // expression.
-    absorb_linear_successor(function, owner.id, merge_id, forwarded);
+    if (!shared_join) absorb_linear_successor(function, owner.id, merge_id, forwarded);
     return true;
 }
 
@@ -19145,7 +19192,8 @@ bool combine_branch_conditions(
 bool if_convert_diamonds(
     ManagedFunction& function, const hir::Module& hir_module,
     const Subtarget& subtarget, const CompilerOptions& options,
-    const std::unordered_set<std::uint32_t>* owners = nullptr) {
+    const std::unordered_set<std::uint32_t>* owners = nullptr,
+    bool hoisted_constants = false) {
     // Converting a diamond can expose another one at the same owner (its
     // absorbed merge ends in a branch) or at an earlier block (an enclosing
     // diamond whose arm was this one), so sweep until nothing changes.
@@ -19159,7 +19207,7 @@ bool if_convert_diamonds(
                 continue;
             }
             while (if_convert_one_diamond(function, hir_module, subtarget,
-                                          index, dominance, options, forwarded) ||
+                                          index, hoisted_constants, dominance, options, forwarded) ||
                    combine_branch_conditions(function, hir_module, subtarget,
                                              index, options, forwarded, true)) {
                 dominance.reset();
@@ -32850,6 +32898,46 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 if (options.tree_copy_prop) propagate_trivial_copies(function);
                 return PassResult::changed_cfg();
             });
+    }
+    if (options.if_conversion && options.optimize_for == OptimizationGoal::Speed &&
+        subtarget.target().cost_model.conditional_branch) {
+        pipeline.add(PassId::IfConversion, [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
+            // Threading and CFG cleanup expose diamonds with an additional
+            // incoming edge. Revisit the branches immediately above them.
+            std::unordered_set<std::uint32_t> owners;
+            for (const auto& join : function.blocks) {
+                if (join.predecessors.size() < 3 || !options.move_loop_invariants ||
+                    !analyses.loops().innermost_loop(join.id)) continue;
+                // A range join chooses a value or one of two constant bounds.
+                // Its literals can be hoisted. Keep equality dispatch intact.
+                const bool bounds = std::any_of(join.values.begin(), join.values.end(), [&](ValueId id) {
+                    const auto& phi = function.values[id.value];
+                    return phi.kind == ValueKind::Phi && phi.incoming.size() == 3 &&
+                        std::count_if(phi.incoming.begin(), phi.incoming.end(), [&](const PhiIncoming& edge) {
+                            return folded_integer_constant(function, hir_module, edge.value).has_value();
+                        }) == 2;
+                });
+                if (!bounds) continue;
+                const auto add_owner = [&](BlockId id) {
+                    const auto& term = function.blocks[id.value].terminator;
+                    if (term.kind != TerminatorKind::ConditionalBranch || !term.value) return;
+                    const auto& test = function.values[term.value->value];
+                    if (test.kind == ValueKind::Binary && comparison(test.binary) &&
+                        test.binary != BinaryOperation::Equal && test.binary != BinaryOperation::NotEqual)
+                        owners.insert(id.value);
+                };
+                for (const auto pred : join.predecessors) {
+                    const auto& arm = function.blocks[pred.value];
+                    add_owner(pred);
+                    for (const auto owner : arm.predecessors) add_owner(owner);
+                }
+            }
+            if (owners.empty() || !if_convert_diamonds(function, hir_module, subtarget, options, &owners,
+                                                        !options.if_conversion_limit_explicit))
+                return PassResult::unchanged();
+            if (options.tree_copy_prop) propagate_trivial_copies(function);
+            return PassResult::changed_cfg();
+        });
     }
     if (options.tree_loop_vectorize && options.if_conversion) {
         pipeline.add(

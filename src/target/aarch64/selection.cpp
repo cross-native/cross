@@ -1485,6 +1485,7 @@ private:
     void find_folds() {
         folded_.clear();
         halfword_reversals_.clear();
+        fields_.clear();
         extended_loads_.clear();
         load_extensions_.clear();
         calls_.assign(source_->values.size(), 0);
@@ -1507,7 +1508,7 @@ private:
             for (auto at = block.values.rbegin(); at != block.values.rend(); ++at) {
                 if (folded_.contains(at->value)) continue;
                 const auto& item = value(*at);
-                if (fold_halfword_reverse(item)) continue;
+                if (fold_halfword_reverse(item) || fold_fields(item)) continue;
                 if (const auto operand = folded_operand(item)) folded_.insert(operand->value);
                 // A comparison that cset sets as its zero extension, or that
                 // csetm sets as the negation of that.
@@ -1712,6 +1713,100 @@ private:
         unsigned width{};
         bool sign{};
     };
+
+    struct ShiftedBits {
+        mir::ValueId source;
+        std::uint64_t mask; // Bits contributed to the result.
+        int shift;          // Left displacement from the source bits.
+    };
+    struct FieldForm {
+        Opcode opcode;
+        mir::ValueId base;
+        mir::ValueId source;
+        unsigned start;
+        unsigned width;
+        std::uint64_t mask;
+    };
+    std::unordered_map<std::uint32_t, FieldForm> fields_;
+
+    // Follow single-use masks, shifts, and integer views. Dropped bits
+    // remain clear even when a later shift reverses an earlier one.
+    ShiftedBits shifted_bits(mir::ValueId id, const mir::ManagedValue& user,
+                             std::vector<mir::ValueId>& consumed) {
+        using K = mir::ValueKind;
+        const auto bits = bits_of(id);
+        const auto all = low_mask(std::min(bits, 64U));
+        const ShiftedBits leaf{id, all, 0};
+        if (!bits || bits > 64 || !is_general_scalar(hir_, value(id).type) ||
+            !foldable(id, user)) return leaf;
+        const auto& v = value(id);
+        auto mask = all;
+        auto shift = 0;
+        mir::ValueId input;
+        if (v.kind == K::Cast && (v.cast == mir::CastOperation::Truncate ||
+            v.cast == mir::CastOperation::ZeroExtend || v.cast == mir::CastOperation::Reinterpret)) {
+            input = v.operands[0];
+        } else if (binary_is(id, mir::BinaryOperation::BitAnd)) {
+            const auto [data, literal] = ordered_operands(v);
+            const auto constant = constant_of(literal);
+            if (!constant) return leaf;
+            mask &= *constant;
+            input = data;
+        } else if (const auto amount = constant_shift(id); amount && amount->kind != ShiftKind::Asr) {
+            shift = static_cast<int>(amount->amount);
+            if (amount->kind == ShiftKind::Lsr) shift = -shift;
+            input = v.operands[0];
+        } else return leaf;
+        if (!registers_[input.value] || bits_of(input) > 64 || !is_general_scalar(hir_, value(input).type))
+            return leaf;
+        auto part = shifted_bits(input, v, consumed);
+        part.mask = mask & (shift >= 0 ? part.mask << shift : part.mask >> -shift);
+        part.shift += shift;
+        consumed.push_back(id);
+        return part;
+    }
+
+    bool fold_fields(const mir::ManagedValue& item) {
+        using B = mir::BinaryOperation;
+        const auto bits = bits_of(item.id);
+        if ((bits != 32 && bits != 64) || !registers_[item.id.value] ||
+            !is_general_scalar(hir_, item.type)) return false;
+        const bool join = binary_is(item.id, B::BitOr);
+        const bool extend = item.kind == mir::ValueKind::Cast &&
+                            item.cast == mir::CastOperation::ZeroExtend;
+        if (!join && !extend) return false;
+        std::vector<mir::ValueId> consumed;
+        auto a = shifted_bits(item.operands[0], item, consumed);
+        FieldForm form{};
+        if (extend) {
+            const auto width = static_cast<unsigned>(std::countr_one(a.mask));
+            if (!width || a.shift >= 0 || a.mask != low_mask(width) ||
+                static_cast<unsigned>(-a.shift) + width > bits) return false;
+            form = {Opcode::Ubfx, {}, a.source, static_cast<unsigned>(-a.shift), width, 0};
+        } else {
+            auto b = shifted_bits(item.operands[1], item, consumed);
+            const auto all = low_mask(bits);
+            const auto mask = a.mask | b.mask;
+            if (a.source == b.source && !a.shift && !b.shift && logical_immediate(mask, bits)) {
+                form = {Opcode::AndImmediate, {}, a.source, 0, 0, mask};
+            } else {
+                if (a.shift || !b.shift) std::swap(a, b);
+                if (a.shift || b.shift < 0 || b.shift >= static_cast<int>(bits) ||
+                    !b.mask || (a.mask & b.mask) || mask != all) return false;
+                // A narrower zero-extended base already clears the field.
+                // ORR then folds the shift without a destructive destination.
+                if (a.mask == low_mask(bits_of(a.source))) return false;
+                const auto start = static_cast<unsigned>(b.shift);
+                const auto width = static_cast<unsigned>(std::countr_one(b.mask >> start));
+                if (width == 0 || (low_mask(width) << start) != b.mask) return false;
+                form = {Opcode::Bfi, a.source, b.source, start, width, 0};
+            }
+        }
+        if (consumed.empty()) return false;
+        for (const auto id : consumed) folded_.insert(id.value);
+        fields_.emplace(item.id.value, form);
+        return true;
+    }
 
     // The field that `user`, an and with `mask`, keeps of `shift`, a right
     // shift by a constant, when the mask is contiguous from bit 0 and keeps
@@ -2134,6 +2229,13 @@ private:
     void lower_value(const mir::ManagedValue& item) {
         using mir::ValueKind;
         if (item.parameter_unused) return;
+        if (const auto it = fields_.find(item.id.value); it != fields_.end()) {
+            const auto& f = it->second;
+            if (f.opcode == Opcode::AndImmediate) define(f.opcode, reg(item.id), {reg(f.source)}, {f.mask});
+            else if (f.opcode == Opcode::Ubfx) define(f.opcode, reg(item.id), {reg(f.source)}, {f.start, f.width});
+            else define(f.opcode, reg(item.id), {reg(f.base), reg(f.source)}, {f.start, f.width});
+            return;
+        }
         if (const auto found = halfword_reversals_.find(item.id.value); found != halfword_reversals_.end()) {
             if (const auto shape = shape_of(item.id))
                 define(Opcode::VectorRev16, reg(item.id), {reg(found->second)}, {shape->bytes()});
@@ -3992,6 +4094,27 @@ private:
             define(Opcode::Cset, to, {}, {static_cast<std::uint64_t>(holds)})
                 .uses.push_back(flags_register());
             return;
+        }
+        // Truncation followed by extension can keep the original word
+        // when all the discarded bits already equal the extension.
+        if (options_.machine_combine &&
+            (item.cast == CastOperation::ZeroExtend || item.cast == CastOperation::SignExtend) &&
+            value(operand).kind == mir::ValueKind::Cast &&
+            value(operand).cast == CastOperation::Truncate) {
+            const auto wide = value(operand).operands.front();
+            const auto width = bits_of(wide);
+            if (width == to_bits && width > from_bits && registers_[wide.value] &&
+                !folded_.contains(wide.value)) {
+                auto zeros = mir::known_leading_zeros(*source_, hir_, wide);
+                // A signed remainder of a nonnegative dividend is between
+                // zero and the dividend, even for a negative divisor.
+                if (binary_is(wide, mir::BinaryOperation::SignedRemainder))
+                    zeros = mir::known_leading_zeros(*source_, hir_, value(wide).operands.front());
+                if (zeros >= width - from_bits + (item.cast == CastOperation::SignExtend)) {
+                    move(to, reg(wide));
+                    return;
+                }
+            }
         }
         scalar_cast(item.cast, to, from, to_bits, from_bits);
     }

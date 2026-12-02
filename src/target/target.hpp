@@ -916,6 +916,9 @@ struct TargetCostModel {
     unsigned inline_instruction_bytes{4};
     // Scalar floating selects consume a vector mask made from the condition.
     bool scalar_select_mask{};
+    // Cost of transferring control on a computed condition.
+    std::optional<InstructionCostId> conditional_branch{};
+    std::optional<InstructionCostId> multiply_subtract{};
 };
 
 // Direct typed instruction-memory addressing. These are encoding constraints,

@@ -174,7 +174,7 @@ private:
             "mov", "movz", "movn", "movk", "adr", "adrp", "mrs", "add", "sub", "neg", "mul", "madd", "msub",
             "smulh", "umulh", "smull", "umull", "smaddl", "umaddl", "smsubl", "umsubl",
             "sdiv", "udiv", "and", "orr", "eor", "bic", "orn", "eon", "mvn", "lsl", "lsr", "asr",
-            "lslv", "lsrv", "asrv", "ror", "rorv", "ubfx", "sbfx", "clz", "rbit", "rev", "rev16",
+            "lslv", "lsrv", "asrv", "ror", "rorv", "bfi", "ubfx", "sbfx", "clz", "rbit", "rev", "rev16",
             "sxtb", "sxth", "sxtw", "uxtb", "uxth", "cset", "csetm", "csel", "csinc", "cinc", "csneg", "csinv", "ldr",
             "ldrb", "ldrsb", "ldrh", "ldrsh", "ldrsw", "ldur", "ldurb", "ldursb", "ldurh", "ldursh",
             "ldursw", "ldar", "ldarb", "ldarh", "ldxr", "ldxrb", "ldxrh", "ldaxr", "ldaxrb", "ldaxrh",
@@ -591,6 +591,11 @@ private:
             return;
         }
         case Opcode::Rev16: two("rev16", width, width); return;
+        case Opcode::Bfi:
+            line("bfi " + def(width) + ", " + operand(1, width) + ", #" +
+                 std::to_string(immediate_at(instruction, 2)) + ", #" +
+                 std::to_string(immediate_at(instruction, 3)));
+            return;
         case Opcode::Ubfx:
         case Opcode::Sbfx:
             line(std::string(opcode == Opcode::Ubfx ? "ubfx " : "sbfx ") + def(width) + ", " +

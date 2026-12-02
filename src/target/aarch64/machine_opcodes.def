@@ -95,6 +95,7 @@ X(AsrImmediate, "aarch64.asr.immediate")
 X(Rorv, "aarch64.rorv")
 X(RorImmediate, "aarch64.ror.immediate")
 // A field of the register: its lsb and width.
+X(Bfi, "aarch64.bfi")
 X(Ubfx, "aarch64.ubfx")
 X(Sbfx, "aarch64.sbfx")
 X(Clz, "aarch64.clz")
