@@ -48,3 +48,10 @@ endif()
 check_form(fill_bytes ${packed} "${packed_store}")
 check_form(fill_halves ${packed} "${packed_store}")
 check_form(fill_volatile OFF "${packed_store}")
+
+# A memory-free reduction has no address to advance. Reconsidering a
+# stream's zero-tested induction must not build a chain of negations.
+check_form(mask_only OFF "\tneg [wx]")
+check_form(sum_stream OFF "\tneg [wx][^\n]+\n\tneg [wx]")
+check_form(fill_spaced OFF "${packed_store}")
+check_form(sum_spaced OFF "\t((ldp|ldr) q[0-9]+|ld1 )")

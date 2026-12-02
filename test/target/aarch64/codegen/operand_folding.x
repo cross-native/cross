@@ -41,6 +41,30 @@ global u64 elements[32] [[aligned(16)]];
     return sum;
 }
 
+[[noinline]] global u64 sum_stream(in const u64 *p, in uptr count) {
+    u64 result = 0;
+    for (uptr i = 0; i < count; ++i) result += p[i];
+    return result;
+}
+[[noinline]] global u32 mask_only(in u32 n) {
+    u32 result = ~0u32;
+    for (u32 i = 0; i < (n & 7u32); ++i) result &= 0x7fffffu32;
+    return result;
+}
+
+typedef u16 padded_half [[aligned(16)]];
+typedef u32 padded_word [[aligned(16)]];
+global padded_half spaced_halves[65];
+global padded_word spaced_words[65];
+[[noinline]] global void fill_spaced(in padded_half *p, in u32 n, in u16 k) {
+    for (u32 i = 0; i < n; ++i) p[i] = k;
+}
+[[noinline]] global u32 sum_spaced(in const padded_word *p, in u32 n) {
+    u32 total = 0;
+    for (u32 i = 0; i < n; ++i) total += p[i];
+    return total;
+}
+
 global u8 bytes[68] [[aligned(16)]];
 global u16 halves[68] [[aligned(16)]];
 [[noinline]] global void fill_bytes(in u8 *p, in u8 value, in u32 count) {
@@ -78,6 +102,18 @@ global i32 test_main() {
         u64 reference = 0;
         for (uptr j = count; j != 0; --j) reference += elements[j - 1] ^ (j - 1);
         if (indexed_sum(elements, count) != reference) return 9;
+        u64 total = 0;
+        for (uptr j = count; j != 0; --j) total += elements[j - 1];
+        if (sum_stream(elements, count) != total) return 12;
+        if (mask_only((u32)count) != ((count & 7) == 0 ? ~0u32 : 0x7fffffu32)) return 13;
+    }
+    for (u32 j = 0; j < 65; ++j) ((volatile padded_word *)spaced_words)[j] = j;
+    if (sum_spaced(spaced_words, 37) != 666u32) return 14;
+    for (u32 j = 0; j < sizeof(spaced_halves); ++j) ((volatile u8 *)spaced_halves)[j] = 0x3a;
+    fill_spaced(spaced_halves, 38, 0x7676);
+    for (u32 j = 0; j < sizeof(spaced_halves); ++j) {
+        const u8 expected = j / 16 < 38 && j % 16 < 2 ? 0x76 : 0x3a;
+        if (((volatile u8 *)spaced_halves)[j] != expected) return 15;
     }
     for (u32 count = 0; count <= 65; ++count) {
         const u8 byte = (u8)(count + 1u32);

@@ -21844,7 +21844,7 @@ bool select_unit_induction_exits(
 bool count_passes_down(ManagedFunction& function,
                        const hir::Module& hir_module,
                        std::span<const CanonicalLoop> loops,
-                       bool invalidate_index_bindings) {
+                       bool invalidate_index_bindings, bool fold_negated_start) {
     const auto definition_blocks = value_definition_blocks(function);
     // Parameters belong to no block.
     const auto invariant = [&](const CanonicalLoop& loop, ValueId id) {
@@ -21993,8 +21993,15 @@ bool count_passes_down(ManagedFunction& function,
             preheader.push_back(id);
             return id;
         };
+        const auto& initial = function.values[start->value];
         ValueId remaining;
-        if (bound_constant && start_constant) {
+        // A zero test can keep the opposite induction. Reversing such a
+        // count again cancels its existing unsigned negation.
+        if (fold_negated_start && bound_constant == UInt128{} &&
+            initial.kind == ValueKind::Binary && initial.binary == BinaryOperation::Subtract &&
+            constant_of(initial.operands[0]) == UInt128{}) {
+            remaining = initial.operands[1];
+        } else if (bound_constant && start_constant) {
             remaining =
                 materialize(subtract(*bound_constant, *start_constant));
         } else if (start_constant && *start_constant == UInt128{}) {
@@ -28136,7 +28143,8 @@ bool vectorize_reduction_loop(
     // writeback. The rounded limit is already available to the scalar tail.
     // A packed index used as data has its own ascending lane recurrence.
     // Only addresses use the scalar induction in the packed loop.
-    const bool pointer_induction = options.ivopts && narrowed.empty() &&
+    const bool pointer_induction = (!pattern.load_bases.empty() || !pattern.stores.empty()) &&
+        options.ivopts && narrowed.empty() &&
         pattern.affine_values.empty() && address_cost &&
         address_cost(subtarget, element_bits / 8, vector_bits / 8) != 0;
     ManagedBlock alias_guard;
@@ -30036,6 +30044,13 @@ std::optional<ReductionVectorPlan> plan_reduction_vectorization(
     const auto width =
         preferred_vector_bits(subtarget, options, floating, element_bits);
     if (width == 0) return std::nullopt;
+    // An aligned scalar typedef can have padding between array elements.
+    // A packed access touches consecutive lanes with no intervening padding.
+    const auto contiguous = [&](ValueId base) {
+        const auto pointee = hir_module.type(function.values[base.value].type).pointee;
+        return pointee && storage_size(hir_module, *pointee, subtarget.target()) == element_bits / 8;
+    };
+    if (!pattern->stores.empty() && !contiguous(pattern->stores.front().base)) return std::nullopt;
     if (!reduction && std::none_of(required.begin(), required.end(),
             [&](std::uint32_t id) {
                 return definitions[id] && pattern->loop.blocks.contains(definitions[id]->value) &&
@@ -30088,6 +30103,7 @@ std::optional<ReductionVectorPlan> plan_reduction_vectorization(
                 base = address.operands[0];
             }
         }
+        if (base && !contiguous(*base)) return std::nullopt;
         if (base &&
             std::find(pattern->load_bases.begin(),
                       pattern->load_bases.end(), *base) ==
@@ -32884,7 +32900,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 FunctionAnalysisManager& analyses) {
                 return count_passes_down(
                            function, hir_module, analyses.loops().canonical_loops(),
-                           preferred_vector_bits(subtarget, options, false, 32) != 0)
+                           preferred_vector_bits(subtarget, options, false, 32) != 0,
+                           aarch64 && options.compare_branch_fusion)
                     ? PassResult::changed_values()
                     : PassResult::unchanged();
             });

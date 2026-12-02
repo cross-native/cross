@@ -21,6 +21,7 @@ global wide_u32 initialized = 7u32;
 global wide_u32 initialized_table[3] = {1u32, 2u32, 3u32};
 global struct holder initialized_holder = {4u8, 5u32, 6u8};
 static line_u8 lines[2];
+static wide_u32 strided[32];
 global line_u8 text[3] = "ab";
 
 [[noinline]] static u32 opaque(in u32 value) { return value * 3u32 + 1u32; }
@@ -136,6 +137,9 @@ global i32 aligned_typedef_entry() {
         initialized_holder.last != 6u8) return 9;
     if (walk(p, 4uptr) != 10u32 || walk(&initialized_table[0], 3uptr) != 6u32 ||
         *(plain_pointer + 4) != 2u32) return 10;
+    // A full packed group must still respect a padded element's stride.
+    for (u32 i = 0; i < 32; ++i) ((volatile wide_u32 *)strided)[i] = i;
+    if (walk(strided, 31) != 465u32) return 24;
     if (aligned_sum(local, back, 3u32) != 563u32 || aligned_home(41u32) != 1u32) return 11;
     struct over o;
     o.a = 20u32;
