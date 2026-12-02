@@ -168,6 +168,9 @@ public:
 
 private:
     // Inputs and symbols (link.cpp).
+    using FileIdentity = std::pair<std::uint64_t, std::uint64_t>;
+    std::map<std::filesystem::path, std::optional<FileIdentity>> file_identities_;
+    std::optional<FileIdentity> file_identity(const std::filesystem::path& path);
     bool read_inputs(const std::set<std::string_view>& scopes);
     bool open_input(const Input& input, std::vector<std::uint8_t> bytes, const std::string& path);
     std::optional<std::string> find_library(const std::string& name, bool static_libraries);

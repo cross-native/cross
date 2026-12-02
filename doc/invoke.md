@@ -1485,7 +1485,10 @@ including fields of an empty output section. A required exact selector
 in `size(...)` that matches only collected inputs is an error. Keep those
 inputs explicitly, or use an optional selector when their absence is valid.
 
-Use `-o NAME=FILE` to write a named image or output. The default image
+Use `-o NAME=FILE` to write a named image or output. Give distinct named
+outputs and maps separate destination files. Input and scope layout files
+are protected even when a destination names one through a symbolic or hard
+link. The default image
 format is `[[format(binary)]]`. It writes the loaded sections the image
 places, from the lowest load address to the end of the last such section.
 Gaps are zero-filled. An image with no loaded bytes writes an empty file.

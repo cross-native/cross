@@ -401,6 +401,32 @@ run(linker, '-T', 'compose.ld', 'core=core.o', 'addon=addon.o', '-Map', 'missing
 run(linker, '-T', 'compose.ld', 'core=core.o', 'addon=addon.o', '-o', 'core=collision.elf',
     '-Map', 'core=collision.elf', fail="several outputs use 'collision.elf'")
 
+# Follow aliases when checking an existing destination. A new file can
+# also be named through two spellings of its parent directory.
+def hard_link(name, target):
+    path = root / name
+    path.unlink(missing_ok=True)
+    path.hardlink_to(root / target)
+
+for protected in ('core.o', 'compose.ld', 'addon.ld'):
+    hard_link('alias.out', protected)
+    run(linker, '-T', 'compose.ld', 'core=core.o', 'addon=addon.o',
+        '-Map', 'addon=alias.out', fail="input file is the same as output 'alias.out'")
+(root / 'occupied').touch()
+hard_link('occupied-alias', 'occupied')
+run(linker, '-T', 'compose.ld', 'core=core.o', 'addon=addon.o', '-o', 'core=occupied',
+    '-Map', 'addon=occupied-alias', fail="several outputs use 'occupied-alias'")
+(root / 'subdir').mkdir(exist_ok=True)
+run(linker, '-T', 'compose.ld', 'core=core.o', 'addon=addon.o', '-Map', 'core=new.map',
+    '-Map', 'addon=subdir/../new.map', fail="several outputs use 'subdir/../new.map'")
+
+# A file opened by a child GNU layout can also alias its map.
+layout('extra-input.ld', 'INPUT(other.o) SECTIONS { .packed : { *(.piece) } }')
+layout('extra-scope.ld', 'link child ("extra-input.ld");')
+hard_link('alias.out', 'other.o')
+run(linker, '-T', 'extra-scope.ld', 'child=part.o', '-Map', 'child=alias.out',
+    fail="input file is the same as output 'alias.out'")
+
 # Both scopes can use their own section markers in relocations. An
 # unconditional assignment in the importing layout also shadows an export.
 assemble('marker', '.section .marks,"a",@progbits\n.long edge,shared_value\n')

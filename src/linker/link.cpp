@@ -10,6 +10,18 @@
 #include <iterator>
 #include <sstream>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <sys/stat.h>
+#endif
+
 namespace cross::linker {
 namespace {
 
@@ -577,6 +589,27 @@ void Link::require(const std::string& name, bool forced) {
     if (!target.defined()) reference(target, false, nullptr);
 }
 
+std::optional<Link::FileIdentity> Link::file_identity(const std::filesystem::path& path) {
+    const auto [it, inserted] = file_identities_.try_emplace(path);
+    if (!inserted || path.empty()) return it->second;
+#ifdef _WIN32
+    const auto handle = CreateFileW(path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                    nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (handle != INVALID_HANDLE_VALUE) {
+        BY_HANDLE_FILE_INFORMATION info;
+        if (GetFileInformationByHandle(handle, &info)) {
+            it->second.emplace(info.dwVolumeSerialNumber,
+                               (std::uint64_t{info.nFileIndexHigh} << 32) | info.nFileIndexLow);
+        }
+        CloseHandle(handle);
+    }
+#else
+    struct stat info;
+    if (::stat(path.c_str(), &info) == 0) it->second.emplace(info.st_dev, info.st_ino);
+#endif
+    return it->second;
+}
+
 bool Link::read_inputs(const std::set<std::string_view>& scopes) {
     struct Request {
         Input input;
@@ -695,9 +728,9 @@ bool Link::read_inputs(const std::set<std::string_view>& scopes) {
     if (!ok) return false;
     if (options_.output.empty()) options_.output = script_.output.value_or("a.out");
     if (options_.executable_output || options_.relocatable) {
+        const auto output_id = file_identity(options_.output);
         for (const auto& file : loaded) {
-            std::error_code error;
-            if (std::filesystem::equivalent(file.path, options_.output, error)) {
+            if (output_id && file_identity(file.path) == output_id) {
                 diagnostics_.command_error("input file '" + file.path + "' is the same as output file");
                 return false;
             }

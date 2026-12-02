@@ -561,14 +561,41 @@ std::optional<Link::Value> Link::evaluate_output(const script::Expression& expre
 bool Link::run_output_script(bool linked) {
     OutputState state(*this);
     std::map<std::string, std::vector<const std::filesystem::path*>> requested;
+    std::set<FileIdentity> inputs;
+    const auto protect = [&](const std::filesystem::path& path) {
+        if (const auto id = file_identity(path)) inputs.insert(*id);
+    };
+    if (options_.script) protect(*options_.script);
+    for (const auto& input : options_.inputs) protect(input.name);
+    for (const auto& file : files_) protect(file->path);
+    for (const auto& command : script_.commands) {
+        if (const auto* scope = std::get_if<script::LinkScope>(&command)) {
+            const auto parent = scope->location.file ? scope->location.file->path.parent_path() :
+                                                       std::filesystem::path{};
+            protect(parent / scope->layout);
+        }
+    }
+    // Existing destinations have an identity, including across hard links.
+    // For a new file, resolve aliases in the existing part of its path.
+    std::map<FileIdentity, std::string> existing;
+    std::map<std::filesystem::path, std::filesystem::path> directories;
     std::map<std::filesystem::path, std::string> destinations;
     const auto reserve = [&](const std::filesystem::path& path, const std::string& name) {
+        if (const auto id = file_identity(path)) {
+            const auto [it, inserted] = existing.try_emplace(*id, name);
+            return inserted || it->second == name;
+        }
         std::error_code error;
         auto absolute = std::filesystem::absolute(path, error);
         if (error) absolute = path;
-        auto canonical = std::filesystem::weakly_canonical(absolute, error);
-        const auto [it, inserted] = destinations.try_emplace(error ? absolute.lexically_normal() :
-                                                            std::move(canonical), name);
+        const auto parent = absolute.parent_path();
+        const auto [directory, first] = directories.try_emplace(parent);
+        if (first) {
+            directory->second = std::filesystem::weakly_canonical(parent, error);
+            if (error) directory->second = parent.lexically_normal();
+        }
+        const auto key = (directory->second / absolute.filename()).lexically_normal();
+        const auto [it, inserted] = destinations.try_emplace(key, name);
         return inserted || it->second == name;
     };
     const auto claim = [&](const std::filesystem::path& path, const std::string& name) {
@@ -576,20 +603,7 @@ bool Link::run_output_script(bool linked) {
             diagnostics_.command_error("several outputs use '" + path.string() + "'");
             return false;
         }
-        const auto same_file = [&](const std::filesystem::path& input) {
-            std::error_code error;
-            return !input.empty() && std::filesystem::equivalent(path, input, error);
-        };
-        if ((options_.script && same_file(*options_.script)) ||
-            std::ranges::any_of(options_.inputs, [&](const auto& input) { return same_file(input.name); }) ||
-            std::ranges::any_of(files_, [&](const auto& file) { return same_file(file->path); }) ||
-            std::ranges::any_of(script_.commands, [&](const auto& command) {
-                const auto* scope = std::get_if<script::LinkScope>(&command);
-                if (!scope) return false;
-                const auto parent = scope->location.file ? scope->location.file->path.parent_path() :
-                                                           std::filesystem::path{};
-                return same_file(parent / scope->layout);
-            })) {
+        if (const auto id = file_identity(path); id && inputs.contains(*id)) {
             diagnostics_.command_error("input file is the same as output '" + path.string() + "'");
             return false;
         }
@@ -645,12 +659,13 @@ bool Link::run_output_script(bool linked) {
         if (const auto* scope = std::get_if<script::LinkScope>(&command)) {
             if (!state.make_scope(*scope)) return false;
             auto& child = *state.scopes.at(scope->name);
+            std::set<FileIdentity> scope_inputs;
+            for (const auto& file : child.files_) {
+                if (const auto id = file_identity(file->path)) scope_inputs.insert(*id);
+            }
             const auto safe = [&](const std::filesystem::path& path) {
-                for (const auto& file : child.files_) {
-                    std::error_code error;
-                    if (std::filesystem::equivalent(path, file->path, error))
-                        return state.fail(scope->location, "input file is the same as output '" + path.string() + "'");
-                }
+                if (const auto id = file_identity(path); id && scope_inputs.contains(*id))
+                    return state.fail(scope->location, "input file is the same as output '" + path.string() + "'");
                 return true;
             };
             if (const auto paths = requested.find(scope->name); paths != requested.end()) {
