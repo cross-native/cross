@@ -2458,3 +2458,28 @@
 	caspl x2, x3, x4, x5, [x18] // caspl/x
 	caspal w2, w3, w4, w5, [x18] // caspal/w
 	caspal x2, x3, x4, x5, [x18] // caspal/x
+// AdvSIMD signed and unsigned minima and maxima.
+	smin v1.8b, v2.8b, v3.8b // smin/v8b
+	smin v1.16b, v2.16b, v3.16b // smin/v16b
+	smin v1.4h, v2.4h, v3.4h // smin/v4h
+	smin v1.8h, v2.8h, v3.8h // smin/v8h
+	smin v1.2s, v2.2s, v3.2s // smin/v2s
+	smin v1.4s, v2.4s, v3.4s // smin/v4s
+	smax v1.8b, v2.8b, v3.8b // smax/v8b
+	smax v1.16b, v2.16b, v3.16b // smax/v16b
+	smax v1.4h, v2.4h, v3.4h // smax/v4h
+	smax v1.8h, v2.8h, v3.8h // smax/v8h
+	smax v1.2s, v2.2s, v3.2s // smax/v2s
+	smax v1.4s, v2.4s, v3.4s // smax/v4s
+	umin v1.8b, v2.8b, v3.8b // umin/v8b
+	umin v1.16b, v2.16b, v3.16b // umin/v16b
+	umin v1.4h, v2.4h, v3.4h // umin/v4h
+	umin v1.8h, v2.8h, v3.8h // umin/v8h
+	umin v1.2s, v2.2s, v3.2s // umin/v2s
+	umin v1.4s, v2.4s, v3.4s // umin/v4s
+	umax v1.8b, v2.8b, v3.8b // umax/v8b
+	umax v1.16b, v2.16b, v3.16b // umax/v16b
+	umax v1.4h, v2.4h, v3.4h // umax/v4h
+	umax v1.8h, v2.8h, v3.8h // umax/v8h
+	umax v1.2s, v2.2s, v3.2s // umax/v2s
+	umax v1.4s, v2.4s, v3.4s // umax/v4s

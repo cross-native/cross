@@ -19,3 +19,28 @@
 	// Instructions after data start on a word.
 	.byte	1				// 00000001
 	adr	x3, 3b				// 10ffffc3
+// AdvSIMD extrema words from llvm-mc and GNU as.
+	smin v1.8b, v2.8b, v3.8b          // 0e236c41
+	smin v1.16b, v2.16b, v3.16b       // 4e236c41
+	smin v1.4h, v2.4h, v3.4h          // 0e636c41
+	smin v1.8h, v2.8h, v3.8h          // 4e636c41
+	smin v1.2s, v2.2s, v3.2s          // 0ea36c41
+	smin v1.4s, v2.4s, v3.4s          // 4ea36c41
+	smax v1.8b, v2.8b, v3.8b          // 0e236441
+	smax v1.16b, v2.16b, v3.16b       // 4e236441
+	smax v1.4h, v2.4h, v3.4h          // 0e636441
+	smax v1.8h, v2.8h, v3.8h          // 4e636441
+	smax v1.2s, v2.2s, v3.2s          // 0ea36441
+	smax v1.4s, v2.4s, v3.4s          // 4ea36441
+	umin v1.8b, v2.8b, v3.8b          // 2e236c41
+	umin v1.16b, v2.16b, v3.16b       // 6e236c41
+	umin v1.4h, v2.4h, v3.4h          // 2e636c41
+	umin v1.8h, v2.8h, v3.8h          // 6e636c41
+	umin v1.2s, v2.2s, v3.2s          // 2ea36c41
+	umin v1.4s, v2.4s, v3.4s          // 6ea36c41
+	umax v1.8b, v2.8b, v3.8b          // 2e236441
+	umax v1.16b, v2.16b, v3.16b       // 6e236441
+	umax v1.4h, v2.4h, v3.4h          // 2e636441
+	umax v1.8h, v2.8h, v3.8h          // 6e636441
+	umax v1.2s, v2.2s, v3.2s          // 2ea36441
+	umax v1.4s, v2.4s, v3.4s          // 6ea36441
