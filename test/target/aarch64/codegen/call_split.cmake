@@ -60,3 +60,20 @@ foreach(level O2 O3 Os)
         endif()
     endif()
 endforeach()
+
+# With callee preservation summaries disabled, the loop calls force a
+# frame home. The unrolled tail reads that home throughout one region.
+execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 -fno-ipa-ra
+                        -fcheck-machine-writes -S "${SOURCE}" -o "${OUTPUT}/pressure.s"
+                COMMAND_ERROR_IS_FATAL ANY)
+file(READ "${OUTPUT}/pressure.s" pressure)
+string(REGEX MATCH "\n[_a-z0-9]*_run:\n" label "${pressure}")
+string(FIND "${pressure}" "${label}" begin)
+string(SUBSTRING "${pressure}" ${begin} -1 rest)
+string(FIND "${rest}" "\n.size " end)
+string(SUBSTRING "${rest}" 0 ${end} body)
+string(REGEX MATCHALL "\tldr x[0-9]+, \\[sp" reloads "${body}")
+list(LENGTH reloads count)
+if(count GREATER 8 OR body MATCHES "\tbl [^\n]*_(step|mix|fold)\n\tldr x[0-9]+, \\[sp")
+    message(FATAL_ERROR "redundant reloads in run under call pressure\n${body}")
+endif()

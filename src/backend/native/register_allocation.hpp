@@ -66,6 +66,7 @@ struct AllocationPolicy {
     std::function<unsigned(std::uint32_t, RegisterCandidate)> encoding_cost;
     // Whether a value may cross its calls in a register they clobber.
     std::function<bool(const CallSplitCosts&)> call_split;
+    bool keep_region_reloads{};
     // With degree priority, what splitting a value around the calls that
     // change a color costs, in the target's weighted frame accesses: the
     // colors that split it are tried cheapest first, and evict_splits takes
