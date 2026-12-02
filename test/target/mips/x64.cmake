@@ -185,14 +185,17 @@ foreach(variant "32|mips-unknown-elf|-march=vr4300|addiu"
         message(FATAL_ERROR
             "x64 pointers are not ${bits} bits wide on ${triple}\n${next}")
     endif()
-    # The last word of a 256-bit result is loaded into a1; a 320-bit
-    # result, which x64 once rejected with 32-bit addresses, takes a0 for
-    # its address, so the seed arrives in a1.
+    # A 256-bit result writes v0, v1, a0, and a1. Match the destination of
+    # integer arithmetic, moves, or loads, including a delay-slot write.
     function_body("${widths}" make_quad quad)
-    if(NOT quad MATCHES "[\t ]ld[\t ][$](a1|5),")
-        message(FATAL_ERROR
-            "x64 does not return 256 bits in registers on ${triple}\n${quad}")
-    endif()
+    set(write "[\t ](d?addiu?|d?addu|d?subu|d?sll(32)?|xori?|move|or|ld)[\t ]+")
+    foreach(result "v0|2" "v1|3" "a0|4" "a1|5")
+        if(NOT quad MATCHES "${write}[$](${result}),")
+            message(FATAL_ERROR
+                "x64 does not write ${result} for a 256-bit result on ${triple}\n${quad}")
+        endif()
+    endforeach()
+    # A 320-bit result takes a0 for its address, so the seed arrives in a1.
     function_body("${widths}" make_five five)
     if(NOT five MATCHES "[$](a1|5)")
         message(FATAL_ERROR
