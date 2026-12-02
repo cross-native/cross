@@ -16685,9 +16685,14 @@ private:
                 late(0);
             if (op == Opcode::Vinsert)
                 for (std::uint16_t i = 1; i < count; ++i) late(i);
-            if (op == Opcode::Select && count >= 3) {
-                prefer(count - 2);
-                prefer(count - 1);
+            if (op == Opcode::Select) {
+                if (instruction.condition_predicate == Opcode::SubBorrowImm) {
+                    // The decrement writes the result before CMOV reads the fallback.
+                    late(1);
+                } else if (count >= 3) {
+                    prefer(count - 2);
+                    prefer(count - 1);
+                }
             }
             const bool legacy_shift = !selects_bmi2_shifts(subtarget_) &&
                 (base == Opcode::Shl || base == Opcode::ShrS || base == Opcode::ShrU);
@@ -18465,6 +18470,8 @@ private:
                     return {{0, 0}};
                 if (operation.opcode == Opcode::Select && operation.uses.size() >= 2) {
                     const auto last = static_cast<std::uint16_t>(operation.uses.size() - 1);
+                    if (operation.condition_predicate == Opcode::SubBorrowImm)
+                        return {{0, 0}};
                     return {{0, static_cast<std::uint16_t>(last - 1)}, {0, last}};
                 }
                 return {};
