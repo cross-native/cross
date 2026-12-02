@@ -213,8 +213,20 @@ builds with shipped models can also reuse these MIR results across builds.
 The compiler checks the current MIR, type layout, profile, and group facts
 for each result. Group analyses run on the current bodies.
 The budget runs the same search with the cache enabled. Unbudgeted
-parallel rebuilds can take longer with the cache. Remove the directory
-between builds to reclaim its space.
+parallel rebuilds can take longer with the cache.
+
+`-fincremental-cache-size=BYTES` sets the shared limit for native and MIR
+cache files. The default is 4 GiB (4,294,967,296 bytes), and zero disables
+disk reuse for the invocation. The limit counts the logical sizes of
+records and their namespace manifests in the compiler's current cache
+format. Directory metadata and files from older formats are outside the
+limit. The compiler evicts least-recently-used records, with verified key
+and payload reads refreshing their recency. Eviction can free extra space
+for later writes. Entries that cannot fit are skipped. Processes can share
+the directory and should use the same limit. A process opening the cache or
+publishing an entry applies its own limit, so a later process with a higher
+limit can grow it again. Eviction affects only reuse. Remove the directory
+between builds to reclaim all its space.
 
 ### Scripts
 

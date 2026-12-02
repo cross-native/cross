@@ -4,81 +4,11 @@
 
 #include "model/model.hpp"
 
-#include <atomic>
 #include <cstdlib>
-#include <fstream>
 #include <set>
 
 namespace cross::mips::detail {
 namespace {
-
-using Path = std::filesystem::path;
-
-// The hash locates a candidate. A hit compares the complete framed key.
-std::uint64_t checksum(std::string_view bytes) {
-    std::uint64_t hash = 14695981039346656037ULL;
-    for (char c : bytes) hash = (hash ^ static_cast<unsigned char>(c)) * 1099511628211ULL;
-    return hash;
-}
-
-std::optional<std::string> load(const Path& path) {
-    std::ifstream in(path, std::ios::binary | std::ios::ate);
-    const auto size = in.tellg();
-    if (size < 0 || size > (128 << 20)) return {};
-    std::string bytes(static_cast<std::size_t>(size), '\0');
-    in.seekg(0);
-    if (!in.read(bytes.data(), size)) return {};
-    return bytes;
-}
-
-// Claim a private staging directory with mkdir. A crashed writer leaves
-// only its private name. Readers open records only after rename.
-struct Staging {
-    Path path;
-    explicit Staging(const Path& parent) {
-        static std::atomic<std::uint64_t> next{};
-        std::error_code error;
-        for (unsigned attempt = 0; attempt < 64; ++attempt) {
-            auto candidate = parent / (".tmp-" + std::to_string(next++));
-            if (std::filesystem::create_directory(candidate, error)) {
-                path = std::move(candidate);
-                break;
-            }
-            if (error && error != std::errc::file_exists) break;
-        }
-    }
-    ~Staging() {
-        if (!path.empty()) {
-            std::error_code ignored;
-            std::filesystem::remove_all(path, ignored);
-        }
-    }
-};
-
-bool write(const Path& path, std::string_view bytes) {
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    out.close();
-    return out.good();
-}
-
-// Intern shared inputs once. A collision or failed publication disables
-// reuse in this context. Never replace an existing namespace's manifest.
-Path intern(const Path& parent, std::string_view key) {
-    auto path = parent / std::to_string(checksum(key));
-    const auto manifest = path / "inputs";
-    if (auto existing = load(manifest)) return *existing == key ? path : Path{};
-    Staging stage(parent);
-    if (stage.path.empty() || !write(stage.path / "inputs", key)) return {};
-    std::error_code error;
-    std::filesystem::rename(stage.path, path, error);
-    if (!error) {
-        stage.path.clear();
-        return path;
-    }
-    auto existing = load(manifest);
-    return existing && *existing == key ? path : Path{};
-}
 
 class Encoder {
 public:
@@ -350,18 +280,9 @@ private:
 } // namespace
 
 FunctionCache::FunctionCache(const hir::Module& hir, const Subtarget& target,
-                             const CompilerOptions& options) {
-    Path root = Path(resolved_text(options, "f.incremental-cache")) / "cross-native-v4";
-    std::error_code error;
-    std::filesystem::create_directories(root, error);
-    if (error) return;
-    // Shipped model sources and target tables are embedded in the compiler.
-    // Hosts without an identity for the running image take the normal path.
-    static const auto executable = load("/proc/self/exe");
-    if (!executable || executable->empty()) return;
-    root = intern(root, *executable);
-    if (root.empty()) return;
+                             const CompilerOptions& options) : disk_(options) {
     Encoder out;
+    out.put(std::string_view("cross-native-v4"));
     out.fields(options.target, target.abi(), target.cpu(), target.tune(), target.enabled_features(),
                options.cpu_facts, options.profile, options.fixed_registers, options.reserved_registers,
                options.file_prefix_maps, options.data_bases, options.floating_environment.traps,
@@ -382,6 +303,7 @@ FunctionCache::FunctionCache(const hir::Module& hir, const Subtarget& target,
     for (const auto& w : options.warning_severities) out.fields(w.name, w.error);
     std::map<std::string, ResolvedOption> settings(options.resolved_options.begin(), options.resolved_options.end());
     settings.erase("f.incremental-cache");
+    settings.erase("f.incremental-cache-size");
     settings.erase("f.inline-group-growth");
     // The driver builds the source-name table from current HIR after native emission.
     settings.erase("f.emit-source-names");
@@ -431,7 +353,7 @@ FunctionCache::FunctionCache(const hir::Module& hir, const Subtarget& target,
     out.number(hir.labels.size());
     for (const auto& l : hir.labels)
         out.fields(l.id, l.owner, l.link_symbol, l.is_global, l.address_taken, l.definition != nullptr);
-    directory_ = intern(root, out.bytes);
+    directory_ = disk_.open(out.bytes);
     const auto* verify = std::getenv("CROSS_VERIFY_INCREMENTAL_CACHE");
     verify_ = verify && std::string_view(verify) == "1";
 }
@@ -478,13 +400,13 @@ FunctionKey FunctionCache::key(const FunctionInputs& inputs) const {
 }
 
 std::optional<FunctionResult> FunctionCache::read(std::string_view key, hir::FunctionId id) const {
-    auto bytes = load(directory_ / std::to_string(checksum(key)));
-    if (!bytes) return {};
-    Reader file(*bytes);
+    auto record = disk_.read(directory_, key);
+    if (!record) return {};
+    Reader file(record->bytes);
     if (file.string() != key) return {};
     const auto payload = file.string();
     const auto hash = file.number();
-    if (!payload || !hash || !file.empty() || checksum(*payload) != *hash) return {};
+    if (!payload || !hash || !file.empty() || incremental::digest(*payload) != *hash) return {};
     Reader in(*payload);
     const auto text = in.string();
     const auto stack = in.number(), dynamic = in.number(), summarized = in.number();
@@ -512,6 +434,7 @@ std::optional<FunctionResult> FunctionCache::read(std::string_view key, hir::Fun
         result.interface.kept.emplace_back(*name);
     }
     if (!in.empty()) return {};
+    record->hit();
     return result;
 }
 
@@ -521,11 +444,8 @@ void FunctionCache::store(std::string_view key, const FunctionResult& result) co
                    result.assembly.stack.dynamic, result.summary,
                    result.interface.private_layout, result.interface.kept);
     Encoder record;
-    record.fields(key, payload.bytes, checksum(payload.bytes));
-    Staging staging(directory_);
-    if (staging.path.empty() || !write(staging.path / "record", record.bytes)) return;
-    std::error_code error;
-    std::filesystem::rename(staging.path / "record", directory_ / std::to_string(checksum(key)), error);
+    record.fields(key, payload.bytes, incremental::digest(payload.bytes));
+    disk_.store(directory_, key, record.bytes);
 }
 
 } // namespace cross::mips::detail

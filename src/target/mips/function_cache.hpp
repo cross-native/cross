@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "common/incremental_cache.hpp"
 #include "middle/mir_analysis.hpp"
 #include "middle/mir_profile.hpp"
 #include "target/mips/native_backend.hpp"
@@ -50,14 +51,15 @@ struct FunctionResult {
 class FunctionCache {
 public:
     FunctionCache(const hir::Module&, const Subtarget&, const CompilerOptions&);
-    bool active() const { return !directory_.empty(); }
+    bool active() const { return static_cast<bool>(directory_); }
     bool verify() const { return verify_; }
     FunctionKey key(const FunctionInputs&) const;
     std::optional<FunctionResult> read(std::string_view key, hir::FunctionId id) const;
     void store(std::string_view key, const FunctionResult&) const;
 
 private:
-    std::filesystem::path directory_;
+    incremental::DiskCache disk_;
+    incremental::DiskCache::Namespace directory_;
     bool verify_{};
 };
 

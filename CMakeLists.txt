@@ -90,6 +90,7 @@ add_library(cross_common
     src/common/diagnostic.cpp
     src/common/floating_bits.cpp
     src/common/floating_semantics.cpp
+    src/common/incremental_cache.cpp
     src/common/options.cpp
     src/common/sample_profile.cpp
     src/common/source.cpp
@@ -17326,6 +17327,12 @@ if(BUILD_TESTING)
                 $<TARGET_FILE:cross_cc> "${CMAKE_CURRENT_BINARY_DIR}/incremental-function-cache")
     set_tests_properties(cross_incremental_function_cache_mips PROPERTIES
         LABELS "check.codegen;arch.mips;backend.native;feature.groups;feature.driver;feature.object"
+        SKIP_RETURN_CODE 77)
+    add_test(NAME cross_incremental_cache_eviction
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/language/groups/incremental_eviction.py"
+                $<TARGET_FILE:cross_cc> "${CMAKE_CURRENT_BINARY_DIR}/incremental-cache-eviction")
+    set_tests_properties(cross_incremental_cache_eviction PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.groups;feature.driver"
         SKIP_RETURN_CODE 77)
     foreach(arch IN ITEMS x86_64 aarch64 mips)
         add_test(NAME cross_whole_program_${arch}

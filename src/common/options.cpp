@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "common/options.hpp"
 
+#include "common/incremental_cache.hpp"
+
 #include <algorithm>
 #include <charconv>
 #include <fstream>
@@ -873,6 +875,10 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.incremental-cache", {}, OptionValueKind::Text, std::string(), {}, 0, 0,
          OptionCategory::CodeGeneration, false, OptionImplementation::Implemented,
          "directory for reusable whole-program native function results"},
+        {"f.incremental-cache-size", {}, OptionValueKind::Unsigned,
+         incremental::default_size, {}, 0, UINT64_MAX,
+         OptionCategory::CodeGeneration, false, OptionImplementation::Implemented,
+         "byte limit for reusable whole-program compilation results"},
         {"f.whole-program-exports", {}, OptionValueKind::Text, std::string(), {}, 0, 0,
          OptionCategory::CodeGeneration, false, OptionImplementation::Implemented,
          "read link names to preserve under -fwhole-program"},
@@ -1989,7 +1995,9 @@ void print_cc_help() {
   -fwhole-program-exports=FILE
                          preserve the listed link names under -fwhole-program;
                          repeatable, the files' names accumulate
-  -fincremental-cache=DIR reuse eligible whole-program native functions in DIR
+  -fincremental-cache=DIR reuse eligible whole-program compilation results in DIR
+  -fincremental-cache-size=BYTES
+                         bound compiler-managed cache files (default 4 GiB)
   -fmark-cross-object    mark ELF output for ld --print-export-list
   -fno-emit-source-names omit the ELF source-name table
   -fOPTION/-fno-OPTION  set a registered common boolean option

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "middle/mir_fit_cache.hpp"
 
+#include "common/incremental_cache.hpp"
 #include "common/sample_profile.hpp"
 #include "common/options.hpp"
 #include "common/workers.hpp"
@@ -12,14 +13,11 @@
 #include <array>
 #include <atomic>
 #include <cstdlib>
-#include <filesystem>
 #include <fstream>
 #include <mutex>
 
 namespace cross::mir {
 namespace {
-
-using Path = std::filesystem::path;
 
 struct Key {
     std::string bytes;
@@ -236,83 +234,6 @@ Key body_key(const ManagedFunction& body, std::size_t layout, std::size_t first,
             std::move(ids.objects), std::move(ids.labels), std::move(out.key.source_files)};
 }
 
-std::uint64_t digest(std::string_view bytes) {
-    std::uint64_t hash = 14695981039346656037ULL;
-    for (const auto byte : bytes) hash = (hash ^ static_cast<unsigned char>(byte)) * 1099511628211ULL;
-    return hash;
-}
-
-std::optional<std::string> load(const Path& path) {
-    std::ifstream input(path, std::ios::binary | std::ios::ate);
-    const auto size = input.tellg();
-    if (size < 0 || size > (128 << 20)) return {};
-    std::string bytes(static_cast<std::size_t>(size), '\0');
-    input.seekg(0);
-    if (!input.read(bytes.data(), size)) return {};
-    return bytes;
-}
-
-// A staging directory belongs to one invocation. Only complete records
-// and manifests are visible to another invocation sharing the cache.
-class DiskCache {
-public:
-    ~DiskCache() {
-        if (staging_.empty()) return;
-        std::error_code error;
-        std::filesystem::remove_all(staging_, error);
-    }
-
-    Path open(Path root, std::string_view context) {
-        std::error_code error;
-        std::filesystem::create_directories(root, error);
-        if (error) return {};
-        for (unsigned id = 0; id < 256; ++id) {
-            auto path = root / (".stage-" + std::to_string(id));
-            if (std::filesystem::create_directory(path, error)) {
-                staging_ = std::move(path);
-                break;
-            }
-            if (error && error != std::errc::file_exists) break;
-        }
-        if (staging_.empty()) return {};
-        static const auto compiler = load("/proc/self/exe");
-        if (!compiler || compiler->empty()) return {};
-        if (auto image = intern(root, *compiler); !image.empty()) return intern(image, context);
-        return {};
-    }
-
-    Path intern(const Path& root, std::string_view content) {
-        auto path = root / std::to_string(digest(content));
-        const auto manifest = path / "inputs";
-        if (auto old = load(manifest)) return *old == content ? path : Path{};
-        const auto stage = staging_ / std::to_string(next_++);
-        std::error_code error;
-        if (!std::filesystem::create_directory(stage, error)) return {};
-        if (write(stage / "inputs", content)) std::filesystem::rename(stage, path, error);
-        if (auto old = load(manifest)) return *old == content ? path : Path{};
-        return {};
-    }
-
-    void store(const Path& path, std::string_view bytes) {
-        const auto stage = staging_ / std::to_string(next_++);
-        if (write(stage, bytes)) {
-            std::error_code error;
-            std::filesystem::rename(stage, path, error);
-        }
-    }
-
-private:
-    static bool write(const Path& path, std::string_view bytes) {
-        std::ofstream output(path, std::ios::binary | std::ios::trunc);
-        output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-        output.close();
-        return output.good();
-    }
-
-    Path staging_;
-    std::atomic<std::uint64_t> next_{};
-};
-
 class BodyReader {
 public:
     BodyReader(std::string_view bytes, std::span<const SourceFile* const> anchors = {})
@@ -411,6 +332,7 @@ void disk_context(KeyWriter& out, const CompilerOptions& opt, const Subtarget& t
     std::map<std::string, ResolvedOption> options(opt.resolved_options.begin(),
                                                   opt.resolved_options.end());
     options.erase("f.incremental-cache");
+    options.erase("f.incremental-cache-size");
     options.erase("f.inline-group-growth");
     out(options.size());
     for (const auto& [name, setting] : options) {
@@ -442,9 +364,9 @@ struct FitCache::State {
         std::unordered_map<std::string, Result> entries;
     };
     std::array<Shard, 64> shards;
-    DiskCache disk;
-    Path directory;
-    std::unordered_map<std::string, Path> disk_layouts;
+    incremental::DiskCache disk;
+    incremental::DiskCache::Namespace directory;
+    std::unordered_map<std::string, incremental::DiskCache::Namespace> disk_layouts;
     std::unordered_map<std::string, std::size_t> layouts;
     // Bound optimization state retained by the fitter, including the key.
     std::atomic<std::size_t> retained{};
@@ -471,8 +393,10 @@ FitCache::FitCache(const CompilerOptions& options, const Subtarget& target,
         managed.probe_functions.empty() && (!profile || profile->probes.empty()) &&
         target.target().architecture == "mips" && target.object_format() == ObjectFormat::Elf) {
         KeyWriter context;
+        context(std::string_view("cross-mir-v1"));
         disk_context(context, options, target, data, profile.get());
-        state_->directory = state_->disk.open(Path(directory) / "cross-mir-v1", context.key.bytes);
+        state_->disk = incremental::DiskCache(options);
+        state_->directory = state_->disk.open(context.key.bytes);
     }
     if (const auto* path = std::getenv("CROSS_FIT_REUSE_STATS"))
         state_->stats.open(path, std::ios::app);
@@ -534,12 +458,12 @@ bool FitCache::run(const Passes& inputs, ManagedModule& module, unsigned jobs, b
         layout_facts(out, inputs.hir);
         return std::move(out.key.bytes);
     };
-    Path directory;
+    incremental::DiskCache::Namespace directory;
     std::size_t stable_layout{};
-    if (measure || (cacheable && !state.directory.empty())) {
+    if (measure || (cacheable && state.directory)) {
         auto stable = stable_layout_key();
         if (measure) stable_layout = std::hash<std::string_view>{}(stable);
-        if (cacheable && !state.directory.empty()) {
+        if (cacheable && state.directory) {
             auto [found, inserted] = state.disk_layouts.try_emplace(std::move(stable));
             if (inserted) found->second = state.disk.intern(state.directory, found->first);
             directory = found->second;
@@ -553,7 +477,7 @@ bool FitCache::run(const Passes& inputs, ManagedModule& module, unsigned jobs, b
         auto& body = module.functions[index];
         auto key = body_key(body, layout, first, inputs, state.probe, false);
         Key portable;
-        if (measure || !directory.empty())
+        if (measure || directory)
             portable = body_key(body, 0, first, inputs, state.probe, true);
         if (measure) fingerprints[index] = std::hash<std::string_view>{}(portable.bytes) ^
                                            stable_layout;
@@ -566,8 +490,7 @@ bool FitCache::run(const Passes& inputs, ManagedModule& module, unsigned jobs, b
             if (auto found = shard.entries.find(key.bytes); found != shard.entries.end())
                 memory = &found->second;
         }
-        Path path;
-        std::optional<std::string> record;
+        std::optional<incremental::DiskCache::Record> record;
         std::optional<ManagedFunction> previous;
         bool previous_changed{};
         const auto decode = [&](std::string_view bytes, std::span<const SourceFile* const> files) {
@@ -582,19 +505,21 @@ bool FitCache::run(const Passes& inputs, ManagedModule& module, unsigned jobs, b
         if (memory) {
             decode(memory->bytes, memory->files);
             if (previous) ++hits;
-        } else if (!directory.empty()) {
-            path = directory / std::to_string(digest(portable.bytes));
-            record = load(path);
+        } else if (directory) {
+            record = state.disk.read(directory, portable.bytes);
             if (record) {
-                BodyReader reader(*record);
+                BodyReader reader(record->bytes);
                 if (reader.text() == portable.bytes) {
                     const auto bytes = reader.text();
                     const auto check = reader.number();
-                    if (reader.finished() && check == digest(bytes))
+                    if (reader.finished() && check == incremental::digest(bytes))
                         decode(bytes, portable.source_files);
                 }
             }
-            if (previous) ++disk_hits;
+            if (previous) {
+                record->hit();
+                ++disk_hits;
+            }
         }
 
         const auto remember = [&](std::string bytes, std::vector<const SourceFile*> files) {
@@ -609,16 +534,16 @@ bool FitCache::run(const Passes& inputs, ManagedModule& module, unsigned jobs, b
         const auto save = [&](bool result) {
             KeyWriter writer;
             writer.locations = KeyWriter::Locations::Payload;
-            if (!path.empty()) writer.anchor(std::move(portable.source_files));
+            if (directory) writer.anchor(std::move(portable.source_files));
             writer(result, body);
             if (!writer.valid) {
                 writer = {};
                 writer.locations = KeyWriter::Locations::Payload;
                 writer(result, body);
-            } else if (!path.empty() && !previous) {
+            } else if (directory && !previous) {
                 KeyWriter file;
-                file(portable.bytes, writer.key.bytes, digest(writer.key.bytes));
-                state.disk.store(path, file.key.bytes);
+                file(portable.bytes, writer.key.bytes, incremental::digest(writer.key.bytes));
+                state.disk.store(directory, portable.bytes, file.key.bytes);
             }
             remember(std::move(writer.key.bytes), std::move(writer.key.source_files));
         };
