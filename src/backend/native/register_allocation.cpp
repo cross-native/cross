@@ -1023,19 +1023,29 @@ std::vector<std::optional<std::uint32_t>> color_spill_homes(
 // A join's arms can all get one color before its loop-carried consumer
 // gets another. Recolor the already coalesced ranges together. Each move
 // removes a PHI copy without breaking an existing copy or destructive tie.
-static void coalesce_colored_phis(machine::Function& function, const RegisterFile& file,
+static void coalesce_colored_copies(machine::Function& function, const RegisterFile& file,
     const AllocationPolicy& policy, const AllocationProblem& problem,
     std::vector<std::optional<RegisterCandidate>>& colors) {
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> moves;
+    using Move = std::pair<std::uint32_t, std::uint32_t>;
+    std::vector<Move> moves, copies;
+    const auto consider = [&](std::vector<Move>& list, Register dst, Register src) {
+        if (virtual_reg(dst) && virtual_reg(src) && colors[dst.id] && colors[src.id] &&
+            colors[dst.id] != colors[src.id]) list.emplace_back(dst.id, src.id);
+    };
     for (const auto& block : function.blocks) {
-        for (const auto& phi : block.instructions) {
-            if (!policy.is_phi(phi)) continue;
-            const auto dst = phi.defs.front();
-            for (auto src : phi.uses) if (virtual_reg(dst) && virtual_reg(src) &&
-                colors[dst.id] && colors[src.id] && colors[dst.id] != colors[src.id])
-                moves.emplace_back(dst.id, src.id);
+        for (const auto& instruction : block.instructions) {
+            if (policy.is_phi(instruction)) {
+                for (auto src : instruction.uses) consider(moves, instruction.defs.front(), src);
+            } else if (instruction.kind == machine::InstructionKind::Copy && instruction.defs.size() == 1 &&
+                       instruction.uses.size() == 1 && !instruction.may_load && !instruction.may_store &&
+                       instruction.clobbers.empty()) {
+                consider(copies, instruction.defs.front(), instruction.uses.front());
+            }
         }
     }
+    // Resolve the joins first. Ordinary copies may then extend a web
+    // without disconnecting any of its already coalesced edges.
+    moves.insert(moves.end(), copies.begin(), copies.end());
     if (moves.empty()) return;
     std::vector<std::uint32_t> group(colors.size());
     std::vector<std::vector<std::uint32_t>> members(colors.size());
@@ -1255,8 +1265,8 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
         }
     }
 
-    if (policy.coalesce_colored_phis)
-        coalesce_colored_phis(function, file, policy, problem, assigned);
+    if (policy.coalesce_colored_copies)
+        coalesce_colored_copies(function, file, policy, problem, assigned);
     std::size_t uncolored = 0;
     for (auto id : order) if (!assigned[id]) ++uncolored;
     (void)mark_call_splits(function, problem, order);

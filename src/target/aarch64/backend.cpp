@@ -532,7 +532,7 @@ private:
             native::AllocationPolicy policy;
             policy.enabled = options.register_allocation || entity.naked;
             policy.track_fixed_operands = entity.naked;
-            policy.coalesce_colored_phis = options.register_allocation;
+            policy.coalesce_colored_copies = options.register_allocation;
             policy.is_phi = [](const machine::Instruction& instruction) { return instruction.opcode == Opcode::Phi; };
             // Seed a packed loop's copy webs from its ABI registers. Without
             // reserving the web, a hot backedge can acquire its default color
@@ -627,31 +627,8 @@ private:
                 return size ? costs.uses + 1 >= 2 * costs.calls
                             : costs.use_weight + costs.hottest_use >= 2 * costs.call_weight;
             };
-            // A lane insertion and a multiply-add copy their vector into
-            // the result before they read the other operands, which must
-            // therefore live elsewhere.
-            policy.constraints = [](const machine::Instruction& instruction) {
-                native::InstructionConstraints result;
-                const auto opcode = decode_opcode(instruction.opcode);
-                if (opcode == Opcode::Builtin && !instruction.ties.empty()) {
-                    const auto& tie = instruction.ties.front();
-                    for (std::size_t index = 0; index < instruction.uses.size(); ++index) {
-                        if (index != tie.use)
-                            result.distinct.emplace_back(instruction.defs[tie.definition], instruction.uses[index]);
-                    }
-                } else if (opcode == Opcode::VectorLoadColumns) {
-                    for (unsigned j = 1; j < instruction.defs.size(); ++j)
-                        for (unsigned k = 0; k < j; ++k)
-                            result.distinct.emplace_back(instruction.defs[j], instruction.defs[k]);
-                } else if (opcode == Opcode::VectorInsertLane || opcode == Opcode::Bfi) {
-                    result.distinct.emplace_back(instruction.defs.front(), instruction.uses[1]);
-                } else if (opcode == Opcode::VectorFmla || opcode == Opcode::VectorFmls ||
-                           opcode == Opcode::VectorMla || opcode == Opcode::VectorMls ||
-                           opcode == Opcode::VectorFmlaElement || opcode == Opcode::VectorFmlsElement) {
-                    result.distinct.emplace_back(instruction.defs.front(), instruction.uses[1]);
-                    result.distinct.emplace_back(instruction.defs.front(), instruction.uses[2]);
-                }
-                return result;
+            policy.constraints = [&](const machine::Instruction& instruction) {
+                return allocation_constraints(body, instruction);
             };
             policy.destructive = [](const machine::Instruction& instruction) -> std::vector<machine::OperandTie> {
                 if (instruction.opcode == Opcode::VectorLoadThree) return {{1, 0}};
@@ -902,6 +879,43 @@ private:
         }
     }
 
+    // A lane insertion and a multiply-add copy their vector into
+    // the result before they read the other operands, which must
+    // therefore live elsewhere.
+    static native::InstructionConstraints allocation_constraints(const machine::Function& body,
+                                                                const machine::Instruction& instruction) {
+        native::InstructionConstraints result;
+        // GPR copies of byte, halfword and word values use the
+        // same W register. Source and result may both stay live.
+        const auto word = [&](machine::Register r) {
+            return r.kind == machine::RegisterKind::Virtual && r.mode.bits <= 32 &&
+                body.virtual_register_classes[r.id] == machine::VirtualRegisterClass::Integer;
+        };
+        if (instruction.kind == machine::InstructionKind::Copy && instruction.defs.size() == 1 &&
+            instruction.uses.size() == 1 && !instruction.may_load && !instruction.may_store &&
+            word(instruction.defs[0]) && word(instruction.uses[0])) result.same_bits = true;
+        const auto opcode = decode_opcode(instruction.opcode);
+        if (opcode == Opcode::Builtin && !instruction.ties.empty()) {
+            const auto& tie = instruction.ties.front();
+            for (std::size_t index = 0; index < instruction.uses.size(); ++index) {
+                if (index != tie.use)
+                    result.distinct.emplace_back(instruction.defs[tie.definition], instruction.uses[index]);
+            }
+        } else if (opcode == Opcode::VectorLoadColumns) {
+            for (unsigned j = 1; j < instruction.defs.size(); ++j)
+                for (unsigned k = 0; k < j; ++k)
+                    result.distinct.emplace_back(instruction.defs[j], instruction.defs[k]);
+        } else if (opcode == Opcode::VectorInsertLane || opcode == Opcode::Bfi) {
+            result.distinct.emplace_back(instruction.defs.front(), instruction.uses[1]);
+        } else if (opcode == Opcode::VectorFmla || opcode == Opcode::VectorFmls ||
+                   opcode == Opcode::VectorMla || opcode == Opcode::VectorMls ||
+                   opcode == Opcode::VectorFmlaElement || opcode == Opcode::VectorFmlsElement) {
+            result.distinct.emplace_back(instruction.defs.front(), instruction.uses[1]);
+            result.distinct.emplace_back(instruction.defs.front(), instruction.uses[2]);
+        }
+        return result;
+    }
+
     bool finalize_machine(machine::Module& module, const hir::Module& hir_module,
                           const Subtarget& subtarget, const CompilerOptions& options,
                           Diagnostics& diagnostics) const override {
@@ -911,7 +925,11 @@ private:
             const auto& entity = hir_module.function(function.source);
             constrain_naked_registers(file, entity);
             const auto own = function_preservation(file, subtarget, options, hir_module, entity);
-            if (!native::verify_allocation(function, file, own, is_phi, diagnostics)) return false;
+            native::AllocationVerification verification;
+            verification.constraints = [&](const machine::Instruction& instruction) {
+                return allocation_constraints(function, instruction);
+            };
+            if (!native::verify_allocation(function, file, own, is_phi, diagnostics, verification)) return false;
             // -g: where the variables are, from the liveness of the values
             // before their phis become copies, in the registers they take.
             if (!function.debug_states.empty()) {

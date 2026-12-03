@@ -26,6 +26,15 @@ static volatile u32 source_word;
     return (i32)(((x * y) << 3) + 11u32) / (i32)d;
 }
 
+// A narrow copy may share the W view while the full source stays live.
+// A simultaneous X view still has to preserve its high half.
+[[noinline]] global u64 retain(in u64 input, in u32 *word, in u16 *half) {
+    const u32 sum = (u32)input + 0xfee1u32;
+    *word = sum;
+    *half = (u16)sum;
+    return input + (u64)(i64)(i16)sum;
+}
+
 global u32 test_main() {
     source_word = 0xf1288037u32;
     if (residue(257u16) != 56u32 || residue(65535u16) != 61736u32) return 1;
@@ -35,5 +44,9 @@ global u32 test_main() {
     if (bounded(255u8, 255u8, 257u16) != 2024i32 || bounded(0u8, 1u8, 10u16) != 1i32) return 5;
     if (full(0x10000000u32, 1u32, 7u16) != -306783376i32 ||
         full(0x20000000u32, 1u32, 7u16) != 1i32) return 6;
+    u32 word;
+    u16 half;
+    if (retain(0x87654321abcde002u64, &word, &half) != 0x87654321abcdbee5u64 ||
+        word != 0xabcedee3u32 || half != 0xdee3u16) return 7;
     return 0;
 }
