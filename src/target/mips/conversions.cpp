@@ -116,7 +116,8 @@ private:
         if (has_long_conversion(subtarget_))
             return cast(C::SignedIntegerToFloat, f64_, cast(C::Reinterpret, i64_, extended));
         const auto image = imm(B::BitOr, extended, 0x4330000000000000ULL);
-        return bin(B::Subtract, cast(C::Reinterpret, f64_, image), floating(f64_, 0x4330000000000000ULL));
+        const auto value = cast(C::Reinterpret, f64_, image);
+        return bin(B::Subtract, value, floating(f64_, 0x4330000000000000ULL));
     }
 
     ValueId compose_double(ValueId input, bool signed_input) {
@@ -138,8 +139,8 @@ private:
         const auto leading = add({.type = u64_, .kind = ValueKind::Intrinsic,
                                   .intrinsic = IntrinsicOperation::Clz, .operands = {magnitude}});
         // Preserve 31 bits and the sticky bit needed for single precision.
-        const auto shift = select(test(B::UnsignedLess, leading, 33),
-                                  bin(B::Subtract, constant(u64_, 33), leading), zero);
+        const auto fits = test(B::UnsignedLess, leading, 33);
+        const auto shift = select(fits, bin(B::Subtract, constant(u64_, 33), leading), zero);
         const auto reduced = bin(B::ShiftRightLogical, magnitude, shift);
         const auto lost = binary(B::NotEqual, boolean_, bin(B::ShiftLeft, reduced, shift), magnitude);
         const auto jammed = bin(B::BitOr, reduced, cast(C::ZeroExtend, u64_, lost));
@@ -182,8 +183,9 @@ private:
         const auto narrow = cast(C::Reinterpret, i64_, select(large, jammed, input));
         const auto rounded = cast(C::SignedIntegerToFloat, result, narrow);
         const auto raw_type = format.width == 32 ? u32_ : u64_;
+        const auto scaled = constant(raw_type, amount);
         const auto adjustment = imm(B::ShiftLeft,
-            select(large, constant(raw_type, amount), constant(raw_type, 0)), format.fraction);
+            select(large, scaled, constant(raw_type, 0)), format.fraction);
         if (prefer_integer_rescaling(subtarget_, format.width == 32)) {
             const auto image = bin(B::Add, cast(C::Reinterpret, raw_type, rounded), adjustment);
             return cast(C::Reinterpret, result, image);
@@ -205,7 +207,8 @@ private:
             const auto bias = imm(B::ShiftLeft, cast(C::ZeroExtend, raw_type, upper), format.fraction);
             const auto adjusted = cast(C::Reinterpret, type_of(source), bin(B::Subtract, raw, bias));
             const auto integer = cast(C::FloatToSignedInteger, i64_, adjusted);
-            return bin(B::ShiftLeft, cast(C::Reinterpret, result, integer), cast(C::ZeroExtend, u32_, upper));
+            const auto value = cast(C::Reinterpret, result, integer);
+            return bin(B::ShiftLeft, value, cast(C::ZeroExtend, u32_, upper));
         }
 
         const auto magnitude = imm(B::BitAnd, raw, format.sign() - 1);
@@ -213,11 +216,16 @@ private:
         const auto exponent = imm(B::ShiftRightLogical, magnitude, format.fraction);
         const auto large = test(B::UnsignedGreaterEqual, magnitude, format.power(limit));
         // For signed conversion, +2^63 is invalid but -2^63 is exact.
-        const auto upper = signed_result
-            ? select(negative, test(B::UnsignedLessEqual, magnitude, format.power(63)),
-                               test(B::UnsignedLess, magnitude, format.power(63)))
-            : select(negative, constant(boolean_, 0),
-                               test(B::UnsignedLess, magnitude, format.power(64)));
+        // Builder calls stay out of one argument list: argument evaluation
+        // order would otherwise depend on the host compiler.
+        ValueId upper;
+        if (signed_result) {
+            const auto negative_fits = test(B::UnsignedLessEqual, magnitude, format.power(63));
+            upper = select(negative, negative_fits, test(B::UnsignedLess, magnitude, format.power(63)));
+        } else {
+            const auto never = constant(boolean_, 0);
+            upper = select(negative, never, test(B::UnsignedLess, magnitude, format.power(64)));
+        }
         const auto use_bits = bin(B::BitAnd, large, upper);
         const auto point = format.bias + format.fraction;
         const bool native_long = has_long_conversion(subtarget_);
@@ -225,7 +233,8 @@ private:
         if (limit > format.fraction) {
             // A large valid input is integral. Rebase its exponent so that
             // the entire significand is an integer within the hardware range.
-            const auto shift = select(use_bits, imm(B::Subtract, exponent, point), constant(raw_type, 0));
+            const auto rebased = imm(B::Subtract, exponent, point);
+            const auto shift = select(use_bits, rebased, constant(raw_type, 0));
             const auto adjusted = bin(B::Subtract, raw, imm(B::ShiftLeft, shift, format.fraction));
             const auto input = cast(C::Reinterpret, type_of(source), adjusted);
             auto converted = cast(C::FloatToSignedInteger, signed_type, input);
