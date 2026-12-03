@@ -2080,7 +2080,11 @@ bool FunctionPlanner::place_guarded_join_slots(machine::Function& function,
     using Kind = machine::InstructionKind;
     if (!options_.reorder_blocks || !options_.delayed_branch || !selects_branch_likely() ||
         options_.optimize_for != OptimizationGoal::Speed) return false;
-    std::vector<machine::BlockId> move;
+    struct Placement {
+        machine::BlockId test, join;
+        std::size_t first, donor;
+    };
+    std::vector<Placement> placements;
     for (const auto id : function.layout) {
         const auto& test = function.blocks[id.value];
         if (!test.sampled_executions().value_or(0) || test.predecessors.size() != 1 ||
@@ -2110,21 +2114,43 @@ bool FunctionPlanner::place_guarded_join_slots(machine::Function& function,
             plan_.framed[id.value] != plan_.framed[join_id.value]) continue;
         const auto first = std::ranges::find_if_not(join.instructions,
             [&](const auto& op) { return no_output_prefix(function, op); });
-        if (first != join.instructions.end() &&
-            (slot_store(function, *first) || single_delay_slot_instruction(function, *first)) &&
-            profitable_edge_fill(function, test, join_id, join,
-                                 static_cast<std::size_t>(first - join.instructions.begin())))
-            move.push_back(id);
+        if (first == join.instructions.end()) continue;
+        const auto eligible = [&](const auto& op) {
+            return slot_store(function, op) || single_delay_slot_instruction(function, op);
+        };
+        auto candidate = first;
+        if (!eligible(*first)) {
+            // An independent join store can lead an address expansion.
+            candidate = std::find_if_not(first, join.instructions.end(), [&](const auto& op) {
+                return op.kind == Kind::Target && !op.may_store && !op.may_load &&
+                    !op.may_trap && !op.has_side_effects && !op.frame_effect;
+            });
+            if (candidate == join.instructions.end() || !slot_store(function, *candidate) ||
+                !may_lead(function, join.instructions,
+                          static_cast<std::size_t>(first - join.instructions.begin()),
+                          static_cast<std::size_t>(candidate - join.instructions.begin()))) continue;
+        }
+        const auto donor = static_cast<std::size_t>(candidate - join.instructions.begin());
+        if (profitable_edge_fill(function, test, join_id, join, donor)) {
+            placements.push_back({id, join_id,
+                static_cast<std::size_t>(first - join.instructions.begin()), donor});
+        }
     }
-    for (const auto id : move) {
+    for (const auto& [id, join, first, donor] : placements) {
         const auto at = std::ranges::find(function.layout, id);
         const auto end = std::find_if(at + 1, function.layout.end(), [&](machine::BlockId next) {
             return function.blocks[next.value].cold != function.blocks[id.value].cold;
         });
         std::rotate(at, at + 1, end);
+        auto& code = function.blocks[join.value].instructions;
+        if (first != donor) {
+            std::rotate(code.begin() + static_cast<std::ptrdiff_t>(first),
+                        code.begin() + static_cast<std::ptrdiff_t>(donor),
+                        code.begin() + static_cast<std::ptrdiff_t>(donor + 1));
+        }
     }
-    if (!move.empty()) index_layout(function);
-    return !move.empty();
+    if (!placements.empty()) index_layout(function);
+    return !placements.empty();
 }
 
 // A conditional branch whose fallthrough successor holds one operation

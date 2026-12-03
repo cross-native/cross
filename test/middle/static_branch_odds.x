@@ -112,6 +112,49 @@ global i32 short_join(in i32 k, in i32 limit, in i32 *input, in i32 *dest) {
     return amount ^ k;
 }
 
+global volatile u32 pair_first;
+global volatile u32 pair_second;
+
+[[runtime_only, noinline]]
+global u32 checked_pair(in u32 *gate, in u32 *value) {
+    if (*gate != 309u32) {
+        pair_first = value[0];
+        pair_second = value[1];
+    }
+    return branch_marker;
+}
+
+[[runtime_only, noinline]]
+global void conditional_output(in u32 *flag, in u32 *items, in u32 *dest) {
+    if (*flag != 309u32) {
+        for (u32 i = 0u32; i < 17u32; ++i) {
+            u32 value = items[i];
+            if (value != 0u32) {
+                *dest = value ^ i;
+                dest += 1;
+            }
+        }
+    }
+    return;
+}
+
+global u32 join_lookup[8];
+
+[[runtime_only, noinline]]
+global u32 *guarded_destination(in i32 key, in i32 limit, in i32 *source, in i32 *dest) {
+    i32 value;
+    if (key < 12) {
+        value = 93;
+    } else {
+        i32 candidate = *source ^ key;
+        if (candidate < limit) value = candidate;
+        else value = 93;
+    }
+    u32 *table = &join_lookup[0];
+    *dest = value;
+    return table + (value & 7);
+}
+
 global i32 test_entry() {
     u32 item = 5u32;
     u32 flag = 0u32;
@@ -143,6 +186,22 @@ global i32 test_entry() {
     if (short_join(15, 50, &source, &result) != 34 || result != 45) return 28;
     if (short_join(7, 50, &source, &result) != 90 || result != 93) return 29;
     if (short_join(15, 10, &source, &result) != 82 || result != 93) return 30;
+    branch_marker = 64u32;
+    if (checked_pair(&flag, &items[0]) != 64u32 ||
+        pair_first != 2u32 || pair_second != 5u32) return 31;
+    flag = 309u32;
+    if (checked_pair(&flag, &items[2]) != 64u32 ||
+        pair_first != 2u32 || pair_second != 5u32) return 32;
+    u32 inputs[17] = {7u32, 0u32, 10u32};
+    u32 outputs[3] = {1u32, 2u32, 3u32};
+    conditional_output(&flag, &inputs[0], &outputs[0]);
+    if (outputs[0] != 1u32 || outputs[1] != 2u32) return 33;
+    flag = 0u32;
+    conditional_output(&flag, &inputs[0], &outputs[0]);
+    if (outputs[0] != 7u32 || outputs[1] != 8u32 || outputs[2] != 3u32) return 34;
+    if (guarded_destination(15, 50, &source, &result) != &join_lookup[5] || result != 45) return 35;
+    if (guarded_destination(7, 50, &source, &result) != &join_lookup[5] || result != 93) return 36;
+    if (guarded_destination(15, 10, &source, &result) != &join_lookup[5] || result != 93) return 37;
     return 0;
 }
 

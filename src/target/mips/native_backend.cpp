@@ -17085,6 +17085,35 @@ private:
         const auto benefit = [&](machine::BlockId id, Offer offer) {
             const auto [donor, op] = offer;
             if (!op) return std::int64_t{0};
+            const auto other = id == yes ? no : yes;
+            const auto& arm = function.blocks[id.value];
+            const auto& alternative = function.blocks[other.value];
+            if (sampled && arm.predecessors.size() == 1 &&
+                arm.cold == alternative.cold) {
+                if (id == donor && op->kind == Kind::Target &&
+                    arm.successors.size() == 1 &&
+                    arm.successors.front() == other &&
+                    alternative.predecessors.size() == 2 &&
+                    arm.instructions.back().kind == Kind::Branch &&
+                    std::none_of(arm.instructions.begin(), arm.instructions.end(),
+                                 [](const auto& word) { return word.kind == Kind::Call; }) &&
+                    std::any_of(op + 1, arm.instructions.data() + arm.instructions.size() - 1,
+                                [&](const auto& word) {
+                                    return !frame_schedule_silent(function, word);
+                                })) {
+                    // An out-of-line arm that cannot forward pays for a
+                    // jump on every visit, at least what its slot saves.
+                    return std::int64_t{0};
+                }
+                if (donor != id && op->opcode == Opcode::Constant &&
+                    alternative.predecessors.size() == 2 &&
+                    !alternative.instructions.empty() &&
+                    alternative.instructions.back().kind == Kind::Return) {
+                    // Leave the return available to the other predecessor.
+                    // A taken initializer would save at most one word.
+                    return std::int64_t{0};
+                }
+            }
             const auto probability = native::edge_probability(odds, source.id.value, id.value);
             if (op->may_load && (!sampled || probability < 3 * branch_certain / 4)) {
                 auto gap = load_gap(subtarget_, *op, &function);
