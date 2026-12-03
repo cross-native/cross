@@ -192,8 +192,8 @@ expect_features(mips mips32 branch-likely cond-move fp32
 expect_features(mips mips32r2 branch-likely cond-move fp32
     fpu-compare-interlocks fpu-transfer-interlocks hard-float hilo-interlocks
     llsc load-interlocks mips32r2 odd-spreg rotate)
-expect_features(mips mips3 branch-likely fp32 hard-float llsc load-interlocks
-    mips3)
+expect_features(mips mips3 branch-likely fp32 hard-float limited-long-conversion llsc
+    load-interlocks mips3 paired-long-conversion)
 # Release 6 has no branch-likely or conditional moves, misaligned ordinary
 # accesses work, and the FPU has 64-bit registers and 2008 sign operations.
 foreach(cpu mips32r6 mips64r6 i6400 i6500 p6600)
@@ -210,16 +210,18 @@ foreach(cpu mips32r6 mips64r6 i6400 i6500 p6600)
         fpu-transfer-interlocks hard-float hilo-interlocks llsc load-interlocks
         odd-spreg rotate unaligned-access ${extensions})
 endforeach()
-expect_features(mips r4000 branch-likely fp32 hard-float llsc load-interlocks
-    mips3 fix-r4000)
-expect_features(mips r4400 branch-likely fp32 hard-float llsc load-interlocks
-    mips3 fix-r4400)
-expect_features(mips r4600 branch-likely fp32 hard-float llsc load-interlocks
-    mips3)
+expect_features(mips r4000 branch-likely fix-r4000 fp32 hard-float
+    limited-long-conversion llsc load-interlocks mips3 paired-long-conversion)
+expect_features(mips r4400 branch-likely fix-r4400 fp32 hard-float
+    limited-long-conversion llsc load-interlocks mips3 paired-long-conversion)
+expect_features(mips r4600 branch-likely fp32 hard-float
+    limited-long-conversion llsc load-interlocks mips3 paired-long-conversion)
 expect_features(mips vr4300 branch-likely fp32 fpu-compare-interlocks
-    fpu-transfer-interlocks hard-float llsc load-interlocks mips3)
+    fpu-transfer-interlocks hard-float llsc load-interlocks
+    long-conversion-55-53 mips3 paired-long-conversion)
 expect_features(mips mips4 branch-likely cond-move fp64 fpu-compare-interlocks
-    fpu-transfer-interlocks hard-float llsc load-interlocks mips4)
+    fpu-transfer-interlocks hard-float limited-long-conversion llsc
+    load-interlocks mips4 paired-long-conversion)
 expect_features(mips mips5 branch-likely cond-move fp64 fpu-compare-interlocks
     fpu-transfer-interlocks hard-float llsc load-interlocks mips5)
 expect_features(mips mips64 branch-likely cond-move fp64

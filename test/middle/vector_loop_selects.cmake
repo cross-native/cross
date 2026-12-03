@@ -52,7 +52,7 @@ else()
 endif()
 
 compile(packed)
-compile(scalar -fno-tree-loop-vectorize)
+compile(scalar -fno-tree-loop-vectorize -fno-tree-slp-vectorize)
 compile(no_dce -fno-tree-dce)
 check(no_dce clamp_i8 "${extrema}" "")
 foreach(width i8 i16 i32 u8 u16 u32)

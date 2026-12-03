@@ -61,7 +61,7 @@ expect(allegrex-features "${stdout}"
 run(print-cpus -target mips-unknown-elf --print-cpus)
 expect(print-cpus "${stdout}"
     "\nmips1  inherits: isa-mips1, fpu-fp32  features: mips1,hard-float,fp32  issue_width: 1  source: shipped:mips[.]xm:[0-9]+\n"
-    "\nvr4300  inherits: mips3  features: mips3,hard-float,fp32,llsc,branch-likely,load-interlocks,fpu-transfer-interlocks,fpu-compare-interlocks  issue_width: 1  source: shipped:mips[.]xm:[0-9]+\n")
+    "\nvr4300  inherits: mips3  features: mips3,hard-float,fp32,paired-long-conversion,long-conversion-55-53,llsc,branch-likely,load-interlocks,fpu-transfer-interlocks,fpu-compare-interlocks  issue_width: 1  source: shipped:mips[.]xm:[0-9]+\n")
 reject(print-cpus "${stdout}" "haswell")
 
 # Costs: the -mtune entry's latency and issue, the -march entry's
