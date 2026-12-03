@@ -1193,7 +1193,7 @@ std::string_view FunctionPlanner::mandatory_tail_failure(
     const auto changes = [&](unsigned id) {
         if (custom) return writable.test(id);
         if ((caller.dynamic_registers && !planned_preserves(caller, name_of(id))) ||
-            contains(own.abi->call_clobbers, id) || contains(caller.clobbers, id)) return true;
+            abi_clobbers(*own.abi, name_of(id), false) || contains(caller.clobbers, id)) return true;
         const auto outputs = [&](const auto& pieces) {
             return std::ranges::any_of(pieces, [&](const auto& piece) {
                 return !piece.indirect_value_bits && piece.location.kind == LocationKind::Register &&
@@ -1229,9 +1229,9 @@ std::string_view FunctionPlanner::mandatory_tail_failure(
         }
     }
     const auto bits = subtarget_.has_feature(Feature::Mips3) ? 64U : 32U;
-    const auto promised = (custom || caller.dynamic_registers)
-        ? bits : preserved_integer_bits(*own.abi, bits);
     for (const auto& view : call.call_preserved_views) {
+        const auto promised = (custom || caller.dynamic_registers)
+            ? bits : kept_register_bits(hir_, subtarget_, options_, function, {view.id});
         if (view.id != 29 && !changes(view.id) &&
             !(caller.dynamic_registers && !keeps_whole(name_of(view.id), hir_.address_bits == 32)) &&
             view.mode.bits < promised)
@@ -1290,7 +1290,7 @@ bool FunctionPlanner::can_emit_tail_call(const machine::Function& function,
         const auto name = physical < fpr_physical_base
             ? gpr_name({physical}) : fpr_name({physical});
         return (caller.dynamic_registers && !planned_preserves(caller, name)) ||
-               permits_clobber(plan_.active_signature->abi->call_clobbers, physical) ||
+               abi_clobbers(*plan_.active_signature->abi, name, false) ||
                permits_clobber(caller.clobbers, physical);
     };
     for (const auto& clobber : call.clobbers) {
@@ -1300,9 +1300,6 @@ bool FunctionPlanner::can_emit_tail_call(const machine::Function& function,
     // Nor may a callee that keeps a register only in part, as an o32
     // callee keeps words, leave in place of a caller that keeps more.
     const unsigned register_bits = subtarget_.has_feature(Feature::Mips3) ? 64U : 32U;
-    const unsigned promised = (caller.dynamic_registers || custom)
-        ? register_bits
-        : preserved_integer_bits(*plan_.active_signature->abi, register_bits);
     for (const auto& view : call.call_preserved_views) {
         // A planned caller keeps its s-registers, and a frame pointer
         // that holds words, only as far as its calls do, and this is
@@ -1312,6 +1309,8 @@ bool FunctionPlanner::can_emit_tail_call(const machine::Function& function,
              !keeps_whole(gpr_name({view.id}), hir_.address_bits == 32))) {
             continue;
         }
+        const auto promised = (caller.dynamic_registers || custom) ? register_bits
+            : kept_register_bits(hir_, subtarget_, options_, function, {view.id});
         if (view.mode.bits < promised) return false;
     }
     auto signature = classify_entity(

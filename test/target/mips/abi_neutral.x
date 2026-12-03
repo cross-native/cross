@@ -71,11 +71,32 @@ global u32 touch_view(in u32 value) {
     return (u32)(wide >> 32u32);
 }
 
+[[abi(WEAK_ABI), noinline, runtime_only]]
+global u32 touch_narrow(in u32 value) {
+    register volatile u64 narrow "s5" = (u64)value << 32u32;
+    return (u32)(narrow >> 32u32);
+}
+
+[[abi(ORDER_ABI), noinline, runtime_only]]
+global u32 bridge_view(in u32 value) { return touch_narrow(value); }
+
 [[abi(ORDER_ABI), noinline, runtime_only]]
 global u32 check_view(in u32 value) {
     register volatile u64 guard "s5" = 0xfedcba9876543210u64;
     const u32 called = touch_view(value);
-    return guard == 0xfedcba9876543210u64 ? called : 0u32;
+    const u32 bridged = bridge_view(value);
+    return guard == 0xfedcba9876543210u64 ? called + bridged : 0u32;
+}
+
+typedef u64 wide_cell [[aligned(32)]];
+
+[[abi(ANCHOR_ABI), noinline, runtime_only]]
+global u32 anchor_frame(in u32 count) {
+    volatile wide_cell kept = (u64)count;
+    stack volatile u32 values[count];
+    values[count - 1u32] = count * 2u32;
+    if (((uptr)&kept & 31uptr) != 0uptr) return 0u32;
+    return values[count - 1u32] + (u32)kept;
 }
 
 [[abi(ENTRY_ABI), noinline]]
@@ -87,6 +108,7 @@ global u32 variadic_entry() {
     if (stack_args(7u32, (WORD)11u32, (WORD)19u32) != 124u32) return 5u32;
     if (compare_swap(3u32, 7u32, 9u32, 13u32, 17u32, 19u32) != 56u32) return 6u32;
     if (misaligned_bridge() != 1u32) return 7u32;
-    if (check_view(23u32) != 23u32) return 8u32;
+    if (check_view(23u32) != 46u32) return 8u32;
+    if (anchor_frame(5u32) != 15u32) return 9u32;
     return 0u32;
 }

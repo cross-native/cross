@@ -8013,7 +8013,7 @@ private:
             });
         }
         std::erase_if(integer_colors, [&](machine::PhysicalRegisterId color) {
-            return hard_units_.test(color.value) ||
+            return function.frame.cfa_anchor_register == color || hard_units_.test(color.value) ||
                 register_reserved(subtarget_.target(), options_, *abi_model(function.abi), gpr_name(color));
         });
         return integer_colors;
@@ -25958,17 +25958,21 @@ private:
     // A frame that realigns and also allocates on the stack reaches its
     // register saves and incoming arguments through an anchor: a register
     // the function's ABI preserves that holds the fixed frame bottom, which
-    // neither the moving $sp nor the realigned $fp keeps. The anchor is any
-    // of s7 down to s0 that no interface, call, or instruction uses.
+    // neither the moving $sp nor the realigned $fp keeps.
     void select_frame_anchor(const hir::Function& entity) {
         if (naked_ || !has_dynamic_stack(current_) ||
             frame_realignment(current_) == 0) {
             return;
         }
         const auto* abi = managed_abi_model(hir_, entity, subtarget_, options_);
+        if (!abi) return;
+        const bool custom = !shipped_abi(*abi);
         std::unordered_set<std::uint32_t> unavailable;
         if (current_.expansion_registers) {
             for (auto reg : *current_.expansion_registers) unavailable.insert(reg.value);
+        } else if (custom) {
+            for (unsigned slot = 0; slot < 4; ++slot)
+                unavailable.insert(staging_gpr(current_, slot).value);
         }
         const auto exclude = [&](const std::vector<ValuePiece>& pieces) {
             for (const auto& piece : pieces) {
@@ -25985,14 +25989,16 @@ private:
             }
             for (const auto& result : layout.results) exclude(result.pieces);
         };
-        if (abi) {
-            if (const auto layout = classify_managed_interface(
-                    hir_, entity, subtarget_, *abi)) {
-                exclude_layout(*layout);
-            }
+        if (const auto layout = classify_managed_interface(
+                hir_, entity, subtarget_, *abi)) {
+            exclude_layout(*layout);
         }
         for (const auto& block : current_.blocks) {
             for (const auto& instruction : block.instructions) {
+                if (custom && instruction.opcode == Opcode::AtomicCompareExchange) {
+                    unavailable.insert(staging_gpr(current_, 4).value);
+                    unavailable.insert(staging_gpr(current_, 5).value);
+                }
                 for (const auto* registers :
                      {&instruction.defs, &instruction.uses,
                       &instruction.clobbers}) {
@@ -26005,24 +26011,31 @@ private:
                 if (instruction.kind != machine::InstructionKind::Call) {
                     continue;
                 }
+                if (custom) {
+                    for (const auto& view : instruction.call_preserved_views) {
+                        if (view.mode.bits < hir_.address_bits) unavailable.insert(view.id);
+                    }
+                }
                 if (const auto site = classify_call_site(
                         hir_, subtarget_, options_, instruction)) {
                     exclude_layout(site->second);
                 }
             }
         }
-        const auto clobbered = [&](std::string_view name) {
-            const auto contains = [&](const std::vector<std::string>& names) {
-                return std::find(names.begin(), names.end(), name) !=
-                       names.end();
-            };
-            return (abi && contains(abi->call_clobbers)) ||
-                   contains(entity.clobbers);
+        const auto available = [&](unsigned id) {
+            const auto name = gpr_name({id});
+            return !unavailable.contains(id) && (!custom || !hard_units_.test(id)) &&
+                !abi_clobbers(*abi, name, false) &&
+                std::ranges::find(entity.clobbers, name) == entity.clobbers.end() &&
+                !register_reserved(subtarget_.target(), options_, *abi, name);
         };
         for (std::uint32_t id = 23; id >= 16; --id) {
-            const auto name = gpr_name({id});
-            if (unavailable.contains(id) || clobbered(name) ||
-                register_reserved(subtarget_.target(), options_, *abi, name)) continue;
+            if (!available(id)) continue;
+            current_.frame.cfa_anchor_register = machine::PhysicalRegisterId{id};
+            return;
+        }
+        if (custom) for (unsigned id = 2; id < 25; ++id) {
+            if (!available(id) || data_base_register({id})) continue;
             current_.frame.cfa_anchor_register = machine::PhysicalRegisterId{id};
             return;
         }

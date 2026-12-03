@@ -37,6 +37,16 @@ set(preserved_views "\"s5\"")
 set(volatile_floating "")
 configure_file("${CMAKE_CURRENT_LIST_DIR}/abi_neutral.xm.in" "${OUTPUT}-order.xm" @ONLY)
 
+set(name local_weak)
+set(volatile_saved "\"s0\", \"s2\",")
+set(preserved_views "")
+configure_file("${CMAKE_CURRENT_LIST_DIR}/abi_neutral.xm.in" "${OUTPUT}-weak.xm" @ONLY)
+
+set(name local_anchor)
+set(volatile_saved "\"s0\", \"s1\", \"s2\", \"s3\", \"s4\", \"s5\", \"s6\", \"s7\",")
+set(preserved_views "\"t8\"")
+configure_file("${CMAKE_CURRENT_LIST_DIR}/abi_neutral.xm.in" "${OUTPUT}-anchor.xm" @ONLY)
+
 set(name local_free)
 set(alignment 16)
 set(stack_base 24)
@@ -48,7 +58,9 @@ set(volatile_floating "\"f20\", \"f21\", \"f22\", \"f23\", \"f24\", \"f25\",
 configure_file("${CMAKE_CURRENT_LIST_DIR}/abi_neutral.xm.in" "${OUTPUT}-free.xm" @ONLY)
 
 set(flags "--model=${OUTPUT}-order.xm" "--model=${OUTPUT}-free.xm"
+    "--model=${OUTPUT}-weak.xm" "--model=${OUTPUT}-anchor.xm"
     "-DORDER_ABI=\"local_order\"" "-DFREE_ABI=\"local_free\""
+    "-DWEAK_ABI=\"local_weak\"" "-DANCHOR_ABI=\"local_anchor\""
     "-DENTRY_ABI=\"${entry}\"" "-DWORD=${word}" -ffixed-t6 -ffixed-t7)
 
 if(MODE STREQUAL "codegen")
@@ -98,6 +110,14 @@ if(MODE STREQUAL "codegen")
     body(touch_view code)
     if(NOT code MATCHES "\tsd\t[$](21|s5)," OR NOT code MATCHES "\tld\t[$](21|s5),")
         message(FATAL_ERROR "the preserved GPR view needs a doubleword save\n${code}")
+    endif()
+    body(bridge_view code)
+    if(NOT code MATCHES "\tjal\ttouch_narrow\n")
+        message(FATAL_ERROR "a tail transfer would lose the caller's full GPR view\n${code}")
+    endif()
+    body(anchor_frame code)
+    if(NOT code MATCHES "\tmove\t[$](24|t8),[$](29|sp)\n")
+        message(FATAL_ERROR "the CFA should be anchored in the modeled preserved GPR\n${code}")
     endif()
     return()
 endif()
