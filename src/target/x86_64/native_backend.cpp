@@ -1234,7 +1234,7 @@ bool operands_intact(const CopyLocations& locations, const machine::Instruction&
 
 template <typename Eligible>
 auto find_contractions(const machine::Function& function, Opcode add, Opcode multiply,
-                       const Eligible& eligible) {
+                       const Eligible& eligible, unsigned arity = 2) {
     std::unordered_map<const machine::Instruction*, const machine::Instruction*> matches;
     const CopyLocations locations(function);
     const auto reads = allocated_value_reads(function);
@@ -1268,7 +1268,7 @@ auto find_contractions(const machine::Function& function, Opcode add, Opcode mul
             return !live_after[index].contains(*unit);
         };
         for (const auto& value : block.instructions) {
-            if (value.opcode == add && value.uses.size() == 2 && eligible(value)) {
+            if (value.opcode == add && value.uses.size() == arity && eligible(value)) {
                 for (const auto use : value.uses) {
                     if (use.kind != machine::RegisterKind::Virtual || reads[use.id] != 1) continue;
                     const auto product = products.find(use.id);
@@ -1279,7 +1279,7 @@ auto find_contractions(const machine::Function& function, Opcode add, Opcode mul
                     }
                 }
             }
-            if (value.opcode == multiply && value.uses.size() == 2 && value.defs.size() == 1 &&
+            if (value.opcode == multiply && value.uses.size() == arity && value.defs.size() == 1 &&
                 value.defs.front().kind == machine::RegisterKind::Virtual && eligible(value))
                 products.emplace(value.defs.front().id, &value);
         }
@@ -1984,6 +1984,16 @@ public:
         }
         bind_result(start, true);
         return true;
+    }
+
+    void wrapped_dword_offset(const machine::Instruction& add) {
+        const auto base = view(*color(add.uses.front()), 64);
+        const auto dest = view(*color(value_.defs.front()), 32);
+        const auto displacement = static_cast<std::int32_t>(
+            std::get<machine::ImmediateOperand>(add.operands[1]).value);
+        const auto first = code_.size();
+        form(Op::ScalarLeal, {machine::FrameAddressOperand{base, displacement}}, r(dest)).may_load = false;
+        bind_result(first);
     }
 
     bool integer_arithmetic(bool dword_sum) {
@@ -24346,6 +24356,36 @@ private:
         plan_fused_integer_address_adds(function);
         const auto homes = spill_slots(function);
         std::vector<bool> elided(function.virtual_registers.size());
+        // LEAL computes a wrapping dword offset and zero-extends it even
+        // if allocation gave the widened value a different register.
+        const auto eligible = [&](const machine::Instruction& op) {
+            if (op.patch || op.defs.size() != 1 || op.operands.empty() ||
+                defines_arithmetic_flags(op) || op.has_side_effects || op.may_load || op.may_store)
+                return false;
+            const auto dest = register_unit(function, op.defs.front());
+            const auto input = register_unit(function, op.uses.front());
+            if (!dest || !input || op.uses.front().mode.bits != 32) return false;
+            return op.opcode == Opcode::Zext
+                ? op.defs.front().mode.bits == 64 && dest != input
+                : op.defs.front().mode.bits == 32 && op.operands.size() == 2 &&
+                  std::holds_alternative<machine::ImmediateOperand>(op.operands[1]);
+        };
+        using Folds = std::unordered_map<const machine::Instruction*, const machine::Instruction*>;
+        Folds offsets;
+        if (options_.peephole2 && options_.combine_addresses &&
+            options_.optimize_for == OptimizationGoal::Speed) {
+            offsets = find_contractions(function, Opcode::Zext, Opcode::AddImm, eligible, 1);
+            std::unordered_set<std::uint32_t> observed;
+            if (!offsets.empty()) {
+                for (const auto& state : function.debug_states)
+                    for (const auto& binding : state)
+                        if (binding.value && binding.value->kind == machine::RegisterKind::Virtual)
+                            observed.insert(binding.value->id);
+            }
+            std::erase_if(offsets, [&](const auto& match) {
+                return match.second + 1 != match.first || observed.contains(match.second->defs.front().id);
+            });
+        }
         for (auto& block : function.blocks) {
             std::vector<machine::Instruction> code;
             code.reserve(block.instructions.size());
@@ -24361,7 +24401,9 @@ private:
                     hoisted.inline_site = operation.inline_site;
                     hoisted.debug_state = operation.debug_state;
                 }
-                if (moved[index] || fused_integer_add_outputs_.contains(&operation)) continue;
+                if (moved[index] || fused_integer_add_outputs_.contains(&operation) ||
+                    (index + 1 < block.instructions.size() && offsets.contains(&block.instructions[index + 1])))
+                    continue;
                 const auto first = code.size();
                 SimdSelection selection(function, subtarget_, options_, homes, operation, code);
                 const bool dword_sum = options_.peephole2 &&
@@ -24370,6 +24412,9 @@ private:
                 if (const auto fused = fused_integer_adds_.find(&operation); fused != fused_integer_adds_.end()) {
                     elided[operation.defs.front().id] = true;
                     selection.fused_address_add(*fused->second);
+                } else if (const auto offset = offsets.find(&operation); offset != offsets.end()) {
+                    selection.wrapped_dword_offset(*offset->second);
+                    debug_result(function, operation, std::span(code).subspan(first));
                 } else if (!selection.integer_arithmetic(dword_sum)) {
                     code.push_back(operation);
                 } else {

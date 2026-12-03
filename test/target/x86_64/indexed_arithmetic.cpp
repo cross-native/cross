@@ -12,9 +12,17 @@ extern "C" void checked_masks(uint64_t, double, double*);
 extern "C" double checked_offset(uint64_t, double);
 extern "C" double checked_dot(const double*, const double*, uintptr_t, uintptr_t);
 
+extern "C" uint64_t checked_neighbors(const uint64_t*, uint32_t, uint64_t);
 extern "C" uint64_t checked_bounds(uint64_t);
 
 int main() {
+    const uint64_t neighbors[] = {11, 13, 17, 19, 23, 29, 31, 37};
+    uint64_t sum = 0;
+    for (unsigned count = 0; count <= 6; ++count) {
+        if (checked_neighbors(neighbors, count, UINT64_MAX) != (sum ^ (UINT64_C(10) ^ UINT32_MAX)))
+            return 11;
+        if (count < 6) sum += neighbors[count + 2];
+    }
     for (uint64_t value : {UINT64_C(0), UINT64_C(0x80000010), UINT64_C(0xffffff00), UINT64_MAX}) {
         const uint64_t masked = value & UINT64_C(0xffffff00);
         if (checked_bounds(value) != (((value & UINT64_C(0x00ffff00)) + 255) * 17 ^ (masked + 256) ^ value)) return 10;

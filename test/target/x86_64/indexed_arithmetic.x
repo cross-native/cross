@@ -67,3 +67,17 @@ typedef f64 double4 [[vector_size(32)]];
     const u64 second = crossing_offset(value);
     return (first * 17u64) ^ second ^ value;
 }
+
+[[noinline]] global u64 neighboring_words(in const u64* data, in u32 count) {
+    u64 total = 0u64;
+    for (u32 i = 0u32; i < count; ++i) total += data[i + 2u32];
+    return total;
+}
+[[noinline]] global u64 wrapping_neighbor(in const u64* data, in u32 i, in u64 keep) {
+    const u32 next = i + 1u32;
+    return (data[next] + keep) ^ (u64)i;
+}
+[[abi("sysv_abi")]] global u64 checked_neighbors(in const u64* p, in u32 count, in u64 keep) {
+    const u64 total = neighboring_words(p, count);
+    return total ^ wrapping_neighbor(p, 0xffffffffu32, keep);
+}
