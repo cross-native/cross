@@ -441,7 +441,11 @@ bool discard_unused_extensions(machine::Function& function) {
                     bits = result; break;
                 case Opcode::Add: case Opcode::Sub: case Opcode::Eor: case Opcode::Orr: case Opcode::And:
                 case Opcode::Orn: case Opcode::Bic: case Opcode::Eon:
-                    if (!k || i.operands.size() == 2) bits = result;
+                    // The zero register has no entry in uses. Identify the
+                    // unshifted operand by its encoded register as well.
+                    if (i.operands.size() == 2 ||
+                        (!k && std::get<machine::RegisterOperand>(i.operands[0]).value == i.uses[k]))
+                        bits = result;
                     else if (imm(2) == 0) // LSL
                         bits = result > imm(3) ? result - static_cast<unsigned>(imm(3)) : 0;
                     break;
@@ -573,7 +577,7 @@ bool reuse_shifted_products(machine::Function& function) {
                 const auto index = i.uses[side], factor = i.uses[1 - side];
                 const auto& step = *definitions[index.id];
                 if ((step.opcode != Opcode::AddImmediate && step.opcode != Opcode::SubImmediate) ||
-                    reads[index.id] != 1 || !unique(step.uses[0])) continue;
+                    step.uses.size() != 1 || reads[index.id] != 1 || !unique(step.uses[0])) continue;
                 const auto amount = std::get<machine::ImmediateOperand>(step.operands[1]).value;
                 if (!std::has_single_bit(amount)) continue;
                 const auto shift = static_cast<unsigned>(std::countr_zero(amount));

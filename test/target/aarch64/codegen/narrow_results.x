@@ -61,6 +61,11 @@ static volatile u32 source_word;
     return (k * (x + 1u64)) ^ ((x - 4u64) * k);
 }
 
+[[noinline]] static u16 shifted_sign(in u32 word, in u32 mask) {
+    const i32 signed_word = (i16)word;
+    return (u16)(mask ^ ((u32)signed_word >> 19));
+}
+
 global u32 test_main() {
     source_word = 0xf1288037u32;
     if (residue(257u16) != 56u32 || residue(65535u16) != 61736u32) return 1;
@@ -87,5 +92,7 @@ global u32 test_main() {
     u64 product;
     if (scaled_steps(0xffffffffffffffffu64, 0x871362efabc882a3u64, &product) != 0x5c9f1151a51572d1u64 ||
         product != 0x78ec9d1054377d5du64) return 12;
+    if (shifted_sign(0x1234ffffu32, 0xf00du32) != 0xeff2u16 ||
+        shifted_sign(0xffff7fffu32, 0x7381u32) != 0x7381u16) return 13;
     return 0;
 }
