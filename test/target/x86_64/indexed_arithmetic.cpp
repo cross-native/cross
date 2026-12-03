@@ -12,10 +12,18 @@ extern "C" void checked_masks(uint64_t, double, double*);
 extern "C" double checked_offset(uint64_t, double);
 extern "C" double checked_dot(const double*, const double*, uintptr_t, uintptr_t);
 
+extern "C" void checked_splats(unsigned char*);
 extern "C" uint64_t checked_neighbors(const uint64_t*, uint32_t, uint64_t);
 extern "C" uint64_t checked_bounds(uint64_t);
 
 int main() {
+    alignas(64) unsigned char filled[256]{};
+    const uint64_t literals[] = {0xf1, 0x89cd, 0x89abcdef, UINT64_C(0x7654fedcba987654)};
+    checked_splats(filled);
+    for (unsigned group = 0; group < 4; ++group)
+        for (unsigned i = 0; i < 64; ++i)
+            if (filled[64 * group + i] != uint8_t(literals[group] >> (8 * (i % (1U << group)))))
+                return 12;
     const uint64_t neighbors[] = {11, 13, 17, 19, 23, 29, 31, 37};
     uint64_t sum = 0;
     for (unsigned count = 0; count <= 6; ++count) {

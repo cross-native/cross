@@ -12,6 +12,21 @@ out.mkdir(parents=True, exist_ok=True)
 fixture = Path(__file__).with_suffix(".x")
 kernels = fixture.parents[3] / "benchmark/x86_64/kernels"
 program = fixture.read_text()
+literals = {8: 0xf1, 16: 0x89cd, 32: 0x89abcdef, 64: 0x7654fedcba987654}
+splats = ""
+for bits, literal in literals.items():
+    splats += f"""
+typedef u{bits} lanes{bits} [[vector_size(64)]];
+[[noinline]] global void fill{bits}(in u8* dest) {{
+    const lanes{bits} value = {literal}u{bits};
+    *(lanes{bits}*)dest = value;
+}}
+"""
+program += splats
+program += '[[abi("sysv_abi")]] global void checked_splats(in u8* dest) {\n'
+for index, bits in enumerate(literals):
+    program += f"    fill{bits}(dest + {64 * index});\n"
+program += "}\n"
 select_masks = (1, 2, 4, 8, 16, 3)
 for mask in select_masks:
     comparison = "==" if mask in (2, 8, 3) else "!="
@@ -65,6 +80,11 @@ if arch == "x86-64":
     flags.append("-mno-avx")
 if arch == "x86-64-v4":
     flags.append("-mprefer-vector-width=512")
+literal_file = out / "literals.x"
+literal_file.write_text(splats)
+for model in ("medium", "large"):
+    far = subprocess.check_output([*flags, "-O2", f"-mcmodel={model}", "-S", literal_file, "-o", "-"], text=True)
+    assert not re.search(r"\t(?:vpbroadcast[bwdq]|v?movdqu)\s+[^\n]*\(%rip\)", far), far
 features = Path("/proc/cpuinfo").read_text().split()
 supported = (arch == "x86-64" or "avx2" in features) and (arch != "x86-64-v4" or "avx512f" in features)
 for level in ("-O2", "-O3"):
@@ -75,6 +95,13 @@ for level in ("-O2", "-O3"):
     assert re.search(r"\t(?:leaq|addq)\s", body("crossing_offset")), body("crossing_offset")
     neighbor = body("neighboring_words")
     assert not re.search(r"\taddl\s+\$2, (%\w+)\n\tmovl\s+\1,", neighbor), neighbor
+    for bits, suffix in zip(literals, "bwdq"):
+        fill = body(f"fill{bits}")
+        if arch == "x86-64":
+            assert re.search(r"\tmovdqu\s+[^\n]*\(%rip\)", fill), fill
+        else:
+            load = r"(?:vpbroadcast" + suffix + r"|vmovdqu64)" if arch == "x86-64-v4" else "vpbroadcast" + suffix
+            assert re.search(r"\t" + load + r"\s+[^\n]*\(%rip\)", fill), fill
     blend = body("fixture_blend")
     if arch != "x86-64":
         assert re.search(r"\tvpbroadcastq\s+[^\n]*\(%rip\)", blend), blend
