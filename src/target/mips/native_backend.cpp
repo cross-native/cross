@@ -27,6 +27,7 @@
 #include "target/mips/bit_operations.hpp"
 #include "target/mips/features.hpp"
 #include "target/mips/function_plan.hpp"
+#include "target/mips/conversions.hpp"
 #include "target/mips/instructions.hpp"
 #include "target/mips/machine_description.hpp"
 #include "target/mips/select_operations.hpp"
@@ -6696,6 +6697,14 @@ private:
                 source = word;
                 opcode = Opcode::Sitofp;
             }
+            if (opcode == Opcode::Sitofp && source.mode.bits == 64 && has_long_conversion(subtarget_)) {
+                // The long input occupies both halves in FR=0, even when
+                // the conversion's result is single precision.
+                const auto input = create_floating_temporary(current_, value.location, "convert.long", machine::i64);
+                auto transfer = register_instruction(Opcode::Freinterpret, input, {source}, value.location);
+                prelude_.push_back(std::move(transfer));
+                source = input;
+            }
             auto result = target_instruction(opcode, value.location);
             result.operands.push_back(register_operand(source));
             result.uses.push_back(source);
@@ -13122,9 +13131,8 @@ private:
 
     machine::Register create_floating_temporary(
         machine::Function& function, SourceLocation location,
-        std::string_view purpose) {
-        const auto value = create_integer_temporary(function, machine::i32,
-                                                    location, purpose);
+        std::string_view purpose, machine::IntegerMode mode = machine::i32) {
+        const auto value = create_integer_temporary(function, mode, location, purpose);
         function.virtual_register_classes[value.id] =
             machine::VirtualRegisterClass::Floating;
         return value;
@@ -17959,7 +17967,9 @@ private:
         case Opcode::Ftruncate: return sum({I::CvtSD});
         case Opcode::Sitofp:
         case Opcode::Uitofp:
-            return sum({single ? I::CvtSW : I::CvtDW});
+            return sum({!instruction.uses.empty() && instruction.uses.front().mode.bits > 32
+                            ? (single ? I::CvtSL : I::CvtDL)
+                            : (single ? I::CvtSW : I::CvtDW)});
         // MIPS I-III use a transferred register one instruction late.
         case Opcode::Freinterpret:
         case Opcode::Fconstant:
@@ -17969,9 +17979,7 @@ private:
         case Opcode::Fptosi:
         case Opcode::Fptoui:
         case Opcode::FtruncateInt:
-            return sum({instruction.uses.empty() ||
-                                instruction.uses.front().mode.bits <= 32
-                            ? I::TruncWS : I::TruncWD});
+            return sum({float_to_integer_word(instruction)});
         case Opcode::StackAddress:
         case Opcode::PointerOffset:
             return sum({wide_address ? I::Daddiu : I::Addiu});
@@ -18077,15 +18085,25 @@ private:
         case Opcode::Fextend: return issue(I::CvtDS);
         case Opcode::Ftruncate: return issue(I::CvtSD);
         case Opcode::Sitofp:
-        case Opcode::Uitofp: return issue(single ? I::CvtSW : I::CvtDW);
+        case Opcode::Uitofp:
+            return issue(!instruction.uses.empty() && instruction.uses.front().mode.bits > 32
+                             ? (single ? I::CvtSL : I::CvtDL)
+                             : (single ? I::CvtSW : I::CvtDW));
         case Opcode::Fptosi:
         case Opcode::Fptoui:
         case Opcode::FtruncateInt:
-            return issue(instruction.uses.empty() ||
-                                 instruction.uses.front().mode.bits <= 32
-                             ? I::TruncWS : I::TruncWD);
+            return issue(float_to_integer_word(instruction));
         default: return 1U;
         }
+    }
+
+    Instruction float_to_integer_word(const machine::Instruction& instruction) const {
+        using I = Instruction;
+        const bool single = instruction.uses.empty() || instruction.uses.front().mode.bits <= 32;
+        if (!instruction.defs.empty() && instruction.defs.front().mode.bits > 32)
+            return single ? I::TruncLS : I::TruncLD;
+        if (!subtarget_.has_feature(Feature::Mips2)) return single ? I::CvtWS : I::CvtWD;
+        return single ? I::TruncWS : I::TruncWD;
     }
 
     // Whether a split HI/LO start computes on doublewords.
@@ -24441,8 +24459,7 @@ private:
         };
         if ((opcode == Opcode::Fptosi || opcode == Opcode::Fptoui) && target_gpr &&
             value.uses.size() == 1 && (opcode == Opcode::Fptosi || target.mode.bits < 32) &&
-            subtarget_.has_feature(Feature::Mips2) &&
-            (target.mode.bits <= 32 || subtarget_.has_feature(Feature::Fp64))) {
+            (target.mode.bits <= 32 || has_long_conversion(subtarget_))) {
             const auto src = value.uses.front();
             const auto storage = src.kind == machine::RegisterKind::Physical
                 ? std::optional<machine::PhysicalRegisterId>{{src.id}}

@@ -240,8 +240,10 @@ public:
         } else if (op >= O::Sext && op <= O::Fptoui) {
             cast(op);
         } else if (op == O::FtruncateInt) {
-            word(wide(def()) ? (wide(use()) ? O::DataTruncLD : O::DataTruncLS)
-                             : (wide(use()) ? O::DataTruncWD : O::DataTruncWS), {def(), use()});
+            const auto selected = wide(def()) ? (wide(use()) ? O::DataTruncLD : O::DataTruncLS)
+                : !feature(Feature::Mips2) ? (wide(use()) ? O::DataCvtWD : O::DataCvtWS)
+                : (wide(use()) ? O::DataTruncWD : O::DataTruncWS);
+            word(selected, {def(), use()});
         } else if (op == O::CvtWord) {
             word(wide(def()) ? O::DataCvtDW : O::DataCvtSW, {def(), use()});
         } else if (op == O::FabsNative) {
@@ -979,14 +981,6 @@ private:
         } else if (op == O::Fextend || op == O::Ftruncate) {
             word(op == O::Fextend ? O::DataCvtDS : O::DataCvtSD, {dst, src});
         } else if (op == O::Sitofp || op == O::Uitofp) {
-            if (wide(src) && !feature(Feature::Fp64)) {
-                diagnostics_.error(value_->location, "64-bit integer-to-float conversion requires 64-bit MIPS FPR mode; standalone Cross will not insert a runtime call");
-                return;
-            }
-            if (op == O::Uitofp && wide(src)) {
-                diagnostics_.error(value_->location, "full-range u64-to-float conversion is not implemented in the MIPS slice yet");
-                return;
-            }
             if (!fp(src)) {
                 auto input = src;
                 if (src.mode.bits < 32) {
@@ -997,13 +991,7 @@ private:
             }
             word(wide(dst) ? (wide(src) ? O::DataCvtDL : O::DataCvtDW)
                            : (wide(src) ? O::DataCvtSL : O::DataCvtSW), {dst, fp(src) ? src : dst});
-        } else if (op == O::Fptoui && wide(dst))
-            diagnostics_.error(value_->location, "full-range float-to-u64 conversion is not implemented in the MIPS slice yet");
-        else if (!wide(dst) && !feature(Feature::Mips2))
-            diagnostics_.error(value_->location, "float-to-integer conversion requires MIPS II trunc.w support; standalone Cross will not alter FCSR or insert a runtime call");
-        else if (wide(dst) && !feature(Feature::Fp64))
-            diagnostics_.error(value_->location, "64-bit float-to-integer conversion requires 64-bit MIPS FPR mode; standalone Cross will not insert a runtime call");
-        else diagnostics_.error(value_->location, "MIPS float-to-integer conversion was not split");
+        } else diagnostics_.error(value_->location, "MIPS float-to-integer conversion was not split");
     }
 
     void sign_bits(O op) {

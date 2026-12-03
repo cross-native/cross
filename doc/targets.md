@@ -503,6 +503,31 @@ signaling NaN operand, otherwise the first NaN operand, quieted, with its
 sign and the leading bits of its payload. Compile-time evaluation follows
 the selected encoding.
 
+Scalar integer conversions between `f32` or `f64` and integers through
+64 bits expand inline. The integer-to-floating conversion rounds once
+to the destination precision. A floating-to-integer conversion truncates
+toward zero, including inputs in the upper half of the `u64` range.
+
+- MIPS III and IV can convert long fixed-point values through even FPR
+  pairs in FR=0 on FPUs that implement the long format. On the VR4300
+  and other legacy FPUs with a restricted range, the compiler reduces
+  the operand or combines word-sized pieces. The single-precision
+  R4650 uses word conversions and integer instructions.
+- MIPS64 with 64-bit FPRs uses long fixed-point instructions for the
+  signed conversion. Unsigned conversions reduce their values to
+  fit the signed instructions. In paired FPR mode on MIPS64, the
+  compiler uses word conversions and integer instructions.
+- On 32-bit GPR targets the 64-bit integer splits into two words. A
+  conversion to floating point uses signed word conversions and
+  arithmetic. A conversion to a 64-bit integer uses the floating
+  operand's bit representation and leaves FCSR unchanged.
+- MIPS II and later use `trunc.w` for signed floating-to-word conversions.
+  MIPS I adjusts the fractional bits in integer registers so that the
+  default round-to-nearest `cvt.w` returns the truncated result. The
+  hardware conversion raises inexact for a discarded fraction. The
+  sequence leaves the FCSR rounding mode and trap enables intact.
+
+
 Unary `-` and `$::fabs` use `neg.fmt` and `abs.fmt` when the CPU model
 declares `abs2008`, as on Release 6. A custom CPU entry that declares this
 feature requires the FPU to run with IEEE 754-2008 sign operations.
@@ -586,8 +611,8 @@ later 64-bit ISAs. Division and remainder by variable divisors use inline
 normalized digit division when the selected half-width hardware divider's
 cost favors it (`-fwide-digit-division`, from `-O2`). Size presets, `-O0`
 to `-O1`, and widths without a suitable divider use a restoring loop. Leading-zero counts use CLZ or DCLZ where available and
-inline bit operations elsewhere. A conversion from `f32` or `f64` uses only
-integer instructions, so it works on MIPS I too.
+inline bit operations elsewhere. A conversion from `f32` or `f64` to a
+128-bit integer uses integer instructions on every MIPS ISA.
 
 Under `x32`, a naturally aligned record of up to 32 bytes can return in
 registers when its pieces fit the integer and floating-point result banks.

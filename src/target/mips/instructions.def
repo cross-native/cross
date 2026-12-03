@@ -240,6 +240,18 @@ X(CvtSW, "cvt.s.w",
   "fd:fpr32, fs:fpr32 | reads=fs writes=fd")
 X(CvtDW, "cvt.d.w",
   "fd:fpr64, fs:fpr32 | reads=fs writes=fd")
+X(CvtWS, "cvt.w.s",
+  "fd:fpr32, fs:fpr32 | reads=fs writes=fd")
+X(CvtWD, "cvt.w.d",
+  "fd:fpr32, fs:fpr64 | reads=fs writes=fd")
+X(CvtSL, "cvt.s.l",
+  "fd:fpr32, fs:fpr64 | reads=fs writes=fd")
+X(CvtDL, "cvt.d.l",
+  "fd:fpr64, fs:fpr64 | reads=fs writes=fd")
+X(TruncLS, "trunc.l.s",
+  "fd:fpr64, fs:fpr32 | reads=fs writes=fd")
+X(TruncLD, "trunc.l.d",
+  "fd:fpr64, fs:fpr64 | reads=fs writes=fd")
 X(TruncWS, "trunc.w.s",
   "fd:fpr32, fs:fpr32 | reads=fs writes=fd")
 X(TruncWD, "trunc.w.d",

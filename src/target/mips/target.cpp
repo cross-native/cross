@@ -3,8 +3,10 @@
 #include "target/mips/target.hpp"
 
 #include "common/options.hpp"
+#include "middle/mir.hpp"
 #include "target/mips/assembler.hpp"
 #include "target/mips/bit_operations.hpp"
+#include "target/mips/conversions.hpp"
 #include "target/mips/elf.hpp"
 #include "target/mips/features.hpp"
 #include "target/mips/instructions.hpp"
@@ -23,6 +25,43 @@
 #include <tuple>
 #include <utility>
 #include <vector>
+
+namespace cross::mips {
+using C = mir::CastOperation;
+
+unsigned scalar_conversion_instructions(const Subtarget& subtarget, C operation,
+                                        unsigned source_bits, unsigned target_bits) {
+    // Inline growth counts instructions including the GPR/FPR transfers,
+    // the range reduction, and the words used to materialize its constants.
+    if ((operation == C::SignedIntegerToFloat || operation == C::UnsignedIntegerToFloat) &&
+        source_bits == 64 && subtarget.has_feature(Feature::Mips3)) {
+        const auto limit = long_conversion_limit(subtarget, true);
+        if (limit == 31) {
+            if (subtarget.has_feature(Feature::SingleFloat))
+                return subtarget.bit_operation_cost(CostedBitOperation::CountLeadingZeros, 64) ? 19 : 36;
+            return target_bits == 64 ? 15 : 26;
+        }
+        if (limit != 63 && target_bits == 64) return 9;
+        if (limit == 63 && operation == C::SignedIntegerToFloat) return 2;
+        const auto scaled = prefer_integer_rescaling(subtarget, target_bits == 32) ? 4U : 5U;
+        return (limit == 63 ? 7U : 11U) + scaled;
+    }
+    if (operation == C::FloatToSignedInteger || operation == C::FloatToUnsignedInteger) {
+        if (target_bits <= 32 && !subtarget.has_feature(Feature::Mips2))
+            return (source_bits == 32 ? 43 : 42) +
+                (operation == C::FloatToUnsignedInteger && target_bits == 32 ? 13 : 0);
+        if (target_bits == 64 && subtarget.has_feature(Feature::Mips3)) {
+            const auto limit = long_conversion_limit(subtarget, false);
+            if (limit == 63) return operation == C::FloatToSignedInteger ? 2 : 10;
+            const auto fraction = source_bits == 32 ? 23U : 52U;
+            if (limit > fraction) return 17;
+            return limit < fraction ? 32 : 23;
+        }
+    }
+    return 1;
+}
+
+} // namespace cross::mips
 
 namespace cross {
 namespace {
@@ -419,6 +458,9 @@ const SubtargetTable subtargets{
          {"fp64", "fpxx", "mips32r6", "mips64r6"}},
         {"fp64", false, true, {"hard-float"}, {"fp32", "fpxx"},
          {{"mips3", "mips32r2"}}},
+        {"paired-long-conversion", false, false, {"mips3"}, {}},
+        {"limited-long-conversion", false, false, {"mips3"}, {}},
+        {"long-conversion-55-53", false, false, {"mips3"}, {}},
         {"fpxx", false, true, {"hard-float", "mips2"}, {"fp32", "fp64"}},
         {"odd-spreg", false, true, {"hard-float"}, {}},
         {"llsc", false, true, {"mips2"}, {}},
@@ -810,6 +852,7 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
     result.cost_model.memory_access = memory_access_instructions;
     result.cost_model.floating_copy_access = floating_copy_access;
     result.cost_model.integer_reload_latency = integer_reload_latency;
+    result.cost_model.scalar_conversion_instructions = mips::scalar_conversion_instructions;
     // %gp_rel offsets are relative to _gp, which $gp holds.
     result.data_base_registers = {"gp"};
     // 64-bit integers are native from MIPS III and word pairs before it.

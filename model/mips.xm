@@ -1246,16 +1246,20 @@ cpu "isa-mips2" {
     features = ["mips2", "llsc", "branch-likely", "load-interlocks"];
 }
 
+# MIPS III/IV long-format operations name an even/odd FPR pair in FR=0.
+# Legacy implementations can trap on a long operand or result even within
+# the signed 64-bit range. Use the common hardware range unless specified.
 cpu "isa-mips3" {
     architecture = "mips";
-    features = ["mips3", "llsc", "branch-likely", "load-interlocks"];
+    features = ["mips3", "paired-long-conversion", "limited-long-conversion",
+                "llsc", "branch-likely", "load-interlocks"];
 }
 
 cpu "isa-mips4" {
     architecture = "mips";
-    features = ["mips4", "llsc", "branch-likely", "cond-move",
-                "load-interlocks", "fpu-transfer-interlocks",
-                "fpu-compare-interlocks"];
+    features = ["mips4", "paired-long-conversion", "limited-long-conversion",
+                "llsc", "branch-likely", "cond-move", "load-interlocks",
+                "fpu-transfer-interlocks", "fpu-compare-interlocks"];
 }
 
 cpu "isa-mips5" {
@@ -1801,9 +1805,9 @@ cpu "vr4300" {
     cache "l1i" { level = 1; kind = "instruction"; size = 16384; line = 32; ways = 1; }
     cache "l1d" { level = 1; kind = "data"; size = 8192; line = 16; ways = 1; }
     inherits = "mips3";
-    features = ["mips3", "hard-float", "fp32", "llsc", "branch-likely",
-                "load-interlocks", "fpu-transfer-interlocks",
-                "fpu-compare-interlocks"];
+    features = ["mips3", "hard-float", "fp32", "paired-long-conversion",
+                "long-conversion-55-53", "llsc", "branch-likely",
+                "load-interlocks", "fpu-transfer-interlocks", "fpu-compare-interlocks"];
     # NEC VR4300 User's Manual, U10504EJ7V0UM00, 4.3, 4.6.5, and 7.5.6.
     instruction "lb" { latency = 2; }
     instruction "lbu" { latency = 2; }
@@ -1889,7 +1893,8 @@ cpu "vr4300" {
 cpu "loongson2e" {
     architecture = "mips";
     inherits = "mips3";
-    features = ["mips3", "hard-float", "fp32", "llsc", "branch-likely",
+    features = ["mips3", "hard-float", "fp32", "paired-long-conversion", "limited-long-conversion",
+                "llsc", "branch-likely",
                 "cond-move", "load-interlocks", "fpu-transfer-interlocks",
                 "fpu-compare-interlocks", "hilo-interlocks", "loongson-int"];
 }
@@ -2001,7 +2006,8 @@ cpu "rm9000" {
 cpu "vr5400" {
     architecture = "mips";
     inherits = "mips4";
-    features = ["mips4", "hard-float", "fp64", "llsc", "branch-likely",
+    features = ["mips4", "hard-float", "fp64", "paired-long-conversion", "limited-long-conversion",
+                "llsc", "branch-likely",
                 "cond-move", "rotate", "load-interlocks",
                 "fpu-transfer-interlocks", "fpu-compare-interlocks", "vr54-macc"];
     # VR5432 User’s Manual, tables 16-10 and 17-5.
@@ -2032,7 +2038,8 @@ cpu "vr5400" {
 cpu "vr5500" {
     architecture = "mips";
     inherits = "mips4";
-    features = ["mips4", "hard-float", "fp64", "llsc", "branch-likely",
+    features = ["mips4", "hard-float", "fp64", "paired-long-conversion", "limited-long-conversion",
+                "llsc", "branch-likely",
                 "rotate", "load-interlocks", "fpu-transfer-interlocks",
                 "fpu-compare-interlocks", "hilo-interlocks", "vr54-macc"];
 }

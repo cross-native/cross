@@ -303,6 +303,7 @@ add_library(cross_native_backend
     src/target/backend.cpp
     src/target/mips/assembly_printer.cpp
     src/target/mips/backend.cpp
+    src/target/mips/conversions.cpp
     src/target/mips/block_layout.cpp
     src/target/mips/delay_slots.cpp
     src/target/mips/frame_selection.cpp
@@ -2857,6 +2858,19 @@ if(BUILD_TESTING)
             LABELS "feature.assembler;arch.mips;check.compile;endian.big;endian.little")
     endforeach()
     if(Python3_Interpreter_FOUND)
+        foreach(cpu vr4300 r3000 mips32r2 mips64 mips64r6 mips64-fp32 r4000 r4650)
+            foreach(endian big little)
+                foreach(level O0 O2)
+                    set(conversion_test cross_mips_scalar_conversions_${cpu}_${endian}_${level})
+                    add_test(NAME ${conversion_test}
+                        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/mips/scalar_conversions.py"
+                            $<TARGET_FILE:cross_cc> "${CMAKE_CURRENT_BINARY_DIR}/${conversion_test}"
+                            "${cpu}" "${endian}" "${level}")
+                    set_tests_properties(${conversion_test} PROPERTIES SKIP_RETURN_CODE 77
+                        LABELS "check.runtime;arch.mips;backend.native;feature.scalar_conversions;endian.${endian};opt.${level}")
+                endforeach()
+            endforeach()
+        endforeach()
         add_test(NAME cross_mips_scalar_extensions
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/extensions.py"
                     $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_cc>
@@ -11779,13 +11793,13 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/vector_packed_operations.cmake")
     set_tests_properties(cross_vector_packed_operations_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;middle;backend.native;feature.optimization;feature.vector;opt.O2")
-    add_test(NAME cross_mips_selection_diagnostics
+    add_test(NAME cross_mips_multiple_word_conversions
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
                 -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/selection_diagnostics.x
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-selection-diagnostics.s
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/selection_diagnostics.cmake")
-    set_tests_properties(cross_mips_selection_diagnostics PROPERTIES
+    set_tests_properties(cross_mips_multiple_word_conversions PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;isa.r3000;opt.O0;opt.O3")
     add_test(NAME cross_aarch64_vector_limits
         COMMAND "${CMAKE_COMMAND}"

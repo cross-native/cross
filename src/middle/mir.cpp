@@ -10919,7 +10919,12 @@ std::size_t inline_cost(const ManagedFunction& function, const hir::Module& hir_
             case CastOperation::Truncate: return 0;
             case CastOperation::SignExtend:
             case CastOperation::ZeroExtend: return loaded(source) || boolean(source) ? 0 : 1;
-            default: return 1;
+            default:
+                if (target.cost_model.scalar_conversion_instructions)
+                    return target.cost_model.scalar_conversion_instructions(
+                        subtarget, value.cast, type_bits(hir_module, values[source.value].type),
+                        type_bits(hir_module, value.type));
+                return 1;
             }
         }
         case ValueKind::Unary:

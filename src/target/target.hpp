@@ -22,6 +22,8 @@
 
 namespace cross {
 
+namespace mir { enum class CastOperation; }
+
 class Diagnostics;
 class SourceManager;
 class Subtarget;
@@ -923,6 +925,8 @@ struct TargetCostModel {
     std::optional<InstructionCostId> conditional_branch{};
     std::optional<InstructionCostId> multiply_add{};
     std::optional<InstructionCostId> multiply_subtract{};
+    unsigned (*scalar_conversion_instructions)(const Subtarget&, mir::CastOperation,
+                                                unsigned source_bits, unsigned target_bits){};
 };
 
 // Direct typed instruction-memory addressing. These are encoding constraints,

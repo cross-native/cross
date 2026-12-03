@@ -10,6 +10,7 @@
 #include "model/model.hpp"
 #include "target/backend.hpp"
 #include "target/mips/bit_operations.hpp"
+#include "target/mips/conversions.hpp"
 #include "target/mips/features.hpp"
 #include "target/mips/function_plan.hpp"
 #include "target/mips/instructions.hpp"
@@ -578,6 +579,13 @@ public:
             options.emit != EmitKind::GimpleTextDebug &&
             options.emit != EmitKind::GimpleRtlTextDebug) {
             for (auto& function : managed_module.functions) {
+                if (expand_scalar_conversions(function, hir_module, subtarget)) {
+                    boundaries = true;
+                    if (!subtarget.has_feature(Feature::Mips2))
+                        (void)mir::expand_wide_integers(function, hir_module, subtarget, diagnostics, options);
+                    else if (subtarget.has_feature(Feature::SingleFloat))
+                        (void)mir::lower_bit_operations(function, hir_module, subtarget);
+                }
                 boundaries = lower_register_record_values(function, hir_module, subtarget,
                                                             options, diagnostics) || boundaries;
                 boundaries = lower_register_record_arguments(function, hir_module, subtarget,
