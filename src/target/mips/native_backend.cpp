@@ -10967,8 +10967,25 @@ private:
                                 continue;
                             }
                         }
-                        if (color == colors.end()) return false;
-                        selected.emplace_back(old, color->first);
+                        if (color != colors.end()) {
+                            selected.emplace_back(old, color->first);
+                            continue;
+                        }
+                        if (!local_splits || !indirect_call || instruction.must_tail ||
+                            !function.expansion_registers || &selected != &reads ||
+                            old != std::get<machine::RegisterOperand>(instruction.operands.front()).value) {
+                            return false;
+                        }
+                        // With arguments already placed, the transfer
+                        // consumes its address before any staging is needed.
+                        const auto staging = std::span(*function.expansion_registers).first(4);
+                        const auto temp = std::ranges::find_if(staging, [&](auto reg) {
+                            const native::RegisterCandidate candidate{static_cast<std::uint16_t>(reg.value)};
+                            return file.available(candidate) && permitted(candidate) &&
+                                !file.intersects(occupied[i], candidate);
+                        });
+                        if (temp == staging.end()) return false;
+                        selected.emplace_back(old, static_cast<std::uint16_t>(temp->value));
                     }
                     return true;
                 };
