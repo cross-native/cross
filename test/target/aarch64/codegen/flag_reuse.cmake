@@ -66,6 +66,8 @@ expect(combined compare_half "cmp w[0-9]+, w[0-9]+, sxth")
 expect(combined shifted_difference "add w[0-9]+, w[0-9]+, w[0-9]+, lsl #5")
 expect(combined tagged "adds w")
 expect(combined tagged "csel w[^\n]+, (mi|pl)")
+expect(combined select_borrow "csneg x[0-9]+, xzr, x[0-9]+, eq")
+expect(combined select_zero "csneg x[0-9]+, xzr, x[0-9]+, ne")
 
 find_program(PYTHON NAMES python3 python)
 find_program(LLVM_MC NAMES llvm-mc)

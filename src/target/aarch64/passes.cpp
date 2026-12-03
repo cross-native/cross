@@ -558,15 +558,21 @@ bool fold_negated_selects(machine::Function& fn) {
                 negated.emplace(i.defs[0].id, i.uses[0]);
             } else if (i.opcode == Opcode::Csel) {
                 for (unsigned arm : {1U, 0U}) {
-                    if (!virtual_register(i.uses[arm])) continue;
-                    const auto found = negated.find(i.uses[arm].id);
+                    // The zero register is an operand but is absent from
+                    // uses, which also carries the implicit flags dependency.
+                    const auto selected = std::get<machine::RegisterOperand>(i.operands[arm]).value;
+                    if (!virtual_register(selected)) continue;
+                    const auto found = negated.find(selected.id);
                     if (found == negated.end() ||
-                        (i.uses[arm].mode.bits > 32) != (i.defs[0].mode.bits > 32)) continue;
-                    const auto other = i.uses[1 - arm];
+                        (selected.mode.bits > 32) != (i.defs[0].mode.bits > 32)) continue;
+                    const auto other = std::get<machine::RegisterOperand>(i.operands[1 - arm]).value;
                     if (arm == 0) set_condition(i, 2, invert(condition_at(i, 2)));
                     i.opcode = machine_opcode(Opcode::Csneg);
-                    i.uses[0] = other;
-                    i.uses[1] = found->second;
+                    i.uses.clear();
+                    if (other.kind != machine::RegisterKind::Physical || other.id != zero_register)
+                        i.uses.push_back(other);
+                    i.uses.push_back(found->second);
+                    i.uses.push_back(flags_register());
                     i.operands[0] = machine::RegisterOperand{other};
                     i.operands[1] = machine::RegisterOperand{found->second};
                     changed = true;
@@ -611,9 +617,11 @@ bool fold_arithmetic_flags(machine::Function& fn) {
             const auto width = op.defs[0].mode.bits;
             if (width != 32 && width != 64) continue;
             const bool identical = sets == Opcode::Subs && cmp.opcode == Opcode::Cmp &&
-                op.operands.size() == 2 && cmp.operands.size() == 2 && cmp.uses == op.uses && cmp.uses[0].mode.bits == width;
+                op.operands.size() == 2 && cmp.operands.size() == 2 && cmp.uses.size() == 2 &&
+                cmp.uses == op.uses && cmp.uses[0].mode.bits == width;
             if (!identical) {
-                if (cmp.opcode != Opcode::CmpImmediate || cmp.operands.size() != 2 || cmp.uses[0] != op.defs[0] ||
+                if (cmp.opcode != Opcode::CmpImmediate || cmp.operands.size() != 2 || cmp.uses.size() != 1 ||
+                    cmp.uses[0] != op.defs[0] ||
                     std::get<machine::ImmediateOperand>(cmp.operands[1]).value != 0) continue;
                 std::vector<std::pair<std::size_t, Condition>> readers;
                 bool safe = false;

@@ -44,6 +44,19 @@ volatile u64 zero = 0u64;
     return (i32)(x < y);
 }
 
+// The high word selects between the negated borrow and the zero register.
+[[noinline]] static u64 select_borrow(in u64 a, in u64 b, in u32 use_difference) {
+    const u128 difference = (u128)a - (u128)b;
+    const u128 value = use_difference ? difference : (u128)a;
+    return (u64)(value >> 64) ^ (u64)value;
+}
+
+[[noinline]] static u64 select_zero(in u64 a, in u64 b, in u32 use_input) {
+    const u128 difference = (u128)a - (u128)b;
+    const u128 value = use_input ? (u128)a : difference;
+    return (u64)(value >> 64) ^ (u64)value;
+}
+
 global u32 test_main() {
     const i32 z = (i32)zero;
     if (both_selects(0x100001i32 + z, 6i32 + z, 3i32 + z) != (6i32 ^ -3i32) ||
@@ -60,5 +73,10 @@ global u32 test_main() {
         compare_half(-2 + z, (i16)(-1 + z)) != 1 || compare_half(70000 + z, (i16)(-32768 + z)) != 0) return 5u32;
     if (tagged(0x7fffffffu32 + (u32)z, 1u32, (u32)z + 15u32, (u32)z + 16u32) != 0x8000000fu32 ||
         tagged(0x80000000u32 + (u32)z, 0x80000000u32, 15u32, 16u32) != 16u32) return 6u32;
+    const u64 a = 3u64 + (u64)z, b = 8u64 - (u64)z;
+    const u32 no = (u32)z, yes = no + 1u32;
+    if (select_borrow(a, b, yes) != 4u64 || select_borrow(a, b, no) != 3u64 ||
+        select_zero(a, b, no) != 4u64 || select_zero(a, b, yes) != 3u64 ||
+        select_borrow(b, a, yes) != 5u64 || select_zero(b, a, no) != 5u64) return 7u32;
     return 0u32;
 }
