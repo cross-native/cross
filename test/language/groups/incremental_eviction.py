@@ -52,7 +52,10 @@ with tempfile.TemporaryDirectory(dir=work) as tmp:
     check(2, 1 << 32, "0 1 0")
     other, = records() - {oldest}
     limit = size() + 64
-    assert oldest.stat().st_size == other.stat().st_size > 64
+    # Records end in variable-length integers, so similar entries can differ
+    # by a few bytes; either one exceeds the slack the limit leaves.
+    assert min(oldest.stat().st_size, other.stat().st_size) > 64
+    assert abs(oldest.stat().st_size - other.stat().st_size) < 16
     # Deliberately backdate the first entry so refresh decides the LRU victim.
     os.utime(oldest, ns=(1, 1))
     check(1, limit, "1 0 1")
