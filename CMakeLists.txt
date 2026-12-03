@@ -9934,6 +9934,14 @@ if(BUILD_TESTING)
             -P "${CMAKE_SOURCE_DIR}/test/middle/address_merge_dispatch.cmake")
     set_tests_properties(cross_address_merge_dispatch_codegen PROPERTIES
         LABELS "check.codegen;arch.mips;backend.native;middle;feature.optimization;feature.memory;feature.switch;profile.o32;profile.n64;opt.O2")
+    add_test(NAME cross_model_compilation_abi
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DMODEL=${CMAKE_SOURCE_DIR}/test/middle/address_identity.xm
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/model-compilation-abi
+            -P "${CMAKE_SOURCE_DIR}/test/model/compilation_abi.cmake")
+    set_tests_properties(cross_model_compilation_abi PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.model;feature.abi;profile.custom;opt.O2")
     add_test(NAME cross_address_identity_codegen
         COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc>

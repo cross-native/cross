@@ -334,7 +334,9 @@ in [Variadic functions](#variadic-functions).
 - `aliases` lists further names for the entry.
 - `compilation_selectable` allows `-mabi` and a profile's `abi` to make the
   entry the ABI of a compilation. `function_selectable` allows
-  `[[abi("name")]]` to name it on a function or function-pointer type.
+  `[[abi("name")]]` to name it on a function or function-pointer type. The
+  ABI that a compilation selects serves its functions and function pointers
+  either way.
 - `stack_alignment` is the alignment of the outgoing argument area, and
   `stack_slot_bytes` is the size of one stack slot; both are powers of two.
   Every value on the stack starts on a slot boundary and fills at least one

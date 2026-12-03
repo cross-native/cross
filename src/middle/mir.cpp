@@ -884,7 +884,7 @@ bool eligible_function(const hir::Module& module, const hir::Function& function,
                        const TargetInfo& target) {
     if (!function.definition) return false;
     const auto* abi = find_abi(target, function.abi);
-    if (!abi || !abi->function_selectable ||
+    if (!abi || (!abi->function_selectable && abi->id != module.default_abi) ||
         (function.variadic && !abi->variadic_supported)) return false;
     if (!supported_call_type(module, function.result_type, CallTypeUse::Result)) return false;
     for (const auto& parameter : function.parameters) {
@@ -1750,7 +1750,7 @@ private:
             return false;
         }
         const auto* abi = find_abi(target_, function.abi);
-        if (!abi || !abi->function_selectable ||
+        if (!abi || (!abi->function_selectable && abi->id != hir_.default_abi) ||
             (function.variadic && !abi->variadic_supported)) return false;
         for (const auto& parameter : function.parameters) {
             if (!supported_call_type(hir_, parameter.type,
@@ -7628,7 +7628,7 @@ private:
         const auto type = *pointer.pointee;
         const auto signature = *hir_.type(type).function;
         const auto* abi = find_abi(target_, signature.abi);
-        if (!abi || !abi->function_selectable ||
+        if (!abi || (!abi->function_selectable && abi->id != hir_.default_abi) ||
             abi->address_bits != hir_.address_bits ||
             (signature.variadic && !abi->variadic_supported)) {
             diagnostics_.error(

@@ -1621,7 +1621,7 @@ private:
             }
             const auto* abi = find_abi(target_, type.function->abi);
             if (!abi || abi->address_bits != module_.address_bits ||
-                !abi->function_selectable) {
+                (!abi->function_selectable && abi->id != module_.default_abi)) {
                 diagnostics_.error(location,
                                    "function-pointer ABI is incompatible "
                                    "with the compilation data model");
