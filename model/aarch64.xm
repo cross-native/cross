@@ -1834,6 +1834,9 @@ init_table "aarch64-elf-fini" {
     abi = "aapcs64";
 }
 
+# An LDP of Q registers brings in two full vectors. Allow two such
+# pairs in a speed loop that interleaves independent vector operations.
+
 # AArch64 GNU/Linux. C interfaces select aapcs64 explicitly.
 profile "aarch64-linux" {
     default_for = ["aarch64-*-linux*", "aarch64-linux*"];
@@ -1843,6 +1846,7 @@ profile "aarch64-linux" {
     constructors = "aarch64-elf-init";
     destructors = "aarch64-elf-fini";
     m.risc-cisc-balance = 0;
+    f.vector-interleave = 4;
 }
 
 # Bare-metal AArch64 ELF.
@@ -1854,6 +1858,7 @@ profile "aarch64-elf" {
     constructors = "aarch64-elf-init";
     destructors = "aarch64-elf-fini";
     m.risc-cisc-balance = 0;
+    f.vector-interleave = 4;
 }
 
 # Nintendo Switch homebrew: devkitA64's -march=armv8-a+crc+crypto and
@@ -1872,4 +1877,5 @@ profile "switch" {
     m.arch = "armv8-a+crc+crypto";
     m.tune = "cortex-a57";
     m.risc-cisc-balance = 0;
+    f.vector-interleave = 4;
 }

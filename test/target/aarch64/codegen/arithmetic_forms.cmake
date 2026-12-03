@@ -166,3 +166,21 @@ function_body(asymmetric body)
 if(body MATCHES "\tfabs ")
     message(FATAL_ERROR "the two endpoints have different inclusion rules\n${body}")
 endif()
+
+# The shipped speed profile can fill two paired vector loads per input.
+# An explicit stream cap still bounds the generated loop.
+foreach(streams 4 2)
+    if(streams EQUAL 2)
+        execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 -ffp-contract=off -fno-eval-calls
+                        -fvector-interleave=2 -S "${CMAKE_CURRENT_LIST_DIR}/packed_arithmetic.x"
+                        -o "${OUTPUT}/two-streams.s" COMMAND_ERROR_IS_FATAL ANY)
+        file(READ "${OUTPUT}/two-streams.s" assembly)
+    endif()
+    string(REGEX MATCH "\n([_a-z0-9]+_ordered):\n" label "${assembly}")
+    function_body("${CMAKE_MATCH_1}" body)
+    string(REGEX MATCHALL "\tfmul v[0-9]+[.]4s" products "${body}")
+    list(LENGTH products count)
+    if(NOT count EQUAL streams OR body MATCHES "\tfaddp ")
+        message(FATAL_ERROR "expected ${streams} vector products and ordered additions\n${body}")
+    endif()
+endforeach()
