@@ -21169,6 +21169,11 @@ public:
                   CheckerEvaluators& checkers)
         : program_(program), diagnostics_(diagnostics), function_(function), checkers_(checkers) {}
 
+    static bool cast_warnings(const Diagnostics& diagnostics) {
+        return diagnostics.enabled(Warning::PointerToIntCast) || diagnostics.enabled(Warning::IntToPointerCast) ||
+            diagnostics.enabled(Warning::CastFunctionType);
+    }
+
     // Whether a warning or a checker that may run needs the walk.
     static bool wanted(Program& program, const Diagnostics& diagnostics) {
         if (diagnostics.enabled(Warning::SignCompare) || conversions(diagnostics) ||
@@ -21210,15 +21215,23 @@ public:
         if (destination) co_await conversion_async(expression, destination);
     }
 
+    EvaluationTask<void> root_casts_async(const Expr& expression, bool has_null_proofs,
+                                          std::vector<std::pair<NameKey, TypePtr>> locals = {}) {
+        library_ = !program_.checker_library_unit.empty() &&
+            function_.source_unit == program_.checker_library_unit;
+        has_null_proofs_ = has_null_proofs;
+        types_.local_types = std::move(locals);
+        std::vector<const Expr*> casts;
+        visit_source_expressions(&expression, [&](const Expr& node) {
+            if (node.kind == Expr::Kind::Cast) casts.push_back(&node);
+        });
+        for (const auto* cast : casts) co_await cast_async(*cast);
+    }
+
 private:
     static bool conversions(const Diagnostics& diagnostics) {
         return diagnostics.enabled(Warning::Conversion) || diagnostics.enabled(Warning::SignConversion) ||
             diagnostics.enabled(Warning::FloatConversion);
-    }
-
-    static bool cast_warnings(const Diagnostics& diagnostics) {
-        return diagnostics.enabled(Warning::PointerToIntCast) || diagnostics.enabled(Warning::IntToPointerCast) ||
-            diagnostics.enabled(Warning::CastFunctionType);
     }
 
     TypePtr type(const Expr& expression, bool decay = true) {
@@ -22103,6 +22116,33 @@ EvaluationTask<bool> expand_evaluation_impl_async(Program& program, Diagnostics&
                 context.source_unit = assertion.location.file->source_unit_at(assertion.location.line);
             co_await TypedWarnings(program, diagnostics, owner ? *owner : context, checkers)
                 .root_async(*assertion.condition, {}, assertion.local_types);
+            if (stopped()) co_return false;
+        }
+    }
+    if (TypedWarnings::cast_warnings(diagnostics)) {
+        for (const auto& enumeration : program.enumerations) {
+            const auto& identity = enumeration.nominal_identity;
+            if (identity && identity->generic_owner) continue;
+            const auto* owner = identity ? lexical_function(program, identity->function_scope) : nullptr;
+            FunctionDecl context;
+            context.source_namespace = namespace_prefix(enumeration.name);
+            if (enumeration.location.file)
+                context.source_unit = enumeration.location.file->source_unit_at(enumeration.location.line);
+            GenericExpansionState scope;
+            if (owner) collect_function_types(*owner, scope);
+            for (const auto& enumerator : enumeration.enumerators)
+                if (enumerator.initializer && enumerator.value) {
+                    co_await TypedWarnings(program, diagnostics, owner ? *owner : context, checkers)
+                        .root_casts_async(*enumerator.initializer, true, scope.local_types);
+                    if (stopped()) co_return false;
+                }
+        }
+        for (const auto& item : program.eval_items) {
+            FunctionDecl context;
+            context.source_namespace = item.source_namespace;
+            if (item.location.file)
+                context.source_unit = item.location.file->source_unit_at(item.location.line);
+            co_await TypedWarnings(program, diagnostics, context, checkers).root_casts_async(*item.expression, false);
             if (stopped()) co_return false;
         }
     }

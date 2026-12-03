@@ -887,3 +887,21 @@ foreach(warning pointer-to-int-cast int-to-pointer-cast cast-function-type)
     endif()
     math(EXPR line "${line} + 1")
 endforeach()
+
+expect(required_casts [=[
+typedef i32 (*first)(in i32);
+typedef void (*second)(in i32);
+enum shape {
+    from_address = sizeof((u8 *)4096),
+    from_null = sizeof((first)0),
+    recast = sizeof((second)(first)0),
+};
+$::eval((void)sizeof((u64)(u8 *)0));
+global i32 count() { return from_address + from_null + recast; }
+]=] "required_casts.x:4:[0-9]+: warning: cast from integer 'i32'"
+    -Wpointer-to-int-cast -Wint-to-pointer-cast -Wcast-function-type)
+expect_count(required_casts 3)
+if(NOT err MATCHES "required_casts.x:6:[0-9]+: warning: cast between incompatible function pointer types" OR
+   NOT err MATCHES "required_casts.x:8:[0-9]+: warning: cast from pointer to integer 'u64'")
+    message(FATAL_ERROR "required_casts: missing a warning in a required expression\n${err}")
+endif()
