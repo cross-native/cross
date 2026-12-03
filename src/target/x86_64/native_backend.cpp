@@ -5981,8 +5981,9 @@ private:
         }
         wide_form(Op::SimdXorq, {r(rax)}, r(rax), true); // remainder low
         wide_form(Op::SimdXorq, {r(rdx)}, r(rdx), true); // remainder high
-        wide_form(Op::SimdMovq, {imm(0)}, slot(target, 64));
-        wide_form(Op::SimdMovq, {imm(0)}, slot(target, 64, 8));
+        // Each shift consumes one numerator bit and vacates its low bit.
+        // Accumulate the quotient there; a remainder needs no quotient bits.
+        const bool quotient = value_.opcode == Op::Udiv || value_.opcode == Op::Sdiv;
         wide_form(Op::SimdMovl, {imm(128)}, r(ecx));
         const auto loop = new_label();
         const auto no_subtract = new_label();
@@ -5991,8 +5992,6 @@ private:
         wide_form(Op::SimdRclq, {imm(1)}, r(r9), true);
         wide_form(Op::SimdRclq, {imm(1)}, r(rax), true);
         wide_form(Op::SimdRclq, {imm(1)}, r(rdx), true);
-        wide_form(Op::SimdShlq, {imm(1)}, slot(target, 64), true);
-        wide_form(Op::SimdRclq, {imm(1)}, slot(target, 64, 8), true);
         wide_form(Op::SimdCmpq, {r(r11), r(rdx)});
         branch(Op::FlagsUlt, no_subtract);
         const auto subtract = new_label();
@@ -6002,7 +6001,7 @@ private:
         place_label(subtract);
         wide_form(Op::SimdSubq, {r(r10)}, r(rax), true);
         wide_form(Op::SimdSbbq, {r(r11)}, r(rdx), true);
-        wide_form(Op::SimdOrq, {imm(1)}, slot(target, 64), true);
+        if (quotient) wide_form(Op::SimdOrq, {imm(1)}, r(r8), true);
         place_label(no_subtract);
         wide_form(Op::SimdDecl, {}, r(ecx), true);
         branch(Op::FlagsNe, loop);
@@ -6014,9 +6013,9 @@ private:
                 wide_form(Op::SimdXorq, {slot(right, 64, 8)}, r(rcx), true);
                 wide_form(Op::SimdTestq, {r(rcx), r(rcx)});
                 branch(Op::FlagsNotSign, quotient_positive);
-                wide_form(Op::SimdNegq, {}, slot(target, 64), true);
-                wide_form(Op::SimdAdcq, {imm(0)}, slot(target, 64, 8), true);
-                wide_form(Op::SimdNegq, {}, slot(target, 64, 8), true);
+                wide_form(Op::SimdNegq, {}, r(r8), true);
+                wide_form(Op::SimdAdcq, {imm(0)}, r(r9), true);
+                wide_form(Op::SimdNegq, {}, r(r9), true);
                 place_label(quotient_positive);
             } else {
                 const auto remainder_positive =
@@ -6029,10 +6028,7 @@ private:
                 place_label(remainder_positive);
             }
         }
-        if (value_.opcode != Opcode::Udiv &&
-            value_.opcode != Opcode::Sdiv) {
-            store_halves(target, rax, rdx);
-        }
+        store_halves(target, quotient ? r8 : rax, quotient ? r9 : rdx);
     }
 
     void stage_ieee_integer(machine::Register source, machine::Register target) {

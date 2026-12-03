@@ -7,6 +7,8 @@
 
 extern "C" void pair_results(uint64_t, uint64_t, uint32_t, uint64_t*);
 
+extern "C" void division_results(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t*);
+
 int main() {
     using U = unsigned __int128;
     for (auto low : {UINT64_MAX, UINT64_C(0), UINT64_C(0x7123456789abcdef)}) {
@@ -29,6 +31,23 @@ int main() {
                 if (actual[16] != uint32_t(int64_t(high) >> 19) ||
                     actual[17] != uint32_t(int64_t(high) >> 48)) return 2;
             }
+        }
+    }
+    const U top = U(1) << 127;
+    const U word = U(1) << 64;
+    const std::array<U, 12> values{0, 1, 3, word - 1, word, word + 1, top - 1,
+        top, top + 1, ~U(0), U(0x123456789abcdef0) * word + 0xfedcba9876543210,
+        U(0xfedcba9876543210) * word + 0x123456789abcdef0};
+    for (const U n : values) {
+        for (const U d : values) {
+            if (!d || (n == top && d == ~U(0))) continue;
+            const std::array<U, 4> expected{n / d, n % d, U(__int128(n) / __int128(d)),
+                                            U(__int128(n) % __int128(d))};
+            std::array<uint64_t, 8> actual{};
+            division_results(uint64_t(n), uint64_t(n >> 64), uint64_t(d), uint64_t(d >> 64), actual.data());
+            for (unsigned i = 0; i < expected.size(); ++i)
+                if (actual[2*i] != uint64_t(expected[i]) || actual[2*i+1] != uint64_t(expected[i] >> 64))
+                    return 3;
         }
     }
 }

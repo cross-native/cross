@@ -19,6 +19,9 @@ asm = compiled.stdout
 def body(name):
     return asm.split(f"\n{name}:\n", 1)[1].split(f"\n.size {name},", 1)[0]
 
+for name in ("unsigned_quotient", "unsigned_rest", "signed_quotient", "signed_rest"):
+    # The restoring loop should only shift registers.
+    assert not re.search(r"^\s*(?:shl|rcl)q\s+.*\(", body(name), re.M), body(name)
 if abi == "sysv":
     for name in ("pair_left", "pair_right", "pair_signed", "pair_product", "signed_product", "unsigned_product"):
         assert not re.search(r"\(%r(?:sp|bp)\)", body(name)), body(name)
