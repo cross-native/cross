@@ -5,6 +5,7 @@
 // Discriminators for line tables and sample profiles, and the block counts
 // that a sample profile (-fprofile-sample-use) gives a function.
 
+#include "common/branch_probability.hpp"
 #include "common/sample_profile.hpp"
 #include "middle/mir.hpp"
 
@@ -45,13 +46,17 @@ void assign_discriminators(ManagedModule& module, unsigned jobs = 1);
     const ManagedModule& module, const ManagedFunction& function,
     const hir::Module& hir_module);
 
+// Predictions for two-way branches, indexed by the source block.
+[[nodiscard]] std::vector<std::optional<BranchPrediction>> predict_branches(
+    const ManagedFunction& function);
+
 // How often each block of `function` runs, by position: sample_block_counts
 // where the profile counts the function's entry, otherwise
 // static_block_frequencies' estimate with the entry weighing `entry` and
-// loops running `iterations` times.
+// the shared loop iteration estimate.
 [[nodiscard]] std::vector<std::uint64_t> block_frequencies(
     const ManagedModule& module, const ManagedFunction& function,
-    const hir::Module& hir_module, std::uint64_t entry, unsigned iterations);
+    const hir::Module& hir_module, std::uint64_t entry);
 
 // How often the module's sample profile says that the direct call `call`
 // of `function` ran, read as sample_block_counts reads its block (the

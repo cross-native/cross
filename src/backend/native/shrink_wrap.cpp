@@ -562,7 +562,7 @@ bool wrap_components_separately(Function& function, bool size, ComponentRules ru
     constexpr std::uint64_t run = 1024;
     const auto frequency = size
         ? std::vector<std::uint64_t>(function.blocks.size(), 1U)
-        : estimated_block_frequencies(function, run, 8U);
+        : estimated_block_frequencies(function, run);
     rules.size = size;
     rules.instruction_weight = size ? 0 : run / 4U;
     return wrap_components_separately(function, frequency, rules);

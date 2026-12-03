@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "common/control_flow.hpp"
 #include "middle/machine_ir.hpp"
 
 #include <cstddef>
@@ -118,14 +119,22 @@ loop_depths(const machine::Function& function);
 [[nodiscard]] std::vector<std::optional<std::uint32_t>>
 innermost_loop_headers(const machine::Function& function);
 
+// Static or sampled probabilities, in units of branch_certain.
+[[nodiscard]] EdgeCounts estimated_edge_probabilities(const machine::Function& function);
+
+inline std::uint64_t edge_probability(const EdgeCounts& odds, std::uint32_t from,
+                                      std::uint32_t to) {
+    for (const auto& [target, probability] : odds[from])
+        if (target == to) return probability;
+    return 0;
+}
+
 // Block frequencies by block id, the entry's being `entry` and every block
 // counting at least one. A function with profile counts (Block::count) takes
 // them, with infer_block_counts filling in blocks that lack one, scaled to
-// the entry. Others take static_block_frequencies' estimate, with loops
-// running `iterations` times.
+// the entry. Others use the shared static flow estimate.
 [[nodiscard]] std::vector<std::uint64_t> estimated_block_frequencies(
-    const machine::Function& function, std::uint64_t entry,
-    unsigned iterations);
+    const machine::Function& function, std::uint64_t entry);
 
 // Merges a block into its only predecessor when that predecessor ends with
 // an unconditional branch to it: the block's instructions replace the

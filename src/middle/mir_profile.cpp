@@ -11,6 +11,7 @@
 #include "target/subtarget.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -612,10 +613,171 @@ std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
     return result;
 }
 
+namespace {
+
+bool is_expect(const ManagedValue& value) {
+    return value.kind == ValueKind::Intrinsic && value.intrinsic == IntrinsicOperation::Expect;
+}
+
+bool is_zero(const ManagedValue& value) {
+    return value.kind == ValueKind::ConstantInteger && !value.integer && !value.integer_high;
+}
+
+std::optional<bool> expected_condition(const ManagedFunction& function, ValueId id) {
+    const auto& value = function.values[id.value];
+    if (is_expect(value)) return value.integer != 0 || value.integer_high != 0;
+    if (value.kind == ValueKind::Unary && value.unary == UnaryOperation::IsZero) {
+        if (const auto inner = expected_condition(function, value.operands.front())) return !*inner;
+    }
+    if (value.kind == ValueKind::Binary &&
+        (value.binary == BinaryOperation::Equal || value.binary == BinaryOperation::NotEqual)) {
+        for (const auto side : {0U, 1U}) {
+            const auto& hint = function.values[value.operands[side].value];
+            const auto& literal = function.values[value.operands[1U - side].value];
+            if (is_expect(hint) && literal.kind == ValueKind::ConstantInteger &&
+                hint.type == literal.type) {
+                const bool equal = hint.integer == literal.integer &&
+                                   hint.integer_high == literal.integer_high;
+                return value.binary == BinaryOperation::Equal ? equal : !equal;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+// A zero result requires all selected bits to be clear. Leave one-bit
+// tests even and use a conservative floor for sparse multi-bit tests.
+std::uint64_t comparison_probability(const ManagedFunction& function, ValueId condition) {
+    const auto& value = function.values[condition.value];
+    if (value.kind == ValueKind::Unary && value.unary == UnaryOperation::IsZero)
+        return branch_certain - comparison_probability(function, value.operands.front());
+    if (value.kind != ValueKind::Binary ||
+        (value.binary != BinaryOperation::Equal && value.binary != BinaryOperation::NotEqual))
+        return branch_certain / 2;
+
+    for (const auto side : {0U, 1U}) {
+        const auto& masked = function.values[value.operands[side].value];
+        if (!is_zero(function.values[value.operands[1U - side].value]) ||
+            masked.kind != ValueKind::Binary || masked.binary != BinaryOperation::BitAnd)
+            continue;
+        for (const auto operand : masked.operands) {
+            const auto& mask = function.values[operand.value];
+            if (mask.kind != ValueKind::ConstantInteger) continue;
+            const auto bits = std::popcount(mask.integer) + std::popcount(mask.integer_high);
+            const auto zero = branch_certain >> std::min(bits, 4);
+            return value.binary == BinaryOperation::Equal ? zero : branch_certain - zero;
+        }
+    }
+    return branch_certain / 2;
+}
+
+} // namespace
+
+std::vector<std::optional<BranchPrediction>> predict_branches(
+    const ManagedFunction& function) {
+    const auto count = function.blocks.size();
+    std::vector<std::optional<BranchPrediction>> predictions(count);
+    if (function.entry.value >= count ||
+        std::ranges::none_of(function.blocks, [](const auto& block) {
+            return block.terminator.kind == TerminatorKind::ConditionalBranch;
+        })) return predictions;
+    const auto successors = [&](std::uint32_t block) -> const auto& {
+        return function.blocks[block].terminator.successors;
+    };
+    const auto predecessors = [&](std::uint32_t block) -> const auto& {
+        return function.blocks[block].predecessors;
+    };
+    const Dominance dominance(count, function.entry.value, successors, predecessors);
+    const auto loops = natural_loops(count, successors, predecessors, dominance);
+    std::vector<const NaturalLoop*> innermost(count);
+    for (const auto& loop : loops) {
+        for (std::uint32_t block = 0; block < count; ++block) {
+            if (loop.members[block] &&
+                (!innermost[block] || loop.size < innermost[block]->size))
+                innermost[block] = &loop;
+        }
+    }
+    struct BlockEvidence {
+        bool trap{};
+        bool calls{};
+        bool stores{};
+    };
+    std::vector<BlockEvidence> evidence(count);
+    for (const auto& block : function.blocks) {
+        auto& facts = evidence[block.id.value];
+        facts.trap = block.terminator.kind == TerminatorKind::Trap ||
+                     block.terminator.kind == TerminatorKind::Unreachable;
+        for (const auto id : block.values) {
+            const auto kind = function.values[id.value].kind;
+            facts.calls |= kind == ValueKind::Call;
+            facts.stores |= kind == ValueKind::PointerStore || kind == ValueKind::GlobalStore;
+        }
+    }
+    std::optional<Dominance> postdominance;
+    const auto guarded = [&](std::uint32_t from, std::uint32_t target, std::uint32_t other) {
+        if (target == from || !dominance.dominates(from, target)) return false;
+        if (!postdominance) {
+            const auto exit = static_cast<std::uint32_t>(count);
+            std::vector<std::vector<BlockId>> forward(count + 1), reverse(count + 1);
+            for (std::uint32_t block = 0; block < count; ++block) {
+                forward[block] = successors(block);
+                if (forward[block].empty()) forward[block].push_back({exit});
+                for (const auto to : forward[block]) reverse[to.value].push_back({block});
+            }
+            postdominance.emplace(count + 1, exit,
+                [&](auto id) -> const auto& { return reverse[id]; },
+                [&](auto id) -> const auto& { return forward[id]; });
+        }
+        return postdominance->reachable(other) && !postdominance->dominates(target, other);
+    };
+
+    for (const auto& block : function.blocks) {
+        const auto& term = block.terminator;
+        if (term.kind != TerminatorKind::ConditionalBranch || !term.value ||
+            term.successors.size() != 2 || term.successors[0] == term.successors[1]) continue;
+        const auto from = block.id.value;
+        const auto truth = term.successors[0].value;
+        const auto falsity = term.successors[1].value;
+        const auto towards = [](bool yes, std::uint64_t odds) {
+            return yes ? odds : branch_certain - odds;
+        };
+        auto probability = branch_certain / 2;
+        const auto* loop = innermost[from];
+        const auto& first = evidence[truth];
+        const auto& second = evidence[falsity];
+        if (const auto expected = expected_condition(function, *term.value)) {
+            probability = towards(*expected, 9 * branch_certain / 10);
+        } else if (first.trap != second.trap) {
+            probability = towards(second.trap, branch_certain - 1);
+        } else if (loop && loop->members[truth] != loop->members[falsity]) {
+            probability = towards(loop->members[truth],
+                                  branch_certain - branch_certain / static_loop_iterations);
+        } else {
+            probability = comparison_probability(function, *term.value);
+            const auto combine = [&](bool towards_truth, unsigned percentage) {
+                probability = combine_branch_probabilities(
+                    probability, towards(towards_truth, percentage * branch_certain / 100));
+            };
+            // Avoid counting a call followed by a store or return twice.
+            const bool call_truth = first.calls && guarded(from, truth, falsity);
+            const bool call_falsity = second.calls && guarded(from, falsity, truth);
+            if (call_truth != call_falsity) {
+                combine(call_falsity, 67);
+            } else {
+                const bool store_truth = first.stores && guarded(from, truth, falsity);
+                const bool store_falsity = second.stores && guarded(from, falsity, truth);
+                if (store_truth != store_falsity) combine(store_falsity, 55);
+            }
+        }
+        predictions[from] = BranchPrediction{truth, falsity, probability};
+    }
+    return predictions;
+}
+
 std::vector<std::uint64_t> block_frequencies(const ManagedModule& module,
                                              const ManagedFunction& function,
                                              const hir::Module& hir_module,
-                                             std::uint64_t entry, unsigned iterations) {
+                                             std::uint64_t entry) {
     auto counts = sample_block_counts(module, function, hir_module);
     if (!counts.empty() && counts[function.entry.value].executions != 0) {
         std::vector<std::uint64_t> result;
@@ -624,25 +786,26 @@ std::vector<std::uint64_t> block_frequencies(const ManagedModule& module,
         return result;
     }
     const auto count = function.blocks.size();
-    std::vector<bool> traps(count), calls(count);
-    for (std::size_t index = 0; index < count; ++index) {
-        const auto& block = function.blocks[index];
-        traps[index] = block.terminator.successors.empty() &&
-            (block.terminator.kind == TerminatorKind::Trap ||
-             block.terminator.kind == TerminatorKind::Unreachable);
-        calls[index] = std::any_of(block.values.begin(), block.values.end(), [&](ValueId id) {
-            return function.values[id.value].kind == ValueKind::Call;
+    if (function.entry.value >= count) return std::vector<std::uint64_t>(count, 1);
+    const auto predictions = predict_branches(function);
+    const auto successors = [&](std::uint32_t block) -> const auto& {
+        return function.blocks[block].terminator.successors;
+    };
+    const auto predecessors = [&](std::uint32_t block) -> const auto& {
+        return function.blocks[block].predecessors;
+    };
+    const Dominance dominance(count, function.entry.value, successors, predecessors);
+    const auto loops = natural_loops(count, successors, predecessors, dominance);
+    auto result = static_block_frequencies(
+        count, function.entry.value, successors, predecessors, dominance, loops,
+        [&](std::uint32_t from, std::uint32_t to) {
+            if (const auto& prediction = predictions[from])
+                return prediction->truth == to ? prediction->taken : branch_certain - prediction->taken;
+            return branch_certain / std::max<std::size_t>(1, successors(from).size());
         });
-    }
-    return static_block_frequencies(
-        count, function.entry.value,
-        [&](std::uint32_t block) -> const std::vector<BlockId>& {
-            return function.blocks[block].terminator.successors;
-        },
-        [&](std::uint32_t block) -> const std::vector<BlockId>& {
-            return function.blocks[block].predecessors;
-        },
-        traps, calls, entry, iterations);
+    for (auto& frequency : result)
+        frequency = std::max<std::uint64_t>(1, apply_branch_probability(entry, frequency));
+    return result;
 }
 
 } // namespace cross::mir

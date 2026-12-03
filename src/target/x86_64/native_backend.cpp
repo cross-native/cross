@@ -11180,6 +11180,7 @@ private:
                              machine::frame_slot_alias_roots(current_, source.slots.size()));
         }
         const auto counts = mir::sample_block_counts(managed_, source, hir_);
+        const auto predictions = mir::predict_branches(source);
         for (const auto& block : source.blocks) {
             machine::Block target;
             target.id = {block.id.value};
@@ -11187,6 +11188,7 @@ private:
             target.label = "mir.bb." + std::to_string(block.id.value);
             target.reachable = true;
             if (block.id.value < counts.size()) target.count = counts[block.id.value];
+            target.prediction = predictions[block.id.value];
             for (const auto predecessor : block.predecessors) {
                 target.predecessors.push_back({predecessor.value});
             }

@@ -1190,6 +1190,7 @@ private:
     void plan_successor_delay_slots(const machine::Function& function, SlotPlanning& slots);
     ExitSlot plan_exit_slot(const machine::Function& function, const BlockPlan& block,
                                 const machine::Instruction& transfer);
+    bool fill_common_branch_slots(machine::Function& function, const SlotPlanning& slots);
     bool fill_branch_load_gaps(machine::Function& function, const SlotPlanning& slots);
     bool fill_prologue_slot(machine::Function& function, const BlockTransfers& layout) const;
     BlockTransfers plan_function(machine::Function& function, bool speculate = true);

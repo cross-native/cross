@@ -612,6 +612,7 @@ bool duplicate_branch_blocks(machine::Function& function,
                 const auto& probes = function.blocks[tested].probes;
                 source_block.probes.insert(source_block.probes.end(), probes.begin(), probes.end());
                 source_block.successors = targets;
+                source_block.prediction = function.blocks[tested].prediction;
                 for (const auto successor : targets) {
                     auto& block = function.blocks[successor.value];
                     block.predecessors.push_back(source_id);
@@ -1071,13 +1072,16 @@ namespace {
 
 // Recover the flow on the current CFG, including blocks added by lowering.
 std::vector<std::uint64_t> sampled_flow(
-    const machine::Function& function, EdgeCounts* edges = nullptr) {
+    const machine::Function& function, EdgeCounts* edges = nullptr,
+    bool observed_only = false) {
     const auto count = function.blocks.size();
     std::vector<std::optional<std::uint64_t>> known(count);
     bool any = false;
     for (std::uint32_t block = 0; block < count; ++block) {
         if (function.blocks[block].id.value != block) return {};
-        known[block] = function.blocks[block].sampled_executions();
+        const auto& value = function.blocks[block];
+        if (!observed_only || (value.count && value.count->observed))
+            known[block] = value.sampled_executions();
         any = any || known[block].has_value();
     }
     if (!any) return {};
@@ -1086,7 +1090,7 @@ std::vector<std::uint64_t> sampled_flow(
         [&](std::uint32_t block) -> const std::vector<machine::BlockId>& {
             return function.blocks[block].successors;
         },
-        known, edges);
+        known, edges, !observed_only);
 }
 
 std::optional<std::vector<std::uint64_t>> profile_frequencies(
@@ -1110,46 +1114,61 @@ std::optional<std::vector<std::uint64_t>> profile_frequencies(
 
 } // namespace
 
-std::vector<std::uint64_t> estimated_block_frequencies(
-    const machine::Function& function, std::uint64_t entry,
-    unsigned iterations) {
-    const auto count = function.blocks.size();
-    std::vector<std::uint64_t> result(count, 1);
-    if (function.entry.value >= count) return result;
-    if (auto profiled = profile_frequencies(function, entry)) return std::move(*profiled);
-    for (std::uint32_t block = 0; block < count; ++block) {
-        if (function.blocks[block].id.value != block) {
-            const auto depths = loop_depths(function);
-            for (std::size_t index = 0; index < count; ++index) {
-                for (unsigned depth = 0; depth < std::min(depths[index], 6U); ++depth) {
-                    result[index] *= iterations;
-                }
-                result[index] *= entry;
-            }
-            return result;
+EdgeCounts estimated_edge_probabilities(const machine::Function& function) {
+    EdgeCounts sampled;
+    (void)sampled_flow(function, &sampled, true);
+    EdgeCounts result(function.blocks.size());
+    for (const auto& block : function.blocks) {
+        auto& edges = result[block.id.value];
+        for (const auto target : block.successors) {
+            if (target.value < result.size() &&
+                std::ranges::none_of(edges, [&](auto edge) { return edge.first == target.value; }))
+                edges.emplace_back(target.value, 0);
         }
+        if (edges.empty()) continue;
+        for (auto& edge : edges) edge.second = branch_certain / edges.size();
+        if (edges.size() == 2 && block.prediction) {
+            const auto& prediction = *block.prediction;
+            if (edges[0].first == prediction.truth && edges[1].first == prediction.falsity)
+                edges[0].second = prediction.taken;
+            if (edges[1].first == prediction.truth && edges[0].first == prediction.falsity)
+                edges[0].second = branch_certain - prediction.taken;
+            edges[1].second = branch_certain - edges[0].second;
+        }
+
+        if (sampled.empty() || sampled[block.id.value].size() != edges.size()) continue;
+        const auto& counts = sampled[block.id.value];
+        std::uint64_t total = 0;
+        for (const auto& [target, hits] : counts) total += hits;
+        if (!total) continue;
+        for (std::size_t index = 0; index < edges.size(); ++index) {
+            const auto hits = counts[index].second;
+            // Downscale exceptional profile counts before the fixed-point product.
+            edges[index].second = total <= (std::uint64_t{1} << 43)
+                ? hits * branch_certain / total
+                : (hits >> 20) * branch_certain / (total >> 20);
+        }
+        if (edges.size() == 2) edges[1].second = branch_certain - edges[0].second;
     }
-    std::vector<bool> traps(count), calls(count);
-    for (std::uint32_t block = 0; block < count; ++block) {
-        const auto& value = function.blocks[block];
-        const auto* last = value.instructions.empty() ? nullptr : &value.instructions.back();
-        traps[block] = value.successors.empty() && last &&
-            (last->kind == machine::InstructionKind::Trap ||
-             last->kind == machine::InstructionKind::Unreachable);
-        calls[block] = std::any_of(value.instructions.begin(), value.instructions.end(),
-            [](const machine::Instruction& instruction) {
-                return instruction.kind == machine::InstructionKind::Call;
-            });
-    }
-    return static_block_frequencies(
+    return result;
+}
+
+std::vector<std::uint64_t> estimated_block_frequencies(
+    const machine::Function& function, std::uint64_t entry) {
+    const auto count = function.blocks.size();
+    if (function.entry.value >= count) return std::vector<std::uint64_t>(count, 1);
+    if (auto profiled = profile_frequencies(function, entry)) return std::move(*profiled);
+    const auto dominance = block_dominance(function);
+    const auto loops = natural_loops(function, dominance);
+    const auto odds = estimated_edge_probabilities(function);
+    auto result = static_block_frequencies(
         count, function.entry.value,
-        [&](std::uint32_t block) -> const std::vector<machine::BlockId>& {
-            return function.blocks[block].successors;
-        },
-        [&](std::uint32_t block) -> const std::vector<machine::BlockId>& {
-            return function.blocks[block].predecessors;
-        },
-        traps, calls, entry, iterations);
+        [&](auto block) -> const auto& { return function.blocks[block].successors; },
+        [&](auto block) -> const auto& { return function.blocks[block].predecessors; },
+        dominance, loops, [&](auto from, auto to) { return edge_probability(odds, from, to); });
+    for (auto& frequency : result)
+        frequency = std::max<std::uint64_t>(1, apply_branch_probability(entry, frequency));
+    return result;
 }
 
 bool merge_linear_blocks(machine::Function& function,
@@ -1179,6 +1198,7 @@ bool merge_linear_blocks(machine::Function& function,
                                      std::make_move_iterator(next.instructions.begin()),
                                      std::make_move_iterator(next.instructions.end()));
             head.successors = std::move(next.successors);
+            head.prediction = std::exchange(next.prediction, std::nullopt);
             for (const auto successor : head.successors) {
                 auto& block = function.blocks[successor.value];
                 std::replace(block.predecessors.begin(), block.predecessors.end(),
@@ -2271,7 +2291,6 @@ bool schedule_block_layout(
     // to the target of its branch or conditional branch.
     std::vector<std::vector<std::uint32_t>> successors(count);
     std::vector<bool> falls_through(count);
-    std::vector<bool> traps(count);
     for (const auto& block : function.blocks) {
         const auto id = block.id.value;
         if (id >= count) return false;
@@ -2288,9 +2307,6 @@ bool schedule_block_layout(
         falls_through[id] =
             successors[id].size() <= 2 &&
             (!last || last->kind != machine::InstructionKind::IndirectBranch);
-        traps[id] = block.successors.empty() && last &&
-            (last->kind == machine::InstructionKind::Trap ||
-             last->kind == machine::InstructionKind::Unreachable);
     }
 
     const auto dominance = block_dominance(function);
@@ -2298,103 +2314,15 @@ bool schedule_block_layout(
         return dominance.dominates(target, source);
     };
     const auto loops = natural_loops(function, dominance);
-    std::vector<std::optional<std::size_t>> header_loop(count);
-    for (std::size_t index = 0; index < loops.size(); ++index) {
-        header_loop[loops[index].header] = index;
-    }
-    std::vector<std::optional<std::size_t>> innermost(count);
-    for (std::size_t index = 0; index < loops.size(); ++index) {
-        for (std::uint32_t block = 0; block < count; ++block) {
-            if (loops[index].members[block] &&
-                (!innermost[block] ||
-                 loops[index].size < loops[*innermost[block]].size)) {
-                innermost[block] = index;
-            }
-        }
-    }
-
-    // Static branch probabilities (Ball and Larus; LLVM's
-    // BranchProbabilityInfo) in units of 2^-20: an edge that stays in the
-    // innermost loop is taken 31 times in 32 against one that leaves it, an
-    // edge into a block that traps almost never, and other edges evenly.
-    // Integers keep the layout independent of the host's floating point.
-    constexpr std::uint64_t certain = std::uint64_t{1} << 20;
-    constexpr std::uint64_t leave = certain / 32;
-    constexpr std::uint64_t cold = 1;
-    std::vector<std::vector<std::uint64_t>> probability(count);
-    for (std::uint32_t block = 0; block < count; ++block) {
-        const auto& list = successors[block];
-        probability[block].assign(
-            list.size(), list.empty() ? 0 : certain / list.size());
-        if (list.size() != 2) continue;
-        auto& odds = probability[block];
-        if (traps[list[0]] != traps[list[1]]) {
-            const auto unlikely = traps[list[0]] ? 0U : 1U;
-            odds[unlikely] = cold;
-            odds[1U - unlikely] = certain - cold;
-        } else if (innermost[block]) {
-            const auto& loop = loops[*innermost[block]];
-            if (loop.members[list[0]] != loop.members[list[1]]) {
-                const auto leaving = loop.members[list[0]] ? 1U : 0U;
-                odds[leaving] = leave;
-                odds[1U - leaving] = certain - leave;
-            }
-        }
-    }
-    const auto edge_probability = [&](std::uint32_t source,
-                                      std::uint32_t target) {
-        const auto& list = successors[source];
-        const auto found = std::find(list.begin(), list.end(), target);
-        return found == list.end()
-            ? std::uint64_t{0}
-            : probability[source][static_cast<std::size_t>(
-                  found - list.begin())];
+    const auto probability = estimated_edge_probabilities(function);
+    const auto odds = [&](std::uint32_t from, std::uint32_t to) {
+        return edge_probability(probability, from, to);
     };
-
-    // Block frequencies in units of 2^-20 entries, in reverse postorder; a
-    // loop header runs once per expected iteration of its loop. They
-    // saturate at 2^43, so a frequency times a probability fits 64 bits.
-    std::vector<std::uint32_t> order;
-    {
-        std::vector<bool> seen(count);
-        std::vector<std::pair<std::uint32_t, std::size_t>> stack{{entry, 0}};
-        seen[entry] = true;
-        while (!stack.empty()) {
-            auto& [block, next] = stack.back();
-            if (next < successors[block].size()) {
-                const auto successor = successors[block][next++];
-                if (!seen[successor]) {
-                    seen[successor] = true;
-                    stack.push_back({successor, 0});
-                }
-                continue;
-            }
-            order.push_back(block);
-            stack.pop_back();
-        }
-        std::reverse(order.begin(), order.end());
-    }
-    constexpr std::uint64_t saturated = std::uint64_t{1} << 43;
-    const auto weight = [](std::uint64_t frequency, std::uint64_t odds) {
-        return frequency * odds >> 20;
-    };
-    std::vector<std::uint64_t> frequency(count);
-    for (const auto block : order) {
-        std::uint64_t incoming = block == entry ? certain : 0;
-        for (const auto predecessor : function.blocks[block].predecessors) {
-            if (predecessor.value < count &&
-                !back_edge(predecessor.value, block)) {
-                incoming = std::min(
-                    incoming + weight(frequency[predecessor.value],
-                                      edge_probability(predecessor.value,
-                                                       block)),
-                    saturated);
-            }
-        }
-        frequency[block] = std::min(
-            header_loop[block] ? incoming * (certain / leave) : incoming,
-            saturated);
-    }
+    const auto frequency = static_block_frequencies(
+        count, entry,
+        [&](auto block) -> const auto& { return function.blocks[block].successors; },
+        [&](auto block) -> const auto& { return function.blocks[block].predecessors; },
+        dominance, loops, odds);
 
     // Bottom-up chain formation (Pettis and Hansen): visit fallthrough
     // candidates by decreasing weight and join a source that ends its chain
@@ -2423,7 +2351,7 @@ bool schedule_block_layout(
             }
             edges.push_back(
                 {source, target,
-                 weight(frequency[source], probability[source][index]),
+                 apply_branch_probability(frequency[source], odds(source, target)),
                  successors[source].size() > 1, back_edge(source, target),
                  position[source] * 4U + index});
         }
@@ -2477,10 +2405,8 @@ bool schedule_block_layout(
     // A loop whose header tests and exits, and whose blocks form one run of
     // a chain with the header falling through to the loop, rotates that run
     // so the header comes last when the run's last block reaches its first
-    // by a jump: by its only edge, or by the less likely one while its
-    // conditional branch keeps the other. That edge becomes a fallthrough,
-    // the header's branch to the loop forms the backedge, and the header can
-    // fall through to its exit.
+    // by a jump. After rotation, the wrap edge falls through, the header
+    // branches back into the loop, and its exit can fall through.
     std::vector<std::size_t> nest(loops.size());
     for (std::size_t index = 0; index < nest.size(); ++index) nest[index] = index;
     std::stable_sort(nest.begin(), nest.end(),
@@ -2506,10 +2432,17 @@ bool schedule_block_layout(
         const auto begin = chain.begin() + static_cast<std::ptrdiff_t>(first);
         const auto end = chain.begin() + static_cast<std::ptrdiff_t>(last + 1);
         const auto& wrap = successors[chain[last]];
-        if (at == last || chain[at + 1] != inside ||
+        const auto wrap_odds = odds(chain[last], chain[first]);
+        // Keep the MIPS header next to an unconditional latch when the
+        // wrap comes from a second exit test. The late layout can copy
+        // the header's test to that latch and use its taken-edge slot.
+        const bool keep_latch = late_conditional_back_edges && at != first &&
+            wrap_odds > branch_certain / 2 &&
+            std::ranges::any_of(wrap, [&](auto target) { return !loop.members[target]; });
+        if (at == last || keep_latch || chain[at + 1] != inside ||
             std::find(wrap.begin(), wrap.end(), chain[first]) == wrap.end() ||
             (wrap.size() > 1 &&
-             edge_probability(chain[last], chain[first]) >= certain / 2) ||
+             wrap_odds == branch_certain / 2) ||
             std::find(begin, end, entry) != end ||
             std::any_of(begin, end, addressable)) {
             continue;
@@ -2536,7 +2469,7 @@ bool schedule_block_layout(
     const auto trapping = [&](std::uint32_t chain) {
         return std::all_of(chains[chain].begin(), chains[chain].end(),
                            [&](std::uint32_t block) {
-                               return frequency[block] < cold;
+                               return frequency[block] <= 1;
                            });
     };
     std::stable_sort(placed.begin(), placed.end(),

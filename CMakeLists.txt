@@ -11157,13 +11157,25 @@ if(BUILD_TESTING)
         -P ${CMAKE_SOURCE_DIR}/test/middle/loop_kernel_edges_codegen.cmake)
     set_tests_properties(cross_loop_kernel_edges_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;middle;feature.optimization;isa.vr4300;opt.O2")
+    foreach(odds_arch x86_64 mips)
+        add_test(NAME cross_static_branch_odds_${odds_arch}_codegen
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/static_branch_odds.x
+                -DPROFILE=${CMAKE_SOURCE_DIR}/test/backend/machine/static_branch_odds.prof
+                -DARCH=${odds_arch}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/static-branch-odds-${odds_arch}
+                -P ${CMAKE_SOURCE_DIR}/test/backend/machine/static_branch_odds.cmake)
+        set_tests_properties(cross_static_branch_odds_${odds_arch}_codegen PROPERTIES
+            LABELS "check.compile;arch.${odds_arch};backend.native;feature.block_layout;feature.profile")
+    endforeach()
     # Check scalar comparisons and short-circuit tests at every level on
     # the host, AArch64, and MIPS (VR4300 both byte orders, R3000,
     # MIPS32r2, n64).
-    foreach(fixture quotient_comparisons widened_truth masked_thresholds short_circuit_counter loop_kernel_edges)
+    foreach(fixture quotient_comparisons widened_truth masked_thresholds short_circuit_counter loop_kernel_edges static_branch_odds)
         set(source ${CMAKE_SOURCE_DIR}/test/middle/${fixture}.x)
         set(levels O0 O2 O3 Os Oz)
-        if(fixture STREQUAL "loop_kernel_edges")
+        if(fixture MATCHES "^(loop_kernel_edges|static_branch_odds)$")
             set(levels O2 O3)
         endif()
         foreach(level IN LISTS levels)

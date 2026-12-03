@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "common/branch_probability.hpp"
+
 // Machine IR is deliberately target-neutral.  Targets select opcodes, physical
 // register numbers, and calling-convention details; the middle end owns the
 // CFG, virtual-register, and frame invariants declared here.
@@ -641,6 +643,7 @@ struct Block {
     // A spilled phi holds its result on entry even when an incoming copy
     // coalesces with the destination and emits no store.
     std::vector<StackSlotId> debug_phi_homes;
+    std::optional<BranchPrediction> prediction;
 };
 
 // A variable of the function's MIR debug table and the register or constant

@@ -541,13 +541,10 @@ bool block_frequency_test() {
     edge(2, 4);
     edge(3, 4);
     edge(4, 1);
-    machine::Instruction call;
-    call.kind = machine::InstructionKind::Call;
-    function.blocks[3].instructions.push_back(call);
-    machine::Instruction trap;
-    trap.kind = machine::InstructionKind::Trap;
-    function.blocks[6].instructions.push_back(trap);
-    const auto frequency = native::estimated_block_frequencies(function, 64, 8);
+    function.blocks[0].prediction = BranchPrediction{1, 6, branch_certain - 1};
+    function.blocks[1].prediction = BranchPrediction{2, 5, 7 * branch_certain / 8};
+    function.blocks[2].prediction = BranchPrediction{3, 4, branch_certain / 3};
+    const auto frequency = native::estimated_block_frequencies(function, 64);
     const auto near = [&](std::size_t block, std::uint64_t wanted) {
         return frequency[block] + 2 >= wanted && frequency[block] <= wanted + 2;
     };

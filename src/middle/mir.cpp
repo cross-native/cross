@@ -18558,8 +18558,9 @@ bool if_convert_one_diamond(ManagedFunction& function,
     const bool returns = truth.terminator.kind == TerminatorKind::Return &&
                          falsity.terminator.kind == TerminatorKind::Return;
     const auto branch = subtarget.target().cost_model.conditional_branch;
-    const bool price_shared_join = branch && subtarget.has_instruction(*branch) &&
-        options.optimize_for == OptimizationGoal::Speed;
+    const bool price_shared_join = options.optimize_for == OptimizationGoal::Speed;
+    const auto branch_cost = branch && subtarget.has_instruction(*branch)
+        ? subtarget.latency(*branch) : 0U;
     const bool joins = truth.terminator.kind == TerminatorKind::Branch &&
                        falsity.terminator.kind == TerminatorKind::Branch &&
                        truth.terminator.successors.size() == 1 &&
@@ -18605,6 +18606,67 @@ bool if_convert_one_diamond(ManagedFunction& function,
     // target branches, but then removes no branch, so a preset's ordinary
     // budget does not pay for its arms. A comparison in OWNER of floating
     // values as wide as the selected ones may become the select's mask.
+    struct ConditionalStep {
+        ValueId base;
+        BinaryOperation operation;
+        bool on_true;
+    };
+    const auto conditional_step = [&](hir::TypeId type, ValueId truth, ValueId falsity)
+        -> std::optional<ConditionalStep> {
+        if (function.values[condition.value].type != hir_module.builtin(BuiltinType::Bool) ||
+            !integer_type(hir_module, type) || type_bits(hir_module, type) > hir_module.address_bits ||
+            subtarget.select_cost({type_bits(hir_module, type), false, false}))
+            return std::nullopt;
+        for (const bool on_true : {true, false}) {
+            const auto base = on_true ? falsity : truth;
+            const auto& step = function.values[(on_true ? truth : falsity).value];
+            if (step.kind != ValueKind::Binary || step.type != type ||
+                (step.binary != BinaryOperation::Add && step.binary != BinaryOperation::Subtract))
+                continue;
+            for (const unsigned side : {0U, 1U}) {
+                if (side == 1 && step.binary == BinaryOperation::Subtract) break;
+                if (step.operands[side] != base) continue;
+                const auto& amount = function.values[step.operands[1U - side].value];
+                if (amount.kind == ValueKind::ConstantInteger && amount.integer == 1 &&
+                    amount.integer_high == 0)
+                    return ConditionalStep{base, step.binary, on_true};
+            }
+        }
+        return std::nullopt;
+    };
+    const auto emit_step = [&](ManagedValue& result, const ConditionalStep& step) {
+        const auto append = [&](ManagedValue value) {
+            value.id = {static_cast<std::uint32_t>(function.values.size())};
+            const auto id = value.id;
+            function.values.push_back(std::move(value));
+            owner.values.push_back(id);
+            return id;
+        };
+        auto amount = condition;
+        if (!step.on_true) {
+            ManagedValue inverted;
+            inverted.location = result.location;
+            inverted.inline_site = result.inline_site;
+            inverted.type = function.values[amount.value].type;
+            inverted.kind = ValueKind::Unary;
+            inverted.unary = UnaryOperation::IsZero;
+            inverted.operands = {amount};
+            amount = append(std::move(inverted));
+        }
+        if (function.values[amount.value].type != result.type) {
+            ManagedValue extended;
+            extended.location = result.location;
+            extended.inline_site = result.inline_site;
+            extended.kind = ValueKind::Cast;
+            extended.cast = CastOperation::ZeroExtend;
+            extended.type = result.type;
+            extended.operands = {amount};
+            amount = append(std::move(extended));
+        }
+        result.kind = ValueKind::Binary;
+        result.binary = step.operation;
+        result.operands = {step.base, amount};
+    };
     bool selects_branch = false;
     const auto select_cost =
         [&](hir::TypeId type, ValueId first, ValueId second) -> std::optional<unsigned> {
@@ -18614,6 +18676,9 @@ bool if_convert_one_diamond(ManagedFunction& function,
             (!floating && !if_conversion_scalar_type(hir_module, type))) {
             return std::nullopt;
         }
+        // The arm already pays for the arithmetic. Charge one word
+        // for the predicate as a value, even without a conditional move.
+        if (conditional_step(type, first, second)) return cost_scale;
         const auto& comparison = function.values[condition.value];
         const bool floating_comparison =
             floating && comparison.kind == ValueKind::Binary &&
@@ -18718,12 +18783,13 @@ bool if_convert_one_diamond(ManagedFunction& function,
                 return false;
             }
             ManagedValue value;
-            value.id = {static_cast<std::uint32_t>(
-                function.values.size())};
             value.location = owner.terminator.location;
             value.type = type;
             value.kind = ValueKind::Select;
             value.operands = {condition, truth_value, falsity_value};
+            if (const auto step = conditional_step(type, truth_value, falsity_value))
+                emit_step(value, *step);
+            value.id = {static_cast<std::uint32_t>(function.values.size())};
             selected = value.id;
             function.values.push_back(std::move(value));
         }
@@ -18779,6 +18845,7 @@ bool if_convert_one_diamond(ManagedFunction& function,
     };
     std::vector<Selection> selections;
     unsigned selections_cost{};
+    bool steps_only = true;
     for (const auto id : merge.values) {
         const auto& value = function.values[id.value];
         if (value.kind != ValueKind::Phi) continue;
@@ -18797,6 +18864,9 @@ bool if_convert_one_diamond(ManagedFunction& function,
             falsity_value == value.incoming.end()) {
             return false;
         }
+        if (truth_value->value != falsity_value->value &&
+            !conditional_step(value.type, truth_value->value, falsity_value->value))
+            steps_only = false;
         const auto selection_cost =
             select_cost(value.type, truth_value->value, falsity_value->value);
         if (!selection_cost) return false;
@@ -18820,8 +18890,11 @@ bool if_convert_one_diamond(ManagedFunction& function,
     if (!profitable(speculative_cost)) return false;
     // A partial diamond still enters the shared join. Charge its selects
     // against the removed branch, and keep the ordinary speculation budget.
-    if (shared_join && (selects_branch ||
-        selections_cost > subtarget.latency(*branch) * cost_scale)) return false;
+    // A boolean-valued increment pays for one predicate operation even
+    // on targets without an explicit branch latency in the model.
+    const auto shared_join_budget = steps_only ? std::max(1U, branch_cost) : branch_cost;
+    if (shared_join && (selects_branch || shared_join_budget == 0 ||
+        selections_cost > shared_join_budget * cost_scale)) return false;
 
     for (const auto* arm : arms) {
         const auto values = arm->values;
@@ -18848,7 +18921,7 @@ bool if_convert_one_diamond(ManagedFunction& function,
             });
             incoming.push_back({owner.id, selected});
         }
-        auto& value = function.values[selected.value];
+        auto value = function.values[selected.value];
         value.incoming.clear();
         // A boolean chosen against false or true is the condition's and or
         // or: `a && b` and `a || b` as values.
@@ -18862,10 +18935,13 @@ bool if_convert_one_diamond(ManagedFunction& function,
                                        : BinaryOperation::BitOr;
             value.operands = {condition, conjunction ? selection.truth
                                                      : selection.falsity};
+        } else if (const auto step = conditional_step(value.type, selection.truth, selection.falsity)) {
+            emit_step(value, *step);
         } else {
             value.kind = ValueKind::Select;
             value.operands = {condition, selection.truth, selection.falsity};
         }
+        function.values[selected.value] = std::move(value);
         owner.values.push_back(selected);
         if (!shared_join) selected_ids.insert(selected.value);
     }
@@ -21786,7 +21862,7 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                 // the loop's entries).
                 if (!frequencies)
                     frequencies = block_frequencies(module, function, hir_module,
-                                                    std::uint64_t{1} << 20, 8U);
+                                                    std::uint64_t{1} << 20);
                 const auto& runs = *frequencies;
                 auto header_runs = runs[header.value];
                 for (const auto block : order) {

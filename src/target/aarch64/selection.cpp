@@ -7408,8 +7408,11 @@ std::optional<SelectedFunction> select_function(
         ? mir::narrow_vector_expressions(function, hir_module, 64) : std::nullopt;
     auto body = Selector(hir_module, subtarget, options, diagnostics).select(narrowed ? *narrowed : function);
     if (!body) return {};
-    for (auto& block : body->function.blocks)
+    const auto predictions = mir::predict_branches(function);
+    for (auto& block : body->function.blocks) {
         if (block.id.value < counts.size()) block.count = counts[block.id.value];
+        if (block.id.value < predictions.size()) block.prediction = predictions[block.id.value];
+    }
     return body;
 }
 

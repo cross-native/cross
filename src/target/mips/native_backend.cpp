@@ -7534,6 +7534,7 @@ private:
         const auto indexed = combine_frame && options_.delayed_branch
             ? accesses.indexed_frame_slots() : std::vector<bool>{};
         const auto counts = inputs_ ? inputs_->counts : mir::sample_block_counts(managed_, source, hir_);
+        const auto predictions = mir::predict_branches(source);
         for (const auto& block : source.blocks) {
             block_cells_.clear();
             machine::Block target;
@@ -7543,6 +7544,7 @@ private:
             target.reachable = true;
             target.probes = block.probes;
             if (block.id.value < counts.size()) target.count = counts[block.id.value];
+            target.prediction = predictions[block.id.value];
             for (const auto predecessor : block.predecessors) {
                 target.predecessors.push_back({predecessor.value});
             }
@@ -18427,7 +18429,7 @@ private:
             options_.optimize_for == OptimizationGoal::MinimumSize) {
             return std::vector<std::uint64_t>(function.blocks.size(), 1U);
         }
-        return native::estimated_block_frequencies(function, allocation_unit(), 8U);
+        return native::estimated_block_frequencies(function, allocation_unit());
     }
 
     // The weight of a function's entry in allocation_weights(): what a run

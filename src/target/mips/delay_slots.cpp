@@ -581,7 +581,7 @@ std::vector<bool> FunctionPlanner::price_epilogue_copies(
     if (std::ranges::max(exits) <= 1 || growth == 0 ||
         (std::ranges::max(exits) - 1) * growth <= 8) return copies;
     constexpr std::uint64_t entry_weight = 1024;
-    const auto weights = native::estimated_block_frequencies(function, entry_weight, 8);
+    const auto weights = native::estimated_block_frequencies(function, entry_weight);
     for (const auto& block : function.blocks) {
         if (copies[block.id.value] && (exits[block.cold] - 1) * growth > 8 &&
             weights[block.id.value] < growth * (entry_weight / 32) &&
@@ -1829,7 +1829,9 @@ void FunctionPlanner::plan_fallthrough_delays(const machine::Function& function,
         }
         const bool exits = depths[taken.value] < depths[block.id.value] &&
             depths[next->value] >= depths[block.id.value];
-        if (slots.edges.contains(edge_key(block.id, taken)) &&
+        const bool rarely_taken = options_.optimize_for == OptimizationGoal::Speed &&
+            edge_probability(plan_.profile_edges, block, taken) <= 0.25;
+        if (slots.edges.contains(edge_key(block.id, taken)) && !rarely_taken &&
             (!exits || move_bridge(function, block.id, taken))) {
             continue;
         }
@@ -2537,6 +2539,76 @@ ExitSlot FunctionPlanner::plan_exit_slot(
     return slot;
 }
 
+// A rare arm and the direct edge both execute the head of their join.
+// Put that word in the ordinary slot when its operands survive the arm.
+bool FunctionPlanner::fill_common_branch_slots(machine::Function& function,
+                                               const SlotPlanning& slots) {
+    using Kind = machine::InstructionKind;
+    if (!selects_branch_likely() || !options_.delayed_branch ||
+        options_.optimize_for != OptimizationGoal::Speed || plan_.live_in.empty()) return false;
+    bool changed = false;
+    for (const auto id : function.layout) {
+        auto& source = function.blocks[id.value];
+        if (source.successors.size() != 2 || source.instructions.empty() ||
+            plan_.unfilled_slots.contains(id.value) || slots.preceding.contains(id.value) ||
+            slots.fallthrough.contains(id.value) || scan_local_slot(function, source)) continue;
+        auto& code = source.instructions;
+        const auto& branch = code.back();
+        if (branch.kind != Kind::ConditionalBranch || branch.delay_slot ||
+            branch.condition_predicate == Opcode::Machine) continue;
+
+        const auto yes = source.successors[0];
+        const auto no = source.successors[1];
+        const auto rare = edge_probability(plan_.profile_edges, source, yes) <= 0.25 ? yes : no;
+        const auto common = rare == yes ? no : yes;
+        if (edge_probability(plan_.profile_edges, source, rare) > 0.25 ||
+            rare == common || rare == id || common == id ||
+            !slots.edges.contains(edge_key(id, rare))) continue;
+
+        const auto& arm = function.blocks[rare.value];
+        auto& join = function.blocks[common.value];
+        if (arm.successors != std::vector{common} || arm.predecessors != std::vector{id} ||
+            arm.instructions.empty() || arm.instructions.back().kind != Kind::Branch ||
+            arm.instructions.back().delay_slot || join.predecessors.size() != 2 ||
+            std::ranges::find(join.predecessors, id) == join.predecessors.end() ||
+            std::ranges::find(join.predecessors, rare) == join.predecessors.end() ||
+            common == function.entry || labeled_block(function, rare) ||
+            labeled_block(function, common) || function.frame.prologue_block == rare ||
+            function.frame.prologue_block == common || source.cold != arm.cold ||
+            source.cold != join.cold ||
+            plan_.framed[id.value] != plan_.framed[rare.value] ||
+            plan_.framed[id.value] != plan_.framed[common.value] ||
+            edge_has_phi_copies(function, id, rare) ||
+            edge_has_phi_copies(function, id, common) ||
+            edge_has_phi_copies(function, rare, common)) continue;
+
+        const auto first = std::ranges::find_if_not(join.instructions,
+            [&](const auto& op) { return no_output_prefix(function, op); });
+        if (first == join.instructions.end() || first->kind != Kind::Target ||
+            !speculative_delay_instruction(function, *first) || first->may_load ||
+            first->may_trap || first->frame_effect || hilo_access(function, *first) ||
+            !first->clobbers.empty() || !assigned_gpr(function, first->defs.front())) continue;
+        const auto reads = register_units(subtarget_, function, first->uses);
+        const auto writes = register_units(subtarget_, function, first->defs);
+        if (std::ranges::any_of(arm.instructions, [&](const auto& op) {
+                return op.kind == Kind::Call || op.opcode == Opcode::Machine || op.frame_effect ||
+                    (register_units(subtarget_, function, op.uses) & writes).any() ||
+                    (register_units(subtarget_, function, op.defs) & (reads | writes)).any() ||
+                    (register_units(subtarget_, function, op.clobbers) & (reads | writes)).any();
+            })) continue;
+
+        code.insert(code.end() - 1, *first);
+        const auto local = scan_local_slot(function, source);
+        if (!local || local->candidate != code.size() - 2) {
+            code.erase(code.end() - 2);
+            continue;
+        }
+        join.instructions.erase(first);
+        changed = true;
+    }
+    return changed;
+}
+
 // Fill a load's last waiting cycle with an arm's first integer word.
 bool FunctionPlanner::fill_branch_load_gaps(machine::Function& function,
                                            const SlotPlanning& slots) {
@@ -2634,8 +2706,7 @@ BlockTransfers FunctionPlanner::plan_function(
     // the forwarded ones, or else keep every block in the layout.
     plan_.skipped_layout.clear();
     index_layout(function);
-    plan_.profile_edges = options_.optimize_for == OptimizationGoal::Speed
-        ? profiled_edges(function) : EdgeCounts{};
+    plan_.profile_edges = native::estimated_edge_probabilities(function);
     plan_.duplicated_epilogues = price_epilogue_copies(function, plan_.framed);
     lead_branch_targets(function);
     plan_.sibling_stores.clear();
@@ -2675,7 +2746,8 @@ BlockTransfers FunctionPlanner::plan_function(
     }
     plan_elided_returns(function, slots);
     settle_fallthrough_delays(function, slots);
-    if (speculate && fill_branch_load_gaps(function, slots)) {
+    if (speculate && (fill_common_branch_slots(function, slots) ||
+                      fill_branch_load_gaps(function, slots))) {
         plan_.frame_active = active;
         return plan_function(function, false);
     }
