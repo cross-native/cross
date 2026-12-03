@@ -5979,17 +5979,57 @@ private:
             wide_form(Op::SimdNegq, {}, r(r11), true);
             place_label(right_positive);
         }
-        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true); // remainder low
-        wide_form(Op::SimdXorq, {r(rdx)}, r(rdx), true); // remainder high
         // Each shift consumes one numerator bit and vacates its low bit.
         // Accumulate the quotient there; a remainder needs no quotient bits.
         const bool quotient = value_.opcode == Op::Udiv || value_.opcode == Op::Sdiv;
-        wide_form(Op::SimdMovl, {imm(128)}, r(ecx));
+        const bool word_divide = options_.wide_digit_division &&
+            options_.optimize_for != OptimizationGoal::Size &&
+            options_.optimize_for != OptimizationGoal::MinimumSize &&
+            subtarget_.has_instruction(Instruction::Divq) &&
+            subtarget_.latency(Instruction::Divq) < 64U * subtarget_.latency(Instruction::Shlq);
+        std::optional<unsigned> divided;
+        wide_form(Op::SimdXorl, {r(view(rdx, 32))}, r(view(rdx, 32)), true);
+        if (word_divide) {
+            divided = new_label();
+            const auto wide = new_label();
+            form(Op::SimdMovq, {r(r9)}, r(rax));
+            wide_form(Op::SimdTestq, {r(r11), r(r11)});
+            branch(Op::FlagsNe, wide);
+
+            // Divide high:low by a single word. The first remainder is
+            // strictly below the divisor, so the second quotient fits RAX.
+            const auto divide = [&] {
+                auto& inst = form(Op::SimdDivq, {r(r10)});
+                inst.uses.insert(inst.uses.end(), {rax, rdx});
+                inst.defs = {rax, rdx};
+                inst.ties = {{0, 1}, {1, 2}};
+                inst.clobbers = {flags()};
+                inst.may_trap = true;
+            };
+            divide();
+            if (quotient) form(Op::SimdMovq, {r(rax)}, r(r9));
+            form(Op::SimdMovq, {r(r8)}, r(rax));
+            divide();
+            if (quotient) {
+                form(Op::SimdMovq, {r(rax)}, r(r8));
+            } else {
+                form(Op::SimdMovq, {r(rdx)}, r(rax));
+                wide_form(Op::SimdXorl, {r(view(rdx, 32))}, r(view(rdx, 32)), true);
+            }
+            jump(*divided);
+            place_label(wide);
+            // A two-word divisor exceeds the first numerator word. Start
+            // with that word as remainder and consume only the low 64 bits.
+            wide_form(Op::SimdXorl, {r(view(r9, 32))}, r(view(r9, 32)), true);
+        } else {
+            wide_form(Op::SimdXorl, {r(view(rax, 32))}, r(view(rax, 32)), true);
+        }
+        wide_form(Op::SimdMovl, {imm(word_divide ? 64 : 128)}, r(ecx));
         const auto loop = new_label();
         const auto no_subtract = new_label();
         place_label(loop);
         wide_form(Op::SimdShlq, {imm(1)}, r(r8), true);
-        wide_form(Op::SimdRclq, {imm(1)}, r(r9), true);
+        if (!word_divide) wide_form(Op::SimdRclq, {imm(1)}, r(r9), true);
         wide_form(Op::SimdRclq, {imm(1)}, r(rax), true);
         wide_form(Op::SimdRclq, {imm(1)}, r(rdx), true);
         wide_form(Op::SimdCmpq, {r(r11), r(rdx)});
@@ -6005,6 +6045,7 @@ private:
         place_label(no_subtract);
         wide_form(Op::SimdDecl, {}, r(ecx), true);
         branch(Op::FlagsNe, loop);
+        if (divided) place_label(*divided);
         if (signed_operation) {
             if (value_.opcode == Opcode::Sdiv) {
                 const auto quotient_positive =
