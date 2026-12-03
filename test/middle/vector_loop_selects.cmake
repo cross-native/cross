@@ -52,6 +52,7 @@ else()
 endif()
 
 compile(packed)
+# Disable both ways of packing independent products in the scalar control.
 compile(scalar -fno-tree-loop-vectorize -fno-tree-slp-vectorize)
 compile(no_dce -fno-tree-dce)
 check(no_dce clamp_i8 "${extrema}" "")
