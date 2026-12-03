@@ -449,6 +449,19 @@ bool block_layout_test() {
                      std::vector<machine::BlockId>{{0}, {1}, {2}, {3}},
                  "addressable loop layout should remain stable");
 
+    auto hot_wrap = canonical_loop_function();
+    hot_wrap.blocks[0].count = sample::BlockCount{100, true};
+    hot_wrap.blocks[1].count = sample::BlockCount{1000, true};
+    hot_wrap.blocks[2].count = sample::BlockCount{900, true};
+    hot_wrap.blocks[3].count = sample::BlockCount{100, true};
+    const auto prefer_latch_fallthrough = [](const machine::Block& block, const EdgeCounts&)
+        -> std::optional<machine::BlockId> {
+        return block.id == machine::BlockId{1} ? std::optional{machine::BlockId{2}} : std::nullopt;
+    };
+    (void)native::schedule_block_layout(hot_wrap, {}, true, prefer_latch_fallthrough);
+    ok &= expect(hot_wrap.layout == std::vector<machine::BlockId>{{0}, {2}, {1}, {3}},
+                 "a hot unconditional wrap must take precedence over a preferred slot");
+
     auto conditional_wrap = canonical_loop_function();
     conditional_wrap.blocks.resize(5);
     conditional_wrap.layout.push_back({4});
@@ -463,6 +476,28 @@ bool block_layout_test() {
                      conditional_wrap.layout[2] == machine::BlockId{2},
                  "a hot conditional wrap must keep the ordinary loop layout");
     return ok;
+}
+
+bool profiled_guard_layout_test() {
+    machine::Function function;
+    function.entry = {0};
+    function.layout = {{0}, {2}, {1}};
+    function.blocks.resize(3);
+    for (std::uint32_t index = 0; index < 3; ++index) {
+        function.blocks[index].id = {index};
+        function.blocks[index].reachable = true;
+    }
+    function.blocks[0].successors = {{1}, {2}};
+    function.blocks[1].predecessors = {{0}};
+    function.blocks[1].successors = {{2}};
+    function.blocks[2].predecessors = {{0}, {1}};
+    function.blocks[0].count = sample::BlockCount{1000, true};
+    function.blocks[1].count = sample::BlockCount{200, true};
+    function.blocks[2].count = sample::BlockCount{1000, true};
+
+    (void)native::schedule_block_layout(function, {}, true);
+    return expect(function.layout == std::vector<machine::BlockId>{{0}, {1}, {2}},
+                  "the guarded arm should fall through to its join");
 }
 
 bool unresolved_profile_edges_test() {
@@ -930,6 +965,7 @@ int main() {
     ok &= spill_elision_test();
     ok &= entry_capture_test();
     ok &= block_layout_test();
+    ok &= profiled_guard_layout_test();
     ok &= unresolved_profile_edges_test();
     ok &= rotate_latch_test();
     ok &= loop_depth_test();

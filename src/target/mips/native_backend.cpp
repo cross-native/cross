@@ -17039,7 +17039,7 @@ private:
         };
         const auto benefit = [&](machine::BlockId id, Offer offer) {
             const auto [donor, op] = offer;
-            if (!op) return std::uint64_t{0};
+            if (!op) return std::int64_t{0};
             const auto probability = native::edge_probability(odds, source.id.value, id.value);
             if (op->may_load && (!sampled || probability < 3 * branch_certain / 4)) {
                 auto gap = load_gap(subtarget_, *op, &function);
@@ -17048,11 +17048,11 @@ private:
                     if (frame_schedule_silent(function, *next)) continue;
                     // A load with an exposed latency needs a stronger
                     // bias to pay for choosing a different fallthrough.
-                    if (reads(*next, op->defs.front())) return std::uint64_t{0};
+                    if (reads(*next, op->defs.front())) return std::int64_t{0};
                     --gap;
                 }
             }
-            return probability;
+            return likely_slot_gain(probability);
         };
         const auto left = head(yes);
         const auto right = head(no);
@@ -17071,14 +17071,23 @@ private:
         const auto prefer_left = fills_gap(yes, left);
         const auto prefer_right = fills_gap(no, right);
         if (prefer_left != prefer_right) return prefer_left ? yes : no;
+        // A fused floating test also needs a word between the compare
+        // and branch. That word cannot fill the branch's own slot.
+        const unsigned compare_gap =
+            sampled && floating_predicate(decode_opcode(branch.condition_predicate));
         if (!slot_needs_operation(source, [&](const auto& op) {
-                return slot_candidate(op, !branch.has_side_effects);
-            })) return std::nullopt;
+                // Do not assume a store can cross loads that feed the
+                // compare. The allocated scheduler checks their addresses.
+                const auto end = source.instructions.data() + source.instructions.size();
+                const bool after_loads = !compare_gap || !op.may_store ||
+                    std::none_of(&op + 1, end, [](const auto& next) { return next.may_load; });
+                return slot_candidate(op, !branch.has_side_effects && after_loads);
+            }, compare_gap)) return std::nullopt;
         const auto left_gain = benefit(yes, left), right_gain = benefit(no, right);
         // A hot edge with an eligible annulled slot often saves an issued
         // instruction. Do not override layout for a cold or tied offer.
-        if (left_gain > branch_certain / 2 && left_gain > right_gain) return no;
-        if (right_gain > branch_certain / 2 && right_gain > left_gain) return yes;
+        if (left_gain > 0 && left_gain > right_gain) return no;
+        if (right_gain > 0 && right_gain > left_gain) return yes;
         return std::nullopt;
     }
 
@@ -17479,7 +17488,8 @@ private:
     // Whether every operation of a block before its branch feeds that
     // branch, so that none of them can fill its delay slot.
     static bool slot_needs_operation(
-        const machine::Block& block, const native::MachineInstructionPredicate& eligible = {}) {
+        const machine::Block& block, const native::MachineInstructionPredicate& eligible = {},
+        unsigned reserved = 0) {
         if (block.instructions.empty()) return false;
         const auto& terminator = block.instructions.back();
         if (terminator.kind != machine::InstructionKind::Branch &&
@@ -17507,7 +17517,10 @@ private:
                     return live(definition).contains(definition.id);
                 });
             if (!feeds) {
-                if (!eligible || eligible(*instruction)) return false;
+                if (!eligible || eligible(*instruction)) {
+                    if (!reserved) return false;
+                    --reserved;
+                }
                 continue;
             }
             for (const auto def : instruction->defs) live(def).erase(def.id);

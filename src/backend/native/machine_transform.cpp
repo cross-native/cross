@@ -2421,19 +2421,27 @@ bool schedule_block_layout(
         for (std::size_t index = 0; index < successors[source].size();
              ++index) {
             const auto target = successors[source][index];
-            if (target == source || target == entry || !placeable[target] ||
-                (preferred[source] && preferred[source]->value != target)) {
-                continue;
+            if (target == source || target == entry || !placeable[target]) continue;
+            auto weight = apply_branch_probability(frequency[source], odds(source, target));
+            const bool sampled = function.blocks[source].sampled_executions().value_or(0) != 0;
+            if (preferred[source] == machine::BlockId{target} && sampled) {
+                // This fallthrough buys a slot on the taken edge or a
+                // gap before the branch.
+                weight = frequency[source];
+            } else if (late_conditional_back_edges && sampled && successors[source].size() == 2) {
+                const auto arm = successors[source][1 - index];
+                // A direct edge to a join can use the conditional transfer
+                // when the other arm falls through to the join. Let that
+                // arm eliminate its unconditional jump first.
+                if (placeable[arm] && !addressable(arm) && arm != source &&
+                    successors[arm].size() == 1 && successors[arm].front() == target &&
+                    falls_through[arm] && !back_edge(arm, target)) {
+                    weight = std::min({weight, frequency[arm],
+                                       apply_branch_probability(frequency[source], odds(source, arm))});
+                }
             }
-            edges.push_back(
-                {source, target,
-                 // The target prefers this fallthrough for a slot on
-                 // the other edge, or for a gap before the branch.
-                 preferred[source] && function.blocks[source].sampled_executions().value_or(0)
-                     ? frequency[source]
-                     : apply_branch_probability(frequency[source], odds(source, target)),
-                 successors[source].size() > 1, back_edge(source, target),
-                 position[source] * 4U + index});
+            edges.push_back({source, target, weight, successors[source].size() > 1,
+                             back_edge(source, target), position[source] * 4U + index});
         }
     }
     std::stable_sort(edges.begin(), edges.end(),
@@ -2466,6 +2474,7 @@ bool schedule_block_layout(
     };
     const auto join_chains = [&] {
         for (const auto& edge : edges) {
+            if (preferred[edge.source] && preferred[edge.source]->value != edge.target) continue;
             const auto first = chain_of[edge.source];
             const auto second = chain_of[edge.target];
             if (first == second || chains[first].back() != edge.source ||
@@ -2533,8 +2542,15 @@ bool schedule_block_layout(
                 keep_header_fallthrough = enters > exit_hits && enters - exit_hits > continues;
             }
         }
-        if (at == last || keep_latch || keep_header_fallthrough || chain[at + 1] != inside ||
-            (preferred[header] && preferred[header]->value == inside) ||
+        // Give a hot unconditional wrap priority over a slot offer.
+        // Rotation removes a jump and its slot on each trip around the
+        // loop, at the cost of redirecting the former fallthrough entry.
+        const bool hot_unconditional_wrap = late_conditional_back_edges &&
+            at == first && wrap.size() == 1 && odds(header, inside) > branch_certain / 2 &&
+            (first == 0 || frequency[chain[last]] > frequency[chain[first - 1]]);
+        if (at == last || keep_latch || chain[at + 1] != inside ||
+            (!hot_unconditional_wrap &&
+             (keep_header_fallthrough || preferred[header] == machine::BlockId{inside})) ||
             (preferred[chain[last]] && preferred[chain[last]]->value != chain[first]) ||
             std::find(wrap.begin(), wrap.end(), chain[first]) == wrap.end() ||
             (wrap.size() > 1 &&
@@ -2544,6 +2560,8 @@ bool schedule_block_layout(
             std::any_of(begin, end, addressable)) {
             continue;
         }
+        if (hot_unconditional_wrap && preferred[header] == machine::BlockId{inside})
+            preferred[header].reset();
         std::rotate(begin, chain.begin() + static_cast<std::ptrdiff_t>(at + 1),
                     end);
     }

@@ -150,6 +150,12 @@ PhysicalSet edge_entry_reads(const Subtarget& subtarget, const machine::Function
 EdgeCounts profiled_edges(const machine::Function& function);
 double edge_probability(const EdgeCounts& edges, const machine::Block& source,
                         machine::BlockId target);
+// A taken-only word saves one issue cycle. Price the opportunity
+// lost to an annulled slot on the other edge in the same units.
+inline std::int64_t likely_slot_gain(std::uint64_t taken, unsigned saved = 1) {
+    return static_cast<std::int64_t>(taken * saved) -
+           static_cast<std::int64_t>(branch_certain - taken);
+}
 double successor_load_wait(const LoadTiming& timing, std::span<const LoadReader> followers);
 bool order_test(const machine::Instruction& word);
 std::optional<BranchLoadGap> branch_load_gap(
@@ -1184,6 +1190,7 @@ private:
     std::optional<ForwardedOperation> forwarded_operation(
         const machine::Function& function, const SlotPlanning& slots,
         machine::BlockId id) const;
+    bool place_guarded_join_slots(machine::Function& function, const SlotPlanning& slots);
     void forward_fallthrough_arms(const machine::Function& function, SlotPlanning& slots);
     bool hilo_writer_fits_slot(const machine::Function& function,
                                machine::BlockId source) const;

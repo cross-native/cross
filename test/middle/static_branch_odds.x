@@ -82,6 +82,36 @@ global u32 slot_read(in u32 *restrict source, in u32 key, in u32 *restrict targe
     return key;
 }
 
+[[runtime_only, noinline]]
+global u32 rare_clamps(in u32 key, in u32 value, in u32 seed) {
+    if ($::expect(key < 201u32, 0)) seed = 7u32;
+    else if ($::expect(key > 593u32, 0)) seed = 9u32;
+    return (value << 5) ^ seed;
+}
+
+[[runtime_only, noinline]]
+global u32 scan_until(in u32 *ptr, in u32 limit, in u32 seed) {
+    while (*ptr < limit) {
+        ptr += 1;
+        seed += 5u32;
+    }
+    return *ptr ^ seed;
+}
+
+[[runtime_only, noinline]]
+global i32 short_join(in i32 k, in i32 limit, in i32 *input, in i32 *dest) {
+    i32 amount;
+    if (k < 12) {
+        amount = 93;
+    } else {
+        i32 original = *input ^ k;
+        if (original < limit) amount = original;
+        else amount = 93;
+    }
+    *dest = amount;
+    return amount ^ k;
+}
+
 global i32 test_entry() {
     u32 item = 5u32;
     u32 flag = 0u32;
@@ -101,6 +131,18 @@ global i32 test_entry() {
     if (slot_path(&flag, &item, 2u32) != 11u32 || item != 9u32) return 19;
     if (slot_read(&item, 0u32, &flag) != 0u32 || flag != 1u32) return 20;
     if (slot_read(&item, 5u32, &flag) != 14u32 || flag != 5u32) return 21;
+    if (rare_clamps(250u32, 2u32, 13u32) != 77u32) return 22;
+    if (rare_clamps(200u32, 2u32, 13u32) != 71u32) return 23;
+    if (rare_clamps(600u32, 2u32, 13u32) != 73u32) return 24;
+    u32 items[4] = {2u32, 5u32, 8u32, 11u32};
+    if (scan_until(&items[0], 1u32, 4u32) != 6u32) return 25;
+    if (scan_until(&items[0], 8u32, 4u32) != 6u32) return 26;
+    if (scan_until(&items[0], 11u32, 4u32) != 24u32) return 27;
+    i32 source = 34;
+    i32 result = 0;
+    if (short_join(15, 50, &source, &result) != 34 || result != 45) return 28;
+    if (short_join(7, 50, &source, &result) != 90 || result != 93) return 29;
+    if (short_join(15, 10, &source, &result) != 82 || result != 93) return 30;
     return 0;
 }
 

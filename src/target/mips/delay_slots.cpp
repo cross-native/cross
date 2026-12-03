@@ -2072,6 +2072,61 @@ std::optional<ForwardedOperation> FunctionPlanner::forwarded_operation(
     return ForwardedOperation{index, *target};
 }
 
+// Two tests can share an arm that defines the same edge value. When
+// their common join can fill the inner test's taken slot, put the join
+// after the shared arm and keep the inner test out of their fallthrough.
+bool FunctionPlanner::place_guarded_join_slots(machine::Function& function,
+                                                const SlotPlanning& slots) {
+    using Kind = machine::InstructionKind;
+    if (!options_.reorder_blocks || !options_.delayed_branch || !selects_branch_likely() ||
+        options_.optimize_for != OptimizationGoal::Speed) return false;
+    std::vector<machine::BlockId> move;
+    for (const auto id : function.layout) {
+        const auto& test = function.blocks[id.value];
+        if (!test.sampled_executions().value_or(0) || test.predecessors.size() != 1 ||
+            test.successors.size() != 2 || test.instructions.empty() ||
+            id == function.entry || function.frame.prologue_block == id ||
+            labeled_block(function, id) || plan_.unfilled_slots.contains(id.value) ||
+            slots.preceding.contains(id.value) || slots.fallthrough.contains(id.value) ||
+            scan_local_slot(function, test)) continue;
+        const auto& branch = test.instructions.back();
+        if (branch.kind != Kind::ConditionalBranch || branch.delay_slot ||
+            branch.condition_predicate == Opcode::Machine) continue;
+        const auto join_id = test.successors[0];
+        const auto arm_id = test.successors[1];
+        const auto outer_id = test.predecessors.front();
+        const auto& outer = function.blocks[outer_id.value];
+        if (outer.successors.size() != 2 ||
+            std::ranges::find(outer.successors, arm_id) == outer.successors.end() ||
+            layout_predecessor(function, id) != arm_id ||
+            layout_predecessor(function, arm_id) != outer_id ||
+            layout_successor(function, id) != join_id ||
+            edge_probability(plan_.profile_edges, test, join_id) < 0.75 ||
+            edge_has_phi_copies(function, id, join_id) ||
+            edge_has_phi_copies(function, id, arm_id)) continue;
+        const auto arm = forwarded_operation(function, slots, arm_id);
+        const auto& join = function.blocks[join_id.value];
+        if (!arm || arm->target != join_id || function.frame.prologue_block == join_id ||
+            plan_.framed[id.value] != plan_.framed[join_id.value]) continue;
+        const auto first = std::ranges::find_if_not(join.instructions,
+            [&](const auto& op) { return no_output_prefix(function, op); });
+        if (first != join.instructions.end() &&
+            (slot_store(function, *first) || single_delay_slot_instruction(function, *first)) &&
+            profitable_edge_fill(function, test, join_id, join,
+                                 static_cast<std::size_t>(first - join.instructions.begin())))
+            move.push_back(id);
+    }
+    for (const auto id : move) {
+        const auto at = std::ranges::find(function.layout, id);
+        const auto end = std::find_if(at + 1, function.layout.end(), [&](machine::BlockId next) {
+            return function.blocks[next.value].cold != function.blocks[id.value].cold;
+        });
+        std::rotate(at, at + 1, end);
+    }
+    if (!move.empty()) index_layout(function);
+    return !move.empty();
+}
+
 // A conditional branch whose fallthrough successor holds one operation
 // and then continues to the branch's other successor can execute that
 // operation in a branch-likely delay slot and fall through to the other
@@ -2113,6 +2168,12 @@ void FunctionPlanner::forward_fallthrough_arms(const machine::Function& function
             continue;
         }
         const bool adjacent = layout_successor(function, arm->id) == other;
+        if (adjacent && forwarded->target == other &&
+            options_.optimize_for == OptimizationGoal::Speed &&
+            likely_slot_gain(native::edge_probability(plan_.profile_edges, source->id.value,
+                                                      arm->id.value)) < 0) {
+            continue;
+        }
         if (!adjacent || forwarded->target != other) {
             // Give a single PHI move on the latch edge to the annulled
             // slot. When the exit is out of line, the transfer planner
@@ -2462,10 +2523,24 @@ void FunctionPlanner::plan_successor_delay_slots(const machine::Function& functi
             // without speculative side effects or physical-register
             // liveness assumptions; the fallthrough edge's PHI copies
             // follow the slot.
-            if (next == yes->target && !no_copies) {
-                plan_edge(source, no->target, false);
-            } else if (next == no->target && !yes_copies) {
-                plan_edge(source, yes->target, false);
+            const auto taken = next == yes->target ? no->target : yes->target;
+            const auto copied = next == yes->target ? no_copies : yes_copies;
+            if (copied) continue;
+            const auto arm = forwarded_operation(function, slots, taken);
+            // A cheap edge value saves one issue cycle in the slot,
+            // plus the transfer if its arm would otherwise jump. Loads
+            // and loop updates also have scheduling effects priced below.
+            unsigned saving = 0;
+            if (arm) {
+                const auto opcode = function.blocks[taken.value].instructions[arm->instruction].opcode;
+                if (opcode == Opcode::Constant || move_bridge(function, source.id, taken)) {
+                    saving = layout_successor(function, taken) == arm->target ? 1 : 2;
+                }
+            }
+            if (options_.optimize_for != OptimizationGoal::Speed || saving == 0 ||
+                likely_slot_gain(native::edge_probability(plan_.profile_edges,
+                    source.id.value, taken.value), saving) >= 0) {
+                plan_edge(source, taken, false);
             }
         } else if (!yes_copies && !no_copies && !plan_.live_in.empty()) {
             // Without branch-likely forms, an ordinary branch runs the
@@ -2562,8 +2637,7 @@ bool FunctionPlanner::fill_common_branch_slots(machine::Function& function,
         const auto rare = edge_probability(plan_.profile_edges, source, yes) <= 0.25 ? yes : no;
         const auto common = rare == yes ? no : yes;
         if (edge_probability(plan_.profile_edges, source, rare) > 0.25 ||
-            rare == common || rare == id || common == id ||
-            !slots.edges.contains(edge_key(id, rare))) continue;
+            rare == common || rare == id || common == id) continue;
 
         const auto& arm = function.blocks[rare.value];
         auto& join = function.blocks[common.value];
@@ -2742,7 +2816,8 @@ BlockTransfers FunctionPlanner::plan_function(
             else plan_.skipped_layout = slots.forwarded;
             index_layout(function);
         }
-        if (placement >= 2 || !place_jump_targets(function)) break;
+        if (placement >= 2 ||
+            (!place_guarded_join_slots(function, slots) && !place_jump_targets(function))) break;
     }
     plan_elided_returns(function, slots);
     settle_fallthrough_delays(function, slots);
