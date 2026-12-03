@@ -12319,6 +12319,7 @@ private:
         // those uncommon cases until both boundaries are explicit Machine IR
         // copies with their own temporary-storage requirements.
         std::vector<bool> unsafe(current_.virtual_registers.size());
+        const auto reads = allocated_value_reads(current_);
         for (const auto& block : current_.blocks) {
             for (const auto& instruction : block.instructions) {
                 if (instruction.kind == machine::InstructionKind::Call &&
@@ -12326,16 +12327,16 @@ private:
                                        instruction.call_signature)) {
                     return;
                 }
-                // Floating PHI copies can read a literal pool entry directly.
-                // The parallel-copy expander stages it if the destination spills.
+                // A single edge can load its literal into the PHI color. With
+                // other readers, retain the definition and its copy affinities.
                 const bool storage_boundary =
                     instruction.kind == machine::InstructionKind::Call ||
                     instruction.opcode == Opcode::Phi ||
                     instruction.opcode == Opcode::Vphi;
-                if (storage_boundary) {
+                if (storage_boundary || instruction.opcode == Opcode::Fphi) {
                     for (const auto& use : instruction.uses) {
                         if (use.kind == machine::RegisterKind::Virtual &&
-                            use.id < unsafe.size()) {
+                            use.id < unsafe.size() && (storage_boundary || reads[use.id] > 1)) {
                             unsafe[use.id] = true;
                         }
                     }
@@ -16075,7 +16076,7 @@ private:
                         : scheduling_bank(candidate.defs.front());
                     if (reusable_later && !reusable_now &&
                         !(bank && pressure[*bank] >= ordinary_bank_colors[*bank] &&
-                          next_pressure[*bank] <= pressure[*bank])) score -= 32;
+                          next_pressure[*bank] < pressure[*bank])) score -= 32;
                 }
                 if (prefer_early[index]) score += 64;
                 for (const auto& use : candidate.uses) {

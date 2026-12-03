@@ -99,3 +99,20 @@ string(SUBSTRING "${collision}" 0 ${end} frame)
 if(frame MATCHES "spill size (4|32) align [0-9]+ offset [^\n]*spill-for")
     message(FATAL_ERROR "index vectors or scalar literals occupy spill homes\n${frame}")
 endif()
+
+# Check the allocation under which the pressure loops are also executed.
+compile_body("${root}/test/backend/native/register_homes.x" scaled_rows rows
+             -O2 -g -ffp-contract=off -mno-avx -mabi=sysv_abi)
+string(REGEX MATCHALL "\tmovaps\t" row_copies "${rows}")
+list(LENGTH row_copies row_copy_count)
+if(row_copy_count GREATER 12)
+    message(FATAL_ERROR "multi-use PHI literals cost ${row_copy_count} SIMD copies\n${rows}")
+endif()
+
+compile_body("${root}/test/backend/machine/narrow_loads.x" compare_pressure comparison
+             -O2 -g -ffp-contract=off -mno-avx -mabi=sysv_abi)
+string(REGEX MATCHALL "[(]%r(sp|bp)[)]" frame_references "${comparison}")
+list(LENGTH frame_references reference_count)
+if(reference_count GREATER 20)
+    message(FATAL_ERROR "destructive schedule needs ${reference_count} frame operands\n${comparison}")
+endif()
