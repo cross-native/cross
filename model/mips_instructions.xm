@@ -16244,3 +16244,159 @@ instruction "dmodu.g" {
     reads = ["rs", "rt"];
     writes = ["rd"];
 }
+
+# MT Module for microMIPS32, Revision 1.12, chapter 5.
+
+instruction "micromips/dmt" {
+    architecture = "mips";
+    mnemonic = "dmt";
+    isa_mode = "micromips";
+    features = ["mt"];
+    operands = ["rt:gpr"];
+    encoding = "000000 rt:5 00000 0000010101 111100";
+    privileged = true;
+}
+
+instruction "micromips/dmt/discard" {
+    architecture = "mips";
+    mnemonic = "dmt";
+    isa_mode = "micromips";
+    features = ["mt"];
+    encoding = "000000 00000 00000 0000010101 111100";
+    privileged = true;
+}
+
+instruction "micromips/dvpe" {
+    architecture = "mips";
+    mnemonic = "dvpe";
+    isa_mode = "micromips";
+    features = ["mt"];
+    operands = ["rt:gpr"];
+    encoding = "000000 rt:5 00000 0001010101 111100";
+    privileged = true;
+}
+
+instruction "micromips/dvpe/discard" {
+    architecture = "mips";
+    mnemonic = "dvpe";
+    isa_mode = "micromips";
+    features = ["mt"];
+    encoding = "000000 00000 00000 0001010101 111100";
+    privileged = true;
+}
+
+instruction "micromips/emt" {
+    architecture = "mips";
+    mnemonic = "emt";
+    isa_mode = "micromips";
+    features = ["mt"];
+    operands = ["rt:gpr"];
+    encoding = "000000 rt:5 00000 0010010101 111100";
+    privileged = true;
+}
+
+instruction "micromips/emt/discard" {
+    architecture = "mips";
+    mnemonic = "emt";
+    isa_mode = "micromips";
+    features = ["mt"];
+    encoding = "000000 00000 00000 0010010101 111100";
+    privileged = true;
+}
+
+instruction "micromips/evpe" {
+    architecture = "mips";
+    mnemonic = "evpe";
+    isa_mode = "micromips";
+    features = ["mt"];
+    operands = ["rt:gpr"];
+    encoding = "000000 rt:5 00000 0011010101 111100";
+    privileged = true;
+}
+
+instruction "micromips/evpe/discard" {
+    architecture = "mips";
+    mnemonic = "evpe";
+    isa_mode = "micromips";
+    features = ["mt"];
+    encoding = "000000 00000 00000 0011010101 111100";
+    privileged = true;
+}
+
+instruction "micromips/fork" {
+    architecture = "mips";
+    mnemonic = "fork";
+    isa_mode = "micromips";
+    features = ["mt"];
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 00000 100111";
+}
+
+instruction "micromips/yield" {
+    architecture = "mips";
+    mnemonic = "yield";
+    isa_mode = "micromips";
+    features = ["mt"];
+    operands = ["rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 00 00100110 111100";
+}
+
+instruction "micromips/yield/discard" {
+    architecture = "mips";
+    mnemonic = "yield";
+    isa_mode = "micromips";
+    features = ["mt"];
+    operands = ["rt:gpr"];
+    encoding = "000000 rt:5 00000 00 00100110 111100";
+}
+
+instruction "micromips/mftr" {
+    architecture = "mips";
+    mnemonic = "mftr";
+    isa_mode = "micromips";
+    features = ["mt"];
+    operands = ["rs:gpr", "rt:cp0", "u:u1", "sel:u3", "h:u1"];
+    encoding = "000000 rt:5 rs:5 00000 u:1 h:1 00 sel:3 1110";
+    privileged = true;
+}
+
+instruction "micromips/mttr" {
+    architecture = "mips";
+    mnemonic = "mttr";
+    isa_mode = "micromips";
+    features = ["mt"];
+    operands = ["rt:gpr", "rs:cp0", "u:u1", "sel:u3", "h:u1"];
+    encoding = "000000 rt:5 rs:5 00000 u:1 h:1 00 sel:3 0110";
+    privileged = true;
+}
+
+# MCU ASE for microMIPS32, Revision 1.03, chapter 4.
+
+instruction "micromips/iret" {
+    architecture = "mips";
+    mnemonic = "iret";
+    isa_mode = "micromips";
+    features = ["mcu"];
+    encoding = "000000 00000000001101001101 111100";
+    control = "exit";
+    privileged = true;
+}
+
+instruction "micromips/aclr" {
+    architecture = "mips";
+    mnemonic = "aclr";
+    isa_mode = "micromips";
+    features = ["mcu"];
+    operands = ["bit:u3", "address:mem(gpr,s12)"];
+    encoding = "001000 00 bit:3 address.base:5 1011 address.offset:12";
+}
+
+instruction "micromips/aset" {
+    architecture = "mips";
+    mnemonic = "aset";
+    isa_mode = "micromips";
+    features = ["mcu"];
+    operands = ["bit:u3", "address:mem(gpr,s12)"];
+    encoding = "001000 00 bit:3 address.base:5 0011 address.offset:12";
+}
+

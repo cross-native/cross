@@ -24,7 +24,7 @@ def run(*args, reject=None):
     return result.stdout
 
 
-def text_words(obj):
+def text_words(obj, micro=False):
     data = obj.read_bytes()
     order = ">" if data[5] == 2 else "<"
     header = order + ("16xHHIIIIIHHHHHH" if data[4] == 1 else "16xHHIQQQIHHHHHH")
@@ -37,6 +37,9 @@ def text_words(obj):
     names = sections[strings][4]
     for name, _, _, _, offset, size, *_ in sections:
         if data[names + name:].startswith(b".text\0"):
+            if micro:
+                halfwords = struct.unpack_from(order + "H" * (size // 2), data, offset)
+                return tuple((hi << 16) | lo for hi, lo in zip(halfwords[::2], halfwords[1::2]))
             return struct.unpack_from(order + "I" * (size // 4), data, offset)
     raise AssertionError(f"missing .text in {obj}")
 
@@ -150,6 +153,27 @@ for (cpu, abi, optional), (program, expected) in cases.items():
             run(gnu, "-EL" if little else "-EB", "-64" if abi == "n64" else "-32",
                 f"-march={cpu}", *optional, source, "-o", oracle)
             assert text_words(oracle)[:len(expected)] == expected, label
+
+micro_cases = (
+    ("interaptiv", "-mmt", "dmt $2\nfork $2,$3,$4\nmftr $2,$3,1,0,0\nyield $2,$3\n",
+     (0x0040057C, 0x00831027, 0x0062040E, 0x006209BC)),
+    ("m14k", "-mmcu", "aclr 7,-2048($4)\naset 1,2047($3)\niret\n",
+     (0x20E4B800, 0x202337FF, 0x0000D37C)),
+)
+for cpu, option, program, expected in micro_cases:
+    source = out / f"{cpu}-micro.s"
+    source.write_text(".text\n.set noreorder\n.set micromips\n" + program)
+    for little in (False, True):
+        obj = out / f"{cpu}-micro-{little}.o"
+        run(assembler, *flags(cpu, "o32", little), source, "-o", obj)
+        assert text_words(obj, micro=True)[:len(expected)] == expected, (cpu, little)
+        if gnu:
+            oracle = out / f"{cpu}-micro-{little}.gnu.o"
+            run(gnu, "-EL" if little else "-EB", "-32", f"-march={cpu}",
+                option, source, "-o", oracle)
+            assert text_words(oracle, micro=True)[:len(expected)] == expected, (cpu, little)
+    run(assembler, *flags("24kc", "o32"), source, "-o", out / "micro-reject.o",
+        reject=r"dmt|aclr")
 
 llvm_mc = shutil.which("llvm-mc")
 if llvm_mc:

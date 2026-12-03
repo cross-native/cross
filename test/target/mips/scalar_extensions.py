@@ -123,6 +123,34 @@ global u32 test_entry() {
 """
 
 
+crc = """
+[[noinline, runtime_only]] global u32 crc(in u32 initial, in u32 datum) {
+    u32 r = initial;
+    $::_crc32b(r, datum);
+    return r;
+}
+global u32 test_entry() { return crc(0u32, 1u32) == 0x77073096u32 ? 0u32 : 1u32; }
+"""
+mt = """
+global u32 test_entry() {
+    u32 before;
+    u32 after;
+    $::_dmt(before);
+    $::_dmt(after);
+    return (after & (1u32 << 15u32)) == 0u32 ? 0u32 : 1u32;
+}
+"""
+atomic_runtime = atomic + """
+global u32 test_entry() {
+    add32(42u32);
+    add64(0x1122334455667788u64);
+    if (keep64(2u64) != 0x1122334455667788u64) return 1u32;
+    if (word != 42u32 || doubleword != 0x112233445566778au64) return 2u32;
+    return 0u32;
+}
+"""
+
+
 def compile(target, cpu, abi, path):
     flags = ("-target", target + "-unknown-elf", f"-mabi={abi}",
              f"-march={cpu}", "-O2", "-fno-eval-calls")
@@ -164,19 +192,23 @@ dsp_start = out / "dsp-start.s"
 dsp_start.write_text((tests / "support/mips_entry_start.s").read_text().replace(
     "lui $9,0x2000", "lui $9,0x2100"))  # Status.MX enables the DSP ASE.
 for endian, letter in (("big", "b"), ("little", "l")):
-    for cpu, qemu_cpu, name, code in (
-        ("octeon2", "Octeon68XX", "octeon", octeon),
-        ("vr5400", "VR5432", "multiply", multiply),
-        ("loongson3a", "Loongson-3A1000", "fields", fields),
+    for cpu, qemu_cpu, name, code, extra in (
+        ("octeon2", "Octeon68XX", "octeon", octeon, ""),
+        ("octeon2", "Octeon68XX", "atomic", atomic_runtime, "-fno-machine-combine"),
+        ("vr5400", "VR5432", "multiply", multiply, ""),
+        ("loongson3a", "Loongson-3A1000", "fields", fields, ""),
+        ("i6400", "I6400", "crc", crc, ""),
     ):
         run("cmake", f"-DCC={compiler}", f"-DSOURCE={source(name, code)}",
             f"-DSTARTUP={tests / 'support/mips_n64_entry_start.s'}",
             f"-DLINKER={tests / 'target/mips/bare-n64.ld'}", f"-DN64_ENDIAN={endian}",
-            f"-DN64_QEMU_CPU={qemu_cpu}", f"-DMIPS_SOFT_FLOAT={'ON' if name == 'octeon' else 'OFF'}",
-            f"-DEXTRA_FLAGS=-march={cpu} -fno-eval-calls",
-            f"-DOUTPUT={out / (cpu+'-'+endian)}", "-P", tests / "target/mips/n64_runtime.cmake")
+            f"-DN64_QEMU_CPU={qemu_cpu}", f"-DMIPS_SOFT_FLOAT={'ON' if cpu == 'octeon2' else 'OFF'}",
+            f"-DMIPS_RELEASE6={'ON' if cpu == 'i6400' else 'OFF'}",
+            f"-DEXTRA_FLAGS=-march={cpu} -fno-eval-calls {extra}",
+            f"-DOUTPUT={out / f'{cpu}-{name}-{endian}'}", "-P", tests / "target/mips/n64_runtime.cmake")
     for cpu, qemu_cpu, name, code, startup in (
         ("74kf", "74Kf", "dsp", dsp, dsp_start),
+        ("34kf", "34Kf", "mt", mt, tests / "support/mips_entry_start.s"),
         ("mips64r2", "MIPS64R2-generic", "fields", fields, tests / "support/mips_entry_start.s"),
     ):
         run("cmake", f"-DCC={compiler}", f"-DSOURCE={source(name, code)}",
