@@ -57,7 +57,7 @@ public:
     }
     void put(const mir::InterfaceRegisters& fn) { put(fn != nullptr); }
     void put(const UInt128& value) { fields(value.low, value.high); }
-    void put(const PrivateCallSummary& s) { fields(s.clobbers, s.kept_bits); }
+    void put(const PrivateCallSummary& s) { fields(s.clobbers, s.kept_bits, s.result_width); }
     void put(const hir::DefinedRecords& r) {
         // The shared record layout table determines the placement for this ID.
         put(r.element != nullptr);
@@ -310,7 +310,7 @@ void FitFunctionCache::store(Records& records, std::string_view key, std::string
 FunctionCache::FunctionCache(const hir::Module& hir, const Subtarget& target,
                              const CompilerOptions& options) : disk_(options), fit_(options.fit_function_cache) {
     Encoder out;
-    out.put(std::string_view("cross-native-v5"));
+    out.put(std::string_view("cross-native-v6"));
     out.fields(options.target, target.target().architecture, target.object_format(), target.abi(), target.cpu(), target.tune(), target.enabled_features(),
                options.cpu_facts, options.profile, options.fixed_registers, options.reserved_registers,
                options.file_prefix_maps, options.data_bases, options.floating_environment.traps,
@@ -462,6 +462,9 @@ std::optional<FunctionResult> FunctionCache::read(std::string_view key, hir::Fun
         const auto kept = in.number();
         if (!kept || *kept > UINT16_MAX) return {};
         summary.kept_bits = static_cast<std::uint16_t>(*kept);
+        const auto width = in.number();
+        if (!width || *width > 64) return {};
+        summary.result_width = static_cast<std::uint16_t>(*width);
     }
     const auto private_layout = in.number(), kept_count = in.number();
     if (!private_layout || *private_layout > 1 || !kept_count || *kept_count > 256) return {};

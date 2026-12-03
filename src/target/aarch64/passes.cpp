@@ -234,6 +234,14 @@ KnownBits known_result(const Instruction& instruction, const std::vector<KnownBi
         const auto mask = immediate(1) & (word ? 0xffffffffU : ~std::uint64_t{0});
         return unsigned_value(std::min(bit_width(mask), source(0).zero));
     }
+    case Opcode::Mul:
+        return unsigned_value(std::min(word ? 32U : 64U, source(0).zero + source(1).zero));
+    case Opcode::AddImmediate:
+        return unsigned_value(std::min(word ? 32U : 64U,
+            1U + std::max(source(0).zero, bit_width(immediate(1)))));
+    case Opcode::LslImmediate:
+        return unsigned_value(std::min(word ? 32U : 64U,
+            source(0).zero + static_cast<unsigned>(immediate(1))));
     case Opcode::LsrImmediate: {
         const auto amount = static_cast<unsigned>(immediate(1));
         const auto zero = std::min(source(0).zero, word ? 32U : 64U);
@@ -246,7 +254,8 @@ KnownBits known_result(const Instruction& instruction, const std::vector<KnownBi
 // Extensions and masks of values that already hold their result become
 // copies (-fmachine-combine): a load's zero or sign extension, a loop
 // index that w registers compute, and a masked field.
-bool eliminate_redundant_extensions(machine::Function& function) {
+bool eliminate_redundant_extensions(machine::Function& function, const ResultWidth& callee_width,
+                                    unsigned& result_width) {
     std::vector<KnownBits> known(function.virtual_registers.size());
     const auto integer = [&](const Register& value) {
         return virtual_register(value) &&
@@ -257,6 +266,22 @@ bool eliminate_redundant_extensions(machine::Function& function) {
                (instruction.kind == machine::InstructionKind::Target ||
                 instruction.kind == machine::InstructionKind::Copy);
     };
+    // A narrow ABI result need not clear its high bits. Only import the
+    // stronger fact from the immediately preceding, resolved private call.
+    std::unordered_map<unsigned, unsigned> captures;
+    for (const auto& block : function.blocks) {
+        for (std::size_t k = 1; k < block.instructions.size(); ++k) {
+            const auto& call = block.instructions[k - 1];
+            const auto& capture = block.instructions[k];
+            if (call.kind != machine::InstructionKind::Call || !call.direct_callee ||
+                call.defs.size() != 1 || !plain_copy(capture) || !integer(capture.defs.front()) ||
+                capture.uses.front() != call.defs.front() || call.defs.front() != gpr(0, call.defs.front().mode.bits))
+                continue;
+            const auto width = callee_width(*call.direct_callee);
+            if (width <= 16 && width <= capture.defs.front().mode.bits)
+                captures.emplace(capture.defs.front().id, width);
+        }
+    }
     // The values it computes start knowing everything and only lose what
     // their inputs lack, so a cycle of PHIs settles.
     for (const auto& block : function.blocks) {
@@ -270,6 +295,8 @@ bool eliminate_redundant_extensions(machine::Function& function) {
             for (const auto& instruction : block.instructions) {
                 if (!computed(instruction)) continue;
                 auto result = known_result(instruction, known);
+                if (const auto it = captures.find(instruction.defs.front().id); it != captures.end())
+                    result = {it->second, it->second + 1U};
                 if (instruction.defs.front().mode.bits < 32) {
                     result.sign = result.zero < instruction.defs.front().mode.bits ? result.zero + 1U : 64U;
                 }
@@ -281,9 +308,39 @@ bool eliminate_redundant_extensions(machine::Function& function) {
             }
         }
     }
+    // Publish only single-register narrow returns whose actual producer
+    // clears the upper bits on every return. A tail transfer can have a
+    // different producer, and a fixed ABI input can contain arbitrary bits.
+    unsigned widest = 0;
+    bool returns = false;
+    for (const auto& block : function.blocks) {
+        for (std::size_t k = 0; k < block.instructions.size(); ++k) {
+            const auto& ret = block.instructions[k];
+            if (ret.must_tail || ret.tail_transfer) widest = 64;
+            if (ret.kind != machine::InstructionKind::Return) continue;
+            returns = true;
+            if (!k || ret.uses.size() != 1 || ret.uses[0].mode.bits > 16 ||
+                ret.uses[0] != gpr(0, ret.uses[0].mode.bits)) { widest = 64; continue; }
+            const auto& copy = block.instructions[k - 1];
+            if (!plain_copy(copy) || copy.defs.front() != ret.uses[0] || !integer(copy.uses[0])) {
+                widest = 64;
+                continue;
+            }
+            widest = std::max(widest, known[copy.uses[0].id].zero);
+        }
+    }
+    result_width = returns && widest <= 16 ? widest : 64;
     bool changed = false;
     for (auto& block : function.blocks) {
         for (auto& instruction : block.instructions) {
+            if (instruction.kind == machine::InstructionKind::Target && instruction.opcode == Opcode::Sdiv &&
+                instruction.defs.size() == 1 && instruction.uses.size() == 2 &&
+                std::ranges::all_of(instruction.uses, [&](Register r) {
+                    return integer(r) && known[r.id].zero < (instruction.defs.front().mode.bits <= 32 ? 32U : 64U);
+                })) {
+                instruction.opcode = machine_opcode(Opcode::Udiv);
+                changed = true;
+            }
             if (instruction.kind != machine::InstructionKind::Target || instruction.defs.size() != 1 ||
                 instruction.uses.size() != 1 || !integer(instruction.uses.front()) ||
                 !integer(instruction.defs.front())) {
@@ -315,6 +372,25 @@ bool eliminate_redundant_extensions(machine::Function& function) {
             copy.defs = instruction.defs;
             copy.uses = instruction.uses;
             instruction = std::move(copy);
+            changed = true;
+        }
+    }
+    // An immediate mask can itself discard the extended bits. Rewrite the
+    // use after simplifying redundant masks, so the two proofs cannot
+    // remove both an extension and the mask that made it unnecessary.
+    std::vector<std::optional<std::pair<Register, unsigned>>> extensions(known.size());
+    for (const auto& block : function.blocks) for (const auto& i : block.instructions) {
+        if (i.opcode != Opcode::Uxth && i.opcode != Opcode::Uxtb &&
+            i.opcode != Opcode::Sxth && i.opcode != Opcode::Sxtb) continue;
+        if (i.defs.size() == 1 && integer(i.defs[0]) && i.uses.size() == 1 && integer(i.uses[0]))
+            extensions[i.defs[0].id] = {i.uses[0], i.opcode == Opcode::Uxth || i.opcode == Opcode::Sxth ? 16U : 8U};
+    }
+    for (auto& block : function.blocks) for (auto& i : block.instructions) {
+        if (i.opcode != Opcode::AndImmediate || i.uses.size() != 1 || !integer(i.uses[0])) continue;
+        const auto& e = extensions[i.uses[0].id];
+        if (e && bit_width(std::get<machine::ImmediateOperand>(i.operands[1]).value) <= e->second) {
+            i.uses[0] = e->first;
+            i.operands[0] = machine::RegisterOperand{e->first};
             changed = true;
         }
     }
@@ -1682,16 +1758,17 @@ constexpr native::MachinePassInfo pass_infos[] = {
 
 std::span<const native::MachinePassInfo> selected_passes() { return pass_infos; }
 
-void optimize_selected(machine::Function& function, const hir::Module& module,
+unsigned optimize_selected(machine::Function& function, const hir::Module& module,
                        const Subtarget& subtarget, const CompilerOptions& options,
                        std::pair<unsigned, unsigned> colors,
-                       const native::MachinePassObserver& observer) {
+                       const native::MachinePassObserver& observer, const ResultWidth& callee_width) {
+    unsigned result_width = 64;
     native::MachineFunctionPassManager passes;
     passes.add(pass_infos[0], [&](machine::Function& target) {
         return options.cprop_registers && propagate_copies(target);
     });
     passes.add(pass_infos[1], [&](machine::Function& target) {
-        if (!options.machine_combine || !eliminate_redundant_extensions(target)) return false;
+        if (!options.machine_combine || !eliminate_redundant_extensions(target, callee_width, result_width)) return false;
         // An extension that became a copy of its own width propagates.
         if (options.cprop_registers) (void)propagate_copies(target);
         return true;
@@ -1761,6 +1838,7 @@ void optimize_selected(machine::Function& function, const hir::Module& module,
         return options.machine_combine && fold_extended_registers(target);
     });
     (void)passes.run(function, observer);
+    return result_width;
 }
 
 // The base of a three-lane transfer can be advanced in place if its

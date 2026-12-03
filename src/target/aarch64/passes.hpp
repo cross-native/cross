@@ -5,6 +5,7 @@
 #include "backend/native/machine_pass.hpp"
 #include "middle/machine_ir.hpp"
 
+#include <functional>
 #include <span>
 #include <utility>
 
@@ -23,10 +24,12 @@ bool pack_floating_lanes(machine::Function& function, bool strict, unsigned colo
 // propagation, redundant expressions and loads, dead definitions, jump
 // tables, and loop constants, for which `colors` gives the allocatable
 // general and floating registers.
-void optimize_selected(machine::Function& function, const hir::Module& module,
-                       const Subtarget& subtarget, const CompilerOptions& options,
-                       std::pair<unsigned, unsigned> colors,
-                       const native::MachinePassObserver& observer);
+using ResultWidth = std::function<unsigned(hir::FunctionId)>;
+
+unsigned optimize_selected(machine::Function& function, const hir::Module& module,
+                           const Subtarget& subtarget, const CompilerOptions& options,
+                           std::pair<unsigned, unsigned> colors,
+                           const native::MachinePassObserver& observer, const ResultWidth& callee_width);
 
 // Control flow after PHI copies: blocks that only jump are bypassed, the
 // blocks are laid out, and loops that test at the top rotate.

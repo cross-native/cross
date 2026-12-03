@@ -504,13 +504,17 @@ private:
             auto& function = selected[position];
             const auto& entity = hir_module.function(function.function.source);
             const auto* abi = abi_model(entity.abi);
+            const auto callee_summary = [&](hir::FunctionId callee) -> const native::PrivateCallSummary* {
+                if (!summaries) return nullptr;
+                const auto found = positions.find(callee.value);
+                if (found == positions.end() || !work.precedes(found->second, position)) return nullptr;
+                const auto& fact = summary[found->second];
+                return fact ? &*fact : nullptr;
+            };
             if (summaries) {
-                narrow_call_clobbers(function.function, [&](hir::FunctionId callee)
-                    -> const std::vector<machine::PhysicalRegisterId>* {
-                    const auto found = positions.find(callee.value);
-                    if (found == positions.end() || !work.precedes(found->second, position)) return nullptr;
-                    const auto& written = summary[found->second];
-                    return written ? &written->clobbers : nullptr;
+                narrow_call_clobbers(function.function, [&](hir::FunctionId callee) {
+                    const auto* fact = callee_summary(callee);
+                    return fact ? &fact->clobbers : nullptr;
                 });
             }
             auto file = allocation_register_file(subtarget, options, *abi);
@@ -520,8 +524,11 @@ private:
                     file.classes[index].order.begin(), file.classes[index].order.end(),
                     [&](const auto& candidate) { return !file.reserved.contains(candidate.first); }));
             };
-            optimize_selected(function.function, hir_module, subtarget, options,
-                              {colors(0), colors(1)}, local_printer);
+            const auto result_width = optimize_selected(function.function, hir_module, subtarget, options,
+                {colors(0), colors(1)}, local_printer, [&](hir::FunctionId callee) {
+                    const auto* fact = callee_summary(callee);
+                    return fact ? fact->result_width : 64U;
+                });
             native::AllocationPolicy policy;
             policy.enabled = options.register_allocation || entity.naked;
             policy.track_fixed_operands = entity.naked;
@@ -701,7 +708,8 @@ private:
             }
             interface.private_layout = !entity.dynamic_unread.empty() || returns_cells(entity);
             if (summaries && summarized(entity, options.position_independent)) {
-                auto& written = summary[position].emplace(native::PrivateCallSummary{written_registers(function.function, file, own), 0}).clobbers;
+                auto& written = summary[position].emplace(native::PrivateCallSummary{
+                    written_registers(function.function, file, own), 0, static_cast<std::uint16_t>(result_width)}).clobbers;
                 // A returned cell's register changes even where no copy-out
                 // assigns the cell.
                 for (const auto& name : entity.dynamic_outputs) {
