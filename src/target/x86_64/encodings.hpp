@@ -4,7 +4,6 @@
 
 #include <array>
 #include <cstdint>
-#include <span>
 #include <string_view>
 
 namespace cross::x86_64::encoding {
@@ -87,8 +86,6 @@ inline constexpr std::uint32_t element32 = 1U << 16;     // EVEX scalar or tuple
 inline constexpr std::uint32_t element64 = 1U << 17;     // EVEX scalar or tuple element of 64 bits
 inline constexpr std::uint32_t lock_ok = 1U << 18;       // the form accepts a lock prefix
 inline constexpr std::uint32_t rev_only = 1U << 19;      // only the 2-byte VEX choice selects it
-inline constexpr std::uint32_t relaxable = 1U << 20;     // a short branch with a long form
-inline constexpr std::uint32_t vsib = 1U << 21;          // memory operand uses a vector index
 inline constexpr std::uint32_t operand32 = 1U << 22;    // 0x66 in 16-bit mode
 inline constexpr std::uint32_t legacy_mode = 1U << 23;  // only outside long mode
 inline constexpr std::uint32_t long_mode = 1U << 24;
@@ -119,24 +116,25 @@ struct Form {
     Layout layout{Layout::None};
     std::uint32_t flags{};
     Tuple tuple{Tuple::None};
-    bool declarative{};
+    bool gas_fixups{};
+    bool prefix_padding{};
+    bool unmasked_zero{};
+    bool positioned_rounding{};
+    bool exclude_eax_pair{};
+    bool no_rex2{};
+    // One byte, or 0F followed by the low byte, for the near branch.
+    std::uint16_t near_opcode{};
     bool vector_suffix{};
     bool att_default32{};
     Apx apx{Apx::None};
     bool apx_nf{};
     std::uint8_t condition{};
-    std::string_view apx_requires;
+    std::string_view required_feature;
     [[nodiscard]] unsigned operand_count() const {
         unsigned count = 0;
         while (count < operands.size() && operands[count] != Kind::None) ++count;
         return count;
     }
 };
-
-// Every form of the mnemonic, in matching priority order.
-[[nodiscard]] std::span<const Form> forms(std::string_view mnemonic);
-
-// Condition-code suffixes and their numbers (o = 0 ... g = 15).
-[[nodiscard]] int condition_code(std::string_view suffix);
 
 } // namespace cross::x86_64::encoding

@@ -292,6 +292,8 @@ struct ModelInstruction {
     // The lines of the entry's properties, for checks of the whole table.
     std::vector<std::pair<std::string, unsigned>> property_lines;
 
+    [[nodiscard]] bool assembler_family() const { return x86 && !x86->alternatives.empty(); }
+
     // "file:line" of `property`, or of the entry.
     [[nodiscard]] std::string position(std::string_view property = {}) const;
     // The entry that an alias re-spells, or the entry itself.
@@ -305,6 +307,16 @@ struct InstructionTable {
     std::vector<ModelInstruction> entries;
     // The forms of each mnemonic, in table order.
     std::unordered_map<std::string_view, std::vector<std::size_t>> forms;
+    struct X86Form {
+        const x86_64::encoding::Form* encoding;
+        const ModelInstruction* source;
+    };
+    std::unordered_map<std::string_view, std::vector<X86Form>> x86_encodings;
+    [[nodiscard]] std::span<const X86Form> x86_forms(std::string_view mnemonic) const {
+        const auto found = x86_encodings.find(mnemonic);
+        if (found == x86_encodings.end()) return {};
+        return found->second;
+    }
     // The target's instruction costs, registry forms, and their costs.
     std::vector<InstructionCostEntry> costs;
     std::vector<InstructionCostId> cost_listing;
@@ -378,6 +390,8 @@ struct ResolvedCpu {
 struct ShippedModelSource {
     std::string_view name;
     std::span<const std::string_view> text;
+    // Set for a file containing only this architecture's instruction entries.
+    std::string_view instruction_architecture{};
 };
 
 std::span<const ShippedModelSource> shipped_model_sources();

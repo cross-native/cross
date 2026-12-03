@@ -22,6 +22,19 @@ function(reject expected)
 endfunction()
 
 file(WRITE "${model}" [=[
+instruction "extra.branch.encodings" {
+    architecture = "x86-64";
+    forms = ["loopagain rel8 : legacy one 75 d near=0f85"];
+}
+
+instruction "loopagain.interface" {
+    architecture = "x86-64";
+    mnemonic = "loopagain";
+    operands = ["to:rel8"];
+    encoding = "forms";
+    builtin = false;
+}
+
 instruction "swapword" {
     architecture = "x86-64";
     operands = ["dst:gpr64"];
@@ -84,6 +97,9 @@ instruction "rdpru" {
 set(source "${OUTPUT}/extra.s")
 file(WRITE "${source}" [=[
 .text
+loopagain 1f
+.fill 130,1,0x90
+1: loopagain 1b
 swapword %r9
 extraswap %rax
 loadword 32(%r12,%r10,4), %r11
@@ -97,6 +113,9 @@ swapword r11
 set(reference "${OUTPUT}/reference.s")
 file(WRITE "${reference}" [=[
 .text
+jne 1f
+.fill 130,1,0x90
+1: jne 1b
 bswapq %r9
 bswapq %rax
 movq 32(%r12,%r10,4), %r11
@@ -172,10 +191,11 @@ instruction "broken" {
 ]=])
 reject("invalid[.]xm:4: error: too few operands" "${CC}" ${target} "--model=${invalid}" --print-instructions)
 file(WRITE "${invalid}" [=[
-instruction "bswapq" {
+instruction "alternate.swap" {
+    mnemonic = "bswapq";
     architecture = "x86-64";
     operands = ["dst:gpr64"];
-    encoding = "legacy one 90 none";
+    encoding = "legacy 0f c8 o";
 }
 ]=])
 reject("already has shipped encodings" "${CC}" ${target} "--model=${invalid}" --print-instructions)
@@ -188,3 +208,12 @@ instruction "intelonly" {
 }
 ]=])
 reject("unavailable in 64-bit AT&T assembly" "${CC}" ${target} "--model=${invalid}" --print-instructions)
+
+
+file(WRITE "${invalid}" [=[
+instruction "extra.family" {
+    architecture = "x86-64";
+    forms = ["bswapq gpr64 : legacy 0f c8 o w"];
+}
+]=])
+reject("already has shipped encodings" "${AS}" ${target} "--model=${invalid}" "${source}" -o "${OUTPUT}/bad.o")

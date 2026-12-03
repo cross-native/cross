@@ -55,6 +55,7 @@ encodings:
 	vaddps %zmm1, %zmm3, %zmm2
 	vaddps (%rax){1to16}, %zmm4, %zmm3 {%k1} {z}
 	vaddps {rn-sae}, %zmm5, %zmm4, %zmm3 {%k1} {z}
+	vmovq %xmm10, %xmm1
 	vmovdqu64 64(%rsp), %zmm0
 	vpbroadcastd %eax, %zmm0 {%k1} {z}
 	vextractf32x4 $3, %zmm0, %xmm2

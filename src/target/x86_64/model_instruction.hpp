@@ -13,9 +13,14 @@ struct ModelOperandForm {
     std::optional<InstructionOperandRole> memory_role;
 };
 
-// A reference to the assembler's shipped forms, or one form in the
-// assembler's own representation, with the built-in's printing rules.
+struct NamedEncoding {
+    std::string mnemonic;
+    encoding::Form form;
+};
+
+// Built-in signature, individual encoding, or ordered assembler alternatives.
 struct ModelInstructionForm {
+    std::vector<NamedEncoding> alternatives;
     std::vector<ModelOperandForm> operands;
     std::optional<encoding::Form> encoding;
     std::vector<std::string> requires_features;
@@ -34,7 +39,12 @@ std::optional<ModelOperandForm> model_operand(const TargetInfo& target, std::str
 
 // Fills the opcode and field layout of a declarative form. The caller
 // supplies the mnemonic and the operands, in destination-first order.
-std::optional<std::string> model_encoding(std::string_view text, encoding::Form& form);
-bool has_assembler_mnemonic(std::string_view mnemonic);
+std::optional<std::string> model_encoding(const TargetInfo& target, std::string_view text,
+                                          encoding::Form& form);
+std::optional<std::string> model_alternative(const TargetInfo& target, std::string_view row,
+                                             const encoding::Form& defaults, NamedEncoding& result);
+std::optional<std::string> model_encoding_defaults(std::string_view text, encoding::Form& defaults);
+bool assembler_alias(std::string_view mnemonic);
+unsigned mnemonic_suffix(char last);
 
 } // namespace cross::x86_64

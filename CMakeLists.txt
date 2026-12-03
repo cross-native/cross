@@ -140,6 +140,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
              "${CMAKE_CURRENT_SOURCE_DIR}/model/aarch64.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/aarch64_instructions.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/x86_64.xm"
+             "${CMAKE_CURRENT_SOURCE_DIR}/model/x86_64_encodings.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/x86_64_instructions.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/mips.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/mips_instructions.xm"
@@ -163,6 +164,7 @@ cross_model_text(CROSS_AARCH64_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/aarch64.
 cross_model_text(CROSS_AARCH64_INSTRUCTIONS_MODEL
                  "${CMAKE_CURRENT_SOURCE_DIR}/model/aarch64_instructions.xm")
 cross_model_text(CROSS_X86_64_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/x86_64.xm")
+cross_model_text(CROSS_X86_64_ENCODINGS_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/x86_64_encodings.xm")
 cross_model_text(CROSS_X86_64_INSTRUCTIONS_MODEL
                  "${CMAKE_CURRENT_SOURCE_DIR}/model/x86_64_instructions.xm")
 cross_model_text(CROSS_MIPS_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/mips.xm")
@@ -199,12 +201,10 @@ add_library(cross_targets
     src/target/mips/target.cpp
     src/target/operand_encoders.cpp
     src/target/x86_64/assembler.cpp
-    src/target/x86_64/encodings.cpp
     src/target/x86_64/linker.cpp
     src/target/x86_64/manual_endpoint.cpp
     src/target/x86_64/model_instruction.cpp
     src/target/x86_64/target.cpp
-    src/target/x86_64/vector_encodings.cpp
 )
 target_link_libraries(cross_targets PUBLIC cross_common cross_assembler cross_linker)
 cross_component(cross_targets)

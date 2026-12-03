@@ -217,6 +217,7 @@ struct IndexedModel {
     std::string text;
     std::string origin;
     std::vector<ModelEntrySource> entries;
+    const ShippedModelSource* instruction_catalog{};
 };
 
 // Read declaration boundaries and architecture/name metadata. Full parsing
@@ -4828,8 +4829,12 @@ bool configure_models(CompilerOptions& options, Diagnostics& diagnostics) {
     for (const auto& shipped : shipped_model_sources()) {
         IndexedModel source;
         source.origin = shipped.name;
-        for (const auto piece : shipped.text) source.text += piece;
-        source.entries = index_model(source.text);
+        if (shipped.instruction_architecture.empty()) {
+            for (const auto piece : shipped.text) source.text += piece;
+            source.entries = index_model(source.text);
+        } else {
+            source.instruction_catalog = &shipped;
+        }
         sources.push_back(std::move(source));
     }
     for (const auto& path : options.model_paths) {
@@ -4897,6 +4902,16 @@ bool configure_models(CompilerOptions& options, Diagnostics& diagnostics) {
         all ? std::nullopt : std::optional<std::string_view>(
                                 requested_target ? requested_target->architecture : std::string_view{});
     for (const auto& source : sources) {
+        // CPU and ABI names can be referenced across targets. An instruction
+        // catalog is needed only after the profile has selected its architecture.
+        if (const auto* catalog = source.instruction_catalog) {
+            if (!architecture || catalog->instruction_architecture == *architecture) {
+                std::string text;
+                for (const auto piece : catalog->text) text += piece;
+                if (!registry.load_text(text, source.origin, diagnostics)) return false;
+            }
+            continue;
+        }
         std::vector<ModelEntrySource> selected;
         for (const auto& entry : source.entries) {
             if (entry.domain == "profile") continue;

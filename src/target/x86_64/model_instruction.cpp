@@ -1,11 +1,11 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/x86_64/model_instruction.hpp"
+#include "target/subtarget.hpp"
 
 #include <algorithm>
 #include <bit>
 #include <charconv>
-#include <sstream>
 
 namespace cross::x86_64 {
 namespace {
@@ -48,6 +48,7 @@ constexpr std::pair<std::string_view, Kind> kinds[] = {
     {"r32m16", Kind::R32m16}, {"vsibz", Kind::VsibZ}, {"ym64", Kind::Ym64}, {"ym128", Kind::Ym128},
     {"zm128", Kind::Zm128}, {"zm256", Kind::Zm256},
     {"es", Kind::Es}, {"cs", Kind::Cs}, {"ss", Kind::Ss},
+    {"source-index", Kind::SourceIndex}, {"dest-index", Kind::DestIndex},
     {"ds", Kind::Ds}, {"fs", Kind::Fs}, {"gs", Kind::Gs},
 };
 
@@ -69,7 +70,51 @@ bool immediate_kind(Kind k) {
     return (k >= Kind::I8 && k <= Kind::One) || k == Kind::Three;
 }
 
+std::string_view word(std::string_view& text) {
+    const auto space = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; };
+    while (!text.empty() && space(text.front())) text.remove_prefix(1);
+    std::size_t length = 0;
+    while (length < text.size() && !space(text[length])) ++length;
+    const auto token = text.substr(0, length);
+    text.remove_prefix(length);
+    return token;
+}
+
+bool encoding_default(std::string_view key, encoding::Form& form) {
+    if (key == "gas-fixups" && !form.gas_fixups) form.gas_fixups = true;
+    else if (key == "prefix-padding" && !form.prefix_padding) form.prefix_padding = true;
+    else return false;
+    return true;
+}
+
 } // namespace
+
+std::optional<std::string> model_encoding_defaults(std::string_view text, encoding::Form& form) {
+    for (auto key = word(text); !key.empty(); key = word(text)) {
+        if (!encoding_default(key, form)) return "unknown or repeated default '" + std::string(key) + "'";
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string> model_alternative(const TargetInfo& target, std::string_view row,
+                                             const encoding::Form& defaults, NamedEncoding& result) {
+    const auto colon = row.find(':');
+    if (colon == row.npos) return "expected 'mnemonic operands : encoding'";
+    auto operands = row.substr(0, colon);
+    result.mnemonic = word(operands);
+    if (result.mnemonic.empty() ||
+        result.mnemonic.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789._") != std::string::npos)
+        return "invalid x86 mnemonic '" + result.mnemonic + "'";
+    result.form = defaults;
+    unsigned count = 0;
+    for (auto type = word(operands); !type.empty(); type = word(operands)) {
+        const auto kind = named(type, kinds);
+        if (!kind) return "unknown x86 assembler operand '" + std::string(type) + "'";
+        if (count == result.form.operands.size()) return "too many x86 assembler operands";
+        result.form.operands[count++] = *kind;
+    }
+    return model_encoding(target, row.substr(colon + 1), result.form);
+}
 
 std::optional<ModelOperandForm> model_operand(const TargetInfo& target, std::string_view type) {
     ModelOperandForm result;
@@ -212,17 +257,19 @@ std::optional<ModelOperandForm> model_operand(const TargetInfo& target, std::str
     return result;
 }
 
-std::optional<std::string> model_encoding(std::string_view text, encoding::Form& form) {
+std::optional<std::string> model_encoding(const TargetInfo& target, std::string_view text,
+                                          encoding::Form& form) {
     using namespace encoding;
     constexpr std::pair<std::string_view, Space> spaces[] = {
         {"legacy", Space::Legacy}, {"vex", Space::Vex}, {"evex", Space::Evex}};
     constexpr std::pair<std::string_view, Map> maps[] = {
         {"one", Map::One}, {"0f", Map::M0F}, {"0f38", Map::M0F38}, {"0f3a", Map::M0F3A},
-        {"5", Map::M5}, {"6", Map::M6}};
+        {"4", Map::M4}, {"5", Map::M5}, {"6", Map::M6}};
     constexpr std::pair<std::string_view, Layout> layouts[] = {
         {"none", Layout::None}, {"o", Layout::O}, {"m", Layout::M}, {"rm", Layout::RM},
         {"mr", Layout::MR}, {"rvm", Layout::RVM}, {"rmv", Layout::RMV}, {"vm", Layout::VM},
-        {"mvr", Layout::MVR}, {"rvmr", Layout::RVMR}, {"a", Layout::A}, {"d", Layout::D}};
+        {"mvr", Layout::MVR}, {"rvmr", Layout::RVMR}, {"a", Layout::A}, {"d", Layout::D},
+        {"vrm", Layout::VRM}, {"vmr", Layout::VMR}};
     constexpr std::pair<std::string_view, Prefix> prefixes[] = {
         {"66", Prefix::P66}, {"f3", Prefix::PF3}, {"f2", Prefix::PF2}};
     constexpr std::pair<std::string_view, Tuple> tuples[] = {
@@ -241,12 +288,15 @@ std::optional<std::string> model_encoding(std::string_view text, encoding::Form&
         {"lock", flag::lock_ok}, {"legacy-mode", flag::legacy_mode},
         {"long-mode", flag::long_mode}, {"address-count", flag::address_count},
         {"att-only", flag::att_only}, {"intel-only", flag::intel_only},
+        {"commute", flag::commute}, {"reverse", flag::reverse}, {"reverse-only", flag::rev_only},
+        {"default-size", flag::default_size}, {"long-default32", flag::long_default32},
         {"mask-required", flag::mask_required}, {"distinct-vsib", flag::distinct_vsib},
     };
 
-    std::istringstream stream{std::string(text)};
-    std::string space_text, map_text, opcode_text, layout_text;
-    stream >> space_text >> map_text >> opcode_text >> layout_text;
+    const auto space_text = word(text);
+    const auto map_text = word(text);
+    const auto opcode_text = word(text);
+    const auto layout_text = word(text);
     const auto space = named(space_text, spaces);
     const auto map = named(map_text, maps);
     const auto opcode = number(opcode_text, 16);
@@ -257,11 +307,45 @@ std::optional<std::string> model_encoding(std::string_view text, encoding::Form&
     form.map = *map;
     form.opcode = static_cast<std::uint8_t>(*opcode);
     form.layout = *layout;
-    form.declarative = true;
-    for (std::string word; stream >> word;) {
-        const std::string_view item(word);
-        if (const auto bit = named(word, flags); bit && !(form.flags & *bit)) {
+    bool has_condition = false;
+    for (auto item = word(text); !item.empty(); item = word(text)) {
+        if (const auto bit = named(item, flags); bit && !(form.flags & *bit)) {
             form.flags |= *bit;
+        } else if (encoding_default(item, form)) {
+            continue;
+        } else if (item == "no-rex2" && !form.no_rex2) {
+            form.no_rex2 = true;
+        } else if (item == "unmasked-zero" && !form.unmasked_zero) {
+            form.unmasked_zero = true;
+        } else if (item == "positioned-rounding" && !form.positioned_rounding) {
+            form.positioned_rounding = true;
+        } else if (item == "exclude-eax-pair" && !form.exclude_eax_pair) {
+            form.exclude_eax_pair = true;
+        } else if (item.starts_with("near=") && !form.near_opcode) {
+            const auto bytes = item.substr(5);
+            const auto near = number(bytes, 16);
+            if (!near || !*near || (bytes.size() != 2 && !(bytes.size() == 4 && bytes.starts_with("0f"))))
+                return "near needs a one-byte or 0f-map opcode";
+            form.near_opcode = static_cast<std::uint16_t>(*near);
+        } else if (item.starts_with("apx=") && form.apx == Apx::None) {
+            constexpr std::pair<std::string_view, Apx> promotions[] = {
+                {"rex2", Apx::Rex2}, {"promoted", Apx::Promoted}, {"ndd", Apx::Ndd},
+                {"conditional", Apx::Conditional}, {"push2", Apx::Push2}, {"pop2", Apx::Pop2}};
+            const auto promotion = named(item.substr(4), promotions);
+            if (!promotion) return "unknown APX encoding";
+            form.apx = *promotion;
+        } else if (item.starts_with("cc=") && !has_condition) {
+            const auto cc = number(item.substr(3));
+            if (!cc || *cc > 15) return "cc must be from 0 through 15";
+            form.condition = static_cast<std::uint8_t>(*cc);
+            has_condition = true;
+        } else if (item == "nf" && !form.apx_nf) {
+            form.apx_nf = true;
+        } else if (item.starts_with("requires=") && form.required_feature.empty()) {
+            const auto features = std::span(target.subtargets->features);
+            const auto found = std::ranges::find(features, item.substr(9), &SubtargetFeature::name);
+            if (found == features.end()) return "unknown x86 feature '" + std::string(item.substr(9)) + "'";
+            form.required_feature = found->name;
         } else if (item == "vector-suffix" && !form.vector_suffix) {
             form.vector_suffix = true;
         } else if (item == "att-default32" && !form.att_default32) {
@@ -272,7 +356,7 @@ std::optional<std::string> model_encoding(std::string_view text, encoding::Form&
             form.prefix = *prefix;
         } else if (item.starts_with("tuple=") && form.tuple == Tuple::None) {
             const auto tuple = named(item.substr(6), tuples);
-            if (!tuple) return "unknown EVEX tuple '" + word + "'";
+            if (!tuple) return "unknown EVEX tuple '" + std::string(item) + "'";
             form.tuple = *tuple;
         } else if (item.starts_with("size=") && !form.size) {
             const auto size = number(item.substr(5));
@@ -289,11 +373,27 @@ std::optional<std::string> model_encoding(std::string_view text, encoding::Form&
             form.digit = static_cast<std::int16_t>(*digit);
             form.flags |= flag::fixed_modrm;
         } else {
-            return "unknown or repeated encoding option '" + word + "'";
+            return "unknown or repeated encoding option '" + std::string(item) + "'";
         }
     }
 
     const auto has = [&](std::uint32_t bits) { return (form.flags & bits) != 0; };
+    if ((form.near_opcode && (*layout != Layout::D || form.operands[0] != Kind::Rel8)) ||
+        (form.apx != Apx::None && (!has(flag::long_mode) ||
+            (*space != (form.apx == Apx::Rex2 ? Space::Legacy : Space::Evex)))) ||
+        ((form.apx == Apx::Push2 || form.apx == Apx::Pop2) &&
+         (*layout != Layout::VM || form.operand_count() != 2 ||
+          form.operands[0] != Kind::R64 || form.operands[1] != Kind::R64)) ||
+        (form.apx == Apx::Ndd && *layout != Layout::VM && *layout != Layout::VMR && *layout != Layout::VRM) ||
+        ((form.apx == Apx::Conditional) != has_condition) ||
+        (form.apx_nf && form.apx != Apx::Promoted && form.apx != Apx::Ndd) ||
+        (*map == Map::M4 && form.apx == Apx::None) ||
+        (form.unmasked_zero && !has(flag::zero)) ||
+        (form.positioned_rounding && !has(flag::sae | flag::rounding)) ||
+        (form.exclude_eax_pair && (*layout != Layout::O || form.size != 32)) ||
+        (has(flag::reverse) && *layout != Layout::RM && *layout != Layout::RVM) ||
+        (has(flag::commute | flag::reverse | flag::rev_only) && *space != Space::Vex))
+        return "incompatible x86 encoding options";
     const auto evex_flags = flag::l512 | flag::mask | flag::zero | flag::broadcast16 |
         flag::broadcast32 | flag::broadcast64 | flag::rounding | flag::sae |
         flag::element8 | flag::element16 | flag::element32 | flag::element64 |
@@ -305,8 +405,7 @@ std::optional<std::string> model_encoding(std::string_view text, encoding::Form&
         (has(flag::mask_required) && !has(flag::mask)) ||
         (*space == Space::Legacy && has(flag::l256)) ||
         (has(flag::l256) && has(flag::l512)) || (has(flag::zero) && !has(flag::mask)) ||
-        (has(flag::legacy_mode) &&
-         (has(flag::long_mode) || (*space == Space::Legacy && has(flag::w)))) ||
+        (has(flag::legacy_mode) && has(flag::long_mode)) ||
         (has(flag::att_only) && has(flag::intel_only)) ||
         std::popcount(form.flags & (flag::broadcast16 | flag::broadcast32 | flag::broadcast64)) > 1 ||
         std::popcount(form.flags & (flag::element8 | flag::element16 |
@@ -316,7 +415,7 @@ std::optional<std::string> model_encoding(std::string_view text, encoding::Form&
     const auto count = form.operand_count();
     // Fields in the encoder's operand layouts, in model operand order.
     constexpr std::string_view fields[] = {"", "o", "m", "rm", "mr", "rvm", "rmv",
-                                            "vm", "mvr", "rvmi", "aa", "d"};
+                                            "vm", "mvr", "rvmi", "aa", "d", "vrm", "vmr"};
     const bool opcode_accumulator_first = *layout == Layout::O && count == 2 &&
         (form.operands[0] == Kind::Ax || form.operands[0] == Kind::Eax || form.operands[0] == Kind::Rax);
     const auto roles = opcode_accumulator_first ? "ao" : fields[static_cast<unsigned>(*layout)];
@@ -331,8 +430,8 @@ std::optional<std::string> model_encoding(std::string_view text, encoding::Form&
     if (*layout == Layout::RVMR && *space != Space::Vex)
         return "the trailing register field requires VEX";
     if (*layout == Layout::D && (*space != Space::Legacy || *map != Map::One || count != 1 ||
-        form.prefix != Prefix::None || has(flag::w | flag::operand16 | flag::operand32 | flag::fixed_modrm) ||
-        (form.operands[0] == Kind::Rel32 && form.size != 0 && form.size != 16 && form.size != 32)))
+        form.prefix != Prefix::None || has(flag::w | flag::fixed_modrm) ||
+        (form.operands[0] == Kind::Rel32 && form.size == 8)))
         return "a relative branch needs one operand and a one-byte legacy opcode";
     if (*layout == Layout::A && (*space != Space::Legacy || count != 2 ||
         ((form.operands[0] == Kind::Moffs) == (form.operands[1] == Kind::Moffs))))
@@ -361,7 +460,9 @@ std::optional<std::string> model_encoding(std::string_view text, encoding::Form&
         case 'a': fits = kind == Kind::Moffs || acc; break;
         case 'd': fits = kind == Kind::Rel8 || kind == Kind::Rel32; break;
         default:
-            fits = immediate_kind(kind) || (*layout == Layout::O && i == 1 && acc) ||
+            // Fixed operands can be explicit in the syntax without occupying a field.
+            fits = (kind >= Kind::Al && kind <= Kind::Xmm0) ||
+                   (kind >= Kind::Es && kind <= Kind::DestIndex) || immediate_kind(kind) || (*layout == Layout::O && i == 1 && acc) ||
                    (has(flag::fixed_modrm) && (kind == Kind::St || kind == Kind::St0));
             break;
         }

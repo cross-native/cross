@@ -40,9 +40,8 @@ The shipped models are built into `cc`, `cpp`, and `as`, so no data files need t
 installed. Their readable sources are `model/common.xm` (the optimization
 presets), `model/x86_64.xm`, `model/mips.xm`,
 `model/mips_instructions.xm` (the MIPS instruction table), `model/aarch64.xm`,
-`model/aarch64_instructions.xm`, and `model/x86_64_instructions.xm`. These
-options
-load more files:
+`model/aarch64_instructions.xm`, `model/x86_64_instructions.xm`, and
+`model/x86_64_encodings.xm`. The following options load more files.
 
 ```text
 --model=FILE          load one model file
@@ -1307,7 +1306,7 @@ an architecture form its instruction table, which the assembler, the
 built-ins, `cpu` entries, `cc --print-instructions`, and `cc --print-costs`
 share. The shipped MIPS, AArch64, and x86-64 tables are
 `model/mips_instructions.xm`, `model/aarch64_instructions.xm`, and
-`model/x86_64_instructions.xm`.
+`model/x86_64_instructions.xm` with `model/x86_64_encodings.xm`.
 
 ```text
 instruction "addu" {
@@ -1554,18 +1553,42 @@ lvalue. A memory-only type can end in `@in`, `@out`, or `@inout` to
 give the built-in operand a role independently of the instruction's
 implicit memory effects.
 
-The shipped x86-64 assembler form tables supply encodings for
-`encoding = "native"` entries. Their operand declarations describe
-the built-in interface. These entries also accept `reg64`, `reg128`,
-`reg256`, and `reg512` for registers of the given width regardless of
-class, `s16` for a signed 16-bit immediate, and `REGISTER-TYPE+IMMEDIATE-TYPE`
-for a built-in operand that admits either a register or an immediate.
-A native `patch64(TYPE,...)` operand is a 64-bit immediate field that
-also admits a patch value of the listed 64-bit source types.
-A user entry can use `native` to expose a built-in for a shipped assembler
-mnemonic. User entries can add forms under new built-in names. The compiler
-selects its own shipped instructions and built-ins. A backend cost key can
-use `native` with `builtin = false` and no operands.
+An entry with `encoding = "forms"` uses the encodings for its assembly
+mnemonic in the instruction table. Its named operands describe the
+built-in interface and may span several assembler alternatives. The
+spelling `"native"` is a synonym. These entries also accept `reg64`,
+`reg128`, `reg256`, and `reg512` for registers of the given width in
+any class, `s16` for a signed 16-bit immediate, and
+`REGISTER-TYPE+IMMEDIATE-TYPE` for a register or immediate.
+`patch64(TYPE,...)` admits a patch value of the listed 64-bit source types.
+A selected cost key may use `"forms"` with `builtin = false` and no operands.
+
+An assembler-only family uses a `forms` list. Each row gives the
+mnemonic, its operand types in Intel order, a colon, and the same encoding
+as an individual entry. A zero-operand row starts with the mnemonic and colon. Fixed operands such as `cl`, `dx`, and the accumulator can be
+explicit in the syntax while occupying no encoding field. The memory
+types `source-index` and `dest-index` specify the implicit string
+source and destination addresses at the current address size.
+
+```text
+instruction "example.branches" {
+    architecture = "x86-64";
+    forms = [
+        "jumpzero rel8 : legacy one 74 d near=0f84",
+        "jumpnonzero rel8 : legacy one 75 d near=0f85"
+    ];
+}
+```
+
+The assembler tries the exact spelling and then applicable size suffixes.
+Encodings of a spelling have declaration and list order. Among eligible
+forms matching the inferred size, the first has priority. A VEX form
+may specify a shorter register encoding as described below. Family
+rows contribute only to assembler lookup. A separate signature can
+expose a built-in and costs for the same mnemonic. The instruction and
+cost listings describe those interfaces. User models may define new
+mnemonics and built-ins. Shipped assembler spellings, their suffix forms
+and the instructions selected by the backend are reserved.
 
 A declarative encoding for a new mnemonic has four space-separated fields
 followed by optional modifiers.
@@ -1592,8 +1615,8 @@ Its encoding can be reused by an `alias` unless it requires the
 same operand and field rules as the shipped forms.
 
 - **Space** is `legacy`, `vex`, or `evex`. **Map** is `one`, `0f`,
-  `0f38`, `0f3a`, `5`, or `6`. The `one` map takes legacy encodings.
-  Maps `5` and `6` take EVEX encodings. The map supplies legacy
+  `0f38`, `0f3a`, `4`, `5`, or `6`. The `one` map takes legacy encodings.
+  Map `4` takes extended EVEX APX encodings. Maps `5` and `6` take EVEX encodings. The map supplies legacy
   escape bytes or the VEX or EVEX map field.
 - **Opcode** is one two-digit hexadecimal byte. Layout `o` adds the
   register number's low three bits to its opcode, which must end in
@@ -1610,7 +1633,7 @@ same operand and field rules as the shipped forms.
 | `o` | Register in the opcode's low bits. An accumulator operand can be present for an exchange form. |
 | `m` | ModRM.r/m, with ModRM.reg set by `digit=0` through `digit=7`. |
 | `rm`, `mr` | ModRM.reg then ModRM.r/m, or the reverse. |
-| `rvm`, `rmv`, `mvr` | ModRM.reg (`r`), VEX or EVEX.vvvv (`v`), and ModRM.r/m (`m`), in the named order. |
+| `rvm`, `rmv`, `mvr`, `vrm`, `vmr` | ModRM.reg (`r`), VEX or EVEX.vvvv (`v`), and ModRM.r/m (`m`), in the named order. |
 | `vm` | VEX or EVEX.vvvv and ModRM.r/m, with ModRM.reg set by `digit`. |
 | `rvmr` | VEX `rvm` with a fourth register in bits 7:4 of a trailing byte. |
 | `a` | Fixed accumulator and `moffs`, in either order. |
@@ -1647,6 +1670,24 @@ extension fields take their default values.
 | `legacy-mode`, `long-mode` | Restrict a form to 16- and 32-bit code or to 64-bit code. |
 | `address-count` | Key a legacy branch's counter width to the address size. |
 | `att-only`, `intel-only` | Restrict a form to the named assembly syntax. |
+
+| Additional encoding modifier | Meaning |
+| --- | --- |
+| `default-size`, `long-default32` | For an unsized operand, select the form at the statement's operand width or the mode width. With `long-default32`, the default in 64-bit mode is 32. |
+| `near=HH`, `near=0fHH` | Near alternative for a short `d` branch. Layout chooses the short opcode when the displacement fits and otherwise uses this opcode with a 16- or 32-bit displacement. |
+| `commute` | For VEX `rvm`, swap the two register sources when that permits two-byte VEX. |
+| `reverse`, `reverse-only` | For a VEX register copy, try the same family's matching store direction for two-byte VEX. A `reverse-only` alternative participates only in that choice. |
+| `apx=rex2`, `apx=promoted`, `apx=ndd`, `apx=conditional`, `apx=push2`, `apx=pop2` | Require APX-F in long mode. Select mandatory REX2, extended EVEX, its new-data-destination or conditional form, or paired stack operands. Each row specifies its own map, opcode and operands. |
+| `nf`, `cc=N` | Allow `{nf}` on a promoted or NDD form. A conditional form requires a condition field from 0 through 15 and accepts `{dfv=...}` for its default flag values. |
+| `requires=FEATURE`, `no-rex2` | Require the named feature for this row, or exclude REX2 for this opcode. |
+| `exclude-eax-pair` | Exclude the EAX/EAX accumulator exchange from the short `o` encoding. |
+| `unmasked-zero`, `positioned-rounding` | Allow zeroing with an implicit mask, or require the explicit rounding operand at the boundary between immediates and other operands. With positioned rounding, bare `{sae}` requires the `sae` modifier. |
+| `gas-fixups` | Use the traditional signed 32-bit address displacement and relaxable ELF GOTPCREL fixups for ordinary encodings. Extended APX instructions use their prefix-specific relocation rules. |
+| `prefix-padding` | Allow redundant prefixes to take an ordinary instruction past 15 bytes. REX2 and APX encodings retain the 15-byte limit. |
+
+A family can set `encoding_defaults` to a space-separated string of
+`gas-fixups` and `prefix-padding`. These modifiers apply to every row
+in the family.
 
 Let `L` be the vector length in bytes, 16 by default, and `E` the
 element width in bytes. An EVEX tuple defines the scale of a signed

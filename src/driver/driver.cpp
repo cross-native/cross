@@ -627,6 +627,7 @@ void print_model_instructions(const TargetInfo& target) {
     const auto* table = model_registry().instruction_table(target.architecture);
     if (!table) return;
     for (const auto& entry : table->entries) {
+        if (entry.assembler_family()) continue;
         const auto& form = entry.is_alias() ? table->entries[entry.alias_entry] : entry;
         std::cout << entry.mnemonic;
         for (std::size_t index = 0; index < form.operands.size(); ++index) {

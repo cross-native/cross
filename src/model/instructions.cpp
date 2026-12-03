@@ -89,7 +89,7 @@ std::string_view control_name(InstructionControlEffect control) {
 }
 
 constexpr std::string_view instruction_properties[] = {
-    "architecture", "mnemonic", "operands", "encoding", "features", "excludes",
+    "forms", "encoding_defaults", "architecture", "mnemonic", "operands", "encoding", "features", "excludes",
     "reads", "writes", "keeps", "distinct", "hazards", "control", "condition", "delay_slot",
     "likely", "privileged", "volatile", "hazard_uses", "hazard_writes", "latency",
     "issue", "builtin", "alias", "macro", "expands", "otherwise", "constraints", "operation",
@@ -305,20 +305,12 @@ public:
             if (x86.rounding.empty()) return fail(reader_.line("rounding"), "unknown EVEX rounding mode");
         }
         if (reader_.failed()) return false;
-        if (*encoding == "native") {
-            const auto* builtin = reader_.find("builtin");
-            const bool selected_cost = entry_.operands.empty() && builtin &&
-                builtin->value.kind == ModelValue::Kind::Boolean && !builtin->value.boolean &&
-                std::ranges::find(model_.selected, entry_.mnemonic, &SelectedInstruction::mnemonic) !=
-                    model_.selected.end();
-            if (!selected_cost && !x86_64::has_assembler_mnemonic(entry_.mnemonic))
-                return fail(reader_.line("encoding"), "'native' needs a shipped x86 assembler mnemonic");
+        // A signature may span several encodings (for example register or
+        // sign-extended immediate). Resolve its spelling once all entries exist.
+        if (*encoding == "forms" || *encoding == "native") {
             entry_.encoded = true;
             return true;
         }
-        if (!entry_.shipped && x86_64::has_assembler_mnemonic(entry_.mnemonic))
-            return fail(reader_.line("encoding"), "x86 assembler mnemonic '" + entry_.mnemonic +
-                                                 "' already has shipped encodings");
         enc::Form form;
         unsigned count = 0;
         for (unsigned index = 0; index < x86.operands.size(); ++index) {
@@ -329,7 +321,7 @@ public:
             form.operands[count++] = kind;
         }
         const auto line = reader_.line("encoding");
-        if (const auto problem = x86_64::model_encoding(*encoding, form)) return fail(line, *problem);
+        if (const auto problem = x86_64::model_encoding(target_, *encoding, form)) return fail(line, *problem);
         if ((!x86.locked_mnemonic.empty() && !(form.flags & enc::flag::lock_ok)) ||
             (x86.mask && !(form.flags & enc::flag::mask)) ||
             (x86.zeroing && !(form.flags & enc::flag::zero)) ||
@@ -346,7 +338,7 @@ public:
         if (x86.zeroing && !x86.operands.front().field.allow_register)
             return fail(reader_.line("zeroing"), "EVEX zeroing needs a register destination");
         if (std::ranges::any_of(x86.operands, [](const auto& operand) { return operand.field.patchable; }))
-            return fail(reader_.line("operands"), "patchable x86 operands need a native encoding");
+            return fail(reader_.line("operands"), "patchable x86 operands need a reference to assembler forms");
         if (x86.broadcast) {
             const auto element = (form.flags & enc::flag::broadcast16) ? 16U
                                : (form.flags & enc::flag::broadcast32) ? 32U : 64U;
@@ -1734,6 +1726,7 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
         return false;
     };
     table.forms.clear();
+    table.x86_encodings.clear();
     table.costs.clear();
     table.cost_listing.clear();
     table.builtins.clear();
@@ -1763,15 +1756,65 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
             return fail(entry.position("alias"), "alias of alias '" + entry.alias + "'");
         }
         if (x86 && (!entries[found->second].x86->encoding ||
-                    !entries[found->second].x86->locked_mnemonic.empty() ||
-                    x86_64::has_assembler_mnemonic(entry.mnemonic))) {
+                    !entries[found->second].x86->locked_mnemonic.empty())) {
             return fail(entry.position("alias"),
                         "an x86 alias needs a model encoding without a lock prefix and a new mnemonic");
         }
         entry.alias_entry = found->second;
     }
     for (std::size_t index = 0; index < entries.size(); ++index) {
-        table.forms[entries[index].mnemonic].push_back(index);
+        auto& entry = entries[index];
+        if (entry.assembler_family()) {
+            for (auto& alt : entry.x86->alternatives) {
+                alt.form.mnemonic = alt.mnemonic;
+                table.x86_encodings[alt.mnemonic].push_back({&alt.form, &entry});
+            }
+            continue;
+        }
+        table.forms[entry.mnemonic].push_back(index);
+        const auto& source = spelled_entry(table, entry);
+        if (x86 && source.x86->encoding)
+            table.x86_encodings[entry.mnemonic].push_back({&*source.x86->encoding, &source});
+    }
+    if (x86) {
+        // Reserve shipped spellings, including suffixed operands and parser aliases.
+        std::unordered_set<std::string_view> shipped;
+        for (const auto& selected : model.selected) shipped.insert(selected.mnemonic);
+        for (const auto& entry : entries) {
+            if (!entry.shipped) continue;
+            for (const auto& alt : entry.x86->alternatives) shipped.insert(alt.mnemonic);
+            if (spelled_entry(table, entry).x86->encoding) shipped.insert(entry.mnemonic);
+        }
+        const auto spelled = [&](const auto& names, std::string_view name) {
+            if (names.contains(name) || x86_64::assembler_alias(name)) return true;
+            if (name.size() < 2) return false;
+            const auto base = name.substr(0, name.size() - 1);
+            if (!names.contains(base)) return false;
+            if (x86_64::mnemonic_suffix(name.back())) return true;
+            return (name.back() == 'x' || name.back() == 'y' || name.back() == 'z') &&
+                std::ranges::any_of(table.x86_forms(base), [](const auto& item) {
+                    return item.encoding->vector_suffix;
+                });
+        };
+        for (const auto& entry : entries) {
+            const auto check = [&](std::string_view name) {
+                return !spelled(shipped, name) || fail(entry.position(), "x86 assembler mnemonic '" +
+                    std::string(name) + "' already has shipped encodings");
+            };
+            if (!entry.shipped) {
+                for (const auto& alt : entry.x86->alternatives) {
+                    if (!check(alt.mnemonic)) return false;
+                }
+                if ((entry.x86->encoding || entry.is_alias()) && !check(entry.mnemonic)) return false;
+            }
+            if (entry.encoded && !entry.x86->encoding && !spelled(table.x86_encodings, entry.mnemonic)) {
+                const bool cost_only = entry.no_builtin && entry.operands.empty() &&
+                    std::ranges::find(model.selected, entry.mnemonic, &SelectedInstruction::mnemonic) !=
+                        model.selected.end();
+                if (!cost_only) return fail(entry.position("encoding"), "no x86 assembler forms for '" +
+                                            entry.mnemonic + "'");
+            }
+        }
     }
     // Expansion lines emit encoded forms that take their operands.
     for (auto& entry : entries) {
@@ -1807,8 +1850,7 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
             const auto& second_form = spelled_entry(table, second);
             for (std::size_t earlier = 0; earlier < later; ++earlier) {
                 const auto& first_form = spelled_entry(table, entries[indices[earlier]]);
-                // Native entries describe built-in signatures. The assembler
-                // gets their matching order from its shipped form tables.
+                // An interface can refer to several assembler encodings.
                 if (x86 && (!first_form.x86->encoding || !second_form.x86->encoding)) continue;
                 const auto types = [](const ModelInstruction& form) {
                     std::vector<std::string> result;
@@ -1928,7 +1970,7 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
     std::unordered_map<std::string_view, std::size_t> first_form;
     for (std::size_t index = 0; index < entries.size(); ++index) {
         const auto& entry = entries[index];
-        if (entry.is_alias() || entry.compressed) continue;
+        if (entry.is_alias() || entry.compressed || entry.assembler_family()) continue;
         const auto [found, inserted] = first_form.emplace(cost_name(entry), index);
         if (!inserted && (entry.latency || entry.issue)) {
             return fail(entry.position(entry.latency ? "latency" : "issue"),
@@ -1945,7 +1987,7 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
     };
     for (const auto& selected : model.selected) add_cost(selected.mnemonic);
     for (const auto& entry : entries) {
-        if (entry.is_alias() || entry.compressed || costs.contains(cost_name(entry))) continue;
+        if (entry.is_alias() || entry.compressed || entry.assembler_family() || costs.contains(cost_name(entry))) continue;
         add_cost(cost_name(entry));
     }
     if (table.costs.size() > std::numeric_limits<std::uint16_t>::max()) {
@@ -1963,7 +2005,7 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
         auto& entry = entries[index];
         const auto& form = spelled_entry(table, entry);
         entry.unexposed.clear();
-        if (form.compressed) continue;
+        if (form.compressed || form.assembler_family()) continue;
         if (entry.no_builtin) {
             entry.builtin = builtin_name(entry.mnemonic);
             entry.unexposed = "has no built-in form: its instruction entry gives none";
@@ -2196,6 +2238,41 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
                 return std::nullopt;
             }
         }
+    }
+    if (reader.find("forms")) {
+        if (!entry.x86) {
+            reader.fail(reader.line("forms"), "'forms' requires the x86-64 architecture");
+            return std::nullopt;
+        }
+        for (const auto& [property, value] : properties) {
+            if (property != "architecture" && property != "forms" && property != "encoding_defaults") {
+                reader.fail(value.line, "an x86 assembler family does not take '" + property + "'");
+                return std::nullopt;
+            }
+        }
+        x86_64::encoding::Form defaults;
+        if (const auto options = reader.text("encoding_defaults")) {
+            if (const auto error = x86_64::model_encoding_defaults(*options, defaults)) {
+                reader.fail(reader.line("encoding_defaults"), *error);
+                return std::nullopt;
+            }
+        }
+        const auto& rows = reader.list("forms");
+        if (rows.empty()) reader.fail(reader.line("forms"), "'forms' needs at least one encoding");
+        if (reader.failed()) return std::nullopt;
+        auto& alternatives = entry.x86->alternatives;
+        alternatives.reserve(rows.size());
+        for (const auto& row : rows) {
+            if (const auto error = x86_64::model_alternative(*target, row, defaults, alternatives.emplace_back())) {
+                reader.fail(reader.line("forms"), "'" + row + "': " + *error);
+                return std::nullopt;
+            }
+        }
+        return entry;
+    }
+    if (reader.find("encoding_defaults")) {
+        reader.fail(reader.line("encoding_defaults"), "'encoding_defaults' requires 'forms'");
+        return std::nullopt;
     }
     entry.mnemonic = reader.text("mnemonic").value_or(entry.name);
     if (entry.mnemonic.empty() ||

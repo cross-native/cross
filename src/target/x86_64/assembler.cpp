@@ -230,6 +230,7 @@ struct Instruction {
     bool force_evex{};
     bool force_rex2{};
     bool no_flags{};
+    bool has_default_flags{};
     unsigned default_flags{};
     bool force_disp32{};
     SourceLocation location;
@@ -798,8 +799,17 @@ std::optional<Operand> X86Target::intel_operand(Assembler& as, Cursor& cursor) {
 }
 
 bool X86Target::parse_operands(Assembler& as, Cursor& cursor, Instruction& instruction) {
-    if ((instruction.mnemonic.starts_with("ccmp") || instruction.mnemonic.starts_with("ctest")) &&
-        cursor.consume("{")) {
+    const auto conditional = [&](std::string_view name) {
+        const auto has_condition = [&](std::string_view spelling) {
+            return std::ranges::any_of(instructions_->x86_forms(spelling), [](const auto& item) {
+                return item.encoding->apx == enc::Apx::Conditional;
+            });
+        };
+        return has_condition(name) || (name.size() > 1 && mnemonic_suffix(name.back()) &&
+                                       has_condition(name.substr(0, name.size() - 1)));
+    };
+    if (cursor.peek() == '{' && conditional(instruction.mnemonic) && cursor.consume("{")) {
+        instruction.has_default_flags = true;
         const auto location = cursor.location();
         if (!consume_word(cursor, "dfv") || !cursor.consume("=")) {
             as.error(location, "expected {dfv=...} for the default flags");
@@ -948,10 +958,6 @@ constexpr std::pair<std::string_view, std::string_view> intel_aliases[] = {
     {"pushad", "pushal"}, {"popad", "popal"},
 };
 
-unsigned mnemonic_suffix(char last) {
-    return last == 'b' ? 8 : last == 'w' ? 16 : last == 'l' ? 32 : last == 'q' ? 64 : 0;
-}
-
 } // namespace
 
 void X86Target::rewrite_aliases(Assembler& as, Instruction& instruction) {
@@ -969,7 +975,7 @@ void X86Target::rewrite_aliases(Assembler& as, Instruction& instruction) {
         prepend_immediate(alias->second);
         return;
     }
-    if (!enc::forms(mnemonic).empty()) {
+    if (!instructions_->x86_forms(mnemonic).empty()) {
         // `imul $imm, %reg` multiplies the register in place.
         if (mnemonic.starts_with("imul") && instruction.operands.size() == 2 &&
             instruction.operands[0].type == Operand::Type::Immediate &&
@@ -1129,8 +1135,7 @@ bool extended_gpr(Register reg) {
 bool rex2_eligible(const enc::Form& form, bool explicit_operands) {
     if (form.space != enc::Space::Legacy || form.map > enc::Map::M0F ||
         !explicit_operands || form.layout == enc::Layout::A || form.layout == enc::Layout::D ||
-        form.layout == enc::Layout::None || form.mnemonic.starts_with("xsave") ||
-        form.mnemonic.starts_with("xrstor"))
+        form.layout == enc::Layout::None || form.no_rex2)
         return false;
     const unsigned row = form.opcode >> 4;
     return form.map == enc::Map::One ? row != 4 && row != 7 && row != 10 && row != 14
@@ -1143,43 +1148,29 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
                                   std::vector<const Operand*>& intel) {
     const auto& mnemonic = instruction.mnemonic;
     struct Candidate {
-        std::span<const enc::Form> forms;
+        std::span<const InstructionTable::X86Form> forms;
         unsigned suffix{};
-        const ModelInstruction* model{};
         unsigned vector_bits{};
     };
-    std::vector<Candidate> candidates;
-    if (const auto forms = enc::forms(mnemonic); !forms.empty()) candidates.push_back({forms});
+    std::array<Candidate, 2> candidates{};
+    unsigned candidate_count = 0;
+    const auto append = [&](std::string_view name, unsigned size, unsigned bits = 0) {
+        const auto forms = instructions_->x86_forms(name);
+        if (!forms.empty() && (!bits || std::ranges::any_of(forms, [](const auto& item) {
+                return item.encoding->vector_suffix;
+            }))) candidates[candidate_count++] = {forms, size, bits};
+    };
+    append(mnemonic, 0);
     if (mnemonic.size() > 1) {
-        const auto size = mnemonic_suffix(mnemonic.back());
-        if (size != 0) {
-            const auto forms = enc::forms(std::string_view(mnemonic).substr(0, mnemonic.size() - 1));
-            if (!forms.empty()) candidates.push_back({forms, size});
+        const auto base = std::string_view(mnemonic).substr(0, mnemonic.size() - 1);
+        if (const unsigned size = mnemonic_suffix(mnemonic.back())) append(base, size);
+        if (!intel_syntax_) {
+            const char c = mnemonic.back();
+            const unsigned bits = c == 'x' ? 128 : c == 'y' ? 256 : c == 'z' ? 512 : 0;
+            if (bits) append(base, 0, bits);
         }
     }
-    if (instructions_) {
-        const auto model_forms = [&](std::string_view name, unsigned suffix, unsigned vector_bits = 0) {
-            const auto found = instructions_->forms.find(name);
-            if (found == instructions_->forms.end()) return;
-            for (const auto index : found->second) {
-                const auto& entry = instructions_->entries[index];
-                const auto& source = entry.is_alias() ? instructions_->entries[entry.alias_entry] : entry;
-                if (source.x86->encoding && (!vector_bits || source.x86->encoding->vector_suffix))
-                    candidates.push_back({std::span(&*source.x86->encoding, 1), suffix, &source, vector_bits});
-            }
-        };
-        model_forms(mnemonic, 0);
-        if (mnemonic.size() > 1) {
-            if (const unsigned suffix = mnemonic_suffix(mnemonic.back()))
-                model_forms(std::string_view(mnemonic).substr(0, mnemonic.size() - 1), suffix);
-            if (!intel_syntax_) {
-                const char c = mnemonic.back();
-                const unsigned bits = c == 'x' ? 128 : c == 'y' ? 256 : c == 'z' ? 512 : 0;
-                if (bits) model_forms(std::string_view(mnemonic).substr(0, mnemonic.size() - 1), 0, bits);
-            }
-        }
-    }
-    if (candidates.empty()) {
+    if (candidate_count == 0) {
         as.error(instruction.location, "unknown instruction '" + instruction.mnemonic + "'");
         return nullptr;
     }
@@ -1205,6 +1196,7 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
         return register_size(operand->reg) != 0 || operand->memory() || operand->type == Operand::Type::Target;
     });
     const enc::Form* first = nullptr;
+    const ModelInstruction* first_source = nullptr;
     unsigned first_size = 0;
     bool size_pinned = false;
     bool ambiguous = false;
@@ -1214,8 +1206,10 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
         return op->memory_bits || (op->type == Operand::Type::Register && register_size(op->reg));
     });
     bool unavailable = false;
-    for (const auto& [forms, suffix, model, vector_bits] : candidates) {
-        for (const auto& form : forms) {
+    for (const auto& [forms, suffix, vector_bits] : std::span(candidates).first(candidate_count)) {
+        for (const auto& [encoding, model] : forms) {
+            const auto& form = *encoding;
+            if (vector_bits && !form.vector_suffix) continue;
             if (form.operand_count() != count || (form.flags & enc::flag::rev_only) != 0) continue;
             if (suffix != 0 && form.size != suffix) continue;
             if (vector_bits && vector_bits != (form.flags & enc::flag::l512 ? 512U :
@@ -1236,6 +1230,7 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
             if (!suffix && !sized && (form.flags & fl::default_size) && form.size != default_size) continue;
             using Apx = enc::Apx;
             if (form.space != enc::Space::Evex && (decorated || uses_high || instruction.force_evex)) continue;
+            if (instruction.has_default_flags && form.apx != Apx::Conditional) continue;
             if (instruction.no_flags && !form.apx_nf) continue;
             if (form.apx == Apx::Promoted && !has_egpr && !instruction.force_evex && !instruction.no_flags)
                 continue;
@@ -1256,11 +1251,11 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
             if (form.space == enc::Space::Evex) {
                 if ((form.flags & fl::mask_required) && (count == 0 || !intel[0]->mask)) continue;
                 if (instruction.rounding >= 0) {
-                    const bool shipped_model = model && model->shipped;
+                    const bool positioned = form.positioned_rounding;
                     const auto flags = instruction.rounding != rounding_sae_only ? fl::rounding :
-                        shipped_model ? fl::sae : fl::sae | fl::rounding;
+                        positioned ? fl::sae : fl::sae | fl::rounding;
                     if ((form.flags & flags) == 0) continue;
-                    if (shipped_model) {
+                    if (positioned) {
                         const auto immediates = std::ranges::count_if(intel, [](const Operand* operand) {
                             return operand->type == Operand::Type::Immediate;
                         });
@@ -1279,7 +1274,7 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
                     const auto* operand = intel[index];
                     if (operand->mask != 0 && (index != 0 || (form.flags & enc::flag::mask) == 0)) fits = false;
                     if (operand->zeroing && (index != 0 || operand->type != Operand::Type::Register ||
-                                             (form.declarative && !operand->mask) ||
+                                             (!form.unmasked_zero && !operand->mask) ||
                                              (form.flags & enc::flag::zero) == 0)) fits = false;
                     if (operand->broadcast != 0) {
                         const unsigned element =
@@ -1300,13 +1295,13 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
                 ok = operand_matches(form, form.operands[index], *intel[index], instruction);
             }
             if (!ok) continue;
-            if ((form.apx != Apx::None || has_egpr || instruction.force_rex2) &&
-                (mode_ != 64 || !subtarget_.has_feature("apx-f") ||
-                 !subtarget_.supports_registry_feature(form.apx_requires))) {
+            if (((form.apx != Apx::None || has_egpr || instruction.force_rex2) &&
+                 (mode_ != 64 || !subtarget_.has_feature("apx-f"))) ||
+                !subtarget_.supports_registry_feature(form.required_feature)) {
                 unavailable = true;
                 continue;
             }
-            if (model) {
+            if (!model->features.empty() || !model->x86->requires_features.empty() || !model->excludes.empty()) {
                 const auto enabled = [&](std::string_view feature) {
                     if (subtarget_.has_feature(feature)) return true;
                     // AVX10.1 includes these AVX-512 families at every vector length.
@@ -1339,7 +1334,7 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
                 }
             }
             // The accumulator exchange cannot name %eax: 0x90 is nop.
-            if (!form.declarative && form.opcode == 0x90 && form.layout == enc::Layout::O && form.size == 32) {
+            if (form.exclude_eax_pair) {
                 const bool accumulator_twice = std::all_of(intel.begin(), intel.end(), [](const Operand* operand) {
                     return operand->reg.number == 0;
                 });
@@ -1352,6 +1347,7 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
                 });
             if (!first) {
                 first = &form;
+                first_source = model;
                 first_size = form.size;
                 size_pinned = pinned;
             } else if (!size_pinned && form.size != first_size && form.size != 0) {
@@ -1378,9 +1374,13 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
         intel.back()->type == Operand::Type::Register && intel.back()->reg.number >= 8 &&
         intel.front()->reg.number < 8) {
         const auto layout = first->layout == enc::Layout::RVM ? enc::Layout::MVR : enc::Layout::MR;
-        for (const auto& other : enc::forms(first->mnemonic)) {
-            if (other.space != first->space || other.layout != layout || other.operand_count() != count ||
-                ((other.flags ^ first->flags) & enc::flag::l256)) continue;
+        for (const auto& item : instructions_->x86_forms(first->mnemonic)) {
+            const auto& other = *item.encoding;
+            constexpr auto match_flags = enc::flag::l256 | enc::flag::att_only | enc::flag::intel_only |
+                                         enc::flag::legacy_mode | enc::flag::long_mode;
+            if (item.source != first_source || other.required_feature != first->required_feature ||
+                other.space != first->space || other.layout != layout || other.operand_count() != count ||
+                ((other.flags ^ first->flags) & match_flags)) continue;
             bool fits = true;
             for (unsigned i = 0; i < count && fits; ++i)
                 fits = operand_matches(other, other.operands[i], *intel[i], instruction);
@@ -1855,7 +1855,7 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
                 const auto& expression = as.expression(*memory->expression);
                 const auto specifier = expression.specifier;
                 const bool extended = rex2 || form.apx != enc::Apx::None;
-                if (model_.format == Format::Elf && (extended || form.declarative)) {
+                if (model_.format == Format::Elf && (extended || !form.gas_fixups)) {
                     const bool mov_load = form.mnemonic == "mov" && form.opcode == 0x8b;
                     const bool tls_offset = specifier == spec_gottpoff;
                     const bool tls_descriptor = specifier == spec_tlsdesc;
@@ -1879,7 +1879,7 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
                         // displacement. Legacy segment overrides precede it.
                         rip_kind = FixupKind{rex2 ? fixup_riprel4_code4 : fixup_riprel4_code6};
                     }
-                } else if (specifier == spec_gotpcrel && !form.declarative) {
+                } else if (specifier == spec_gotpcrel && form.gas_fixups) {
                     rip_kind = form.opcode == 0x8b && !vex && !evex && w
                         ? FixupKind{fixup_riprel4_movq_load} : FixupKind{fixup_riprel4_relax_rex};
                 }
@@ -1887,7 +1887,7 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
             const unsigned vector_length = (form.flags & fl::l512) != 0 ? 2U
                                            : (form.flags & fl::l256) != 0 ? 1U : 0U;
             const unsigned scale = evex ? compressed_scale(form, *memory, 16U << vector_length) : 0U;
-            const auto disp_kind = address_bits == 32 && (form.declarative || rex2 ||
+            const auto disp_kind = address_bits == 32 && (!form.gas_fixups || rex2 ||
                 form.apx != enc::Apx::None) ? assembler::fixup::data4 : FixupKind{fixup_signed4};
             if (!encode_memory(as, out, reg, *memory, rip_kind, disp_kind,
                           instruction.force_disp32, evex, scale, trailing, address_bits)) return;
@@ -1919,7 +1919,7 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
     if (roles.imm_reg) {
         out.bytes.push_back(static_cast<std::uint8_t>((number(roles.imm_reg) & 0xfU) << 4U));
     }
-    if ((form.declarative || rex2 || form.apx != enc::Apx::None) && out.bytes.size() > 15) {
+    if ((!form.prefix_padding || rex2 || form.apx != enc::Apx::None) && out.bytes.size() > 15) {
         as.error(instruction.location, "x86 instruction exceeds 15 bytes");
         return;
     }
@@ -1950,7 +1950,7 @@ void X86Target::emit_branch(Assembler& as, const Instruction& instruction, const
         return;
     }
     as.begin_instruction();
-    const bool relaxable = (form.flags & fl::relaxable) != 0;
+    const bool relaxable = form.near_opcode != 0;
     const auto width = instruction.operand_bits ? instruction.operand_bits : relaxable ? mode_ : form.size;
     const bool short_only = !relaxable && form.operands[0] == enc::Kind::Rel8;
     if (instruction.rep) as.emit_integer(0xf3, 1);
@@ -1964,8 +1964,8 @@ void X86Target::emit_branch(Assembler& as, const Instruction& instruction, const
     const auto near_kind = FixupKind{width == 16 ? fixup_branch2 : mode_ == 64 ? fixup_branch4 : fixup_pcrel4};
     if (relaxable) {
         std::vector<std::uint8_t> near;
-        if (form.opcode == 0xeb) near.push_back(0xe9);
-        else near = {0x0f, static_cast<std::uint8_t>(form.opcode + 0x10)};
+        if (form.near_opcode > 0xff) near.push_back(0x0f);
+        near.push_back(static_cast<std::uint8_t>(form.near_opcode));
         const auto field = static_cast<std::uint32_t>(near.size());
         near.resize(field + near_bytes);
         as.emit_relaxable({form.opcode, 0}, 1, FixupKind{fixup_pcrel1}, std::move(near),
@@ -2700,10 +2700,11 @@ bool X86Target::macho_relocation(Assembler& as, assembler::SectionId section, co
 
 } // namespace
 
-bool has_assembler_mnemonic(std::string_view mnemonic) {
-    if (!enc::forms(mnemonic).empty()) return true;
-    if (mnemonic.size() > 1 && mnemonic_suffix(mnemonic.back()) != 0 &&
-        !enc::forms(mnemonic.substr(0, mnemonic.size() - 1)).empty()) return true;
+unsigned mnemonic_suffix(char last) {
+    return last == 'b' ? 8 : last == 'w' ? 16 : last == 'l' ? 32 : last == 'q' ? 64 : 0;
+}
+
+bool assembler_alias(std::string_view mnemonic) {
     if (pclmul_alias(mnemonic) || comparison_alias(mnemonic)) return true;
     if (std::ranges::any_of(wait_forms, [&](auto item) { return item.first == mnemonic; }) ||
         std::ranges::any_of(intel_aliases, [&](auto item) { return item.first == mnemonic; })) return true;
