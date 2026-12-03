@@ -1736,8 +1736,14 @@ void FunctionPlanner::select_dynamic_frames(machine::Function& function) {
                     continue;
                 }
                 append_control_frame_access(code, sp, address, false);
+                const bool one_page =
+                    function.frame.outgoing_argument_alignment > function.frame.stack_alignment &&
+                    size + alignment - 1 <= 4096;
+                auto unaligned = t0;
                 const auto delta = -static_cast<std::int64_t>(size);
-                if (std::in_range<std::int16_t>(delta)) {
+                if (one_page && !size) {
+                    unaligned = sp;
+                } else if (std::in_range<std::int16_t>(delta)) {
                     code.push_back(control_word(address_adjustment(), {t0}, {sp},
                                                 control_immediate(delta)));
                 } else {
@@ -1746,14 +1752,16 @@ void FunctionPlanner::select_dynamic_frames(machine::Function& function) {
                                                 {t0}, {sp, t0}));
                 }
                 append_stack_immediate(code, t1, -alignment);
-                code.push_back(control_word(Opcode::LateAnd, {t0}, {t0, t1}));
-                if (function.frame.outgoing_argument_alignment > function.frame.stack_alignment &&
-                    size + alignment - 1 <= 4096) {
+                const auto aligned = one_page && size ? sp : t0;
+                code.push_back(control_word(Opcode::LateAnd, {aligned}, {unaligned, t1}));
+                if (one_page) {
                     // An aligned outgoing area this small crosses at most
                     // one page. Touch its bottom if SP actually moved.
                     const auto zero = control_register("zero");
-                    if (!size) append_control_branch(code, Opcode::LateBeq, 0, {sp, t0});
-                    code.push_back(control_word(Opcode::LateMove, {sp}, {t0}));
+                    if (!size) {
+                        append_control_branch(code, Opcode::LateBeq, 0, {sp, t0});
+                        code.push_back(control_word(Opcode::LateMove, {sp}, {t0}));
+                    }
                     code.push_back(control_word(Opcode::LateSw, {}, {zero, sp}, FrameAddressOperand{sp, 0}));
                     if (!size)
                         code.push_back(control_word(Opcode::LateLabel, {}, {}, BlockOperand{{0}}));
