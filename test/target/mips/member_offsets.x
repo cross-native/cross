@@ -108,6 +108,24 @@ typedef u64 Align1Double [[aligned(1)]];
     return (u32)p[-32769] + (u32)p[32768];
 }
 
+struct Lanes {
+    u8 first;
+    u8 second;
+    u8 third;
+};
+
+struct LaneRecord {
+    u32 state;
+    struct Lanes lanes;
+};
+
+[[noinline, runtime_only]] global void copy_lanes(in struct LaneRecord *p, in const u8 *from) {
+    p->lanes.first = from[0];
+    p->lanes.second = from[1];
+    p->lanes.third = from[2];
+    p->state |= 0x10000u32;
+}
+
 static u8 scratch[65600];
 
 global u32 test_entry() {
@@ -156,5 +174,13 @@ global u32 test_entry() {
     p.pair.left = 0x01020408u32;
     if (packed_access(&p, 0x10203040u32) != 0x11223448u32 ||
         p.lead != 0x83u8 || p.pair.right != 0x10203040u32) return 10;
+    struct LaneRecord l;
+    l.state = 0x29292929u32;
+    l.lanes.first = 1u8;
+    l.lanes.second = 2u8;
+    l.lanes.third = 3u8;
+    copy_lanes(&l, (const u8 *)(const void *)&l + 3);
+    if (l.lanes.first != 0x29u8 || l.lanes.second != 0x29u8 ||
+        l.lanes.third != 0x29u8 || l.state != 0x29292929u32) return 13;
     return 0;
 }

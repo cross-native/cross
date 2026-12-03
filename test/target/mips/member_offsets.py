@@ -79,5 +79,6 @@ for endian in ('big', 'little'):
             pair(name, load, 0, size, re.escape(formed[1]))
 
         if config == 'o32':
+            require('copy_lanes', rf'\tlbu\t[^\n]+\n\taddiu\t[^,\n]+,{base},4\n\tsb\t')
             disabled = compile_functions(arch, cpu, config, '-fno-combine-addresses')
             assert not re.search(rf'\tlhu\t[^\n]+,6\({base}\)', disabled['flags'])

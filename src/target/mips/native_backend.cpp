@@ -12771,6 +12771,32 @@ private:
                 }
             }
         }
+        // In a chain of potentially aliasing load/store copies, stores
+        // keep later loads in order. Removing several address and register
+        // constraints together can lose the latency schedule, including
+        // gaps supplied by instructions other than the address itself.
+        std::vector<unsigned> copy_stores(region + 1);
+        if (options_.schedule_insns && options_.optimize_for == OptimizationGoal::Speed) {
+            region = 0;
+            for (const auto& block : function.blocks) {
+                ++region;
+                for (const auto& instruction : block.instructions) {
+                    if (instruction.kind == machine::InstructionKind::Call)
+                        ++region;
+                    if (!register_store(instruction)) continue;
+                    const auto data = instruction.uses.back();
+                    if (data.kind != machine::RegisterKind::Virtual ||
+                        definition_regions[data.id] != region) continue;
+                    const auto& load = *definitions[data.id];
+                    if (load.may_load && load_gap(subtarget_, load, &function) &&
+                        (!load.memory || !instruction.memory ||
+                         mir::may_alias(*load.memory, *instruction.memory))) {
+                        ++copy_stores[region];
+                    }
+                }
+            }
+        }
+
         region = 0;
         for (auto& block : function.blocks) {
             ++region;
@@ -12823,16 +12849,23 @@ private:
                        base.id < definitions.size() && definitions[base.id] &&
                        definitions[base.id]->opcode == Opcode::PointerOffset &&
                        definitions[base.id]->uses.size() == 1 &&
-                       definitions[base.id]->operands.size() == 2 &&
-                       (base == address || readers[base.id] <= 1 ||
-                        definition_depths[base.id] != 0 ||
-                        definition_regions[base.id] == region)) {
+                       definitions[base.id]->operands.size() == 2) {
                     const auto& offset = *definitions[base.id];
+                    const auto source = offset.uses.front();
+                    // A shared address may stand in for a base carried into
+                    // the region. Extend only a base defined here, where the
+                    // allocator can give it the address's existing lifetime.
+                    if (base != address && readers[base.id] > 1 &&
+                        definition_depths[base.id] == 0 &&
+                        (definition_regions[base.id] != region ||
+                         source.kind != machine::RegisterKind::Virtual ||
+                         definition_regions[source.id] != region ||
+                         copy_stores[region] >= 2)) break;
                     const auto* immediate =
                         std::get_if<machine::ImmediateOperand>(&offset.operands.back());
                     if (!immediate) break;
                     bytes += immediate->value;
-                    base = offset.uses.front();
+                    base = source;
                     if (const auto sum = static_cast<std::int64_t>(bytes);
                         std::in_range<std::int16_t>(sum) &&
                         std::in_range<std::int16_t>(sum + tail)) {
