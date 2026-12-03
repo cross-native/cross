@@ -50,6 +50,7 @@ endforeach()
 
 # Include PHI edge copies and folded memory operands in the count. These
 # pressure loops have live values that can occupy RCX between fixed CL uses.
+# Noninterfering PHI partners share a spill home on the crowded edges.
 foreach(name crowded rotate_phis)
     string(FIND "${assembly}" "\n${name}:\n" start)
     string(FIND "${assembly}" "\n.size ${name}," end)
@@ -60,8 +61,8 @@ foreach(name crowded rotate_phis)
     string(SUBSTRING "${assembly}" ${start} ${length} body)
     string(REGEX MATCHALL "[(]%rsp[)]" homes "${body}")
     list(LENGTH homes accesses)
-    if((name STREQUAL "crowded" AND accesses GREATER 143) OR
-       (name STREQUAL "rotate_phis" AND accesses GREATER 61))
+    if((name STREQUAL "crowded" AND accesses GREATER 141) OR
+       (name STREQUAL "rotate_phis" AND accesses GREATER 59))
         message(FATAL_ERROR "${name} still uses ${accesses} frame operands")
     endif()
 endforeach()
