@@ -1254,9 +1254,14 @@ private:
         const auto address_bits = [&](ValueId address, unsigned alignment) {
             return alignment >= aligned ? constant(0) : reinterpret(address, uptr_);
         };
-        const auto addresses = set ? address_bits(destination, destination_alignment)
-            : binary(BinaryOperation::BitOr, uptr_, address_bits(source, source_alignment),
-                     address_bits(destination, destination_alignment));
+        ValueId addresses;
+        if (set) {
+            addresses = address_bits(destination, destination_alignment);
+        } else {
+            const auto source_bits = address_bits(source, source_alignment);
+            addresses = binary(BinaryOperation::BitOr, uptr_, source_bits,
+                               address_bits(destination, destination_alignment));
+        }
         const auto masked = binary(BinaryOperation::BitAnd, uptr_, addresses, constant(aligned - 1));
         const auto bool_type = *module_.builtin(BuiltinType::Bool);
         const auto can_widen = binary(BinaryOperation::Equal, bool_type, masked, constant(0));

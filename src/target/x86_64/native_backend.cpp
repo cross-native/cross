@@ -20238,8 +20238,8 @@ private:
                         continue;
                     }
                     if (precision || flush) {
-                        selection.select_x87_environment(start,
-                            precision ? scratch(control_word, 4, 2, "$x87.control") : std::nullopt,
+                        const auto control = precision ? scratch(control_word, 4, 2, "$x87.control") : std::nullopt;
+                        selection.select_x87_environment(start, control,
                             flush ? scratch(underflow_operand, 10, 8, "$x87.underflow") : std::nullopt);
                     }
                     continue;

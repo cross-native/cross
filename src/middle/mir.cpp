@@ -1890,8 +1890,9 @@ private:
         if (model_address_space(space)) {
             const auto uptr = *hir_.builtin(BuiltinType::Uptr);
             const auto scale = storage_size(hir_, pointee, target_);
-            const auto delta = scale == 1 ? cast(index, uptr, location)
-                : integer_binary(BinaryOperation::Multiply, uptr, cast(index, uptr, location),
+            const auto offset = cast(index, uptr, location);
+            const auto delta = scale == 1 ? offset
+                : integer_binary(BinaryOperation::Multiply, uptr, offset,
                                  constant(UInt128{scale}, uptr, location), location);
             return cast(integer_binary(BinaryOperation::Add, uptr, cast(base, uptr, location),
                                        delta, location), result_type, location);

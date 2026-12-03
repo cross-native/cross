@@ -4630,7 +4630,8 @@ private:
         }
         const auto slot = vector_slot(input, true);
         const auto bytes = bits / 8;
-        const auto address = Address::indexed(slot_address(slot, 0), lane_index(item.operands[1]),
+        const auto base = slot_address(slot, 0);
+        const auto address = Address::indexed(base, lane_index(item.operands[1]),
                                               static_cast<unsigned>(std::countr_zero(bytes)));
         if (insert) {
             store(reg(item.operands[2]), address, bytes);
