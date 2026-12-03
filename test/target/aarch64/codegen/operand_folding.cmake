@@ -59,3 +59,5 @@ check_form(sum_spaced OFF "\t((ldp|ldr) q[0-9]+|ld1 )")
 
 # A stream with at most one packed group can load directly from its base.
 check_form(short_stream OFF "\t(ldp|ldr) q[^\n]+\\], #[0-9]+")
+
+check_form(first_above ON "\tldr x[^\n]+, lsl #3")

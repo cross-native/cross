@@ -23883,7 +23883,14 @@ bool reduce_affine_address_inductions(
                     const bool new_shape = edge_entry || group.header_access || !original ||
                                            group.scale < 0 || group.anchor != 0;
                     const auto addressing = target.cost_model.indexed_address;
-                    if (new_shape && addressing) {
+                    // With an early exit the integer index often survives as
+                    // the search result. Charge the actual indexed operand
+                    // before introducing a second loop-carried value.
+                    const bool indexed_exit = !single_exit && !bound &&
+                        std::ranges::all_of(group.accesses, [](const Access& access) {
+                            return access.element_offset == 0;
+                        });
+                    if ((new_shape || indexed_exit) && addressing) {
                         unsigned cost = 0;
                         for (const auto& access : group.accesses) {
                             const auto& load = function.values[access.load.value];
@@ -23903,6 +23910,7 @@ bool reduce_affine_address_inductions(
                     }
                     if (group.scale < 0) saving += 100;
                     saving -= 100;
+                    extended = extended || (indexed_exit && addressing);
                     if (!new_shape) continue;
                     extended = true;
                     if (group.start_address) continue;

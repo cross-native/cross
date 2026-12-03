@@ -34,6 +34,12 @@ typedef u64 longs2 [[vector_size(16)]];
     return (a + low) ^ (a * low);
 }
 
+[[noinline]] global uptr first_above(in const u64 *p, in uptr n, in u64 limit) {
+    uptr i = 0;
+    while (i < n && p[i] <= limit) ++i;
+    return i;
+}
+
 global u64 elements[32] [[aligned(16)]];
 [[noinline]] global u64 indexed_sum(in const u64 *p, in uptr count) {
     u64 sum = 0;
@@ -91,6 +97,9 @@ global u16 halves[68] [[aligned(16)]];
 
 volatile u64 input = 0x1032547698badcfeu64;
 global i32 test_main() {
+    for (uptr i = 0; i < 32; ++i) elements[i] = i;
+    if (first_above(elements, 0, 5) != 0 || first_above(elements, 12, 5) != 6 ||
+        first_above(elements, 12, 50) != 12) return 16;
     const u64 x = input;
     const u32 w = (u32)x;
     if (swap_pairs(x) != 0x32107654ba98fedcu64 || swap_after(w) != 0xba98fedcu32) return 1;
