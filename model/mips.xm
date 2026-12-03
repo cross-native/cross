@@ -2280,7 +2280,7 @@ cpu "74kf3_2" {
 # encoding, and the M5101 has no FPU. Costs: those of mips32r5.
 cpu "p5600" {
     architecture = "mips";
-    inherits = ["mips32r5", "extension-dspr2"];
+    inherits = "mips32r5";
 }
 
 cpu "m5100" {

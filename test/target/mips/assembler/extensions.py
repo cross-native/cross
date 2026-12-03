@@ -208,6 +208,7 @@ for cpu, abi, spelling, diagnostic in (
     ("octeon2", "n64", "ldc2 $2,0($4)", r"ldc2"),
     ("octeon2", "n64", "saad $3,8($4)", r"saad|offset"),
     ("24kec", "o32", "adduh.qb $2,$3,$4", r"adduh.qb"),
+    ("p5600", "o32", "adduh.qb $2,$3,$4", r"adduh.qb"),
     ("74kf", "o32", "extr.w $2,$ac4,5", r"\$ac"),
     ("24kc", "o32", "fork $2,$3,$4", r"fork"),
     ("24kc", "o32", "iret", r"iret"),
