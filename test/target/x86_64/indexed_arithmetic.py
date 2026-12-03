@@ -28,6 +28,28 @@ for unit in ("floating", "memory"):
     template = (kernels / (unit + ".x.in")).read_text()
     program += template.replace("@PREFIX@", "fixture_").replace("@ABI@", abi)
 program += """
+[[noinline]] global u32 consume_three(in u32 a, in u32 b, in u32 c) {
+    return a + b * 3u32 + c * 7u32;
+}
+[[noinline]] global u32 store_and_pass(in u32* p, in u32 a, in u32 b) {
+    p[0] = 19u32;
+    return $::runtime(consume_three(a, b, 19u32));
+}
+[[noinline]] global u32 store_and_return(in u32* p) {
+    p[0] = 23u32;
+    return 23u32;
+}
+[[noinline]] global u32 store_on_edge(in u32* p, in u32 a, in u32 b) {
+    p[0] = 37u32;
+    if (a != b) return $::runtime(consume_three(a, b, 37u32));
+    return a;
+}
+[[abi("sysv_abi")]] global u32 checked_store_uses(in u32* p, in u32 a, in u32 b) {
+    u32 first = store_and_pass(p, a, b);
+    u32 second = store_and_return(p + 1);
+    u32 edge = store_on_edge(p + 2, a, b);
+    return first + second + edge;
+}
 [[abi("sysv_abi")]] global f64 checked_dot(in const f64* a, in const f64* b, in uptr n, in uptr r) {
     return benchmark_dot(a, b, n, r);
 }

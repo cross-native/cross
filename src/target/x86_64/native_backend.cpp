@@ -20502,7 +20502,25 @@ private:
                     if (binding.value && binding.value->kind == machine::RegisterKind::Virtual &&
                         elided[binding.value->id]) binding.value.reset();
         }
+        // Allocation may have erased an identity copy to a physical ABI
+        // endpoint. Its consumer still needs the literal in that register.
+        const bool immediate_stores = options_.machine_combine &&
+            options_.optimize_for == OptimizationGoal::Speed;
+        const auto live = immediate_stores
+            ? native::unit_liveness(current_, flags_storage.value + 1, phi_instruction, true)
+            : native::MachineLiveness{};
+        const auto unit = [&](auto reg) { return register_unit(current_, reg); };
         for (auto& block : current_.blocks) {
+            std::vector<bool> dead_store_source(block.instructions.size());
+            if (immediate_stores) {
+                native::walk_liveness(block, live.blocks[live.index(block.id)], unit, phi_instruction,
+                    [&](std::size_t index, const auto&, const auto& after) {
+                        const auto& store = block.instructions[index];
+                        if (store.opcode != Opcode::PointerStore && store.opcode != Opcode::IndexedStore) return;
+                        const auto color = unit(store.uses.back());
+                        dead_store_source[index] = !color || !after.contains(*color);
+                    });
+            }
             std::vector<machine::Instruction> code;
             code.reserve(block.instructions.size());
             bool fused_input = false;
@@ -21260,7 +21278,7 @@ private:
                 } else {
                     // An immediate store saves the instruction that constructs
                     // its only data operand. Zeroing a register can be shorter.
-                    if (options_.machine_combine && options_.optimize_for == OptimizationGoal::Speed &&
+                    if (dead_store_source[static_cast<std::size_t>(&operation - block.instructions.data())] &&
                         !code.empty() && code.back().opcode == Opcode::Constant &&
                         target.kind == machine::RegisterKind::Virtual && reads[target.id] == 1 &&
                         code.back().defs.size() == 1 && code.back().defs.front() == target &&

@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 
+extern "C" uint32_t checked_store_uses(uint32_t*, uint32_t, uint32_t);
 extern "C" void checked_packed(double*, double*, uintptr_t, double*);
 extern "C" unsigned checked_scalars(uint64_t, uint64_t, uint64_t*);
 extern "C" uint64_t checked_blend(const uint64_t*, uint64_t*, uintptr_t, uintptr_t);
@@ -12,6 +13,14 @@ extern "C" double checked_offset(uint64_t, double);
 extern "C" double checked_dot(const double*, const double*, uintptr_t, uintptr_t);
 
 int main() {
+    for (uint32_t a : {3u, 11u}) {
+        constexpr uint32_t b = 3;
+        std::array<uint32_t, 3> stored{};
+        const uint32_t first = a + 3 * b + 7 * 19;
+        const uint32_t edge = a == b ? a : a + 3 * b + 7 * 37;
+        if (checked_store_uses(stored.data(), a, b) != first + 23 + edge ||
+            stored != std::array<uint32_t, 3>{19, 23, 37}) return 9;
+    }
     alignas(64) std::array<double, 70> a{}, b{};
     for (unsigned i = 0; i < a.size(); ++i) {
         a[i] = double(int(i % 9) - 4) / 7;
