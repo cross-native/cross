@@ -5795,10 +5795,14 @@ private:
     }
 
     bool wide_control() {
-        if (value_.patch || value_.uses.empty() || value_.defs.size() != 1)
-            return false;
+        if (value_.patch || value_.uses.empty()) return false;
         const auto left = value_.uses.front();
         const auto opcode = value_.opcode;
+        if (left.mode.bits == 128 && (opcode == Op::Sdivrem || opcode == Op::Udivrem)) {
+            wide_divide(left, value_.uses[1]);
+            return true;
+        }
+        if (value_.defs.size() != 1) return false;
         const auto target = value_.defs.front();
         if (left.mode.bits == 128) {
             switch (decode_opcode(opcode)) {
@@ -5813,7 +5817,7 @@ private:
                 wide_immediate_shift(left, target);
                 return true;
             case Op::Sdiv: case Op::Udiv: case Op::Srem: case Op::Urem:
-                wide_divide(left, value_.uses[1], target);
+                wide_divide(left, value_.uses[1]);
                 return true;
             default:
                 break;
@@ -5976,9 +5980,10 @@ private:
         store_halves(target, rax, rdx);
     }
 
-    void wide_divide(machine::Register left,
-                        machine::Register right,
-                        machine::Register target) {
+    void wide_divide(machine::Register left, machine::Register right) {
+        const bool both = value_.defs.size() == 2;
+        const bool quotient = both || value_.opcode == Op::Udiv || value_.opcode == Op::Sdiv;
+        const bool remainder = both || !quotient;
         const auto rax = gpr("rax", 64);
         const auto rdx = gpr("rdx", 64);
         const auto rcx = gpr("rcx", 64);
@@ -5992,7 +5997,8 @@ private:
         load_halves(left, r8, r9);
         load_halves(right, r10, r11);
         const bool signed_operation =
-            value_.opcode == Opcode::Sdiv || value_.opcode == Opcode::Srem;
+            value_.opcode == Opcode::Sdiv || value_.opcode == Opcode::Srem ||
+            value_.opcode == Opcode::Sdivrem;
         if (signed_operation) {
             const auto left_positive = new_label();
             const auto right_positive = new_label();
@@ -6011,7 +6017,6 @@ private:
         }
         // Each shift consumes one numerator bit and vacates its low bit.
         // Accumulate the quotient there; a remainder needs no quotient bits.
-        const bool quotient = value_.opcode == Op::Udiv || value_.opcode == Op::Sdiv;
         const bool word_divide = options_.wide_digit_division &&
             options_.optimize_for != OptimizationGoal::Size &&
             options_.optimize_for != OptimizationGoal::MinimumSize &&
@@ -6040,9 +6045,8 @@ private:
             if (quotient) form(Op::SimdMovq, {r(rax)}, r(r9));
             form(Op::SimdMovq, {r(r8)}, r(rax));
             divide();
-            if (quotient) {
-                form(Op::SimdMovq, {r(rax)}, r(r8));
-            } else {
+            if (quotient) form(Op::SimdMovq, {r(rax)}, r(r8));
+            if (remainder) {
                 form(Op::SimdMovq, {r(rdx)}, r(rax));
                 wide_form(Op::SimdXorl, {r(view(rdx, 32))}, r(view(rdx, 32)), true);
             }
@@ -6077,7 +6081,7 @@ private:
         branch(Op::FlagsNe, loop);
         if (divided) place_label(*divided);
         if (signed_operation) {
-            if (value_.opcode == Opcode::Sdiv) {
+            if (quotient) {
                 const auto quotient_positive =
                     new_label();
                 wide_form(Op::SimdMovq, {slot(left, 64, 8)}, r(rcx));
@@ -6088,7 +6092,8 @@ private:
                 wide_form(Op::SimdAdcq, {imm(0)}, r(r9), true);
                 wide_form(Op::SimdNegq, {}, r(r9), true);
                 place_label(quotient_positive);
-            } else {
+            }
+            if (remainder) {
                 const auto remainder_positive =
                     new_label();
                 wide_form(Op::SimdCmpq, {imm(0), slot(left, 64, 8)});
@@ -6099,7 +6104,8 @@ private:
                 place_label(remainder_positive);
             }
         }
-        store_halves(target, quotient ? r8 : rax, quotient ? r9 : rdx);
+        if (quotient) store_halves(value_.defs.front(), r8, r9);
+        if (remainder) store_halves(value_.defs.back(), rax, rdx);
     }
 
     void stage_ieee_integer(machine::Register source, machine::Register target) {
@@ -13204,7 +13210,7 @@ private:
         (void)native::fuse_division_results(current_,
             [](const machine::Instruction& instruction) -> std::optional<native::DivisionKind> {
                 const auto opcode = instruction.opcode;
-                if (instruction.uses.empty() || instruction.uses.front().mode.bits > 64 ||
+                if (instruction.uses.empty() ||
                     (opcode != Opcode::Sdiv && opcode != Opcode::Udiv &&
                      opcode != Opcode::Srem && opcode != Opcode::Urem))
                     return std::nullopt;

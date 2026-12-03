@@ -19,7 +19,7 @@ asm = compiled.stdout
 def body(name):
     return asm.split(f"\n{name}:\n", 1)[1].split(f"\n.size {name},", 1)[0]
 
-for name in ("unsigned_quotient", "unsigned_rest", "signed_quotient", "signed_rest"):
+for name in ("unsigned_quotient", "unsigned_rest", "signed_quotient", "signed_rest", "unsigned_both", "signed_both"):
     # The restoring loop should only shift registers.
     assert not re.search(r"^\s*(?:shl|rcl)q\s+.*\(", body(name), re.M), body(name)
     assert len(re.findall(r"^\s*divq\s", body(name), re.M)) == 2, body(name)

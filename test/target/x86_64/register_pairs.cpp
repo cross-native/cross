@@ -41,9 +41,11 @@ int main() {
     for (const U n : values) {
         for (const U d : values) {
             if (!d || (n == top && d == ~U(0))) continue;
-            const std::array<U, 4> expected{n / d, n % d, U(__int128(n) / __int128(d)),
-                                            U(__int128(n) % __int128(d))};
-            std::array<uint64_t, 8> actual{};
+            const U quotient = U(__int128(n) / __int128(d));
+            const U remainder = U(__int128(n) % __int128(d));
+            const std::array<U, 6> expected{n / d, n % d, quotient, remainder,
+                                            (n / d) * 31 + n % d, quotient * 31 + remainder};
+            std::array<uint64_t, 12> actual{};
             division_results(uint64_t(n), uint64_t(n >> 64), uint64_t(d), uint64_t(d >> 64), actual.data());
             for (unsigned i = 0; i < expected.size(); ++i)
                 if (actual[2*i] != uint64_t(expected[i]) || actual[2*i+1] != uint64_t(expected[i] >> 64))

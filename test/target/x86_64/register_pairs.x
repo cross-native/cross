@@ -74,6 +74,15 @@ global void pair_results(in u64 low, in u64 high, in u32 count, in u64* output) 
 [[abi(PAIR_ABI), noinline]] global i128 signed_quotient(in i128 n, in i128 d) { return n / d; }
 [[abi(PAIR_ABI), noinline]] global i128 signed_rest(in i128 n, in i128 d) { return n % d; }
 
+[[abi(PAIR_ABI), noinline]] global u128 unsigned_both(in u128 n, in u128 d) {
+    const u128 r = n % d;
+    return (n / d) * 31u128 + r;
+}
+[[abi(PAIR_ABI), noinline]] global u128 signed_both(in i128 n, in i128 d) {
+    const i128 q = n / d;
+    return (u128)q * 31u128 + (u128)(n % d);
+}
+
 global void division_results(in u64 nlo, in u64 nhi, in u64 dlo, in u64 dhi, in u64* output) {
     const u128 n = ((u128)nhi << 64) | (u128)nlo;
     const u128 d = ((u128)dhi << 64) | (u128)dlo;
@@ -89,4 +98,10 @@ global void division_results(in u64 nlo, in u64 nhi, in u64 dlo, in u64 dhi, in 
     output[5] = (u64)((u128)sq >> 64);
     output[6] = (u64)sr;
     output[7] = (u64)((u128)sr >> 64);
+    const u128 both = unsigned_both(n, d);
+    const u128 signed_value = signed_both((i128)n, (i128)d);
+    output[8] = (u64)both;
+    output[9] = (u64)(both >> 64);
+    output[10] = (u64)signed_value;
+    output[11] = (u64)(signed_value >> 64);
 }
