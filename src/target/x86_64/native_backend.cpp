@@ -4207,7 +4207,7 @@ private:
         const auto bits = shape.element_bits;
         const auto width = source.mode.bits;
         if (seeded) load_float(value_.uses.front(), acc);
-        else zero(bits == 32 ? Op::SimdVxorps : Op::SimdVxorpd, acc, true);
+        else float_zero(acc, bits);
         const auto lanes_per_quarter = 128U / bits;
         unsigned lane = 0;
         for (unsigned quarter = 0; lane < shape.lanes; ++quarter) {

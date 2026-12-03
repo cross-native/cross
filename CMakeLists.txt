@@ -16125,19 +16125,23 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
     set_tests_properties(cross_runtime_native_vector_loop_optimization PROPERTIES
         LABELS "check.runtime;arch.x86_64;backend.native;feature.vector;feature.optimization;opt.O2")
-    add_test(NAME cross_runtime_native_vector_loop_sse
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DHOST_CXX=${CMAKE_CXX_COMPILER}
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/vector/loop_optimization.x
-                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/native-vector-loop-sse
-                -DENTRY=vector_loop_entry
-                -DEXPECTED=16
-                "-DCC_FLAGS=-O2;-mno-avx;-mprefer-vector-width=128"
-                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
-    set_tests_properties(cross_runtime_native_vector_loop_sse PROPERTIES
-        LABELS "check.runtime;arch.x86_64;backend.native;feature.vector;feature.optimization;isa.sse2;opt.O2")
+    foreach(variant IN ITEMS "sse;O2" "sse_O3;O3")
+        list(GET variant 0 sse_variant)
+        list(GET variant 1 sse_level)
+        add_test(NAME cross_runtime_native_vector_loop_${sse_variant}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/vector/loop_optimization.x
+                    -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/native-vector-loop-${sse_variant}
+                    -DENTRY=vector_loop_entry
+                    -DEXPECTED=16
+                    "-DCC_FLAGS=-${sse_level};-mno-avx;-mprefer-vector-width=128"
+                    -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_native_vector_loop_${sse_variant} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;feature.vector;feature.optimization;isa.sse2;opt.${sse_level}")
+    endforeach()
     foreach(variant IN ITEMS "default;-O3" "sse41;-O2;-march=x86-64-v2"
                              "O0;-O0" "O2;-O2" "Os;-Os" "avx2;-O3;-march=x86-64-v3")
         list(GET variant 0 variant_name)
