@@ -1060,6 +1060,11 @@ int main(int argc, char** argv) {
                             diagnostics)) {
         return fail("could not load ABI stress models");
     }
+    const auto* mips = target_for_triple("mips-unknown-elf");
+    const auto* cpu = registry.find_cpu("mips", "vr4300");
+    if (!mips || !cpu || registry.instruction_costs(*mips).empty() ||
+        registry.resolve_cpu(*mips, *cpu).instructions.size() != registry.instruction_costs(*mips).size())
+        return fail("loading a model discarded the completed CPU instruction costs");
     const auto* joined = registry.find_abi("mips", "joined", "mips-unknown-elf");
     if (!joined) return fail("missing derived ABI");
     std::vector<std::string> rules;

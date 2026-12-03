@@ -448,7 +448,7 @@ public:
     bool complete_instructions(Diagnostics& diagnostics,
                                std::optional<std::string_view> architecture = {});
     // Gives each target the instruction table that the models built.
-    void install_instruction_tables() const;
+    void install_instruction_tables();
     // The f.* and m.* settings of a preset with its bases applied, by name.
     [[nodiscard]] std::vector<OptionAssignment> resolve_optimization(
         const OptimizationEntry& entry) const;
@@ -504,6 +504,7 @@ private:
     std::vector<InstructionTable> instruction_tables_;
     // Instruction entries arrived since the tables were completed.
     bool instructions_pending_{};
+    bool instruction_tables_installed_{};
     std::vector<std::string> origins_;
     std::unordered_set<std::string> loaded_files_;
     std::unordered_map<std::string, std::unordered_set<std::size_t>> loaded_entries_;

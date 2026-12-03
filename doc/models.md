@@ -37,11 +37,10 @@ properties, options, and entry names are errors.
 ## Loading and selection
 
 The shipped models are built into `cc`, `cpp`, and `as`, so no data files need to be
-installed. Their readable sources are `model/common.xm` (the optimization
-presets), `model/x86_64.xm`, `model/mips.xm`,
-`model/mips_instructions.xm` (the MIPS instruction table), `model/aarch64.xm`,
-`model/aarch64_instructions.xm`, `model/x86_64_instructions.xm`, and
-`model/x86_64_encodings.xm`. The following options load more files.
+installed. Their readable sources, in load order under `model/`, are
+`common.xm`, `aarch64.xm`, `aarch64_instructions.xm`, `x86_64.xm`,
+`x86_64_encodings.xm`, `x86_64_instructions.xm`, `mips.xm`, and
+`mips_instructions.xm`. The following options load more files.
 
 ```text
 --model=FILE          load one model file
@@ -78,7 +77,8 @@ match a previously loaded entry by kind and canonical name, and by
 architecture for an ABI, CPU, or instruction. An omitted architecture on
 a replacement takes the previous entry's architecture when the match is
 unique. An ABI name shared by widths needs an explicit `address_bits` to
-select a unique declaration. An alias cannot be the name of a replacement.
+select the previous declaration with that effective width. An alias cannot
+be the name of a replacement.
 An unmatched or ambiguous replacement is an error. Without `replaces`,
 the usual duplicate-name and alias checks apply.
 

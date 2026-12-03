@@ -4209,6 +4209,12 @@ bool ModelRegistry::load_sources(std::span<IndexedModel> sources, Diagnostics& d
         if (!finish_version(document, *entry, diagnostics)) return false;
     }
     if (!next.install_document(document, group, diagnostics)) return false;
+    if (!instruction_tables_.empty() && !instructions_pending_) {
+        // Rebuilding also invalidates costs and pointers into the previous
+        // tables. Finish their successors before handing the registry over.
+        if (!next.complete_instructions(diagnostics, instruction_tables_.front().architecture)) return false;
+        if (instruction_tables_installed_) next.install_instruction_tables();
+    }
     next.declarations_ = std::move(active);
     next.loaded_files_ = std::move(loaded_files_);
     next.loaded_entries_ = std::move(loaded_entries_);

@@ -2608,7 +2608,8 @@ bool ModelRegistry::complete_instructions(
     return true;
 }
 
-void ModelRegistry::install_instruction_tables() const {
+void ModelRegistry::install_instruction_tables() {
+    instruction_tables_installed_ = !instruction_tables_.empty();
     for (const auto& table : instruction_tables_) {
         for (const auto* target : all_targets()) {
             if (target->architecture != table.architecture) continue;
