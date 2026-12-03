@@ -96,16 +96,18 @@ An explicit `aliases` list replaces all aliases, including `[]` to clear
 them. A replacement may set `private_carrier_bits` or relinquish the role
 with `remove private_carrier_bits;`. The usual identity uniqueness checks
 apply. Self inheritance also retains the previous ABI's selectability
-flags and ELF tag. For example, these entries tune an existing ABI and a
-profile that already names it:
+flags and ELF tag. The following declarations raise the stack alignment
+of `o32` and select a tuning CPU for the `n64` profile that uses it.
 
 ```text
 abi "o32" { replaces = true; inherits = "o32"; stack_alignment = 16; }
 profile "n64" { replaces = true; inherits = "n64"; m.tune = "r4300"; }
 ```
 
-Mangling, optimization, and profile names are
-unique across all architectures. ABI names and aliases are unique per
+Mangling, optimization, profile, debug, data-base, init-table, and
+address-space names are unique within their kind across all architectures.
+CPU and instruction names are unique within their kind and architecture.
+ABI names and aliases are unique per
 `architecture` and address width, so ABIs with different address widths may
 share a name. A shared name resolves to the entry with the address width of
 the target triple's objects: 32 bits for `mips`, `mipsel`, and
