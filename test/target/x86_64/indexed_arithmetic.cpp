@@ -10,6 +10,7 @@ extern "C" unsigned checked_scalars(uint64_t, uint64_t, uint64_t*);
 extern "C" uint64_t checked_blend(const uint64_t*, uint64_t*, uintptr_t, uintptr_t);
 extern "C" void checked_trees(const uint32_t*, uint32_t*);
 extern "C" void checked_singles(uint64_t, float*);
+extern "C" uint64_t checked_gather(const uint64_t*, const uint64_t*, uintptr_t, uintptr_t);
 extern "C" void checked_masks(uint64_t, double, double*);
 extern "C" double checked_offset(uint64_t, double);
 extern "C" double checked_dot(const double*, const double*, uintptr_t, uintptr_t);
@@ -83,6 +84,19 @@ int main() {
         if (right[index] != 2.0) return 7;
     }
     for (unsigned count = 0; count <= 65; ++count) {
+        std::array<uint64_t, 65> data{}, indices{};
+        for (unsigned i = 0; i < data.size(); ++i) {
+            data[i] = (i + 1) * UINT64_C(0x9e3779b97f4a7c15);
+            indices[i] = UINT64_MAX - i * 71;
+        }
+        uint64_t gathered = 0;
+        for (unsigned round = 0; round < 3; ++round) {
+            for (unsigned i = 0; i < count; ++i) {
+                const auto j = indices[i] & (count - 1);
+                gathered += (data[j] * 3 ^ data[(j + 17) & (count - 1)]) + round;
+            }
+        }
+        if (checked_gather(data.data(), indices.data(), count, 3) != gathered) return 15;
         double sum = 0;
         for (unsigned i = 0; i < count; ++i) sum += a[i + 1] * b[i + 3];
         if (checked_dot(a.data() + 1, b.data() + 3, count, 2) != sum + sum) return 1;

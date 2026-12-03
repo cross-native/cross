@@ -73,7 +73,7 @@ for width in (4, 8, 16):
         tree_calls.append(f"    dest[{len(tree_calls)}] = {name}((const {vector}*)p);")
 program += '[[abi("sysv_abi")]] global void checked_trees(in const u32* p, in u32* dest) {\n'
 program += "\n".join(tree_calls) + "\n}\n"
-for unit in ("floating", "memory"):
+for unit in ("floating", "memory", "indirect"):
     template = (kernels / (unit + ".x.in")).read_text()
     program += template.replace("@PREFIX@", "fixture_").replace("@ABI@", abi)
 program += """
@@ -102,6 +102,9 @@ program += """
 [[abi("sysv_abi")]] global f64 checked_dot(in const f64* a, in const f64* b, in uptr n, in uptr r) {
     return benchmark_dot(a, b, n, r);
 }
+[[abi("sysv_abi")]] global u64 checked_gather(in const u64* a, in const u64* indices, in uptr n, in uptr r) {
+    return benchmark_gather_pair(a, indices, n, r);
+}
 [[abi("sysv_abi")]] global u64 checked_blend(in const u64* a, in u64* b, in uptr n, in uptr r) {
     return benchmark_blend(a, b, n, r);
 }
@@ -129,6 +132,12 @@ for level in ("-O2", "-O3"):
     assert re.search(r"\t(?:leaq|addq)\s", body("crossing_offset")), body("crossing_offset")
     neighbor = body("neighboring_words")
     assert not re.search(r"\taddl\s+\$2, (%\w+)\n\tmovl\s+\1,", neighbor), neighbor
+    if level == "-O3" and arch == "x86-64-v3" and abi == "sysv_abi":
+        gather = body("fixture_gather_pair")
+        assert re.search(r"\tandq\s+\$-4,", gather), gather
+        blend = body("fixture_blend")
+        first_store = re.search(r"\tvmovdqu\s+%ymm\d+, \(%\w+,%\w+,8\)", blend)
+        assert first_store and re.search(r"\tvmovdqu\s+96\(%\w+,%\w+,8\)", blend[:first_store.start()]), blend
     width = {"x86-64": 4, "x86-64-v3": 8, "x86-64-v4": 16}.get(arch)
     if level == "-O3" and width:
         for kind, packed in (("sum", "paddd"), ("all", "pand"), ("any", "por"), ("parity", "pxor")):

@@ -25584,9 +25584,26 @@ void unroll_loops(ManagedFunction& function,
             (12U * (100U - balance) + 24U * balance) / 100U;
         const bool store_pressure_limited =
             contains_pointer_store && body_cost > four_way_store_budget;
+        // When addresses themselves depend on a load, interleaving short
+        // read-only bodies can hide two cache-hit latencies. Price the
+        // resulting live ranges on the actual clones below.
+        unsigned indirect_reads = 0;
+        if (options.unroll_factor >= 4 && body_cost <= 24 && reads_memory && !contains_pointer_store &&
+            subtarget.target().architecture == "x86-64" && options.optimize_for == OptimizationGoal::Speed) {
+            std::unordered_set<std::uint32_t> load_dependent;
+            for (const auto id : pattern->body_values) {
+                const auto& value = function.values[id.value];
+                const bool load = value.kind == ValueKind::PointerLoad || value.kind == ValueKind::IndexedLoad;
+                const bool dependent = std::ranges::any_of(value.operands, [&](ValueId operand) {
+                    return load_dependent.contains(operand.value);
+                });
+                if (load && dependent) ++indirect_reads;
+                if (load || dependent) load_dependent.insert(id.value);
+            }
+        }
         const unsigned preferred =
             body_cost <= 24 && !store_pressure_limited &&
-                (contains_select || contains_pointer_store || !reads_memory ||
+                (contains_select || contains_pointer_store || !reads_memory || indirect_reads >= 2 ||
                  (options.unroll_factor >= 4 &&
                   contains_floating_recurrence))
                 ? 4U
@@ -29565,8 +29582,7 @@ bool vectorize_reduction_loop(
         offset.operands = {vector_index, add_integer_constant(index_type, group * lanes)};
         return append_value(vector_body.values, std::move(offset));
     };
-    // Issue a stream of independent loads before their consumers. The
-    // alias guard covers all groups. Limit the live vectors to one stream.
+    // The alias guard lets one stream issue loads before earlier stores.
     std::optional<ValueId> stream;
     if (options.schedule_insns && options.optimize_for == OptimizationGoal::Speed &&
         subtarget.target().architecture == "x86-64" && interleave >= 4 && packed_length <= 4 &&
@@ -29578,12 +29594,17 @@ bool vectorize_reduction_loop(
             stream = ValueId{id};
         }
     }
-    std::array<std::pair<ValueId, ValueId>, 2> issued;
+    // Budget the reduction carriers, incoming loads and index temporaries
+    // against caller-clobbered registers. A short window limits spills on
+    // targets whose vector argument registers are partially preserved.
+    const unsigned live_vectors = carrier_count + 4U + (uses_index_lanes ? 4U : 1U);
+    const bool four_loads = stream && interleave % 4 == 0 &&
+        RegisterBudget(function, hir_module, subtarget, options).volatile_vector_capacity() >= live_vectors;
+    const unsigned load_window = four_loads ? 4 : 2;
+    std::array<std::pair<ValueId, ValueId>, 4> issued;
     for (unsigned group = 0; group < interleave; ++group) {
-        // One load ahead overlaps a cache hit without keeping a full
-        // interleave factor of extra vectors live across arithmetic.
-        if (stream && group % issued.size() == 0) {
-            for (unsigned i = 0; i < issued.size(); ++i) {
+        if (stream && group % load_window == 0) {
+            for (unsigned i = 0; i < load_window; ++i) {
                 active_group = group + i;
                 active_vector_index = group_index(active_group);
                 vector_values.clear();
@@ -29591,7 +29612,7 @@ bool vectorize_reduction_loop(
             }
         }
         active_group = group;
-        active_vector_index = stream ? issued[group % issued.size()].first : group_index(group);
+        active_vector_index = stream ? issued[group % load_window].first : group_index(group);
         if (group == 0) {
             active_lane_index = vector_lane_index;
         } else {
@@ -29623,7 +29644,7 @@ bool vectorize_reduction_loop(
             }
         }
         vector_values.clear();
-        if (stream) vector_values.emplace(stream->value, issued[group % issued.size()].second);
+        if (stream) vector_values.emplace(stream->value, issued[group % load_window].second);
 
         active_affine_values.clear();
         for (std::size_t affine_index = 0;
