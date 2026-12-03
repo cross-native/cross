@@ -84,7 +84,9 @@ reject("x86-64 -funwind-tables" "${rows}" "undefined")
 spin_rows(mips -O2 -target mips-unknown-elf)
 expect("MIPS" "${rows}" "DW_CFA_undefined: S0_64\n" "S0_64=undefined, RA_64=undefined")
 spin_rows(mips_o32 -O2 -DO32 -target mips-unknown-elf)
-expect("MIPS o32" "${rows}" "S0_64=undefined, GP_64=undefined, RA_64=undefined, D20_64=undefined"
+# The mixed-ABI call can leave FP undefined when it realigns SP.
+expect("MIPS o32" "${rows}"
+    "S0_64=undefined, GP_64=undefined, (FP_64=undefined, )?RA_64=undefined, D20_64=undefined"
     "D31_64=undefined")
 
 find_program(GDB NAMES gdb)
