@@ -448,6 +448,20 @@ bool block_layout_test() {
     ok &= expect(labeled.layout ==
                      std::vector<machine::BlockId>{{0}, {1}, {2}, {3}},
                  "addressable loop layout should remain stable");
+
+    auto conditional_wrap = canonical_loop_function();
+    conditional_wrap.blocks.resize(5);
+    conditional_wrap.layout.push_back({4});
+    conditional_wrap.blocks[4].id = {4};
+    conditional_wrap.blocks[4].reachable = true;
+    conditional_wrap.blocks[4].predecessors = {{2}};
+    conditional_wrap.blocks[2].successors.push_back({4});
+    conditional_wrap.blocks[1].prediction = BranchPrediction{2, 3, 7 * branch_certain / 8};
+    conditional_wrap.blocks[2].prediction = BranchPrediction{1, 4, 7 * branch_certain / 8};
+    (void)native::schedule_block_layout(conditional_wrap);
+    ok &= expect(conditional_wrap.layout[1] == machine::BlockId{1} &&
+                     conditional_wrap.layout[2] == machine::BlockId{2},
+                 "a hot conditional wrap must keep the ordinary loop layout");
     return ok;
 }
 

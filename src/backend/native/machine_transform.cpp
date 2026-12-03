@@ -2538,7 +2538,8 @@ bool schedule_block_layout(
             (preferred[chain[last]] && preferred[chain[last]]->value != chain[first]) ||
             std::find(wrap.begin(), wrap.end(), chain[first]) == wrap.end() ||
             (wrap.size() > 1 &&
-             wrap_odds == branch_certain / 2) ||
+             (wrap_odds == branch_certain / 2 ||
+              (!late_conditional_back_edges && wrap_odds > branch_certain / 2))) ||
             std::find(begin, end, entry) != end ||
             std::any_of(begin, end, addressable)) {
             continue;
