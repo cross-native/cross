@@ -1056,7 +1056,7 @@ std::vector<std::optional<std::uint32_t>> color_spill_homes(
 // gets another. Recolor the already coalesced ranges together. Each move
 // removes a PHI copy without breaking an existing copy or destructive tie.
 static void coalesce_colored_copies(machine::Function& function, const RegisterFile& file,
-    const AllocationPolicy& policy, const AllocationProblem& problem,
+    const CallPreservation& own, const AllocationPolicy& policy, const AllocationProblem& problem,
     std::vector<std::optional<RegisterCandidate>>& colors) {
     using Move = std::pair<std::uint32_t, std::uint32_t>;
     std::vector<Move> moves, copies;
@@ -1102,8 +1102,12 @@ static void coalesce_colored_copies(machine::Function& function, const RegisterF
         for (auto ties : {&value.affinities, &value.destructive})
             for (auto other : *ties) if (colors[other] == colors[id]) join(id, other);
     }
-    const auto recolor = [&](std::uint32_t from, std::uint32_t to) {
-        const auto old = *colors[from], color = *colors[to];
+    // Keep the calling convention's private clobber summary within the
+    // palette already assigned to this function.
+    DenseSet used_colors(file.units.size());
+    for (const auto& color : colors) if (color && color->count == 1) used_colors.insert(color->first);
+    const auto fits = [&](std::uint32_t from, RegisterCandidate color) {
+        const auto old = *colors[from];
         if (old.count != 1 || color.count != 1) return false;
         const auto& web = members[group[from]];
         for (auto id : web) {
@@ -1117,14 +1121,37 @@ static void coalesce_colored_copies(machine::Function& function, const RegisterF
                     return colors[other] && file.overlaps(color, *colors[other]);
                 })) return false;
         }
-        for (auto id : web) {
+        return true;
+    };
+    const auto paint = [&](std::uint32_t from, RegisterCandidate color) {
+        for (auto id : members[group[from]]) {
             colors[id] = color;
             function.virtual_register_assignments[id] = machine::PhysicalRegisterId{color.first};
         }
-        return true;
     };
     for (const auto& [dst, src] : moves) {
-        if (colors[src] == colors[dst] || recolor(src, dst) || recolor(dst, src)) join(src, dst);
+        if (colors[src] != colors[dst]) {
+            if (fits(src, *colors[dst])) paint(src, *colors[dst]);
+            else if (fits(dst, *colors[src])) paint(dst, *colors[src]);
+            else {
+                // Both existing colors can be blocked by unrelated ranges.
+                // Test a common volatile color without opening a new save.
+                const bool interfere = std::ranges::any_of(members[group[src]], [&](auto id) {
+                    return std::ranges::any_of(problem.values[id].neighbors,
+                        [&](auto other) { return group[other] == group[dst]; });
+                });
+                if (interfere) continue;
+                const auto& candidates = problem.values[dst].candidates;
+                const auto shared = std::ranges::find_if(candidates, [&](auto c) {
+                    return c.count == 1 && used_colors.contains(c.first) && !own.preserved_bits[c.first] &&
+                        fits(src, c) && fits(dst, c);
+                });
+                if (shared == candidates.end()) continue;
+                paint(src, *shared);
+                paint(dst, *shared);
+            }
+        }
+        join(src, dst);
     }
 }
 
@@ -1298,7 +1325,7 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
     }
 
     if (policy.coalesce_colored_copies)
-        coalesce_colored_copies(function, file, policy, problem, assigned);
+        coalesce_colored_copies(function, file, own, policy, problem, assigned);
     std::size_t uncolored = 0;
     for (auto id : order) if (!assigned[id]) ++uncolored;
     (void)mark_call_splits(function, problem, order);
