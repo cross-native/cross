@@ -1904,7 +1904,8 @@ cpu "loongson2f" {
 # or twice unless the branch that ends it has a NOP in its delay slot. Its
 # single-precision FPU does not follow IEEE 754 (it has no infinities, NaNs,
 # or denormals, and rounds toward zero), which Cross does not model, so the
-# entry has no FPU. Costs: those of isa-mips3.
+# entry has no FPU. The EE Core User's Manual, section 2.12, specifies
+# the integer multiply pipeline latencies and issue intervals.
 cpu "r5900" {
     architecture = "mips";
     # EE Core User's Manual 6.0, 6.1, 6.3.1, and 6.4.
@@ -1919,6 +1920,14 @@ cpu "r5900" {
     instruction "dmultu" { available = false; }
     instruction "ddiv" { available = false; }
     instruction "ddivu" { available = false; }
+    instruction "mult" { latency = 4; issue = 2; }
+    instruction "multu" { latency = 4; issue = 2; }
+    instruction "mult1" { latency = 4; issue = 2; }
+    instruction "multu1" { latency = 4; issue = 2; }
+    instruction "madd" { latency = 4; issue = 2; }
+    instruction "maddu" { latency = 4; issue = 2; }
+    instruction "madd1" { latency = 4; issue = 2; }
+    instruction "maddu1" { latency = 4; issue = 2; }
 }
 
 # MIPS IV. Costs: those of mips4.
