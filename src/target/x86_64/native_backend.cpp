@@ -3167,7 +3167,13 @@ private:
             auto index = color(index_value).value_or(gpr("rcx", 64));
             load_integer(base_value, base);
             load_integer(index_value, index);
-            auto scale = std::get<machine::ImmediateOperand>(value_.operands.back()).value;
+            auto scale = std::get<machine::ImmediateOperand>(value_.operands[2]).value;
+            if (value_.operands.size() == 4) {
+                const auto displacement = std::get<machine::ImmediateOperand>(value_.operands[3]).value;
+                lea(base, index, scale, static_cast<std::int64_t>(displacement), view(dest, target.mode.bits));
+                store_integer(target, dest);
+                return;
+            }
             if (scale != 1 && scale != 2 && scale != 4 && scale != 8) {
                 const auto rcx = gpr("rcx", 64);
                 if (std::has_single_bit(scale)) {
@@ -12821,6 +12827,11 @@ private:
 
     void combine_machine_immediates() {
         if (!options_.machine_combine) return;
+        std::vector<bool> debug_read(current_.virtual_registers.size());
+        for (const auto& state : current_.debug_states)
+            for (const auto& binding : state)
+                if (binding.value && binding.value->kind == machine::RegisterKind::Virtual)
+                    debug_read[binding.value->id] = true;
         bool changed = true;
         while (changed) {
             changed = false;
@@ -12847,6 +12858,44 @@ private:
                         return opcode == Opcode::AddImm ||
                                opcode == Opcode::SubImm;
                     };
+                    // LEA can absorb a single-use offset on either summand.
+                    if (options_.combine_addresses && instruction.opcode == Opcode::Add &&
+                        instruction.uses.size() == 2 && instruction.defs.size() == 1 &&
+                        !instruction.patch && !instruction.has_side_effects &&
+                        (instruction.defs[0].mode.bits == 32 || instruction.defs[0].mode.bits == 64)) {
+                        for (unsigned i = 0; i < 2; ++i) {
+                            const auto reg = instruction.uses[i];
+                            if (reg.kind != machine::RegisterKind::Virtual ||
+                                uses[reg.id] != 1 || debug_read[reg.id]) continue;
+                            const auto found = definitions.find(reg.id);
+                            if (found == definitions.end() || removed.contains(found->second)) continue;
+                            // Keep the independent offset when delaying it
+                            // would extend a live range across fixed GPR uses.
+                            if (std::any_of(block.instructions.begin() + found->second + 1,
+                                            block.instructions.begin() + index, [](const auto& op) {
+                                    return division_or_high_product(op.opcode) ||
+                                           op.kind == machine::InstructionKind::Call;
+                                })) continue;
+                            const auto& offset = block.instructions[found->second];
+                            if (!additive(offset.opcode) || offset.patch || offset.has_side_effects ||
+                                offset.uses.size() != 1 || offset.operands.size() != 2 ||
+                                offset.defs.size() != 1 || offset.uses[0].mode != reg.mode ||
+                                reg.mode != instruction.defs[0].mode) continue;
+                            const auto literal = std::get<machine::ImmediateOperand>(offset.operands[1]);
+                            const auto bits = offset.opcode == Opcode::SubImm ? -literal.value : literal.value;
+                            const auto displacement = static_cast<std::int32_t>(bits);
+                            if (reg.mode.bits == 64 && static_cast<std::int64_t>(bits) != displacement) continue;
+                            instruction.opcode = Opcode::IndexedAddress;
+                            instruction.uses[i] = offset.uses[0];
+                            instruction.operands[i] = register_operand(offset.uses[0]);
+                            instruction.operands.push_back(immediate_operand(1, 0, machine::i64));
+                            instruction.operands.push_back(immediate_operand(
+                                static_cast<std::uint64_t>(displacement), 0, machine::i64));
+                            removed.insert(found->second);
+                            changed = true;
+                            break;
+                        }
+                    }
                     if (additive(instruction.opcode) &&
                         instruction.uses.size() == 1 &&
                         instruction.defs.size() == 1 &&
@@ -14517,7 +14566,7 @@ private:
                  index < block.instructions.size(); ++index) {
                 const auto& instruction = block.instructions[index];
                 if (instruction.opcode == Opcode::IndexedAddress &&
-                    instruction.defs.size() == 1 &&
+                    instruction.operands.size() == 3 && instruction.defs.size() == 1 &&
                     instruction.defs.front().kind ==
                         machine::RegisterKind::Virtual) {
                     addresses.emplace(instruction.defs.front().id,
