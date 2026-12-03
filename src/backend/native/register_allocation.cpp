@@ -1887,6 +1887,7 @@ bool materialize_phi_copies(machine::Function& function, const RegisterFile& fil
         }
         for (const auto* cls : classes) for (const auto candidate : cls->order) {
             if (candidate.count != 1 || busy.contains(candidate.first) || !file.available(candidate) ||
+                file.units[candidate.first].bits < like.mode.bits ||
                 (own.preserved_bits[candidate.first] && !saved.contains(candidate.first))) continue;
             return Register::physical_register({candidate.first}, like.mode);
         }
@@ -1955,10 +1956,23 @@ bool materialize_phi_copies(machine::Function& function, const RegisterFile& fil
                     continue;
                 }
                 auto first = moves.begin();
-                // Without an edge scratch every location is a register; the
-                // target may swap a pair, and otherwise returns no code.
+                auto saved = first->to;
+                machine::IntegerMode mode{};
+                for (const auto& move : moves) {
+                    if (!same_location(move.from, saved)) continue;
+                    const auto reader = std::visit([](const auto& place) { return place.mode; }, move.from);
+                    if (reader.bits > mode.bits) mode = reader;
+                }
+                std::visit([&](auto& place) { place.mode = mode; }, saved);
+                std::optional<CopyLocation> temp;
+                if (!scratch) {
+                    if (auto reg = free_register(blocks.at(predecessor.value), parallel, std::get<Register>(saved)))
+                        temp = *reg;
+                }
+                // Use independent copies through a free register when possible.
+                // Without one the target can still exchange a pair in place.
                 std::vector<Instruction> instructions;
-                if (!scratch && swap) {
+                if (!scratch && !temp && swap) {
                     instructions = swap(std::get<Register>(first->to), std::get<Register>(first->from), near);
                 }
                 if (!instructions.empty()) {
@@ -1969,30 +1983,13 @@ bool materialize_phi_copies(machine::Function& function, const RegisterFile& fil
                     const auto left = first->to, right = first->from;
                     moves.erase(first);
                     for (auto& move : moves) {
-                        const auto mode = std::visit([](const auto& place) { return place.mode; }, move.from);
+                        const auto read_mode = std::visit([](const auto& place) { return place.mode; }, move.from);
                         if (same_location(move.from, left)) move.from = right;
                         else if (same_location(move.from, right)) move.from = left;
-                        std::visit([&](auto& place) { place.mode = mode; }, move.from);
+                        std::visit([&](auto& place) { place.mode = read_mode; }, move.from);
                     }
                     std::erase_if(moves, [&](const auto& move) { return same_location(move.to, move.from); });
                 } else {
-                    auto saved = first->to;
-                    machine::IntegerMode mode{};
-                    for (const auto& move : moves) {
-                        if (!same_location(move.from, saved)) continue;
-                        const auto reader = std::holds_alternative<Register>(move.from) ? std::get<Register>(move.from).mode
-                            : std::get<machine::StackSlotOperand>(move.from).mode;
-                        if (reader.bits > mode.bits) mode = reader;
-                    }
-                    std::visit([&](auto& place) { place.mode = mode; }, saved);
-                    // The saved value goes to the frame's cycle slot, or
-                    // without an edge scratch to a free register.
-                    std::optional<CopyLocation> temp;
-                    if (!scratch) {
-                        if (auto reg = free_register(blocks.at(predecessor.value), parallel, std::get<Register>(saved))) {
-                            temp = *reg;
-                        }
-                    }
                     if (!temp && temporary != function.stack_slots.end()) {
                         temp = machine::StackSlotOperand{temporary->id, 0, mode};
                     }

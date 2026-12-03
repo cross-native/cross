@@ -911,8 +911,7 @@ private:
                 };
                 native::VariableLocations(function, std::move(target)).resolve(function);
             }
-            // Three eor exchange general registers; a cycle of floating ones
-            // goes through a free register.
+            // When there is no free temporary, three EORs exchange a GPR pair.
             if (!native::materialize_phi_copies(function, file, own, is_phi,
                     [](machine::Register a, machine::Register b, const machine::Instruction& near) {
                         std::vector<machine::Instruction> code;

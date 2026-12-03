@@ -660,6 +660,7 @@ private:
 
     void count_uses() {
         uses_.assign(source_->values.size(), 0);
+        phi_addresses_.clear();
         const auto use = [&](mir::ValueId id) {
             if (id.value < uses_.size()) ++uses_[id.value];
         };
@@ -668,7 +669,12 @@ private:
             for (const auto& argument : item.call_arguments) {
                 if (argument.value) use(*argument.value);
             }
-            for (const auto& incoming : item.incoming) use(incoming.value);
+            for (const auto& incoming : item.incoming) {
+                use(incoming.value);
+                const auto id = through_casts(incoming.value);
+                if (value(id).kind == mir::ValueKind::IndexedAddress)
+                    phi_addresses_.insert(id.value);
+            }
         }
         for (const auto& block : source_->blocks) {
             if (block.terminator.value) use(*block.terminator.value);
@@ -3318,6 +3324,10 @@ private:
             // An index that the access cannot scale reads the address's own
             // register, which its lowering computes once for every user.
             const auto size = element_size(source);
+            // A PHI already needs this computed pointer. Reusing it allows
+            // the preceding access to advance its base with writeback.
+            if (options_.peephole2 && phi_addresses_.contains(source.id.value))
+                return Address::at(reg(source.id));
             if (!constant_of(source.operands[1]) && size != bytes && size != 1) {
                 return Address::at(reg(through_casts(pointer)));
             }
@@ -3335,6 +3345,7 @@ private:
             auto root = base;
             while (true) {
                 const auto& inner = value(through_casts(root));
+                if (options_.peephole2 && phi_addresses_.contains(inner.id.value)) break;
                 const auto inner_known = inner.kind == mir::ValueKind::IndexedAddress
                     ? constant_of(inner.operands[1]) : std::nullopt;
                 if (!inner_known) break;
@@ -7165,6 +7176,7 @@ private:
     // Gives the selected instructions what the variables hold, for -g.
     native::DebugBindingSelection* debug_selection_{};
     std::vector<std::uint32_t> uses_;
+    std::unordered_set<std::uint32_t> phi_addresses_;
     std::vector<std::uint32_t> value_blocks_;
     std::unordered_set<std::uint32_t> fused_;
     // Conditions that compare a chain of comparisons, by value, and the

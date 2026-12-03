@@ -195,9 +195,8 @@ void color_home_slots(machine::Function& function, const machine::Function& memo
 void add_callee_save(machine::Function& function, machine::Register saved,
     std::string name = {});
 
-// Lower verified parallel copies before assembly emission. `swap` exchanges
-// two registers, or returns no code for a pair it cannot exchange, whose
-// cycle then passes through a register that `own` lets the function write.
+// Lower verified parallel copies before assembly emission. Break register
+// cycles with a free temporary or, failing that, the target's exchange.
 using RegisterSwap = std::function<std::vector<machine::Instruction>(machine::Register,
     machine::Register, const machine::Instruction&)>;
 [[nodiscard]] bool materialize_phi_copies(machine::Function& function, const RegisterFile& file,
