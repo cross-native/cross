@@ -112,3 +112,16 @@ global u32 variadic_entry() {
     if (anchor_frame(5u32) != 15u32) return 9u32;
     return 0u32;
 }
+
+#ifdef REPLACEMENT_PROBE
+[[abi("x32"), noinline, runtime_only]]
+global u32 replaced_endpoint(in u32 a, in u32 b, in u32 c, in u32 d,
+                             in u32 e, in u32 f, in u32 g, in u32 h) {
+    return a + b + c + d + e + f + g + h;
+}
+
+[[abi("x32"), noinline, runtime_only]]
+global u32 call_replaced_endpoint() {
+    return replaced_endpoint(1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 8u32) + 1u32;
+}
+#endif

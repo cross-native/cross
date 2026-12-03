@@ -120,6 +120,31 @@ if(MODE STREQUAL "codegen")
         message(FATAL_ERROR "the CFA should be anchored in the modeled preserved GPR\n${code}")
     endif()
     if(PROFILE STREQUAL "o32")
+        file(WRITE "${OUTPUT}-replace.xm" "abi \"x32\" { replaces = true; inherits = \"x32\"; }\n")
+        foreach(model shipped replaced)
+            set(replacement)
+            if(model STREQUAL "replaced")
+                set(replacement "--model=${OUTPUT}-replace.xm")
+            endif()
+            execute_process(COMMAND "${CC}" -mprofile=${profile} -mabi=x32 -O2
+                ${flags} ${replacement} -DREPLACEMENT_PROBE -S "${source}"
+                -o "${OUTPUT}-${model}.s"
+                RESULT_VARIABLE status ERROR_VARIABLE errors)
+            if(NOT status EQUAL 0)
+                message(FATAL_ERROR "x32 ${model} compile failed\n${errors}")
+            endif()
+        endforeach()
+        execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files
+            "${OUTPUT}-shipped.s" "${OUTPUT}-replaced.s"
+            RESULT_VARIABLE different)
+        if(NOT different EQUAL 0)
+            message(FATAL_ERROR "An identical x32 replacement changed the assembly")
+        endif()
+        file(READ "${OUTPUT}-shipped.s" text)
+        body(call_replaced_endpoint code)
+        if(NOT code MATCHES "\tli\t[$](8|t0),5\n" OR code MATCHES "\tmove\t[$](8|9|10|11|t0|t1|t2|t3),")
+            message(FATAL_ERROR "Shipped x32 failed to form arguments in their channels\n${code}")
+        endif()
         execute_process(COMMAND "${CC}" -mprofile=${profile} -mabi=local_order
             "--model=${OUTPUT}-order.xm" -O1 -ffp-contract=off -S
             "${CMAKE_CURRENT_LIST_DIR}/scratch_transport.x" -o "${OUTPUT}-pressure.s"

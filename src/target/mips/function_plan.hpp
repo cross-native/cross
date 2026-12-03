@@ -34,7 +34,6 @@ inline machine::PhysicalRegisterId staging_gpr(const machine::Function& function
                                         : machine::PhysicalRegisterId{8 + slot};
 }
 
-bool shipped_abi(const AbiEntry& abi);
 
 constexpr machine::PhysicalRegisterId fcc0{64};
 

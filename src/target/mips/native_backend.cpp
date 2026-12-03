@@ -2272,6 +2272,22 @@ classify_call_site(const hir::Module& module, const Subtarget& subtarget,
     return std::pair{abi, std::move(classified.layout)};
 }
 
+// Compiler-selected private transport can change where pieces travel without
+// changing the registered stack contract. Any actual stack pieces still
+// need the alignment assigned by the transport.
+static std::uint32_t interface_stack_alignment(const ManagedSignatureLayout& layout,
+                                               const AbiEntry& transport,
+                                               const AbiEntry* registered) {
+    if (!registered || registered == &transport)
+        return static_cast<std::uint32_t>(layout.call.outgoing_area_alignment);
+    std::size_t alignment = registered->stack_alignment;
+    for (const auto& argument : layout.call.arguments)
+        alignment = std::max(alignment, argument.stack_alignment);
+    for (const auto& result : layout.results)
+        alignment = std::max(alignment, result.stack_alignment);
+    return static_cast<std::uint32_t>(alignment);
+}
+
 constexpr std::array<std::string_view, 4> scratch_register_names{"t0", "t1", "t2", "t3"};
 
 std::optional<std::string_view> assigned_gpr(
@@ -2291,10 +2307,6 @@ std::optional<std::string_view> assigned_gpr(
         *function.virtual_register_assignments[value.id]);
     return name.empty() ? std::nullopt
                         : std::optional<std::string_view>{name};
-}
-
-bool shipped_abi(const AbiEntry& abi) {
-    return abi.source.starts_with("shipped:");
 }
 
 bool interface_uses_gpr(const ManagedSignatureLayout& layout, std::string_view name) {
@@ -8001,7 +8013,7 @@ private:
         }
         if (frame_pointer_free(function)) integer_colors.push_back({30});
         const auto& abi = *abi_model(function.abi);
-        if (!shipped_abi(abi) && !entity.dynamic_registers) {
+        if (!entity.dynamic_registers) {
             std::stable_partition(integer_colors.begin(), integer_colors.end(), [&](auto color) {
                 return abi_clobbers(abi, gpr_name(color), pic_ != PicModel::None);
             });
@@ -8040,7 +8052,7 @@ private:
         if (!paired_fprs(subtarget_)) add_colors(release6(subtarget_) ? 3 : 1, 5, 2);
         add_colors(20, 31, 1);
         const auto& abi = *abi_model(current_.abi);
-        if (!shipped_abi(abi) && !hir_.function(current_.source).dynamic_registers) {
+        if (!hir_.function(current_.source).dynamic_registers) {
             std::stable_partition(floating_colors.begin(), floating_colors.end(), [&](auto color) {
                 return abi_clobbers(abi, fpr_name(color), pic_ != PicModel::None) &&
                     (!paired_fprs(subtarget_) ||
@@ -11347,7 +11359,6 @@ private:
             return writable.test(physical.value) != writable.test(physical.value ^ 1U);
         }
         const auto& abi = *abi_model(current_.abi);
-        if (shipped_abi(abi)) return false;
         const auto clobbered = [&](unsigned id) {
             const auto name = fpr_name({id});
             return abi_clobbers(abi, name, pic_ != PicModel::None) ||
@@ -25252,30 +25263,16 @@ private:
         const auto& entity = hir_.function(function.source);
         if (!options_.register_allocation) return false;
         const auto* abi = managed_abi_model(hir_, entity, subtarget_, options_);
-        // Without a preserved register of its class, a parameter crossing a
-        // call lives in its home around the call; a copy only costs.
-        const auto preserves =
-            [&](std::initializer_list<std::string_view> names) {
-                return std::any_of(
-                    names.begin(), names.end(), [&](std::string_view name) {
-                        const auto clobbers =
-                            [&](const std::vector<std::string>& list) {
-                                return std::find(list.begin(), list.end(),
-                                                 name) != list.end();
-                            };
-                        return !(abi && clobbers(abi->call_clobbers)) &&
-                               !clobbers(entity.clobbers);
-                    });
-            };
-        const bool integer_preserved =
-            preserves({"s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7"});
-        const bool floating_preserved =
-            preserves({"f20", "f22", "f24", "f26", "f28", "f30"});
-        const bool custom_abi = abi && !shipped_abi(*abi);
-        const auto file = custom_abi ? std::optional{register_file(function)} : std::nullopt;
-        const auto own = file ? std::optional{native::call_preservation(
-            *file, subtarget_.target(), *abi, pic_ != PicModel::None, physical_register_id)}
-            : std::nullopt;
+        if (!abi || std::ranges::none_of(function.blocks, [](const auto& block) {
+                return std::ranges::any_of(block.instructions, [](const auto& instruction) {
+                    return instruction.kind == machine::InstructionKind::Call;
+                });
+            })) return false;
+        // Without a preserved color, a parameter crossing a call already
+        // lives in its home around the call; a copy only costs.
+        const auto file = register_file(function);
+        const auto own = native::call_preservation(
+            file, subtarget_.target(), *abi, pic_ != PicModel::None, physical_register_id);
         const auto splittable = [&](const machine::Instruction& instruction) {
             const auto opcode = decode_opcode(instruction.opcode);
             if ((!instruction.source_parameter && opcode != Opcode::Parameter && opcode != Opcode::Fparameter) ||
@@ -25285,24 +25282,15 @@ private:
             }
             const auto value = instruction.defs.front();
             const auto kind = function.virtual_register_classes[value.id];
-            if (file) {
-                const auto cls = file->class_for(kind, value.mode.bits);
-                return cls && std::ranges::any_of(file->classes[*cls].order, [&](auto color) {
-                    return file->available(color) && own->preserves(color, value.mode.bits) &&
-                        std::ranges::none_of(entity.clobbers, [&](const auto& name) {
-                            const auto reg = physical_register_id(name);
-                            return reg && reg->value >= color.first &&
-                                reg->value < color.first + color.count;
-                        });
-                });
-            }
-            return (integer_preserved &&
-                    kind == machine::VirtualRegisterClass::Integer &&
-                    (value.mode.bits <= 32 ||
-                     subtarget_.has_feature(Feature::Mips3))) ||
-                   (floating_preserved &&
-                    kind == machine::VirtualRegisterClass::Floating &&
-                    colorable_floating(subtarget_, value.mode.bits));
+            const auto cls = file.class_for(kind, value.mode.bits);
+            return cls && std::ranges::any_of(file.classes[*cls].order, [&](auto color) {
+                return file.available(color) && own.preserves(color, value.mode.bits) &&
+                    std::ranges::none_of(entity.clobbers, [&](const auto& name) {
+                        const auto reg = physical_register_id(name);
+                        return reg && reg->value >= color.first &&
+                            reg->value < color.first + color.count;
+                    });
+            });
         };
         // A parameter that the entry block's first call passes on keeps its
         // argument register up to that call.
@@ -25397,7 +25385,7 @@ private:
             preserved.insert(physical.value);
             if (paired_fprs(subtarget_) && physical.value >= fpr_physical_base &&
                 (physical.value - fpr_physical_base) % 2U == 0 &&
-                (shipped_abi(*abi_model(function.abi)) || !split_fpr_save(physical))) {
+                !split_fpr_save(physical)) {
                 preserved.insert(physical.value + 1U);
             }
         }
@@ -25756,17 +25744,16 @@ private:
 
     void select_staging_registers(const mir::ManagedFunction& source, const AbiEntry& abi) {
         const auto& entity = hir_.function(source.source);
-        const auto& compilation_abi = subtarget_.abi_info();
         const auto unavailable = [&](unsigned id) {
             return hard_units_.test(id) || data_base_register({id}) ||
                 register_reserved(subtarget_.target(), options_, abi, gpr_name({id}));
         };
-        bool resolve = !shipped_abi(abi) || !shipped_abi(compilation_abi);
-        for (unsigned id = 8; !resolve && id <= 13; ++id) {
-            resolve = data_base_register({id}) ||
-                register_reserved(subtarget_.target(), options_, abi, gpr_name({id}));
-        }
-        if (!resolve && options_.model_files.empty() && options_.model_paths.empty()) return;
+        const auto preserved = [&](unsigned id) {
+            const auto name = gpr_name({id});
+            return entity.dynamic_registers ? planned_preserves(entity, name) :
+                !abi_clobbers(abi, name, pic_ != PicModel::None) &&
+                std::ranges::find(entity.clobbers, name) == entity.clobbers.end();
+        };
         RegisterUnits occupied = hard_units_;
         const auto include = [&](const ManagedSignatureLayout& layout) {
             for (unsigned id = 2; id <= 25; ++id) {
@@ -25783,20 +25770,16 @@ private:
             const auto site = classify_call_site(hir_, subtarget_, options_, call);
             if (!site) continue;
             const auto& [callee_abi, layout] = *site;
-            const bool custom_call = !shipped_abi(*callee_abi);
-            resolve |= custom_call;
             include(layout);
             if (value.callee) for (const auto& name : hir_.function(*value.callee).dynamic_outputs) {
                 if (const auto reg = gpr_id(name)) occupied.set(reg->value);
             }
-            if (custom_call || !shipped_abi(abi) || !shipped_abi(compilation_abi)) {
-                current_.frame.outgoing_argument_alignment = std::max(
-                    current_.frame.outgoing_argument_alignment,
-                    static_cast<std::uint32_t>(layout.call.outgoing_area_alignment));
-            }
+            const auto* registered = value.callee ? abi_model(hir_.function(*value.callee).abi)
+                                                  : callee_abi;
+            current_.frame.outgoing_argument_alignment = std::max(
+                current_.frame.outgoing_argument_alignment,
+                interface_stack_alignment(layout, *callee_abi, registered));
         }
-        // Keep the shipped allocation policy for existing configurations.
-        if (!resolve) return;
         if (const auto layout = classify_managed_interface(hir_, entity, subtarget_, abi)) {
             include(*layout);
         }
@@ -25810,8 +25793,17 @@ private:
             }
         }
 
-        auto& staging = current_.expansion_registers.emplace();
+        std::array<machine::PhysicalRegisterId, 6> staging{};
         const unsigned count = compare_exchange ? staging.size() : 4U;
+        // Without coloring, boundary copies still have to move values
+        // to their channels. Keep the usual staging for those copies.
+        bool displaced = false;
+        for (unsigned slot = 0; slot < count; ++slot) {
+            const auto id = 8U + slot;
+            displaced |= unavailable(id) || preserved(id) ||
+                (options_.register_allocation && occupied.test(id));
+        }
+        if (!displaced) return;
         RegisterUnits selected;
         const auto take = [&](unsigned slot, unsigned id) {
             staging[slot] = {id};
@@ -25819,7 +25811,8 @@ private:
         };
         for (unsigned slot = 0; slot < count; ++slot) {
             const auto id = 8U + slot;
-            if (!occupied.test(id) && !unavailable(id)) take(slot, id);
+            if (!unavailable(id) && !preserved(id) &&
+                (!options_.register_allocation || !occupied.test(id))) take(slot, id);
         }
         // Avoid the PIC transfer register and the frame's special registers.
         // A saved temporary is worthwhile when all free volatile GPRs carry
@@ -25827,11 +25820,6 @@ private:
         constexpr std::array alternatives{
             14U, 15U, 24U, 12U, 13U, 2U, 3U, 4U, 5U, 6U, 7U,
             16U, 17U, 18U, 19U, 20U, 21U, 22U, 23U};
-        const auto preserved = [&](unsigned id) {
-            const auto name = gpr_name({id});
-            return entity.dynamic_registers ? planned_preserves(entity, name)
-                                           : !abi_clobbers(abi, name, pic_ != PicModel::None);
-        };
         for (unsigned slot = 0; slot < count; ++slot) {
             if (staging[slot].value) continue;
             const auto free = [&](unsigned id) {
@@ -25840,8 +25828,12 @@ private:
             auto next = std::ranges::find_if(alternatives, [&](unsigned id) {
                 return free(id) && !preserved(id);
             });
-            if (next == alternatives.end()) next = std::ranges::find_if(alternatives, free);
+            const auto usual = 8U + slot;
             if (next != alternatives.end()) {
+                take(slot, *next);
+            } else if (free(usual)) {
+                take(slot, usual);
+            } else if (next = std::ranges::find_if(alternatives, free); next != alternatives.end()) {
                 take(slot, *next);
             } else {
                 // Very wide interfaces still use the overlap handling of the
@@ -25859,12 +25851,12 @@ private:
         bool dedicated = false;
         for (unsigned slot = 0; slot < count; ++slot) {
             dedicated |= staging[slot].value != 8U + slot;
-            if (preserved(staging[slot].value) && !occupied.test(staging[slot].value)) {
+            if (preserved(staging[slot].value)) {
                 save_register(current_, staging[slot]);
                 dedicated = true;
             }
         }
-        if (!dedicated) current_.expansion_registers.reset();
+        if (dedicated) current_.expansion_registers = staging;
     }
 
     machine::Function lower_function(const mir::ManagedFunction& source) {
@@ -25885,10 +25877,14 @@ private:
         const auto* abi = managed_abi_model(hir_, entity, subtarget_, options_);
         current_.abi = abi ? abi->id : entity.abi;
         current_.entry = {source.entry.value};
-        const auto& compilation_abi = subtarget_.abi_info();
-        current_.frame.stack_alignment = abi &&
-            (!shipped_abi(*abi) || !shipped_abi(compilation_abi))
-            ? abi->stack_alignment : compilation_abi.stack_alignment;
+        const auto* registered = abi_model(entity.abi);
+        current_.frame.stack_alignment = registered
+            ? registered->stack_alignment : subtarget_.abi_info().stack_alignment;
+        if (abi && registered && abi != registered) {
+            if (const auto layout = classify_managed_interface(hir_, entity, subtarget_, *abi)) {
+                current_.frame.stack_alignment = interface_stack_alignment(*layout, *abi, registered);
+            }
+        }
         current_.frame.outgoing_argument_alignment =
             current_.frame.stack_alignment;
         current_.frame.has_frame_pointer = !entity.naked;
@@ -25983,11 +25979,10 @@ private:
         }
         const auto* abi = managed_abi_model(hir_, entity, subtarget_, options_);
         if (!abi) return;
-        const bool custom = !shipped_abi(*abi);
         std::unordered_set<std::uint32_t> unavailable;
         if (current_.expansion_registers) {
             for (auto reg : *current_.expansion_registers) unavailable.insert(reg.value);
-        } else if (custom) {
+        } else {
             for (unsigned slot = 0; slot < 4; ++slot)
                 unavailable.insert(staging_gpr(current_, slot).value);
         }
@@ -26012,7 +26007,7 @@ private:
         }
         for (const auto& block : current_.blocks) {
             for (const auto& instruction : block.instructions) {
-                if (custom && instruction.opcode == Opcode::AtomicCompareExchange) {
+                if (instruction.opcode == Opcode::AtomicCompareExchange) {
                     unavailable.insert(staging_gpr(current_, 4).value);
                     unavailable.insert(staging_gpr(current_, 5).value);
                 }
@@ -26028,10 +26023,8 @@ private:
                 if (instruction.kind != machine::InstructionKind::Call) {
                     continue;
                 }
-                if (custom) {
-                    for (const auto& view : instruction.call_preserved_views) {
-                        if (view.mode.bits < hir_.address_bits) unavailable.insert(view.id);
-                    }
+                for (const auto& view : instruction.call_preserved_views) {
+                    if (view.mode.bits < hir_.address_bits) unavailable.insert(view.id);
                 }
                 if (const auto site = classify_call_site(
                         hir_, subtarget_, options_, instruction)) {
@@ -26041,8 +26034,10 @@ private:
         }
         const auto available = [&](unsigned id) {
             const auto name = gpr_name({id});
-            return !unavailable.contains(id) && (!custom || !hard_units_.test(id)) &&
-                !abi_clobbers(*abi, name, false) &&
+            return !unavailable.contains(id) && !hard_units_.test(id) &&
+                !abi_clobbers(*abi, name, pic_ != PicModel::None) &&
+                gpr_preserved_view_bits(*abi, name, subtarget_.integer_register_bits()) >=
+                    hir_.address_bits &&
                 std::ranges::find(entity.clobbers, name) == entity.clobbers.end() &&
                 !register_reserved(subtarget_.target(), options_, *abi, name);
         };
@@ -26051,7 +26046,7 @@ private:
             current_.frame.cfa_anchor_register = machine::PhysicalRegisterId{id};
             return;
         }
-        if (custom) for (unsigned id = 2; id < 25; ++id) {
+        for (unsigned id = 2; id < 25; ++id) {
             if (!available(id) || data_base_register({id})) continue;
             current_.frame.cfa_anchor_register = machine::PhysicalRegisterId{id};
             return;

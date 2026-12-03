@@ -1747,7 +1747,19 @@ void FunctionPlanner::select_dynamic_frames(machine::Function& function) {
                 }
                 append_stack_immediate(code, t1, -alignment);
                 code.push_back(control_word(Opcode::LateAnd, {t0}, {t0, t1}));
-                select_stack_probe(function, code, 0);
+                if (function.frame.outgoing_argument_alignment > function.frame.stack_alignment &&
+                    size + alignment - 1 <= 4096) {
+                    // An aligned outgoing area this small crosses at most
+                    // one page. Touch its bottom if SP actually moved.
+                    const auto zero = control_register("zero");
+                    if (!size) append_control_branch(code, Opcode::LateBeq, 0, {sp, t0});
+                    code.push_back(control_word(Opcode::LateMove, {sp}, {t0}));
+                    code.push_back(control_word(Opcode::LateSw, {}, {zero, sp}, FrameAddressOperand{sp, 0}));
+                    if (!size)
+                        code.push_back(control_word(Opcode::LateLabel, {}, {}, BlockOperand{{0}}));
+                } else {
+                    select_stack_probe(function, code, 0);
+                }
                 break;
             }
             default: continue;
