@@ -145,6 +145,10 @@ if(MODE STREQUAL "codegen")
         if(NOT code MATCHES "\tli\t[$](8|t0),5\n" OR code MATCHES "\tmove\t[$](8|9|10|11|t0|t1|t2|t3),")
             message(FATAL_ERROR "Shipped x32 failed to form arguments in their channels\n${code}")
         endif()
+        body(wide_staging_entry code)
+        if(code MATCHES "\ts[wd]\t[$](1[6-9]|2[0-3]|s[0-7]),")
+            message(FATAL_ERROR "Freeing endpoint registers added a callee save\n${code}")
+        endif()
         execute_process(COMMAND "${CC}" -mprofile=${profile} -mabi=local_order
             "--model=${OUTPUT}-order.xm" -O1 -ffp-contract=off -S
             "${CMAKE_CURRENT_LIST_DIR}/scratch_transport.x" -o "${OUTPUT}-pressure.s"

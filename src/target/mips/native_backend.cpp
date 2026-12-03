@@ -25795,15 +25795,26 @@ private:
 
         std::array<machine::PhysicalRegisterId, 6> staging{};
         const unsigned count = compare_exchange ? staging.size() : 4U;
-        // Without coloring, boundary copies still have to move values
-        // to their channels. Keep the usual staging for those copies.
-        bool displaced = false;
+        // Avoid the PIC transfer register and the frame's special registers.
+        constexpr std::array alternatives{
+            14U, 15U, 24U, 12U, 13U, 2U, 3U, 4U, 5U, 6U, 7U,
+            16U, 17U, 18U, 19U, 20U, 21U, 22U, 23U};
+        unsigned required = 0;
+        unsigned endpoints = 0;
         for (unsigned slot = 0; slot < count; ++slot) {
             const auto id = 8U + slot;
-            displaced |= unavailable(id) || preserved(id) ||
-                (options_.register_allocation && occupied.test(id));
+            if (unavailable(id) || preserved(id)) ++required;
+            else if (occupied.test(id)) ++endpoints;
         }
-        if (!displaced) return;
+        // Boundary copies can handle overlapping endpoints. Free those
+        // endpoints for coloring only if the whole palette fits without
+        // adding callee saves.
+        const bool free_endpoints = options_.register_allocation && endpoints &&
+            std::ranges::count_if(alternatives, [&](unsigned id) {
+                return (id < 8 || id >= 8 + count) &&
+                    !occupied.test(id) && !unavailable(id) && !preserved(id);
+            }) >= required + endpoints;
+        if (!required && !free_endpoints) return;
         RegisterUnits selected;
         const auto take = [&](unsigned slot, unsigned id) {
             staging[slot] = {id};
@@ -25812,14 +25823,8 @@ private:
         for (unsigned slot = 0; slot < count; ++slot) {
             const auto id = 8U + slot;
             if (!unavailable(id) && !preserved(id) &&
-                (!options_.register_allocation || !occupied.test(id))) take(slot, id);
+                (!free_endpoints || !occupied.test(id))) take(slot, id);
         }
-        // Avoid the PIC transfer register and the frame's special registers.
-        // A saved temporary is worthwhile when all free volatile GPRs carry
-        // interface values. Keep its incoming value in the ordinary frame.
-        constexpr std::array alternatives{
-            14U, 15U, 24U, 12U, 13U, 2U, 3U, 4U, 5U, 6U, 7U,
-            16U, 17U, 18U, 19U, 20U, 21U, 22U, 23U};
         for (unsigned slot = 0; slot < count; ++slot) {
             if (staging[slot].value) continue;
             const auto free = [&](unsigned id) {

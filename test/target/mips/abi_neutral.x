@@ -124,4 +124,12 @@ global u32 replaced_endpoint(in u32 a, in u32 b, in u32 c, in u32 d,
 global u32 call_replaced_endpoint() {
     return replaced_endpoint(1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 8u32) + 1u32;
 }
+
+[[abi("x32"), noinline, runtime_only]]
+global u32 wide_staging_entry(in u32 a, in u32 b, in u32 c, in u32 d,
+                              in u32 e, in u32 f, in u32 g, in u32 h,
+                              in u32 i, in u32 j, in u32 k, in u32 l,
+                              in u32 m, in u32 n) {
+    return h + 1u32;
+}
 #endif
