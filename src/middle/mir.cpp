@@ -29428,23 +29428,46 @@ bool vectorize_reduction_loop(
     for (const auto& affine : affine_states) {
         active_affine_carriers.push_back(affine.carrier);
     }
+    const auto group_index = [&](unsigned group) {
+        if (!group) return vector_index;
+        ManagedValue offset;
+        offset.location = function.values[pattern.index_next.value].location;
+        offset.type = index_type;
+        offset.kind = ValueKind::Binary;
+        offset.binary = BinaryOperation::Add;
+        offset.operands = {vector_index, add_integer_constant(index_type, group * lanes)};
+        return append_value(vector_body.values, std::move(offset));
+    };
+    // Issue a stream of independent loads before their consumers. The
+    // alias guard covers all groups. Limit the live vectors to one stream.
+    std::optional<ValueId> stream;
+    if (options.schedule_insns && options.optimize_for == OptimizationGoal::Speed &&
+        subtarget.target().architecture == "x86-64" && interleave >= 4 && packed_length <= 4 &&
+        needs_alias_guard && pattern.stores.size() == 1 && pattern.load_bases.size() == 1) {
+        for (const auto id : required) {
+            const auto kind = function.values[id].kind;
+            if (kind != ValueKind::PointerLoad && kind != ValueKind::IndexedLoad) continue;
+            if (stream) { stream.reset(); break; }
+            stream = ValueId{id};
+        }
+    }
+    std::array<std::pair<ValueId, ValueId>, 2> issued;
     for (unsigned group = 0; group < interleave; ++group) {
+        // One load ahead overlaps a cache hit without keeping a full
+        // interleave factor of extra vectors live across arithmetic.
+        if (stream && group % issued.size() == 0) {
+            for (unsigned i = 0; i < issued.size(); ++i) {
+                active_group = group + i;
+                active_vector_index = group_index(active_group);
+                vector_values.clear();
+                issued[i] = {active_vector_index, vectorize_value(*stream)};
+            }
+        }
         active_group = group;
+        active_vector_index = stream ? issued[group % issued.size()].first : group_index(group);
         if (group == 0) {
-            active_vector_index = vector_index;
             active_lane_index = vector_lane_index;
         } else {
-            ManagedValue group_index;
-            group_index.location =
-                function.values[pattern.index_next.value].location;
-            group_index.type = index_type;
-            group_index.kind = ValueKind::Binary;
-            group_index.binary = BinaryOperation::Add;
-            group_index.operands = {
-                vector_index,
-                add_integer_constant(index_type, group * lanes)};
-            active_vector_index = append_value(
-                vector_body.values, std::move(group_index));
             if (uses_index_lanes) {
                 ManagedValue group_lane_index;
                 group_lane_index.location =
@@ -29471,6 +29494,7 @@ bool vectorize_reduction_loop(
             }
         }
         vector_values.clear();
+        if (stream) vector_values.emplace(stream->value, issued[group % issued.size()].second);
 
         active_affine_values.clear();
         for (std::size_t affine_index = 0;
