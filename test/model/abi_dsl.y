@@ -392,3 +392,22 @@ abi "tagged-parent" {
 
 abi "local-identity" { inherits = "tagged-parent"; }
 abi "empty-set" { inherits = "joined"; reserved_registers = []; }
+
+# Conditional state variants can sit on either side of an unrelated state.
+# Its implicit offset is observable in the variadic layout.
+abi "mixed-states" {
+    inherits = "x32";
+    remove variadic_va_list_bytes;
+    variadic_state "choice" { type = "void*"; kind = "stack_address"; requires_features = ["hard-float"]; }
+    variadic_state "middle" { type = "void*"; kind = "stack_address"; }
+    variadic_state "choice" { type = "void*"; kind = "stack_address"; forbids_features = ["hard-float"]; }
+}
+abi "state-copy" { inherits = "mixed-states"; }
+abi "drop-choice" { inherits = "state-copy"; remove variadic_state "choice"; }
+
+abi "unnamed-shadow" {
+    inherits = "ms_abi";
+    variadic_shadow "floating-integer" {
+        source_bank = "floating"; target_bank = "integer"; fixed_arguments = false;
+    }
+}

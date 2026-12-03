@@ -1080,6 +1080,20 @@ int main(int argc, char** argv) {
     if (!local || !local->aliases.empty() || local->private_carrier_bits ||
         !local->elf_abi_tag.empty() || !local->compilation_selectable || !local->function_selectable)
         return fail("inherited ABI identity");
+    const auto* copy = registry.find_abi("mips", "state-copy", "mips-unknown-elf");
+    const auto* drop = registry.find_abi("mips", "drop-choice", "mips-unknown-elf");
+    if (!copy || copy->variadic_states.size() != 6 ||
+        copy->variadic_states[3].canonical_name != "choice" ||
+        copy->variadic_states[4].canonical_name != "middle" ||
+        copy->variadic_states[5].canonical_name != "choice" ||
+        !drop || drop->variadic_states.size() != 4 ||
+        drop->variadic_states.back().canonical_name != "middle")
+        return fail("inherited variadic state order or removal of guarded variants");
+    const auto* shadows = registry.find_abi("x86-64", "unnamed-shadow", {});
+    if (!shadows || shadows->variadic_shadows.size() != 1 ||
+        shadows->variadic_shadows.front().fixed_arguments ||
+        !shadows->variadic_shadows.front().unnamed_arguments)
+        return fail("replacement variadic shadow");
     const auto* go =
         registry.find_abi("x86-64", "go_internal", {});
     const auto* rust =
