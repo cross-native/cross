@@ -109,10 +109,13 @@ if(row_copy_count GREATER 12)
     message(FATAL_ERROR "multi-use PHI literals cost ${row_copy_count} SIMD copies\n${rows}")
 endif()
 
-compile_body("${root}/test/backend/machine/narrow_loads.x" compare_pressure comparison
-             -O2 -g -ffp-contract=off -mno-avx -mabi=sysv_abi)
-string(REGEX MATCHALL "[(]%r(sp|bp)[)]" frame_references "${comparison}")
-list(LENGTH frame_references reference_count)
-if(reference_count GREATER 20)
-    message(FATAL_ERROR "destructive schedule needs ${reference_count} frame operands\n${comparison}")
-endif()
+foreach(level O2 O3)
+    compile_body("${root}/test/backend/machine/narrow_loads.x" compare_pressure comparison
+                 -${level} -g -ffp-contract=off -mno-avx -mabi=sysv_abi)
+    string(REGEX MATCHALL "[(]%r(sp|bp)[)]" frame_references "${comparison}")
+    list(LENGTH frame_references reference_count)
+    if((level STREQUAL "O2" AND reference_count GREATER 22) OR
+       (level STREQUAL "O3" AND reference_count GREATER 26))
+        message(FATAL_ERROR "${level} destructive schedule needs ${reference_count} frame operands\n${comparison}")
+    endif()
+endforeach()

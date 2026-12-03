@@ -16179,9 +16179,16 @@ private:
                     // a register when this bank has reached its capacity.
                     const auto bank = candidate.defs.empty() ? std::nullopt
                         : scheduling_bank(candidate.defs.front());
-                    if (reusable_later && !reusable_now &&
-                        !(bank && pressure[*bank] >= ordinary_bank_colors[*bank] &&
-                          next_pressure[*bank] < pressure[*bank])) score -= 32;
+                    if (reusable_later && !reusable_now) {
+                        if (bank && pressure[*bank] >= ordinary_bank_colors[*bank] &&
+                            next_pressure[*bank] <= pressure[*bank]) {
+                            // At capacity, prefer the avoidable copy only to
+                            // break a tie between pressure-neutral schedules.
+                            if (next_pressure[*bank] == pressure[*bank]) --score;
+                        } else {
+                            score -= 32;
+                        }
+                    }
                 }
                 if (prefer_early[index]) score += 64;
                 for (const auto& use : candidate.uses) {
