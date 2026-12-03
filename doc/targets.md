@@ -444,6 +444,13 @@ Native MIPS by-value record interfaces support records through 8,191 bytes.
 | `allegrex-o32` | `mipsallegrexel-sony-psp-elf` | Allegrex | `o32` |
 | `mips64-n64`, `mips64el-n64` | `mips64-unknown-elf`, `mips64el-unknown-elf` | MIPS64 | `x64` |
 
+The selected CPU controls which scalar extension forms the assembler and
+machine instruction built-ins accept. These include MIPS DSP and DSP
+Revision 2, MT, MCU, CRC and GINV, Octeon operations, Loongson 2E/2F
+integer multiply and divide, and vendor multiply and accumulate forms.
+For example, `-march=octeon2` enables `$::_dpop` and `-march=74kf`
+enables `$::_adduh_qb`.
+
 The `n64` profile also selects the `plain` mangling, so `static` functions
 and objects keep their source names as link names and section names, as GCC
 names them (see the mangling entries in [models.md](models.md)).

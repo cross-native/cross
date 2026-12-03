@@ -303,7 +303,8 @@ std::vector<InstructionCostId> integer_operation_instructions(
         if (!wide && mips::selects_three_operand_multiply(subtarget)) {
             return {Instruction::Mul};
         }
-        if (r6) return {Instruction::Dmul};
+        if (!wide && mips::selects_gpr_mult(subtarget)) return {Instruction::Mult};
+        if (r6 || (wide && mips::selects_octeon_dmul(subtarget))) return {Instruction::Dmul};
         return {wide ? Instruction::Dmult : Instruction::Mult,
                 Instruction::Mflo};
     case CostedIntegerOperation::MultiplyHigh:
@@ -461,6 +462,21 @@ const SubtargetTable subtargets{
         // available for ordinary reads.
         {"load-merge-forwarding", false, false, {"mips1"}, {}},
         {"mips-release5", false, false, {}, {}, {{"mips32r2", "mips64r2"}}},
+        {"octeon", false, false, {"mips64r2"}, {}},
+        {"octeon-plus", false, false, {"octeon"}, {}},
+        {"octeon2", false, false, {"octeon-plus"}, {}},
+        {"dsp", false, false, {"mips2"}, {}},
+        {"dspr2", false, false, {"dsp"}, {}},
+        {"mt", false, false, {"mips32r2"}, {}},
+        {"mcu", false, false, {"mips32r2"}, {}},
+        {"crc", false, false, {"mips64r6"}, {}},
+        {"ginv", false, false, {"mips64r6"}, {}},
+        {"gpr-mult", false, false, {"mips1"}, {}},
+        {"r5900-mult", false, false, {"gpr-mult"}, {}},
+        {"vr41-macc", false, false, {"mips3"}, {}},
+        {"vr4181-madd", false, false, {"mips3"}, {}},
+        {"vr54-macc", false, false, {"mips4"}, {}},
+        {"loongson-int", false, false, {"mips3"}, {}},
     },
 };
 
@@ -589,6 +605,12 @@ std::optional<OperandType> operand_type(std::string_view name) {
         if (name == "fcc") result.required_features = {"hard-float"};
         return result;
     }
+    if (name == "dspacc") {
+        auto result = number(Id::DspAccumulator, 3);
+        result.exposable = true;
+        result.immediate_prefix = "$ac";
+        return result;
+    }
     if (name == "cp0" || name == "cp2" || name == "hwr" || name == "fcr") {
         auto result = number(name == "cp0" ? Id::Cp0 : name == "cp2" ? Id::Cp2 : name == "hwr" ? Id::Hwr : Id::Fcr, 31);
         result.exposable = true;
@@ -635,7 +657,13 @@ std::optional<OperandType> operand_type(std::string_view name) {
     // memN_simmK: a signed K-bit offset, which takes no relocation.
     if (name.starts_with("mem")) {
         auto spelling = name.substr(3);
+        const bool indexed = spelling.ends_with("_index");
+        if (indexed) spelling.remove_suffix(6);
         std::int64_t offset_bits = 16;
+        if (spelling.ends_with("_base")) {
+            offset_bits = 0;
+            spelling.remove_suffix(5);
+        }
         if (const auto suffix = spelling.find("_simm"); suffix != std::string_view::npos) {
             const auto width = parse(spelling.substr(suffix + 5));
             if (!width || *width < 1 || *width > 16) return std::nullopt;
@@ -648,11 +676,16 @@ std::optional<OperandType> operand_type(std::string_view name) {
         }
         OperandType result{OperandKind::Memory, "integer", 0, 31,
                            offset_bits == 16 ? 16U : 0U,
-                           -(std::int64_t{1} << (offset_bits - 1)),
-                           (std::int64_t{1} << (offset_bits - 1)) - 1,
+                           offset_bits == 0 ? 0 : -(std::int64_t{1} << (offset_bits - 1)),
+                           offset_bits == 0 ? 0 : (std::int64_t{1} << (offset_bits - 1)) - 1,
                            static_cast<unsigned>(*bits)};
-        result.exposable = true;
-        result.id = id(Id::Memory);
+        if (indexed) {
+            result.relocated_bits = 0;
+            result.offset_minimum = 0;
+            result.offset_maximum = 31;
+        }
+        result.exposable = !indexed;
+        result.id = id(indexed ? Id::IndexedMemory : Id::Memory);
         return result;
     }
     // uimmN and simmN, and LO..HI; 16-bit fields take relocations.
@@ -751,7 +784,7 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
             {"uptr", 32, "mips1", PatchAddressRepresentation::FlatUptr, false, true},
         },
         {},
-        {{32, "llsc"}},
+        {{32, "llsc"}, {64, "octeon-plus", true, 8}},
         {},
         target_options(),
         &subtargets,

@@ -2092,7 +2092,7 @@ instruction "lwc2" {
     architecture = "mips";
     operands = ["rt:cp2", "address:mem32"];
     encoding = "110010 address.base:5 rt:5 address.offset:16";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["mips32r6", "mips64r6", "octeon"];
     reads = ["memory"];
     hazards = ["load", "coprocessor-load", "coprocessor"];
 }
@@ -2111,7 +2111,7 @@ instruction "swc2" {
     architecture = "mips";
     operands = ["rt:cp2", "address:mem32"];
     encoding = "111010 address.base:5 rt:5 address.offset:16";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["mips32r6", "mips64r6", "octeon"];
     writes = ["memory"];
     hazards = ["coprocessor"];
 }
@@ -2131,7 +2131,7 @@ instruction "ldc2" {
     operands = ["rt:cp2", "address:mem64"];
     encoding = "110110 address.base:5 rt:5 address.offset:16";
     features = ["mips2"];
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["mips32r6", "mips64r6", "octeon"];
     reads = ["memory"];
     hazards = ["load", "coprocessor-load", "coprocessor"];
 }
@@ -2151,7 +2151,7 @@ instruction "sdc2" {
     operands = ["rt:cp2", "address:mem64"];
     encoding = "111110 address.base:5 rt:5 address.offset:16";
     features = ["mips2"];
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["mips32r6", "mips64r6", "octeon"];
     writes = ["memory"];
     hazards = ["coprocessor"];
 }
@@ -13492,4 +13492,2755 @@ instruction "micromips-r6/cmp.sne.d" {
     features = ["mips32r6", "mips64r6"];
     operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
     encoding = "010101 ft:5 fs:5 fd:5 11011 010101";
+}
+# Cavium OCTEON Plus CN50XX Hardware Reference Manual, Appendix A.
+
+instruction "baddu" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "011100 rs:5 rt:5 rd:5 00000 101000";
+    features = ["octeon"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "dmul/octeon" {
+    mnemonic = "dmul";
+    architecture = "mips";
+    operands = ["rd:gpr64", "rs:gpr64", "rt:gpr64"];
+    encoding = "011100 rs:5 rt:5 rd:5 00000 000011";
+    features = ["octeon"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "hi", "lo", "octeon-multiplier"];
+}
+
+instruction "seq" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "011100 rs:5 rt:5 rd:5 00000 101010";
+    features = ["octeon"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "sne" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "011100 rs:5 rt:5 rd:5 00000 101011";
+    features = ["octeon"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "seqi" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr", "value:simm10"];
+    encoding = "011100 rs:5 rt:5 value:10 101110";
+    features = ["octeon"];
+    reads = ["rs"];
+    writes = ["rt"];
+}
+
+instruction "snei" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr", "value:simm10"];
+    encoding = "011100 rs:5 rt:5 value:10 101111";
+    features = ["octeon"];
+    reads = ["rs"];
+    writes = ["rt"];
+}
+
+instruction "pop" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32"];
+    encoding = "011100 rs:5 00000 rd:5 00000 101100";
+    features = ["octeon"];
+    reads = ["rs"];
+    writes = ["rd"];
+}
+
+instruction "dpop" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr64"];
+    encoding = "011100 rs:5 00000 rd:5 00000 101101";
+    features = ["octeon"];
+    reads = ["rs"];
+    writes = ["rd"];
+}
+
+instruction "bbit0" {
+    architecture = "mips";
+    operands = ["rs:gpr64", "bit:uimm5", "target:branch"];
+    encoding = "110010 rs:5 bit:5 target:16";
+    features = ["octeon"];
+    reads = ["rs"];
+    control = "branch";
+    delay_slot = true;
+    condition = "gpr-bit-zero";
+}
+
+instruction "bbit032" {
+    architecture = "mips";
+    operands = ["rs:gpr64", "bit:uimm5", "target:branch"];
+    encoding = "110110 rs:5 bit:5 target:16";
+    features = ["octeon"];
+    reads = ["rs"];
+    control = "branch";
+    delay_slot = true;
+    condition = "gpr-bit-zero";
+}
+
+instruction "bbit1" {
+    architecture = "mips";
+    operands = ["rs:gpr64", "bit:uimm5", "target:branch"];
+    encoding = "111010 rs:5 bit:5 target:16";
+    features = ["octeon"];
+    reads = ["rs"];
+    control = "branch";
+    delay_slot = true;
+    condition = "gpr-bit-nonzero";
+}
+
+instruction "bbit132" {
+    architecture = "mips";
+    operands = ["rs:gpr64", "bit:uimm5", "target:branch"];
+    encoding = "111110 rs:5 bit:5 target:16";
+    features = ["octeon"];
+    reads = ["rs"];
+    control = "branch";
+    delay_slot = true;
+    condition = "gpr-bit-nonzero";
+}
+
+instruction "cins" {
+    architecture = "mips";
+    operands = ["rt:gpr64", "rs:gpr64", "pos:uimm5", "lenm1:uimm5"];
+    encoding = "011100 rs:5 rt:5 lenm1:5 pos:5 110010";
+    features = ["octeon"];
+    reads = ["rs"];
+    writes = ["rt"];
+}
+
+instruction "cins32" {
+    architecture = "mips";
+    operands = ["rt:gpr64", "rs:gpr64", "pos:uimm5", "lenm1:uimm5"];
+    encoding = "011100 rs:5 rt:5 lenm1:5 pos:5 110011";
+    features = ["octeon"];
+    reads = ["rs"];
+    writes = ["rt"];
+    constraints = ["pos+lenm1 <= 31"];
+}
+
+instruction "exts" {
+    architecture = "mips";
+    operands = ["rt:gpr64", "rs:gpr64", "pos:uimm5", "lenm1:uimm5"];
+    encoding = "011100 rs:5 rt:5 lenm1:5 pos:5 111010";
+    features = ["octeon"];
+    reads = ["rs"];
+    writes = ["rt"];
+}
+
+instruction "exts32" {
+    architecture = "mips";
+    operands = ["rt:gpr64", "rs:gpr64", "pos:uimm5", "lenm1:uimm5"];
+    encoding = "011100 rs:5 rt:5 lenm1:5 pos:5 111011";
+    features = ["octeon"];
+    reads = ["rs"];
+    writes = ["rt"];
+    constraints = ["pos+lenm1 <= 31"];
+}
+
+instruction "saa" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "address:mem32_base"];
+    encoding = "011100 address.base:5 rt:5 0000000000 011000";
+    features = ["octeon-plus"];
+    reads = ["rt", "memory"];
+    writes = ["memory"];
+    volatile = true;
+}
+
+instruction "saad" {
+    architecture = "mips";
+    operands = ["rt:gpr64", "address:mem64_base"];
+    encoding = "011100 address.base:5 rt:5 0000000000 011001";
+    features = ["octeon-plus"];
+    reads = ["rt", "memory"];
+    writes = ["memory"];
+    volatile = true;
+}
+
+instruction "mtm0" {
+    architecture = "mips";
+    operands = ["rs:gpr64"];
+    encoding = "011100 rs:5 000000000000000 001000";
+    features = ["octeon"];
+    reads = ["rs"];
+    writes = ["octeon-multiplier"];
+    volatile = true;
+}
+
+instruction "mtm1" {
+    architecture = "mips";
+    operands = ["rs:gpr64"];
+    encoding = "011100 rs:5 000000000000000 001100";
+    features = ["octeon"];
+    reads = ["rs"];
+    writes = ["octeon-multiplier"];
+    volatile = true;
+}
+
+instruction "mtm2" {
+    architecture = "mips";
+    operands = ["rs:gpr64"];
+    encoding = "011100 rs:5 000000000000000 001101";
+    features = ["octeon"];
+    reads = ["rs"];
+    writes = ["octeon-multiplier"];
+    volatile = true;
+}
+
+instruction "mtp0" {
+    architecture = "mips";
+    operands = ["rs:gpr64"];
+    encoding = "011100 rs:5 000000000000000 001001";
+    features = ["octeon"];
+    reads = ["rs"];
+    writes = ["octeon-multiplier"];
+    volatile = true;
+}
+
+instruction "mtp1" {
+    architecture = "mips";
+    operands = ["rs:gpr64"];
+    encoding = "011100 rs:5 000000000000000 001010";
+    features = ["octeon"];
+    reads = ["rs"];
+    writes = ["octeon-multiplier"];
+    volatile = true;
+}
+
+instruction "mtp2" {
+    architecture = "mips";
+    operands = ["rs:gpr64"];
+    encoding = "011100 rs:5 000000000000000 001011";
+    features = ["octeon"];
+    reads = ["rs"];
+    writes = ["octeon-multiplier"];
+    volatile = true;
+}
+
+instruction "vmulu" {
+    architecture = "mips";
+    operands = ["rd:gpr64", "rs:gpr64", "rt:gpr64"];
+    encoding = "011100 rs:5 rt:5 rd:5 00000 001111";
+    features = ["octeon"];
+    reads = ["rs", "rt", "octeon-multiplier"];
+    writes = ["rd", "octeon-multiplier", "hi", "lo"];
+    volatile = true;
+}
+
+instruction "vmm0" {
+    architecture = "mips";
+    operands = ["rd:gpr64", "rs:gpr64", "rt:gpr64"];
+    encoding = "011100 rs:5 rt:5 rd:5 00000 010000";
+    features = ["octeon"];
+    reads = ["rs", "rt", "octeon-multiplier"];
+    writes = ["rd", "octeon-multiplier", "hi", "lo"];
+    volatile = true;
+}
+
+instruction "v3mulu" {
+    architecture = "mips";
+    operands = ["rd:gpr64", "rs:gpr64", "rt:gpr64"];
+    encoding = "011100 rs:5 rt:5 rd:5 00000 010001";
+    features = ["octeon"];
+    reads = ["rs", "rt", "octeon-multiplier"];
+    writes = ["rd", "octeon-multiplier", "hi", "lo"];
+    volatile = true;
+}
+
+instruction "synciobdma" {
+    architecture = "mips";
+    encoding = "000000 000000000000000 00010 001111";
+    features = ["octeon"];
+    reads = ["memory"];
+    writes = ["memory"];
+    volatile = true;
+}
+
+instruction "syncs" {
+    architecture = "mips";
+    encoding = "000000 000000000000000 00110 001111";
+    features = ["octeon"];
+    reads = ["memory"];
+    writes = ["memory"];
+    volatile = true;
+}
+
+instruction "syncw" {
+    architecture = "mips";
+    encoding = "000000 000000000000000 00100 001111";
+    features = ["octeon"];
+    reads = ["memory"];
+    writes = ["memory"];
+    volatile = true;
+}
+
+instruction "syncws" {
+    architecture = "mips";
+    encoding = "000000 000000000000000 00101 001111";
+    features = ["octeon"];
+    reads = ["memory"];
+    writes = ["memory"];
+    volatile = true;
+}
+
+# MIPS32 MT Module, Revision 1.12, chapter 5.
+
+instruction "dmt" {
+    architecture = "mips";
+    operands = ["rt:gpr32"];
+    encoding = "010000 01011 rt:5 00001 01111 000001";
+    features = ["mt"];
+    reads = ["cp0"];
+    writes = ["rt", "cp0"];
+    privileged = true;
+    volatile = true;
+}
+
+instruction "dmt/discard" {
+    architecture = "mips";
+    encoding = "010000 01011 00000 00001 01111 000001";
+    features = ["mt"];
+    reads = ["cp0"];
+    writes = ["cp0"];
+    mnemonic = "dmt";
+    privileged = true;
+    volatile = true;
+}
+
+instruction "dvpe" {
+    architecture = "mips";
+    operands = ["rt:gpr32"];
+    encoding = "010000 01011 rt:5 00000 00000 000001";
+    features = ["mt"];
+    reads = ["cp0"];
+    writes = ["rt", "cp0"];
+    privileged = true;
+    volatile = true;
+}
+
+instruction "dvpe/discard" {
+    architecture = "mips";
+    encoding = "010000 01011 00000 00000 00000 000001";
+    features = ["mt"];
+    reads = ["cp0"];
+    writes = ["cp0"];
+    mnemonic = "dvpe";
+    privileged = true;
+    volatile = true;
+}
+
+instruction "emt" {
+    architecture = "mips";
+    operands = ["rt:gpr32"];
+    encoding = "010000 01011 rt:5 00001 01111 100001";
+    features = ["mt"];
+    reads = ["cp0"];
+    writes = ["rt", "cp0"];
+    privileged = true;
+    volatile = true;
+}
+
+instruction "emt/discard" {
+    architecture = "mips";
+    encoding = "010000 01011 00000 00001 01111 100001";
+    features = ["mt"];
+    reads = ["cp0"];
+    writes = ["cp0"];
+    mnemonic = "emt";
+    privileged = true;
+    volatile = true;
+}
+
+instruction "evpe" {
+    architecture = "mips";
+    operands = ["rt:gpr32"];
+    encoding = "010000 01011 rt:5 00000 00000 100001";
+    features = ["mt"];
+    reads = ["cp0"];
+    writes = ["rt", "cp0"];
+    privileged = true;
+    volatile = true;
+}
+
+instruction "evpe/discard" {
+    architecture = "mips";
+    encoding = "010000 01011 00000 00000 00000 100001";
+    features = ["mt"];
+    reads = ["cp0"];
+    writes = ["cp0"];
+    mnemonic = "evpe";
+    privileged = true;
+    volatile = true;
+}
+
+instruction "fork" {
+    architecture = "mips";
+    operands = ["rd:cp0", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 00000 001000";
+    features = ["mt"];
+    reads = ["rs", "rt"];
+    writes = ["cp0", "memory"];
+    volatile = true;
+}
+
+instruction "yield" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32"];
+    encoding = "011111 rs:5 00000 rd:5 00000 001001";
+    features = ["mt"];
+    reads = ["rs", "cp0"];
+    writes = ["rd", "cp0"];
+    volatile = true;
+}
+
+instruction "yield/discard" {
+    architecture = "mips";
+    operands = ["rs:gpr32"];
+    encoding = "011111 rs:5 00000 00000 00000 001001";
+    features = ["mt"];
+    reads = ["rs", "cp0"];
+    writes = ["cp0"];
+    mnemonic = "yield";
+    volatile = true;
+}
+
+instruction "mftr" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:cp0", "u:uimm1", "sel:uimm3", "h:uimm1=0"];
+    encoding = "010000 01000 rt:5 rd:5 00000 u:1 h:1 0 sel:3";
+    features = ["mt"];
+    reads = ["cp0"];
+    writes = ["rd"];
+    privileged = true;
+    volatile = true;
+}
+
+instruction "mttr" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "rd:cp0", "u:uimm1", "sel:uimm3", "h:uimm1=0"];
+    encoding = "010000 01100 rt:5 rd:5 00000 u:1 h:1 0 sel:3";
+    features = ["mt"];
+    reads = ["rt", "cp0"];
+    writes = ["cp0"];
+    privileged = true;
+    volatile = true;
+}
+
+# MIPS32 MCU Application Specific Extension, Revision 1.03, chapter 4.
+
+instruction "iret" {
+    architecture = "mips";
+    encoding = "010000 10000 00000 00000 00000 111000";
+    features = ["mcu"];
+    reads = ["cp0", "sp", "memory"];
+    writes = ["cp0", "sp"];
+    control = "exit";
+    hazards = ["no-delay-slot"];
+    privileged = true;
+    volatile = true;
+}
+
+instruction "aclr" {
+    architecture = "mips";
+    operands = ["bit:uimm3", "address:mem8_simm12"];
+    encoding = "000001 address.base:5 00111 0 bit:3 address.offset:12";
+    features = ["mcu"];
+    reads = ["cp0", "memory"];
+    writes = ["memory", "cp0"];
+    hazards = ["no-delay-slot"];
+    volatile = true;
+}
+
+instruction "aset" {
+    architecture = "mips";
+    operands = ["bit:uimm3", "address:mem8_simm12"];
+    encoding = "000001 address.base:5 00111 1 bit:3 address.offset:12";
+    features = ["mcu"];
+    reads = ["cp0", "memory"];
+    writes = ["memory", "cp0"];
+    hazards = ["no-delay-slot"];
+    volatile = true;
+}
+
+# Toshiba TX39 Family Architecture, Appendix A, and Sony EE Core
+# Instruction Set Manual, MULT/MULTU and MADD/MADDU.
+
+instruction "mult/gpr" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 rd:5 00000 011000";
+    features = ["gpr-mult"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "hi", "lo"];
+    mnemonic = "mult";
+}
+
+instruction "multu/gpr" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 rd:5 00000 011001";
+    features = ["gpr-mult"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "hi", "lo"];
+    mnemonic = "multu";
+}
+
+instruction "madd/gpr" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011100 rs:5 rt:5 rd:5 00000 000000";
+    features = ["gpr-mult"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["rd", "hi", "lo"];
+    mnemonic = "madd";
+}
+
+instruction "madd/accumulate" {
+    architecture = "mips";
+    operands = ["rs:gpr32", "rt:gpr32"];
+    encoding = "011100 rs:5 rt:5 00000 00000 000000";
+    features = ["gpr-mult"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "madd";
+}
+
+instruction "maddu/gpr" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011100 rs:5 rt:5 rd:5 00000 000001";
+    features = ["gpr-mult"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["rd", "hi", "lo"];
+    mnemonic = "maddu";
+}
+
+instruction "maddu/accumulate" {
+    architecture = "mips";
+    operands = ["rs:gpr32", "rt:gpr32"];
+    encoding = "011100 rs:5 rt:5 00000 00000 000001";
+    features = ["gpr-mult"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "maddu";
+}
+
+instruction "mult1" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011100 rs:5 rt:5 rd:5 00000 011000";
+    features = ["r5900-mult"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "hi1", "lo1"];
+    volatile = true;
+}
+
+instruction "mult1/accumulator" {
+    architecture = "mips";
+    operands = ["rs:gpr32", "rt:gpr32"];
+    encoding = "011100 rs:5 rt:5 00000 00000 011000";
+    features = ["r5900-mult"];
+    reads = ["rs", "rt"];
+    writes = ["hi1", "lo1"];
+    mnemonic = "mult1";
+    volatile = true;
+}
+
+instruction "multu1" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011100 rs:5 rt:5 rd:5 00000 011001";
+    features = ["r5900-mult"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "hi1", "lo1"];
+    volatile = true;
+}
+
+instruction "multu1/accumulator" {
+    architecture = "mips";
+    operands = ["rs:gpr32", "rt:gpr32"];
+    encoding = "011100 rs:5 rt:5 00000 00000 011001";
+    features = ["r5900-mult"];
+    reads = ["rs", "rt"];
+    writes = ["hi1", "lo1"];
+    mnemonic = "multu1";
+    volatile = true;
+}
+
+instruction "madd1" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011100 rs:5 rt:5 rd:5 00000 100000";
+    features = ["r5900-mult"];
+    reads = ["rs", "rt", "hi1", "lo1"];
+    writes = ["rd", "hi1", "lo1"];
+    volatile = true;
+}
+
+instruction "madd1/accumulator" {
+    architecture = "mips";
+    operands = ["rs:gpr32", "rt:gpr32"];
+    encoding = "011100 rs:5 rt:5 00000 00000 100000";
+    features = ["r5900-mult"];
+    reads = ["rs", "rt", "hi1", "lo1"];
+    writes = ["hi1", "lo1"];
+    mnemonic = "madd1";
+    volatile = true;
+}
+
+instruction "maddu1" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011100 rs:5 rt:5 rd:5 00000 100001";
+    features = ["r5900-mult"];
+    reads = ["rs", "rt", "hi1", "lo1"];
+    writes = ["rd", "hi1", "lo1"];
+    volatile = true;
+}
+
+instruction "maddu1/accumulator" {
+    architecture = "mips";
+    operands = ["rs:gpr32", "rt:gpr32"];
+    encoding = "011100 rs:5 rt:5 00000 00000 100001";
+    features = ["r5900-mult"];
+    reads = ["rs", "rt", "hi1", "lo1"];
+    writes = ["hi1", "lo1"];
+    mnemonic = "maddu1";
+    volatile = true;
+}
+
+instruction "mfhi1" {
+    architecture = "mips";
+    operands = ["rd:gpr32"];
+    encoding = "011100 00000 00000 rd:5 00000 010000";
+    features = ["r5900-mult"];
+    reads = ["hi1"];
+    writes = ["rd"];
+    volatile = true;
+}
+
+instruction "mthi1" {
+    architecture = "mips";
+    operands = ["rs:gpr32"];
+    encoding = "011100 rs:5 00000 00000 00000 010001";
+    features = ["r5900-mult"];
+    reads = ["rs"];
+    writes = ["hi1"];
+    volatile = true;
+}
+
+instruction "mflo1" {
+    architecture = "mips";
+    operands = ["rd:gpr32"];
+    encoding = "011100 00000 00000 rd:5 00000 010010";
+    features = ["r5900-mult"];
+    reads = ["lo1"];
+    writes = ["rd"];
+    volatile = true;
+}
+
+instruction "mtlo1" {
+    architecture = "mips";
+    operands = ["rs:gpr32"];
+    encoding = "011100 rs:5 00000 00000 00000 010011";
+    features = ["r5900-mult"];
+    reads = ["rs"];
+    writes = ["lo1"];
+    volatile = true;
+}
+
+# NEC VR4100 Series Architecture User’s Manual U15509EJ2V0UM, chapter 9.
+
+instruction "macc" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 rd:5 00000 101000";
+    features = ["vr41-macc"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["rd", "hi", "lo"];
+    latency = 7;
+}
+
+instruction "maccu" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 rd:5 00001 101000";
+    features = ["vr41-macc"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["rd", "hi", "lo"];
+}
+
+instruction "macchi" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 rd:5 01000 101000";
+    features = ["vr41-macc"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["rd", "hi", "lo"];
+}
+
+instruction "macchiu" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 rd:5 01001 101000";
+    features = ["vr41-macc"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["rd", "hi", "lo"];
+}
+
+instruction "maccs" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 rd:5 10000 101000";
+    features = ["vr41-macc"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["rd", "hi", "lo"];
+}
+
+instruction "maccus" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 rd:5 10001 101000";
+    features = ["vr41-macc"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["rd", "hi", "lo"];
+}
+
+instruction "macchis" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 rd:5 11000 101000";
+    features = ["vr41-macc"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["rd", "hi", "lo"];
+}
+
+instruction "macchius" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 rd:5 11001 101000";
+    features = ["vr41-macc"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["rd", "hi", "lo"];
+}
+
+instruction "dmacc" {
+    architecture = "mips";
+    operands = ["rd:gpr64", "rs:gpr64", "rt:gpr64"];
+    encoding = "000000 rs:5 rt:5 rd:5 00000 101001";
+    features = ["vr41-macc"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["rd", "hi", "lo"];
+    latency = 7;
+}
+
+instruction "dmaccu" {
+    architecture = "mips";
+    operands = ["rd:gpr64", "rs:gpr64", "rt:gpr64"];
+    encoding = "000000 rs:5 rt:5 rd:5 00001 101001";
+    features = ["vr41-macc"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["rd", "hi", "lo"];
+}
+
+instruction "dmacchi" {
+    architecture = "mips";
+    operands = ["rd:gpr64", "rs:gpr64", "rt:gpr64"];
+    encoding = "000000 rs:5 rt:5 rd:5 01000 101001";
+    features = ["vr41-macc"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["rd", "hi", "lo"];
+}
+
+instruction "dmacchiu" {
+    architecture = "mips";
+    operands = ["rd:gpr64", "rs:gpr64", "rt:gpr64"];
+    encoding = "000000 rs:5 rt:5 rd:5 01001 101001";
+    features = ["vr41-macc"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["rd", "hi", "lo"];
+}
+
+instruction "dmaccs" {
+    architecture = "mips";
+    operands = ["rd:gpr64", "rs:gpr64", "rt:gpr64"];
+    encoding = "000000 rs:5 rt:5 rd:5 10000 101001";
+    features = ["vr41-macc"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["rd", "hi", "lo"];
+}
+
+instruction "dmaccus" {
+    architecture = "mips";
+    operands = ["rd:gpr64", "rs:gpr64", "rt:gpr64"];
+    encoding = "000000 rs:5 rt:5 rd:5 10001 101001";
+    features = ["vr41-macc"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["rd", "hi", "lo"];
+}
+
+instruction "dmacchis" {
+    architecture = "mips";
+    operands = ["rd:gpr64", "rs:gpr64", "rt:gpr64"];
+    encoding = "000000 rs:5 rt:5 rd:5 11000 101001";
+    features = ["vr41-macc"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["rd", "hi", "lo"];
+}
+
+instruction "dmacchius" {
+    architecture = "mips";
+    operands = ["rd:gpr64", "rs:gpr64", "rt:gpr64"];
+    encoding = "000000 rs:5 rt:5 rd:5 11001 101001";
+    features = ["vr41-macc"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["rd", "hi", "lo"];
+}
+
+instruction "madd16" {
+    architecture = "mips";
+    operands = ["rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 0000000000 101000";
+    features = ["vr4181-madd"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+}
+
+instruction "dmadd16" {
+    architecture = "mips";
+    operands = ["rs:gpr64", "rt:gpr64"];
+    encoding = "000000 rs:5 rt:5 0000000000 101001";
+    features = ["vr4181-madd"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+}
+
+# MIPS64 Instruction Set Reference Manual, Revision 6.06.
+
+instruction "crc32b" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "rs:gpr32", "input:gpr32"];
+    encoding = "011111 rs:5 rt+input-input:5 00000 000 00 001111";
+    features = ["crc"];
+    reads = ["input", "rs"];
+    writes = ["rt"];
+    constraints = ["rt-input == 0"];
+}
+
+instruction "crc32h" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "rs:gpr32", "input:gpr32"];
+    encoding = "011111 rs:5 rt+input-input:5 00000 000 01 001111";
+    features = ["crc"];
+    reads = ["input", "rs"];
+    writes = ["rt"];
+    constraints = ["rt-input == 0"];
+}
+
+instruction "crc32w" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "rs:gpr32", "input:gpr32"];
+    encoding = "011111 rs:5 rt+input-input:5 00000 000 10 001111";
+    features = ["crc"];
+    reads = ["input", "rs"];
+    writes = ["rt"];
+    constraints = ["rt-input == 0"];
+}
+
+instruction "crc32d" {
+    architecture = "mips";
+    operands = ["rt:gpr64", "rs:gpr64", "input:gpr64"];
+    encoding = "011111 rs:5 rt+input-input:5 00000 000 11 001111";
+    features = ["crc"];
+    reads = ["input", "rs"];
+    writes = ["rt"];
+    constraints = ["rt-input == 0"];
+}
+
+instruction "crc32cb" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "rs:gpr32", "input:gpr32"];
+    encoding = "011111 rs:5 rt+input-input:5 00000 001 00 001111";
+    features = ["crc"];
+    reads = ["input", "rs"];
+    writes = ["rt"];
+    constraints = ["rt-input == 0"];
+}
+
+instruction "crc32ch" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "rs:gpr32", "input:gpr32"];
+    encoding = "011111 rs:5 rt+input-input:5 00000 001 01 001111";
+    features = ["crc"];
+    reads = ["input", "rs"];
+    writes = ["rt"];
+    constraints = ["rt-input == 0"];
+}
+
+instruction "crc32cw" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "rs:gpr32", "input:gpr32"];
+    encoding = "011111 rs:5 rt+input-input:5 00000 001 10 001111";
+    features = ["crc"];
+    reads = ["input", "rs"];
+    writes = ["rt"];
+    constraints = ["rt-input == 0"];
+}
+
+instruction "crc32cd" {
+    architecture = "mips";
+    operands = ["rt:gpr64", "rs:gpr64", "input:gpr64"];
+    encoding = "011111 rs:5 rt+input-input:5 00000 001 11 001111";
+    features = ["crc"];
+    reads = ["input", "rs"];
+    writes = ["rt"];
+    constraints = ["rt-input == 0"];
+}
+
+instruction "ginvi" {
+    architecture = "mips";
+    operands = ["rs:gpr"];
+    encoding = "011111 rs:5 00000000000 00 00 111101";
+    features = ["ginv"];
+    reads = ["rs", "cp0", "memory"];
+    writes = ["cp0", "memory"];
+    privileged = true;
+    volatile = true;
+}
+
+instruction "ginvt" {
+    architecture = "mips";
+    operands = ["rs:gpr", "type:uimm2"];
+    encoding = "011111 rs:5 00000000000 type:2 10 111101";
+    features = ["ginv"];
+    reads = ["rs", "cp0", "memory"];
+    writes = ["cp0", "memory"];
+    privileged = true;
+    volatile = true;
+}
+
+# MIPS DSP Module for MIPS32 Architecture, Revision 3.01, chapter 5.
+
+instruction "absq_s.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32"];
+    encoding = "011111 00000 rt:5 rd:5 01001 010010";
+    features = ["dsp"];
+    reads = ["rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "absq_s.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32"];
+    encoding = "011111 00000 rt:5 rd:5 00001 010010";
+    features = ["dspr2"];
+    reads = ["rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "absq_s.w" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32"];
+    encoding = "011111 00000 rt:5 rd:5 10001 010010";
+    features = ["dsp"];
+    reads = ["rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "addq.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 01010 010000";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "addq_s.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 01110 010000";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "addq_s.w" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 10110 010000";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "addqh.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 01000 011000";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "addqh_r.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 01010 011000";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "addqh.w" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 10000 011000";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "addqh_r.w" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 10010 011000";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "addsc" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 10000 010000";
+    features = ["dsp"];
+    reads = ["rs", "rt", "dspcontrol"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "addu.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 01000 010000";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "addu_s.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 01100 010000";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "addu.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 00000 010000";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "addu_s.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 00100 010000";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "addwc" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 10001 010000";
+    features = ["dsp"];
+    reads = ["rs", "rt", "dspcontrol"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "adduh.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 00000 011000";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "adduh_r.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 00010 011000";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "append" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "rs:gpr32", "sa:uimm5"];
+    encoding = "011111 rs:5 rt:5 sa:5 00000 110001";
+    features = ["dspr2"];
+    reads = ["rt", "rs"];
+    writes = ["rt"];
+}
+
+instruction "balign" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "rs:gpr32", "bp:uimm2"];
+    encoding = "011111 rs:5 rt:5 000 bp:2 10000 110001";
+    features = ["dspr2"];
+    reads = ["rt", "rs"];
+    writes = ["rt"];
+}
+
+instruction "bitrev/dsp" {
+    mnemonic = "bitrev";
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32"];
+    encoding = "011111 00000 rt:5 rd:5 11011 010010";
+    features = ["dsp"];
+    reads = ["rt"];
+    writes = ["rd"];
+}
+
+instruction "bposge32" {
+    architecture = "mips";
+    operands = ["offset:branch"];
+    encoding = "000001 00000 11100 offset:16";
+    features = ["dsp"];
+    reads = ["dspcontrol"];
+    control = "branch";
+    delay_slot = true;
+}
+
+instruction "cmp.eq.ph" {
+    architecture = "mips";
+    operands = ["rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 00000 01000 010001";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["dspcontrol"];
+    volatile = true;
+}
+
+instruction "cmp.lt.ph" {
+    architecture = "mips";
+    operands = ["rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 00000 01001 010001";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["dspcontrol"];
+    volatile = true;
+}
+
+instruction "cmp.le.ph" {
+    architecture = "mips";
+    operands = ["rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 00000 01010 010001";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["dspcontrol"];
+    volatile = true;
+}
+
+instruction "cmpgdu.eq.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 11000 010001";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "cmpgdu.lt.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 11001 010001";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "cmpgdu.le.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 11010 010001";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "cmpgu.eq.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 00100 010001";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "cmpgu.lt.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 00101 010001";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "cmpgu.le.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 00110 010001";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "cmpu.eq.qb" {
+    architecture = "mips";
+    operands = ["rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 00000 00000 010001";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["dspcontrol"];
+    volatile = true;
+}
+
+instruction "cmpu.lt.qb" {
+    architecture = "mips";
+    operands = ["rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 00000 00001 010001";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["dspcontrol"];
+    volatile = true;
+}
+
+instruction "cmpu.le.qb" {
+    architecture = "mips";
+    operands = ["rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 00000 00010 010001";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["dspcontrol"];
+    volatile = true;
+}
+
+instruction "dpa.w.ph" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 00000 110000";
+    features = ["dspr2"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    volatile = true;
+}
+
+instruction "dpaq_s.w.ph" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 00100 110000";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "dpaq_sa.l.w" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 01100 110000";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "dpaqx_s.w.ph" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 11000 110000";
+    features = ["dspr2"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "dpaqx_sa.w.ph" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 11010 110000";
+    features = ["dspr2"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "dpau.h.qbl" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 00011 110000";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    volatile = true;
+}
+
+instruction "dpau.h.qbr" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 00111 110000";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    volatile = true;
+}
+
+instruction "dpax.w.ph" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 01000 110000";
+    features = ["dspr2"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    volatile = true;
+}
+
+instruction "dps.w.ph" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 00001 110000";
+    features = ["dspr2"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    volatile = true;
+}
+
+instruction "dpsq_s.w.ph" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 00101 110000";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    volatile = true;
+}
+
+instruction "dpsq_sa.l.w" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 01101 110000";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "dpsqx_s.w.ph" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 11001 110000";
+    features = ["dspr2"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "dpsqx_sa.w.ph" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 11011 110000";
+    features = ["dspr2"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "dpsu.h.qbl" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 01011 110000";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    volatile = true;
+}
+
+instruction "dpsu.h.qbr" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 01111 110000";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    volatile = true;
+}
+
+instruction "dpsx.w.ph" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 01001 110000";
+    features = ["dspr2"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    volatile = true;
+}
+
+instruction "extp" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "ac:dspacc", "size:uimm5"];
+    encoding = "011111 size:5 rt:5 000 ac:2 00010 111000";
+    features = ["dsp"];
+    reads = ["hi", "lo", "dspcontrol"];
+    writes = ["rt", "hi", "lo", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "extpdp" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "ac:dspacc", "size:uimm5"];
+    encoding = "011111 size:5 rt:5 000 ac:2 01010 111000";
+    features = ["dsp"];
+    reads = ["hi", "lo", "dspcontrol"];
+    writes = ["rt", "hi", "lo", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "extpdpv" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "ac:dspacc", "rs:gpr32"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 01011 111000";
+    features = ["dsp"];
+    reads = ["rs", "hi", "lo", "dspcontrol"];
+    writes = ["rt", "hi", "lo", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "extpv" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "ac:dspacc", "rs:gpr32"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 00011 111000";
+    features = ["dsp"];
+    reads = ["rs", "hi", "lo", "dspcontrol"];
+    writes = ["rt", "hi", "lo", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "extr.w" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "ac:dspacc", "shift:uimm5"];
+    encoding = "011111 shift:5 rt:5 000 ac:2 00000 111000";
+    features = ["dsp"];
+    reads = ["hi", "lo"];
+    writes = ["rt", "hi", "lo", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "extr_r.w" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "ac:dspacc", "shift:uimm5"];
+    encoding = "011111 shift:5 rt:5 000 ac:2 00100 111000";
+    features = ["dsp"];
+    reads = ["hi", "lo"];
+    writes = ["rt", "hi", "lo", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "extr_rs.w" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "ac:dspacc", "shift:uimm5"];
+    encoding = "011111 shift:5 rt:5 000 ac:2 00110 111000";
+    features = ["dsp"];
+    reads = ["hi", "lo"];
+    writes = ["rt", "hi", "lo", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "extr_s.h" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "ac:dspacc", "shift:uimm5"];
+    encoding = "011111 shift:5 rt:5 000 ac:2 01110 111000";
+    features = ["dsp"];
+    reads = ["hi", "lo"];
+    writes = ["rt", "hi", "lo", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "extrv.w" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "ac:dspacc", "rs:gpr32"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 00001 111000";
+    features = ["dsp"];
+    reads = ["rs", "hi", "lo"];
+    writes = ["rt", "hi", "lo", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "extrv_r.w" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "ac:dspacc", "rs:gpr32"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 00101 111000";
+    features = ["dsp"];
+    reads = ["rs", "hi", "lo"];
+    writes = ["rt", "hi", "lo", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "extrv_rs.w" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "ac:dspacc", "rs:gpr32"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 00111 111000";
+    features = ["dsp"];
+    reads = ["rs", "hi", "lo"];
+    writes = ["rt", "hi", "lo", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "extrv_s.h" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "ac:dspacc", "rs:gpr32"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 01111 111000";
+    features = ["dsp"];
+    reads = ["rs", "hi", "lo"];
+    writes = ["rt", "hi", "lo", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "madd/dsp" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32", "rt:gpr32"];
+    encoding = "011100 rs:5 rt:5 000 ac:2 00000 000000";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "madd";
+    excludes = ["mips32r6", "mips64r6"];
+    volatile = true;
+}
+
+instruction "maddu/dsp" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32", "rt:gpr32"];
+    encoding = "011100 rs:5 rt:5 000 ac:2 00000 000001";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "maddu";
+    excludes = ["mips32r6", "mips64r6"];
+    volatile = true;
+}
+
+instruction "maq_s.w.phl" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 10100 110000";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    volatile = true;
+}
+
+instruction "maq_sa.w.phl" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 10000 110000";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    volatile = true;
+}
+
+instruction "maq_s.w.phr" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 10110 110000";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    volatile = true;
+}
+
+instruction "maq_sa.w.phr" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 10010 110000";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    volatile = true;
+}
+
+instruction "mflo/dsp" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "ac:dspacc"];
+    encoding = "000000 000 ac:2 00000 rd:5 00000 010010";
+    features = ["dsp"];
+    reads = ["hi", "lo"];
+    writes = ["rd"];
+    mnemonic = "mflo";
+    excludes = ["mips32r6", "mips64r6"];
+    volatile = true;
+}
+
+instruction "modsub" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 10010 010000";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "msub/dsp" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32", "rt:gpr32"];
+    encoding = "011100 rs:5 rt:5 000 ac:2 00000 000100";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "msub";
+    excludes = ["mips32r6", "mips64r6"];
+    volatile = true;
+}
+
+instruction "msubu/dsp" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32", "rt:gpr32"];
+    encoding = "011100 rs:5 rt:5 000 ac:2 00000 000101";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "msubu";
+    excludes = ["mips32r6", "mips64r6"];
+    volatile = true;
+}
+
+instruction "mthi/dsp" {
+    architecture = "mips";
+    operands = ["rs:gpr32", "ac:dspacc"];
+    encoding = "000000 rs:5 00000000 ac:2 00000 010001";
+    features = ["dsp"];
+    reads = ["rs", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "mthi";
+    excludes = ["mips32r6", "mips64r6"];
+    volatile = true;
+}
+
+instruction "mthlip" {
+    architecture = "mips";
+    operands = ["rs:gpr32", "ac:dspacc"];
+    encoding = "011111 rs:5 00000000 ac:2 11111 111000";
+    features = ["dsp"];
+    reads = ["rs", "hi", "lo", "dspcontrol"];
+    writes = ["hi", "lo", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "mtlo/dsp" {
+    architecture = "mips";
+    operands = ["rs:gpr32", "ac:dspacc"];
+    encoding = "000000 rs:5 00000000 ac:2 00000 010011";
+    features = ["dsp"];
+    reads = ["rs", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "mtlo";
+    excludes = ["mips32r6", "mips64r6"];
+    volatile = true;
+}
+
+instruction "mul.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 01100 011000";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "mul_s.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 01110 011000";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "muleq_s.w.phl" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 11100 010000";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "muleq_s.w.phr" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 11101 010000";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "muleu_s.ph.qbl" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 00110 010000";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "muleu_s.ph.qbr" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 00111 010000";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "mulq_rs.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 11111 010000";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "mulq_rs.w" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 10111 011000";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "mulq_s.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 11110 010000";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "mulq_s.w" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 10110 011000";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "mulsa.w.ph" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 00010 110000";
+    features = ["dspr2"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    volatile = true;
+}
+
+instruction "mulsaq_s.w.ph" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 00110 110000";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    volatile = true;
+}
+
+instruction "mult/dsp" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 000 ac:2 00000 011000";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "mult";
+    excludes = ["mips32r6", "mips64r6"];
+    volatile = true;
+}
+
+instruction "multu/dsp" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 000 ac:2 00000 011001";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "multu";
+    excludes = ["mips32r6", "mips64r6"];
+    volatile = true;
+}
+
+instruction "packrl.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 01110 010001";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "pick.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 01011 010001";
+    features = ["dsp"];
+    reads = ["rs", "rt", "dspcontrol"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "pick.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 00011 010001";
+    features = ["dsp"];
+    reads = ["rs", "rt", "dspcontrol"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "preceq.w.phl" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32"];
+    encoding = "011111 00000 rt:5 rd:5 01100 010010";
+    features = ["dsp"];
+    reads = ["rt"];
+    writes = ["rd"];
+}
+
+instruction "preceq.w.phr" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32"];
+    encoding = "011111 00000 rt:5 rd:5 01101 010010";
+    features = ["dsp"];
+    reads = ["rt"];
+    writes = ["rd"];
+}
+
+instruction "precequ.ph.qbl" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32"];
+    encoding = "011111 00000 rt:5 rd:5 00100 010010";
+    features = ["dsp"];
+    reads = ["rt"];
+    writes = ["rd"];
+}
+
+instruction "precequ.ph.qbla" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32"];
+    encoding = "011111 00000 rt:5 rd:5 00110 010010";
+    features = ["dsp"];
+    reads = ["rt"];
+    writes = ["rd"];
+}
+
+instruction "precequ.ph.qbr" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32"];
+    encoding = "011111 00000 rt:5 rd:5 00101 010010";
+    features = ["dsp"];
+    reads = ["rt"];
+    writes = ["rd"];
+}
+
+instruction "precequ.ph.qbra" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32"];
+    encoding = "011111 00000 rt:5 rd:5 00111 010010";
+    features = ["dsp"];
+    reads = ["rt"];
+    writes = ["rd"];
+}
+
+instruction "preceu.ph.qbl" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32"];
+    encoding = "011111 00000 rt:5 rd:5 11100 010010";
+    features = ["dsp"];
+    reads = ["rt"];
+    writes = ["rd"];
+}
+
+instruction "preceu.ph.qbla" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32"];
+    encoding = "011111 00000 rt:5 rd:5 11110 010010";
+    features = ["dsp"];
+    reads = ["rt"];
+    writes = ["rd"];
+}
+
+instruction "preceu.ph.qbr" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32"];
+    encoding = "011111 00000 rt:5 rd:5 11101 010010";
+    features = ["dsp"];
+    reads = ["rt"];
+    writes = ["rd"];
+}
+
+instruction "preceu.ph.qbra" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32"];
+    encoding = "011111 00000 rt:5 rd:5 11111 010010";
+    features = ["dsp"];
+    reads = ["rt"];
+    writes = ["rd"];
+}
+
+instruction "precr.qb.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 01101 010001";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "precr_sra.ph.w" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "rs:gpr32", "sa:uimm5"];
+    encoding = "011111 rs:5 rt:5 sa:5 11110 010001";
+    features = ["dspr2"];
+    reads = ["rt", "rs"];
+    writes = ["rt"];
+}
+
+instruction "precr_sra_r.ph.w" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "rs:gpr32", "sa:uimm5"];
+    encoding = "011111 rs:5 rt:5 sa:5 11111 010001";
+    features = ["dspr2"];
+    reads = ["rt", "rs"];
+    writes = ["rt"];
+}
+
+instruction "precrq.ph.w" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 10100 010001";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "precrq.qb.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 01100 010001";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "precrqu_s.qb.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 01111 010001";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "precrq_rs.ph.w" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 10101 010001";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "prepend" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "rs:gpr32", "sa:uimm5"];
+    encoding = "011111 rs:5 rt:5 sa:5 00001 110001";
+    features = ["dspr2"];
+    reads = ["rt", "rs"];
+    writes = ["rt"];
+}
+
+instruction "raddu.w.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32"];
+    encoding = "011111 rs:5 00000 rd:5 10100 010000";
+    features = ["dsp"];
+    reads = ["rs"];
+    writes = ["rd"];
+}
+
+instruction "rddsp" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "mask:uimm10=63"];
+    encoding = "011111 mask:10 rd:5 10010 111000";
+    features = ["dsp"];
+    reads = ["dspcontrol"];
+    writes = ["rd"];
+    volatile = true;
+}
+
+instruction "repl.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "immediate:simm10"];
+    encoding = "011111 immediate:10 rd:5 01010 010010";
+    features = ["dsp"];
+    writes = ["rd"];
+}
+
+instruction "repl.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "immediate:uimm8"];
+    encoding = "011111 00 immediate:8 rd:5 00010 010010";
+    features = ["dsp"];
+    writes = ["rd"];
+}
+
+instruction "replv.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32"];
+    encoding = "011111 00000 rt:5 rd:5 01011 010010";
+    features = ["dsp"];
+    reads = ["rt"];
+    writes = ["rd"];
+}
+
+instruction "replv.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32"];
+    encoding = "011111 00000 rt:5 rd:5 00011 010010";
+    features = ["dsp"];
+    reads = ["rt"];
+    writes = ["rd"];
+}
+
+instruction "shilo" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "shift:simm6"];
+    encoding = "011111 shift:6 0000 000 ac:2 11010 111000";
+    features = ["dsp"];
+    reads = ["hi", "lo"];
+    writes = ["hi", "lo"];
+    volatile = true;
+}
+
+instruction "shilov" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr32"];
+    encoding = "011111 rs:5 00000 000 ac:2 11011 111000";
+    features = ["dsp"];
+    reads = ["rs", "hi", "lo"];
+    writes = ["hi", "lo"];
+    volatile = true;
+}
+
+instruction "shll.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32", "sa:uimm3"];
+    encoding = "011111 00 sa:3 rt:5 rd:5 00000 010011";
+    features = ["dsp"];
+    reads = ["rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "shllv.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32", "rs:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 01010 010011";
+    features = ["dsp"];
+    reads = ["rt", "rs"];
+    writes = ["rd"];
+}
+
+instruction "shllv_s.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32", "rs:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 01110 010011";
+    features = ["dsp"];
+    reads = ["rt", "rs"];
+    writes = ["rd"];
+}
+
+instruction "shllv.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32", "rs:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 00010 010011";
+    features = ["dsp"];
+    reads = ["rt", "rs"];
+    writes = ["rd"];
+}
+
+instruction "shllv_s.w" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32", "rs:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 10110 010011";
+    features = ["dsp"];
+    reads = ["rt", "rs"];
+    writes = ["rd"];
+}
+
+instruction "shll_s.w" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32", "sa:uimm5"];
+    encoding = "011111 sa:5 rt:5 rd:5 10100 010011";
+    features = ["dsp"];
+    reads = ["rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "shra.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32", "sa:uimm3"];
+    encoding = "011111 00 sa:3 rt:5 rd:5 00100 010011";
+    features = ["dspr2"];
+    reads = ["rt"];
+    writes = ["rd"];
+}
+
+instruction "shra_r.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32", "sa:uimm3"];
+    encoding = "011111 00 sa:3 rt:5 rd:5 00101 010011";
+    features = ["dspr2"];
+    reads = ["rt"];
+    writes = ["rd"];
+}
+
+instruction "shrav.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32", "rs:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 01011 010011";
+    features = ["dsp"];
+    reads = ["rt", "rs"];
+    writes = ["rd"];
+}
+
+instruction "shrav_r.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32", "rs:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 01111 010011";
+    features = ["dsp"];
+    reads = ["rt", "rs"];
+    writes = ["rd"];
+}
+
+instruction "shrav.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32", "rs:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 00110 010011";
+    features = ["dspr2"];
+    reads = ["rt", "rs"];
+    writes = ["rd"];
+}
+
+instruction "shrav_r.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32", "rs:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 00111 010011";
+    features = ["dspr2"];
+    reads = ["rt", "rs"];
+    writes = ["rd"];
+}
+
+instruction "shrav_r.w" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32", "rs:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 10111 010011";
+    features = ["dsp"];
+    reads = ["rt", "rs"];
+    writes = ["rd"];
+}
+
+instruction "shra_r.w" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32", "sa:uimm5"];
+    encoding = "011111 sa:5 rt:5 rd:5 10101 010011";
+    features = ["dsp"];
+    reads = ["rt"];
+    writes = ["rd"];
+}
+
+instruction "shrl.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32", "sa:uimm3"];
+    encoding = "011111 00 sa:3 rt:5 rd:5 00001 010011";
+    features = ["dsp"];
+    reads = ["rt"];
+    writes = ["rd"];
+}
+
+instruction "shrlv.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32", "rs:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 11011 010011";
+    features = ["dspr2"];
+    reads = ["rt", "rs"];
+    writes = ["rd"];
+}
+
+instruction "shrlv.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32", "rs:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 00011 010011";
+    features = ["dsp"];
+    reads = ["rt", "rs"];
+    writes = ["rd"];
+}
+
+instruction "subq.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 01011 010000";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "subq_s.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 01111 010000";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "subq_s.w" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 10111 010000";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "subqh.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 01001 011000";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "subqh_r.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 01011 011000";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "subqh.w" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 10001 011000";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "subqh_r.w" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 10011 011000";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "subu.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 01001 010000";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "subu_s.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 01101 010000";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "subu.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 00001 010000";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "subu_s.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 00101 010000";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "subuh.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 00001 011000";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "subuh_r.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011111 rs:5 rt:5 rd:5 00011 011000";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "wrdsp" {
+    architecture = "mips";
+    operands = ["rs:gpr32", "mask:uimm10=63"];
+    encoding = "011111 rs:5 mask:10 10011 111000";
+    features = ["dsp"];
+    reads = ["rs"];
+    writes = ["dspcontrol"];
+    volatile = true;
+}
+
+instruction "shll.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32", "sa:uimm4"];
+    encoding = "011111 0 sa:4 rt:5 rd:5 01000 010011";
+    features = ["dsp"];
+    reads = ["rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "shll_s.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32", "sa:uimm4"];
+    encoding = "011111 0 sa:4 rt:5 rd:5 01100 010011";
+    features = ["dsp"];
+    reads = ["rt"];
+    writes = ["rd", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "shra.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32", "sa:uimm4"];
+    encoding = "011111 0 sa:4 rt:5 rd:5 01001 010011";
+    features = ["dsp"];
+    reads = ["rt"];
+    writes = ["rd"];
+}
+
+instruction "shra_r.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32", "sa:uimm4"];
+    encoding = "011111 0 sa:4 rt:5 rd:5 01101 010011";
+    features = ["dsp"];
+    reads = ["rt"];
+    writes = ["rd"];
+}
+
+instruction "shrl.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rt:gpr32", "sa:uimm4"];
+    encoding = "011111 0 sa:4 rt:5 rd:5 11001 010011";
+    features = ["dspr2"];
+    reads = ["rt"];
+    writes = ["rd"];
+}
+
+instruction "mfhi/dsp" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "ac:dspacc"];
+    encoding = "000000 000 ac:2 00000 rd:5 00000 010000";
+    features = ["dsp"];
+    reads = ["hi", "lo"];
+    writes = ["rd"];
+    mnemonic = "mfhi";
+    excludes = ["mips32r6", "mips64r6"];
+    volatile = true;
+}
+
+
+instruction "insv" {
+    architecture = "mips";
+    operands = ["rt:gpr32", "rs:gpr32"];
+    encoding = "011111 rs:5 rt:5 00000 00000 001100";
+    features = ["dsp"];
+    reads = ["rs", "rt", "dspcontrol"];
+    writes = ["rt"];
+    volatile = true;
+}
+
+instruction "lbux" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "address:mem8_index"];
+    encoding = "011111 address.base:5 address.offset:5 rd:5 00110 001010";
+    features = ["dsp"];
+    reads = ["memory"];
+    writes = ["rd"];
+    hazards = ["load"];
+}
+
+instruction "lhx" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "address:mem16_index"];
+    encoding = "011111 address.base:5 address.offset:5 rd:5 00100 001010";
+    features = ["dsp"];
+    reads = ["memory"];
+    writes = ["rd"];
+    hazards = ["load"];
+}
+
+instruction "lwx" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "address:mem32_index"];
+    encoding = "011111 address.base:5 address.offset:5 rd:5 00000 001010";
+    features = ["dsp"];
+    reads = ["memory"];
+    writes = ["rd"];
+    hazards = ["load"];
+}
+
+# NEC VR5432 Microprocessor User’s Manual, chapter 17.
+
+instruction "macc/vr54" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 rd:5 00101 011000";
+    features = ["vr54-macc"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["rd", "hi", "lo"];
+    mnemonic = "macc";
+}
+
+instruction "macchi/vr54" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 rd:5 01101 011000";
+    features = ["vr54-macc"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["rd", "hi", "lo"];
+    mnemonic = "macchi";
+}
+
+instruction "macchiu/vr54" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 rd:5 01101 011001";
+    features = ["vr54-macc"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["rd", "hi", "lo"];
+    mnemonic = "macchiu";
+}
+
+instruction "maccu/vr54" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 rd:5 00101 011001";
+    features = ["vr54-macc"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["rd", "hi", "lo"];
+    mnemonic = "maccu";
+}
+
+instruction "msac" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 rd:5 00111 011000";
+    features = ["vr54-macc"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["rd", "hi", "lo"];
+}
+
+instruction "msachi" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 rd:5 01111 011000";
+    features = ["vr54-macc"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["rd", "hi", "lo"];
+}
+
+instruction "msachiu" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 rd:5 01111 011001";
+    features = ["vr54-macc"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["rd", "hi", "lo"];
+}
+
+instruction "msacu" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 rd:5 00111 011001";
+    features = ["vr54-macc"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["rd", "hi", "lo"];
+}
+
+instruction "mul/vr54" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 rd:5 00001 011000";
+    features = ["vr54-macc"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "hi", "lo"];
+    mnemonic = "mul";
+}
+
+instruction "mulhi" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 rd:5 01001 011000";
+    features = ["vr54-macc"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "hi", "lo"];
+}
+
+instruction "mulhiu" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 rd:5 01001 011001";
+    features = ["vr54-macc"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "hi", "lo"];
+}
+
+instruction "muls" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 rd:5 00011 011000";
+    features = ["vr54-macc"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "hi", "lo"];
+}
+
+instruction "mulshi" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 rd:5 01011 011000";
+    features = ["vr54-macc"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "hi", "lo"];
+}
+
+instruction "mulshiu" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 rd:5 01011 011001";
+    features = ["vr54-macc"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "hi", "lo"];
+}
+
+instruction "mulsu" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 rd:5 00011 011001";
+    features = ["vr54-macc"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "hi", "lo"];
+}
+
+instruction "mulu/vr54" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "000000 rs:5 rt:5 rd:5 00001 011001";
+    features = ["vr54-macc"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "hi", "lo"];
+    mnemonic = "mulu";
+}
+
+# Loongson GS464 Processor User Manual and STLS2F01 User Manual UM0447,
+# Appendix A. UM0447 has the unsigned divide and doubleword multiply encodings.
+
+instruction "mult.g" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011100 rs:5 rt:5 rd:5 00000 010000";
+    features = ["loongson-int"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "multu.g" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011100 rs:5 rt:5 rd:5 00000 010010";
+    features = ["loongson-int"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "dmult.g" {
+    architecture = "mips";
+    operands = ["rd:gpr64", "rs:gpr64", "rt:gpr64"];
+    encoding = "011100 rs:5 rt:5 rd:5 00000 010001";
+    features = ["loongson-int"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "dmultu.g" {
+    architecture = "mips";
+    operands = ["rd:gpr64", "rs:gpr64", "rt:gpr64"];
+    encoding = "011100 rs:5 rt:5 rd:5 00000 010011";
+    features = ["loongson-int"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+
+instruction "div.g" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011100 rs:5 rt:5 rd:5 00000 010100";
+    features = ["loongson-int"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "divu.g" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011100 rs:5 rt:5 rd:5 00000 010110";
+    features = ["loongson-int"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+
+instruction "ddiv.g" {
+    architecture = "mips";
+    operands = ["rd:gpr64", "rs:gpr64", "rt:gpr64"];
+    encoding = "011100 rs:5 rt:5 rd:5 00000 010101";
+    features = ["loongson-int"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "ddivu.g" {
+    architecture = "mips";
+    operands = ["rd:gpr64", "rs:gpr64", "rt:gpr64"];
+    encoding = "011100 rs:5 rt:5 rd:5 00000 010111";
+    features = ["loongson-int"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "mod.g" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011100 rs:5 rt:5 rd:5 00000 011100";
+    features = ["loongson-int"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "modu.g" {
+    architecture = "mips";
+    operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
+    encoding = "011100 rs:5 rt:5 rd:5 00000 011110";
+    features = ["loongson-int"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "dmod.g" {
+    architecture = "mips";
+    operands = ["rd:gpr64", "rs:gpr64", "rt:gpr64"];
+    encoding = "011100 rs:5 rt:5 rd:5 00000 011101";
+    features = ["loongson-int"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+}
+
+instruction "dmodu.g" {
+    architecture = "mips";
+    operands = ["rd:gpr64", "rs:gpr64", "rt:gpr64"];
+    encoding = "011100 rs:5 rt:5 rd:5 00000 011111";
+    features = ["loongson-int"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
 }

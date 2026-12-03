@@ -7,6 +7,7 @@
 #include "target/subtarget.hpp"
 
 #include <initializer_list>
+#include <optional>
 #include <vector>
 
 namespace cross::mips {
@@ -72,6 +73,32 @@ inline bool selects_three_operand_multiply(const Subtarget& subtarget) {
             favors(subtarget, I::Mul, {I::Mult, I::Mflo}));
 }
 
+inline bool selects_gpr_mult(const Subtarget& subtarget) {
+    return subtarget.has_feature(Feature::GprMult) &&
+           favors(subtarget, Instruction::Mult, {Instruction::Mult, Instruction::Mflo});
+}
+
+inline bool selects_octeon_dmul(const Subtarget& subtarget) {
+    return subtarget.has_feature(Feature::Octeon) &&
+           favors(subtarget, Instruction::Dmul, {Instruction::Dmult, Instruction::Mflo});
+}
+
+inline std::optional<Instruction> octeon_equality(const Subtarget& subtarget,
+                                                  bool equal, bool includes_zero,
+                                                  std::optional<std::int64_t> immediate) {
+    using I = Instruction;
+    if (!subtarget.has_feature(Feature::Octeon) || includes_zero) return std::nullopt;
+    const auto test = equal ? I::Sltiu : I::Sltu;
+    if (!immediate) {
+        const auto op = equal ? I::Seq : I::Sne;
+        if (favors(subtarget, op, {I::Xor, test})) return op;
+    } else if (*immediate != 0 && *immediate >= -512 && *immediate <= 511) {
+        const auto op = equal ? I::Seqi : I::Snei;
+        if (favors(subtarget, op, {I::Xori, test})) return op;
+    }
+    return std::nullopt;
+}
+
 // DROTR, DROTR32, and DROTRV rotate a doubleword (MIPS64 Release 2 with
 // the rotate feature).
 inline bool selects_doubleword_rotate(const Subtarget& subtarget) {
@@ -103,7 +130,12 @@ inline std::vector<InstructionCostId> bit_operation_instructions(
         if (bits == 64 && subtarget.has_feature(Feature::Mips64)) return {I::Dclz};
         return {};
     case CostedBitOperation::CountTrailingZeros:
+        return {};
     case CostedBitOperation::PopulationCount:
+        if (subtarget.has_feature(Feature::Octeon)) {
+            if (bits == 32 && subtarget.has_instruction(I::Pop)) return {I::Pop};
+            if (bits == 64 && subtarget.has_instruction(I::Dpop)) return {I::Dpop};
+        }
         return {};
     case CostedBitOperation::ByteSwap:
         if (bits == 16 && (release2 || allegrex)) return {I::Wsbh, I::Andi};

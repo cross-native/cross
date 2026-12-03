@@ -156,11 +156,15 @@ foreach(cpu r10000 r12k 5000 rm7000 rm9000 sb1 5kf)
         "${likely}")
     reject(mips-${cpu} "${assembly}" "${rotate}")
 endforeach()
-foreach(cpu vr5400 sr71000 loongson3a octeon octeon2 octeon3 gs464e xlp
-            mips64r2)
+foreach(cpu vr5400 sr71000 loongson3a gs464e xlp mips64r2)
     mips(mips.x ${cpu})
     expect(mips-${cpu} "${assembly}" "${atomic}" "[\t ]dmult[\t ]" "${movn}"
         "${rotate}" "${likely}")
+endforeach()
+foreach(cpu octeon octeon2 octeon3)
+    mips(mips.x ${cpu})
+    expect(mips-${cpu} "${assembly}" "${atomic}" "[\t ]dmul[\t ]"
+        "${movn}" "${rotate}" "${likely}")
 endforeach()
 # The VR5500's conditional moves are not used.
 mips(mips.x vr5500)

@@ -92,7 +92,8 @@ X(Wsbw, "wsbw",
 X(Movn, "movn",
   "rd:gpr, rs:gpr, rt:gpr | reads=rs,rt writes=rd")
 X(Mult, "mult",
-  "rs:gpr32, rt:gpr32 | reads=rs,rt writes=hi,lo")
+  "rs:gpr32, rt:gpr32 | reads=rs,rt writes=hi,lo",
+  "rd:gpr32, rs:gpr32, rt:gpr32 | reads=rs,rt writes=rd,hi,lo")
 X(Multu, "multu",
   "rs:gpr32, rt:gpr32 | reads=rs,rt writes=hi,lo")
 X(Dmult, "dmult",
@@ -345,7 +346,8 @@ X(Dinsu, "dinsu",
 X(Muh, "muh",
   "rd:gpr32, rs:gpr32, rt:gpr32 | reads=rs,rt writes=rd")
 X(Mulu, "mulu",
-  "rd:gpr32, rs:gpr32, rt:gpr32 | reads=rs,rt writes=rd")
+  "rd:gpr32, rs:gpr32, rt:gpr32 | reads=rs,rt writes=rd",
+  "rd:gpr32, rs:gpr32, rt:gpr32 | reads=rs,rt writes=rd,hi,lo")
 X(Muhu, "muhu",
   "rd:gpr32, rs:gpr32, rt:gpr32 | reads=rs,rt writes=rd")
 X(Mod, "mod",
@@ -353,7 +355,8 @@ X(Mod, "mod",
 X(Modu, "modu",
   "rd:gpr32, rs:gpr32, rt:gpr32 | reads=rs,rt writes=rd")
 X(Dmul, "dmul",
-  "rd:gpr64, rs:gpr64, rt:gpr64 | reads=rs,rt writes=rd")
+  "rd:gpr64, rs:gpr64, rt:gpr64 | reads=rs,rt writes=rd",
+  "rd:gpr64, rs:gpr64, rt:gpr64 | reads=rs,rt writes=rd,hi,lo,octeon-multiplier")
 X(Dmuh, "dmuh",
   "rd:gpr64, rs:gpr64, rt:gpr64 | reads=rs,rt writes=rd")
 X(Dmulu, "dmulu",
@@ -412,3 +415,41 @@ X(Dahi, "dahi",
   "rs:gpr64, rt:gpr64, imm:uimm16 | reads=rs writes=rs")
 X(Dati, "dati",
   "rs:gpr64, rt:gpr64, imm:uimm16 | reads=rs writes=rs")
+
+X(Baddu, "baddu",
+  "rd:gpr, rs:gpr, rt:gpr | reads=rs,rt writes=rd")
+X(Seq, "seq",
+  "rd:gpr, rs:gpr, rt:gpr | reads=rs,rt writes=rd")
+X(Sne, "sne",
+  "rd:gpr, rs:gpr, rt:gpr | reads=rs,rt writes=rd")
+X(Seqi, "seqi",
+  "rt:gpr, rs:gpr, value:simm10 | reads=rs writes=rt")
+X(Snei, "snei",
+  "rt:gpr, rs:gpr, value:simm10 | reads=rs writes=rt")
+X(Pop, "pop",
+  "rd:gpr32, rs:gpr32 | reads=rs writes=rd")
+X(Dpop, "dpop",
+  "rd:gpr32, rs:gpr64 | reads=rs writes=rd")
+X(Cins, "cins",
+  "rt:gpr64, rs:gpr64, pos:uimm5, lenm1:uimm5 | reads=rs writes=rt")
+X(Cins32, "cins32",
+  "rt:gpr64, rs:gpr64, pos:uimm5, lenm1:uimm5 | reads=rs writes=rt")
+X(Exts, "exts",
+  "rt:gpr64, rs:gpr64, pos:uimm5, lenm1:uimm5 | reads=rs writes=rt")
+X(Exts32, "exts32",
+  "rt:gpr64, rs:gpr64, pos:uimm5, lenm1:uimm5 | reads=rs writes=rt")
+
+X(Saa, "saa",
+  "rt:gpr32, address:mem32_base | reads=rt,memory writes=memory")
+X(Mtlo, "mtlo",
+  "rs:gpr | reads=rs writes=lo")
+X(Macc, "macc",
+  "rd:gpr32, rs:gpr32, rt:gpr32 | reads=rs,rt,hi,lo writes=rd,hi,lo")
+X(Dmacc, "dmacc",
+  "rd:gpr64, rs:gpr64, rt:gpr64 | reads=rs,rt,hi,lo writes=rd,hi,lo")
+X(Saad, "saad",
+  "rt:gpr64, address:mem64_base | reads=rt,memory writes=memory")
+X(Lld, "lld",
+  "rt:gpr64, address:mem64 | reads=memory writes=rt hazards=load")
+X(Scd, "scd",
+  "rt:gpr64, address:mem64 | reads=rt,memory writes=rt,memory")

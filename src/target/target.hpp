@@ -466,6 +466,8 @@ enum class InstructionBranchCondition {
     FprBitNonzero,
     Overflow,
     NoOverflow,
+    GprBitZero,
+    GprBitNonzero,
 };
 
 inline bool encoded_branch_condition(InstructionBranchCondition condition) {

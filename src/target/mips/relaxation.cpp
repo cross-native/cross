@@ -51,6 +51,7 @@ std::string_view inverse_branch(std::string_view mnemonic) {
         {"bc1t", "bc1f"}, {"bc1eqz", "bc1nez"}, {"beqzc", "bnezc"},
         {"beqc", "bnec"}, {"bltc", "bgec"}, {"bltuc", "bgeuc"},
         {"bltzc", "bgezc"}, {"blezc", "bgtzc"}, {"bovc", "bnvc"},
+        {"bbit0", "bbit1"}, {"bbit032", "bbit132"},
     };
     for (auto [a, b] : pairs) {
         if (mnemonic == a) return b;

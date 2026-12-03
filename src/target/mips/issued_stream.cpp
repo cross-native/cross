@@ -280,7 +280,7 @@ void FunctionPlanner::emit_machine_form(const machine::Function& function,
         audit_naked_registers(written, form.assembly_mnemonic, operands);
     }
     std::optional<std::uint32_t> word;
-    if (extension_entry(entry)) {
+    if (extension_entry(entry) && branch_target.empty()) {
         // The entry's operands in order: literals, the form's operands,
         // and the defaults of those it leaves out.
         std::vector<std::int64_t> values(entry.operands.size());
@@ -1284,9 +1284,17 @@ void FunctionPlanner::issue_target(const machine::Function& function,
         instruction(value, "sync");
         return;
     }
+    if (opcode == Opcode::StoreAtomicAdd) {
+        const auto source = value.uses.at(1);
+        instruction(value, source.mode.bits > 32 ? "saad" : "saa",
+                    reg_name(gpr_operand(function, source)) +
+                    ",(" + reg_name(gpr_operand(function, value.uses.front())) + ")");
+        return;
+    }
     if (opcode == Opcode::Ll || opcode == Opcode::Sc) {
         const auto data = value.defs.front();
-        instruction(value, opcode == Opcode::Ll ? "ll" : "sc",
+        const bool wide = data.mode.bits > 32;
+        instruction(value, opcode == Opcode::Ll ? (wide ? "lld" : "ll") : (wide ? "scd" : "sc"),
                     reg_name(gpr_operand(function, data)) + ",0(" +
                     reg_name(gpr_operand(function, value.uses.front())) + ")");
         return;
@@ -1857,7 +1865,20 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
     // and floating-point options apply again after it.
     plan_.directives << ".set push\n.set noreorder\n.set noat\n";
     if (pic_ == PicModel::None) plan_.directives << ".option pic0\n";
-    if (const auto level = set_level(); !level.empty()) {
+    if (subtarget_.has_feature(Feature::Octeon)) {
+        const auto arch = subtarget_.has_feature(Feature::HardFloat) ? "octeon3" :
+            subtarget_.has_feature(Feature::Octeon2) ? "octeon2" :
+            subtarget_.has_feature(Feature::OcteonPlus) ? "octeon+" : "octeon";
+        plan_.directives << ".set arch=" << arch << '\n';
+    } else if (subtarget_.has_feature(Feature::R5900Mult)) {
+        plan_.directives << ".set arch=r5900\n";
+    } else if (subtarget_.has_feature(Feature::GprMult)) {
+        plan_.directives << ".set arch=r3900\n";
+    } else if (subtarget_.has_feature(Feature::Vr54Macc)) {
+        plan_.directives << ".set arch=vr5400\n";
+    } else if (subtarget_.has_feature(Feature::Vr41Macc)) {
+        plan_.directives << ".set arch=vr4130\n";
+    } else if (const auto level = set_level(); !level.empty()) {
         plan_.directives << ".set " << level << '\n';
         // `.set mips32r2` also selects 32-bit FPRs, as in GNU as.
         if (level == "mips32r2" && subtarget_.has_feature(Feature::Fp64)) {

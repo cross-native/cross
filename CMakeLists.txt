@@ -2856,6 +2856,21 @@ if(BUILD_TESTING)
             LABELS "feature.assembler;arch.mips;check.compile;endian.big;endian.little")
     endforeach()
     if(Python3_Interpreter_FOUND)
+        add_test(NAME cross_mips_scalar_extensions
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/extensions.py"
+                    $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_cc>
+                    "${CMAKE_CURRENT_BINARY_DIR}/mips-assembler/extensions")
+        set_tests_properties(cross_mips_scalar_extensions PROPERTIES
+            LABELS "feature.assembler;feature.codegen;arch.mips;check.compile;endian.big;endian.little")
+        foreach(extension_test compile runtime)
+            add_test(NAME cross_mips_scalar_selection_${extension_test}
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/mips/scalar_extensions.py"
+                        $<TARGET_FILE:cross_cc> "${CMAKE_CURRENT_BINARY_DIR}/mips-ext-${extension_test}"
+                        "${extension_test}")
+            set_tests_properties(cross_mips_scalar_selection_${extension_test} PROPERTIES
+                SKIP_RETURN_CODE 77
+                LABELS "feature.codegen;arch.mips;check.${extension_test};endian.big;endian.little")
+        endforeach()
         add_test(NAME cross_mips_assembler_compressed
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/compressed.py"
                     $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
@@ -6177,11 +6192,23 @@ if(BUILD_TESTING)
                 -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-release2-${release2_level}
                 -DEXPECTED=P "-DCC_FLAGS=-${release2_level};-fno-eval-calls;-mfp32"
-                "-DMIPS_CPUS=mips32r2;24kc;mips64r2;octeon3;gs464e"
+                "-DMIPS_CPUS=mips32r2;24kc;mips64r2;gs464e"
                 -DQEMU_CPU=MIPS64R2-generic
                 -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
         set_tests_properties(cross_mips_release2_runtime_${release2_level} PROPERTIES
-            LABELS "check.runtime;arch.mips;backend.native;feature.codegen;isa.mips32r2;isa.24kc;isa.mips64r2;isa.octeon3;isa.gs464e;endian.big;endian.little;opt.${release2_level}"
+            LABELS "check.runtime;arch.mips;backend.native;feature.codegen;isa.mips32r2;isa.24kc;isa.mips64r2;isa.gs464e;endian.big;endian.little;opt.${release2_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        add_test(NAME cross_mips_release2_octeon_${release2_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/release2.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-release2-${release2_level}-octeon
+                -DEXPECTED=P "-DCC_FLAGS=-${release2_level};-fno-eval-calls;-mfp32"
+                -DMIPS_CPUS=octeon3 -DQEMU_CPU=Octeon68XX
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_release2_octeon_${release2_level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.codegen;isa.octeon3;endian.big;endian.little;opt.${release2_level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
         foreach(release2_endian big little)
             add_test(NAME cross_mips_release2_n64_${release2_endian}_${release2_level}

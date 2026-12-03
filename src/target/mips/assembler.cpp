@@ -431,7 +431,16 @@ Architecture architecture_from(FeatureBits features) {
 Architecture with_level(const SubtargetTable& table, const Architecture& architecture,
                         std::string_view level, bool extensions) {
     auto features = architecture.features & ~level_features;
-    if (!extensions) features &= ~bit(Feature::Allegrex);
+    if (!extensions) {
+        constexpr auto cpu_extensions = bit(Feature::Allegrex) |
+            bit(Feature::Octeon) | bit(Feature::OcteonPlus) | bit(Feature::Octeon2) |
+            bit(Feature::Dsp) | bit(Feature::DspR2) | bit(Feature::Mt) |
+            bit(Feature::Mcu) | bit(Feature::Crc) | bit(Feature::Ginv) |
+            bit(Feature::GprMult) | bit(Feature::R5900Mult) |
+            bit(Feature::Vr41Macc) | bit(Feature::Vr4181Madd) |
+            bit(Feature::Vr54Macc) | bit(Feature::LoongsonInt);
+        features &= ~cpu_extensions;
+    }
     return architecture_from(features | with_prerequisites(table, feature_bit(table, level)));
 }
 
@@ -680,6 +689,7 @@ struct EffectPlan {
     std::vector<unsigned> fpr_writes;
     // Memory operands, whose base the instruction reads.
     std::vector<unsigned> bases;
+    std::vector<unsigned> indexes;
     std::uint32_t fixed_gpr_reads{};
     std::uint32_t fixed_gpr_writes{};
     std::uint32_t flags{};
@@ -758,7 +768,9 @@ EffectPlan effect_plan(const ModelInstruction& entry) {
     }
     for (unsigned index = 0; index < entry.operands.size(); ++index) {
         const auto id = type_id(entry.operands[index]);
-        if (id == OperandTypeId::Memory) plan.bases.push_back(index);
+        if (id == OperandTypeId::Memory || id == OperandTypeId::IndexedMemory)
+            plan.bases.push_back(index);
+        if (id == OperandTypeId::IndexedMemory) plan.indexes.push_back(index);
         plan.wide = plan.wide || wide_type(id);
     }
     return plan;
@@ -2140,11 +2152,15 @@ bool MipsTarget::parse_operand(Assembler& as, Cursor& cursor, const ModelInstruc
         return true;
     }
     case OperandTypeId::Fcc:
-    case OperandTypeId::Cp2Condition: {
+    case OperandTypeId::Cp2Condition:
+    case OperandTypeId::DspAccumulator: {
         const std::string prefix(operand.type.immediate_prefix);
         const auto cc = condition_code(cursor, prefix);
-        if (!cc) {
-            as.error(cursor.location(), "expected a condition code register " + prefix + "0-" + prefix + "7");
+        if (!cc || *cc > operand.type.maximum) {
+            const std::string what = id == OperandTypeId::DspAccumulator
+                ? "an accumulator" : "a condition code register";
+            as.error(cursor.location(), "expected " + what + " " + prefix + "0-" + prefix +
+                     std::to_string(operand.type.maximum));
             return false;
         }
         value.value = *cc;
@@ -2220,6 +2236,15 @@ bool MipsTarget::parse_operand(Assembler& as, Cursor& cursor, const ModelInstruc
         const auto parsed = as.parse_expression(cursor);
         if (!parsed) return false;
         value.expression = *parsed;
+        return true;
+    }
+    case OperandTypeId::IndexedMemory: {
+        const auto index_reg = gpr(as, cursor);
+        if (!index_reg || !cursor.consume("(")) return false;
+        const auto base = gpr(as, cursor);
+        if (!base || !cursor.consume(")")) return false;
+        value.base = *base;
+        value.value = *index_reg;
         return true;
     }
     case OperandTypeId::Memory: {
@@ -2358,6 +2383,7 @@ Effects MipsTarget::effects_of(const Form& form, const std::vector<OperandValue>
     Effects result;
     for (const auto index : plan.gpr_reads) result.gpr_read |= gpr_bit(values[index].value);
     for (const auto index : plan.bases) result.gpr_read |= gpr_bit(values[index].base);
+    for (const auto index : plan.indexes) result.gpr_read |= gpr_bit(values[index].value);
     for (const auto index : plan.gpr_writes) result.gpr_write |= gpr_bit(values[index].value);
     result.gpr_read |= plan.fixed_gpr_reads;
     result.gpr_write |= plan.fixed_gpr_writes;
@@ -2414,6 +2440,9 @@ bool MipsTarget::emit(Assembler& as, const Form& form, const std::vector<Operand
         const auto& operand = values[term.operand];
         switch (type_id(entry.operands[term.operand])) {
         case OperandTypeId::Gpr: use_gpr(static_cast<unsigned>(operand.value)); break;
+        case OperandTypeId::IndexedMemory:
+            use_gpr(static_cast<unsigned>(term.part == 1 ? operand.base : operand.value));
+            break;
         case OperandTypeId::Memory:
             if (term.part == 1) use_gpr(static_cast<unsigned>(operand.base));
             break;
@@ -3595,6 +3624,12 @@ void MipsTarget::instruction(Assembler& as, Statement& statement) {
         return;
     }
     if (values->size() == 2 && (*values)[1].address_macro) {
+        const auto& memory = entry.operands[1].type;
+        if (memory.offset_minimum == 0 && memory.offset_maximum == 0) {
+            as.error((*values)[1].location, "instruction '" + name +
+                     "' requires a base register without an offset");
+            return;
+        }
         expand_short_memory(as, *chosen, *values);
         return;
     }

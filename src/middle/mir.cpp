@@ -7197,6 +7197,8 @@ private:
         case InstructionBranchCondition::FccFalse:
         case InstructionBranchCondition::FprBitZero:
         case InstructionBranchCondition::FprBitNonzero:
+        case InstructionBranchCondition::GprBitZero:
+        case InstructionBranchCondition::GprBitNonzero:
         case InstructionBranchCondition::Overflow:
         case InstructionBranchCondition::NoOverflow:
         case InstructionBranchCondition::None:

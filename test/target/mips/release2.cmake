@@ -65,7 +65,7 @@ expect(24kc "${o32} -march=24kc -O2" "${word_forms}" "${doubleword_forms}")
 expect(mips32r2-el "-target mipsel-unknown-elf -mabi=o32 -march=mips32r2 -O2"
        "${word_forms}" "${doubleword_forms}")
 expect(mips64r2-o32 "${o32} -march=mips64r2 -O2"
-       "${word_forms};dsbh;dshd;dext;dextm;dextu;drotr;drotr32;drotrv" "")
+       "${word_forms};dsbh;dshd;dextm;dextu;dins;dinsm;dinsu;drotr;drotr32;drotrv" "")
 expect(mips64r2 "${n64} -march=mips64r2 -O2" "${word_forms};${doubleword_forms}" "")
 expect(octeon3 "${n64} -march=octeon3 -O2" "${word_forms};${doubleword_forms}" "")
 # SEB, SEH, and the byte swaps need no combining pass.

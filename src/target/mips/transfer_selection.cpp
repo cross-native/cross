@@ -220,12 +220,15 @@ LocalProgram FunctionPlanner::select_atomic(const machine::Function& function,
     }
     const auto* metadata = value.operands.empty() ? nullptr :
         std::get_if<machine::ImmediateOperand>(&value.operands.back());
-    if (!metadata || metadata->value != 32) {
-        diagnostics_.error(value.location,
-                           "the first MIPS LL/SC lowering supports 32-bit atomic objects only");
+    const bool wide = metadata && metadata->value == 64 &&
+        subtarget_.has_feature(Feature::OcteonPlus);
+    if (!metadata || (metadata->value != 32 && !wide)) {
+        diagnostics_.error(value.location, "unsupported width of a MIPS atomic object");
         return program;
     }
-    const auto gpr = [](unsigned id) { return R::physical_register({id}, machine::i32); };
+    const auto gpr = [wide](unsigned id) {
+        return R::physical_register({id}, wide ? machine::i64 : machine::i32);
+    };
     const auto zero = gpr(0), old = gpr(9), result = gpr(10), operand = gpr(11);
     const auto address = R::physical_register({8}, value.uses.front().mode);
     const auto f0 = R::physical_register({fpr_physical_base}, machine::i32);
@@ -252,6 +255,19 @@ LocalProgram FunctionPlanner::select_atomic(const machine::Function& function,
         word.may_store = !load;
         word.has_side_effects = true;
     };
+    if (op == Opcode::AtomicAddDiscard) {
+        auto update = value.uses.at(1);
+        if (update.kind == machine::RegisterKind::Virtual &&
+            function.virtual_register_classes[update.id] == machine::VirtualRegisterClass::Floating) {
+            bits(0, operand, update);
+            update = operand;
+        }
+        sync(0);
+        auto& add = program.append(0, Opcode::StoreAtomicAdd, {}, {value.uses.front(), update});
+        add.may_load = add.may_store = add.has_side_effects = true;
+        sync(0);
+        return program;
+    }
     program.copy(0, address, value.uses.front());
     if (op == Opcode::AtomicLoad || op == Opcode::AtomicStore) {
         const bool load = op == Opcode::AtomicLoad;
@@ -468,13 +484,15 @@ void FunctionPlanner::select_transfer_templates(const machine::Function& functio
             const bool no_copies = edge_has_phi_copies(function, id, no);
             const auto& branch = plan.condition_branch ? *plan.condition_branch : exit;
             const bool encoded = branch.condition_predicate == Opcode::Machine;
+            const bool bit_test = branch.opcode == Opcode::BitBranch;
+            const bool fixed_direction = encoded && !bit_test;
             const auto select = [&](bool truth, bool likely,
                                     const SuccessorDelayEntry* resume, bool stub) {
                 ConditionalTransfer selected;
                 auto& word = selected.word;
                 word.kind = Kind::ConditionalBranch;
                 const auto test = decode_opcode(branch.condition_predicate);
-                word.condition_predicate = truth ? test : invert_branch(test);
+                word.condition_predicate = truth || bit_test ? test : invert_branch(test);
                 word.uses = branch.uses;
                 selected.likely = likely;
                 selected.successor_slot = resume != nullptr;
@@ -503,26 +521,36 @@ void FunctionPlanner::select_transfer_templates(const machine::Function& functio
                 word.operands.emplace_back(std::move(label));
                 if (encoded) {
                     word.location = branch.location;
-                    word.operands.push_back(branch.operands.front());
+                    auto form = std::get<machine::ImmediateOperand>(branch.operands.front());
+                    if (bit_test && !truth) {
+                        const auto& architecture = subtarget_.target();
+                        const auto name = architecture.instructions[form.value].name;
+                        const auto opposite = name == "$::_bbit0" ? "$::_bbit1"
+                            : name == "$::_bbit1" ? "$::_bbit0"
+                            : name == "$::_bbit032" ? "$::_bbit132" : "$::_bbit032";
+                        const auto forms = find_instruction_forms(architecture, opposite);
+                        form.value = instruction_form_id(architecture, *forms.front()).value;
+                    }
+                    word.operands.emplace_back(form);
                     word.operands.insert(word.operands.end(), branch.operands.begin() + 3,
                                          branch.operands.end());
                 }
                 return selected;
             };
-            const bool truth = encoded ||
+            const bool truth = fixed_direction ||
                 (yes_copies == no_copies ? yes_copies || next != yes : !yes_copies);
             const auto* taken = plan.branch_slot == BranchSlot::Successor
                 ? layout.edge(id, truth ? yes : no) : nullptr;
             plan.primary = select(truth, taken && !taken->speculative, taken,
-                                  yes_copies && (encoded || no_copies));
+                                  yes_copies && (fixed_direction || no_copies));
             if (plan.phi_slot) plan.phi_branch = select(next == no, plan.inspect_likely_phi, nullptr, false);
-            if (encoded ? !no_copies && (next != no || yes_copies)
+            if (fixed_direction ? !no_copies && (next != no || yes_copies)
                         : next != yes && next != no && !yes_copies && !no_copies)
                 jump = no;
             if (next && (*next == yes || *next == no) && !yes_copies && !no_copies)
                 fallthrough(block_label(function, *next));
             if (yes_copies) {
-                const bool falls_through = !encoded && ((!no_copies && next == yes) ||
+                const bool falls_through = !fixed_direction && ((!no_copies && next == yes) ||
                     falls_through_to(function, layout, id, yes));
                 select_phi(yes, falls_through ? std::nullopt : std::optional{yes});
             }

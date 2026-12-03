@@ -202,9 +202,13 @@ foreach(cpu mips32r6 mips64r6 i6400 i6500 p6600)
     else()
         set(level mips64r6)
     endif()
+    set(extensions "")
+    if(cpu MATCHES "^(i6400|i6500|p6600)$")
+        set(extensions crc ginv)
+    endif()
     expect_features(mips ${cpu} ${level} abs2008 fp64 fpu-compare-interlocks
         fpu-transfer-interlocks hard-float hilo-interlocks llsc load-interlocks
-        odd-spreg rotate unaligned-access)
+        odd-spreg rotate unaligned-access ${extensions})
 endforeach()
 expect_features(mips r4000 branch-likely fp32 hard-float llsc load-interlocks
     mips3 fix-r4000)

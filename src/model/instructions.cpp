@@ -115,6 +115,8 @@ constexpr std::pair<std::string_view, InstructionBranchCondition> branch_conditi
     {"fpr-bit-nonzero", InstructionBranchCondition::FprBitNonzero},
     {"overflow", InstructionBranchCondition::Overflow},
     {"no-overflow", InstructionBranchCondition::NoOverflow},
+    {"gpr-bit-zero", InstructionBranchCondition::GprBitZero},
+    {"gpr-bit-nonzero", InstructionBranchCondition::GprBitNonzero},
 };
 
 constexpr std::pair<std::string_view, InstructionOperation> instruction_operations[] = {
@@ -2344,11 +2346,17 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
                          found->second == Condition::FccFalse;
         const auto fpr = found->second == Condition::FprBitZero ||
                          found->second == Condition::FprBitNonzero;
+        const auto gpr_bit = found->second == Condition::GprBitZero ||
+                             found->second == Condition::GprBitNonzero;
         const auto floating = std::ranges::count_if(entry.operands, [](const ModelOperand& op) {
             return op.type.register_class == "floating";
         });
         const auto compared = fcc ? registers == 0 && names_resource(entry.reads, "fcsr")
                             : fpr ? registers == 1 && floating == 1
+                            : gpr_bit ? registers == 1 && floating == 0 &&
+                                std::ranges::count_if(entry.operands, [](const ModelOperand& op) {
+                                    return op.type.kind == OperandKind::Immediate;
+                                }) == 1
                             : found->second == Condition::Overflow ||
                               found->second == Condition::NoOverflow
                                 ? registers == 2 && floating == 0

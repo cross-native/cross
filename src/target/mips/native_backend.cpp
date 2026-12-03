@@ -6607,10 +6607,12 @@ private:
         }
         if (value.kind == ValueKind::Intrinsic &&
             (value.intrinsic == mir::IntrinsicOperation::Clz ||
+             value.intrinsic == mir::IntrinsicOperation::Popcount ||
              value.intrinsic == mir::IntrinsicOperation::Bswap)) {
             auto operand = value.operands.front();
             auto opcode = value.intrinsic == mir::IntrinsicOperation::Clz
-                ? Opcode::Clz : Opcode::Bswap;
+                ? Opcode::Clz : value.intrinsic == mir::IntrinsicOperation::Popcount
+                    ? Opcode::Popcount : Opcode::Bswap;
             // The leading zeros of a complement are the leading ones. A
             // reinterpretation, such as of a const operand, keeps the bits.
             auto complement_id = operand;
@@ -14398,6 +14400,45 @@ private:
         return changed;
     }
 
+    bool select_atomic_adds(machine::Function& function) {
+        if (!options_.machine_combine || !subtarget_.has_feature(Feature::OcteonPlus))
+            return false;
+        std::vector<bool> used(function.virtual_registers.size());
+        const auto read = [&](machine::Register value) {
+            if (value.kind == machine::RegisterKind::Virtual && value.id < used.size())
+                used[value.id] = true;
+        };
+        machine::for_each_instruction(function, [&](const machine::Instruction& instruction) {
+            for (const auto reg : instruction.uses) read(reg);
+            for (const auto reg : instruction.live_across_call) read(reg);
+            for (const auto& operand : instruction.operands) {
+                if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand))
+                    read(reg->value);
+            }
+        });
+        bool changed = false;
+        const auto select = [&](machine::Instruction& instruction) {
+            if (instruction.opcode != Opcode::AtomicFetchAdd) return;
+            for (const auto result : instruction.defs) {
+                if (result.kind != machine::RegisterKind::Virtual || used[result.id])
+                    return;
+            }
+            const auto& meta = std::get<machine::ImmediateOperand>(instruction.operands.back());
+            const bool wide = meta.value == 64;
+            using I = Instruction;
+            if (!favors(subtarget_, wide ? I::Saad : I::Saa,
+                       {wide ? I::Lld : I::Ll, wide ? I::Daddu : I::Addu,
+                        wide ? I::Scd : I::Sc, I::Beq})) return;
+            instruction.opcode = Opcode::AtomicAddDiscard;
+            instruction.defs.clear();
+            changed = true;
+        };
+        for (auto& block : function.blocks)
+            for (auto& instruction : block.instructions)
+                select(instruction);
+        return changed;
+    }
+
     // Bits [offset, offset + width) of an integer value, constant bits, or,
     // with `sign`, copies of the top bit of `value`.
     struct BitSource {
@@ -14413,11 +14454,16 @@ private:
     // value shifted into exactly that field becomes an Insert (INS, DINS).
     // Masks, shifts, and constants that only the combined operation read
     // die.
-    bool select_bit_fields(machine::Function& function) {
+    bool select_bit_fields(machine::Function& function, bool split_inserts = false) {
         if (!options_.machine_combine || naked_) return false;
-        const bool words = selects_bit_fields(subtarget_, 32);
+        const bool words = !split_inserts && selects_bit_fields(subtarget_, 32);
         const bool doublewords = selects_bit_fields(subtarget_, 64);
-        if (!words && !doublewords) return false;
+        const bool octeon = !split_inserts && options_.machine_dce &&
+            subtarget_.has_feature(Feature::Octeon);
+        const bool macc = !split_inserts && options_.machine_dce &&
+            (subtarget_.has_feature(Feature::Vr41Macc) ||
+             subtarget_.has_feature(Feature::Vr54Macc));
+        if (!words && !doublewords && !octeon && !macc) return false;
         const auto count = function.virtual_registers.size();
         std::vector<const machine::Instruction*> definitions(count);
         std::vector<unsigned> uses(count);
@@ -14592,8 +14638,10 @@ private:
             return false;
         };
         // Inserts first, so the masks that clear their fields stay masks.
+        std::unordered_map<const machine::Instruction*, machine::Instruction> constants;
         bool changed = false;
         for (const bool inserts : {true, false}) {
+            if (split_inserts && !inserts) break;
             for (auto& block : function.blocks) {
                 for (auto& instruction : block.instructions) {
                     if (instruction.kind != machine::InstructionKind::Target ||
@@ -14602,11 +14650,36 @@ private:
                     }
                     const auto result = instruction.defs.front();
                     const unsigned bits = result.mode.bits;
-                    if (!integer(result, bits) ||
-                        !(bits == 32 ? words : bits == 64 && doublewords)) {
-                        continue;
-                    }
+                    if (!integer(result, bits)) continue;
                     const auto opcode = decode_opcode(instruction.opcode);
+                    if (!inserts && macc && opcode == Opcode::Add &&
+                        (bits == 32 || (bits == 64 && subtarget_.has_feature(Feature::Vr41Macc))) &&
+                        instruction.uses.size() == 2) {
+                        using I = Instruction;
+                        const bool wide = bits == 64;
+                        const auto acc = wide ? I::Dmacc : I::Macc;
+                        const auto mult = wide ? I::Dmult : I::Mult;
+                        const auto add = wide ? I::Daddu : I::Addu;
+                        if (subtarget_.has_instruction(acc) &&
+                            subtarget_.latency(I::Mtlo) + subtarget_.latency(acc) <=
+                                subtarget_.latency(mult) + subtarget_.latency(I::Mflo) +
+                                subtarget_.latency(add)) {
+                            for (unsigned side = 0; side < 2; ++side) {
+                                const auto* product = single(instruction.uses[side], Opcode::Mul, bits);
+                                if (!product || product->uses.size() != 2) continue;
+                                const auto base = instruction.uses[1 - side];
+                                instruction.opcode = Opcode::MulAcc;
+                                instruction.uses = {product->uses[0], product->uses[1], base};
+                                instruction.operands = {register_operand(instruction.uses[0]),
+                                                        register_operand(instruction.uses[1]),
+                                                        register_operand(base)};
+                                changed = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!(bits == 32 ? words : bits == 64 && doublewords) ||
+                        instruction.opcode == Opcode::MulAcc) continue;
                     if (inserts != (opcode == Opcode::Or)) continue;
                     if (release6_combine(instruction, bits)) {
                         changed = true;
@@ -14621,8 +14694,54 @@ private:
                                                 first, second};
                         changed = true;
                     };
+                    if (octeon && (opcode == Opcode::Shl || opcode == Opcode::ShrS)) {
+                        const auto amount = amount_of(instruction, bits);
+                        const auto shift = opcode == Opcode::Shl;
+                        const auto* inner = amount ? single(instruction.uses.front(),
+                            shift ? Opcode::And : Opcode::Shl, bits) : nullptr;
+                        if (inner && shift) {
+                            const auto low = masked(*inner, bits);
+                            if (low && low->mask != 0 && std::has_single_bit(low->mask + 1)) {
+                                const auto size = static_cast<unsigned>(std::popcount(low->mask));
+                                using I = Instruction;
+                                if (size <= 32 && *amount + size < (bits == 32 ? 32U : 65U) &&
+                                    favors(subtarget_, *amount >= 32 ? I::Cins32 : I::Cins,
+                                           {I::Andi, bits == 32 ? I::Sll : I::Dsll})) {
+                                    extract(low->source, *amount, size);
+                                    instruction.opcode = Opcode::ClearInsert;
+                                    continue;
+                                }
+                            }
+                        } else if (inner) {
+                            if (const auto left = amount_of(*inner, bits);
+                                left && *amount >= *left && bits - *amount <= 32) {
+                                const auto position = *amount - *left;
+                                using I = Instruction;
+                                if (favors(subtarget_, position >= 32 ? I::Exts32 : I::Exts,
+                                           {bits == 32 ? I::Sll : I::Dsll,
+                                            bits == 32 ? I::Sra : I::Dsra})) {
+                                    extract(inner->uses.front(), position, bits - *amount);
+                                    instruction.opcode = Opcode::SignedExtract;
+                                    continue;
+                                }
+                            }
+                        }
+                    }
                     if (opcode == Opcode::And) {
                         const auto mask = masked(instruction, bits);
+                        if (octeon && mask && mask->mask == 255) {
+                            using I = Instruction;
+                            if (const auto* add = single(mask->source, Opcode::Add, bits);
+                                add && add->uses.size() == 2 &&
+                                favors(subtarget_, I::Baddu,
+                                       {bits == 32 ? I::Addu : I::Daddu, I::Andi})) {
+                                instruction.opcode = Opcode::ByteAdd;
+                                instruction.uses = add->uses;
+                                instruction.operands = add->operands;
+                                changed = true;
+                                continue;
+                            }
+                        }
                         if (!mask || mask->mask == 0 ||
                             (mask->mask & (mask->mask + 1U)) != 0 ||
                             mask->mask == low_mask(bits)) {
@@ -14654,48 +14773,79 @@ private:
                         }
                         continue;
                     }
-                    if (opcode != Opcode::Or || instruction.uses.size() != 2) {
+                    if (opcode != Opcode::Or || instruction.uses.empty() ||
+                        instruction.uses.size() > 2) {
                         continue;
                     }
-                    for (unsigned side = 0; side < 2; ++side) {
+                    for (unsigned side = 0; side < instruction.uses.size(); ++side) {
                         const auto* clear =
                             single(instruction.uses[side], Opcode::And, bits);
                         const auto base_mask =
                             clear ? masked(*clear, bits) : std::nullopt;
                         if (!base_mask) continue;
                         const auto field = ~base_mask->mask & low_mask(bits);
-                        if (field == 0) continue;
-                        // A field at bit 0 takes the value unshifted.
-                        const auto* shifted = single(instruction.uses[1 - side],
-                                                     Opcode::Shl, bits);
-                        const auto position = shifted
-                            ? amount_of(*shifted, bits)
-                            : std::optional<unsigned>{0};
-                        if (!position ||
-                            static_cast<unsigned>(std::countr_zero(field)) !=
-                                *position) {
-                            continue;
-                        }
-                        const auto run = field >> *position;
+                        if (field == 0 || field == low_mask(bits)) continue;
+                        const auto position = static_cast<unsigned>(std::countr_zero(field));
+                        const auto run = field >> position;
                         if ((run & (run + 1U)) != 0) continue;
-                        const auto size =
-                            static_cast<unsigned>(std::popcount(run));
-                        // The shifted value's bits above the field must be
-                        // zero: the shift drops them, or a mask clears them.
-                        auto source = shifted ? shifted->uses.front()
-                                              : instruction.uses[1 - side];
-                        if (*position + size != bits) {
-                            const auto* low = single(source, Opcode::And, bits);
-                            const auto low_bits =
-                                low ? masked(*low, bits) : std::nullopt;
-                            if (!low_bits || low_bits->mask != low_mask(size)) {
+                        const auto size = static_cast<unsigned>(std::popcount(run));
+
+                        std::optional<std::uint64_t> constant;
+                        machine::Register source;
+                        if (instruction.uses.size() == 1) {
+                            if (instruction.operands.size() != 2) continue;
+                            const auto* immediate =
+                                std::get_if<machine::ImmediateOperand>(&instruction.operands[1]);
+                            if (!immediate || immediate->high != 0) continue;
+                            constant = immediate->value & low_mask(bits);
+                        } else {
+                            source = instruction.uses[1 - side];
+                            if (const auto* definition = single(source, Opcode::Constant, bits);
+                                definition && definition->operands.size() == 1) {
+                                if (const auto* immediate = std::get_if<machine::ImmediateOperand>(
+                                        &definition->operands.front());
+                                    immediate && immediate->high == 0) {
+                                    constant = immediate->value & low_mask(bits);
+                                }
+                            }
+                        }
+                        if (constant) {
+                            if (!release2(subtarget_) || release6(subtarget_) ||
+                                (*constant & ~field) != 0) {
                                 continue;
                             }
-                            source = low_bits->source;
+                            // A full-width clear mask already fits ANDI for a
+                            // field at the top of a word. That case saves no
+                            // instruction by materializing an INS operand.
+                            if (!base_mask->constant) continue;
+                            source = create_integer_temporary(function, result.mode,
+                                                              instruction.location, "insert.field");
+                            auto materialize = target_instruction(Opcode::Constant, instruction.location);
+                            materialize.inline_site = instruction.inline_site;
+                            materialize.defs = {source};
+                            materialize.operands = {immediate_operand(*constant >> position,
+                                                                      0, result.mode)};
+                            constants.emplace(&instruction, std::move(materialize));
+                        } else {
+                            const auto* shifted = single(source, Opcode::Shl, bits);
+                            if (position != 0) {
+                                if (!shifted || amount_of(*shifted, bits) != position) continue;
+                                source = shifted->uses.front();
+                            } else if (shifted) {
+                                continue;
+                            }
+                            // The value must be zero above the field unless
+                            // the shift already drops those bits.
+                            if (position + size != bits) {
+                                const auto* low = single(source, Opcode::And, bits);
+                                const auto low_bits = low ? masked(*low, bits) : std::nullopt;
+                                if (!low_bits || low_bits->mask != low_mask(size)) continue;
+                                source = low_bits->source;
+                            }
                         }
                         const auto base = base_mask->source;
                         const auto [first, second] =
-                            field_operands(*position, size);
+                            field_operands(position, size);
                         instruction.opcode = Opcode::Insert;
                         instruction.uses = {base, source};
                         instruction.operands = {machine::RegisterOperand{base},
@@ -14705,6 +14855,18 @@ private:
                         break;
                     }
                 }
+            }
+        }
+        if (!constants.empty()) {
+            for (auto& block : function.blocks) {
+                std::vector<machine::Instruction> rebuilt;
+                for (auto& instruction : block.instructions) {
+                    if (auto found = constants.find(&instruction); found != constants.end()) {
+                        rebuilt.push_back(std::move(found->second));
+                    }
+                    rebuilt.push_back(std::move(instruction));
+                }
+                block.instructions = std::move(rebuilt);
             }
         }
         return changed;
@@ -17559,6 +17721,7 @@ private:
         case Opcode::AtomicStore:
         case Opcode::AtomicExchange:
         case Opcode::AtomicCompareExchange:
+        case Opcode::AtomicAddDiscard:
         case Opcode::AtomicFetchAdd:
         case Opcode::AtomicFetchSub:
         case Opcode::AtomicFetchAnd:
@@ -17629,11 +17792,16 @@ private:
         case Opcode::DivuStart:
             return sum({operands_wide(instruction) ? I::Ddivu : I::Divu}) +
                 (split_writer_only ? 0U : sum({I::Mflo}));
+        case Opcode::AtomicAddDiscard: {
+            const auto& meta = std::get<machine::ImmediateOperand>(instruction.operands.back());
+            return sum({I::Sync, meta.value == 64 ? I::Saad : I::Saa, I::Sync});
+        }
         case Opcode::Mul:
             if (!wide && selects_three_operand_multiply(subtarget_)) {
                 return sum({I::Mul});
             }
-            if (release6(subtarget_)) return sum({I::Dmul});
+            if (!wide && selects_gpr_mult(subtarget_)) return sum({I::Mult});
+            if (release6(subtarget_) || (wide && selects_octeon_dmul(subtarget_))) return sum({I::Dmul});
             return sum({wide ? I::Dmult : I::Mult, I::Mflo});
         case Opcode::Mulhs:
             if (release6(subtarget_)) return sum({wide ? I::Dmuh : I::Muh});
@@ -17699,13 +17867,23 @@ private:
             return sum({instruction.uses.front().mode.bits > 32 ? I::Dclo : I::Clo});
         case Opcode::Extract: return sum({wide ? I::Dext : I::Ext});
         case Opcode::Insert: return sum({wide ? I::Dins : I::Ins});
+        case Opcode::ClearInsert:
+            return sum({std::get<machine::ImmediateOperand>(instruction.operands[1]).value >= 32
+                        ? I::Cins32 : I::Cins});
+        case Opcode::SignedExtract:
+            return sum({std::get<machine::ImmediateOperand>(instruction.operands[1]).value >= 32
+                        ? I::Exts32 : I::Exts});
+        case Opcode::ByteAdd: return sum({I::Baddu});
+        case Opcode::MulAcc: return sum({I::Mtlo, wide ? I::Dmacc : I::Macc});
         case Opcode::Clz:
+        case Opcode::Popcount:
         case Opcode::Bswap: {
             unsigned result{};
             for (const auto item : bit_operation_instructions(
                      subtarget_,
                      opcode == Opcode::Clz ? CostedBitOperation::CountLeadingZeros
-                                           : CostedBitOperation::ByteSwap,
+                     : opcode == Opcode::Popcount ? CostedBitOperation::PopulationCount
+                                                  : CostedBitOperation::ByteSwap,
                      instruction.uses.front().mode.bits)) {
                 result += subtarget_.latency(item);
             }
@@ -17739,6 +17917,7 @@ private:
             if (!wide && selects_three_operand_multiply(subtarget_)) {
                 return issue(I::Mul);
             }
+            if (wide && selects_octeon_dmul(subtarget_)) return issue(I::Dmul);
             return issue(wide ? I::Dmult : I::Mult);
         case Opcode::MulStart:
         case Opcode::MultuStart:
@@ -17817,7 +17996,8 @@ private:
                 std::get<machine::ImmediateOperand>(instruction.operands.front())
                     .value));
         }
-        return opcode == Opcode::Mul || opcode == Opcode::Sdiv ||
+        return opcode == Opcode::Mul || opcode == Opcode::MulAcc ||
+            opcode == Opcode::Sdiv ||
             opcode == Opcode::Udiv || opcode == Opcode::Srem ||
             opcode == Opcode::Urem || opcode == Opcode::Sdivrem ||
             opcode == Opcode::Udivrem || opcode == Opcode::Mulhs ||
@@ -17947,8 +18127,10 @@ private:
         const auto bits = instruction.defs.front().mode.bits;
         if (opcode == Opcode::Mul) {
             if (instruction.defs.size() != 1 ||
-                (bits <= 32 ? selects_three_operand_multiply(subtarget_)
-                            : !subtarget_.has_feature(Feature::Mips3))) {
+                (bits <= 32 ? selects_three_operand_multiply(subtarget_) ||
+                                  selects_gpr_mult(subtarget_)
+                            : !subtarget_.has_feature(Feature::Mips3) ||
+                                  selects_octeon_dmul(subtarget_))) {
                 return std::nullopt;
             }
             return HiloSplit{Opcode::MulStart, true, false};
@@ -20024,9 +20206,11 @@ private:
         const auto opcode = decode_opcode(instruction.opcode);
         if (release6(subtarget_) || !atomic_hilo_operation(instruction) ||
             opcode == Opcode::Machine || opcode == Opcode::StackAllocate ||
+            opcode == Opcode::MulAcc ||
             (opcode == Opcode::Mul && !instruction.defs.empty() &&
-             instruction.defs.front().mode.bits <= 32 &&
-             selects_three_operand_multiply(subtarget_))) {
+             (instruction.defs.front().mode.bits <= 32
+                  ? selects_three_operand_multiply(subtarget_) || selects_gpr_mult(subtarget_)
+                  : selects_octeon_dmul(subtarget_)))) {
             return 0;
         }
         return opcode == Opcode::Sdivrem || opcode == Opcode::Udivrem ? 2U
@@ -22164,6 +22348,87 @@ private:
         for (auto& block : function.blocks) {
             while (fuse(block)) changed = true;
         }
+        if (!subtarget_.has_feature(Feature::Octeon) || !options_.machine_dce)
+            return changed;
+        std::fill(uses.begin(), uses.end(), 0);
+        std::vector<const machine::Instruction*> definitions(uses.size());
+        machine::for_each_instruction(function, [&](const machine::Instruction& instruction) {
+            for (const auto use : instruction.uses) {
+                if (use.kind == machine::RegisterKind::Virtual && use.id < uses.size())
+                    ++uses[use.id];
+            }
+            if (instruction.defs.size() == 1) {
+                const auto result = instruction.defs.front();
+                if (result.kind == machine::RegisterKind::Virtual && result.id < definitions.size())
+                    definitions[result.id] = &instruction;
+            }
+        });
+        for (auto& block : function.blocks) {
+            if (block.instructions.empty()) continue;
+            auto& branch = block.instructions.back();
+            if (branch.kind != machine::InstructionKind::ConditionalBranch ||
+                branch.uses.size() != 1 || branch.operands.size() < 3 ||
+                branch.operands.size() > 4) continue;
+            const auto predicate = decode_opcode(branch.condition_predicate);
+            if (predicate != Opcode::None && predicate != Opcode::Iszero &&
+                predicate != Opcode::CmpEq && predicate != Opcode::CmpNe) continue;
+            if (branch.operands.size() == 4) {
+                const auto* zero = std::get_if<machine::ImmediateOperand>(&branch.operands.back());
+                if (!zero || zero->value != 0 || zero->high != 0) continue;
+            }
+            const auto test = branch.uses.front();
+            if (test.kind != machine::RegisterKind::Virtual || test.id >= uses.size() ||
+                uses[test.id] != 1) continue;
+            const auto* operation = definitions[test.id];
+            if (!operation || operation->kind != machine::InstructionKind::Target ||
+                operation->patch || operation->uses.empty()) continue;
+            auto source = operation->uses.front();
+            std::optional<unsigned> bit;
+            if (operation->opcode == Opcode::And && operation->operands.size() == 2) {
+                const auto* mask = std::get_if<machine::ImmediateOperand>(&operation->operands[1]);
+                if (mask && mask->high == 0 && std::has_single_bit(mask->value))
+                    bit = static_cast<unsigned>(std::countr_zero(mask->value));
+                for (unsigned i = 0; !bit && operation->uses.size() == 2 && i < 2; ++i) {
+                    const auto candidate = operation->uses[i];
+                    if (candidate.kind != machine::RegisterKind::Virtual ||
+                        candidate.id >= definitions.size()) continue;
+                    const auto* def = definitions[candidate.id];
+                    if (!def || def->opcode != Opcode::Constant || def->operands.size() != 1)
+                        continue;
+                    mask = std::get_if<machine::ImmediateOperand>(&def->operands.front());
+                    if (mask && mask->high == 0 && std::has_single_bit(mask->value)) {
+                        bit = static_cast<unsigned>(std::countr_zero(mask->value));
+                        source = operation->uses[1 - i];
+                    }
+                }
+            } else if (operation->opcode == Opcode::Extract && operation->operands.size() == 3) {
+                const auto size = std::get<machine::ImmediateOperand>(operation->operands[2]).value;
+                if (size == 1)
+                    bit = static_cast<unsigned>(std::get<machine::ImmediateOperand>(
+                        operation->operands[1]).value);
+            }
+            if (!bit || *bit >= source.mode.bits) continue;
+            const bool zero = predicate == Opcode::Iszero || predicate == Opcode::CmpEq;
+            const char* name = *bit >= 32 ? (zero ? "$::_bbit032" : "$::_bbit132")
+                                         : (zero ? "$::_bbit0" : "$::_bbit1");
+            const auto& target = subtarget_.target();
+            const auto forms = find_instruction_forms(target, name);
+            if (forms.empty()) continue;
+            const auto& form = *forms.front();
+            const auto cost = target.form_instructions[instruction_form_id(target, form).value];
+            using I = Instruction;
+            if (subtarget_.form_conflict(form) ||
+                subtarget_.latency(cost) > subtarget_.latency(I::Andi) +
+                    subtarget_.latency(zero ? I::Beq : I::Bne)) continue;
+            branch.opcode = Opcode::BitBranch;
+            branch.condition_predicate = Opcode::Machine;
+            branch.operands.resize(3);
+            branch.operands[0] = immediate_operand(instruction_form_id(target, form).value, 0, machine::i32);
+            branch.operands.push_back(register_operand(source));
+            branch.operands.push_back(immediate_operand(*bit % 32, 0, machine::i32));
+            branch.uses = {source};
+            changed = true;
+        }
         return changed;
     }
 
@@ -22755,7 +23020,12 @@ private:
             {{LoweringPass::NarrowBitRanges}, Stage::InstructionCombining,
              "narrow-bit-ranges"},
             [this](machine::Function& function) {
-                return narrow_bit_ranges(function);
+                // Preserve a doubleword insert across split ABI transports
+                // before narrowing its individual word consumers.
+                const bool selected = subtarget_.has_feature(Feature::Mips64r2) &&
+                    !release6(subtarget_) && abi_gpr_bits(subtarget_.abi_info()) == 32 &&
+                    select_bit_fields(function, true);
+                return narrow_bit_ranges(function) || selected;
             });
         passes.add(
             {{LoweringPass::FoldBooleanExtensions},
@@ -22785,7 +23055,8 @@ private:
             {{LoweringPass::SelectBitFields},
              Stage::InstructionCombining, "select-bit-fields"},
             [this](machine::Function& function) {
-                return select_bit_fields(function);
+                const bool atomics = select_atomic_adds(function);
+                return select_bit_fields(function) || atomics;
             });
         passes.add(
             {{LoweringPass::FoldPointerOffsets},
@@ -22865,6 +23136,7 @@ private:
                     case Opcode::AtomicExchange:
                     case Opcode::AtomicCompareExchange:
                     case Opcode::AtomicFetchAdd:
+                    case Opcode::AtomicAddDiscard:
                     case Opcode::AtomicFetchSub:
                     case Opcode::AtomicFetchAnd:
                     case Opcode::AtomicFetchXor:
@@ -24074,6 +24346,15 @@ private:
             target_gpr && value.operands.size() == 2 &&
             std::ranges::all_of(value.uses, [&](R reg) { return assigned_gpr(function, reg).has_value(); })) {
             const auto* imm = std::get_if<machine::ImmediateOperand>(&value.operands.back());
+            if (opcode == Opcode::CmpEq || opcode == Opcode::CmpNe) {
+                const auto number = imm ? std::optional{static_cast<std::int64_t>(imm->value)}
+                                        : std::nullopt;
+                const bool includes_zero = std::ranges::any_of(value.uses, [](R reg) {
+                    return reg.kind == machine::RegisterKind::Physical && reg.id == 0;
+                });
+                if (octeon_equality(subtarget_, opcode == Opcode::CmpEq, includes_zero, number))
+                    return false;
+            }
             const auto emit = [&](Opcode part, R dest, std::vector<R> uses,
                                   std::optional<std::int64_t> field) {
                 if (field)

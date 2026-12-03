@@ -41,6 +41,8 @@ enum class OperandTypeId : std::uint16_t {
     Branch26,
     PcRelative19,
     PcRelative18,
+    DspAccumulator,
+    IndexedMemory,
 };
 
 } // namespace cross::mips

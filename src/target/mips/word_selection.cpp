@@ -10,7 +10,7 @@
 namespace cross::mips::detail {
 
 enum class DataForm {
-    Result, Inputs, InPlace, ToFpr, Load, PcLoad, Store, EncodedResult, EncodedInPlace, Divide, HiloDivide, Fcc,
+    Result, Inputs, InPlace, ToFpr, Load, PcLoad, Store, EncodedResult, EncodedInPlace, Divide, HiloDivide, HiloInput, Fcc,
 };
 
 static DataForm data_form(Opcode opcode) {
@@ -228,8 +228,14 @@ public:
                  {def(), use(), use(1)});
         } else if (op == O::Fneg) {
             word(wide(use()) ? O::DataNegD : O::DataNegS, {def(), use()});
-        } else if (op == O::Clz || op == O::Clo || op == O::Bswap ||
-                   op == O::Extract || op == O::Insert) {
+        } else if (op == O::MulAcc) {
+            word(O::DataMtlo, {use(2)});
+            word(wide(def()) ? O::DataDmacc : O::DataMacc, {def(), use(), use(1)});
+        } else if (op == O::ByteAdd) {
+            word(O::DataBaddu, {def(), use(), use(1)});
+        } else if (op == O::Clz || op == O::Clo || op == O::Popcount || op == O::Bswap ||
+                   op == O::Extract || op == O::Insert ||
+                   op == O::ClearInsert || op == O::SignedExtract) {
             bits(op);
         } else if (op >= O::Sext && op <= O::Fptoui) {
             cast(op);
@@ -288,7 +294,7 @@ private:
             if (const auto* r = std::get_if<machine::RegisterOperand>(&field.operand)) {
                 const bool output = form == DataForm::ToFpr ? index == 1 :
                     index == 0 && form != DataForm::Inputs && form != DataForm::HiloDivide &&
-                    form != DataForm::Store;
+                    form != DataForm::HiloInput && form != DataForm::Store;
                 if (output) w.defs.push_back(r->value);
                 if (!output || form == DataForm::InPlace || form == DataForm::EncodedInPlace)
                     w.uses.push_back(r->value);
@@ -297,9 +303,16 @@ private:
         if (form == DataForm::Inputs || form == DataForm::HiloDivide) {
             const auto mode = w.uses.back().mode;
             w.defs = {reg(hi_storage.value, mode), reg(lo_storage.value, mode)};
+        } else if (form == DataForm::HiloInput) {
+            w.defs = {reg(lo_storage.value, w.uses.front().mode)};
+        } else if (op == O::DataMacc || op == O::DataDmacc) {
+            w.uses.push_back(reg(hi_storage.value, w.defs.front().mode));
+            w.uses.push_back(reg(lo_storage.value, w.defs.front().mode));
+            w.clobbers = {reg(hi_storage.value), reg(lo_storage.value)};
         } else if (op == O::DataMflo || op == O::DataMfhi) {
             w.uses.push_back(reg(op == O::DataMflo ? lo_storage.value : hi_storage.value, w.defs.front().mode));
-        } else if (op == O::DataMul && !release6(subtarget_)) {
+        } else if (op == O::DataMultGpr ||
+                   ((op == O::DataMul || op == O::DataDmul) && !release6(subtarget_))) {
             w.clobbers = {reg(hi_storage.value), reg(lo_storage.value)};
         }
         if (form == DataForm::EncodedResult || form == DataForm::EncodedInPlace) {
@@ -377,6 +390,19 @@ private:
         const bool d = wide(left);
         const auto right = imm ? zero() : use(1);
         if (op >= O::CmpEq && op <= O::CmpUge) {
+            using MI = Instruction;
+            if (op == O::CmpEq || op == O::CmpNe) {
+                const auto number = imm ? std::optional{static_cast<std::int64_t>(imm->value)}
+                                        : std::nullopt;
+                const bool zero = left.id == 0 || (!imm && right.id == 0);
+                if (const auto word_form = octeon_equality(subtarget_, op == O::CmpEq, zero, number)) {
+                    if (number)
+                        word(*word_form == MI::Seqi ? O::DataSeqi : O::DataSnei, {dst, left, *number});
+                    else
+                        word(*word_form == MI::Seq ? O::DataSeq : O::DataSne, {dst, left, right});
+                    return;
+                }
+            }
             const auto emit = [&](O part, R dest, const std::vector<R>& uses,
                                   std::optional<std::int64_t> field) {
                 const O selected = part == O::XorWord ? O::DataXor : part == O::Xori ? O::DataXori :
@@ -408,6 +434,10 @@ private:
         case O::Mul: case O::Mulhs: case O::Mulhu:
             if (op == O::Mul && !d && selects_three_operand_multiply(subtarget_))
                 selected = O::DataMul;
+            else if (op == O::Mul && !d && selects_gpr_mult(subtarget_))
+                selected = O::DataMultGpr;
+            else if (op == O::Mul && d && selects_octeon_dmul(subtarget_))
+                selected = O::DataDmul;
             else if (release6(subtarget_))
                 selected = op == O::Mul ? O::DataDmul : op == O::Mulhs ? (d ? O::DataDmuh : O::DataMuh)
                                                                       : (d ? O::DataDmuhu : O::DataMuhu);
@@ -442,6 +472,8 @@ private:
             const bool ones = op == O::Clo;
             word(d ? (ones ? O::DataDclo : O::DataDclz) : allegrex() ?
                 (ones ? O::DataEncodedClo : O::DataEncodedClz) : (ones ? O::DataClo : O::DataClz), {dst, src});
+        } else if (op == O::Popcount) {
+            word(d ? O::DataDpop : O::DataPop, {dst, src});
         } else if (op == O::Bswap) {
             if (d) { word(O::DataDsbh, {dst, src}); word(O::DataDshd, {dst, dst}); }
             else if (src.mode.bits == 16 || !allegrex()) {
@@ -453,6 +485,14 @@ private:
             const auto& args = value_->operands;
             const auto pos = std::get<machine::ImmediateOperand>(args[args.size()-2]).value;
             const auto size = std::get<machine::ImmediateOperand>(args.back()).value;
+            if (op == O::ClearInsert || op == O::SignedExtract) {
+                const auto selected = op == O::ClearInsert
+                    ? (pos >= 32 ? O::DataCins32 : O::DataCins)
+                    : (pos >= 32 ? O::DataExts32 : O::DataExts);
+                word(selected, {dst, src, static_cast<std::int64_t>(pos % 32),
+                                        static_cast<std::int64_t>(size - 1)});
+                return;
+            }
             const bool insert = op == O::Insert;
             const auto input = insert ? use(1) : src;
             const auto work = insert && dst.id == input.id && dst.id != src.id ? reg(11, dst.mode) : dst;

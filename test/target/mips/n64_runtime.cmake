@@ -117,9 +117,13 @@ if(MIPS_RELEASE6)
     file(WRITE "${startup_source}" "${startup_text}")
     set(startup_cpu mips64r6)
 endif()
+set(startup_features +noabicalls)
+if(MIPS_SOFT_FLOAT)
+    string(APPEND startup_features ",+soft-float")
+endif()
 run_checked(startup "${LLVM_MC}" --filetype=obj
             --triple=${n64_arch}-unknown-elf --mcpu=${startup_cpu}
-            --mattr=+noabicalls --defsym=CROSS_MIPS_FR64=1 "${startup_source}"
+            --mattr=${startup_features} --defsym=CROSS_MIPS_FR64=1 "${startup_source}"
             -o "${start}")
 # LD_FLAGS: further options for the linker of the image.
 run_checked(link-elf64 "${LLD}" -m ${n64_link_emulation} -T "${LINKER}" ${LD_FLAGS}

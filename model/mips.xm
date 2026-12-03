@@ -1363,8 +1363,68 @@ cpu "errata-loongson3-llsc" {
     features = ["fix-loongson3-llsc"];
 }
 
-# ISA names. Releases 3 and 5 add microMIPS, EVA, XPA, virtualization, and
-# MSA, which are not modeled.
+# Instruction set extensions combined with the ISA and FPU of each CPU.
+cpu "extension-vr41-macc" {
+    architecture = "mips";
+    features = ["vr41-macc"];
+}
+
+cpu "extension-vr4181-madd" {
+    architecture = "mips";
+    features = ["vr4181-madd"];
+}
+
+cpu "extension-loongson-int" {
+    architecture = "mips";
+    features = ["loongson-int"];
+}
+
+cpu "extension-mcu" {
+    architecture = "mips";
+    features = ["mcu"];
+}
+
+cpu "extension-dsp" {
+    architecture = "mips";
+    features = ["dsp"];
+}
+
+cpu "extension-dsp-mt" {
+    architecture = "mips";
+    features = ["dsp", "mt"];
+}
+
+cpu "extension-dspr2" {
+    architecture = "mips";
+    features = ["dspr2"];
+}
+
+cpu "extension-dspr2-mt" {
+    architecture = "mips";
+    features = ["dspr2", "mt"];
+}
+
+cpu "extension-octeon" {
+    architecture = "mips";
+    features = ["octeon"];
+}
+
+cpu "extension-octeon-plus" {
+    architecture = "mips";
+    features = ["octeon-plus"];
+}
+
+cpu "extension-octeon2" {
+    architecture = "mips";
+    features = ["octeon2"];
+}
+
+cpu "extension-crc-ginv" {
+    architecture = "mips";
+    features = ["crc", "ginv"];
+}
+
+# ISA names.
 cpu "mips1" {
     architecture = "mips";
     inherits = ["isa-mips1", "fpu-fp32"];
@@ -1572,12 +1632,16 @@ cpu "r2000" {
     inherits = "r3000";
 }
 
-# The Toshiba R3900 (TX39) interlocks loads and has no FPU; its three-operand
-# multiply and multiply-add are not modeled. Costs: those of isa-mips1.
+# The Toshiba R3900 (TX39) interlocks loads and has no FPU. The TX39
+# architecture manual, section 4.8.3, gives the multiply result latency.
 cpu "r3900" {
     architecture = "mips";
     inherits = "isa-mips1";
-    features = ["mips1", "soft-float", "load-interlocks"];
+    features = ["mips1", "soft-float", "load-interlocks", "gpr-mult"];
+    instruction "mult" { latency = 2; }
+    instruction "multu" { latency = 2; }
+    instruction "madd" { latency = 2; }
+    instruction "maddu" { latency = 2; }
 }
 
 # MIPS II.
@@ -1692,8 +1756,7 @@ cpu "r4700" {
 }
 
 # The NEC VR4100 series has neither an FPU nor LL/SC (the VR4133 has LL/SC,
-# which -mllsc enables); its multiply-accumulate instructions are not
-# modeled. Costs: those of mips3.
+# which -mllsc enables). Costs: those of mips3.
 cpu "vr4100" {
     architecture = "mips";
     inherits = "mips3";
@@ -1707,17 +1770,17 @@ cpu "vr4111" {
 
 cpu "vr4120" {
     architecture = "mips";
-    inherits = "vr4100";
+    inherits = ["vr4100", "extension-vr41-macc"];
 }
 
 cpu "vr4130" {
     architecture = "mips";
-    inherits = "vr4100";
+    inherits = ["vr4100", "extension-vr41-macc"];
 }
 
 cpu "vr4181" {
     architecture = "mips";
-    inherits = "vr4100";
+    inherits = ["vr4100", "extension-vr4181-madd"];
 }
 
 # The NEC VR4300 of the Nintendo 64. A multicycle operation stalls the
@@ -1822,12 +1885,12 @@ cpu "loongson2e" {
     inherits = "mips3";
     features = ["mips3", "hard-float", "fp32", "llsc", "branch-likely",
                 "cond-move", "load-interlocks", "fpu-transfer-interlocks",
-                "fpu-compare-interlocks", "hilo-interlocks"];
+                "fpu-compare-interlocks", "hilo-interlocks", "loongson-int"];
 }
 
 cpu "loongson2f" {
     architecture = "mips";
-    inherits = "loongson2e";
+    inherits = ["loongson2e", "extension-loongson-int"];
 }
 
 # The R5900 (the PlayStation 2 Emotion Engine) has no LL/SC and no
@@ -1836,8 +1899,7 @@ cpu "loongson2f" {
 # or twice unless the branch that ends it has a NOP in its delay slot. Its
 # single-precision FPU does not follow IEEE 754 (it has no infinities, NaNs,
 # or denormals, and rounds toward zero), which Cross does not model, so the
-# entry has no FPU; the three-operand multiply and MMI are not modeled
-# either. Costs: those of isa-mips3.
+# entry has no FPU. Costs: those of isa-mips3.
 cpu "r5900" {
     architecture = "mips";
     # EE Core User's Manual 6.0, 6.1, 6.3.1, and 6.4.
@@ -1847,7 +1909,7 @@ cpu "r5900" {
     inherits = "isa-mips3";
     features = ["mips3", "soft-float", "branch-likely", "cond-move",
                 "load-interlocks", "fpu-transfer-interlocks",
-                "fpu-compare-interlocks", "hilo-interlocks", "fix-r5900"];
+                "fpu-compare-interlocks", "hilo-interlocks", "fix-r5900", "r5900-mult"];
     instruction "dmult" { available = false; }
     instruction "dmultu" { available = false; }
     instruction "ddiv" { available = false; }
@@ -1926,7 +1988,28 @@ cpu "vr5400" {
     inherits = "mips4";
     features = ["mips4", "hard-float", "fp64", "llsc", "branch-likely",
                 "cond-move", "rotate", "load-interlocks",
-                "fpu-transfer-interlocks", "fpu-compare-interlocks"];
+                "fpu-transfer-interlocks", "fpu-compare-interlocks", "vr54-macc"];
+    # VR5432 User’s Manual, tables 16-10 and 17-5.
+    instruction "macc" { latency = 3; }
+    instruction "maccu" { latency = 3; }
+    instruction "macchi" { latency = 3; }
+    instruction "macchiu" { latency = 3; }
+    instruction "msac" { latency = 3; }
+    instruction "msacu" { latency = 3; }
+    instruction "msachi" { latency = 3; }
+    instruction "msachiu" { latency = 3; }
+    instruction "mul" { latency = 3; }
+    instruction "mulu" { latency = 3; }
+    instruction "mulhi" { latency = 3; }
+    instruction "mulhiu" { latency = 3; }
+    instruction "muls" { latency = 3; }
+    instruction "mulsu" { latency = 3; }
+    instruction "mulshi" { latency = 3; }
+    instruction "mulshiu" { latency = 3; }
+    instruction "mult" { latency = 3; }
+    instruction "multu" { latency = 3; }
+    instruction "dmult" { latency = 4; issue = 2; }
+    instruction "dmultu" { latency = 4; issue = 2; }
 }
 
 # The NEC VR5500 adds rotates and HI/LO interlocks; its conditional moves
@@ -1936,7 +2019,7 @@ cpu "vr5500" {
     inherits = "mips4";
     features = ["mips4", "hard-float", "fp64", "llsc", "branch-likely",
                 "rotate", "load-interlocks", "fpu-transfer-interlocks",
-                "fpu-compare-interlocks", "hilo-interlocks"];
+                "fpu-compare-interlocks", "hilo-interlocks", "vr54-macc"];
 }
 
 # MIPS32 CPUs without an FPU; SmartMIPS is not modeled. Costs: those of
@@ -1961,8 +2044,7 @@ cpu "4kp" {
     inherits = ["isa-mips32", "fpu-none"];
 }
 
-# MIPS32 Release 2 CPUs without an FPU; DSP, MT, MCU, and SmartMIPS are not
-# modeled. Costs: those of isa-mips32r2.
+# MIPS32 Release 2 CPUs without an FPU. Costs: those of isa-mips32r2.
 cpu "m4k" {
     architecture = "mips";
     inherits = ["isa-mips32r2", "fpu-none"];
@@ -1975,22 +2057,22 @@ cpu "m4kp" {
 
 cpu "m14k" {
     architecture = "mips";
-    inherits = "m4k";
+    inherits = ["m4k", "extension-mcu"];
 }
 
 cpu "m14kc" {
     architecture = "mips";
-    inherits = "m4k";
+    inherits = ["m4k", "extension-mcu"];
 }
 
 cpu "m14ke" {
     architecture = "mips";
-    inherits = "m4k";
+    inherits = ["m4k", "extension-mcu"];
 }
 
 cpu "m14kec" {
     architecture = "mips";
-    inherits = "m4k";
+    inherits = ["m4k", "extension-mcu"];
 }
 
 cpu "4kec" {
@@ -2020,30 +2102,30 @@ cpu "24kc" {
 
 cpu "24kec" {
     architecture = "mips";
-    inherits = "24kc";
+    inherits = ["24kc", "extension-dsp"];
 }
 
 cpu "34kc" {
     architecture = "mips";
-    inherits = "24kc";
+    inherits = ["24kc", "extension-dsp-mt"];
 }
 
 cpu "34kn" {
     architecture = "mips";
-    inherits = "24kc";
+    inherits = ["24kc", "extension-dsp-mt"];
 }
 
 cpu "1004kc" {
     architecture = "mips";
-    inherits = "24kc";
+    inherits = ["24kc", "extension-dsp-mt"];
 }
 
 cpu "74kc" {
     architecture = "mips";
-    inherits = ["isa-mips32r2", "fpu-none"];
+    inherits = ["isa-mips32r2", "fpu-none", "extension-dspr2"];
 }
 
-# MIPS32 Release 2 CPUs with an FPU; DSP and MT are not modeled. An entry
+# MIPS32 Release 2 CPUs with an FPU. An entry
 # that inherits a CPU shares its pipeline. Costs: those of mips32r2.
 cpu "24kf2_1" {
     architecture = "mips";
@@ -2057,37 +2139,37 @@ cpu "24kf" {
 
 cpu "24kef2_1" {
     architecture = "mips";
-    inherits = "24kf2_1";
+    inherits = ["24kf2_1", "extension-dsp"];
 }
 
 cpu "24kef" {
     architecture = "mips";
-    inherits = "24kf2_1";
+    inherits = ["24kf2_1", "extension-dsp"];
 }
 
 cpu "34kf2_1" {
     architecture = "mips";
-    inherits = "24kf2_1";
+    inherits = ["24kf2_1", "extension-dsp-mt"];
 }
 
 cpu "34kf" {
     architecture = "mips";
-    inherits = "24kf2_1";
+    inherits = ["24kf2_1", "extension-dsp-mt"];
 }
 
 cpu "1004kf2_1" {
     architecture = "mips";
-    inherits = "24kf2_1";
+    inherits = ["24kf2_1", "extension-dsp-mt"];
 }
 
 cpu "1004kf" {
     architecture = "mips";
-    inherits = "24kf2_1";
+    inherits = ["24kf2_1", "extension-dsp-mt"];
 }
 
 cpu "interaptiv" {
     architecture = "mips";
-    inherits = "24kf2_1";
+    inherits = ["24kf2_1", "extension-dspr2-mt"];
 }
 
 cpu "interaptiv-mr2" {
@@ -2112,37 +2194,37 @@ cpu "24kx" {
 
 cpu "24kef1_1" {
     architecture = "mips";
-    inherits = "24kf1_1";
+    inherits = ["24kf1_1", "extension-dsp"];
 }
 
 cpu "24kefx" {
     architecture = "mips";
-    inherits = "24kf1_1";
+    inherits = ["24kf1_1", "extension-dsp"];
 }
 
 cpu "24kex" {
     architecture = "mips";
-    inherits = "24kf1_1";
+    inherits = ["24kf1_1", "extension-dsp"];
 }
 
 cpu "34kf1_1" {
     architecture = "mips";
-    inherits = "24kf1_1";
+    inherits = ["24kf1_1", "extension-dsp-mt"];
 }
 
 cpu "34kfx" {
     architecture = "mips";
-    inherits = "24kf1_1";
+    inherits = ["24kf1_1", "extension-dsp-mt"];
 }
 
 cpu "34kx" {
     architecture = "mips";
-    inherits = "24kf1_1";
+    inherits = ["24kf1_1", "extension-dsp-mt"];
 }
 
 cpu "1004kf1_1" {
     architecture = "mips";
-    inherits = "24kf1_1";
+    inherits = ["24kf1_1", "extension-dsp-mt"];
 }
 
 cpu "fpu-legacy-sign-denormals" {
@@ -2152,7 +2234,7 @@ cpu "fpu-legacy-sign-denormals" {
 
 cpu "74kf2_1" {
     architecture = "mips";
-    inherits = ["mips32r2", "fpu-legacy-sign-denormals"];
+    inherits = ["mips32r2", "fpu-legacy-sign-denormals", "extension-dspr2"];
 }
 
 cpu "74kf" {
@@ -2162,7 +2244,7 @@ cpu "74kf" {
 
 cpu "74kf1_1" {
     architecture = "mips";
-    inherits = ["mips32r2", "fpu-legacy-sign-denormals"];
+    inherits = ["mips32r2", "fpu-legacy-sign-denormals", "extension-dspr2"];
 }
 
 cpu "74kfx" {
@@ -2177,14 +2259,14 @@ cpu "74kx" {
 
 cpu "74kf3_2" {
     architecture = "mips";
-    inherits = "mips32r2";
+    inherits = ["mips32r2", "extension-dspr2"];
 }
 
 # MIPS32 Release 5 CPUs. The M5100's FPU uses the IEEE 754-2008 NaN
 # encoding, and the M5101 has no FPU. Costs: those of mips32r5.
 cpu "p5600" {
     architecture = "mips";
-    inherits = "mips32r5";
+    inherits = ["mips32r5", "extension-dspr2"];
 }
 
 cpu "m5100" {
@@ -2193,12 +2275,12 @@ cpu "m5100" {
     features = ["mips32r2", "hard-float", "fp32", "odd-spreg", "nan2008",
                 "llsc", "branch-likely", "cond-move", "rotate",
                 "load-interlocks", "fpu-transfer-interlocks",
-                "fpu-compare-interlocks", "hilo-interlocks"];
+                "fpu-compare-interlocks", "hilo-interlocks", "mcu"];
 }
 
 cpu "m5101" {
     architecture = "mips";
-    inherits = ["isa-mips32r2", "fpu-none"];
+    inherits = ["isa-mips32r2", "fpu-none", "extension-mcu"];
 }
 
 # MIPS64 CPUs; MIPS-3D, MDMX, and paired single are not modeled. The 5Kc
@@ -2248,8 +2330,8 @@ cpu "sr71000" {
                 "hilo-interlocks"];
 }
 
-# MIPS64 Release 2 CPUs; the Loongson, Octeon, and XLP extensions are not
-# modeled. The GS464 has no odd single-precision registers, and the Octeon,
+# MIPS64 Release 2 CPUs. The GS464 has no odd single-precision registers,
+# and the Octeon,
 # Octeon+, and Octeon II have no FPU. The Loongson cores work around the
 # LL/SC erratum, as Linux does on every Loongson 3 system. Costs: those of
 # mips64r2.
@@ -2275,22 +2357,28 @@ cpu "gs264e" {
 
 cpu "octeon" {
     architecture = "mips";
-    inherits = ["isa-mips64r2", "fpu-none"];
+    inherits = ["isa-mips64r2", "fpu-none", "extension-octeon"];
 }
 
 cpu "octeon+" {
     architecture = "mips";
-    inherits = "octeon";
+    inherits = ["octeon", "extension-octeon-plus"];
+    instruction "dmul" { latency = 5; }
+    instruction "pop" { latency = 5; }
+    instruction "dpop" { latency = 5; }
+    instruction "vmulu" { latency = 5; }
+    instruction "vmm0" { latency = 5; issue = 4; }
+    instruction "v3mulu" { latency = 5; issue = 3; }
 }
 
 cpu "octeon2" {
     architecture = "mips";
-    inherits = ["isa-mips64r2", "fpu-none"];
+    inherits = ["isa-mips64r2", "fpu-none", "extension-octeon2"];
 }
 
 cpu "octeon3" {
     architecture = "mips";
-    inherits = "mips64r2";
+    inherits = ["mips64r2", "extension-octeon2"];
 }
 
 cpu "xlp" {
@@ -2298,11 +2386,11 @@ cpu "xlp" {
     inherits = "mips64r2";
 }
 
-# MIPS64 Release 6 CPUs; MSA, CRC, and GINV are not modeled. The I6500 is
+# MIPS64 Release 6 CPUs. The I6500 is
 # the multi-cluster I6400. Both inherit its scalar pipeline costs.
 cpu "i6400" {
     architecture = "mips";
-    inherits = "mips64r6";
+    inherits = ["mips64r6", "extension-crc-ginv"];
 }
 
 cpu "i6500" {
@@ -2313,7 +2401,7 @@ cpu "i6500" {
 # Reservations differing from I6400, from GCC 16, gcc/config/mips/p6600.md.
 cpu "p6600" {
     architecture = "mips";
-    inherits = "mips64r6";
+    inherits = ["mips64r6", "extension-crc-ginv"];
     issue_width = 4;
     instruction "lb" { latency = 4; }
     instruction "lbu" { latency = 4; }
