@@ -1631,7 +1631,7 @@ private:
         }
     }
     void rewrite_spills(const std::vector<bool>& newly_spilled);
-    void keep_region_reloads();
+    void keep_region_reloads(bool across_blocks);
     std::unordered_set<std::uint32_t> call_spills_;
     void add_phi_scratches();
     void materialize_splits();
@@ -1699,16 +1699,36 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
 // A spilled call-crossing value already has a home. Try keeping its first
 // reload in each call-free straight region. Color only the longer ranges;
 // all other assignments, including the hot loop's, stay fixed.
-void Allocator::keep_region_reloads() {
+void Allocator::keep_region_reloads(bool across_blocks) {
     struct ReloadGroup {
-        std::size_t block;
+        std::vector<std::size_t> blocks;
         Register first;
         std::unordered_set<std::uint32_t> redundant;
     };
+    using Available = std::unordered_map<std::uint32_t, std::size_t>;
     std::vector<ReloadGroup> groups;
+    std::unordered_map<std::uint32_t, Available> outgoing;
     for (std::size_t index = 0; index < function_.blocks.size(); ++index) {
-        std::unordered_map<std::uint32_t, std::size_t> current;
-        for (const auto& instruction : function_.blocks[index].instructions) {
+        const auto& block = function_.blocks[index];
+        Available current;
+        // A common reload must reach every incoming edge. A predecessor
+        // not yet visited, including a backedge, supplies no facts.
+        if (across_blocks && block.id != function_.entry && !block.predecessors.empty() &&
+            std::ranges::none_of(function_.labels, [&](const auto& label) { return label.block == block.id; })) {
+            const auto first = outgoing.find(block.predecessors.front().value);
+            if (first != outgoing.end()) current = first->second;
+            for (const auto pred : block.predecessors) {
+                const auto path = outgoing.find(pred.value);
+                if (path == outgoing.end()) { current.clear(); break; }
+                std::erase_if(current, [&](const auto& item) {
+                    const auto same = path->second.find(item.first);
+                    return same == path->second.end() || same->second != item.second;
+                });
+            }
+        }
+        for (const auto& instruction : block.instructions) {
+            if (is_phi(instruction))
+                for (auto def : instruction.defs) if (virtual_reg(def)) current.erase(def.id);
             if (instruction.kind == InstructionKind::Call) current.clear();
             const auto owner = instruction.spill_value;
             if (!owner || !call_spills_.contains(owner->value)) continue;
@@ -1719,25 +1739,31 @@ void Allocator::keep_region_reloads() {
             const auto found = current.find(owner->value);
             if (found == current.end() || reg.mode != groups[found->second].first.mode) {
                 current[owner->value] = groups.size();
-                groups.push_back({index, reg, {}});
+                groups.push_back({{}, reg, {}});
             } else {
-                groups[found->second].redundant.insert(reg.id);
+                auto& group = groups[found->second];
+                if (group.blocks.empty() || group.blocks.back() != index) group.blocks.push_back(index);
+                group.redundant.insert(reg.id);
             }
         }
+        if (across_blocks && block.edge_programs.empty())
+            outgoing.emplace(block.id.value, std::move(current));
     }
     for (const auto& group : groups) {
         if (group.redundant.empty()) continue;
         auto trial = function_;
-        auto& instructions = trial.blocks[group.block].instructions;
-        std::erase_if(instructions, [&](const Instruction& instruction) {
-            return instruction.may_load && instruction.defs.size() == 1 &&
-                   virtual_reg(instruction.defs.front()) && group.redundant.contains(instruction.defs.front().id);
-        });
-        for (auto& instruction : instructions) {
-            const auto uses = instruction.uses;
-            for (const auto use : uses)
-                if (virtual_reg(use) && group.redundant.contains(use.id))
-                    replace(instruction, use, group.first, false);
+        for (const auto index : group.blocks) {
+            auto& instructions = trial.blocks[index].instructions;
+            std::erase_if(instructions, [&](const Instruction& instruction) {
+                return instruction.may_load && instruction.defs.size() == 1 &&
+                       virtual_reg(instruction.defs.front()) && group.redundant.contains(instruction.defs.front().id);
+            });
+            for (auto& instruction : instructions) {
+                const auto uses = instruction.uses;
+                for (const auto use : uses)
+                    if (virtual_reg(use) && group.redundant.contains(use.id))
+                        replace(instruction, use, group.first, false);
+            }
         }
         const auto problem = build_allocation_problem(trial, file_, policy_, spilled_, unspillable_);
         const auto& range = problem.values[group.first.id];
@@ -1925,7 +1951,10 @@ AllocationResult Allocator::run() {
         const auto problem = build_allocation_problem(function_, file_, policy_, spilled_, unspillable_);
         const auto uncolored = color_registers(function_, file_, own_, policy_, problem);
         if (!uncolored) {
-            if (!call_spills_.empty()) keep_region_reloads();
+            if (!call_spills_.empty()) {
+                keep_region_reloads(false);
+                keep_region_reloads(true);
+            }
             materialize_splits();
             finish();
             return result_;

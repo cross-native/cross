@@ -66,6 +66,10 @@ static struct cell cells[16];
     hash = hash * 31u32 + cells[1].weight;
     hash = hash * 31u32 + cells[2].value;
     hash = hash * 31u32 + cells[2].weight;
+    if ((seed & 256u32) != 0u32) {
+        hash ^= cells[5].value;
+        cells[2].weight = hash;
+    }
     hash = hash * 31u32 + cells[3].value;
     hash = hash * 31u32 + cells[3].weight;
     hash = hash * 31u32 + cells[4].value;
@@ -74,6 +78,9 @@ static struct cell cells[16];
     hash = hash * 31u32 + cells[5].weight;
     hash = hash * 31u32 + cells[6].value;
     hash = hash * 31u32 + cells[6].weight;
+    if ((passes & 16u32) != 0u32) {
+        hash = mix(hash, cells[5].weight);
+    }
     hash = hash * 31u32 + cells[7].value;
     hash = hash * 31u32 + cells[7].weight;
     hash = hash * 31u32 + cells[8].value;
@@ -101,5 +108,6 @@ global u32 test_main() {
     if (run(100u32 + z, 12345u32) != 0x2920a65au32) return 1u32;
     if (run(1u32 + z, 7u32) != 0xb2cda204u32) return 2u32;
     if (run(0u32 + z, 0u32) != 0xaa7ef047u32) return 3u32;
+    if (run(19u32 + z, 295u32) != 0x8934911cu32) return 4u32;
     return 0u32;
 }
