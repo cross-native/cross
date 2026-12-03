@@ -364,7 +364,7 @@ private:
         };
         // Two registers, the second shifted when a kind and an amount follow.
         const auto three = [&](std::string_view mnemonic) {
-            static constexpr std::string_view shifts[] = {"lsl", "lsr", "asr"};
+            static constexpr std::string_view shifts[] = {"lsl", "lsr", "asr", "ror"};
             line(std::string(mnemonic) + ' ' + def(width) + ", " + operand(0, width) + ", " +
                  operand(1, width) +
                  (instruction.operands.size() > 2

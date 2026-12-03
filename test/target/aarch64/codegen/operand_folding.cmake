@@ -61,3 +61,5 @@ check_form(sum_spaced OFF "\t((ldp|ldr) q[0-9]+|ld1 )")
 check_form(short_stream OFF "\t(ldp|ldr) q[^\n]+\\], #[0-9]+")
 
 check_form(first_above ON "\tldr x[^\n]+, lsl #3")
+check_form(xor_turn ${combine} "\teor x[^\n]+, ror #57")
+check_form(mask_turn ${combine} "\tand w[^\n]+, ror #3")

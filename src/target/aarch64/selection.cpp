@@ -1679,18 +1679,25 @@ private:
 
     // A shift by a constant below the operation width: its kind, in the
     // order of a shifted register's encoding, and its amount.
-    enum class ShiftKind : std::uint8_t { Lsl, Lsr, Asr };
+    enum class ShiftKind : std::uint8_t { Lsl, Lsr, Asr, Ror };
     struct Shift {
         ShiftKind kind{};
         unsigned amount{};
     };
 
-    std::optional<Shift> constant_shift(mir::ValueId id) const {
+    std::optional<Shift> constant_shift(mir::ValueId id, bool logical = false) const {
         using mir::BinaryOperation;
         const auto& item = value(id);
         if (item.kind != mir::ValueKind::Binary) return std::nullopt;
         const auto count = constant_of(item.operands[1]);
-        if (!count || *count >= operation_bits(bits_of(id))) return std::nullopt;
+        if (!count) return std::nullopt;
+        const auto bits = bits_of(id);
+        if (logical && (bits == 32 || bits == 64) &&
+            (item.binary == BinaryOperation::RotateLeft || item.binary == BinaryOperation::RotateRight)) {
+            const auto right = item.binary == BinaryOperation::RotateRight ? *count : 0U - *count;
+            return Shift{ShiftKind::Ror, static_cast<unsigned>(right % bits)};
+        }
+        if (*count >= operation_bits(bits)) return std::nullopt;
         const auto amount = static_cast<unsigned>(*count);
         switch (item.binary) {
         case BinaryOperation::ShiftLeft: return Shift{ShiftKind::Lsl, amount};
@@ -2008,7 +2015,7 @@ private:
             }
             if (known && logical_immediate(*known & low_mask(width), width)) return std::nullopt;
             for (const auto side : {right, left}) {
-                if ((unary_is(side, mir::UnaryOperation::BitNot) || constant_shift(side)) &&
+                if ((unary_is(side, mir::UnaryOperation::BitNot) || constant_shift(side, true)) &&
                     foldable(side, item)) {
                     return side;
                 }
@@ -3696,7 +3703,7 @@ private:
     // `opcode` of `to` from `first` and the register that `shift`, a shift
     // by a constant, shifts, which the instruction shifts as its second.
     void define_shifted(Opcode opcode, Register to, Register first, mir::ValueId shift) {
-        const auto found = *constant_shift(shift);
+        const auto found = *constant_shift(shift, true);
         const auto source = value(shift).operands[0];
         // A right shift of a narrow value reads its extended bits.
         const auto second = found.kind == ShiftKind::Lsl

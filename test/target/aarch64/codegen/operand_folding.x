@@ -34,6 +34,9 @@ typedef u64 longs2 [[vector_size(16)]];
     return (a + low) ^ (a * low);
 }
 
+[[noinline]] global u64 xor_turn(in u64 a, in u64 b) { return a ^ $::rotl(b, 7u32); }
+[[noinline]] global u32 mask_turn(in u32 a, in u32 b) { return $::rotr(a, 3u32) & b; }
+
 [[noinline]] global uptr first_above(in const u64 *p, in uptr n, in u64 limit) {
     uptr i = 0;
     while (i < n && p[i] <= limit) ++i;
@@ -102,6 +105,8 @@ global i32 test_main() {
         first_above(elements, 12, 50) != 12) return 16;
     const u64 x = input;
     const u32 w = (u32)x;
+    if (xor_turn(x, x) != (x ^ ((x << 7) | (x >> 57)))) return 17;
+    if (mask_turn(w, w) != (w & ((w >> 3) | (w << 29)))) return 18;
     if (swap_pairs(x) != 0x32107654ba98fedcu64 || swap_after(w) != 0xba98fedcu32) return 1;
     words2 v;
     v[0] = w;
