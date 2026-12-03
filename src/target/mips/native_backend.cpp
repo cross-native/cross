@@ -14784,7 +14784,7 @@ private:
                             clear ? masked(*clear, bits) : std::nullopt;
                         if (!base_mask) continue;
                         const auto field = ~base_mask->mask & low_mask(bits);
-                        if (field == 0 || field == low_mask(bits)) continue;
+                        if (field == 0) continue;
                         const auto position = static_cast<unsigned>(std::countr_zero(field));
                         const auto run = field >> position;
                         if ((run & (run + 1U)) != 0) continue;
@@ -14811,7 +14811,7 @@ private:
                         }
                         if (constant) {
                             if (!release2(subtarget_) || release6(subtarget_) ||
-                                (*constant & ~field) != 0) {
+                                field == low_mask(bits) || (*constant & ~field) != 0) {
                                 continue;
                             }
                             // A full-width clear mask already fits ANDI for a
@@ -14828,12 +14828,10 @@ private:
                             constants.emplace(&instruction, std::move(materialize));
                         } else {
                             const auto* shifted = single(source, Opcode::Shl, bits);
-                            if (position != 0) {
-                                if (!shifted || amount_of(*shifted, bits) != position) continue;
-                                source = shifted->uses.front();
-                            } else if (shifted) {
-                                continue;
-                            }
+                            const auto shift_position = shifted ? amount_of(*shifted, bits)
+                                                                 : std::optional<unsigned>{0};
+                            if (shift_position != position) continue;
+                            if (shifted) source = shifted->uses.front();
                             // The value must be zero above the field unless
                             // the shift already drops those bits.
                             if (position + size != bits) {
