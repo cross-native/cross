@@ -600,7 +600,7 @@ IssuedInstruction FunctionPlanner::issued_word(std::string_view opcode, std::str
     if (issued_field_boundaries(word)) {
         if (const auto forms = table.forms.find(opcode); forms != table.forms.end()) {
             for (auto i : forms->second) {
-                if (issued_fields_match(word, table.entries[i])) {
+                if (!table.entries[i].compressed && issued_fields_match(word, table.entries[i])) {
                     word.form = &table.entries[i];
                     break;
                 }
@@ -702,7 +702,8 @@ void FunctionPlanner::instruction(const machine::Instruction& selected, std::str
             actual_form = nullptr;
             for (auto index : table.forms.at(opcode)) {
                 const auto& alternative = table.entries[index];
-                if (enabled(alternative) && issued_fields_match(word, alternative)) {
+                if (!alternative.compressed && enabled(alternative) &&
+                    issued_fields_match(word, alternative)) {
                     actual_form = &alternative;
                     break;
                 }

@@ -26,6 +26,7 @@ static DataForm data_form(Opcode opcode) {
 // -march CPU has, from its operands' values in assembler order. A CPU
 // whose features select an instruction its table entry does not list,
 // such as the rotations of the `rotate` feature, takes the first form.
+// Compressed forms never encode standard-mode code.
 static std::uint32_t data_encoding(const Subtarget& subtarget, std::string_view mnemonic,
                          std::span<const std::int64_t> values) {
     const auto& table =
@@ -33,7 +34,7 @@ static std::uint32_t data_encoding(const Subtarget& subtarget, std::string_view 
     const ModelInstruction* chosen = nullptr;
     for (const auto index : table.forms.at(mnemonic)) {
         const auto& entry = table.entries[index];
-        if (!entry.encoded || entry.operands.size() != values.size()) continue;
+        if (!entry.encoded || entry.compressed || entry.operands.size() != values.size()) continue;
         const auto has = [&](const std::string& feature) {
             return subtarget.has_feature(feature);
         };
