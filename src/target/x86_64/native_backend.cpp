@@ -1703,8 +1703,8 @@ public:
                    integer_operation_width(subtarget_, options_, value_, shape) == 128) {
             dword_multiply_sse2();
         } else if (value_.opcode == Op::Fselect && value_.uses.size() == 1 &&
-                   value_.defs.front().mode.bits == 64) {
-            select_double_constant();
+                   value_.operands.size() >= 4) {
+            select_floating_constant();
         } else if (value_.opcode == Op::PairShl || value_.opcode == Op::PairShrS ||
                    value_.opcode == Op::PairShrU) {
             shift_words(value_.opcode == Op::PairShl, value_.opcode == Op::PairShrS);
@@ -4992,7 +4992,7 @@ private:
     }
     void jump(unsigned label) { branch(Op::None, label); }
 
-    void select_double_constant() {
+    void select_floating_constant() {
         const auto condition = value_.uses.front();
         const auto target = value_.defs.front();
         const auto truth = std::get<machine::ImmediateOperand>(value_.operands[1]).value;
@@ -5001,16 +5001,19 @@ private:
             std::get<machine::ImmediateOperand>(value_.operands[3]).value);
         const auto acc = gpr("rax", 64);
         const auto other = gpr("rdx", 64);
-        const auto output = color(target).value_or(xmm(0, 64));
+        const auto output = color(target).value_or(xmm(0, target.mode.bits));
         if (choice == DoubleConstantSelect::Indexed) {
             // The masked integer is either zero or one table stride.
             const auto index = color(condition).value_or(other);
             if (!color(condition)) load_integer(condition, index);
             const auto base = index.id == acc.id ? other : acc;
-            const machine::LiteralPoolOperand pair{{falsity, truth, machine::i128}, {}, 0,
-                                                    machine::LiteralPoolKind::Vector};
+            const bool single = target.mode.bits == 32;
+            const auto pair = single
+                ? scalar_literal({(truth << 32) | static_cast<std::uint32_t>(falsity), 0, machine::i64})
+                : machine::LiteralPoolOperand{{falsity, truth, machine::i128}, {}, 0,
+                                               machine::LiteralPoolKind::Vector};
             form(Op::ScalarLeaqLabel, {pair}, r(base));
-            auto& access = step(Op::ScalarIndexedMovsd);
+            auto& access = step(single ? Op::ScalarIndexedMovss : Op::ScalarIndexedMovsd);
             access.defs = {output};
             access.operands = {r(output)};
             append_address(access, base, index,
@@ -14048,36 +14051,39 @@ private:
                            uses[instruction.uses[2].id] == 1) {
                     double_form = double_constant_select(
                         subtarget_, options_, truth->value, falsity->value);
-                    const auto* test = condition.kind == machine::RegisterKind::Virtual
-                        ? definitions[condition.id] : nullptr;
-                    if (double_form == DoubleConstantSelect::ConditionalMove && double_literal_pool(options_) &&
-                        options_.machine_dce && options_.optimize_for == OptimizationGoal::Speed &&
-                        test && (test->opcode == Opcode::CmpNeImm || test->opcode == Opcode::CmpEqImm) &&
-                        test->uses.size() == 1 && test->operands.size() == 2 &&
-                        std::get<machine::ImmediateOperand>(test->operands[1]).value == 0) {
-                        const auto input = test->uses.front();
-                        const auto* masked = input.kind == machine::RegisterKind::Virtual
-                            ? definitions[input.id] : nullptr;
-                        if (masked && masked->opcode == Opcode::AndImm && input.mode.bits == 64 &&
-                            masked->operands.size() == 2) {
-                            const auto bit = std::get<machine::ImmediateOperand>(masked->operands[1]).value;
-                            if (bit <= 8 && std::has_single_bit(bit)) {
-                                table_scale = static_cast<unsigned>(8 / bit);
-                                double_form = DoubleConstantSelect::Indexed;
-                                condition = input;
-                                if (test->opcode == Opcode::CmpEqImm) std::swap(truth, falsity);
-                            }
-                        }
-                    }
-                    if (double_form == DoubleConstantSelect::Blend) continue;
                 } else {
                     continue;
                 }
+                const auto* test = condition.kind == machine::RegisterKind::Virtual
+                    ? definitions[condition.id] : nullptr;
+                const bool indexable = bits == 64 ? double_form == DoubleConstantSelect::ConditionalMove
+                    : test && uses[condition.id] == 1 && uses[instruction.uses[1].id] == 1 &&
+                      uses[instruction.uses[2].id] == 1 && !std::has_single_bit(truth->value ^ falsity->value);
+                if (test && indexable && double_literal_pool(options_) &&
+                    options_.machine_dce && options_.optimize_for == OptimizationGoal::Speed &&
+                    (test->opcode == Opcode::CmpNeImm || test->opcode == Opcode::CmpEqImm) &&
+                    test->uses.size() == 1 && test->operands.size() == 2 &&
+                    std::get<machine::ImmediateOperand>(test->operands[1]).value == 0) {
+                    const auto input = test->uses.front();
+                    const auto* masked = input.kind == machine::RegisterKind::Virtual
+                        ? definitions[input.id] : nullptr;
+                    if (masked && masked->opcode == Opcode::AndImm && input.mode.bits == 64 &&
+                        masked->operands.size() == 2) {
+                        const auto bit = std::get<machine::ImmediateOperand>(masked->operands[1]).value;
+                        if (bit <= bits / 8 && std::has_single_bit(bit)) {
+                            table_scale = static_cast<unsigned>(bits / 8 / bit);
+                            double_form = DoubleConstantSelect::Indexed;
+                            condition = input;
+                            if (test->opcode == Opcode::CmpEqImm) std::swap(truth, falsity);
+                        }
+                    }
+                }
+                if (bits == 64 && double_form == DoubleConstantSelect::Blend) continue;
                 --uses[instruction.uses[1].id];
                 --uses[instruction.uses[2].id];
                 instruction.operands = {register_operand(condition), *truth, *falsity};
                 instruction.uses = {condition};
-                if (bits == 64) {
+                if (bits == 64 || table_scale) {
                     instruction.operands.push_back(immediate_operand(
                         static_cast<unsigned>(double_form), 0, machine::i8));
                     if (table_scale)
@@ -14091,7 +14097,7 @@ private:
                                       machine::PhysicalRegisterId{clobber.id});
                                   return view && view->name != "rax" &&
                                          view->name != "xmm0" &&
-                                         !(bits == 64 && view->name == "rdx");
+                                         !((bits == 64 || table_scale) && view->name == "rdx");
                               });
                 folded = true;
             }
@@ -20922,7 +20928,7 @@ private:
                 if (operation.opcode == Opcode::Fselect) {
                     const auto target = operation.defs.front();
                     const auto mode = target.mode;
-                    if (mode.bits == 64 && operation.uses.size() == 1) {
+                    if (operation.uses.size() == 1 && operation.operands.size() >= 4) {
                         SimdSelection(current_, subtarget_, options_, homes,
                                       operation, code).run(diagnostics_);
                         continue;

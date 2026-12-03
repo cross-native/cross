@@ -39,6 +39,17 @@ program += '[[abi("sysv_abi")]] global void checked_masks(in u64 n, in f64 x, in
 for index, mask in enumerate(select_masks):
     program += f"    dest[{index}] = select_bit_{mask}(n, x);\n"
 program += "}\n"
+for mask in select_masks:
+    comparison = "==" if mask in (2, 8, 3) else "!="
+    program += f"""
+[[noinline]] global f32 single_bit_{mask}(in u64 n, in f32 x) {{
+    return x + ((n & {mask}u64) {comparison} 0u64 ? 0.75f32 : -0.5f32);
+}}
+"""
+program += '[[abi("sysv_abi")]] global void checked_singles(in u64 n, in f32* dest) {\n'
+for index, mask in enumerate(select_masks):
+    program += f"    dest[{index}] = single_bit_{mask}(n, 0.0f32);\n"
+program += "}\n"
 for unit in ("floating", "memory"):
     template = (kernels / (unit + ".x.in")).read_text()
     program += template.replace("@PREFIX@", "fixture_").replace("@ABI@", abi)
@@ -138,6 +149,10 @@ for level in ("-O2", "-O3"):
         else:
             scale = "" if mask == 8 else f",{8 // mask}"
             assert re.search(r"\tmovsd\s+\(%\w+,%\w+" + scale + r"\)", code), code
+        single = body(f"single_bit_{mask}")
+        indexed = re.search(r"\tv?movss\s+\(%\w+,%\w+(?:,[24])?\)", single)
+        if level == "-O3" or not re.search(r"\tj[a-z]+\s", single):
+            assert bool(indexed) == (mask in (1, 2, 4)), single
     assert re.search(r"\tmov[lq]\s+\$(?:0|-15), [^\n]*\(", body("store_constants")), body("store_constants")
     obj, exe = out / (level + ".o"), out / level
     subprocess.run([*flags, level, "-c", src, "-o", obj], check=True)
