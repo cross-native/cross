@@ -11202,6 +11202,30 @@ if(BUILD_TESTING)
     set_tests_properties(cross_static_branch_odds_mips_profiled PROPERTIES
         LABELS "check.runtime;arch.mips;backend.native;feature.profile;isa.vr4300;endian.big;opt.O2"
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    set(late_loops_source ${CMAKE_SOURCE_DIR}/test/target/mips/late_loops.x)
+    set(late_loops_profile ${CMAKE_SOURCE_DIR}/test/target/mips/late_loops.prof)
+    add_test(NAME cross_mips_late_loops_codegen
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${late_loops_source}
+            -DPROFILE=${late_loops_profile}
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-late-loops-codegen
+            -P ${CMAKE_SOURCE_DIR}/test/target/mips/late_loops.cmake)
+    set_tests_properties(cross_mips_late_loops_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.block_layout;feature.scheduling;feature.profile;isa.vr4300;opt.O2")
+    add_test(NAME cross_mips_late_loops_profiled
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${late_loops_source}
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-late-loops-profiled
+            -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=b -DMIPS_SINGLE_CASE=ON
+            -DQEMU_CPU=MIPS64R2-generic -DEXPECTED=P
+            "-DCC_FLAGS=-O2;-fno-if-conversion;-fno-eval-calls;-fprofile-sample-use=${late_loops_profile}"
+            -P ${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake)
+    set_tests_properties(cross_mips_late_loops_profiled PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.block_layout;feature.scheduling;feature.profile;isa.vr4300;endian.big;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
     # Check scalar comparisons and short-circuit tests at every level on
     # the host, AArch64, and MIPS (VR4300 both byte orders, R3000,
     # MIPS32r2, n64).

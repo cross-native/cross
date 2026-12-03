@@ -543,7 +543,43 @@ bool duplicate_branch_blocks(machine::Function& function,
                 const bool shortcut = shortcuts && next(source) != tested &&
                     target(next(source)) && policy.duplicate_test &&
                     policy.duplicate_test(function.blocks[source], branch);
-                if (!rotation && !shortcut) {
+                std::optional<std::uint32_t> detached_body;
+                if (!shortcuts && !rotation && policy.rotate_detached_loop &&
+                    target(after_tested)) {
+                    const auto exit = *after_tested;
+                    const auto body = targets[0].value == exit
+                        ? targets[1].value : targets[0].value;
+                    const auto& header = function.blocks[tested];
+                    const auto& middle = function.blocks[body];
+                    const auto& latch = function.blocks[source];
+                    const auto at = std::ranges::find(function.layout, middle.id);
+                    const auto end = std::ranges::find(function.layout, source_id);
+                    // Splice a detached chain into the old header-to-exit
+                    // fallthrough. The body's fallthrough chain to the
+                    // latch and the two tests' common exit are preserved.
+                    if (at != function.layout.begin() && at < end &&
+                        body != function.entry.value &&
+                        middle.cold == header.cold && latch.cold == header.cold &&
+                        function.blocks[exit].cold == header.cold &&
+                        middle.successors.size() == 2 &&
+                        std::ranges::find(middle.successors, at[1]) != middle.successors.end() &&
+                        std::ranges::find(middle.successors, machine::BlockId{exit}) != middle.successors.end() &&
+                        policy.copy_free(header.id, middle.id) &&
+                        policy.copy_free(header.id, {exit}) &&
+                        policy.rotate_detached_loop(latch, branch)) {
+                        const auto& previous = function.blocks[at[-1].value];
+                        const auto chain = std::all_of(at + 1, end, [&](const auto& id) {
+                            const auto& block = function.blocks[id.value];
+                            const auto after = next(id.value);
+                            return block.cold == header.cold && after &&
+                                jump_target(id.value) == after;
+                        });
+                        if (chain &&
+                            std::ranges::find(previous.successors, middle.id) == previous.successors.end() &&
+                            looping(tested, source, body)) detached_body = body;
+                    }
+                }
+                if (!rotation && !shortcut && !detached_body) {
                     continue;
                 }
                 // The tested block moves after another block that jumps to
@@ -659,7 +695,15 @@ bool duplicate_branch_blocks(machine::Function& function,
                         }
                     }
                 }
-                if (rotation) {
+                if (detached_body) {
+                    const machine::BlockId body{*detached_body};
+                    const auto first = std::ranges::find(function.layout, body);
+                    const auto end = std::ranges::find(function.layout, source_id) + 1;
+                    const std::vector<machine::BlockId> chain(first, end);
+                    function.layout.erase(first, end);
+                    const auto at = std::ranges::find(function.layout, machine::BlockId{tested});
+                    function.layout.insert(at + 1, chain.begin(), chain.end());
+                } else if (rotation) {
                     std::erase(function.layout, machine::BlockId{tested});
                     const auto at = std::find(function.layout.begin(),
                                               function.layout.end(),

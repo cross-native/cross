@@ -479,6 +479,7 @@ struct CrossBlockDelay {
     machine::BlockId source;
     std::size_t instruction{};
     std::int64_t displacement{};
+    bool keeps_exit_slot{};
 };
 struct FallthroughDelay {
     machine::BlockId block;

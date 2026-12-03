@@ -2742,7 +2742,7 @@ Opcode invert_branch(Opcode opcode) {
 
 // Keep allocation's choice of inputs. A fused order test uses the same
 // comparison words as a value, folding its final complement into the branch.
-bool select_integer_branches(machine::Function& function) {
+bool select_integer_branches(machine::Function& function, bool duplicated = false) {
     bool changed = false;
     for (auto& block : function.blocks) {
         if (block.instructions.empty()) continue;
@@ -2754,8 +2754,33 @@ bool select_integer_branches(machine::Function& function) {
         const auto zero = machine::Register::physical_register({0}, left.mode);
         const auto* immediate = branch.operands.size() == 4
             ? std::get_if<machine::ImmediateOperand>(&branch.operands.back()) : nullptr;
-        const auto direct = immediate ? zero_branches(predicate, immediate->value)
-                                      : std::nullopt;
+        auto direct = immediate ? zero_branches(predicate, immediate->value)
+                                : std::nullopt;
+        if (duplicated && !immediate && branch.uses.size() == 2 &&
+            block.instructions.size() > 2 && block.sampled_executions().value_or(0)) {
+            // A copied test of a loaded bound can use a direct zero
+            // branch. Its initializer stays available for the load gap
+            // and for the successor PHIs.
+            const auto& value = block.instructions[block.instructions.size() - 2];
+            const auto* constant = value.opcode == Opcode::Constant && !value.operands.empty()
+                ? std::get_if<machine::ImmediateOperand>(&value.operands.front()) : nullptr;
+            if (constant && constant->value == 0 && constant->high == 0 && value.defs.size() == 1) {
+                const auto right = branch.uses.back();
+                const auto loaded = [&](machine::Register input) {
+                    return std::any_of(block.instructions.begin(), block.instructions.end() - 2,
+                        [&](const auto& op) {
+                            return op.may_load && op.defs.size() == 1 && op.defs.front() == input;
+                        });
+                };
+                if (value.defs.front() == left && loaded(right)) {
+                    direct = zero_branches(swapped_comparison(predicate));
+                    if (direct) branch.uses = {right};
+                } else if (value.defs.front() == right && loaded(left)) {
+                    direct = zero_branches(predicate);
+                    if (direct) branch.uses = {left};
+                }
+            }
+        }
         Opcode form = Opcode::Bne;
         std::optional<machine::Instruction> compare;
         if (direct) {
@@ -23700,7 +23725,7 @@ private:
             });
         passes.add(
             {{LoweringPass::SelectIntegerBranches}, Stage::Scheduling, "select-integer-branches"},
-            select_integer_branches);
+            [](machine::Function& function) { return select_integer_branches(function); });
         passes.add(
             {{LoweringPass::ScheduleInstructions}, Stage::Scheduling,
               "schedule-instructions"},
@@ -23919,6 +23944,17 @@ private:
                                     (subtarget_.has_feature(Feature::Mips3) ? 64 : 32);
                         });
                 };
+                if (options_.delayed_branch && subtarget_.has_feature(Feature::BranchLikely)) {
+                    policy.rotate_detached_loop = [&](const machine::Block& latch,
+                                                      const machine::Instruction& branch) {
+                        // A single-register test can replace the filled jump
+                        // at the latch without growing its transfer sequence.
+                        const auto predicate = decode_opcode(branch.condition_predicate);
+                        return latch.sampled_executions().value_or(0) &&
+                            predicate >= Opcode::Bltz && predicate <= Opcode::Bgtz &&
+                            !branch.delay_slot;
+                    };
+                }
                 // Duplicate an adjacent compare and test as a unit. The
                 // CFG pass substitutes predecessor PHI inputs in the test.
                 // Its inputs must therefore name the compared values.
@@ -23942,7 +23978,7 @@ private:
                     code.erase(code.end() - 2);
                 }
                 const bool changed = native::duplicate_branch_blocks(function, policy);
-                (void)select_integer_branches(function);
+                (void)select_integer_branches(function, changed);
                 return changed;
             });
         passes.add(

@@ -78,6 +78,10 @@ struct BranchDuplicationPolicy {
     // follows the predecessor. Targets account for the test's encoded size.
     std::function<bool(const machine::Block&, const machine::Instruction&)>
         duplicate_test;
+    // Permit moving a detached body and latch ahead of a shared loop
+    // exit, with a copy of the header test at the latch.
+    std::function<bool(const machine::Block&, const machine::Instruction&)>
+        rotate_detached_loop;
 };
 
 // Loop rotation by tail duplication after register allocation: a latch

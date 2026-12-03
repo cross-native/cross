@@ -966,13 +966,22 @@ bool FunctionPlanner::can_fill_delay_slot(const machine::Function& function,
     const bool frame_save = movable_frame_save(candidate) &&
         (terminator.kind == machine::InstructionKind::Branch ||
          terminator.kind == machine::InstructionKind::ConditionalBranch);
+    // Both edges of a direct integer test can use the floating zero
+    // already computed before it. The transfer must need no padding
+    // at either successor.
+    const bool floating_zero = candidate.opcode == Opcode::Fconstant &&
+        terminator.kind == machine::InstructionKind::ConditionalBranch &&
+        terminator.uses.size() == 1 &&
+        subtarget_.has_feature(Feature::FpuTransferInterlocks) &&
+        function.blocks[predecessor.value].sampled_executions().value_or(0) &&
+        successor_zero_transfer(function, candidate);
     const bool materialization = materializations &&
         (candidate.opcode == Opcode::Lui || candidate.opcode == Opcode::LuiHi ||
          candidate.opcode == Opcode::Ori || candidate.opcode == Opcode::AddLo ||
          candidate.opcode == Opcode::AddGotOfst) &&
         candidate.defs.front().kind == machine::RegisterKind::Virtual &&
         assigned_gpr(function, candidate.defs.front()).value_or("ra") != "ra";
-    if (!materialization && !single_delay_slot_instruction(function, candidate) &&
+    if (!materialization && !floating_zero && !single_delay_slot_instruction(function, candidate) &&
         (!slot_store(function, candidate) ||
          trapping_branch(terminator)) &&
         (!frame_save || trapping_branch(terminator))) {
@@ -1441,6 +1450,7 @@ void FunctionPlanner::plan_cross_block_delays(const machine::Function& function,
         // the following jump each have a slot. Preserve the successor
         // donors before pulling an instruction out of the predecessor.
         const auto& branch = block.instructions.back();
+        bool latch = false;
         if (selects_branch_likely() && branch.kind == machine::InstructionKind::ConditionalBranch &&
             branch.operands.size() >= 3) {
             const auto yes = std::get<machine::BlockOperand>(branch.operands[1]).target;
@@ -1448,6 +1458,22 @@ void FunctionPlanner::plan_cross_block_delays(const machine::Function& function,
             const auto next = layout_successor(function, block.id);
             if (next != yes && next != no &&
                 (forwardable_arm(function, yes) || forwardable_arm(function, no))) continue;
+            // A split latch can put an already executed update in its
+            // ordinary slot. Keep the exit jump's own successor slot.
+            if (next != yes && next != no &&
+                options_.optimize_for == OptimizationGoal::Speed &&
+                block.sampled_executions().value_or(0) &&
+                !edge_has_phi_copies(function, block.id, yes) &&
+                !edge_has_phi_copies(function, block.id, no)) {
+                const auto& exit = function.blocks[no.value];
+                const auto first = std::ranges::find_if_not(exit.instructions,
+                    [&](const auto& op) { return no_output_prefix(function, op); });
+                if (first != exit.instructions.end() && slot_store(function, *first)) {
+                    const auto headers = native::innermost_loop_headers(function);
+                    latch = headers[block.id.value] == yes.value &&
+                            headers[no.value] != yes.value;
+                }
+            }
         }
         std::vector<const machine::Instruction*> sequence;
         const auto limit = predecessor->instructions.size() - 1;
@@ -1456,16 +1482,22 @@ void FunctionPlanner::plan_cross_block_delays(const machine::Function& function,
         }
         for (std::size_t index = 0;
              index + 1 < block.instructions.size(); ++index) {
-            sequence.push_back(&block.instructions[index]);
+            const auto& op = block.instructions[index];
+            if (!latch || !phi_instruction(op)) sequence.push_back(&op);
         }
         const auto found = scan_delay_candidates(
             function, sequence, limit, block.instructions.back(),
             block.id);
+        if (latch && found) {
+            const auto& op = *sequence[found->first];
+            if (op.may_load || op.may_store || op.has_side_effects ||
+                op.may_trap || op.frame_effect || !op.clobbers.empty()) continue;
+        }
         if (found) {
             slots.preceding.emplace(
                 block.id.value,
                 CrossBlockDelay{predecessor->id, found->first,
-                                found->second});
+                                found->second, latch});
         }
     }
 }
@@ -2493,10 +2525,7 @@ void FunctionPlanner::plan_successor_delay_slots(const machine::Function& functi
             &branch.operands[1]);
         const auto* no = std::get_if<machine::BlockOperand>(
             &branch.operands[2]);
-        if (!yes || !no || yes->target == no->target ||
-            scan_local_slot(function, source) ||
-            slots.preceding.contains(source.id.value) ||
-            slots.fallthrough.contains(source.id.value)) {
+        if (!yes || !no || yes->target == no->target) {
             continue;
         }
         // Only the secondary jump of a branch whose slot stays empty
@@ -2507,6 +2536,14 @@ void FunctionPlanner::plan_successor_delay_slots(const machine::Function& functi
         const bool no_copies =
             edge_has_phi_copies(function, source.id, no->target);
         const auto next = layout_successor(function, source.id);
+        if (const auto preceding = slots.preceding.find(source.id.value);
+            preceding != slots.preceding.end()) {
+            if (preceding->second.keeps_exit_slot && next != yes->target && next != no->target)
+                plan_edge(source, no->target, true, true);
+            continue;
+        }
+        if (scan_local_slot(function, source) || slots.fallthrough.contains(source.id.value))
+            continue;
         // With copies on only the other edge, the emitter branches past
         // those inline copies even when the copy-free target is next.
         // Its sole incoming edge can move the target's first operation
