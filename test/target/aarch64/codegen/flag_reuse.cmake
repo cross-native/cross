@@ -62,6 +62,11 @@ reject(combined stored "tst ")
 expect(plain both_selects "tst w[0-9]+, #0xff\n")
 expect(plain stored "tst w[0-9]+, #0xff\n")
 
+expect(combined compare_half "cmp w[0-9]+, w[0-9]+, sxth")
+expect(combined shifted_difference "add w[0-9]+, w[0-9]+, w[0-9]+, lsl #5")
+expect(combined tagged "adds w")
+expect(combined tagged "csel w[^\n]+, (mi|pl)")
+
 find_program(PYTHON NAMES python3 python)
 find_program(LLVM_MC NAMES llvm-mc)
 foreach(name combined plain)

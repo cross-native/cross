@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <limits>
 #include <map>
 #include <ranges>
@@ -1514,7 +1515,7 @@ private:
             for (auto at = block.values.rbegin(); at != block.values.rend(); ++at) {
                 if (folded_.contains(at->value)) continue;
                 const auto& item = value(*at);
-                if (fold_halfword_reverse(item) || fold_fields(item)) continue;
+                if (fold_halfword_reverse(item) || fold_fields(item) || fold_shifted_difference(item)) continue;
                 if (const auto operand = folded_operand(item)) folded_.insert(operand->value);
                 // A comparison that cset sets as its zero extension, or that
                 // csetm sets as the negation of that.
@@ -1573,6 +1574,28 @@ private:
                calls_[id.value] == calls_[user.id.value] &&
                std::all_of(item.operands.begin(), item.operands.end(),
                            [&](mir::ValueId operand) { return held(operand); });
+    }
+
+    // z + ((x << k) - y) uses SUB z,y and ADD with a shifted second
+    // operand. The shift in the first operand of SUB needs its own word.
+    bool fold_shifted_difference(const mir::ManagedValue& sum) {
+        using mir::BinaryOperation;
+        if (!binary_is(sum.id, BinaryOperation::Add) || !is_general_scalar(hir_, sum.type) ||
+            bits_of(sum.id) < 32 || bits_of(sum.id) > 64) return false;
+        for (unsigned i = 0; i < 2; ++i) {
+            const auto diff = sum.operands[i], other = sum.operands[1 - i];
+            if (!binary_is(diff, BinaryOperation::Subtract) || !foldable(diff, sum) ||
+                constant_of(other) || !held(other)) continue;
+            const auto& sub = value(diff);
+            const auto left = sub.operands[0], right = sub.operands[1];
+            const auto shift = constant_shift(left);
+            if (!shift || shift->kind != ShiftKind::Lsl || !foldable(left, sub) ||
+                constant_of(right) || constant_shift(right)) continue;
+            folded_.insert(diff.value);
+            folded_.insert(left.value);
+            return true;
+        }
+        return false;
     }
 
     // Whether a comparison of values of `type` is one instruction.
@@ -1958,6 +1981,7 @@ private:
             return std::nullopt;
         }
         if (floating_operands(item)) {
+            if (const auto fixed = fixed_conversion(item); fixed && foldable(fixed->first, item)) return fixed->first;
             if (!floating_reassociation(options_) && item.kind == mir::ValueKind::Binary &&
                 (item.binary == BinaryOperation::Add || item.binary == BinaryOperation::Subtract ||
                  item.binary == BinaryOperation::Multiply || item.binary == BinaryOperation::SignedDivide)) {
@@ -3916,6 +3940,12 @@ private:
                     return;
                 }
             }
+            if (add && folded && binary_is(*folded, BinaryOperation::Subtract)) {
+                const auto& difference = value(*folded);
+                const auto base = compute(Opcode::Sub, width, {reg(other), reg(difference.operands[1])});
+                define_shifted(Opcode::Add, to, base, difference.operands[0]);
+                return;
+            }
             if (folded && binary_is(*folded, BinaryOperation::Multiply)) {
                 const auto& product = value(*folded);
                 if (const auto factors = long_product(product)) {
@@ -4378,6 +4408,35 @@ private:
         return source;
     }
 
+    // Scaling the rounded conversion by an exact power of two changes
+    // only its exponent. Even 2^-64 stays normal at both FP widths.
+    std::optional<std::pair<mir::ValueId, unsigned>> fixed_conversion(const mir::ManagedValue& item) const {
+        using mir::BinaryOperation;
+        if (item.kind != mir::ValueKind::Binary ||
+            (item.binary != BinaryOperation::Multiply && item.binary != BinaryOperation::SignedDivide) ||
+            options_.floating_environment.behavior != floating::ExceptionBehavior::Ignore) return std::nullopt;
+        for (unsigned i = 0; i < 2; ++i) {
+            if (i && item.binary == BinaryOperation::SignedDivide) break;
+            const auto id = item.operands[i];
+            const auto& cast = value(id);
+            const auto& scale = value(item.operands[1 - i]);
+            if (cast.kind != mir::ValueKind::Cast || scale.kind != mir::ValueKind::ConstantFloating ||
+                (cast.cast != mir::CastOperation::SignedIntegerToFloat &&
+                 cast.cast != mir::CastOperation::UnsignedIntegerToFloat)) continue;
+            const auto bits = bits_of(cast.operands.front());
+            if (bits > 64 || (bits_of(id) != 32 && bits_of(id) != 64)) continue;
+            const double factor = bits_of(id) == 32 ?
+                static_cast<double>(std::bit_cast<float>(static_cast<std::uint32_t>(scale.integer))) :
+                std::bit_cast<double>(scale.integer);
+            int exponent{};
+            if (std::frexp(factor, &exponent) != 0.5) continue;
+            const auto shift = item.binary == BinaryOperation::Multiply ? 1 - exponent : exponent - 1;
+            if (shift > 0 && static_cast<unsigned>(shift) <= operation_bits(bits))
+                return std::pair{id, static_cast<unsigned>(shift)};
+        }
+        return std::nullopt;
+    }
+
     void lower_floating_binary(const mir::ManagedValue& item) {
         using mir::BinaryOperation;
         const auto to = reg(item.id);
@@ -4389,6 +4448,14 @@ private:
             }
             return reg(id);
         };
+        if (const auto fixed = fixed_conversion(item); fixed && folded_.contains(fixed->first.value)) {
+            const auto& cast = value(fixed->first);
+            const auto source = cast.operands.front();
+            const bool sign = cast.cast == mir::CastOperation::SignedIntegerToFloat;
+            define(sign ? Opcode::Scvtf : Opcode::Ucvtf, to, {extend(reg(source), bits_of(source), sign)},
+                   {fixed->second});
+            return;
+        }
         // A product that the instruction adds or subtracts, rounding once:
         // fmadd adds it, fmsub subtracts it, and fnmsub subtracts from it.
         for (const auto side : {right, left}) {

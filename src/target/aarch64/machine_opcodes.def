@@ -55,6 +55,10 @@ X(Adr, "aarch64.adr")
 // their immediates are then the shift's kind (lsl, lsr, asr) and amount.
 X(Add, "aarch64.add")
 X(AddImmediate, "aarch64.add.immediate")
+X(Adds, "aarch64.adds")
+X(Subs, "aarch64.subs")
+X(AddsImmediate, "aarch64.adds.immediate")
+X(SubsImmediate, "aarch64.subs.immediate")
 X(AddShifted, "aarch64.add.shifted")
 // x = x + a w register zero- or sign-extended and shifted left by 0-4: its
 // immediates are the shift and the extension (1 unsigned, 2 signed).

@@ -205,6 +205,9 @@ private:
                    mnemonic == "ldp" || mnemonic == "ldpsw") {
             if (auto unit = reg_at(end + 1)) actual.insert(*unit);
             if (mnemonic.starts_with("ldp")) if (auto unit = reg_at(text.find(',') + 1)) actual.insert(*unit);
+        } else if (mnemonic == "adds" || mnemonic == "subs") {
+            if (auto unit = reg_at(end + 1)) actual.insert(*unit);
+            actual.insert(flags);
         } else if (mnemonic == "cmp" || mnemonic == "cmn" || mnemonic == "tst" || mnemonic == "fcmp" ||
                    mnemonic == "fcmpe" || mnemonic == "fccmp" || mnemonic == "fccmpe" || mnemonic == "ccmp" ||
                    mnemonic == "ccmn") actual.insert(flags);
@@ -556,6 +559,10 @@ private:
             line("adr " + def(64) + ", " +
                  branch_target(instruction.operands[0]));
             return;
+        case Opcode::Adds: three("adds"); return;
+        case Opcode::Subs: three("subs"); return;
+        case Opcode::AddsImmediate: with_immediate("adds", false); return;
+        case Opcode::SubsImmediate: with_immediate("subs", false); return;
         case Opcode::Add: three("add"); return;
         case Opcode::Sub: three("sub"); return;
         case Opcode::Mul: three("mul"); return;
@@ -652,8 +659,13 @@ private:
         case Opcode::Cmn:
         case Opcode::Tst: {
             const auto bits = register_at(instruction, 0).mode.bits > 32 ? 64U : 32U;
+            std::string rhs = operand(1, bits);
+            if (instruction.operands.size() == 4) {
+                static constexpr const char* names[] = {"uxtb", "uxth", "uxtw", "sxtb", "sxth", "sxtw"};
+                rhs = operand(1, 32) + ", " + names[immediate_at(instruction, 3)];
+            }
             line(std::string(opcode == Opcode::Cmp ? "cmp " : opcode == Opcode::Cmn ? "cmn " : "tst ") +
-                 operand(0, bits) + ", " + operand(1, bits));
+                 operand(0, bits) + ", " + rhs);
             return;
         }
         case Opcode::CmpImmediate:
@@ -844,7 +856,8 @@ private:
                                    : opcode == Opcode::Ucvtf ? "ucvtf "
                                    : opcode == Opcode::Fcvtzs ? "fcvtzs "
                                                               : "fcvtzu ";
-            line(mnemonic + def(width) + ", " + operand(0, from));
+            line(mnemonic + def(width) + ", " + operand(0, from) +
+                 (instruction.operands.size() == 2 ? ", #" + std::to_string(immediate_at(instruction, 1)) : ""));
             return;
         }
         case Opcode::VectorDup: {

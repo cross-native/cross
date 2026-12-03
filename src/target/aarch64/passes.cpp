@@ -348,12 +348,13 @@ bool fold_extended_registers(machine::Function& function) {
             const auto& extension = code[at - 1];
             auto& alu = code[at];
             const bool add = alu.opcode == Opcode::Add;
-            if ((!add && alu.opcode != Opcode::Sub) || alu.uses.size() != 2 ||
+            const bool compare = alu.opcode == Opcode::Cmp || alu.opcode == Opcode::Cmn;
+            if ((!add && !compare && alu.opcode != Opcode::Sub) || alu.uses.size() != 2 ||
                 extension.defs.size() != 1 || extension.uses.size() != 1) continue;
             const auto kind = register_extension(decode_opcode(extension.opcode));
             const auto result = extension.defs.front();
             if (!kind || !virtual_register(result) || uses[result.id] != 1 ||
-                (result.mode.bits > 32) != (alu.defs.front().mode.bits > 32)) continue;
+                (result.mode.bits > 32) != ((compare ? alu.uses.front() : alu.defs.front()).mode.bits > 32)) continue;
 
             const bool swap = add && alu.uses[0] == result && alu.operands.size() == 2;
             if (!swap && alu.uses[1] != result) continue;
@@ -367,7 +368,7 @@ bool fold_extended_registers(machine::Function& function) {
                 if (shift > 4) continue;
             }
             const auto input = extension.uses.front();
-            alu.opcode = add ? Opcode::AddExtended : Opcode::SubExtended;
+            if (!compare) alu.opcode = add ? Opcode::AddExtended : Opcode::SubExtended;
             alu.uses = {first, input};
             alu.operands = {machine::RegisterOperand{first}, machine::RegisterOperand{input},
                             machine::ImmediateOperand{shift, 0, machine::i64, false},
@@ -530,6 +531,116 @@ bool reuse_comparison_flags(machine::Function& function) {
                 virtual_register(instruction.defs.front())) {
                 sets.insert_or_assign(instruction.defs.front().id, condition_at(instruction, 0));
             }
+        }
+    }
+    return changed;
+}
+
+// A truncate or copy can initially hide a negated select arm from MIR
+// instruction selection. After copy propagation CSNEG reads the source.
+bool fold_negated_selects(machine::Function& fn) {
+    std::vector<unsigned> definitions(fn.virtual_registers.size()), reads(definitions.size());
+    for (const auto& block : fn.blocks) for (const auto& i : block.instructions) {
+        for (auto r : i.defs) if (virtual_register(r)) ++definitions[r.id];
+        for (auto r : i.uses) if (virtual_register(r)) ++reads[r.id];
+        for (auto r : i.live_across_call) if (virtual_register(r)) ++reads[r.id];
+    }
+    bool changed = false;
+    for (auto& block : fn.blocks) {
+        std::unordered_map<std::uint32_t, Register> negated;
+        for (auto& i : block.instructions) {
+            if (i.kind == machine::InstructionKind::Call || !i.clobbers.empty()) negated.clear();
+            for (auto d : i.defs) if (virtual_register(d)) negated.erase(d.id);
+            if (i.opcode == Opcode::Neg && virtual_register(i.defs[0]) && virtual_register(i.uses[0]) &&
+                definitions[i.uses[0].id] == 1 && reads[i.defs[0].id] == 1) {
+                negated.emplace(i.defs[0].id, i.uses[0]);
+            } else if (i.opcode == Opcode::Csel) {
+                for (unsigned arm : {1U, 0U}) {
+                    if (!virtual_register(i.uses[arm])) continue;
+                    const auto found = negated.find(i.uses[arm].id);
+                    if (found == negated.end() ||
+                        (i.uses[arm].mode.bits > 32) != (i.defs[0].mode.bits > 32)) continue;
+                    const auto other = i.uses[1 - arm];
+                    if (arm == 0) set_condition(i, 2, invert(condition_at(i, 2)));
+                    i.opcode = machine_opcode(Opcode::Csneg);
+                    i.uses[0] = other;
+                    i.uses[1] = found->second;
+                    i.operands[0] = machine::RegisterOperand{other};
+                    i.operands[1] = machine::RegisterOperand{found->second};
+                    changed = true;
+                    break;
+                }
+            }
+        }
+    }
+    return changed;
+}
+
+// ADDS and SUBS expose the result's N and Z. A signed comparison
+// of the wrapped result with zero reads its sign, irrespective of V.
+bool fold_arithmetic_flags(machine::Function& fn) {
+    std::optional<native::MachineLiveness> live;
+    bool changed = false;
+    for (auto& block : fn.blocks) {
+        auto& code = block.instructions;
+        for (std::size_t at = 1; at < code.size(); ++at) {
+            const auto& cmp = code[at];
+            if (cmp.opcode != Opcode::CmpImmediate && cmp.opcode != Opcode::Cmp) continue;
+            auto producer = at - 1;
+            if (cmp.opcode == Opcode::CmpImmediate && cmp.uses.size() == 1 && virtual_register(cmp.uses[0]) &&
+                std::get<machine::ImmediateOperand>(cmp.operands[1]).value == 0) {
+                while (producer && std::ranges::find(code[producer].defs, cmp.uses[0]) == code[producer].defs.end()) {
+                    const auto& insn = code[producer];
+                    if (writes_flags(insn) || std::ranges::find(insn.uses, flags_register()) != insn.uses.end() ||
+                        insn.kind != machine::InstructionKind::Target) break;
+                    --producer;
+                }
+            }
+            auto& op = code[producer];
+            Opcode sets;
+            switch (decode_opcode(op.opcode)) {
+            case Opcode::Add: sets = Opcode::Adds; break;
+            case Opcode::Sub: sets = Opcode::Subs; break;
+            case Opcode::AddImmediate: sets = Opcode::AddsImmediate; break;
+            case Opcode::SubImmediate: sets = Opcode::SubsImmediate; break;
+            default: continue;
+            }
+            if (op.defs.size() != 1 || cmp.defs.size() != 1 || cmp.defs[0] != flags_register()) continue;
+            const auto width = op.defs[0].mode.bits;
+            if (width != 32 && width != 64) continue;
+            const bool identical = sets == Opcode::Subs && cmp.opcode == Opcode::Cmp &&
+                op.operands.size() == 2 && cmp.operands.size() == 2 && cmp.uses == op.uses && cmp.uses[0].mode.bits == width;
+            if (!identical) {
+                if (cmp.opcode != Opcode::CmpImmediate || cmp.operands.size() != 2 || cmp.uses[0] != op.defs[0] ||
+                    std::get<machine::ImmediateOperand>(cmp.operands[1]).value != 0) continue;
+                std::vector<std::pair<std::size_t, Condition>> readers;
+                bool safe = false;
+                for (auto j = at + 1; j < code.size(); ++j) {
+                    if (std::ranges::find(code[j].uses, flags_register()) != code[j].uses.end()) {
+                        const auto c = condition_operand(code[j]);
+                        if (!c) break;
+                        auto condition = condition_at(code[j], *c);
+                        if (condition == Condition::Lt) condition = Condition::Mi;
+                        if (condition == Condition::Ge) condition = Condition::Pl;
+                        if (condition != Condition::Eq && condition != Condition::Ne &&
+                            condition != Condition::Mi && condition != Condition::Pl) break;
+                        readers.emplace_back(j, condition);
+                    }
+                    if (writes_flags(code[j])) { safe = true; break; }
+                    if (j + 1 == code.size()) {
+                        if (!live) live = native::unit_liveness(fn, zero_register + 1,
+                            [](const Instruction& insn) { return insn.opcode == Opcode::Phi; });
+                        safe = !live->blocks[live->index(block.id)].out.contains(flags);
+                    }
+                }
+                if (!safe || readers.empty()) continue;
+                for (auto [j, condition] : readers)
+                    set_condition(code[j], *condition_operand(code[j]), condition);
+            }
+            op.opcode = machine_opcode(sets);
+            op.defs.push_back(flags_register());
+            code.erase(code.begin() + static_cast<std::ptrdiff_t>(at));
+            changed = true;
         }
     }
     return changed;
@@ -1426,7 +1537,11 @@ void optimize_selected(machine::Function& function, const hir::Module& module,
         return options.machine_combine && reuse_comparison_flags(target);
     });
     passes.add(pass_infos[5], [&](machine::Function& target) {
-        return options.machine_dce && eliminate_dead_definitions(target);
+        if (!options.machine_dce) return false;
+        const bool selected = options.machine_combine && fold_negated_selects(target);
+        const bool dead = eliminate_dead_definitions(target);
+        const bool flags_folded = options.machine_combine && fold_arithmetic_flags(target);
+        return dead || flags_folded || selected;
     });
     // After dead values leave the ladder's blocks holding only their tests.
     passes.add(pass_infos[6], [&](machine::Function& target) {

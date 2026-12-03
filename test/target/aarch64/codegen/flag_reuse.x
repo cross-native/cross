@@ -21,6 +21,29 @@ volatile u64 zero = 0u64;
     return big ? x : -y;
 }
 
+[[noinline]] static u32 sign_after_add(in u32 x, in u32 y) {
+    const u32 sum = x + y;
+    return (i32)sum < 0 ? sum - 1u32 : sum + 1u32;
+}
+
+[[noinline]] static u32 tagged(in u32 a, in u32 b, in u32 x, in u32 y) {
+    const u32 total = a + b;
+    return total ^ ((i32)total < 0 ? x : y);
+}
+
+[[noinline]] static u32 borrow(in u32 x, in u32 y) {
+    const u32 difference = x - y;
+    return x < y ? difference : difference ^ 0x55u32;
+}
+
+[[noinline]] static u32 shifted_difference(in u32 x, in u32 y, in u32 z) {
+    return z + ((x << 5) - y);
+}
+
+[[noinline]] static i32 compare_half(in i32 x, in i16 y) {
+    return (i32)(x < y);
+}
+
 global u32 test_main() {
     const i32 z = (i32)zero;
     if (both_selects(0x100001i32 + z, 6i32 + z, 3i32 + z) != (6i32 ^ -3i32) ||
@@ -30,5 +53,12 @@ global u32 test_main() {
     bool flag = z != 0i32;
     if (stored(8i32 + z, 4i32 + z, 9i32 + z, &flag) != 4i32 || !flag) return 2u32;
     if (stored(7i32 + z, 4i32 + z, 9i32 + z, &flag) != -9i32 || flag) return 3u32;
+    if (sign_after_add(0x7fffffffu32 + (u32)z, 1u32 + (u32)z) != 0x7fffffffu32 ||
+        sign_after_add(0x80000000u32 + (u32)z, 0x80000000u32 + (u32)z) != 1u32 ||
+        borrow(0u32, 1u32) != 0xffffffffu32 || borrow(3u32, 3u32) != 0x55u32) return 4u32;
+    if (shifted_difference(0xffffffffu32 + (u32)z, 3u32 + (u32)z, 4u32 + (u32)z) != 0xffffffe1u32 ||
+        compare_half(-2 + z, (i16)(-1 + z)) != 1 || compare_half(70000 + z, (i16)(-32768 + z)) != 0) return 5u32;
+    if (tagged(0x7fffffffu32 + (u32)z, 1u32, (u32)z + 15u32, (u32)z + 16u32) != 0x8000000fu32 ||
+        tagged(0x80000000u32 + (u32)z, 0x80000000u32, 15u32, 16u32) != 16u32) return 6u32;
     return 0u32;
 }
