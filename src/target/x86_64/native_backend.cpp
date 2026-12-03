@@ -12319,7 +12319,15 @@ private:
         // those uncommon cases until both boundaries are explicit Machine IR
         // copies with their own temporary-storage requirements.
         std::vector<bool> unsafe(current_.virtual_registers.size());
-        const auto reads = allocated_value_reads(current_);
+        std::vector<bool> arithmetic_reader(unsafe.size());
+        for (const auto& block : current_.blocks)
+            for (const auto& op : block.instructions)
+                if (!subtarget_.has_feature(Feature::Avx) && !op.uses.empty() &&
+                    !scalar_float_arithmetic(op.opcode).empty()) {
+                    const auto first = op.uses.front();
+                    if (first.kind == machine::RegisterKind::Virtual)
+                        arithmetic_reader[first.id] = true;
+                }
         for (const auto& block : current_.blocks) {
             for (const auto& instruction : block.instructions) {
                 if (instruction.kind == machine::InstructionKind::Call &&
@@ -12327,8 +12335,8 @@ private:
                                        instruction.call_signature)) {
                     return;
                 }
-                // A single edge can load its literal into the PHI color. With
-                // other readers, retain the definition and its copy affinities.
+                // A destructive SSE reader and a PHI can both coalesce with
+                // the literal. VEX arithmetic already has a separate result.
                 const bool storage_boundary =
                     instruction.kind == machine::InstructionKind::Call ||
                     instruction.opcode == Opcode::Phi ||
@@ -12336,7 +12344,7 @@ private:
                 if (storage_boundary || instruction.opcode == Opcode::Fphi) {
                     for (const auto& use : instruction.uses) {
                         if (use.kind == machine::RegisterKind::Virtual &&
-                            use.id < unsafe.size() && (storage_boundary || reads[use.id] > 1)) {
+                            use.id < unsafe.size() && (storage_boundary || arithmetic_reader[use.id])) {
                             unsafe[use.id] = true;
                         }
                     }
