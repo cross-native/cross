@@ -6077,7 +6077,8 @@ if(BUILD_TESTING)
         LABELS "check.runtime;arch.mips;backend.native;feature.floating;isa.vr4300;isa.r3000;endian.big;endian.little;opt.O2"
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
     # 32-bit rotates on CPUs with 64-bit GPRs; integer code, so FP32 objects
-    # link with the startup whatever FPU the CPU has.
+    # link with the startup whatever FPU the CPU has. Octeon code uses its
+    # own instructions (SEQ/SNE), so it runs on an Octeon CPU.
     foreach(rotate_level O0 O2)
         add_test(NAME cross_mips_rotate_wide_gpr_runtime_${rotate_level}
             COMMAND "${CMAKE_COMMAND}"
@@ -6086,11 +6087,23 @@ if(BUILD_TESTING)
                 -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-rotate-wide-gpr-${rotate_level}
                 -DEXPECTED=P "-DCC_FLAGS=-${rotate_level};-fno-eval-calls;-mfp32"
-                "-DMIPS_CPUS=mips64r2;octeon;vr5400;sr71000;gs464;r10000"
+                "-DMIPS_CPUS=mips64r2;vr5400;sr71000;gs464;r10000"
                 -DQEMU_CPU=MIPS64R2-generic
                 -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
         set_tests_properties(cross_mips_rotate_wide_gpr_runtime_${rotate_level} PROPERTIES
-            LABELS "check.runtime;arch.mips;backend.native;feature.intrinsics;isa.mips64r2;isa.octeon;isa.vr5400;isa.sr71000;isa.gs464;isa.r10000;endian.big;endian.little;opt.${rotate_level}"
+            LABELS "check.runtime;arch.mips;backend.native;feature.intrinsics;isa.mips64r2;isa.vr5400;isa.sr71000;isa.gs464;isa.r10000;endian.big;endian.little;opt.${rotate_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        add_test(NAME cross_mips_rotate_wide_gpr_octeon_runtime_${rotate_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/rotate_wide_gpr.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-rotate-wide-gpr-octeon-${rotate_level}
+                -DEXPECTED=P "-DCC_FLAGS=-${rotate_level};-fno-eval-calls;-mfp32"
+                -DMIPS_CPUS=octeon -DQEMU_CPU=Octeon68XX
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_rotate_wide_gpr_octeon_runtime_${rotate_level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.intrinsics;isa.octeon;endian.big;endian.little;opt.${rotate_level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
     add_test(NAME cross_mir_lowering_order
@@ -6188,7 +6201,8 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/errata.cmake")
     set_tests_properties(cross_mips_errata PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.errata;feature.atomics;feature.delay_slots;isa.r4000;isa.r4400;isa.r10000;isa.gs464;isa.r5900;isa.vr4300;endian.big;opt.O2;opt.O3;opt.Os;opt.Oz")
-    # VR5432 executes the scalar instruction subset used by the R5900 fallback.
+    # R5900 code uses its three-operand MULT, so it needs QEMU's R5900 CPU
+    # (QEMU 11.2 and later); the test is skipped without it.
     foreach(level O0 O2 Oz)
         add_test(NAME cross_mips_r5900_arithmetic_${level}
             COMMAND "${CMAKE_COMMAND}"
@@ -6197,7 +6211,7 @@ if(BUILD_TESTING)
                 -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/r5900_arithmetic.x
                 -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-r5900-arithmetic-${level}
-                -DMIPS_CPUS=r5900 -DMIPS_ENDIANS=l -DQEMU_CPU=VR5432 -DEXPECTED=P
+                -DMIPS_CPUS=r5900 -DMIPS_ENDIANS=l -DQEMU_CPU=R5900 -DMIPS_RESET_EXIT=ON -DEXPECTED=P
                 "-DCC_FLAGS=-${level};-fno-eval-calls"
                 -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
         set_tests_properties(cross_mips_r5900_arithmetic_${level} PROPERTIES

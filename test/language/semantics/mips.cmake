@@ -71,6 +71,16 @@ endif()
 if(NOT DEFINED QEMU_CPU)
     set(QEMU_CPU R4000)
 endif()
+# CPUs whose decoder lacks the semihosting SDBBP (R5900) exit through the
+# Malta reset register instead; QEMU runs with -no-reboot.
+if(MIPS_RESET_EXIT)
+    file(READ "${STARTUP}" startup_text)
+    string(REGEX REPLACE "\\.word([ \t]+)0x7000007f"
+           "lui $8,0xbf00\n        addiu $9,$0,0x42\n        sw $9,0x500($8)"
+           startup_text "${startup_text}")
+    file(WRITE "${OUTPUT}-reset-start.s" "${startup_text}")
+    set(STARTUP "${OUTPUT}-reset-start.s")
+endif()
 if(MIPS_SINGLE_CASE)
     list(LENGTH MIPS_CPUS cpu_count)
     list(LENGTH MIPS_ENDIANS endian_count)
@@ -208,6 +218,11 @@ foreach(endian IN LISTS MIPS_ENDIANS)
         endif()
         if(NOT qemu)
             message(STATUS "skipping MIPS ${cpu}/${endian}: QEMU unavailable")
+            continue()
+        endif()
+        execute_process(COMMAND "${qemu}" -cpu help OUTPUT_VARIABLE qemu_cpus ERROR_QUIET)
+        if(NOT qemu_cpus MATCHES "(^|[ \t\n])${QEMU_CPU}([ \t\r\n]|$)")
+            message(STATUS "skipping MIPS ${cpu}/${endian}: QEMU has no ${QEMU_CPU} CPU")
             continue()
         endif()
         execute_process(COMMAND "${qemu}" -M malta -cpu ${QEMU_CPU} -m 64M -bios none

@@ -28,11 +28,12 @@ check(ADDRESS_OVERLAP "overlapping MIPS input")
 check(VARIADIC_STACK "manual endpoint overlaps the unnamed stack argument area")
 check(VARIADIC_ADDRESS "manual endpoint overlaps an unnamed argument register")
 
+# Six result words exceed x32's result registers, so the automatic result
+# takes the hidden pointer beside the manual inputs.
 execute_process(COMMAND "${CC}" -target mips-unknown-elf -march=mips32r2 -O2
     -DAUTOMATIC_RESULT -S "${SOURCE}" -o "${OUTPUT}-automatic-result.s"
     RESULT_VARIABLE status ERROR_VARIABLE err)
-if(status EQUAL 0 OR NOT err MATCHES "ABI 'x32' cannot place the result of type 'struct packet'"
-   OR err MATCHES "register allocation")
+if(NOT status EQUAL 0)
     message(FATAL_ERROR "AUTOMATIC_RESULT: ${err}")
 endif()
 execute_process(COMMAND "${CC}" -target mips-unknown-elf -march=mips32r2 -O2

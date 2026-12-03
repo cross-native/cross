@@ -8,19 +8,19 @@ set(EXPECTED P)
 set(MEMBERS_SOURCE "${CMAKE_CURRENT_LIST_DIR}/../../middle/aggregate_members.x")
 set(BITFIELD_SOURCE
     "${CMAKE_CURRENT_LIST_DIR}/../../backend/native/aggregate/bitfield_runtime.x")
-foreach(kind size bank)
-    execute_process(COMMAND "${CC}" -target mips-unknown-elf -march=vr4300 -mabi=o32
-        -O2 -S "${CMAKE_CURRENT_LIST_DIR}/aggregate_${kind}_error.x"
-        -o "${base}-${kind}-error.s" RESULT_VARIABLE status ERROR_VARIABLE error)
-    if(kind STREQUAL size)
-        set(expected_error "fixed aggregates through 8191 bytes")
-    else()
-        set(expected_error "ABI 'x32' cannot place the result of type 'struct triple'")
-    endif()
-    if(status EQUAL 0 OR NOT error MATCHES "${expected_error}")
-        message(FATAL_ERROR "aggregate ${kind} diagnostic mismatch: ${error}")
-    endif()
-endforeach()
+execute_process(COMMAND "${CC}" -target mips-unknown-elf -march=vr4300 -mabi=o32
+    -O2 -S "${CMAKE_CURRENT_LIST_DIR}/aggregate_size_error.x"
+    -o "${base}-size-error.s" RESULT_VARIABLE status ERROR_VARIABLE error)
+if(status EQUAL 0 OR NOT error MATCHES "fixed aggregates through 8191 bytes")
+    message(FATAL_ERROR "aggregate size diagnostic mismatch: ${error}")
+endif()
+# An x32 result whose pieces exceed the result registers takes the hidden pointer.
+execute_process(COMMAND "${CC}" -target mips-unknown-elf -march=vr4300 -mabi=o32
+    -O2 -S "${CMAKE_CURRENT_LIST_DIR}/aggregate_hidden_result.x"
+    -o "${base}-hidden-result.s" RESULT_VARIABLE status ERROR_VARIABLE error)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "x32 hidden result failed to compile: ${error}")
+endif()
 foreach(level O0 O2 O3 Oz)
     foreach(private private-abi no-private-abi)
         foreach(ABI o32 x32 eabi32 x64)
