@@ -54,6 +54,24 @@
 static const u32 values[9] = {8, 5, 10, 7, 12, 23, 4, 2, 1};
 static const u32 trips[5] = {0, 2, 3, 0, 4};
 
+// The last partial chunk resumes with the forward index. An early exit
+// in the other loop observes the index before it reaches the bound.
+[[noinline, link_name("serial_hash")]] global u32 serial_hash(in u32 value, in uptr count) {
+    u32 step = 5;
+    for (uptr k = 0; k < count; ++k) {
+        value = (value ^ (value >> 3)) + step;
+        step += 9;
+    }
+    return value;
+}
+
+[[noinline]] global uptr first_set(in const u32 *p, in uptr count) {
+    for (uptr i = 0; i < count; ++i) {
+        if (p[i] == 7u32) return i;
+    }
+    return count;
+}
+
 global u32 test_main() {
     if (update(values, values, 9) != 9u32 ||
         update(values, values + 5, 9) != 49u32) return 1;
@@ -63,5 +81,8 @@ global u32 test_main() {
     if (stop_at(values + 6, values + 9, &state) != 3u32 || state != 232u32) return 4;
     if (walk(trips, 0, 11, 3) != 0u32 || walk(trips, 5, 11, 3) != 21271659u32) return 5;
     if (varying(trips, 5, 2) != 13u32 || varying(trips, 5, 1) != 11u32) return 6;
+    if (serial_hash(99, 0) != 99 || serial_hash(99, 1) != 116 ||
+        serial_hash(99, 18) != 2202 || serial_hash(99, 19) != 2608) return 7;
+    if (first_set(values, 9) != 3 || first_set(values, 2) != 2) return 8;
     return 0;
 }

@@ -1531,8 +1531,8 @@ private:
                 fused_.insert(cast.operands[0].value);
             }
         }
-        // A narrow load that only an extension reads loads the extended
-        // value into the extension's register where the load is.
+        // Load directly into an extended result. Other narrow readers can
+        // take its W view when the load keeps its original signedness.
         for (const auto& item : source_->values) {
             if (item.kind != mir::ValueKind::Cast ||
                 (item.cast != mir::CastOperation::ZeroExtend &&
@@ -1546,7 +1546,7 @@ private:
             const auto bits = bits_of(operand);
             if ((loaded.kind != mir::ValueKind::Load && loaded.kind != mir::ValueKind::PointerLoad &&
                  loaded.kind != mir::ValueKind::IndexedLoad && loaded.kind != mir::ValueKind::GlobalLoad) ||
-                uses_[operand.value] != 1 || !registers_[operand.value] ||
+                !registers_[operand.value] ||
                 !is_general_scalar(hir_, loaded.type) || (bits != 8 && bits != 16 && bits != 32) ||
                 bits_of(item.id) <= bits || fused_.contains(operand.value) ||
                 folded_.contains(operand.value)) {
@@ -1557,8 +1557,12 @@ private:
                  returned_channels_.contains(loaded.operands.front().value))) {
                 continue;
             }
-            extended_loads_.emplace(operand.value, item.id);
-            load_extensions_.insert(item.id.value);
+            if (uses_[operand.value] != 1 &&
+                (bits_of(item.id) != 32 || item.cast != mir::CastOperation::SignExtend ||
+                 !is_signed_integer(hir_, loaded.type) || block_of(operand) != block_of(item.id) ||
+                 calls_[operand.value] != calls_[item.id.value])) continue;
+            if (extended_loads_.emplace(operand.value, item.id).second)
+                load_extensions_.insert(item.id.value);
         }
     }
 
@@ -3582,7 +3586,7 @@ private:
             return;
         }
         auto is_signed = is_signed_integer(hir_, item.type);
-        // A load that its only use extends defines the extension.
+        const auto narrow = to;
         if (const auto found = extended_loads_.find(item.id.value); found != extended_loads_.end()) {
             to = reg(found->second);
             is_signed = value(found->second).cast == mir::CastOperation::SignExtend;
@@ -3602,9 +3606,10 @@ private:
             } else {
                 copy(to, from);
             }
-            return;
+        } else {
+            load_bytes(to, address, bytes, is_signed, item.is_volatile_access);
         }
-        load_bytes(to, address, bytes, is_signed, item.is_volatile_access);
+        if (to != narrow && uses_[item.id.value] != 1) copy(narrow, to);
     }
 
     void load_bytes(Register to, const Address& address, unsigned bytes, bool is_signed,

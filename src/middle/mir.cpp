@@ -22159,7 +22159,7 @@ bool select_unit_induction_exits(
 bool count_passes_down(ManagedFunction& function,
                        const hir::Module& hir_module,
                        std::span<const CanonicalLoop> loops,
-                       bool invalidate_index_bindings, bool fold_negated_start) {
+                       bool invalidate_index_bindings, bool zero_branch) {
     const auto definition_blocks = value_definition_blocks(function);
     // Parameters belong to no block.
     const auto invariant = [&](const CanonicalLoop& loop, ValueId id) {
@@ -22267,6 +22267,20 @@ bool count_passes_down(ManagedFunction& function,
             }
             return true;
         };
+        // A PHI on the equality edge can take the bound. This makes a
+        // zero-test branch profitable even when the tail needs the index.
+        const auto equal_exit = [&](const ValueUse& use) {
+            if (!zero_branch || use.kind != UseKind::PhiIncoming ||
+                header.terminator.kind != TerminatorKind::ConditionalBranch ||
+                header.terminator.successors.size() != 2) return false;
+            const unsigned edge = condition.binary == BinaryOperation::Equal ? 0U : 1U;
+            const auto exit = header.terminator.successors[edge];
+            if (loop.blocks.contains(exit.value) || header.terminator.successors[1U - edge] == exit)
+                return false;
+            if (use.block == loop.header) return definition_blocks[use.user->value] == exit;
+            // Loop canonicalization can split the exit edge before a PHI.
+            return use.block == exit && function.blocks[exit.value].predecessors.size() == 1;
+        };
         const auto read_only_by = [&](ValueId id,
                                       std::initializer_list<ValueId> readers,
                                       bool branch) {
@@ -22276,7 +22290,7 @@ bool count_passes_down(ManagedFunction& function,
                               : std::find(readers.begin(), readers.end(),
                                           *use.user) != readers.end()) {
                     ++live;
-                } else if (!use.user || !dead(*use.user)) {
+                } else if (!(id == induction_id && equal_exit(use)) && (!use.user || !dead(*use.user))) {
                     return false;
                 }
             }
@@ -22286,6 +22300,11 @@ bool count_passes_down(ManagedFunction& function,
             !read_only_by(*update_id, {induction_id}, false) ||
             !read_only_by(condition_id, {}, true)) {
             continue;
+        }
+
+        for (const auto& use : uses->uses(induction_id)) {
+            if (equal_exit(use))
+                function.values[use.user->value].incoming[use.index].value = bound_id;
         }
 
         // The remaining count starts at `bound - start` in the preheader. A
@@ -22312,7 +22331,7 @@ bool count_passes_down(ManagedFunction& function,
         ValueId remaining;
         // A zero test can keep the opposite induction. Reversing such a
         // count again cancels its existing unsigned negation.
-        if (fold_negated_start && bound_constant == UInt128{} &&
+        if (zero_branch && bound_constant == UInt128{} &&
             initial.kind == ValueKind::Binary && initial.binary == BinaryOperation::Subtract &&
             constant_of(initial.operands[0]) == UInt128{}) {
             remaining = initial.operands[1];

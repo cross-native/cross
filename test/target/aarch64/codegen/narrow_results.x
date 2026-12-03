@@ -35,6 +35,13 @@ static volatile u32 source_word;
     return input + (u64)(i64)(i16)sum;
 }
 
+[[noinline, link_name("limited_step")]] global i32 limited_step(in i16 *p, in i16 v, in i16 *saved) {
+    if (v > *p) v = *p;
+    else if ((i32)v < -(i32)*p) v = (i16)(-(i32)*p);
+    *saved = v;
+    return (i32)v;
+}
+
 global u32 test_main() {
     source_word = 0xf1288037u32;
     if (residue(257u16) != 56u32 || residue(65535u16) != 61736u32) return 1;
@@ -48,5 +55,10 @@ global u32 test_main() {
     u16 half;
     if (retain(0x87654321abcde002u64, &word, &half) != 0x87654321abcdbee5u64 ||
         word != 0xabcedee3u32 || half != 0xdee3u16) return 7;
+    i16 limit = 97;
+    i16 saved;
+    if (limited_step(&limit, -120, &saved) != -97 || saved != -97) return 8;
+    limit = -13;
+    if (limited_step(&limit, 4, &limit) != -13 || limit != -13) return 9;
     return 0;
 }
