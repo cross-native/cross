@@ -19258,6 +19258,7 @@ private:
                                    instruction.opcode == Opcode::Vor ||
                                    instruction.opcode == Opcode::Vxor ||
                                    instruction.opcode == Opcode::Vbswap16 ||
+                                   instruction.opcode == Opcode::Vbswap16Mask ||
                                    instruction.opcode == Opcode::Vmul ||
                                    instruction.opcode == Opcode::VmulImm ||
                                    instruction.opcode == Opcode::Vsdiv ||
