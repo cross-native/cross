@@ -995,7 +995,7 @@ void settle_home_register_effects(machine::Function& function, const RegisterFil
 
 std::vector<std::optional<std::uint32_t>> color_spill_homes(
     const machine::Function& function, const AllocationProblem& problem,
-    std::vector<std::uint32_t> spill_order, std::uint32_t base) {
+    std::vector<std::uint32_t> spill_order, std::uint32_t base, bool weight_edge_copies) {
     std::sort(spill_order.begin(), spill_order.end(),
               [&](std::uint32_t left, std::uint32_t right) {
                   if (problem.values[left].neighbors.size() != problem.values[right].neighbors.size()) {
@@ -1017,6 +1017,9 @@ std::vector<std::optional<std::uint32_t>> color_spill_homes(
         while (occupied.contains(color)) ++color;
         spill_colors[id] = color;
     }
+    // A different stack offset may need a longer displacement on every
+    // access. The weighted edge traffic estimates no such encoding cost.
+    if (!weight_edge_copies) return spill_colors;
     // A parallel PHI copy between two homes needs both a load and a
     // store. Reuse an existing same-width home when the interference graph
     // permits it and this removes more edge traffic than it introduces.
@@ -1187,7 +1190,7 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
             }
             for (std::size_t bank = 0; bank < homes.size(); ++bank) {
                 if (homes[bank].empty()) continue;
-                const auto colors = color_spill_homes(function, problem, homes[bank], 0);
+                const auto colors = color_spill_homes(function, problem, homes[bank], 0, !policy.copy_move_bytes);
                 std::vector<unsigned> sizes;
                 for (const auto id : homes[bank]) {
                     const auto color = *colors[id];

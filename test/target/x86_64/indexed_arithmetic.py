@@ -81,5 +81,22 @@ if arch != "x86-64":
     assert "vfmadd" in body("contracted"), body("contracted")
     asm = subprocess.check_output([*flags, "-O2", "-fno-fold-memory-operands", "-S", src, "-o", "-"], text=True)
     assert not re.search(r"\tvsubpd\s+[^\n]*\(", body("difference")), body("difference")
+# A cheaper loop edge or a wider LEA can also lengthen stack displacements.
+# Bound actual code bytes for the size presets that price those alternatives.
+if arch == "x86-64" and abi == "sysv_abi":
+    size_cases = (
+        ("backend/frame/hard_register_unwind.x", "hard_unwind_realigned_dynamic", 201),
+        ("middle/loop_peeling.x", "test_entry", 2938),
+        ("target/mips/home_copies.x", "scanned", 515),
+    )
+    for size_level in ("-Os", "-Oz"):
+        for path, symbol, limit in size_cases:
+            obj = out / "size-choice.o"
+            subprocess.run([cc, "-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi", "-g",
+                            size_level, "-ffp-contract=off", "-c", fixture.parents[2] / path,
+                            "-o", obj], check=True)
+            symbols = subprocess.check_output(["nm", "-S", "--defined-only", obj], text=True)
+            match = re.search(r"^\w+ (\w+) [Tt] " + symbol + r"$", symbols, re.MULTILINE)
+            assert match and int(match[1], 16) <= limit, (size_level, symbol, limit, symbols)
 if not supported:
     sys.exit(77)

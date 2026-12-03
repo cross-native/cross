@@ -1577,6 +1577,11 @@ DoubleSelectMask double_select_mask(std::uint64_t difference) {
     return {difference >> shift, shift};
 }
 
+bool optimizing_for_size(const CompilerOptions& options) {
+    return options.optimize_for == OptimizationGoal::Size ||
+           options.optimize_for == OptimizationGoal::MinimumSize;
+}
+
 bool double_literal_pool(const CompilerOptions& options) {
     return options.code_model != CodeModel::Medium &&
            options.code_model != CodeModel::Large;
@@ -12345,8 +12350,8 @@ private:
         std::vector<bool> arithmetic_reader(unsafe.size());
         for (const auto& block : current_.blocks)
             for (const auto& op : block.instructions)
-                if (!subtarget_.has_feature(Feature::Avx) && !op.uses.empty() &&
-                    !scalar_float_arithmetic(op.opcode).empty()) {
+                if (!optimizing_for_size(options_) && !subtarget_.has_feature(Feature::Avx) &&
+                    !op.uses.empty() && !scalar_float_arithmetic(op.opcode).empty()) {
                     const auto first = op.uses.front();
                     if (first.kind == machine::RegisterKind::Virtual)
                         arithmetic_reader[first.id] = true;
@@ -12876,7 +12881,8 @@ private:
                                opcode == Opcode::SubImm;
                     };
                     // LEA can absorb a single-use offset on either summand.
-                    if (options_.combine_addresses && instruction.opcode == Opcode::Add &&
+                    if (!optimizing_for_size(options_) && options_.combine_addresses &&
+                        instruction.opcode == Opcode::Add &&
                         instruction.uses.size() == 2 && instruction.defs.size() == 1 &&
                         !instruction.patch && !instruction.has_side_effects &&
                         (instruction.defs[0].mode.bits == 32 || instruction.defs[0].mode.bits == 64)) {
@@ -16202,7 +16208,8 @@ private:
                             next_pressure[*bank] <= pressure[*bank]) {
                             // At capacity, avoid a copy only to break a tie
                             // between pressure-neutral schedules.
-                            if (next_pressure[*bank] == pressure[*bank]) --score;
+                            if (!optimizing_for_size(options_) && next_pressure[*bank] == pressure[*bank])
+                                --score;
                         } else {
                             score -= 32;
                         }
@@ -19357,8 +19364,7 @@ private:
                        block.instructions.back().kind == machine::InstructionKind::Return;
             });
         const auto save_transfers = static_cast<unsigned>(returns) + 1;
-        const bool for_size = options_.optimize_for == OptimizationGoal::Size ||
-                              options_.optimize_for == OptimizationGoal::MinimumSize;
+        const bool for_size = optimizing_for_size(options_);
         const bool unwind = options_.unwind_tables || options_.asynchronous_unwind_tables;
         // Late spill homes can still cross the probe threshold. Price a push
         // when the frame can use one based on the storage known during coloring.
@@ -19889,7 +19895,7 @@ private:
             }
         }
         const auto spill_colors = native::color_spill_homes(current_, problem, std::move(spill_order),
-                                                           machine::next_frame_color(current_));
+                                                           machine::next_frame_color(current_), !for_size);
         for (auto& slot : current_.stack_slots) {
             if (slot.spill_for &&
                 slot.spill_for->value < spill_colors.size() &&

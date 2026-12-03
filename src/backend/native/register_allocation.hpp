@@ -145,7 +145,7 @@ struct AllocationResult {
     const std::vector<bool>& spilled = {}, const std::vector<bool>& unspillable = {});
 [[nodiscard]] std::vector<std::optional<std::uint32_t>> color_spill_homes(
     const machine::Function& function, const AllocationProblem& problem,
-    std::vector<std::uint32_t> spill_order, std::uint32_t base);
+    std::vector<std::uint32_t> spill_order, std::uint32_t base, bool weight_edge_copies);
 
 [[nodiscard]] std::size_t color_registers(machine::Function& function,
     const RegisterFile& file, const CallPreservation& own, const AllocationPolicy& policy,
