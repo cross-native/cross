@@ -47,6 +47,7 @@ struct IndexedModel {
     std::vector<ModelEntrySource> entries;
     const ShippedModelSource* instruction_catalog{};
     std::vector<std::size_t> replacements{};
+    bool may_inherit_or_replace{};
 };
 
 namespace {
@@ -252,7 +253,9 @@ private:
 // diagnoses malformed headers and properties in the selected declarations.
 void index_model(IndexedModel& source, bool user_file = false) {
     const std::string_view text = source.text;
-    const bool scan_replacements = user_file || text.find("replaces") != text.npos;
+    const bool may_replace = text.find("replaces") != text.npos;
+    const bool scan_replacements = user_file || may_replace;
+    source.may_inherit_or_replace = may_replace || text.find("inherits") != text.npos;
     ModelLexer lexer(text);
     auto& entries = source.entries;
     for (;;) {
@@ -481,7 +484,7 @@ public:
                 std::span<const ModelEntrySource* const> entries)
         : text_(text), entries_(entries), lexer_(text), origin_(origin) {}
 
-    std::optional<std::vector<std::shared_ptr<ModelDeclaration>>> parse() {
+    std::optional<std::vector<std::shared_ptr<ModelDeclaration>>> parse(bool may_inherit_or_replace) {
         std::vector<std::shared_ptr<ModelDeclaration>> result;
         result.reserve(entries_.size());
         while (error_.empty() && next_entry_ < entries_.size()) {
@@ -525,7 +528,7 @@ public:
             // Counted terminators are a capacity hint, including on malformed input.
             if (domain != "mangling" && source.property_count <= 64)
                 entry->body.properties.reserve(source.property_count);
-            if (!parse_declaration(*entry)) {
+            if (!parse_declaration(*entry, may_inherit_or_replace)) {
                 error_ += " in " + entry->description();
                 break;
             }
@@ -1512,7 +1515,7 @@ private:
         return result;
     }
 
-    bool parse_declaration(ModelDeclaration& entry) {
+    bool parse_declaration(ModelDeclaration& entry, bool may_inherit_or_replace) {
         auto& body = entry.body;
         if (entry.domain == "mangling") {
             body.mangling = std::make_shared<ManglingBody>();
@@ -1520,6 +1523,7 @@ private:
         } else {
             if (!parse_members(entry)) return false;
         }
+        if (!may_inherit_or_replace) return error_.empty();
         entry.replaces = bool_property(body.properties, "replaces").value_or(false);
         body.properties.erase("replaces");
         entry.inherits = names_property(body.properties, "inherits");
@@ -4171,7 +4175,7 @@ bool ModelRegistry::load_sources(std::span<IndexedModel> sources, Diagnostics& d
             parsed.emplace_back(&source.origin, entry.offset);
         }
         ModelParser parser(source.text, source.origin, selected);
-        auto declarations = parser.parse();
+        auto declarations = parser.parse(source.may_inherit_or_replace);
         if (!declarations) {
             diagnostics.file_error(parser.error_position(), parser.error());
             return false;
@@ -4620,11 +4624,10 @@ static const OptimizationEntry* model_base(const ModelRegistry& registry, const 
     return registry.find_optimization(name);
 }
 
-ResolvedCpu ModelRegistry::resolve_cpu(const TargetInfo& target,
-                                       const CpuEntry& entry) const {
-    const auto base = [&](const CpuEntry& item, std::string_view name) {
-        return model_base(*this, item, name);
-    };
+using CpuGraph = std::vector<std::pair<const CpuEntry*, unsigned>>;
+
+static ResolvedCpu resolve_cpu_properties(const ModelRegistry& registry, const CpuEntry& entry,
+                                          const CpuGraph& graph) {
     ResolvedCpu result;
     // The features are the entry's own or the union of its bases', in order.
     std::vector<const CpuEntry*> visited;
@@ -4635,22 +4638,15 @@ ResolvedCpu ModelRegistry::resolve_cpu(const TargetInfo& target,
         visited.push_back(&item);
         if (!item.features) {
             for (const auto& name : item.inherits) {
-                if (const auto* next = base(item, name)) self(self, *next);
+                if (const auto* next = model_base(registry, item, name)) self(self, *next);
             }
             return;
         }
         append_set_members(result.features, *item.features);
     };
     collect(collect, entry);
-    const auto costs = instruction_costs(target);
-    result.instructions.reserve(costs.size());
-    for (const auto& instruction : costs) {
-        result.instructions.push_back(
-            {instruction.latency, instruction.issue, true});
-    }
     // Other values come from the nearest entry that sets them, and loading
     // rejected nearest entries that disagree, so deeper entries apply first.
-    const auto graph = inheritance_graph(entry, base);
     for (auto item = graph.rbegin(); item != graph.rend(); ++item) {
         const auto& cpu = *item->first;
         if (cpu.issue_width) result.issue_width = *cpu.issue_width;
@@ -4667,15 +4663,29 @@ ResolvedCpu ModelRegistry::resolve_cpu(const TargetInfo& target,
         };
         merge(result.caches, cpu.caches);
         merge(result.memories, cpu.memories);
-        for (const auto& block : cpu.instructions) {
-            result.instructions[block.instruction.value] =
-                block_cost(costs, block);
-        }
     }
     std::ranges::sort(result.caches, [](const auto& a, const auto& b) {
         return std::tie(a.level, a.kind, a.name) < std::tie(b.level, b.kind, b.name);
     });
     std::ranges::sort(result.memories, {}, &CpuMemory::name);
+    return result;
+}
+
+ResolvedCpu ModelRegistry::resolve_cpu(const TargetInfo& target, const CpuEntry& entry) const {
+    const auto graph = inheritance_graph(entry, [&](const CpuEntry& item, std::string_view name) {
+        return model_base(*this, item, name);
+    });
+    auto result = resolve_cpu_properties(*this, entry, graph);
+    const auto costs = instruction_costs(target);
+    result.instructions.reserve(costs.size());
+    for (const auto& instruction : costs) {
+        result.instructions.push_back(
+            {instruction.latency, instruction.issue, true});
+    }
+    for (auto item = graph.rbegin(); item != graph.rend(); ++item) {
+        for (const auto& block : item->first->instructions)
+            result.instructions[block.instruction.value] = block_cost(costs, block);
+    }
     return result;
 }
 
@@ -5070,7 +5080,7 @@ bool check_entries(const ModelRegistry& registry, Diagnostics& diagnostics,
             });
         }
         if (problem) return cpu_failure(cpu, *problem);
-        const auto resolved = registry.resolve_cpu(target, cpu);
+        const auto resolved = resolve_cpu_properties(registry, cpu, graph);
         for (std::size_t index = 1; index < resolved.caches.size(); ++index) {
             const auto& previous = resolved.caches[index - 1];
             const auto& cache = resolved.caches[index];

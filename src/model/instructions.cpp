@@ -181,14 +181,14 @@ public:
         return property ? property->line : 0;
     }
 
-    std::optional<std::string> text(InstructionProperty key) {
+    const std::string* text(InstructionProperty key) {
         const auto* property = find(key);
-        if (!property) return std::nullopt;
+        if (!property) return nullptr;
         if (property->value.kind != ModelValue::Kind::Text) {
             fail(property->line, "model property '" + std::string(key.name()) + "' must be text");
-            return std::nullopt;
+            return nullptr;
         }
-        return property->value.text;
+        return &property->value.text;
     }
 
     const std::vector<std::string>& list(InstructionProperty key) {
@@ -241,7 +241,9 @@ public:
 
     bool x86_operands() {
         const auto line = reader_.line("operands");
-        for (const auto& item : reader_.list("operands")) {
+        const auto& operands = reader_.list("operands");
+        entry_.operands.reserve(operands.size());
+        for (const auto& item : operands) {
             const auto colon = item.find(':');
             const auto name = item.substr(0, colon);
             if (colon == item.npos || !identifier(name) || find_operand(name)) {
@@ -498,7 +500,9 @@ public:
     bool operands() {
         const auto line = reader_.line("operands");
         bool optional = false;
-        for (const auto& item : reader_.list("operands")) {
+        const auto& operands = reader_.list("operands");
+        entry_.operands.reserve(operands.size());
+        for (const auto& item : operands) {
             ModelOperand operand;
             operand.spelling = item;
             if (!entry_.compressed && item.starts_with('$')) {
@@ -644,7 +648,7 @@ public:
             std::uint64_t bits{};
             ModelField field;
             bool slice{};
-            std::string spelling;
+            std::string_view spelling;
         };
         std::vector<Group> groups;
         std::size_t position = 0;
@@ -657,7 +661,7 @@ public:
             const std::string_view item(text->data() + position, end - position);
             position = end;
             Group group;
-            group.spelling = std::string(item);
+            group.spelling = item;
             if (item.find_first_not_of("01") == std::string_view::npos) {
                 group.fixed = true;
                 group.width = static_cast<unsigned>(item.size());
@@ -668,7 +672,7 @@ public:
             if (item.back() == ']') {
                 const auto open = item.find('[');
                 if (open == std::string_view::npos) {
-                    return fail(line, "invalid encoding field '" + group.spelling + "'");
+                    return fail(line, "invalid encoding field '" + std::string(group.spelling) + "'");
                 }
                 const auto bits = item.substr(open + 1, item.size() - open - 2);
                 const auto colon = bits.find(':');
@@ -678,7 +682,7 @@ public:
                                      : integer_text(bits.substr(colon + 1));
                 if (!high || !low || *low < 0 || *high < *low || *high >= 64) {
                     return fail(line, "invalid bit range in encoding field '" +
-                                          group.spelling + "'");
+                                          std::string(group.spelling) + "'");
                 }
                 const auto item_term = term(item.substr(0, open), line, false);
                 if (!item_term) return false;
@@ -694,7 +698,7 @@ public:
                                    ? std::nullopt
                                    : integer_text(item.substr(colon + 1));
             if (!width || *width < 1 || *width > 64) {
-                return fail(line, "encoding field '" + group.spelling +
+                return fail(line, "encoding field '" + std::string(group.spelling) +
                                       "' needs a width, as in 'NAME:5'");
             }
             group.width = static_cast<unsigned>(*width);
@@ -766,7 +770,7 @@ public:
                 if (operand.type.kind != OperandKind::Label &&
                     (!entry_.compressed || field.constant == 0) &&
                     !fits_field(minimum, maximum, field.width)) {
-                    return fail(line, "field '" + group.spelling + "' cannot hold the values " +
+                    return fail(line, "field '" + std::string(group.spelling) + "' cannot hold the values " +
                                           std::to_string(minimum) + " to " +
                                           std::to_string(maximum) + " of operand '" +
                                           operand.name + "'");
@@ -2277,7 +2281,8 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
         }
         return entry;
     }
-    entry.mnemonic = reader.text("mnemonic").value_or(entry.name);
+    const auto* mnemonic = reader.text("mnemonic");
+    entry.mnemonic = mnemonic ? *mnemonic : entry.name;
     if (entry.mnemonic.empty() ||
         !std::all_of(entry.mnemonic.begin(), entry.mnemonic.end(), [](char c) {
             return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_';
