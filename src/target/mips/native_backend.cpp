@@ -88,6 +88,7 @@ enum class LoweringPass : std::uint16_t {
     ExpandSelects,
     SplitBoundaryPieces,
     SplitFloatingWords,
+    NarrowWordLoads,
     NarrowBitRanges,
     FoldBooleanExtensions,
     FoldNarrowExtensions,
@@ -12731,19 +12732,25 @@ private:
 
         std::vector<const machine::Instruction*> definitions(
             function.virtual_registers.size());
-        // The instructions that read each register, and the loop depth of
-        // the block that defines it.
+        // Keep an address already available across a call or CFG edge
+        // instead of extending the original base across that boundary.
         std::vector<unsigned> readers(function.virtual_registers.size());
         std::vector<unsigned> definition_depths(
             function.virtual_registers.size());
+        std::vector<unsigned> definition_regions(definitions.size());
         const auto depths = native::loop_depths(function);
+        unsigned region = 0;
         for (const auto& block : function.blocks) {
+            ++region;
             for (const auto& instruction : block.instructions) {
+                if (instruction.kind == machine::InstructionKind::Call)
+                    ++region;
                 for (const auto definition : instruction.defs) {
                     if (definition.kind ==
                             machine::RegisterKind::Virtual &&
                         definition.id < definitions.size()) {
                         definitions[definition.id] = &instruction;
+                        definition_regions[definition.id] = region;
                         definition_depths[definition.id] =
                             block.id.value < depths.size()
                                 ? depths[block.id.value] : 0U;
@@ -12764,8 +12771,12 @@ private:
                 }
             }
         }
+        region = 0;
         for (auto& block : function.blocks) {
+            ++region;
             for (auto& instruction : block.instructions) {
+                if (instruction.kind == machine::InstructionKind::Call)
+                    ++region;
                 const auto opcode = decode_opcode(instruction.opcode);
                 if (opcode == Opcode::Machine) {
                     changed = fold_form_displacements(instruction,
@@ -12784,63 +12795,57 @@ private:
                     opcode == Opcode::PointerStore ||
                     opcode == Opcode::FpointerStore || unaligned_access;
                 if (!pointer_access || instruction.uses.empty() ||
-                    (unaligned_access &&
-                     instruction.operands.size() != (opcode == Opcode::UnalignedStore ? 2U : 1U)))
+                    instruction.operands.size() < instruction.uses.size())
                     continue;
+                const auto* field = instruction.operands.size() == instruction.uses.size() + 1
+                    ? std::get_if<machine::ImmediateOperand>(&instruction.operands.back())
+                    : nullptr;
+                if (!field && instruction.operands.size() != instruction.uses.size())
+                    continue;
+
+                const bool store = instruction.may_store && instruction.defs.empty();
+                const auto data = store ? instruction.uses.back() : instruction.defs.front();
+                if (unaligned_access && data.mode.bits > 64) continue;
+                const auto tail = unaligned_access ? (data.mode.bits + 7) / 8 - 1 :
+                    data.mode.bits == 64 &&
+                    (opcode == Opcode::FpointerLoad || opcode == Opcode::FpointerStore) &&
+                    (!subtarget_.has_feature(Feature::Mips2) ||
+                     (subtarget_.has_feature(Feature::Fp32) &&
+                      !subtarget_.has_instruction(store ? Instruction::Sdc1 : Instruction::Ldc1)))
+                        ? 4 : 0;
+
                 const auto address = instruction.uses.front();
-                if (address.kind != machine::RegisterKind::Virtual ||
-                    address.id >= definitions.size() ||
-                    !definitions[address.id] ||
-                    definitions[address.id]->opcode != Opcode::PointerOffset ||
-                    definitions[address.id]->uses.size() != 1 ||
-                    definitions[address.id]->operands.size() < 2) {
-                    continue;
-                }
-                const auto* offset =
-                    std::get_if<machine::ImmediateOperand>(
-                        &definitions[address.id]->operands.back());
-                // An unaligned access also addresses its last byte.
-                if (!offset || (unaligned_access &&
-                                static_cast<std::int64_t>(offset->value) >
-                                    std::numeric_limits<std::int16_t>::max() - 7)) continue;
-                auto base = definitions[address.id]->uses.front();
-                auto displacement = *offset;
-                const auto* field = std::get_if<machine::ImmediateOperand>(&instruction.operands.back());
-                if (field) {
-                    displacement.value += field->value;
-                    const auto sum = static_cast<std::int64_t>(displacement.value);
-                    if (sum < -32768 || sum > 32767 - 7) continue;
-                } else if (instruction.operands.size() != instruction.uses.size()) {
-                    continue;
-                }
-                // The offset of a member of a member adds while the sum,
-                // up to the last byte of a pair or unaligned access, stays
-                // a displacement. An offset that other instructions read too
-                // stays outside a loop, where its addition runs once and its
-                // base would instead have to stay available for every access.
+                auto base = address;
+                auto replacement = address;
+                auto bytes = field ? field->value : 0;
+                std::uint64_t displacement = 0;
                 while (base.kind == machine::RegisterKind::Virtual &&
                        base.id < definitions.size() && definitions[base.id] &&
                        definitions[base.id]->opcode == Opcode::PointerOffset &&
                        definitions[base.id]->uses.size() == 1 &&
-                       (readers[base.id] <= 1 ||
-                        definition_depths[base.id] != 0)) {
-                    const auto* inner = std::get_if<machine::ImmediateOperand>(
-                        &definitions[base.id]->operands.back());
-                    if (!inner) break;
-                    const auto sum = static_cast<std::int64_t>(displacement.value) +
-                                     static_cast<std::int64_t>(inner->value);
-                    if (sum < std::numeric_limits<std::int16_t>::min() ||
-                        sum > std::numeric_limits<std::int16_t>::max() - 7) {
-                        break;
+                       definitions[base.id]->operands.size() == 2 &&
+                       (base == address || readers[base.id] <= 1 ||
+                        definition_depths[base.id] != 0 ||
+                        definition_regions[base.id] == region)) {
+                    const auto& offset = *definitions[base.id];
+                    const auto* immediate =
+                        std::get_if<machine::ImmediateOperand>(&offset.operands.back());
+                    if (!immediate) break;
+                    bytes += immediate->value;
+                    base = offset.uses.front();
+                    if (const auto sum = static_cast<std::int64_t>(bytes);
+                        std::in_range<std::int16_t>(sum) &&
+                        std::in_range<std::int16_t>(sum + tail)) {
+                        replacement = base;
+                        displacement = bytes;
                     }
-                    displacement.value = static_cast<std::uint64_t>(sum);
-                    base = definitions[base.id]->uses.front();
                 }
-                instruction.uses.front() = base;
-                instruction.operands.front() =
-                    machine::RegisterOperand{base};
-                if (field) instruction.operands.back() = displacement;
-                else instruction.operands.push_back(displacement);
+                if (replacement == address) continue;
+                instruction.uses.front() = replacement;
+                instruction.operands.front() = register_operand(replacement);
+                const auto immediate = immediate_operand(displacement, 0, address.mode, true);
+                if (field) instruction.operands.back() = immediate;
+                else instruction.operands.push_back(immediate);
                 changed = true;
             }
         }
@@ -14868,6 +14873,112 @@ private:
             }
         }
         return changed;
+    }
+
+    // A 64-bit memory image whose only consumer truncates one word
+    // needs just those bytes. Keep the access at the original load.
+    bool narrow_word_loads(machine::Function& function) {
+        if (!options_.machine_combine || naked_ ||
+            !subtarget_.has_feature(Feature::Mips3)) return false;
+
+        struct Reader {
+            machine::Instruction* instruction{};
+            unsigned count{};
+        };
+        std::vector<Reader> readers(function.virtual_registers.size());
+        const auto note_reader = [&](machine::Instruction& instruction) {
+            for (const auto* reads : {&instruction.uses, &instruction.live_across_call}) {
+                for (const auto reg : *reads) {
+                    if (reg.kind != machine::RegisterKind::Virtual) continue;
+                    auto& reader = readers[reg.id];
+                    ++reader.count;
+                    reader.instruction = &instruction;
+                }
+            }
+        };
+        for (auto& block : function.blocks)
+            for (auto& instruction : block.instructions) note_reader(instruction);
+
+        const auto only_reader = [&](const machine::Instruction& definition)
+            -> machine::Instruction* {
+            const auto reg = definition.defs.front();
+            if (reg.kind != machine::RegisterKind::Virtual ||
+                readers[reg.id].count != 1) return nullptr;
+            auto* use = readers[reg.id].instruction;
+            return use->uses.size() == 1 && use->uses.front() == reg &&
+                use->defs.size() == 1 && !use->patch && !use->has_side_effects
+                ? use : nullptr;
+        };
+
+        std::vector<unsigned> alignment(readers.size());
+        for (const auto& value : source_->values) {
+            if (value.kind == mir::ValueKind::PointerLoad && value.memory_alignment &&
+                value_registers_[value.id.value]) {
+                alignment[value_registers_[value.id.value]->value] = value.memory_alignment;
+            }
+        }
+        const auto little = subtarget_.target().data_layout.byte_order == ByteOrder::Little;
+        std::unordered_set<const machine::Instruction*> dead;
+        const auto narrow = [&](machine::Instruction& load) {
+            const auto opcode = decode_opcode(load.opcode);
+            const bool unaligned = opcode == Opcode::UnalignedLoadSigned ||
+                                   opcode == Opcode::UnalignedLoadUnsigned;
+            if ((!unaligned && opcode != Opcode::PointerLoadSigned &&
+                 opcode != Opcode::PointerLoadUnsigned) ||
+                load.has_side_effects || load.patch || load.uses.size() != 1 ||
+                load.defs.size() != 1 || load.defs.front().mode != machine::i64)
+                return;
+
+            auto* truncate = only_reader(load);
+            if (!truncate) return;
+            machine::Instruction* shift = nullptr;
+            if ((truncate->opcode == Opcode::ShrU || truncate->opcode == Opcode::ShrS) &&
+                truncate->defs.front().mode == machine::i64 &&
+                truncate->operands.size() == 2) {
+                const auto* amount =
+                    std::get_if<machine::ImmediateOperand>(&truncate->operands.back());
+                if (!amount || amount->value != 32) return;
+                shift = truncate;
+                truncate = only_reader(*shift);
+            }
+            if (!truncate || truncate->opcode != Opcode::Trunc ||
+                truncate->defs.front().mode != machine::i32) return;
+
+            const auto* field = load.operands.size() == 2
+                ? std::get_if<machine::ImmediateOperand>(&load.operands.back()) : nullptr;
+            if (!field && load.operands.size() != 1) return;
+            const auto extra = (little == (shift != nullptr)) ? 4U : 0U;
+            const auto offset = (field ? static_cast<std::int64_t>(field->value) : 0) + extra;
+            const bool merge = unaligned && alignment[load.defs.front().id] < 4;
+            if (!std::in_range<std::int16_t>(offset) ||
+                !std::in_range<std::int16_t>(offset + (merge ? 3 : 0))) return;
+
+            load.opcode = merge ? Opcode::UnalignedLoadSigned : Opcode::PointerLoadSigned;
+            load.defs = truncate->defs;
+            if (field) load.operands.pop_back();
+            if (offset) load.operands.push_back(immediate_operand(
+                static_cast<std::uint64_t>(offset), 0, machine::i32, offset < 0));
+            if (!merge) {
+                load.may_store = false;
+                load.clobbers.clear();
+            }
+            if (load.memory) {
+                load.memory->address.offset += extra;
+                load.memory->size = 4;
+                if (load.memory->record_offset) *load.memory->record_offset += extra;
+            }
+            if (shift) dead.insert(shift);
+            dead.insert(truncate);
+        };
+        for (auto& block : function.blocks)
+            for (auto& instruction : block.instructions) narrow(instruction);
+        if (dead.empty()) return false;
+        for (auto& block : function.blocks) {
+            std::erase_if(block.instructions, [&](const auto& instruction) {
+                return dead.contains(&instruction);
+            });
+        }
+        return true;
     }
 
     // A truncation reads a range of its source's bits: [c, c + w) when it
@@ -23014,6 +23125,12 @@ private:
         passes.add(
             {{LoweringPass::SplitFloatingWords}, Stage::Legalization, "split-floating-words"},
             [this](machine::Function& function) { return split_floating_words(function); });
+        passes.add(
+            {{LoweringPass::NarrowWordLoads},
+             Stage::InstructionCombining, "narrow-word-loads"},
+            [this](machine::Function& function) {
+                return narrow_word_loads(function);
+            });
         passes.add(
             {{LoweringPass::NarrowBitRanges}, Stage::InstructionCombining,
              "narrow-bit-ranges"},

@@ -5107,6 +5107,46 @@ if(BUILD_TESTING)
     set_tests_properties(cross_mips_access_order_runtime_console PROPERTIES
         LABELS "check.runtime;arch.mips;middle;backend.native;feature.optimization;feature.floating;profile.n64;profile.o32;isa.vr4300;endian.big;opt.O2"
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    add_test(NAME cross_mips_member_offsets_codegen
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_SOURCE_DIR}/test/target/mips/member_offsets.py"
+            $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/target/mips/member_offsets.x")
+    set_tests_properties(cross_mips_member_offsets_codegen PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.optimization;feature.delay_slots;profile.o32;profile.n64;profile.x32;profile.x64;endian.big;endian.little;opt.O2")
+    foreach(member_endian big little)
+        if(member_endian STREQUAL big)
+            set(member_order b)
+        else()
+            set(member_order l)
+        endif()
+        foreach(member_abi o32 x32 n64 x64)
+            set(member_test cross_mips_member_offsets_${member_abi}_${member_endian})
+            set(member_source ${CMAKE_SOURCE_DIR}/test/target/mips/member_offsets.x)
+            set(member_output ${CMAKE_CURRENT_BINARY_DIR}/${member_test})
+            if(member_abi STREQUAL n64 OR member_abi STREQUAL x64)
+                add_test(NAME ${member_test} COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${member_source}
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                    -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                    -DOUTPUT=${member_output} -DN64_ENDIAN=${member_endian}
+                    -DMIPS64_ABI=${member_abi} "-DEXTRA_FLAGS=-O2 -fno-eval-calls"
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+                set(member_cpu mips64)
+            else()
+                add_test(NAME ${member_test} COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${member_source}
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DOUTPUT=${member_output} -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=${member_order}
+                    -DMIPS_SINGLE_CASE=ON -DEXPECTED=P
+                    "-DCC_FLAGS=-O2;-fno-eval-calls;-mabi=${member_abi}"
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+                set(member_cpu vr4300)
+            endif()
+            set_tests_properties(${member_test} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.optimization;profile.${member_abi};isa.${member_cpu};endian.${member_endian};opt.O2"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
     add_test(NAME cross_mips_unaligned_floating_codegen
         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
             -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/unaligned_floating.x
