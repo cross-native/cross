@@ -28716,6 +28716,7 @@ bool vectorize_reduction_loop(
     const bool uses_index_lanes = required.contains(pattern.index.value);
     ValueId initial_lane_index;
     ValueId index_lane_step;
+    std::optional<ValueId> pair_step;
     if (uses_index_lanes) {
         ManagedValue index_offsets_splat;
         index_offsets_splat.location = vector_header.location;
@@ -28766,16 +28767,22 @@ bool vectorize_reduction_loop(
             initial_lane_index = append_value(
                 preheader_values, std::move(initial_indices));
         }
-        // One lane-group step serves both interleaved groups and the latch. After
-        // the final group, adding it once more reaches the next iteration. This
-        // avoids keeping a second `lanes * interleave` vector live in the loop.
         ManagedValue index_lane_step_splat;
         index_lane_step_splat.location = vector_header.location;
         index_lane_step_splat.type = vector_type_for(index_type);
         index_lane_step_splat.kind = ValueKind::Splat;
         index_lane_step_splat.operands = {lanes_constant};
-        index_lane_step = append_value(
-            preheader_values, std::move(index_lane_step_splat));
+        index_lane_step = append_value(preheader_values, index_lane_step_splat);
+        // A three-address packed add can form the odd group without
+        // overwriting the even group's induction. Advance the even groups
+        // by two, cutting the length of the loop-carried dependency in half.
+        if (interleave >= 2 && options.optimize_for == OptimizationGoal::Speed &&
+            subtarget.target().architecture == "x86-64" && subtarget.has_feature("avx2") &&
+            vector_bits >= 256 && packed_length <= 4) {
+            const auto stride = add_integer_constant(index_type, lanes * 2U);
+            index_lane_step_splat.operands = {stride};
+            pair_step = append_value(preheader_values, std::move(index_lane_step_splat));
+        }
     }
     // Narrowed comparisons of the index read lanes of the reduction's width,
     // which count from zero like the index.
@@ -29042,6 +29049,7 @@ bool vectorize_reduction_loop(
     std::unordered_map<std::uint32_t, ValueId> comparison_zeroes;
     ValueId active_vector_index = vector_index;
     ValueId active_lane_index = vector_lane_index;
+    ValueId even_lane_index = vector_lane_index;
     std::optional<ValueId> active_narrow_lane_index = narrow_lane_index;
     std::unordered_map<std::uint32_t, ValueId> narrow_invariants;
     // An invariant compared with the index, clamped to the constant bound
@@ -29501,10 +29509,12 @@ bool vectorize_reduction_loop(
                 group_lane_index.type = vector_type_for(index_type);
                 group_lane_index.kind = ValueKind::Binary;
                 group_lane_index.binary = BinaryOperation::Add;
-                group_lane_index.operands = {
-                    active_lane_index, index_lane_step};
+                const bool even = pair_step && group % 2 == 0;
+                group_lane_index.operands = {pair_step ? even_lane_index : active_lane_index,
+                                             even ? *pair_step : index_lane_step};
                 active_lane_index = append_value(
                     vector_body.values, std::move(group_lane_index));
+                if (even) even_lane_index = active_lane_index;
             }
             if (active_narrow_lane_index) {
                 ManagedValue narrow_lanes;
@@ -29680,8 +29690,8 @@ bool vectorize_reduction_loop(
         vector_lane_index_next.type = vector_type_for(index_type);
         vector_lane_index_next.kind = ValueKind::Binary;
         vector_lane_index_next.binary = BinaryOperation::Add;
-        vector_lane_index_next.operands = {
-            active_lane_index, index_lane_step};
+        vector_lane_index_next.operands = {pair_step ? even_lane_index : active_lane_index,
+                                           pair_step.value_or(index_lane_step)};
         const auto vector_lane_index_next_id = append_value(
             vector_body.values, std::move(vector_lane_index_next));
         function.values[vector_lane_index.value].incoming[1].value =

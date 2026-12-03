@@ -4024,7 +4024,23 @@ private:
             auto& anchor = step(Op::SimdLiteralAnchor);
             anchor.operands = {scalar_literal(*constant)};
         }
-        if (shape.floating && wide && literal && literal->value && can_address_literal) {
+        if (!shape.floating && constant && can_address_literal &&
+            options_.optimize_for == OptimizationGoal::Speed) {
+            if (wide || subtarget_.has_feature(Feature::Avx2)) {
+                // A scalar memory broadcast only needs one lane of pool data.
+                const auto lane = machine::ImmediateOperand{
+                    constant->value, 0, bits == 64 ? machine::i64 : machine::i32};
+                form(broadcast_opcode(shape), {scalar_literal(lane)}, r(destination));
+            } else {
+                // SSE2 can load all copies directly without a GPR transfer.
+                const auto lane_mask = ~std::uint64_t{} >> (64U - bits);
+                const auto word = (constant->value & lane_mask) * (~std::uint64_t{} / lane_mask);
+                const machine::LiteralPoolOperand repeated{{word, word, machine::i128}, {}, 0,
+                                                          machine::LiteralPoolKind::Vector};
+                form(avx() ? Op::VectorLiteralVmovdqu : Op::VectorLiteralMovdqu,
+                     {repeated}, r(destination));
+            }
+        } else if (shape.floating && wide && literal && literal->value && can_address_literal) {
             form(bits == 32 ? Op::SimdLiteralBroadcastSs : Op::SimdLiteralBroadcastSd,
                  {scalar_literal(*literal)}, r(destination));
         } else {
@@ -12143,13 +12159,14 @@ private:
     }
 
     void hoist_vector_byte_swap_masks() {
-        if (!options_.vector_combine || !options_.expensive_optimizations ||
-            options_.optimize_for != OptimizationGoal::Speed ||
+        if (!options_.vector_combine || options_.optimize_for != OptimizationGoal::Speed ||
             current_.entry.value >= current_.blocks.size()) {
             return;
         }
         std::unordered_map<unsigned, unsigned> counts;
+        const auto depths = native::loop_depths(current_);
         for (const auto& block : current_.blocks) {
+            if (!options_.expensive_optimizations && depths[block.id.value] == 0) continue;
             for (const auto& instruction : block.instructions) {
                 if (instruction.opcode == Opcode::Vbswap16 &&
                     instruction.defs.size() == 1) {
