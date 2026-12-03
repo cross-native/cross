@@ -30084,9 +30084,12 @@ bool vectorize_slp_group(
         extracts.push_back(append(std::move(extract)));
     }
 
-    // The packed computation reads only the leaves, so it runs as soon as
-    // they are all defined; every use of a root in the block must follow.
-    std::size_t insertion = 0;
+    // PHIs take effect on incoming edges. Keep even an independent pack
+    // after them so allocation sees each incoming value live across it.
+    const auto last_phi = std::find_if(block.values.rbegin(), block.values.rend(), [&](ValueId id) {
+        return function.values[id.value].kind == ValueKind::Phi;
+    });
+    std::size_t insertion = static_cast<std::size_t>(last_phi.base() - block.values.begin());
     std::function<void(const SlpTree&)> leaves = [&](const SlpTree& node) {
         if (node.operation) {
             for (const auto& operand : node.operands) leaves(operand);
