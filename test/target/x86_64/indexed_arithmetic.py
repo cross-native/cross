@@ -12,6 +12,18 @@ out.mkdir(parents=True, exist_ok=True)
 fixture = Path(__file__).with_suffix(".x")
 kernels = fixture.parents[3] / "benchmark/x86_64/kernels"
 program = fixture.read_text()
+select_masks = (1, 2, 4, 8, 16, 3)
+for mask in select_masks:
+    comparison = "==" if mask in (2, 8, 3) else "!="
+    program += f"""
+[[noinline]] global f64 select_bit_{mask}(in u64 n, in f64 x) {{
+    return x + ((n & {mask}u64) {comparison} 0u64 ? 0.75 : -0.5);
+}}
+"""
+program += '[[abi("sysv_abi")]] global void checked_masks(in u64 n, in f64 x, in f64* dest) {\n'
+for index, mask in enumerate(select_masks):
+    program += f"    dest[{index}] = select_bit_{mask}(n, x);\n"
+program += "}\n"
 for unit in ("floating", "memory"):
     template = (kernels / (unit + ".x.in")).read_text()
     program += template.replace("@PREFIX@", "fixture_").replace("@ABI@", abi)
@@ -49,6 +61,13 @@ for level in ("-O2", "-O3"):
             assert not re.search(r"\t" + mnemonic + r"\s+[^\n]*\(", body(name)), body(name)
     assert re.search(r"\tleaq\s+-101\(%\w+,%\w+", body("sum_offset")), body("sum_offset")
     assert not re.search(r"\tj[a-z]+\s", body("offset_zero")), body("offset_zero")
+    for mask in select_masks:
+        code = body(f"select_bit_{mask}")
+        if mask in (16, 3):
+            assert not re.search(r"\tmovsd\s+\(%\w+,%", code), code
+        else:
+            scale = "" if mask == 8 else f",{8 // mask}"
+            assert re.search(r"\tmovsd\s+\(%\w+,%\w+" + scale + r"\)", code), code
     assert re.search(r"\tmov[lq]\s+\$(?:0|-15), [^\n]*\(", body("store_constants")), body("store_constants")
     obj, exe = out / (level + ".o"), out / level
     subprocess.run([*flags, level, "-c", src, "-o", obj], check=True)

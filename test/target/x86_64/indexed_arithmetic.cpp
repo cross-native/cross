@@ -7,6 +7,7 @@
 extern "C" void checked_packed(double*, double*, uintptr_t, double*);
 extern "C" unsigned checked_scalars(uint64_t, uint64_t, uint64_t*);
 extern "C" uint64_t checked_blend(const uint64_t*, uint64_t*, uintptr_t, uintptr_t);
+extern "C" void checked_masks(uint64_t, double, double*);
 extern "C" double checked_offset(uint64_t, double);
 extern "C" double checked_dot(const double*, const double*, uintptr_t, uintptr_t);
 
@@ -55,6 +56,14 @@ int main() {
         words.fill(UINT64_MAX);
         const uint64_t x = UINT64_MAX - count;
         if (checked_offset(x, 1.25) != ((x & 4) ? 0.75 : 2.0)) return 5;
+        constexpr unsigned masks[] = {1, 2, 4, 8, 16, 3};
+        double selected[6];
+        checked_masks(x, 1.25, selected);
+        for (unsigned i = 0; i < 6; ++i) {
+            const bool test_zero = masks[i] == 2 || masks[i] == 8 || masks[i] == 3;
+            const bool take_first = ((x & masks[i]) == 0) == test_zero;
+            if (selected[i] != (take_first ? 2.0 : 0.75)) return 8;
+        }
         if (checked_scalars(x, uint64_t(count) << 32, words.data())) return 3;
         if (words[0] != UINT64_MAX - 14 || words[1] != UINT64_C(0x1234567887654321) ||
             words[3] != UINT64_C(0xffffffff00000000) || words[4] != UINT64_MAX - 2 ||
