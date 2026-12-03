@@ -78,6 +78,30 @@ for endian in ('big', 'little'):
             assert formed, (endian, config, name, functions[name])
             pair(name, load, 0, size, re.escape(formed[1]))
 
+        access('live_member', 'lhu', 4)
+        access('live_member', 'lhu', 6)
+        reject('live_member', rf'\td?addiu\t[^,\n]+,{base},4\n')
+        for name in ('dead_member', 'terminal_member'):
+            formed = re.search(rf'\td?addiu\t(\$\w+),{base},4\n', functions[name])
+            assert formed, (endian, config, name, functions[name])
+            access(name, 'lhu', 2, re.escape(formed[1]))
+
+        for offset in (7, 8, 9):
+            access('disjoint_lanes', 'lbu', offset)
+        for offset in (4, 5, 6):
+            access('disjoint_lanes', 'sb', offset)
+        disjoint = functions['disjoint_lanes']
+        loads = [m.start() for m in re.finditer(r'\tlbu\t', disjoint)]
+        stores = [m.start() for m in re.finditer(r'\tsb\t', disjoint)]
+        assert any(load < store for load, store in zip(loads[1:], stores)), (
+            endian, config, disjoint)
+
+        formed = re.search(rf'\td?addiu\t(\$\w+),{base},4\n', functions['copy_lanes'])
+        assert formed, (endian, config, functions['copy_lanes'])
+        for offset in (1, 2):
+            access('copy_lanes', 'sb', offset, re.escape(formed[1]))
+        assert re.findall(r'\t(lbu|sb)\t', functions['copy_lanes']) == ['lbu', 'sb'] * 3
+
         if config == 'o32':
             require('copy_lanes', rf'\tlbu\t[^\n]+\n\taddiu\t[^,\n]+,{base},4\n\tsb\t')
             disabled = compile_functions(arch, cpu, config, '-fno-combine-addresses')

@@ -12820,11 +12820,14 @@ private:
                 }
             }
         }
-        // In a chain of potentially aliasing load/store copies, stores
-        // keep later loads in order. Removing several address and register
-        // constraints together can lose the latency schedule, including
-        // gaps supplied by instructions other than the address itself.
-        std::vector<unsigned> copy_stores(region + 1);
+        // A store can block the next copy's load from supplying its
+        // predecessor's load-to-store gap. Check every load in the chain
+        // against every store, including the stores of other copies.
+        struct Copy {
+            const machine::Instruction* load;
+            const machine::Instruction* store;
+        };
+        std::vector<std::vector<Copy>> copies(region + 1);
         if (options_.schedule_insns && options_.optimize_for == OptimizationGoal::Speed) {
             region = 0;
             for (const auto& block : function.blocks) {
@@ -12836,28 +12839,67 @@ private:
                     const auto data = instruction.uses.back();
                     if (data.kind != machine::RegisterKind::Virtual ||
                         definition_regions[data.id] != region) continue;
-                    const auto& load = *definitions[data.id];
-                    if (load.may_load && load_gap(subtarget_, load, &function) &&
-                        (!load.memory || !instruction.memory ||
-                         mir::may_alias(*load.memory, *instruction.memory))) {
-                        ++copy_stores[region];
-                    }
+                    const auto* load = definitions[data.id];
+                    if (load->may_load && load_gap(subtarget_, *load, &function))
+                        copies[region].push_back({load, &instruction});
                 }
             }
         }
+        const auto overlaps = [](const machine::Instruction& load,
+                                 const machine::Instruction& store) {
+            return !load.memory || !store.memory || mir::may_alias(*load.memory, *store.memory);
+        };
+        std::vector<bool> ordered_copies(copies.size());
+        for (std::size_t i = 0; i < copies.size(); ++i) {
+            const auto& chain = copies[i];
+            if (chain.size() < 2) continue;
+            const bool may_overlap = std::ranges::any_of(chain, [&](const Copy& load_copy) {
+                return std::ranges::any_of(chain, [&](const Copy& store_copy) {
+                    return overlaps(*load_copy.load, *store_copy.store);
+                });
+            });
+            if (!may_overlap) continue;
+            // The scheduler orders stores. Once a store must follow the
+            // load, it and all subsequent stores before the reader cover
+            // the gap even when none of the address adds survive.
+            ordered_copies[i] = !std::ranges::all_of(chain, [&](const Copy& copy) {
+                if (copy.load >= copy.store) return false;
+                const auto first = std::find_if(copy.load + 1, copy.store,
+                    [&](const machine::Instruction& store) {
+                        return register_store(store) && overlaps(*copy.load, store);
+                    });
+                return std::count_if(first, copy.store, register_store) >=
+                    load_gap(subtarget_, *copy.load, &function);
+            });
+        }
 
+        const auto& entity = hir_.function(function.source);
+        const bool exact_clobbers = private_clobbers(entity) &&
+            (inputs_ ? inputs_->called : group_ && group_->called.contains(entity.id.value));
+        const auto live = native::virtual_liveness(function, phi_instruction);
         region = 0;
         for (auto& block : function.blocks) {
-            ++region;
-            for (auto& instruction : block.instructions) {
+            // The backward walk observes the original uses of each
+            // instruction before rewriting it.
+            region += 1 + static_cast<unsigned>(std::ranges::count(
+                block.instructions, machine::InstructionKind::Call,
+                &machine::Instruction::kind));
+            unsigned access_region = region;
+            const auto& block_live = live.blocks[live.index(block.id)];
+            native::walk_liveness(block, block_live,
+                [](machine::Register reg) -> std::optional<std::size_t> {
+                    if (reg.kind == machine::RegisterKind::Virtual) return reg.id;
+                    return std::nullopt;
+                }, phi_instruction, [&](std::size_t i, const auto& before, const auto&) {
+                auto& instruction = block.instructions[i];
                 if (instruction.kind == machine::InstructionKind::Call)
-                    ++region;
+                    --access_region;
                 const auto opcode = decode_opcode(instruction.opcode);
                 if (opcode == Opcode::Machine) {
                     changed = fold_form_displacements(instruction,
                                                       definitions) ||
                               changed;
-                    continue;
+                    return;
                 }
                 const bool unaligned_access =
                     opcode == Opcode::UnalignedLoadSigned ||
@@ -12871,16 +12913,16 @@ private:
                     opcode == Opcode::FpointerStore || unaligned_access;
                 if (!pointer_access || instruction.uses.empty() ||
                     instruction.operands.size() < instruction.uses.size())
-                    continue;
+                    return;
                 const auto* field = instruction.operands.size() == instruction.uses.size() + 1
                     ? std::get_if<machine::ImmediateOperand>(&instruction.operands.back())
                     : nullptr;
                 if (!field && instruction.operands.size() != instruction.uses.size())
-                    continue;
+                    return;
 
                 const bool store = instruction.may_store && instruction.defs.empty();
                 const auto data = store ? instruction.uses.back() : instruction.defs.front();
-                if (unaligned_access && data.mode.bits > 64) continue;
+                if (unaligned_access && data.mode.bits > 64) return;
                 const auto tail = unaligned_access ? (data.mode.bits + 7) / 8 - 1 :
                     data.mode.bits == 64 &&
                     (opcode == Opcode::FpointerLoad || opcode == Opcode::FpointerStore) &&
@@ -12901,15 +12943,18 @@ private:
                        definitions[base.id]->operands.size() == 2) {
                     const auto& offset = *definitions[base.id];
                     const auto source = offset.uses.front();
-                    // A shared address may stand in for a base carried into
-                    // the region. Extend only a base defined here, where the
-                    // allocator can give it the address's existing lifetime.
+                    // An incoming base can replace a shared address if
+                    // it is already live here. In callees with exact
+                    // clobber summaries require it to live out, too: a
+                    // temporary ending here can change the caller's colors.
                     if (base != address && readers[base.id] > 1 &&
                         definition_depths[base.id] == 0 &&
-                        (definition_regions[base.id] != region ||
+                        (ordered_copies[access_region] ||
                          source.kind != machine::RegisterKind::Virtual ||
-                         definition_regions[source.id] != region ||
-                         copy_stores[region] >= 2)) break;
+                         ((definition_regions[base.id] != access_region ||
+                           definition_regions[source.id] != access_region) &&
+                          (!before.contains(source.id) ||
+                           (exact_clobbers && !block_live.out.contains(source.id)))))) break;
                     const auto* immediate =
                         std::get_if<machine::ImmediateOperand>(&offset.operands.back());
                     if (!immediate) break;
@@ -12922,14 +12967,14 @@ private:
                         displacement = bytes;
                     }
                 }
-                if (replacement == address) continue;
+                if (replacement == address) return;
                 instruction.uses.front() = replacement;
                 instruction.operands.front() = register_operand(replacement);
                 const auto immediate = immediate_operand(displacement, 0, address.mode, true);
                 if (field) instruction.operands.back() = immediate;
                 else instruction.operands.push_back(immediate);
                 changed = true;
-            }
+            });
         }
         return changed;
     }

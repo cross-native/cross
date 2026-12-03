@@ -126,6 +126,61 @@ struct LaneRecord {
     p->state |= 0x10000u32;
 }
 
+struct SampleWords {
+    u16 low;
+    u16 high;
+};
+
+struct SampleRecord {
+    u32 tag;
+    struct SampleWords words;
+};
+
+[[noinline, runtime_only]] global u32 live_member(
+        in struct SampleRecord *p, in u32 skip) {
+    if (skip) return skip;
+    const u32 pair = (u32)p->words.low + (u32)p->words.high;
+    if (pair >= 65536u32) {
+        p->tag = pair;
+        return pair;
+    }
+    return pair + p->tag;
+}
+
+[[noinline, runtime_only]] global u32 dead_member(
+        in const struct SampleRecord *p, in u32 skip) {
+    if (skip) return skip;
+    return (u32)p->words.low + (u32)p->words.high;
+}
+
+[[noinline, runtime_only]] global u32 terminal_member(
+        in const struct SampleRecord *p, in u32 skip) {
+    if (skip) return skip;
+    const u32 pair = (u32)p->words.low + (u32)p->words.high;
+    return pair + p->tag;
+}
+
+struct ByteLanes {
+    u8 first;
+    u8 second;
+    u8 third;
+};
+
+struct TwoLaneSets {
+    u32 state;
+    struct ByteLanes output;
+    struct ByteLanes input;
+};
+
+[[noinline, runtime_only]] global void disjoint_lanes(
+        in struct TwoLaneSets *p, in u32 skip) {
+    if (skip) return;
+    p->output.first = p->input.first;
+    p->output.second = p->input.second;
+    p->output.third = p->input.third;
+    if (p->state & 1u32) p->state |= 0x10000u32;
+}
+
 static u8 scratch[65600];
 
 global u32 test_entry() {
@@ -182,5 +237,29 @@ global u32 test_entry() {
     copy_lanes(&l, (const u8 *)(const void *)&l + 3);
     if (l.lanes.first != 0x29u8 || l.lanes.second != 0x29u8 ||
         l.lanes.third != 0x29u8 || l.state != 0x29292929u32) return 13;
+    struct SampleRecord sample;
+    sample.tag = 590u32;
+    sample.words.low = 120u16;
+    sample.words.high = 70u16;
+    if (live_member(&sample, 0) != 780 || live_member(&sample, 3) != 3 ||
+        dead_member(&sample, 0) != 190 || dead_member(&sample, 7) != 7 ||
+        terminal_member(&sample, 0) != 780) return 14;
+    sample.words.low = 65535u16;
+    if (live_member(&sample, 0) != 65605u32 || sample.tag != 65605u32) return 17;
+
+    struct TwoLaneSets sets;
+    sets.state = 83u32;
+    sets.output.first = 9u8;
+    sets.output.second = 8u8;
+    sets.output.third = 7u8;
+    sets.input.first = 0x86u8;
+    sets.input.second = 0x71u8;
+    sets.input.third = 0xb3u8;
+    disjoint_lanes(&sets, 1);
+    if (sets.output.first != 9u8 || sets.output.second != 8u8 ||
+        sets.output.third != 7u8 || sets.state != 83u32) return 15;
+    disjoint_lanes(&sets, 0);
+    if (sets.output.first != 0x86u8 || sets.output.second != 0x71u8 ||
+        sets.output.third != 0xb3u8 || sets.state != 0x10053u32) return 16;
     return 0;
 }
