@@ -229,8 +229,9 @@ LocalProgram FunctionPlanner::select_atomic(const machine::Function& function,
     const auto gpr = [wide](unsigned id) {
         return R::physical_register({id}, wide ? machine::i64 : machine::i32);
     };
-    const auto zero = gpr(0), old = gpr(9), result = gpr(10), operand = gpr(11);
-    const auto address = R::physical_register({8}, value.uses.front().mode);
+    const auto zero = gpr(0), old = gpr(staging_gpr(function, 1).value),
+        result = gpr(staging_gpr(function, 2).value), operand = gpr(staging_gpr(function, 3).value);
+    const auto address = R::physical_register(staging_gpr(function, 0), value.uses.front().mode);
     const auto f0 = R::physical_register({fpr_physical_base}, machine::i32);
     const auto bits = [&](unsigned block, R dst, R src) {
         const auto fp = [&](R r) {
@@ -280,8 +281,8 @@ LocalProgram FunctionPlanner::select_atomic(const machine::Function& function,
     }
     const bool cas = op == Opcode::AtomicCompareExchange;
     program.code.resize(cas ? 4U : 2U);
-    const auto expected = gpr(12), desired = gpr(13);
-    const auto ptr = R::physical_register({11}, value.uses.at(1).mode);
+    const auto expected = gpr(staging_gpr(function, 4).value), desired = gpr(staging_gpr(function, 5).value);
+    const auto ptr = R::physical_register(staging_gpr(function, 3), value.uses.at(1).mode);
     if (cas) {
         program.copy(0, ptr, value.uses[1]);
         access(0, Opcode::PointerLoadUnsigned, expected, ptr);
@@ -670,7 +671,8 @@ void FunctionPlanner::select_transfer_templates(const machine::Function& functio
                 const auto gpr = [](unsigned id) {
                     return machine::Register::physical_register({id}, machine::i32);
                 };
-                const auto t0 = gpr(8), t1 = gpr(9);
+                const auto t0 = gpr(staging_gpr(function, 0).value);
+                const auto t1 = gpr(staging_gpr(function, 1).value);
                 const auto fp = [](unsigned id, machine::IntegerMode mode) {
                     return machine::Register::physical_register({fpr_physical_base + id}, mode);
                 };

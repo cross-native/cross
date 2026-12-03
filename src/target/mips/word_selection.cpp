@@ -357,8 +357,8 @@ private:
     }
 
     void rotate(O op, const machine::ImmediateOperand* imm) {
-        const auto dst = def(), src = use(), tmp = reg(11, src.mode);
-        const auto work = dst.id == src.id ? reg(10, src.mode) : dst;
+        const auto dst = def(), src = use(), tmp = reg(staging_gpr(function_, 3).value, src.mode);
+        const auto work = dst.id == src.id ? reg(staging_gpr(function_, 2).value, src.mode) : dst;
         const bool d = wide(src), left = op == O::Rotl;
         const bool native = d ? selects_doubleword_rotate(subtarget_)
             : feature(Feature::Rotate) && subtarget_.has_instruction(Instruction::Rotrv);
@@ -497,7 +497,7 @@ private:
             }
             const bool insert = op == O::Insert;
             const auto input = insert ? use(1) : src;
-            const auto work = insert && dst.id == input.id && dst.id != src.id ? reg(11, dst.mode) : dst;
+            const auto work = insert && dst.id == input.id && dst.id != src.id ? reg(staging_gpr(function_, 3).value, dst.mode) : dst;
             if (insert) copy(work, src);
             O selected;
             if (wide(dst))
@@ -603,7 +603,7 @@ private:
     void frame_memory(R data, unsigned bits, bool load, bool sign, R base, std::int64_t offset) {
         const auto last = offset + (fp(data) && bits > 32 && split_fp_access(load) ? 4 : 0);
         if (!std::in_range<std::int16_t>(offset) || !std::in_range<std::int16_t>(last)) {
-            const auto temp = address_reg(!load && data.id == 1 ? 8 : 1);
+            const auto temp = address_reg(!load && data.id == 1 ? staging_gpr(function_, 0).value : 1);
             add_frame_offset(temp, base, offset);
             base = temp;
             offset = 0;
@@ -746,7 +746,7 @@ private:
         const auto& expr = value_->operands.front();
         const auto* symbol = std::get_if<machine::SymbolOperand>(&expr);
         const bool address_only = op == O::GlobalAddress || op == O::LabelAddress;
-        const auto result = address_only ? def() : address_reg(8);
+        const auto result = address_only ? def() : address_reg(staging_gpr(function_, 0).value);
         const auto* data_base = symbol ? object_data_base(hir_, options_, *symbol) : nullptr;
         const auto* object = symbol ? thread_local_object(hir_, *symbol) : nullptr;
         Address address{result, 0, {}};
@@ -775,7 +775,7 @@ private:
     void indexed(O op) {
         const bool address_only = op == O::IndexedAddress;
         const auto dst = def(), base = use(), index = use(1);
-        const auto address = address_only || !fp(dst) ? dst : address_reg(8);
+        const auto address = address_only || !fp(dst) ? dst : address_reg(staging_gpr(function_, 0).value);
         const auto scale = static_cast<unsigned>(std::get<machine::ImmediateOperand>(value_->operands.back()).value);
         if (!scale) word(O::DataMove, {address, base});
         else if (scale == 1) word(add_address(), {address, base, index});
@@ -841,7 +841,7 @@ private:
             return;
         }
         const bool pair = value_->defs.size() == 2;
-        const auto base = address_reg(pair ? 1 : 8);
+        const auto base = address_reg(pair ? 1 : staging_gpr(function_, 0).value);
         machine::SymbolOperand field;
         field.name = ".Lcross.patch.value." + std::to_string(value_->patch->identity) + ".end";
         field.addend = -static_cast<std::int64_t>(std::max(1U, (value_->patch->field_bits + 7U) / 8U));
@@ -852,7 +852,7 @@ private:
             for (unsigned i = 0; i < 2; ++i)
                 access(def(i), 32, true, false, {base, (i == little) ? 4 : 0, {}});
         } else {
-            const auto loaded = reg(9, def().mode);
+            const auto loaded = reg(staging_gpr(function_, 1).value, def().mode);
             access(loaded, loaded.mode.bits, true, false, {base, 0, {}});
             copy(def(), loaded);
         }
@@ -860,7 +860,7 @@ private:
 
     void constant() {
         const auto& imm = std::get<machine::ImmediateOperand>(value_->operands.front());
-        const auto dst = def(), temp = address_reg(8);
+        const auto dst = def(), temp = address_reg(staging_gpr(function_, 0).value);
         if (!prefer_integer_literal(options_, hir_.address_bits, imm)) {
             immediate(dst, imm.value);
             return;
@@ -984,7 +984,7 @@ private:
             if (!fp(src)) {
                 auto input = src;
                 if (src.mode.bits < 32) {
-                    input = reg(8);
+                    input = reg(staging_gpr(function_, 0).value);
                     normalize(input, src, src.mode.bits, op == O::Sitofp);
                 }
                 word(wide(src) ? O::DataDmtc1 : O::DataMtc1, {input, dst});
@@ -1019,7 +1019,7 @@ private:
             const auto [base, offset] = frame_address_(*value_, slot);
             frame_memory(data, slot.mode.bits, load, false, base, offset);
         };
-        const auto t0 = reg(8, d ? machine::i64 : machine::i32), t1 = reg(9, t0.mode);
+        const auto t0 = reg(staging_gpr(function_, 0).value, d ? machine::i64 : machine::i32), t1 = reg(staging_gpr(function_, 1).value, t0.mode);
         const auto read = [&](R out, R in) {
             if (memory) {
                 access_slot(in, carrier, false);

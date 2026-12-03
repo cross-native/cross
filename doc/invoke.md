@@ -299,10 +299,9 @@ function's ABI model. An unknown register is an error. It does not change ABI
 transport or explicit register operands. If an operation requires a reserved
 compiler temporary and cannot use another register, compilation fails.
 For example, `-ffixed-x18` reserves both `x18` and `w18` on AArch64.
-MIPS checks reservations of its fixed staging registers for each managed
-function. On x86-64 the diagnostic names a reserved register when an emitted
-instruction requires it for staging. A register may still carry a value at
-its fixed ABI endpoint.
+MIPS can select other general registers for expansion staging when the
+preferred registers are reserved. A register may still carry a value at its
+fixed ABI endpoint.
 
 `-fcheck-machine-writes` audits register writes in managed AArch64, MIPS,
 and x86-64 code against Machine IR definitions and clobbers. It diagnoses

@@ -256,7 +256,7 @@ public:
         for (const auto& function : hir_module.functions) {
             if (!function.definition || function.naked || function.ownership == hir::BodyOwnership::Discarded) continue;
             const auto* abi = model_registry().find_abi(function.abi);
-            for (const auto name : {"at", "t0", "t1", "t2", "t3", "t4", "t5", "t9", "f0", "f1", "f2", "f3", "f4", "f5"}) {
+            for (const auto name : {"at", "t9", "f0", "f1", "f2", "f3", "f4", "f5"}) {
                 if (register_reserved(subtarget.target(), options, *abi, name)) {
                     diagnostics.error(function.location, "reserved register '" + std::string(name) +
                         "' is required by the emitter's fixed staging registers");

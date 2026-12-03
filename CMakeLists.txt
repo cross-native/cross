@@ -4266,6 +4266,23 @@ if(BUILD_TESTING)
                 LABELS "check.runtime;arch.mips;backend.native;feature.variadic;feature.abi;profile.x64;endian.${endian};opt.${level}")
         endforeach()
     endforeach()
+    foreach(profile o32 n64)
+        foreach(mode codegen runtime)
+            set(name cross_mips_model_abi_${profile}_${mode})
+            add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DPROFILE=${profile} -DMODE=${mode}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/abi_neutral.cmake")
+            if(mode STREQUAL "runtime")
+                set(check runtime)
+            else()
+                set(check compile)
+            endif()
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.${check};arch.mips;backend.native;feature.abi;profile.${profile}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
     # Callee home areas of n64 and eabi32 definitions and their va_list
     # interoperation with GCC C: n64 and eabi32 without an FPU forward
     # arg_area, and eabi32 with doubles (R6000) GCC's va_list record.

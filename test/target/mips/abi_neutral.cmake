@@ -1,0 +1,144 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+cmake_minimum_required(VERSION 3.20)
+
+set(source "${CMAKE_CURRENT_LIST_DIR}/abi_neutral.x")
+if(PROFILE STREQUAL "n64")
+    set(entry n64)
+    set(profile mips64-n64)
+    set(address 64)
+    set(slot 8)
+    set(word u64)
+    set(features "\"fp64\"")
+    set(adjust daddiu)
+    set(store sd)
+    set(load ld)
+    set(startup_file variadic_n64_start.s)
+else()
+    set(entry o32)
+    set(profile vr4300-o32)
+    set(address 32)
+    set(slot 4)
+    set(word u32)
+    set(features "\"fp32\"")
+    set(adjust addiu)
+    set(store sw)
+    set(load lw)
+    set(startup_file variadic_start.s)
+endif()
+
+set(name local_order)
+set(alignment 8)
+set(stack_base 0)
+set(arguments "\"t0\", \"t2\", \"t1\", \"t3\", \"s2\", \"t4\", \"s0\", \"t5\"")
+set(volatile_saved "\"s0\", \"s2\", \"s5\",")
+set(preserved_views "\"s5\"")
+set(volatile_floating "")
+configure_file("${CMAKE_CURRENT_LIST_DIR}/abi_neutral.xm.in" "${OUTPUT}-order.xm" @ONLY)
+
+set(name local_free)
+set(alignment 16)
+set(stack_base 24)
+set(arguments "\"s3\", \"t3\", \"s1\", \"t1\", \"t2\", \"t0\"")
+set(volatile_saved "\"s1\", \"s3\",")
+set(preserved_views "")
+set(volatile_floating "\"f20\", \"f21\", \"f22\", \"f23\", \"f24\", \"f25\",
+        \"f26\", \"f27\", \"f28\", \"f29\", \"f30\", \"f31\",")
+configure_file("${CMAKE_CURRENT_LIST_DIR}/abi_neutral.xm.in" "${OUTPUT}-free.xm" @ONLY)
+
+set(flags "--model=${OUTPUT}-order.xm" "--model=${OUTPUT}-free.xm"
+    "-DORDER_ABI=\"local_order\"" "-DFREE_ABI=\"local_free\""
+    "-DENTRY_ABI=\"${entry}\"" "-DWORD=${word}" -ffixed-t6 -ffixed-t7)
+
+if(MODE STREQUAL "codegen")
+    execute_process(COMMAND "${CC}" -mprofile=${profile} -mabi=${entry} -O2
+        ${flags} -S "${source}" -o "${OUTPUT}.s"
+        RESULT_VARIABLE status ERROR_VARIABLE errors)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "MIPS custom ABI compile failed\n${errors}")
+    endif()
+    file(READ "${OUTPUT}.s" text)
+    function(body name out)
+        string(FIND "${text}" "\n${name}:\n" start)
+        string(FIND "${text}" "\n.end ${name}\n" stop)
+        if(start EQUAL -1 OR stop EQUAL -1)
+            message(FATAL_ERROR "missing ${name}")
+        endif()
+        math(EXPR length "${stop}-${start}")
+        string(SUBSTRING "${text}" ${start} ${length} code)
+        set(${out} "${code}" PARENT_SCOPE)
+    endfunction()
+    body(constants code)
+    foreach(endpoint "8|t0|1" "10|t2|2" "9|t1|3" "11|t3|4" "18|s2|5" "16|s0|7")
+        string(REPLACE "|" ";" fields "${endpoint}")
+        list(GET fields 0 number)
+        list(GET fields 1 register)
+        list(GET fields 2 value)
+        if(NOT code MATCHES "\tli\t[$](${number}|${register}),${value}\n")
+            message(FATAL_ERROR "constant ${value} was not formed in register ${number}\n${code}")
+        endif()
+    endforeach()
+    if(code MATCHES "\n\tmove\t[$](8|9|10|11|t0|t1|t2|t3),")
+        message(FATAL_ERROR "extraneous argument move\n${code}")
+    endif()
+    body(pair_result code)
+    if(NOT code MATCHES "\tsub[.]d\t[$]f8,[$]f14,[$]f12")
+        message(FATAL_ERROR "unexpected floating interface\n${code}")
+    endif()
+    body(stack_args code)
+    if(code MATCHES "\t(s[wd]|sdc1)\t[$](8|9|10|11|t0|t1|t2|t3|f[0-9]+),")
+        message(FATAL_ERROR "unexpected variadic register save\n${code}")
+    endif()
+    body(compare_swap code)
+    if(NOT code MATCHES "\tll\t" OR NOT code MATCHES "\tsc\t" OR
+       code MATCHES "[$](14|15|t6|t7)[,\n)]")
+        message(FATAL_ERROR "unexpected atomic staging\n${code}")
+    endif()
+    body(touch_view code)
+    if(NOT code MATCHES "\tsd\t[$](21|s5)," OR NOT code MATCHES "\tld\t[$](21|s5),")
+        message(FATAL_ERROR "the preserved GPR view needs a doubleword save\n${code}")
+    endif()
+    return()
+endif()
+
+file(READ "${CMAKE_CURRENT_LIST_DIR}/${startup_file}" startup)
+string(APPEND startup "
+    .text
+    .globl check_stack
+check_stack:
+    andi $5,$29,15
+    jr $31
+    nop
+
+    .globl misaligned_bridge
+misaligned_bridge:
+    move $8,$29
+    ${adjust} $29,$29,-32
+    ori $29,$29,8
+    ${store} $8,16($29)
+    ${store} $31,0($29)
+    jal bridge_stack
+    nop
+    ${load} $31,0($29)
+    ${load} $29,16($29)
+    jr $31
+    move $2,$5
+")
+set(SOURCE "${source}")
+set(STARTUP "${OUTPUT}-start.s")
+file(WRITE "${STARTUP}" "${startup}")
+if(PROFILE STREQUAL "n64")
+    string(JOIN " " EXTRA_FLAGS ${flags})
+    string(REPLACE "\"" "\\\"" EXTRA_FLAGS "${EXTRA_FLAGS}")
+    set(LINKER "${CMAKE_CURRENT_LIST_DIR}/bare-n64.ld")
+    set(MIPS64_ABI local_order)
+    include("${CMAKE_CURRENT_LIST_DIR}/n64_runtime.cmake")
+else()
+    set(CC_FLAGS "-mprofile=${profile};-mabi=local_order;${flags}")
+    set(MIPS_CPUS vr4300)
+    set(MIPS_ENDIANS b)
+    set(MIPS_SINGLE_CASE ON)
+    set(EXPECTED P)
+    include("${CMAKE_CURRENT_LIST_DIR}/../../language/semantics/mips.cmake")
+endif()

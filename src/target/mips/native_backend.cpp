@@ -349,7 +349,8 @@ bool has_dynamic_stack(const machine::Function& function) {
         for (const auto& instruction : block.instructions) {
             if (instruction.opcode == Opcode::StackSave ||
                 instruction.opcode == Opcode::StackAllocate ||
-                instruction.opcode == Opcode::StackRestore) return true;
+                instruction.opcode == Opcode::StackRestore ||
+                instruction.opcode == Opcode::OutgoingFrame) return true;
         }
     }
     return false;
@@ -357,7 +358,7 @@ bool has_dynamic_stack(const machine::Function& function) {
 
 // The largest slot alignment beyond the ABI stack alignment, or zero.
 std::uint32_t frame_realignment(const machine::Function& function) {
-    const auto stack = std::max(8U, function.frame.stack_alignment);
+    const auto stack = function.frame.stack_alignment;
     std::uint32_t result = 0;
     for (const auto& slot : function.stack_slots)
         if (!slot.elided && slot.alignment > stack) result = std::max(result, slot.alignment);
@@ -1387,7 +1388,14 @@ bool abi_clobbers(const AbiEntry& abi, std::string_view name, bool pic) {
     const auto contains = [&](const std::vector<std::string>& names) {
         return std::find(names.begin(), names.end(), name) != names.end();
     };
-    return contains(abi.call_clobbers) || (pic && contains(abi.pic_call_clobbers));
+    return !contains(abi.call_preserved_views) &&
+        (contains(abi.call_clobbers) || (pic && contains(abi.pic_call_clobbers)));
+}
+
+unsigned gpr_preserved_view_bits(const AbiEntry& abi, std::string_view name,
+                                 unsigned register_bits) {
+    return std::ranges::find(abi.call_preserved_views, name) != abi.call_preserved_views.end()
+        ? register_bits : preserved_integer_bits(abi, register_bits);
 }
 
 // Whether a symbol's ELF binding is local: a label that is not global, a
@@ -1726,7 +1734,7 @@ std::uint16_t kept_register_bits(const hir::Module& module, const Subtarget& sub
     if (managed_fully_custom(module, entity)) return register_bits;
     if (!entity.dynamic_registers) {
         return static_cast<std::uint16_t>(
-            preserved_integer_bits(*abi_model(function.abi), register_bits));
+            gpr_preserved_view_bits(*abi_model(function.abi), gpr_name(reg), register_bits));
     }
     if (keeps_whole(gpr_name(reg), module.address_bits == 32)) return register_bits;
     auto kept = static_cast<std::uint16_t>(preserved_integer_bits(
@@ -2285,14 +2293,39 @@ std::optional<std::string_view> assigned_gpr(
                         : std::optional<std::string_view>{name};
 }
 
+bool shipped_abi(const AbiEntry& abi) {
+    return abi.source.starts_with("shipped:");
+}
+
+bool interface_uses_gpr(const ManagedSignatureLayout& layout, std::string_view name) {
+    return layout_uses_register(layout, name) ||
+        std::ranges::any_of(layout.manual_outputs, [&](const auto& output) {
+            return output && output->location.reg == name;
+        });
+}
+
+bool variadic_saves_bank(const AbiEntry& abi, const AbiRegisterBank& bank) {
+    return bank.canonical_name == abi.variadic_home_bank ||
+        std::ranges::find(abi.variadic_save_banks, bank.canonical_name) !=
+            abi.variadic_save_banks.end();
+}
+
+machine::Instruction interface_call(const mir::ManagedValue& value) {
+    machine::Instruction call;
+    call.direct_callee = value.callee;
+    call.call_signature = value.call_signature;
+    call.must_tail = value.must_tail;
+    for (const auto& argument : value.call_arguments) {
+        call.call_argument_types.push_back(argument.type);
+    }
+    return call;
+}
+
 unsigned layout_scratch_mask(const ManagedSignatureLayout& layout) {
     unsigned mask = 0;
     for (unsigned i = 0; i < scratch_register_names.size(); ++i) {
         const auto name = scratch_register_names[i];
-        if (layout_uses_register(layout, name) ||
-            std::ranges::any_of(layout.manual_outputs, [&](const auto& output) {
-                return output && output->location.reg == name;
-            }))
+        if (interface_uses_gpr(layout, name))
             mask |= 1U << i;
     }
     return mask;
@@ -2308,9 +2341,7 @@ unsigned own_scratch_mask(const hir::Module& module, const hir::Function& entity
     // Unnamed incoming arguments have no fixed types. Their register-save
     // and home banks can carry any remaining argument channel.
     if (entity.variadic) for (const auto& bank : abi->banks) {
-        if (bank.canonical_name != abi->variadic_home_bank &&
-            std::find(abi->variadic_save_banks.begin(), abi->variadic_save_banks.end(),
-                      bank.canonical_name) == abi->variadic_save_banks.end()) continue;
+        if (!variadic_saves_bank(*abi, bank)) continue;
         for (unsigned i = 0; i < 4; ++i) {
             if (std::find(bank.arguments.begin(), bank.arguments.end(),
                           scratch_register_names[i]) != bank.arguments.end()) mask |= 1U << i;
@@ -3353,6 +3384,17 @@ private:
                result.pieces.front().indirect_value_bits == type_bits(hir_, entity.result_type);
     }
 
+    void create_dynamic_call_home(SourceLocation location) {
+        machine::StackSlot mark;
+        mark.id = {static_cast<std::uint32_t>(current_.stack_slots.size())};
+        mark.kind = machine::StackSlotKind::Local;
+        mark.size = (hir_.address_bits + 7U) / 8U;
+        mark.alignment = mark.size;
+        mark.location = location;
+        mark.name = "$dynamic.call.sp";
+        current_.stack_slots.push_back(std::move(mark));
+    }
+
     void create_stack_slots(const mir::ManagedFunction& source) {
         const auto& layout = subtarget_.target();
         result_pointer_home_.reset();
@@ -3435,22 +3477,11 @@ private:
             current_.stack_slots.push_back(std::move(home));
         }
 
-        if (std::any_of(source.values.begin(), source.values.end(),
-                        [](const mir::ManagedValue& value) {
-                            return value.kind == mir::ValueKind::DynamicAlloca;
-                        }) &&
-            std::any_of(source.values.begin(), source.values.end(),
-                        [](const mir::ManagedValue& value) {
-                            return value.kind == mir::ValueKind::Call;
-                        })) {
-            machine::StackSlot mark;
-            mark.id = {static_cast<std::uint32_t>(current_.stack_slots.size())};
-            mark.kind = machine::StackSlotKind::Local;
-            mark.size = (hir_.address_bits + 7U) / 8U;
-            mark.alignment = mark.size;
-            mark.location = source.location;
-            mark.name = "$dynamic.call.sp";
-            current_.stack_slots.push_back(std::move(mark));
+        if (dynamic_call_frame_ &&
+            std::ranges::any_of(source.values, [](const mir::ManagedValue& value) {
+                return value.kind == mir::ValueKind::Call;
+            })) {
+            create_dynamic_call_home(source.location);
         }
 
         const auto& entity = hir_.function(source.source);
@@ -4559,7 +4590,7 @@ private:
                     for (const auto reg : fixed) returned.operands.push_back(register_operand(reg));
                     after.clear();
                 }
-                if (stack_result && dynamic_alloca_) {
+                if (stack_result && dynamic_call_frame_) {
                     // Keep the aligned outgoing area alive through the reads.
                     call.deferred_frame_restore = true;
                     auto close = target_instruction(Opcode::CloseOutgoingFrame, call.location);
@@ -4679,7 +4710,7 @@ private:
                 const auto signature = hir::call_signature(hir_, call.direct_callee, call.call_signature);
                 const auto site = classify_call_site(hir_, subtarget_, options_, call);
                 if (!signature || !site || call.operands.empty() ||
-                    (call.call_argument_types.empty() && !dynamic_alloca_ &&
+                    (call.call_argument_types.empty() && !dynamic_call_frame_ &&
                      !(call.must_tail && !call.direct_callee) &&
                      site->second.call.implicit_register_values.empty() &&
                      (site->second.results.empty() || !site->second.results.front().indirect))) {
@@ -4910,7 +4941,7 @@ private:
                                 });
                             };
                             const bool written = (custom ? manual_writes(subtarget_, hir_, *callee).test(unit->value)
-                                                         : declared(site->first->call_clobbers)) ||
+                                                         : abi_clobbers(*site->first, piece.location.reg, false)) ||
                                 declared(signature->clobbers) || std::ranges::any_of(site->second.results, [&](const auto& result) {
                                     return std::ranges::any_of(result.pieces, [&](const auto& p) {
                                         return p.location.kind == LocationKind::Register &&
@@ -4923,7 +4954,8 @@ private:
                                     same_tail_piece(incoming.pieces.front(), piece, same_register)) {
                                     std::erase_if(call.clobbers, [&](const auto& reg) { return reg.id == unit->value; });
                                     const auto bits = custom ? subtarget_.integer_register_bits()
-                                        : preserved_integer_bits(*site->first, subtarget_.integer_register_bits());
+                                        : gpr_preserved_view_bits(*site->first, piece.location.reg,
+                                                                  subtarget_.integer_register_bits());
                                     if (unit->value < fpr_physical_base && bits < subtarget_.integer_register_bits())
                                         call.call_preserved_views.push_back(machine::Register::physical_register(
                                             *unit, {static_cast<std::uint16_t>(bits)}));
@@ -5041,12 +5073,12 @@ private:
                     extra_inputs.push_back(std::get<machine::RegisterOperand>(
                         send_piece(count, piece, false, location, stores, copies)).value);
                 }
-                if (dynamic_alloca_ && !call.must_tail) {
+                if (dynamic_call_frame_ && !call.must_tail) {
                     auto begin = target_instruction(Opcode::OutgoingFrame, location);
                     begin.has_side_effects = true;
                     begin.operands = {immediate_operand(site->second.call.outgoing_area_size, 0, machine::i32),
                                       immediate_operand(site->second.call.outgoing_area_alignment, 0, machine::i32)};
-                    for (const auto reg : {1U, 8U, 9U})
+                    for (const auto reg : {1U, staging_gpr(current_, 0).value, staging_gpr(current_, 1).value})
                         begin.clobbers.push_back(machine::Register::physical_register({reg}, machine::i64));
                     code.push_back(std::move(begin));
                 }
@@ -5855,12 +5887,13 @@ private:
             result.may_store = true;
             result.has_side_effects =
                 aggregate_store || value.is_volatile_access;
-            for (const auto id : {1U, 8U}) {
+            for (const auto id : {1U, staging_gpr(current_, 0).value}) {
                 result.clobbers.push_back(
                     machine::Register::physical_register({id}, machine::i64));
             }
             if (value.kind == ValueKind::IndexedLoad) {
-                for (const auto id : {9U, 10U, 11U}) {
+                for (const auto id : {staging_gpr(current_, 1).value, staging_gpr(current_, 2).value,
+                                      staging_gpr(current_, 3).value}) {
                     result.clobbers.push_back(
                         machine::Register::physical_register({id},
                                                              machine::i64));
@@ -5888,7 +5921,8 @@ private:
             result.may_store = true;
             result.has_side_effects = !load || value.is_volatile_access;
             for (const auto id :
-                 {1U, 8U, 9U, 10U, fpr_physical_base, fpr_physical_base + 1U}) {
+                 {1U, staging_gpr(current_, 0).value, staging_gpr(current_, 1).value,
+                  staging_gpr(current_, 2).value, fpr_physical_base, fpr_physical_base + 1U}) {
                 result.clobbers.push_back(
                     machine::Register::physical_register({id}, machine::i64));
             }
@@ -6079,7 +6113,8 @@ private:
                 result.may_store = true;
             }
             result.has_side_effects = true;
-            for (const auto id : {1U, 8U, 9U, 10U}) {
+            for (const auto id : {1U, staging_gpr(current_, 0).value, staging_gpr(current_, 1).value,
+                                  staging_gpr(current_, 2).value}) {
                 result.clobbers.push_back(machine::Register::physical_register({id}, machine::i64));
             }
             if (value.kind != ValueKind::DynamicStackSave) {
@@ -6255,6 +6290,15 @@ private:
             result.operands.push_back(
                 immediate_operand(bits, flags, machine::i128));
             if (has_result(value)) result.defs.push_back(reg(value.id));
+            if (current_.expansion_registers &&
+                value.atomic != mir::AtomicOperation::SignalFence &&
+                value.atomic != mir::AtomicOperation::ThreadFence) {
+                const unsigned count = value.atomic == mir::AtomicOperation::CompareExchange ? 6 : 4;
+                for (unsigned slot = 0; slot < count; ++slot) {
+                    result.clobbers.push_back(machine::Register::physical_register(
+                        staging_gpr(current_, slot), machine::i64));
+                }
+            }
             result.may_load = value.atomic != mir::AtomicOperation::Store &&
                               value.atomic != mir::AtomicOperation::SignalFence;
             result.may_store = value.atomic != mir::AtomicOperation::Load &&
@@ -6412,7 +6456,7 @@ private:
             if (value.slot && !value.must_tail) result.result_slot = record_slot(*value.slot);
             if ((memory_arguments || value.slot) && !value.must_tail) {
                 // Records cross the boundary through $at and $t0.
-                for (const auto id : {1U, 8U}) {
+                for (const auto id : {1U, staging_gpr(current_, 0).value}) {
                     result.clobbers.push_back(
                         machine::Register::physical_register({id}, machine::i64));
                 }
@@ -6492,7 +6536,13 @@ private:
                     }
                     append_clobbers(everything);
                 } else if (!entity || !managed_fully_custom(hir_, *entity)) {
-                    append_clobbers(abi->call_clobbers);
+                    if (abi->call_preserved_views.empty()) {
+                        append_clobbers(abi->call_clobbers);
+                    } else {
+                        for (const auto& name : abi->call_clobbers) {
+                            if (abi_clobbers(*abi, name, false)) append_clobbers({name});
+                        }
+                    }
                 }
                 auto classified = classify_signature_layout(
                     hir_, subtarget_, callee, *abi, result.call_argument_types);
@@ -6545,8 +6595,11 @@ private:
             if (planned_kept) preserved_bits = kept->kept_bits;
             if (preserved_bits < register_bits) {
                 for (std::uint32_t id = 1; id < fpr_physical_base; ++id) {
-                    if (planned_kept &&
-                        keeps_whole(gpr_name({id}), hir_.address_bits == 32)) {
+                    const auto name = gpr_name({id});
+                    if ((!planned_kept && abi &&
+                         std::ranges::find(abi->call_preserved_views, name) !=
+                             abi->call_preserved_views.end()) ||
+                        (planned_kept && keeps_whole(name, hir_.address_bits == 32))) {
                         continue;
                     }
                     if (std::none_of(result.clobbers.begin(), result.clobbers.end(),
@@ -7305,14 +7358,18 @@ private:
             instruction.opcode != Opcode::Machine && instruction.opcode != Opcode::LifetimeStart &&
             instruction.opcode != Opcode::LifetimeEnd && instruction.opcode != Opcode::Parameter &&
             instruction.opcode != Opcode::Fparameter && instruction.opcode != Opcode::Phi) {
-            const bool low = !keeps_low_scratches(current_, instruction);
-            const bool high = uses_scratch_colors(instruction);
-            for (const auto id : {8U, 9U, 10U, 11U, 32U, 33U, 34U, 35U, 36U, 37U}) {
-                if (!live.test(id) || clobbered.test(id) ||
-                    (id < 10 && !low) || (id >= 10 && id < 12 && !high)) continue;
+            const auto protect = [&](unsigned id) {
+                if (!live.test(id) || clobbered.test(id)) return;
                 instruction.clobbers.push_back(machine::Register::physical_register({id}, machine::i32));
                 clobbered.set(id);
+            };
+            if (!keeps_low_scratches(current_, instruction)) {
+                for (unsigned slot : {0U, 1U}) protect(staging_gpr(current_, slot).value);
             }
+            if (uses_scratch_colors(instruction)) {
+                for (unsigned slot : {2U, 3U}) protect(staging_gpr(current_, slot).value);
+            }
+            for (unsigned id = fpr_physical_base; id < fpr_physical_base + 6; ++id) protect(id);
         }
         for (const auto& [id, bits] : hard_widths_) {
             const auto hard = machine::Register::physical_register({id},
@@ -7915,9 +7972,12 @@ private:
                     });
             });
         // The compare-exchange expansion needs both t4 and t5.
-        if (!needs_atomic_compare_scratch) {
+        if (function.expansion_registers || !needs_atomic_compare_scratch) {
             integer_colors.push_back({12});
             integer_colors.push_back({13});
+        }
+        if (function.expansion_registers) {
+            for (unsigned id = 8; id <= 11; ++id) integer_colors.push_back({id});
         }
         if (scratch_colors_) for (unsigned i : {2U, 3U}) {
             if ((scratch_channels_ & (1U << i)) != 0) integer_colors.push_back({8U + i});
@@ -7940,6 +8000,18 @@ private:
             }
         }
         if (frame_pointer_free(function)) integer_colors.push_back({30});
+        const auto& abi = *abi_model(function.abi);
+        if (!shipped_abi(abi) && !entity.dynamic_registers) {
+            std::stable_partition(integer_colors.begin(), integer_colors.end(), [&](auto color) {
+                return abi_clobbers(abi, gpr_name(color), pic_ != PicModel::None);
+            });
+        }
+        if (function.expansion_registers) {
+            std::erase_if(integer_colors, [&](auto color) {
+                return std::ranges::find(*function.expansion_registers, color) !=
+                    function.expansion_registers->end();
+            });
+        }
         std::erase_if(integer_colors, [&](machine::PhysicalRegisterId color) {
             return hard_units_.test(color.value) ||
                 register_reserved(subtarget_.target(), options_, *abi_model(function.abi), gpr_name(color));
@@ -7967,6 +8039,14 @@ private:
         add_colors(6, 19, 1);
         if (!paired_fprs(subtarget_)) add_colors(release6(subtarget_) ? 3 : 1, 5, 2);
         add_colors(20, 31, 1);
+        const auto& abi = *abi_model(current_.abi);
+        if (!shipped_abi(abi) && !hir_.function(current_.source).dynamic_registers) {
+            std::stable_partition(floating_colors.begin(), floating_colors.end(), [&](auto color) {
+                return abi_clobbers(abi, fpr_name(color), pic_ != PicModel::None) &&
+                    (!paired_fprs(subtarget_) ||
+                     abi_clobbers(abi, fpr_name({color.value ^ 1U}), pic_ != PicModel::None));
+            });
+        }
         std::erase_if(floating_colors, [&](machine::PhysicalRegisterId color) {
             return hard_units_.test(color.value) ||
                 register_reserved(subtarget_.target(), options_, *abi_model(current_.abi), fpr_name(color));
@@ -8173,7 +8253,7 @@ private:
     // Only classified transport reserves scratch colors at a boundary.
     bool scratch_colors_eligible(const machine::Function& function) const {
         scratch_channels_ = 0;
-        if (!options_.register_allocation || naked_) return false;
+        if (!options_.register_allocation || naked_ || function.expansion_registers) return false;
         scratch_channels_ = ~scratch_boundary_mask(function) & 15U;
         return scratch_channels_ != 0;
     }
@@ -10723,7 +10803,10 @@ private:
                 if (local_splits && !simple && !indirect_call) {
                     // Until the multiword operation is split, keep short
                     // ranges outside its fixed scratch registers.
-                    for (auto unit : {1U, 8U, 9U, 10U, 11U}) {
+                    occupied[i].insert(1);
+                    fixed[i].insert(1);
+                    for (unsigned slot = 0; slot < 4; ++slot) {
+                        const auto unit = staging_gpr(function, slot).value;
                         occupied[i].insert(unit);
                         fixed[i].insert(unit);
                     }
@@ -10865,7 +10948,8 @@ private:
                                 return true;
                             };
                             if (fp ? (choose_input(fpr_physical_base) || choose_input(fpr_physical_base + 2)) :
-                                (choose_input(8) || choose_input(9))) continue;
+                                (choose_input(staging_gpr(function, 0).value) ||
+                                 choose_input(staging_gpr(function, 1).value))) continue;
                         }
                         if (color == colors.end() && local_splits && &selected == &writes &&
                             word == Opcode::Uitofp && instruction.uses.front().mode.bits == 32) {
@@ -10956,15 +11040,17 @@ private:
                 for (const auto& [old, color] : writes) {
                     // The constant builder already produces these bits in t0.
                     // Store them directly when the new range only feeds its home.
+                    const auto constant_staging = staging_gpr(function, 0).value;
                     if (instruction.opcode == Opcode::Fconstant && homes[old.id] &&
                         !machine::home_register(function, old.id) &&
                         old.mode.bits <= subtarget_.selected_integer_bits() &&
-                        (!live_units.contains(8) || std::ranges::any_of(instruction.clobbers, [](auto r) {
-                            return r.kind == machine::RegisterKind::Physical && r.id == 8;
+                        (!live_units.contains(constant_staging) ||
+                         std::ranges::any_of(instruction.clobbers, [&](auto r) {
+                            return r.kind == machine::RegisterKind::Physical && r.id == constant_staging;
                         }))) {
                         const auto* imm = std::get_if<machine::ImmediateOperand>(&instruction.operands.front());
                         if (imm && imm->value && !prefer_float_literal(options_, subtarget_, hir_.address_bits, *imm)) {
-                            const auto bits = fresh(old, 8);
+                            const auto bits = fresh(old, static_cast<std::uint16_t>(constant_staging));
                             function.virtual_register_classes[bits.id] = machine::VirtualRegisterClass::Integer;
                             instruction.opcode = Opcode::Constant;
                             instruction.clobbers.clear();
@@ -11236,12 +11322,23 @@ private:
         return changed;
     }
 
-    bool split_manual_save(machine::PhysicalRegisterId physical) const {
+    bool split_fpr_save(machine::PhysicalRegisterId physical) const {
         if (physical.value < fpr_physical_base || !paired_fprs(subtarget_)) return false;
         const auto& entity = hir_.function(current_.source);
-        if (!hir::manual_interface(entity)) return false;
-        const auto writable = manual_writes(subtarget_, hir_, entity);
-        return writable.test(physical.value) != writable.test(physical.value ^ 1U);
+        if (hir::manual_interface(entity)) {
+            const auto writable = manual_writes(subtarget_, hir_, entity);
+            return writable.test(physical.value) != writable.test(physical.value ^ 1U);
+        }
+        const auto& abi = *abi_model(current_.abi);
+        if (shipped_abi(abi)) return false;
+        const auto clobbered = [&](unsigned id) {
+            const auto name = fpr_name({id});
+            return abi_clobbers(abi, name, pic_ != PicModel::None) ||
+                std::ranges::any_of(abi.banks, [&](const auto& bank) {
+                    return std::ranges::find(bank.results, name) != bank.results.end();
+                });
+        };
+        return clobbered(physical.value) != clobbered(physical.value ^ 1U);
     }
 
     machine::PhysicalRegisterId save_register_identity(machine::PhysicalRegisterId physical) const {
@@ -11251,7 +11348,7 @@ private:
             subtarget_.has_feature(Feature::Mips2) &&
             !subtarget_.has_feature(Feature::Fp64) &&
             !subtarget_.has_feature(Feature::SingleFloat)) {
-            if (!split_manual_save(physical)) --physical.value;
+            if (!split_fpr_save(physical)) --physical.value;
         }
         return physical;
     }
@@ -11265,7 +11362,7 @@ private:
         const auto name = floating_name.empty() ? gpr_name(physical) : floating_name;
         // A GPR's save keeps what its callers assume it keeps, as an o32
         // callee saves the low words of its s-registers.
-        const auto size = split_manual_save(physical) ? 4U : !floating_name.empty()
+        const auto size = split_fpr_save(physical) ? 4U : !floating_name.empty()
             ? subtarget_.has_feature(Feature::Fp64) ||
                       (subtarget_.has_feature(Feature::Mips2) &&
                        !subtarget_.has_feature(Feature::SingleFloat)) ? 8U : 4U
@@ -11378,9 +11475,7 @@ private:
                                                         : floating_name;
                 if (name.empty() || !saved.insert(physical.value).second ||
                     (hir::manual_interface(entity) && std::ranges::find(entity.clobbers, name) != entity.clobbers.end()) ||
-                    (abi && std::find(
-                        abi->call_clobbers.begin(), abi->call_clobbers.end(),
-                        name) != abi->call_clobbers.end())) {
+                    (abi && abi_clobbers(*abi, name, false))) {
                     return;
                 }
                 changed |= save_register(function, physical);
@@ -11555,8 +11650,8 @@ private:
                         }
                         ++register_pieces;
                         scratch_argument = scratch_argument ||
-                            piece.location.reg == "t0" ||
-                            piece.location.reg == "t1";
+                            piece.location.reg == gpr_name(staging_gpr(function, 0)) ||
+                            piece.location.reg == gpr_name(staging_gpr(function, 1));
                     }
                 }
                 if (scratch_argument) capture_homes = 2 * register_pieces * unit;
@@ -14217,8 +14312,8 @@ private:
             const auto limit_unit = release6(subtarget_) && release6_condition_fpr(subtarget_) == "f4" ? 2U : 4U;
             const auto bias = temp(src.mode, fpr_physical_base + limit_unit);
             const auto left = temp(machine::i32, output), right = temp(machine::i32, output);
-            const auto adjusted = temp(src.mode, fpr_physical_base + 2), truncated = temp(machine::i32, 8);
-            const auto sign = temp(machine::i32, 9);
+            const auto adjusted = temp(src.mode, fpr_physical_base + 2), truncated = temp(machine::i32, staging_gpr(function, 0).value);
+            const auto sign = temp(machine::i32, staging_gpr(function, 1).value);
             auto phi = target_instruction(Opcode::Phi, op.location);
             phi.defs = {dst};
             phi.uses = {left, right};
@@ -21626,13 +21721,19 @@ private:
             std::vector<std::uint32_t> clobbers;
             // A fixed ABI value must stay clear of the scratch registers
             // used by instruction encodings that still expand in emission.
+            const auto scratch_slot = [&](unsigned id) {
+                for (unsigned slot = 0; slot < 4; ++slot) {
+                    if (staging_gpr(function, slot).value == id) return slot;
+                }
+                return 4U;
+            };
             std::vector<std::uint32_t> fixed_scratch;
             for (std::size_t node = 0; node < count; ++node) {
                 if (at(node).kind != machine::InstructionKind::Copy) continue;
                 for (const auto* operands : {&at(node).uses, &at(node).defs}) {
                     for (const auto reg : *operands) {
                         if (reg.kind != machine::RegisterKind::Physical) continue;
-                        if ((reg.id >= 8 && reg.id <= 11) ||
+                        if (scratch_slot(reg.id) < 4 ||
                             (reg.id >= fpr_physical_base && reg.id < fpr_physical_base + 6)) {
                             if (std::ranges::find(fixed_scratch, reg.id) == fixed_scratch.end())
                                 fixed_scratch.push_back(reg.id);
@@ -21648,8 +21749,9 @@ private:
                 if (node < count) stack[node] = memory;
                 if (node < count && at(node).kind != machine::InstructionKind::Copy) {
                     for (const auto unit : fixed_scratch) {
-                        if (unit < 10 && keeps_low_scratches(function, at(node))) continue;
-                        if (unit >= 10 && unit <= 11 && !uses_scratch_colors(at(node))) continue;
+                        const auto slot = scratch_slot(unit);
+                        if (slot < 2 && keeps_low_scratches(function, at(node))) continue;
+                        if (slot >= 2 && slot < 4 && !uses_scratch_colors(at(node))) continue;
                         clobbers.push_back(unit);
                     }
                 }
@@ -24293,7 +24395,7 @@ private:
         const unsigned bytes = home.mode.bits / 8U;
         if (!bytes) return true;
         const auto address_mode = hir_.address_bits > 32 ? machine::i64 : machine::i32;
-        const auto t0 = R::physical_register({8}, address_mode);
+        const auto t0 = R::physical_register(staging_gpr(function, 0), address_mode);
         const auto* slot = std::get_if<machine::StackSlotOperand>(&op.operands.front());
         const auto* symbol = std::get_if<machine::SymbolOperand>(&op.operands.front());
         R base;
@@ -24328,7 +24430,7 @@ private:
         const auto at_home = offset(home);
         const auto at_object = slot ? offset(*slot) : 0;
         const auto base_color = slot ? std::nullopt : assigned_gpr(function, base);
-        const bool pair = base_color != "t0" && base_color != "at";
+        const bool pair = base_color != gpr_name(staging_gpr(function, 0)) && base_color != "at";
         bool second = base_color == "at";
         std::optional<machine::Instruction> pending;
         for (unsigned done = 0; done < bytes;) {
@@ -24336,7 +24438,8 @@ private:
             while (size > 1 && (size > bytes - done || (at_home + done) % size ||
                                 (at_object + done) % size)) size /= 2;
             const machine::IntegerMode mode{static_cast<std::uint16_t>(size * 8)};
-            const auto reg = R::physical_register({second ? 8U : 1U}, mode);
+            const auto reg = R::physical_register(second ? staging_gpr(function, 0)
+                                                        : machine::PhysicalRegisterId{1}, mode);
             const auto access = [&](bool load) {
                 const auto* cell = (load == storing) ? &home : slot;
                 auto insn = target_instruction(cell ? (load ? Opcode::LoadUnsigned : Opcode::Store)
@@ -24513,7 +24616,8 @@ private:
         const auto reg = [&](R r) { return R::physical_register({color(r)}, r.mode); };
         std::vector<unsigned> taken{color(base), color(data)};
         const auto scratch = [&](machine::IntegerMode mode) {
-            for (const auto unit : {1U,9U,10U,11U,8U}) {
+            for (const auto unit : {1U, staging_gpr(function, 1).value, staging_gpr(function, 2).value,
+                                     staging_gpr(function, 3).value, staging_gpr(function, 0).value}) {
                 if (std::ranges::find(taken, unit) != taken.end()) continue;
                 taken.push_back(unit);
                 return R::physical_register({unit}, mode);
@@ -24665,7 +24769,7 @@ private:
             return R::physical_register({reg}, mode);
         };
         const auto zero = fixed(0, machine::i32);
-        const auto scratch = fixed(8, subtarget_.has_feature(Feature::Mips3)
+        const auto scratch = fixed(staging_gpr(function, 0).value, subtarget_.has_feature(Feature::Mips3)
                                          ? machine::i64 : machine::i32);
         const auto first = words.size();
         const auto append = [&](Opcode opcode, R destination,
@@ -24759,7 +24863,7 @@ private:
             };
             if (!fp_color(target) || !fp_color(value.uses.front())) return false;
             const bool wide = target.mode.bits == 64;
-            const auto bits = fixed(8, target.mode), mask = fixed(9, target.mode);
+            const auto bits = fixed(staging_gpr(function, 0).value, target.mode), mask = fixed(staging_gpr(function, 1).value, target.mode);
             append(wide ? Opcode::Dmfc1 : Opcode::Mfc1, bits, value.uses);
             append_immediate(Opcode::Lui, mask, {}, 0x8000);
             if (wide) append_immediate(Opcode::Dsll32, mask, {mask}, 0);
@@ -24824,7 +24928,7 @@ private:
                 const bool pool = prefer_float_literal(options_, subtarget_, hir_.address_bits, imm) ||
                     (pair && fpr_words_through_memory(subtarget_));
                 if (color->value >= fpr_physical_base && pool) {
-                    const auto address = fixed(8, {static_cast<std::uint16_t>(hir_.address_bits)});
+                    const auto address = fixed(staging_gpr(function, 0).value, {static_cast<std::uint16_t>(hir_.address_bits)});
                     auto base = address;
                     auto load = Opcode::FloadPoolLo;
                     if (options_.code_model == CodeModel::Tiny && !literal_data_base(options_)) {
@@ -24869,7 +24973,7 @@ private:
                     }
                 } else if (pair) {
                     if (color->value < fpr_physical_base) return false;
-                    const auto low = fixed(8, machine::i32), high = fixed(9, machine::i32);
+                    const auto low = fixed(staging_gpr(function, 0).value, machine::i32), high = fixed(staging_gpr(function, 1).value, machine::i32);
                     integer(low, static_cast<std::uint32_t>(imm.value));
                     integer(high, static_cast<std::uint32_t>(imm.value >> 32));
                     const auto even = fixed(color->value, machine::i32);
@@ -25150,6 +25254,11 @@ private:
             preserves({"s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7"});
         const bool floating_preserved =
             preserves({"f20", "f22", "f24", "f26", "f28", "f30"});
+        const bool custom_abi = abi && !shipped_abi(*abi);
+        const auto file = custom_abi ? std::optional{register_file(function)} : std::nullopt;
+        const auto own = file ? std::optional{native::call_preservation(
+            *file, subtarget_.target(), *abi, pic_ != PicModel::None, physical_register_id)}
+            : std::nullopt;
         const auto splittable = [&](const machine::Instruction& instruction) {
             const auto opcode = decode_opcode(instruction.opcode);
             if ((!instruction.source_parameter && opcode != Opcode::Parameter && opcode != Opcode::Fparameter) ||
@@ -25159,6 +25268,17 @@ private:
             }
             const auto value = instruction.defs.front();
             const auto kind = function.virtual_register_classes[value.id];
+            if (file) {
+                const auto cls = file->class_for(kind, value.mode.bits);
+                return cls && std::ranges::any_of(file->classes[*cls].order, [&](auto color) {
+                    return file->available(color) && own->preserves(color, value.mode.bits) &&
+                        std::ranges::none_of(entity.clobbers, [&](const auto& name) {
+                            const auto reg = physical_register_id(name);
+                            return reg && reg->value >= color.first &&
+                                reg->value < color.first + color.count;
+                        });
+                });
+            }
             return (integer_preserved &&
                     kind == machine::VirtualRegisterClass::Integer &&
                     (value.mode.bits <= 32 ||
@@ -25259,7 +25379,8 @@ private:
         for (const auto physical : function.callee_saved_registers) {
             preserved.insert(physical.value);
             if (paired_fprs(subtarget_) && physical.value >= fpr_physical_base &&
-                (physical.value - fpr_physical_base) % 2U == 0) {
+                (physical.value - fpr_physical_base) % 2U == 0 &&
+                (shipped_abi(*abi_model(function.abi)) || !split_fpr_save(physical))) {
                 preserved.insert(physical.value + 1U);
             }
         }
@@ -25279,8 +25400,8 @@ private:
         // expansions may use them as scratch. Advertising them is harmless
         // to callers and keeps the summary sound without duplicating every
         // target expansion's internal sequence here.
-        for (const auto name : {"at", "t0", "t1", "t2", "t3", "ra",
-                                "f0", "f2", "f4"}) {
+        for (unsigned slot = 0; slot < 4; ++slot) append(staging_gpr(function, slot));
+        for (const auto name : {"at", "ra", "f0", "f2", "f4"}) {
             append_name(name);
         }
         if (release6(subtarget_)) append_name(release6_condition_fpr(subtarget_));
@@ -25310,8 +25431,8 @@ private:
                 }
                 if (decode_opcode(instruction.opcode) ==
                     Opcode::AtomicCompareExchange) {
-                    append_name("t4");
-                    append_name("t5");
+                    append(staging_gpr(function, 4));
+                    append(staging_gpr(function, 5));
                 }
             }
         }
@@ -25579,7 +25700,7 @@ private:
             auto& order = file.classes[cls].order;
             if (std::find(order.begin(), order.end(), candidate) == order.end()) order.push_back(candidate);
         };
-        for (auto id : {8U, 9U, 10U, 11U}) add(0, id);
+        for (unsigned slot = 0; slot < 4; ++slot) add(0, staging_gpr(function, slot).value);
         for (const auto offset : {0U, 2U, 4U}) {
             add(1, fpr_physical_base + offset);
             add(2, fpr_physical_base + offset, paired_fprs(subtarget_) ? 2 : 1);
@@ -25616,11 +25737,124 @@ private:
         (void)native::verify_allocation(function, file, own, phi_instruction, diagnostics_, verification);
     }
 
+    void select_staging_registers(const mir::ManagedFunction& source, const AbiEntry& abi) {
+        const auto& entity = hir_.function(source.source);
+        const auto& compilation_abi = subtarget_.abi_info();
+        const auto unavailable = [&](unsigned id) {
+            return hard_units_.test(id) || data_base_register({id}) ||
+                register_reserved(subtarget_.target(), options_, abi, gpr_name({id}));
+        };
+        bool resolve = !shipped_abi(abi) || !shipped_abi(compilation_abi);
+        for (unsigned id = 8; !resolve && id <= 13; ++id) {
+            resolve = data_base_register({id}) ||
+                register_reserved(subtarget_.target(), options_, abi, gpr_name({id}));
+        }
+        if (!resolve && options_.model_files.empty() && options_.model_paths.empty()) return;
+        RegisterUnits occupied = hard_units_;
+        const auto include = [&](const ManagedSignatureLayout& layout) {
+            for (unsigned id = 2; id <= 25; ++id) {
+                if (interface_uses_gpr(layout, gpr_name({id}))) occupied.set(id);
+            }
+        };
+        bool compare_exchange = false;
+        for (const auto& block : source.blocks) for (const auto id : block.values) {
+            const auto& value = source.values[id.value];
+            compare_exchange |= value.kind == mir::ValueKind::Atomic &&
+                value.atomic == mir::AtomicOperation::CompareExchange;
+            if (value.kind != mir::ValueKind::Call) continue;
+            const auto call = interface_call(value);
+            const auto site = classify_call_site(hir_, subtarget_, options_, call);
+            if (!site) continue;
+            const auto& [callee_abi, layout] = *site;
+            const bool custom_call = !shipped_abi(*callee_abi);
+            resolve |= custom_call;
+            include(layout);
+            if (value.callee) for (const auto& name : hir_.function(*value.callee).dynamic_outputs) {
+                if (const auto reg = gpr_id(name)) occupied.set(reg->value);
+            }
+            if (custom_call || !shipped_abi(abi) || !shipped_abi(compilation_abi)) {
+                current_.frame.outgoing_argument_alignment = std::max(
+                    current_.frame.outgoing_argument_alignment,
+                    static_cast<std::uint32_t>(layout.call.outgoing_area_alignment));
+            }
+        }
+        // Keep the shipped allocation policy for existing configurations.
+        if (!resolve) return;
+        if (const auto layout = classify_managed_interface(hir_, entity, subtarget_, abi)) {
+            include(*layout);
+        }
+        for (const auto& name : entity.dynamic_outputs) {
+            if (const auto reg = gpr_id(name)) occupied.set(reg->value);
+        }
+        if (entity.variadic) for (const auto& bank : abi.banks) {
+            if (!variadic_saves_bank(abi, bank)) continue;
+            for (const auto& name : bank.arguments) {
+                if (const auto reg = gpr_id(name)) occupied.set(reg->value);
+            }
+        }
+
+        auto& staging = current_.expansion_registers.emplace();
+        const unsigned count = compare_exchange ? staging.size() : 4U;
+        RegisterUnits selected;
+        const auto take = [&](unsigned slot, unsigned id) {
+            staging[slot] = {id};
+            selected.set(id);
+        };
+        for (unsigned slot = 0; slot < count; ++slot) {
+            const auto id = 8U + slot;
+            if (!occupied.test(id) && !unavailable(id)) take(slot, id);
+        }
+        // Avoid the PIC transfer register and the frame's special registers.
+        // A saved temporary is worthwhile when all free volatile GPRs carry
+        // interface values. Keep its incoming value in the ordinary frame.
+        constexpr std::array alternatives{
+            14U, 15U, 24U, 12U, 13U, 2U, 3U, 4U, 5U, 6U, 7U,
+            16U, 17U, 18U, 19U, 20U, 21U, 22U, 23U};
+        const auto preserved = [&](unsigned id) {
+            const auto name = gpr_name({id});
+            return entity.dynamic_registers ? planned_preserves(entity, name)
+                                           : !abi_clobbers(abi, name, pic_ != PicModel::None);
+        };
+        for (unsigned slot = 0; slot < count; ++slot) {
+            if (staging[slot].value) continue;
+            const auto free = [&](unsigned id) {
+                return !occupied.test(id) && !selected.test(id) && !unavailable(id);
+            };
+            auto next = std::ranges::find_if(alternatives, [&](unsigned id) {
+                return free(id) && !preserved(id);
+            });
+            if (next == alternatives.end()) next = std::ranges::find_if(alternatives, free);
+            if (next != alternatives.end()) {
+                take(slot, *next);
+            } else {
+                // Very wide interfaces still use the overlap handling of the
+                // boundary copies. A reservation cannot be used that way.
+                const auto id = 8U + slot;
+                if (unavailable(id) || selected.test(id)) {
+                    diagnostics_.error(source.location,
+                        "MIPS interface and register reservations leave no register for expansion staging");
+                    staging[slot] = {id};
+                } else {
+                    take(slot, id);
+                }
+            }
+        }
+        bool dedicated = false;
+        for (unsigned slot = 0; slot < count; ++slot) {
+            dedicated |= staging[slot].value != 8U + slot;
+            if (preserved(staging[slot].value) && !occupied.test(staging[slot].value)) {
+                save_register(current_, staging[slot]);
+                dedicated = true;
+            }
+        }
+        if (!dedicated) current_.expansion_registers.reset();
+    }
+
     machine::Function lower_function(const mir::ManagedFunction& source) {
         current_ = {};
         forwarded_results_.clear();
         source_ = &source;
-        dynamic_alloca_ = std::any_of(
+        dynamic_call_frame_ = std::any_of(
             source.values.begin(), source.values.end(),
             [](const mir::ManagedValue& value) {
                 return value.kind == mir::ValueKind::DynamicAlloca;
@@ -25634,8 +25868,10 @@ private:
         const auto* abi = managed_abi_model(hir_, entity, subtarget_, options_);
         current_.abi = abi ? abi->id : entity.abi;
         current_.entry = {source.entry.value};
-        current_.frame.stack_alignment =
-            std::max(1U, subtarget_.abi_info().stack_alignment);
+        const auto& compilation_abi = subtarget_.abi_info();
+        current_.frame.stack_alignment = abi &&
+            (!shipped_abi(*abi) || !shipped_abi(compilation_abi))
+            ? abi->stack_alignment : compilation_abi.stack_alignment;
         current_.frame.outgoing_argument_alignment =
             current_.frame.stack_alignment;
         current_.frame.has_frame_pointer = !entity.naked;
@@ -25648,6 +25884,12 @@ private:
         variadic_save_slot_.reset();
         create_stack_slots(source);
         check_hard_pairs(source);
+        if (abi && !naked_) select_staging_registers(source, *abi);
+        if (!dynamic_call_frame_ &&
+            current_.frame.outgoing_argument_alignment > current_.frame.stack_alignment) {
+            dynamic_call_frame_ = true;
+            create_dynamic_call_home(source.location);
+        }
         result_pointers_.clear();
         tail_input_pointers_.clear();
         aggregate_homes_.clear();
@@ -25725,6 +25967,9 @@ private:
         }
         const auto* abi = managed_abi_model(hir_, entity, subtarget_, options_);
         std::unordered_set<std::uint32_t> unavailable;
+        if (current_.expansion_registers) {
+            for (auto reg : *current_.expansion_registers) unavailable.insert(reg.value);
+        }
         const auto exclude = [&](const std::vector<ValuePiece>& pieces) {
             for (const auto& piece : pieces) {
                 if (piece.location.kind != LocationKind::Register) continue;
@@ -25775,7 +26020,9 @@ private:
                    contains(entity.clobbers);
         };
         for (std::uint32_t id = 23; id >= 16; --id) {
-            if (unavailable.contains(id) || clobbered(gpr_name({id}))) continue;
+            const auto name = gpr_name({id});
+            if (unavailable.contains(id) || clobbered(name) ||
+                register_reserved(subtarget_.target(), options_, *abi, name)) continue;
             current_.frame.cfa_anchor_register = machine::PhysicalRegisterId{id};
             return;
         }
@@ -25802,8 +26049,8 @@ private:
     const mir::ManagedFunction* source_{};
     mir::RecordResultCaptures record_captures_;
     std::unordered_set<std::uint32_t> forwarded_results_;
-    // Whether the source function allocates stack dynamically.
-    bool dynamic_alloca_{};
+    // Whether calls need a separately allocated outgoing area.
+    bool dynamic_call_frame_{};
     // Numbers the selected instructions for -g's variable bindings.
     std::unordered_map<std::uint32_t, hir::TypeId> call_result_types_;
     native::DebugBindingSelection* debug_selection_{};
@@ -25893,10 +26140,7 @@ std::optional<std::vector<std::string_view>> interface_registers(
     for (const auto& block : function.blocks) for (const auto id : block.values) {
         const auto& value = function.values[id.value];
         if (value.kind != mir::ValueKind::Call) continue;
-        machine::Instruction call;
-        call.direct_callee = value.callee;
-        call.call_signature = value.call_signature;
-        for (const auto& argument : value.call_arguments) call.call_argument_types.push_back(argument.type);
+        const auto call = interface_call(value);
         mask |= call_scratch_mask(module, subtarget, options, call);
     }
     std::vector<std::string_view> result;
@@ -26225,6 +26469,11 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
     std::vector<bool> excluded(count);
     std::unordered_set<std::string> bound;
     for (const auto& base : options.data_bases) bound.insert(base.base);
+    for (const auto name : gpr_names) {
+        if (register_reserved(subtarget.target(), options, subtarget.abi_info(), name)) {
+            bound.emplace(name);
+        }
+    }
     // So does a function that code outside the group's direct calls may
     // reach: one kept for the linker or an assembler, a weak one, and one
     // that an alias or weak reference names.
@@ -26482,7 +26731,10 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
 
         // Each parameter that travels whole in one GPR may move; the others
         // keep their pieces, and so do indirect results.
-        std::unordered_set<std::string> taken = bound;
+        const auto& base_abi = *managed_abi_model(module, entity, subtarget, options);
+        auto reserved = bound;
+        reserved.insert(base_abi.reserved_registers.begin(), base_abi.reserved_registers.end());
+        auto taken = reserved;
         const auto take = [&](const std::vector<ValuePiece>& pieces) {
             for (const auto& piece : pieces) {
                 if (piece.location.kind == LocationKind::Register) {
@@ -26536,7 +26788,7 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
         // Ten of them stay free beside a compare-exchange's t4 and t5.
         std::size_t deliverable = 0;
         for (const auto name : output_registers) {
-            if (!bound.contains(std::string(name)) && name != "t4" && name != "t5") {
+            if (!reserved.contains(std::string(name)) && name != "t4" && name != "t5") {
                 ++deliverable;
             }
         }
@@ -26898,7 +27150,7 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
         // in; the others take, in turn, v0 and v1 beside the result, then
         // the argument registers and the other temporaries.
         std::vector<std::string> outputs(parameters);
-        std::unordered_set<std::string> delivered = bound;
+        auto delivered = reserved;
         if (result_register) delivered.insert(*result_register);
         for (std::size_t parameter = 0; parameter < parameters; ++parameter) {
             if (returned[parameter] &&

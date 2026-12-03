@@ -14,6 +14,7 @@
 #include "middle/mir.hpp"
 #include "middle/mir_analysis.hpp"
 
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -717,6 +718,8 @@ struct Function {
     // contracts. The target frame lowerer owns the slots and unwind records.
     std::vector<PhysicalRegisterId> callee_saved_registers;
     std::vector<StackSlot> stack_slots;
+    // Physical temporaries selected by a target for its late expansions.
+    std::optional<std::array<PhysicalRegisterId, 6>> expansion_registers;
     // The target frame must provide an address base for a relaxed local jump.
     bool needs_branch_base{};
     FrameInfo frame;

@@ -35,9 +35,18 @@ bool FunctionPlanner::explicit_unwind() const {
            options_.unwind_model != UnwindModel::None;
 }
 
+static bool saves_expansion_register(const machine::Function& function) {
+    return function.expansion_registers &&
+        std::ranges::any_of(function.callee_saved_registers, [&](auto saved) {
+            return std::ranges::find(*function.expansion_registers, saved) !=
+                function.expansion_registers->end();
+        });
+}
+
 bool FunctionPlanner::pinned_frame(const machine::Function& function) const {
     return function.frame.program &&
         (function.frame.program->target_stack_effects || explicit_unwind() ||
+         saves_expansion_register(function) ||
          !std::in_range<std::int16_t>(function.frame.program->stack_size));
 }
 
@@ -45,6 +54,7 @@ void FunctionPlanner::prepare_frame(machine::Function& function) {
     if (explicit_unwind()) return;
     // Only fixed frames participate in shrink-wrapping and frame motion.
     if (has_dynamic_stack(function) || frame_realignment(function) ||
+        saves_expansion_register(function) ||
         hir_.function(function.source).naked) {
         return;
     }
@@ -1051,7 +1061,7 @@ bool FunctionPlanner::finalize_frame(machine::Function& function) {
     }
     offset = machine::place_frame_slots(function, order, offset);
     if (plan_.realignment) {
-        offset += plan_.realignment - std::max(8U, function.frame.stack_alignment);
+        offset += plan_.realignment - function.frame.stack_alignment;
         for (auto& slot : function.stack_slots) {
             if (slot.elided || !realigned_save(slot)) continue;
             offset = align_up(offset, slot.alignment);
@@ -1121,7 +1131,7 @@ bool FunctionPlanner::finalize_frame(machine::Function& function) {
         offset += bytes;
     }
     // A callee variadic home area ends at the incoming arguments.
-    const auto alignment = std::max(8U, function.frame.stack_alignment);
+    const auto alignment = function.frame.stack_alignment;
     const auto frame_size = (std::uint64_t{offset} + home + alignment - 1) &
                             ~(std::uint64_t{alignment} - 1);
     if (!std::in_range<std::int32_t>(frame_size)) {
@@ -1322,17 +1332,18 @@ bool FunctionPlanner::can_emit_tail_call(const machine::Function& function,
     // Fixed arguments have already been placed by the boundary selector.
     // The late call does not need a scratch GPR to shuffle their pieces.
     const bool fixed_tail = call.must_tail && call.fixed_arguments;
+    const auto staging = staging_gpr(function, 0);
     if (stack_arguments &&
         (signature->layout.call.outgoing_area_size > 32767 ||
          signature->abi->return_address_bytes != 0 ||
          !call.call_memory_alignments.empty() ||
-         (!fixed_tail && (!caller_changes(8) ||
+         (!fixed_tail && (!caller_changes(staging.value) ||
           std::any_of(call.uses.begin(), call.uses.end(), [&](machine::Register use) {
-              return storage_id(function, use) == 8U;
+              return storage_id(function, use) == staging.value;
           }))) ||
          std::any_of(options_.data_bases.begin(), options_.data_bases.end(),
-                     [](const DataBaseOptions& base) {
-                         return gpr_id(base.base) == machine::PhysicalRegisterId{8};
+                     [&](const DataBaseOptions& base) {
+                         return gpr_id(base.base) == staging;
                      }))) return false;
     for (std::size_t index = 0; index < signature->layout.call.arguments.size(); ++index) {
         const auto& assignment = signature->layout.call.arguments[index];
@@ -1579,14 +1590,15 @@ void FunctionPlanner::select_boundary_locations(machine::Function& function) con
 
 // The aligned lower stack address is in T0. Each iteration keeps SP
 // pointing at allocated storage and touches the page just acquired.
-void FunctionPlanner::select_stack_probe(std::vector<machine::Instruction>& code, unsigned first_label) {
+void FunctionPlanner::select_stack_probe(const machine::Function& function,
+                                         std::vector<machine::Instruction>& code, unsigned first_label) {
     using namespace machine;
     using enum Opcode;
     const auto sp = control_register("sp");
     const auto at = control_register("at");
     const auto zero = control_register("zero");
-    const auto t0 = control_register("t0");
-    const auto t1 = control_register("t1");
+    const auto t0 = Register::physical_register(staging_gpr(function, 0), sp.mode);
+    const auto t1 = Register::physical_register(staging_gpr(function, 1), sp.mode);
     const auto loop = first_label, finish = loop + 1, done = loop + 2;
     append_control_branch(code, LateBeq, done, {sp, t0});
     code.push_back(control_word(LateLabel, {}, {}, BlockOperand{{loop}}));
@@ -1635,9 +1647,9 @@ std::vector<machine::Instruction> FunctionPlanner::select_dynamic_stack(
     const auto sp = control_register("sp");
     const auto at = control_register("at");
     const auto zero = control_register("zero");
-    const auto t0 = control_register("t0");
-    const auto t1 = control_register("t1");
-    const auto t2 = control_register("t2");
+    const auto t0 = Register::physical_register(staging_gpr(function, 0), sp.mode);
+    const auto t1 = Register::physical_register(staging_gpr(function, 1), sp.mode);
+    const auto t2 = Register::physical_register(staging_gpr(function, 2), sp.mode);
     if (value.opcode == StackSave) {
         append_stack_copy(code, value.defs.front(), sp);
         return code;
@@ -1682,7 +1694,7 @@ std::vector<machine::Instruction> FunctionPlanner::select_dynamic_stack(
     code.push_back(control_word(wide_addresses_ ? LateDsubu : LateSubu, {t0}, {sp, t1}));
     append_stack_immediate(code, t1, -alignment);
     code.push_back(control_word(LateAnd, {t0}, {t0, t1}));
-    select_stack_probe(code, probe);
+    select_stack_probe(function, code, probe);
     append_stack_copy(code, value.defs.front(), sp);
     append_control_branch(code, LateB, done);
     code.push_back(control_word(LateLabel, {}, {}, BlockOperand{{invalid}}));
@@ -1694,8 +1706,8 @@ std::vector<machine::Instruction> FunctionPlanner::select_dynamic_stack(
 void FunctionPlanner::select_dynamic_frames(machine::Function& function) {
     using namespace machine;
     const auto sp = control_register("sp");
-    const auto t0 = control_register("t0");
-    const auto t1 = control_register("t1");
+    const auto t0 = Register::physical_register(staging_gpr(function, 0), sp.mode);
+    const auto t1 = Register::physical_register(staging_gpr(function, 1), sp.mode);
     const auto* mark = named_slot(function, "$dynamic.call.sp");
     for (auto& block : function.blocks) {
         for (auto& word : block.instructions) {
@@ -1736,7 +1748,7 @@ void FunctionPlanner::select_dynamic_frames(machine::Function& function) {
                 }
                 append_stack_immediate(code, t1, -alignment);
                 code.push_back(control_word(Opcode::LateAnd, {t0}, {t0, t1}));
-                select_stack_probe(code, 0);
+                select_stack_probe(function, code, 0);
                 break;
             }
             default: continue;

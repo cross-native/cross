@@ -28,6 +28,14 @@ bool occupies_fpr_pair(const Subtarget&, unsigned);
 
 constexpr std::uint32_t fpr_physical_base = 32;
 
+inline machine::PhysicalRegisterId staging_gpr(const machine::Function& function,
+                                               unsigned slot) {
+    return function.expansion_registers ? (*function.expansion_registers)[slot]
+                                        : machine::PhysicalRegisterId{8 + slot};
+}
+
+bool shipped_abi(const AbiEntry& abi);
+
 constexpr machine::PhysicalRegisterId fcc0{64};
 
 constexpr machine::PhysicalRegisterId hi_storage{65}, lo_storage{66};
@@ -936,7 +944,8 @@ private:
                              const machine::SymbolOperand& destination, bool got) const;
     void select_calls(machine::Function& function);
     void select_boundary_locations(machine::Function& function) const;
-    void select_stack_probe(std::vector<machine::Instruction>& code, unsigned first_label);
+    void select_stack_probe(const machine::Function& function,
+                            std::vector<machine::Instruction>& code, unsigned first_label);
     static void append_control_branch(std::vector<machine::Instruction>& code,
                                       Opcode opcode, unsigned label,
                                       std::vector<machine::Register> inputs = {});

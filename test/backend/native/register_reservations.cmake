@@ -116,8 +116,8 @@ endforeach()
 execute_process(COMMAND "${CC}" -target mips-unknown-elf -ffixed-t0
                 -O2 -S "${OUTPUT}/simple.x" -o -
                 RESULT_VARIABLE status OUTPUT_QUIET ERROR_VARIABLE errors)
-if(status EQUAL 0 OR NOT errors MATCHES "fixed staging registers")
-    message(FATAL_ERROR "MIPS ignored staging reservation: ${errors}")
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "MIPS could not replace a reserved staging register: ${errors}")
 endif()
 
 # A reserved FR=0 register still names its pair in a save: an o32 entry that
