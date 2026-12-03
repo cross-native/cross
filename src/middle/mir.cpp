@@ -18622,6 +18622,25 @@ bool if_convert_one_diamond(ManagedFunction& function,
             subtarget.select_cost({bits, floating, floating_comparison});
         if (!cost && floating) return std::nullopt;
         if (!cost) selects_branch = true;
+        // A low bit of a qword can index the two literal doubles directly.
+        // The arm costs already account for the address and load.
+        if (floating && bits == 64 && subtarget.target().architecture == "x86-64" &&
+            options.machine_combine && options.machine_dce && options.optimize_for == OptimizationGoal::Speed &&
+            options.code_model != CodeModel::Medium && options.code_model != CodeModel::Large &&
+            function.values[first.value].kind == ValueKind::ConstantFloating &&
+            function.values[second.value].kind == ValueKind::ConstantFloating &&
+            comparison.kind == ValueKind::Binary && comparison.operands.size() == 2 &&
+            (comparison.binary == BinaryOperation::Equal || comparison.binary == BinaryOperation::NotEqual)) {
+            const auto& mask = function.values[comparison.operands[0].value];
+            const auto& zero = function.values[comparison.operands[1].value];
+            if (zero.kind == ValueKind::ConstantInteger && !zero.integer && !zero.integer_high &&
+                mask.kind == ValueKind::Binary && mask.binary == BinaryOperation::BitAnd &&
+                mask.operands.size() == 2 && type_bits(hir_module, mask.type) == 64) {
+                const auto& bit = function.values[mask.operands[1].value];
+                if (bit.kind == ValueKind::ConstantInteger && !bit.integer_high &&
+                    bit.integer <= 8 && std::has_single_bit(bit.integer)) return cost_scale;
+            }
+        }
         // A mask waits for the integer condition as well as both arms.
         // A predicted branch can start its chosen arm before the test resolves.
         // Two literals may instead select their bit patterns in an integer register.
