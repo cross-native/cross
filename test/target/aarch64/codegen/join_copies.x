@@ -1,0 +1,67 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+[[noinline]] global u32 update(in const u32 *p, in const u32 *end, in u32 total) {
+    while (p != end) {
+        const u32 v = *p;
+        switch (v & 3u32) {
+        case 0: total += v; break;
+        case 1: total ^= v; break;
+        case 2: total -= v; break;
+        default: total = total * 3u32 + v;
+        }
+        ++p;
+    }
+    return total;
+}
+
+// Both values at this join stay visible. The early exit returns the address
+// of the stopping element, and the other arms exchange two live values.
+[[noinline]] global u32 stop_at(in const u32 *p, in const u32 *end, in u32 *result) {
+    const u32 *start = p;
+    u32 a = 7, b = 11;
+    while (p != end) {
+        const u32 v = *p;
+        if (v == 23u32) break;
+        if (v & 1u32) { const u32 old = a; a = b; b = old; }
+        else a = a + v;
+        ++p;
+    }
+    *result = a + 17u32 * b;
+    return (u32)(p - start);
+}
+
+[[noinline]] global u32 walk(in const u32 *limits, in u32 rounds, in u32 yes, in u32 no) {
+    u32 value = 0;
+    for (u32 r = 0; r < rounds; ++r) {
+        const bool active = (r & 2u32) != 0u32;
+        for (u32 j = 0; j < limits[r]; ++j) {
+            value = value * 7u32 + (active ? yes : no);
+        }
+    }
+    return value;
+}
+
+[[noinline]] global u32 varying(in const u32 *p, in u32 n, in u32 mask) {
+    u32 v = 0;
+    for (u32 i = 0; i < n; ++i) {
+        const bool take = (i & mask) == 0u32;
+        for (u32 j = 0; j < p[i]; ++j) v += take ? j : i;
+    }
+    return v;
+}
+
+static const u32 values[9] = {8, 5, 10, 7, 12, 23, 4, 2, 1};
+static const u32 trips[5] = {0, 2, 3, 0, 4};
+
+global u32 test_main() {
+    if (update(values, values, 9) != 9u32 ||
+        update(values, values + 5, 9) != 49u32) return 1;
+    u32 state;
+    if (stop_at(values, values + 9, &state) != 5u32 || state != 384u32) return 2;
+    if (stop_at(values + 5, values + 9, &state) != 0u32 || state != 194u32) return 3;
+    if (stop_at(values + 6, values + 9, &state) != 3u32 || state != 232u32) return 4;
+    if (walk(trips, 0, 11, 3) != 0u32 || walk(trips, 5, 11, 3) != 21271659u32) return 5;
+    if (varying(trips, 5, 2) != 13u32 || varying(trips, 5, 1) != 11u32) return 6;
+    return 0;
+}

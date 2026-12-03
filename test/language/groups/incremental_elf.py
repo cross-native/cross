@@ -99,3 +99,22 @@ with tempfile.TemporaryDirectory(dir=work) as tmp:
     clean, _, _ = build(1, False, extra=[*fit, "-g"], assembly=True)
     actual, native, mir = build(4, True, True, [*fit, "-g"], assembly=True)
     assert actual == clean and not native and mir == 0, (native, mir)
+
+    if arch == "aarch64":
+        # The callee writes the same registers in both builds. Only the
+        # guaranteed zero bits above its narrow ABI result change.
+        narrow = """static volatile u32 word;
+[[noinline]] static u16 bits() { return (u16)(word >> 16); }
+[[export]] global u32 residue(in u16 d) { return (u32)(bits() % d); }
+"""
+        opts = ["-Oz"]
+        source.write_text(narrow)
+        clean, _, _ = build(1, False, extra=opts, assembly=True)
+        cold, _, _ = build(4, True, extra=opts, assembly=True)
+        warm, native, _ = build(2, True, True, opts, assembly=True)
+        assert warm == cold == clean and native == [(2, 0)], native
+        source.write_text(narrow.replace(">> 16", ">> 8"))
+        changed, _, _ = build(1, False, extra=opts, assembly=True)
+        edited, native, _ = build(4, True, True, opts, assembly=True)
+        assert edited == changed and native == [(0, 2)], native
+        assert changed[0].count(b"\tuxth ") == clean[0].count(b"\tuxth ") + 1

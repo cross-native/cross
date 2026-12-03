@@ -7771,6 +7771,11 @@ if(BUILD_TESTING)
             "call_split|pressure|O2|-fno-ipa-ra -fcheck-machine-writes"
             "join_fields|O2|O2|-fcheck-machine-writes"
             "join_fields|O3|O3|-fcheck-machine-writes"
+            "join_copies|O2|O2|-fno-eval-calls -fno-unroll-loops -fcheck-machine-writes"
+            "join_copies|O3|O3|-fno-eval-calls -fcheck-machine-writes"
+            "narrow_results|Os|Os|-fno-eval-calls -fcheck-machine-writes"
+            "narrow_results|Oz|Oz|-fno-eval-calls -fcheck-machine-writes"
+            "narrow_results|opaque|Oz|-fno-ipa-ra -fno-eval-calls -fcheck-machine-writes"
             "memory_streams|O2|O2|-fcheck-machine-writes"
             "memory_streams|O3|O3|-fcheck-machine-writes"
             "memory_streams|strict|O2|-mstrict-align -fcheck-machine-writes"
@@ -7808,8 +7813,13 @@ if(BUILD_TESTING)
                     "-DFLAGS=${vector_flags}"
                     -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/${vector_source}-${vector_variant}
                     -P "${aarch64_codegen}/runtime.cmake")
+        if(vector_source MATCHES "^(join_copies|narrow_results)$")
+            set(case_feature feature.optimization)
+        else()
+            set(case_feature feature.vector)
+        endif()
         set_tests_properties(cross_aarch64_codegen_${vector_source}_${vector_variant} PROPERTIES
-            LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.vector;endian.little;opt.${vector_level}")
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;${case_feature};endian.little;opt.${vector_level}")
     endforeach()
     set_property(TEST cross_aarch64_codegen_vector_loops_O2 cross_aarch64_codegen_vector_loops_O3
                  cross_aarch64_codegen_vector_loops_strict cross_aarch64_codegen_vector_loops_no-loop-vectorize
