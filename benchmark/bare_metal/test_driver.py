@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import json
 import re
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -43,6 +45,31 @@ section          size   addr
 Total             152
 """
     assert driver.parse_size_sections(output) == (48, 64)
+
+
+def test_linker_merging_reduces_charged_size(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The linked benchmark size can be smaller than its input sections."""
+
+    image = driver.LinkedImage(tmp_path / "image.elf", tmp_path / "image.bin", tmp_path / "image.map")
+    unit = driver.BuildRecord("clang", "Os", "unit", tmp_path / "unit.o", 80, 128, 256, (), ())
+    config = SimpleNamespace(output_dir=tmp_path, timeout_seconds=1, samples=1, kernels=())
+    monkeypatch.setattr(driver, "link_image", AsyncMock(return_value=image))
+    monkeypatch.setattr(driver, "measure_sections", AsyncMock(return_value=(100, 144)))
+    monkeypatch.setattr(driver, "qemu_command", lambda *args, **kwargs: ())
+    uart = SimpleNamespace(returncode=0, stdout="kernel,sample,ticks,checksum\n")
+    monkeypatch.setattr(driver, "run_command", AsyncMock(return_value=uart))
+
+    def measure(harness_size: tuple[int, int]) -> driver.ImageRecord:
+        _, record = asyncio.run(driver.run_variant(
+            config, "clang", "Os", (unit,), tmp_path / "runner.o", tmp_path / "start.o", harness_size
+        ))
+        return record
+
+    record = measure((32, 40))
+    assert (record.benchmark_text_bytes, record.benchmark_load_bytes) == (68, 104)
+    assert (record.support_text_bytes, record.support_load_bytes) == (-12, -24)
+    with pytest.raises(driver.BenchmarkError, match="inconsistent linked-size accounting"):
+        measure((104, 144))
 
 
 def test_parse_nm_symbols_handles_objects_and_archive_headers() -> None:
