@@ -1574,7 +1574,7 @@ struct DoubleSelectMask {
 DoubleSelectMask double_select_mask(std::uint64_t difference) {
     if (std::in_range<std::int32_t>(static_cast<std::int64_t>(difference)))
         return {difference, 0};
-    const unsigned shift = std::countr_zero(difference);
+    const auto shift = static_cast<unsigned>(std::countr_zero(difference));
     return {difference >> shift, shift};
 }
 
@@ -1995,8 +1995,8 @@ public:
         return true;
     }
 
-    void wrapped_dword_offset(const machine::Instruction& add) {
-        const auto base = view(*color(add.uses.front()), 64);
+    void wrapped_dword_offset(Reg input, const machine::Instruction& add) {
+        const auto base = view(*color(input), 64);
         const auto dest = view(*color(value_.defs.front()), 32);
         const auto displacement = static_cast<std::int32_t>(
             std::get<machine::ImmediateOperand>(add.operands[1]).value);
@@ -24515,7 +24515,10 @@ private:
                 return false;
             const auto dest = register_unit(function, op.defs.front());
             const auto input = register_unit(function, op.uses.front());
-            if (!dest || !input || op.uses.front().mode.bits != 32) return false;
+            if (!dest || !input) return false;
+            if (op.opcode == Opcode::Trunc)
+                return op.uses.front().mode.bits == 64 && op.defs.front().mode.bits == 32 && dest != input;
+            if (op.uses.front().mode.bits != 32) return false;
             return op.opcode == Opcode::Zext
                 ? op.defs.front().mode.bits == 64 && dest != input
                 : op.defs.front().mode.bits == 32 && op.operands.size() == 2 &&
@@ -24526,16 +24529,29 @@ private:
         if (options_.peephole2 && options_.combine_addresses &&
             options_.optimize_for == OptimizationGoal::Speed) {
             offsets = find_contractions(function, Opcode::Zext, Opcode::AddImm, eligible, 1);
+            // A narrowing copy feeding a dword add is also redundant. The
+            // resulting dword may have any number of independent readers.
+            auto narrowed = find_contractions(function, Opcode::AddImm, Opcode::Trunc, eligible, 1);
             std::unordered_set<std::uint32_t> observed;
-            if (!offsets.empty()) {
+            if (!offsets.empty() || !narrowed.empty()) {
                 for (const auto& state : function.debug_states)
                     for (const auto& binding : state)
                         if (binding.value && binding.value->kind == machine::RegisterKind::Virtual)
                             observed.insert(binding.value->id);
             }
-            std::erase_if(offsets, [&](const auto& match) {
+            const auto ineligible = [&](const auto& match) {
                 return match.second + 1 != match.first || observed.contains(match.second->defs.front().id);
-            });
+            };
+            std::erase_if(offsets, ineligible);
+            std::erase_if(narrowed, ineligible);
+            for (const auto& [add, trunc] : narrowed) {
+                // A preceding contraction cannot take the ADD away from
+                // an already selected widening or address computation.
+                const auto next = offsets.find(add + 1);
+                if ((next != offsets.end() && next->second == add) ||
+                    fused_integer_adds_.contains(add) || fused_integer_add_outputs_.contains(add)) continue;
+                offsets.emplace(add, trunc);
+            }
         }
         for (auto& block : function.blocks) {
             std::vector<machine::Instruction> code;
@@ -24564,7 +24580,9 @@ private:
                     elided[operation.defs.front().id] = true;
                     selection.fused_address_add(*fused->second);
                 } else if (const auto offset = offsets.find(&operation); offset != offsets.end()) {
-                    selection.wrapped_dword_offset(*offset->second);
+                    const auto& producer = *offset->second;
+                    const auto& add = operation.opcode == Opcode::AddImm ? operation : producer;
+                    selection.wrapped_dword_offset(producer.uses.front(), add);
                     debug_result(function, operation, std::span(code).subspan(first));
                 } else if (!selection.integer_arithmetic(dword_sum)) {
                     code.push_back(operation);

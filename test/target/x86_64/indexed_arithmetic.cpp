@@ -15,6 +15,7 @@ extern "C" void checked_masks(uint64_t, double, double*);
 extern "C" double checked_offset(uint64_t, double);
 extern "C" double checked_dot(const double*, const double*, uintptr_t, uintptr_t);
 
+extern "C" uint64_t checked_shared_offset(uint64_t, const uint32_t*, const uint32_t*);
 extern "C" void checked_splats(unsigned char*);
 extern "C" uint64_t checked_neighbors(const uint64_t*, uint32_t, uint64_t);
 extern "C" uint64_t checked_bounds(uint64_t);
@@ -38,6 +39,14 @@ int main() {
             const uint32_t last = lanes[width - 1];
             for (uint32_t expected : {sum, all, any, parity, sum - last + lanes[0], parity ^ last ^ (last + 1)})
                 if (results[index++] != expected) return 14;
+        }
+    }
+    for (uint32_t low : {UINT32_MAX, 0u, 1u, 5u}) {
+        for (uint64_t high : {UINT64_C(0), UINT64_C(0x76543210), UINT64_C(0xffffffff)}) {
+            const uint64_t key = (high << 32) | low;
+            const uint32_t j = low + 1;
+            if (checked_shared_offset(key, lanes, lanes + 7) != (lanes[j] ^ lanes[7 + j]) + uint64_t(j) + key)
+                return 16;
         }
     }
     alignas(64) unsigned char filled[256]{};

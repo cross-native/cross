@@ -68,6 +68,13 @@ typedef f64 double4 [[vector_size(32)]];
     return (first * 17u64) ^ second ^ value;
 }
 
+[[noinline]] global u64 shared_offset(in u64 key, in const u32* a, in const u32* b) {
+    const u32 j = (u32)key + 1u32;
+    return ((u64)a[j] ^ (u64)b[j]) + (u64)j + key;
+}
+[[abi("sysv_abi")]] global u64 checked_shared_offset(in u64 key, in const u32* a, in const u32* b) {
+    return shared_offset(key, a, b);
+}
 [[noinline]] global u64 neighboring_words(in const u64* data, in u32 count) {
     u64 total = 0u64;
     for (u32 i = 0u32; i < count; ++i) total += data[i + 2u32];

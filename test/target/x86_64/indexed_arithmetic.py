@@ -130,6 +130,8 @@ for level in ("-O2", "-O3"):
         return asm.split("\n" + name + ":\n", 1)[1].split("\n.size " + name + ",", 1)[0]
     assert re.search(r"\t(?:leal|addl)\s", body("bounded_offset")), body("bounded_offset")
     assert re.search(r"\t(?:leaq|addq)\s", body("crossing_offset")), body("crossing_offset")
+    if abi == "sysv_abi":
+        assert re.search(r"\tleal\s+1\(%rdi\), %eax", body("shared_offset")), body("shared_offset")
     neighbor = body("neighboring_words")
     assert not re.search(r"\taddl\s+\$2, (%\w+)\n\tmovl\s+\1,", neighbor), neighbor
     if level == "-O3" and arch == "x86-64-v3" and abi == "sysv_abi":
