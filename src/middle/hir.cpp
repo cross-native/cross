@@ -2001,7 +2001,9 @@ private:
             if (selected_abi) {
                 const auto* abi = selected_abi;
                 function.abi = abi->id;
-                if (!abi_text.empty() && !abi->function_selectable) {
+                const auto* abi_attribute = representative->attribute("abi");
+                if (!abi_text.empty() && !abi->function_selectable &&
+                    !(abi_attribute && abi_attribute->implied)) {
                     diagnostics_.error(
                         representative->location,
                         "ABI model '" + abi->canonical_name +

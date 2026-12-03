@@ -3828,7 +3828,7 @@ private:
         for (auto& function : program_.functions) {
             if (function.get() != &source) continue;
             function->attributes.push_back(
-                {"abi", {"\"" + default_abi_ + "\""}, source.location});
+                {"abi", {"\"" + default_abi_ + "\""}, source.location, true});
             return;
         }
     }

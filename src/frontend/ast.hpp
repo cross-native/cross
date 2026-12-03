@@ -252,6 +252,9 @@ struct Attribute {
     std::string name;
     std::vector<std::string> arguments;
     SourceLocation location;
+    // Attached by the compiler, such as the registered ABI that an
+    // address-taken function adopts; not written in the source.
+    bool implied{};
     // Structured when an attribute argument is a required constant
     // expression. Other attributes retain their original token spelling.
     std::shared_ptr<Expr> expression_argument{};

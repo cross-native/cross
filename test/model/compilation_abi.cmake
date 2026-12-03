@@ -16,6 +16,9 @@ file(WRITE "${OUTPUT}/selected.x" [=[
 global u32 ext(in u16 h, in i8 s, in u32 w) { return h + s + w; }
 global u32 through(in u32 (*f)(in u16, in i8, in u32), in u32 w) { return f(1u16, 2i8, w); }
 global u32 entry(in u32 w) { return through(ext, w); }
+global void reg(in void (*f)());
+static void cb() {}
+global void use() { reg(cb); }
 ]=])
 execute_process(COMMAND "${CC}" ${flags} "${OUTPUT}/selected.x" -o "${OUTPUT}/selected.s"
     RESULT_VARIABLE status ERROR_VARIABLE errors)
