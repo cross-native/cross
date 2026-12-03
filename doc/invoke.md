@@ -2196,6 +2196,7 @@ with `-target`, `-march`, or `-mprofile` to inspect another configuration.
 | --- | --- |
 | `--print-targets` | Compiled-in architectures and their triples. |
 | `--print-profiles`, `--print-abis` (`-mabi=help`), `--print-manglings`, `--print-optimizations`, `--print-models` | Model entries. |
+| `--print-model-entry=KIND:NAME` | Write the resolved entry as reloadable model source. Select its architecture with `-target`. Repeat to print several entries in order. |
 | `--print-cpus` | The target's CPU entries with their parents, features, issue widths, and function alignments where one is set. |
 | `--print-costs` | The latency, issue cost, and availability of each of the target's instructions for `-march` and `-mtune`: a `cpu: NAME  tune: NAME  issue_width: N` line, then one `INSTRUCTION  latency: N  issue: N  available: yes` (or `no`) line per instruction. |
 | `--print-data-bases` | The `data_base` entries: one `NAME  base: REGISTER  sections: LIST  max_size: N  kinds: LIST  source: FILE:LINE` line each. |

@@ -73,8 +73,38 @@ Loaded entries are checked except for the properties that a base may omit
 reported at the file and line of the entry or property, the same under
 `cc` and `cpp`.
 
-A later file cannot replace an entry: reusing the name of a loaded entry, or
-an ABI alias, is an error. Mangling, optimization, and profile names are
+Every named entry kind accepts `replaces = true;`. The replacement must
+match a previously loaded entry by kind and canonical name, and by
+architecture for an ABI, CPU, or instruction. An omitted architecture on
+a replacement takes the previous entry's architecture when the match is
+unique. An ABI name shared by widths needs an explicit `address_bits` to
+select a unique declaration. An alias cannot be the name of a replacement.
+An unmatched or ambiguous replacement is an error. Without `replaces`,
+the usual duplicate-name and alias checks apply.
+
+Declarations within each file are read in source order. A replacement
+occupies the original slot. Each subsequent replacement sees its immediate
+predecessor. Source attributes, profile settings, options, aliases and
+ordinary inheritance references use the final definition. In a replacement's
+`inherits`, its own canonical name designates the previous definition.
+All kinds support this use of `inherits`. Ordinary base names and lists
+follow the rules in [Inheritance](#inheritance).
+
+A replacement with no base supplies a new body. Omitted ABI aliases and
+`private_carrier_bits` retain their previous values even in a new body.
+An explicit `aliases` list replaces all aliases, including `[]` to clear
+them. A replacement may set `private_carrier_bits` or relinquish the role
+with `remove private_carrier_bits;`. The usual identity uniqueness checks
+apply. Self inheritance also retains the previous ABI's selectability
+flags and ELF tag. For example, these entries tune an existing ABI and a
+profile that already names it:
+
+```text
+abi "o32" { replaces = true; inherits = "o32"; stack_alignment = 16; }
+profile "n64" { replaces = true; inherits = "n64"; m.tune = "r4300"; }
+```
+
+Mangling, optimization, and profile names are
 unique across all architectures. ABI names and aliases are unique per
 `architecture` and address width, so ABIs with different address widths may
 share a name. A shared name resolves to the entry with the address width of
@@ -1206,7 +1236,7 @@ optimization "O2-tuned" {
 | Property | Type | Default | Required |
 | --- | --- | --- | --- |
 | `inherits` | text or list | none | no |
-| `targets` | list | `[]` | with `m.*` |
+| `targets` | list or `none` | `[]` | with `m.*` |
 | `f.*`, `m.*` | option value | | no |
 
 `inherits` names the entry's bases ([Inheritance](#inheritance)). The entry
@@ -1217,6 +1247,8 @@ A preset may set only the options that `cc --print-options` marks
 `presettable: yes`. `targets` is a list of architecture names as printed by
 `cc --print-targets`; each `m.*` property of the entry must be an option of
 every listed architecture, or without `targets` of some architecture.
+`targets = none;` restricts a preset to no architecture. This can also
+arise when inherited target lists have an empty intersection.
 Selecting a preset for an architecture that it or one of its bases does not
 list is an error, and so is selecting a preset whose settings include `m.*`
 properties when neither it nor a base has `targets`. The presettable target
@@ -2321,13 +2353,22 @@ These options list what the loaded models define:
 - `--print-abis` lists the ABIs of the selected target with the aliases
   that name them for its triple and whether they are selectable, and the
   target's default ABI; it does not reflect `-mabi`.
+- `--print-model-entry=KIND:NAME` writes a complete replacement declaration
+  in model source for any loaded entry. Use `-target` to select the
+  architecture and address width. ABI aliases select their canonical entry.
+  Bases and rule positions are resolved, strings are escaped, and omitted
+  defaults retain their usual meanings, including triple-dependent ABI
+  widths. Repeating the option prints entries in argument order. Load the
+  output with `--model`, or rename the entry and remove `replaces = true;`
+  to begin a new definition. A new name must also have distinct aliases and
+  private-convention roles.
 - `--print-manglings` lists the manglings.
 - `--print-profiles` lists each profile's target, ABI, mangling, preset,
   tables, and option settings.
 - `--print-optimizations` lists each preset, its bases, and its own
   settings.
 - `--print-cpus` lists the selected target's `cpu` entries with their
-  bases, features, and resolved cache and local-memory blocks (sizes, lines,
+  original declaration locations and bases, effective features, and resolved cache and local-memory blocks (sizes, lines,
   ways, replacement policy, and any fixed addresses), and `--print-costs` prints the latency, issue cost,
   and availability of every instruction for the selected `-march` and
   `-mtune`.
