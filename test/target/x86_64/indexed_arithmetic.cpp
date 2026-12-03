@@ -1,0 +1,50 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <array>
+#include <cstdint>
+
+extern "C" unsigned checked_scalars(uint64_t, uint64_t, uint64_t*);
+extern "C" uint64_t checked_blend(const uint64_t*, uint64_t*, uintptr_t, uintptr_t);
+extern "C" double checked_offset(uint64_t, double);
+extern "C" double checked_dot(const double*, const double*, uintptr_t, uintptr_t);
+
+int main() {
+    alignas(64) std::array<double, 70> a{}, b{};
+    for (unsigned i = 0; i < a.size(); ++i) {
+        a[i] = double(int(i % 9) - 4) / 7;
+        b[i] = double(int(i % 11) - 5) / 13;
+    }
+    for (unsigned count = 0; count <= 65; ++count) {
+        double sum = 0;
+        for (unsigned i = 0; i < count; ++i) sum += a[i + 1] * b[i + 3];
+        if (checked_dot(a.data() + 1, b.data() + 3, count, 2) != sum + sum) return 1;
+        // Exact overlap, both overlap directions, and disjoint guarded paths.
+        for (unsigned dst : {0u, 1u, 2u, 72u}) {
+            std::array<uint64_t, 150> actual{};
+            for (unsigned i = 0; i < actual.size(); ++i) actual[i] = i * UINT64_C(11400714819323198485);
+            auto expected = actual;
+            uint64_t hash = 0;
+            for (unsigned round = 0; round < 2; ++round) {
+                for (unsigned i = 0; i < count; ++i) {
+                    const auto x = expected[i + 1];
+                    auto mixed = ((x & UINT64_C(0x00ff00ff00ff00ff)) << 8) |
+                                 ((x & UINT64_C(0xff00ff00ff00ff00)) >> 8);
+                    mixed += round * UINT64_C(7046029254386353131);
+                    expected[dst + i] = mixed;
+                    hash ^= mixed + i;
+                }
+            }
+            if (checked_blend(actual.data()+1, actual.data()+dst, count, 2) != hash || actual != expected)
+                return 2;
+        }
+        std::array<uint64_t, 8> words{};
+        words.fill(UINT64_MAX);
+        const uint64_t x = UINT64_MAX - count;
+        if (checked_offset(x, 1.25) != ((x & 4) ? 0.75 : 2.0)) return 5;
+        if (checked_scalars(x, uint64_t(count) << 32, words.data())) return 3;
+        if (words[0] != UINT64_MAX - 14 || words[1] != UINT64_C(0x1234567887654321) ||
+            words[3] != UINT64_C(0xffffffff00000000) || words[4] != UINT64_MAX - 2 ||
+            words[6] != UINT64_MAX - 18) return 4;
+    }
+}

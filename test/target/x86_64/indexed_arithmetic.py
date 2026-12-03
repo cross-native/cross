@@ -1,0 +1,54 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+cc, cxx, abi, arch, directory = sys.argv[1:]
+out = Path(directory)
+out.mkdir(parents=True, exist_ok=True)
+fixture = Path(__file__).with_suffix(".x")
+kernels = fixture.parents[3] / "benchmark/x86_64/kernels"
+program = fixture.read_text()
+for unit in ("floating", "memory"):
+    template = (kernels / (unit + ".x.in")).read_text()
+    program += template.replace("@PREFIX@", "fixture_").replace("@ABI@", abi)
+program += """
+[[abi("sysv_abi")]] global f64 checked_dot(in const f64* a, in const f64* b, in uptr n, in uptr r) {
+    return benchmark_dot(a, b, n, r);
+}
+[[abi("sysv_abi")]] global u64 checked_blend(in const u64* a, in u64* b, in uptr n, in uptr r) {
+    return benchmark_blend(a, b, n, r);
+}
+"""
+src = out / "checks.x"
+src.write_text(program)
+flags = [cc, "-target", "x86_64-unknown-linux-gnu", "-mabi=" + abi, "-march=" + arch,
+         "-fno-eval-calls", "-ffp-contract=off"]
+if arch == "x86-64":
+    flags.append("-mno-avx")
+if arch == "x86-64-v4":
+    flags.append("-mprefer-vector-width=512")
+features = Path("/proc/cpuinfo").read_text().split()
+supported = (arch == "x86-64" or "avx2" in features) and (arch != "x86-64-v4" or "avx512f" in features)
+for level in ("-O2", "-O3"):
+    asm = subprocess.check_output([*flags, level, "-S", src, "-o", "-"], text=True)
+    def body(name):
+        return asm.split("\n" + name + ":\n", 1)[1].split("\n.size " + name + ",", 1)[0]
+    dot = body("fixture_dot")
+    if arch == "x86-64":
+        assert not re.search(r"\t(?:v\w+|mulpd\s+[^%][^\n]*\()", dot), dot
+    else:
+        assert re.search(r"\tvmulpd\s+[^\n]*\(", dot), dot
+    assert re.search(r"\tleaq\s+-101\(%\w+,%\w+", body("sum_offset")), body("sum_offset")
+    assert not re.search(r"\tj[a-z]+\s", body("offset_zero")), body("offset_zero")
+    assert re.search(r"\tmov[lq]\s+\$(?:0|-15), [^\n]*\(", body("store_constants")), body("store_constants")
+    obj, exe = out / (level + ".o"), out / level
+    subprocess.run([*flags, level, "-c", src, "-o", obj], check=True)
+    subprocess.run([cxx, "-std=c++17", "-O2", "-ffp-contract=off", fixture.with_suffix(".cpp"), obj, "-o", exe], check=True)
+    if supported:
+        subprocess.run([exe], check=True)
+if not supported:
+    sys.exit(77)

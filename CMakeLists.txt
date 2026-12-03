@@ -16011,6 +16011,18 @@ if(BUILD_TESTING)
                     LABELS "check.runtime;check.codegen;arch.x86_64;backend.native;feature.vector;feature.abi;opt.O2")
             endforeach()
         endforeach()
+        foreach(indexed_abi sysv_abi ms_abi x)
+            foreach(indexed_arch x86-64 x86-64-v3 x86-64-v4)
+                set(indexed_test cross_x86_64_indexed_arithmetic_${indexed_abi}_${indexed_arch})
+                add_test(NAME ${indexed_test}
+                    COMMAND "${Python3_EXECUTABLE}"
+                            "${CMAKE_SOURCE_DIR}/test/target/x86_64/indexed_arithmetic.py"
+                            $<TARGET_FILE:cross_cc> "${CMAKE_CXX_COMPILER}" ${indexed_abi} ${indexed_arch}
+                            "${CMAKE_CURRENT_BINARY_DIR}/${indexed_test}")
+                set_tests_properties(${indexed_test} PROPERTIES SKIP_RETURN_CODE 77
+                    LABELS "check.runtime;check.codegen;arch.x86_64;backend.native")
+            endforeach()
+        endforeach()
         foreach(pair_abi sysv win64 cross)
             foreach(pair_arch x86-64 x86-64-v3)
                 set(pair_test cross_x86_64_register_pairs_${pair_abi}_${pair_arch})
