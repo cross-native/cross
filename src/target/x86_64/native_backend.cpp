@@ -1712,6 +1712,15 @@ public:
             const bool add = value_.opcode == Op::PairAdd;
             wide_form(add ? Op::SimdAddq : Op::SimdSubq, {r(value_.uses[2])}, r(value_.defs[0]), true);
             wide_form(add ? Op::SimdAdcq : Op::SimdSbbq, {r(value_.uses[3])}, r(value_.defs[1]), true);
+        } else if (value_.opcode == Op::PairDivSign) {
+            const auto source = [&](Reg value) -> Operand {
+                if (const auto reg = color(value)) return r(*reg);
+                return slot(value, 64);
+            };
+            const auto sign = source(value_.uses[2]);
+            const auto other = value_.uses.size() == 4
+                ? std::optional{source(value_.uses[3])} : std::nullopt;
+            negate_when_negative(value_.uses[0], value_.uses[1], sign, other);
         } else if (vector_memory() || wide_control()) {
         } else if (value_.opcode == Op::ExtractField) {
             const auto target = value_.defs.front();
@@ -5981,6 +5990,27 @@ private:
         store_halves(target, rax, rdx);
     }
 
+    void negate_when_negative(Reg low, Reg high, Operand sign,
+                              std::optional<Operand> other = std::nullopt) {
+        if (other) {
+            const auto work = gpr("rcx", 64);
+            if (const auto* input = std::get_if<machine::RegisterOperand>(&sign))
+                move(Op::SimdMovq, input->value, work);
+            else form(Op::SimdMovq, {sign}, r(work));
+            wide_form(Op::SimdXorq, {*other}, r(work), true);
+        } else if (std::holds_alternative<machine::RegisterOperand>(sign)) {
+            wide_form(Op::SimdTestq, {sign, sign});
+        } else {
+            wide_form(Op::SimdCmpq, {imm(0), sign});
+        }
+        const auto positive = new_label();
+        branch(Op::FlagsNotSign, positive);
+        wide_form(Op::SimdNegq, {}, r(low), true);
+        wide_form(Op::SimdAdcq, {imm(0)}, r(high), true);
+        wide_form(Op::SimdNegq, {}, r(high), true);
+        place_label(positive);
+    }
+
     void wide_divide(machine::Register left, machine::Register right) {
         const bool paired = value_.opcode == Op::PairUdiv || value_.opcode == Op::PairUrem ||
                             value_.opcode == Op::PairUdivrem;
@@ -5991,7 +6021,6 @@ private:
         const bool remainder = both || !quotient;
         const auto rax = gpr("rax", 64);
         const auto rdx = gpr("rdx", 64);
-        const auto rcx = gpr("rcx", 64);
         const auto ecx = gpr("rcx", 32);
         const auto r8 = gpr("r8", 64);
         const auto r9 = gpr("r9", 64);
@@ -6007,20 +6036,8 @@ private:
             value_.opcode == Opcode::Sdiv || value_.opcode == Opcode::Srem ||
             value_.opcode == Opcode::Sdivrem;
         if (signed_operation) {
-            const auto left_positive = new_label();
-            const auto right_positive = new_label();
-            wide_form(Op::SimdTestq, {r(r9), r(r9)});
-            branch(Op::FlagsNotSign, left_positive);
-            wide_form(Op::SimdNegq, {}, r(r8), true);
-            wide_form(Op::SimdAdcq, {imm(0)}, r(r9), true);
-            wide_form(Op::SimdNegq, {}, r(r9), true);
-            place_label(left_positive);
-            wide_form(Op::SimdTestq, {r(r11), r(r11)});
-            branch(Op::FlagsNotSign, right_positive);
-            wide_form(Op::SimdNegq, {}, r(r10), true);
-            wide_form(Op::SimdAdcq, {imm(0)}, r(r11), true);
-            wide_form(Op::SimdNegq, {}, r(r11), true);
-            place_label(right_positive);
+            negate_when_negative(r8, r9, r(r9));
+            negate_when_negative(r10, r11, r(r11));
         }
         // Each shift consumes one numerator bit and vacates its low bit.
         // Accumulate the quotient there; a remainder needs no quotient bits.
@@ -6089,27 +6106,11 @@ private:
         if (divided) place_label(*divided);
         if (signed_operation) {
             if (quotient) {
-                const auto quotient_positive =
-                    new_label();
-                wide_form(Op::SimdMovq, {slot(left, 64, 8)}, r(rcx));
-                wide_form(Op::SimdXorq, {slot(right, 64, 8)}, r(rcx), true);
-                wide_form(Op::SimdTestq, {r(rcx), r(rcx)});
-                branch(Op::FlagsNotSign, quotient_positive);
-                wide_form(Op::SimdNegq, {}, r(r8), true);
-                wide_form(Op::SimdAdcq, {imm(0)}, r(r9), true);
-                wide_form(Op::SimdNegq, {}, r(r9), true);
-                place_label(quotient_positive);
+                const auto left_sign = slot(left, 64, 8);
+                const auto right_sign = slot(right, 64, 8);
+                negate_when_negative(r8, r9, left_sign, right_sign);
             }
-            if (remainder) {
-                const auto remainder_positive =
-                    new_label();
-                wide_form(Op::SimdCmpq, {imm(0), slot(left, 64, 8)});
-                branch(Op::FlagsNotSign, remainder_positive);
-                wide_form(Op::SimdNegq, {}, r(rax), true);
-                wide_form(Op::SimdAdcq, {imm(0)}, r(rdx), true);
-                wide_form(Op::SimdNegq, {}, r(rdx), true);
-                place_label(remainder_positive);
-            }
+            if (remainder) negate_when_negative(rax, rdx, slot(left, 64, 8));
         }
         if (!paired) {
             if (quotient) store_halves(value_.defs.front(), r8, r9);
@@ -17023,7 +17024,8 @@ private:
         const auto supported = [&](const machine::Instruction& op) {
             if (op.kind != machine::InstructionKind::Target || op.patch) return false;
             if (home_word(op)) return true;
-            if ((op.opcode == Opcode::Udiv || op.opcode == Opcode::Urem || op.opcode == Opcode::Udivrem) &&
+            if ((op.opcode == Opcode::Udiv || op.opcode == Opcode::Urem || op.opcode == Opcode::Udivrem ||
+                 op.opcode == Opcode::Sdiv || op.opcode == Opcode::Srem || op.opcode == Opcode::Sdivrem) &&
                 options_.optimize_for == OptimizationGoal::Speed)
                 return is_wide(op.uses.front());
             if (op.defs.size() != 1) return false;
@@ -17141,17 +17143,21 @@ private:
                     const auto& value = std::get<machine::ImmediateOperand>(op.operands.front());
                     emit(Opcode::Constant, dst[0], {}, value.value);
                     emit(Opcode::Constant, dst[1], {}, value.high);
-                } else if (opcode == Opcode::Udiv || opcode == Opcode::Urem || opcode == Opcode::Udivrem) {
+                } else if (opcode == Opcode::Udiv || opcode == Opcode::Urem || opcode == Opcode::Udivrem ||
+                           opcode == Opcode::Sdiv || opcode == Opcode::Srem || opcode == Opcode::Sdivrem) {
                     const auto left = pair(op.uses[0]);
                     const auto right = pair(op.uses[1]);
                     const auto last = pair(op.defs.back());
-                    op.opcode = opcode == Opcode::Udiv ? Opcode::PairUdiv :
-                                opcode == Opcode::Urem ? Opcode::PairUrem : Opcode::PairUdivrem;
+                    const bool signed_pair = opcode == Opcode::Sdiv || opcode == Opcode::Srem || opcode == Opcode::Sdivrem;
+                    const bool both = opcode == Opcode::Udivrem || opcode == Opcode::Sdivrem;
+                    op.opcode = both ? Opcode::PairUdivrem :
+                        (opcode == Opcode::Urem || opcode == Opcode::Srem) ? Opcode::PairUrem : Opcode::PairUdiv;
                     op.uses = {left[0], left[1], right[0], right[1]};
                     op.defs = {dst[0], dst[1]};
-                    if (opcode == Opcode::Udivrem) op.defs.insert(op.defs.end(), last.begin(), last.end());
+                    if (both) op.defs.insert(op.defs.end(), last.begin(), last.end());
                     op.operands.clear();
                     for (const auto word : op.uses) op.operands.push_back(register_operand(word));
+                    op.operands.push_back(immediate_operand(signed_pair, 0, machine::i8));
                     code.push_back(std::move(op));
                 } else if (opcode == Opcode::WideningMultiply || opcode == Opcode::WideningMultiplySigned) {
                     op.defs = {dst[0], dst[1]};
@@ -17761,11 +17767,36 @@ private:
                 const auto pair_op = operation.opcode;
                 if (pair_op == Opcode::PairUdiv || pair_op == Opcode::PairUrem || pair_op == Opcode::PairUdivrem) {
                     const auto results = operation.defs;
+                    const auto left_sign = operation.uses[1];
+                    const auto right_sign = operation.uses[3];
+                    const bool signed_pair = std::get<machine::ImmediateOperand>(operation.operands.back()).value != 0;
+                    const auto correct = [&](machine::Register low, machine::Register high, machine::Register sign,
+                                             std::optional<machine::Register> other = std::nullopt) {
+                        auto fix = target_instruction(Opcode::PairDivSign, operation.location);
+                        fix.inline_site = operation.inline_site;
+                        fix.debug_state = operation.debug_state;
+                        fix.defs = {low, high};
+                        fix.uses = {low, high, sign};
+                        fix.ties = {{0, 0}, {1, 1}};
+                        fix.clobbers = {flags};
+                        if (other) {
+                            const auto work = fixed_gpr("rcx", machine::i64);
+                            selected.push_back(integer_copy(operation, work, sign, true));
+                            fix.uses.back() = work;
+                            fix.uses.push_back(*other);
+                            fix.clobbers.push_back(work);
+                        }
+                        selected.push_back(std::move(fix));
+                    };
                     const std::array inputs{"r8", "r9", "r10", "r11"};
                     for (unsigned i = 0; i < inputs.size(); ++i) {
                         const auto fixed = fixed_gpr(inputs[i], machine::i64);
                         selected.push_back(integer_copy(operation, fixed, operation.uses[i], true));
                         operation.uses[i] = fixed;
+                    }
+                    if (signed_pair) {
+                        correct(operation.uses[0], operation.uses[1], operation.uses[1]);
+                        correct(operation.uses[2], operation.uses[3], operation.uses[3]);
                     }
                     operation.operands.clear();
                     operation.defs.clear();
@@ -17777,6 +17808,12 @@ private:
                         (used ? operation.defs : operation.clobbers).push_back(fixed);
                     }
                     selected.push_back(operation);
+                    if (signed_pair) {
+                        if (pair_op != Opcode::PairUrem)
+                            correct(operation.defs[0], operation.defs[1], left_sign, right_sign);
+                        if (pair_op != Opcode::PairUdiv)
+                            correct(operation.defs[results.size() - 2], operation.defs.back(), left_sign);
+                    }
                     for (unsigned i = 0; i < results.size(); ++i)
                         selected.push_back(integer_copy(operation, results[i], operation.defs[i], true));
                     continue;

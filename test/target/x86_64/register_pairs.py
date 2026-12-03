@@ -36,7 +36,7 @@ for flags in (["-fno-wide-digit-division"], ["-Os"], ["-Oz"], [f"--model={model}
     assert not re.search(r"^\s*divq\s", compact, re.M)
 if abi == "sysv":
     for name in ("pair_left", "pair_right", "pair_signed", "pair_product", "signed_product", "unsigned_product",
-                 "unsigned_quotient", "unsigned_rest"):
+                 "unsigned_quotient", "unsigned_rest", "signed_quotient", "signed_rest"):
         assert not re.search(r"\(%r(?:sp|bp)\)", body(name)), body(name)
         machine = compiled.stderr.split(f"function {name}\n")[1].split("\nfunction ")[0]
         assert not re.search(r"spill size 16 align \d+ offset .*spill-for", machine), machine
