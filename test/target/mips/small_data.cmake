@@ -183,6 +183,8 @@ expect(no_literal "${text}" "near_pi:\n[^\n]*\n[^\n]*\n(\t[^\n]*\n)*\tdmtc1\t")
 
 # An o32 function that calls a Cross function no longer saves the $gp that
 # the Cross ABI may clobber: the base register is reserved.
+# If the outgoing area moves SP to meet the callee's alignment, a save
+# belongs to the fixed frame reached through FP.
 set(bridge "${OUTPUT}/bridge.x")
 file(WRITE "${bridge}" "global u32 counter;
 [[abi(\"x\")]] global u32 cross_callee(u32 x);
@@ -205,9 +207,9 @@ foreach(mode base sdata)
     endif()
     file(READ "${OUTPUT}/bridge-${mode}.s" text)
     if(mode STREQUAL "base")
-        expect(bridge-base "${text}" "\t(sd|sw)\t[$]gp,[0-9]+[(][$]sp[)]\n")
+        expect(bridge-base "${text}" "\t(sd|sw)\t[$]gp,[0-9]+[(][$][fs]p[)]\n")
     else()
-        reject(bridge-sdata "${text}" "[$]gp,[0-9]+[(][$]sp[)]")
+        reject(bridge-sdata "${text}" "[$]gp,[0-9]+[(][$][fs]p[)]")
     endif()
 endforeach()
 
