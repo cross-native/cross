@@ -53,7 +53,7 @@ struct Pack {
     Register result;
 };
 
-unsigned immediate(const Instruction& insn, unsigned index) {
+unsigned immediate(const Instruction& insn, std::size_t index) {
     return static_cast<unsigned>(std::get<machine::ImmediateOperand>(insn.operands[index]).value);
 }
 
@@ -65,15 +65,22 @@ bool fold_pair_construction(machine::Function& fn) {
     for (const auto& block : fn.blocks)
         for (const auto& i : block.instructions) candidate |= i.opcode == Opcode::VectorInsertLane;
     if (!candidate) return false;
-    std::vector<bool> upper(fn.virtual_registers.size());
+    // Bits 0 and 1 name 32-bit lanes 2 and 3 of a Q register.
+    std::vector<unsigned> upper(fn.virtual_registers.size());
     std::vector<unsigned> uses(upper.size()), defs(upper.size());
-    std::vector<std::vector<unsigned>> dependencies(upper.size());
+    struct Dependency { unsigned source, mask; bool wide; };
+    std::vector<std::vector<Dependency>> dependencies(upper.size());
     std::vector<unsigned> pending;
-    const auto require = [&](Register r) {
-        if (is_virtual(r) && r.mode.bits > 64 && !upper[r.id]) {
-            upper[r.id] = true;
-            pending.push_back(r.id);
+    const auto require = [&](unsigned id, unsigned mask) {
+        if (mask & ~upper[id]) {
+            upper[id] |= mask;
+            pending.push_back(id);
         }
+    };
+    const auto upper_mask = [](unsigned lane, unsigned bits) {
+        const auto first = lane * bits, end = first + bits;
+        return static_cast<unsigned>(first < 96 && end > 64) |
+               (static_cast<unsigned>(first < 128 && end > 96) << 1);
     };
     for (const auto& block : fn.blocks) {
         for (const auto& i : block.instructions) {
@@ -89,33 +96,43 @@ bool fold_pair_construction(machine::Function& fn) {
                 switch (decode_opcode(i.opcode)) {
                 case Opcode::VectorFmulElement:
                     if (k == 1) {
-                        if (immediate(i, 2) * (immediate(i, 3) >= 6 ? 64U : 32U) >= 64) require(r);
+                        require(r.id, upper_mask(immediate(i, 2), immediate(i, 3) >= 6 ? 64U : 32U));
                         continue;
                     }
                     [[fallthrough]];
                 case Opcode::VectorFadd: case Opcode::VectorFsub: case Opcode::VectorFmul: case Opcode::VectorFdiv:
                     if (i.defs.size() == 1 && is_virtual(i.defs[0])) {
-                        dependencies[i.defs[0].id].push_back(r.id);
+                        dependencies[i.defs[0].id].push_back({r.id, 3, immediate(i, i.operands.size() - 1) >= 6});
                         continue;
                     }
                     break;
                 case Opcode::VectorExtractLane: case Opcode::VectorExtract:
-                    if (immediate(i, 1) * immediate(i, 2) < 64) continue;
-                    break;
+                    require(r.id, upper_mask(immediate(i, 1), immediate(i, 2)));
+                    continue;
+                case Opcode::VectorInsertLane: {
+                    const auto bits = immediate(i, 4);
+                    if (k == 1) {
+                        require(r.id, upper_mask(immediate(i, 3), bits));
+                        continue;
+                    }
+                    if (!is_virtual(i.defs.front())) break;
+                    const auto overwritten = bits >= 32 ? upper_mask(immediate(i, 2), bits) : 0U;
+                    dependencies[i.defs[0].id].push_back({r.id, 3U & ~overwritten, false});
+                    continue;
+                }
                 case Opcode::Store32: case Opcode::Store64: if (k == 0) continue; break;
                 case Opcode::Fadd: case Opcode::Fsub: case Opcode::Fmul: case Opcode::Fdiv: continue;
                 default: break;
                 }
-                require(r);
+                require(r.id, 3);
             }
         }
     }
     while (!pending.empty()) {
         const auto id = pending.back();
         pending.pop_back();
-        for (auto source : dependencies[id]) {
-            if (!upper[source]) { upper[source] = true; pending.push_back(source); }
-        }
+        for (auto dep : dependencies[id])
+            require(dep.source, dep.mask & (dep.wide ? 3U : upper[id]));
     }
     bool changed = false;
     for (auto& block : fn.blocks) {
@@ -338,8 +355,54 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
         return !strict && uses[first.uses.front().id] == p.members.size() &&
                std::get<machine::ImmediateOperand>(first.operands[1]).value == 0;
     };
+    // A pack used only by other packs has no externally visible lane
+    // order. Put it in the order that needs the fewest input and consumer
+    // rotations. Keep the order of the two floating operands in every lane.
+    std::vector<unsigned> orientation(packs.size());
+    std::vector<std::vector<unsigned>> consumers(packs.size());
+    std::map<unsigned, unsigned> internal;
+    for (unsigned id = 0; id < packs.size(); ++id) {
+        const auto& p = packs[id];
+        if (p.op == Opcode::None) continue;
+        consumers[p.left].push_back(id);
+        if (p.left != p.right) consumers[p.right].push_back(id);
+        for (auto at : p.members)
+            for (auto r : code[at].uses) ++internal[r.id];
+    }
+    const auto shifts = [&](unsigned id) {
+        const auto& p = packs[id];
+        const auto n = static_cast<unsigned>(p.members.size());
+        return std::pair{(n + orientation[id] - orientation[p.left]) % n,
+                         (n + orientation[id] + p.rotation - orientation[p.right]) % n};
+    };
+    const auto rotations = [&](unsigned id) {
+        const auto [left, right] = shifts(id);
+        return (left != 0) + (right != 0 && (packs[id].left != packs[id].right || left != right));
+    };
+    for (auto id = static_cast<unsigned>(packs.size()); id-- != 0;) {
+        const auto& p = packs[id];
+        if (p.op == Opcode::None || consumers[id].empty() ||
+            !std::ranges::all_of(p.members, [&](unsigned at) {
+                const auto r = code[at].defs.front().id;
+                return internal[r] == uses[r];
+            })) continue;
+        const auto cost = [&] {
+            int total = rotations(id);
+            for (auto use : consumers[id]) total += rotations(use);
+            return total;
+        };
+        auto minimum = cost();
+        unsigned best = 0;
+        for (unsigned start = 1; start < p.members.size(); ++start) {
+            orientation[id] = start;
+            const auto price = cost();
+            if (price < minimum) { minimum = price; best = start; }
+        }
+        orientation[id] = best;
+    }
     int saving = 0;
-    for (auto& pack : packs) {
+    for (unsigned id = 0; id < packs.size(); ++id) {
+        auto& pack = packs[id];
         const auto n = static_cast<int>(pack.members.size());
         if (pack.op == Opcode::None && !pack.needed) {
             // One Q feeds four element multiplies instead of two LDPs.
@@ -350,10 +413,10 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
         }
         if (!pack.needed) continue;
         saving += pack.op == Opcode::None ? (n + 1) / 2 - (n == 3 ? (post_index(pack) ? 2 : 3) : 1) :
-            n - 1 - (pack.rotation ? (n == 3 ? 2 : 1) : 0);
+            n - 1 - rotations(id) * (n == 3 ? 2 : 1);
         for (unsigned j = 0; j < pack.members.size(); ++j) {
-            const auto id = code[pack.members[j]].defs[0].id;
-            if (folded[id] < uses[id] && j != 0) --saving;
+            const auto reg = code[pack.members[j]].defs[0].id;
+            if (folded[reg] < uses[reg] && j != 0) --saving;
         }
     }
     for (auto at = begin; at < end; ++at) {
@@ -365,7 +428,8 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
 
     std::vector<Code> before(end - begin);
     std::vector<bool> removed(end - begin);
-    for (auto& pack : packs) {
+    for (unsigned id = 0; id < packs.size(); ++id) {
+        auto& pack = packs[id];
         if (!pack.needed) continue;
         const auto n = static_cast<unsigned>(pack.members.size());
         const auto width = n * pack.bits > 64 ? 128U : 64U;
@@ -411,19 +475,23 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
             }
         } else {
             const auto a = packs[pack.left].result, b = packs[pack.right].result;
-            auto right = b;
-            if (pack.rotation) {
-                right = temporary(fn, width);
+            const auto rotate = [&](Register input, unsigned lanes) {
+                if (!lanes) return input;
+                const auto result = temporary(fn, width);
                 // With three active elements one wrapped lane needs INS.
-                const auto offset = n == 3 && pack.rotation == 2 ? 3 : pack.rotation;
-                const auto shifted = n == 3 ? temporary(fn, width) : right;
-                emit(Opcode::VectorExt, shifted, {b, b}, {offset * pack.bits / 8, width == 128 ? 1U : 0U});
+                const auto offset = n == 3 && lanes == 2 ? 3 : lanes;
+                const auto shifted = n == 3 ? temporary(fn, width) : result;
+                emit(Opcode::VectorExt, shifted, {input, input}, {offset * pack.bits / 8, width == 128 ? 1U : 0U});
                 if (n == 3) {
-                    const bool one = pack.rotation == 1;
-                    emit(Opcode::VectorInsertLane, right, {shifted, b}, {one ? 2U : 0U, one ? 0U : 2U, 32});
+                    const bool one = lanes == 1;
+                    emit(Opcode::VectorInsertLane, result, {shifted, input}, {one ? 2U : 0U, one ? 0U : 2U, 32});
                 }
-            }
-            emit(pack.op, pack.result, {a, right}, {shape});
+                return result;
+            };
+            const auto [ls, rs] = shifts(id);
+            const auto left = rotate(a, ls);
+            const auto right = a == b && ls == rs ? left : rotate(b, rs);
+            emit(pack.op, pack.result, {left, right}, {shape});
         }
         for (unsigned j = 0; j < n; ++j) {
             const auto at = pack.members[j];

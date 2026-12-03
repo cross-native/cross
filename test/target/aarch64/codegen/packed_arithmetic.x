@@ -111,6 +111,7 @@ typedef f32 f32x4 [[vector_size(16)]];
 [[noinline]] static f32x4 visible_high(in f32 x, in f32 y) {
     f32x4 v = (f32x4)x;
     v[1] = y;
+    v[2] = y + y;
     return v;
 }
 
@@ -179,7 +180,7 @@ global i32 test_main() {
         r4[0] != 30.0f32 || r4[1] != 70.0f32) return 15;
     f32x4 v = visible_high(-0.0f32, 4.0f32);
     w.f = v[3];
-    if (w.u != 0x80000000u32 || v[1] != 4.0f32) return 16;
+    if (w.u != 0x80000000u32 || v[1] != 4.0f32 || v[2] != 8.0f32) return 16;
     const f32x2 rows = separate_rows(data, data + 1);
     if (rows[0] != 30.0f32 || rows[1] != 40.0f32) return 17;
     return 0;

@@ -30215,24 +30215,26 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
         const auto* loop = scalar_lane && inner && options.move_loop_invariants &&
                 forest.loops()[*inner].preheader ? &forest.loops()[*inner] : nullptr;
         const auto original_values = block.values;
-        for (auto cursor = original_values.rbegin();
-             cursor != original_values.rend(); ++cursor) {
+        // A partial tree can claim a wider common subtree before its other
+        // consumers are visited. In loops with cheap lane extraction, try
+        // the groups that fill more than half a register first.
+        const auto try_root = [&](auto cursor, bool wide) {
             const auto root = *cursor;
             if (claimed.contains(root.value) ||
                 !slp_operation(function.values[root.value], hir_module)) {
-                continue;
+                return;
             }
             const auto element_bits =
                 type_bits(hir_module, function.values[root.value].type);
             if (element_bits == 0 || element_bits > lane_bits ||
                 vector_bits % element_bits != 0) {
-                continue;
+                return;
             }
             const auto lanes = vector_bits / element_bits;
-            if (lanes < 2 || lanes > 8) continue;
+            if (lanes < 2 || lanes > 8) return;
             const auto shape = slp_shape(
                 function, hir_module, definitions, block.id, root, claimed);
-            if (shape == "L") continue;
+            if (shape == "L") return;
 
             std::vector<ValueId> roots{root};
             for (auto candidate = cursor + 1;
@@ -30257,7 +30259,7 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
             // A partial group fills the remaining lanes with copies of the
             // first lane's operands; its packed operations still replace
             // as many scalar ones as it has roots.
-            if (roots.size() < 2) continue;
+            if (roots.size() < 2 || (wide && roots.size() * 2 <= lanes)) return;
             std::reverse(roots.begin(), roots.end());
 
             SlpCost cost;
@@ -30273,15 +30275,21 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
                     return traps_where_speculated(function.values[id], function, hir_module,
                                                   options.floating_environment);
                 }))) {
-                continue;
+                return;
             }
             if (!vectorize_slp_group(function, hir_module, block.id, tree,
                                      lanes, claimed)) {
-                continue;
+                return;
             }
             claimed.insert(nodes.begin(), nodes.end());
             changed = true;
+        };
+        if (loop) {
+            for (auto cursor = original_values.rbegin(); cursor != original_values.rend(); ++cursor)
+                try_root(cursor, true);
         }
+        for (auto cursor = original_values.rbegin(); cursor != original_values.rend(); ++cursor)
+            try_root(cursor, false);
     }
     return changed;
 }
