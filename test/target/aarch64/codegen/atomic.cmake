@@ -39,16 +39,9 @@ endif()
 if(NOT assembly MATCHES "dmb ishld" OR NOT assembly MATCHES "dmb ish\n")
     message(FATAL_ERROR "missing acquire or full memory barrier")
 endif()
-# No allocator traffic may appear between each exclusive load and store.
-# Check linearly to avoid matching across multiple retry regions.
-string(REPLACE "\n" ";" lines "${assembly}")
-set(exclusive FALSE)
-foreach(line IN LISTS lines)
-    if(line MATCHES "^[\t]ld(axr|xr)")
-        set(exclusive TRUE)
-    elseif(line MATCHES "^[\t]st(lxr|xr)")
-        set(exclusive FALSE)
-    elseif(exclusive AND line MATCHES "^[\t](ldr|str|ldur|stur)")
-        message(FATAL_ERROR "memory traffic in exclusive region: ${line}")
-    endif()
-endforeach()
+# The compare failure can clear the reservation before the store-exclusive
+# block is printed. Check both paths of the exclusive sequence.
+find_program(PYTHON NAMES python3 python REQUIRED)
+run_checked(exclusive_regions "${PYTHON}" -B
+            "${CMAKE_CURRENT_LIST_DIR}/../../../support/assembly_flow_checks.py"
+            "${OUTPUT}/program.s")

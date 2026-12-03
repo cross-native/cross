@@ -54,12 +54,15 @@ foreach(unit control game)
                    "${OUTPUT}-${unit}.x" @ONLY)
 endforeach()
 
-# The inner guarded update must not execute on both earlier exits.
+# Follow the selector guard even when the XOR block appears before it.
 compile_body("${OUTPUT}-control.x" pressure_classify4 guards -O3 -march=x86-64-v3 -mabi=sysv_abi)
-string(FIND "${guards}" "andl\t$3" guard)
-string(FIND "${guards}" "xorq\t" update)
-if(guard LESS 0 OR update LESS guard)
-    message(FATAL_ERROR "the guarded XOR moved above both predicates\n${guards}")
+find_program(PYTHON NAMES python3 python REQUIRED)
+execute_process(COMMAND "${PYTHON}" -B
+                "${CMAKE_CURRENT_LIST_DIR}/../../support/assembly_flow_checks.py"
+                "${OUTPUT}-guards.s" pressure_classify4
+    RESULT_VARIABLE status ERROR_VARIABLE error)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "${error}\n${guards}")
 endif()
 
 # A copy before the branch already initialized the in-place negation.
