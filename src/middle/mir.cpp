@@ -19751,6 +19751,21 @@ public:
         return banks_[bank].loop_load_interlock;
     }
 
+    // SIMD colors usable without saving any part of a register on entry.
+    [[nodiscard]] unsigned volatile_vector_capacity() const {
+        const auto* abi = find_abi(target_, module_.function(function_.source).abi);
+        if (!abi) return 0;
+        auto available = clobbered(*abi);
+        for (const auto& name : abi->call_preserved_views) {
+            if (const auto* reg = find_register(target_, name)) available.erase(reg->storage);
+        }
+        const auto count = static_cast<unsigned>(std::count_if(
+            storage_[1].begin(), storage_[1].end(),
+            [&](std::string_view storage) { return available.contains(storage); }));
+        const auto scratch = banks_[1].scratch_registers;
+        return count > scratch ? count - scratch : 0U;
+    }
+
     // The colors of each bank, integer and floating, less its scratch
     // colors; across calls of the ABIs `calls` (an unknown one is null),
     // only those that each of them preserves, less its call scratch colors.
@@ -28778,7 +28793,9 @@ bool vectorize_reduction_loop(
         // by two, cutting the length of the loop-carried dependency in half.
         if (interleave >= 2 && options.optimize_for == OptimizationGoal::Speed &&
             subtarget.target().architecture == "x86-64" && subtarget.has_feature("avx2") &&
-            vector_bits >= 256 && packed_length <= 4) {
+            vector_bits >= 256 && packed_length <= 4 &&
+            // Both strides and both indices can be live together.
+            RegisterBudget(function, hir_module, subtarget, options).volatile_vector_capacity() >= 4) {
             const auto stride = add_integer_constant(index_type, lanes * 2U);
             index_lane_step_splat.operands = {stride};
             pair_step = append_value(preheader_values, std::move(index_lane_step_splat));

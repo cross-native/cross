@@ -112,7 +112,11 @@ for level in ("-O2", "-O3"):
             literal = re.search(r"^" + re.escape(label) + r":\n\s*\.quad (\d+)$", asm, re.M)
             if literal:
                 sources[int(literal[1])] = set(re.findall(r"\tvpaddq\s+" + reg + r", (%\w+),", blend))
-        assert sources.get(lanes, set()) & sources.get(2 * lanes, set()), blend
+        if abi == "ms_abi":
+            # The second stride would need another nonvolatile SIMD register.
+            assert sources.get(lanes) and 2 * lanes not in sources, blend
+        else:
+            assert sources.get(lanes, set()) & sources.get(2 * lanes, set()), blend
     dot = body("fixture_dot")
     if arch == "x86-64":
         assert not re.search(r"\t(?:v\w+|mulpd\s+[^%][^\n]*\()", dot), dot
