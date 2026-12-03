@@ -542,6 +542,7 @@ A `rule` block places values:
 | `merge_full_chunk_banks` | list of texts | empty | no |
 | `padding_bank` | text | none | no |
 | `require_natural_alignment` | boolean | `false` | no |
+| `require_result_bank_capacity` | boolean | `false` | no |
 | `uniform_members` | boolean | `false` | no |
 | `max_members` | integer | no limit | no |
 
@@ -549,8 +550,8 @@ Rules are tried in order. The first rule whose filters all match and whose
 action can carry the value places it. An action that cannot carry a value,
 such as a `"direct"` rule whose registers are narrower than the value or a
 `"flatten"` rule that meets a field it cannot place, leaves the value to the
-next rule. Running out of registers does not select another rule;
-`register_failure` decides what happens.
+next rule. If registers run out during placement, `register_failure`
+decides what happens.
 
 The filters are:
 
@@ -653,6 +654,13 @@ the whole value on the stack as `"stack"` does and moves each cursor that
 the value would have used past the last register of its banks, so no later
 value takes a register of them, as AAPCS64 does, and `"error"` rejects the
 function's signature. A `"flatten"` value counts as one value.
+
+A result's `"flatten"` rule can set `require_result_bank_capacity = true`.
+After flattening and merging, the rule applies only if every piece fits
+when placed from the start of its bank's result cursor. A later rule can
+then pass a result whose pieces exceed the banks' capacity through a hidden
+pointer. The ordinary `register_failure` policy still governs placement
+when other results have already used part of a bank.
 
 `cursor_alignment` aligns the position of every cursor that the rule uses
 before the value is placed: to a power of two of positions, or, with

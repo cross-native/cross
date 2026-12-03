@@ -15204,16 +15204,27 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;endian.${endian};${register_record_labels}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
         if(endian STREQUAL "big")
-            set(x64_endian b)
+            set(mips_endian b)
         else()
-            set(x64_endian l)
+            set(mips_endian l)
         endif()
+        add_test(NAME cross_register_record_models_x32_${endian}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${register_record_dir}/record_piece_models.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/record-models-x32-${endian}
+                    -DMIPS_CPUS=mips32r2 -DMIPS_ENDIANS=${mips_endian} -DMIPS_SINGLE_CASE=ON
+                    -DQEMU_CPU=MIPS64R2-generic -DCC_FLAGS=-mabi=x32 -DEXPECTED=P
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_register_record_models_x32_${endian} PROPERTIES
+            LABELS "check.runtime;arch.mips;isa.mips32r2;profile.x32;endian.${endian};${register_record_labels}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
         add_test(NAME cross_register_record_models_x64_${endian}
             COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
                     -DSOURCE=${register_record_dir}/record_piece_models.x
                     -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
                     -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/record-models-x64-${endian}
-                    -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=${x64_endian} -DMIPS_SINGLE_CASE=ON -DQEMU_CPU=R4000
+                    -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=${mips_endian} -DMIPS_SINGLE_CASE=ON -DQEMU_CPU=R4000
                     -DCC_FLAGS=-mabi=x64 -DEXPECTED=P
                     -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
         set_tests_properties(cross_register_record_models_x64_${endian} PROPERTIES

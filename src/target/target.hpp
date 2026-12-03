@@ -230,6 +230,7 @@ struct AbiRule {
     std::vector<std::string> member_banks;
     AbiMemberScope members{AbiMemberScope::Any};
     bool require_natural_alignment{};
+    bool require_result_bank_capacity{};
     // A flatten rule applies only when its members, those at one offset
     // counting once, share one kind and width and fill the value; it places
     // at most max_members of them.

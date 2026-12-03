@@ -137,6 +137,7 @@ abi "x32" {
         unit_bits = 32;
         merge_banks = ["integer", "floating"];
         require_natural_alignment = true;
+        require_result_bank_capacity = true;
     }
 
     rule "aggregate-result-memory" {

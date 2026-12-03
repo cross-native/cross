@@ -589,6 +589,10 @@ to `-O1`, and widths without a suitable divider use a restoring loop. Leading-ze
 inline bit operations elsewhere. A conversion from `f32` or `f64` uses only
 integer instructions, so it works on MIPS I too.
 
+Under `x32`, a naturally aligned record of up to 32 bytes can return in
+registers when its pieces fit the integer and floating-point result banks.
+Other records return through a hidden pointer.
+
 `n64` passes a structure or union of any size as GCC does: in the remaining
 argument registers and then on the stack, a 64-bit chunk of a named
 structure that holds an `f64` member in the floating-point register of its

@@ -2042,7 +2042,7 @@ private:
                      "forbids_features", "merge_banks", "merge_full_chunk_banks",
                      "member_banks",
                      "members", "padding_bank",
-                     "require_natural_alignment", "uniform_members",
+                     "require_natural_alignment", "require_result_bank_capacity", "uniform_members",
                      "max_members", "copy", "variadic_functions"})) {
                 return std::nullopt;
             }
@@ -2178,6 +2178,10 @@ private:
             if (const auto value = bool_property(
                     block.properties, "require_natural_alignment")) {
                 rule.require_natural_alignment = *value;
+            }
+            if (const auto value = bool_property(
+                    block.properties, "require_result_bank_capacity")) {
+                rule.require_result_bank_capacity = *value;
             }
             if (const auto value = bool_property(
                     block.properties, "uniform_members")) {
@@ -2870,6 +2874,11 @@ private:
                 fail(rule_line,
                      rule_model +
                          " uses flatten-only merge/alignment properties");
+                return false;
+            }
+            if (rule.require_result_bank_capacity &&
+                (rule.action != AbiRuleAction::Flatten || !rule.results)) {
+                fail(rule_line, rule_model + " uses require_result_bank_capacity without flattening results");
                 return false;
             }
             if ((rule.uniform_members || rule.max_members != ~0U) &&

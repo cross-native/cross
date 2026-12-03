@@ -389,6 +389,22 @@ bool validate_shipped_abis() {
         !register_is(mips_cross_result, 1, "v1")) {
         return false;
     }
+    const auto x32_quad = classify_signature(
+        *mips_x32, std::array{i64}, std::array{aggregate(256, {i64, i64, i64, i64})},
+        mips1_cross_features);
+    const auto x32_mixed = classify_return(
+        *mips_x32, aggregate(192, {i64, i64, f64}), mips1_cross_features);
+    if (!x32_quad || !x32_quad.layout.results[0].indirect ||
+        !register_is(x32_quad.layout.results[0], 0, "a0") ||
+        !register_is(x32_quad.layout.call.arguments[0], 0, "a1") ||
+        !register_is(x32_quad.layout.call.arguments[0], 1, "a2") ||
+        !x32_mixed || x32_mixed.indirect || x32_mixed.pieces.size() != 6 ||
+        !register_is(x32_mixed, 3, "a1") ||
+        !register_is(x32_mixed, 4, "f0") ||
+        !register_is(x32_mixed, 5, "f2")) {
+        std::cerr << "x32 record result bank capacity mismatch\n";
+        return false;
+    }
     // The preserved s0-s7 follow every volatile argument register.
     std::array<AbiValue, 15> mips_cross_words;
     mips_cross_words.fill(o32_i32);

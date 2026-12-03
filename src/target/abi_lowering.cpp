@@ -521,6 +521,15 @@ std::optional<LoweredValue> lower_value(const AbiEntry& abi,
                 result.pieces = std::move(merged);
             }
         }
+        if (depth == 0 && use == RuleUse::Result && rule->require_result_bank_capacity) {
+            // Test the result's shape against empty banks. Placement may
+            // still fail later if other results have used the shared cursor.
+            std::unordered_map<std::string_view, std::size_t> cursors;
+            for (const auto& piece : result.pieces) {
+                if (cursors[piece.bank->cursor]++ >= piece.bank->results.size())
+                    return std::nullopt;
+            }
+        }
         if (result.pieces.empty()) result.ignored = true;
         break;
     }
