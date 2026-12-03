@@ -32,7 +32,7 @@ foreach(name join_fields packed_arithmetic record_frame)
     if(name STREQUAL join_fields AND
        (NOT assembly MATCHES "\tbfi w[0-9]+, w[0-9]+, #13, #10" OR
         NOT assembly MATCHES "\tubfx w[0-9]+, w[0-9]+, #11, #8" OR
-        NOT assembly MATCHES "\tmsub w"))
+        NOT assembly MATCHES "\tmsub w" OR NOT assembly MATCHES "\tmadd w"))
         message(FATAL_ERROR "missing selected field or remainder in ${name}")
     elseif(name STREQUAL packed_arithmetic AND
            (NOT assembly MATCHES "\tfdiv v" OR NOT assembly MATCHES "\tfmul v" OR

@@ -16410,6 +16410,21 @@ bool reduce_constant_multiplications(ManagedFunction& function,
     for (auto& block : function.blocks) {
         std::vector<ValueId> rewritten;
         rewritten.reserve(block.values.size());
+        // For size, require two products in this block to share setup.
+        // A constant used by just one switch arm can otherwise require a
+        // new live register and save/restore for a single fused word.
+        std::map<std::pair<unsigned, std::uint64_t>, unsigned> factors;
+        if (!speed && subtarget.target().cost_model.multiply_add) {
+            for (const auto id : block.values) {
+                const auto& value = function.values[id.value];
+                if (value.kind != ValueKind::Binary || value.binary != BinaryOperation::Multiply) continue;
+                for (const auto op : value.operands) {
+                    const auto& literal = function.values[op.value];
+                    if (literal.kind == ValueKind::ConstantInteger && literal.integer_high == 0)
+                        ++factors[{type_bits(hir_module, value.type), literal.integer}];
+                }
+            }
+        }
         const auto append = [&](ManagedValue value) {
             value.id = {
                 static_cast<std::uint32_t>(function.values.size())};
@@ -16486,19 +16501,25 @@ bool reduce_constant_multiplications(ManagedFunction& function,
                 subtarget, options, bits,
                 !unsigned_integer_type(hir_module, source.type), multiplier,
                 speed && carried.contains(id.value));
-            // A loop can reuse the multiplier in a register. One MSUB
-            // replaces the product and its sole subtracting consumer.
-            const auto fused = subtarget.target().cost_model.multiply_subtract;
+            // A loop can reuse the multiplier in a register. MADD or MSUB
+            // replaces the product and its only consuming addition/subtraction.
             const auto& users = uses.uses(id);
-            if (expansion && speed && options.machine_combine && fused &&
+            std::optional<InstructionCostId> fused;
+            if (users.size() == 1 && users.front().user && users.front().block == block.id &&
+                users.front().kind == UseKind::Operand) {
+                const auto& user = function.values[users.front().user->value];
+                if (user.kind == ValueKind::Binary && user.binary == BinaryOperation::Add)
+                    fused = subtarget.target().cost_model.multiply_add;
+                if (user.kind == ValueKind::Binary && user.binary == BinaryOperation::Subtract && users.front().index == 1)
+                    fused = subtarget.target().cost_model.multiply_subtract;
+            }
+            const bool compact = !speed && fused && fused == subtarget.target().cost_model.multiply_add &&
+                factors[{bits, multiplier}] >= 2 &&
+                subtarget.integer_constant_materialization_cost({bits, multiplier, 0, false}) == 1;
+            if (expansion && (speed || compact) && options.machine_combine && fused &&
                 subtarget.has_instruction(*fused) && (bits == 32 || bits == 64) &&
                 expansion->digits.size() >= 2 &&
                 subtarget.instruction_cost(*fused).issue < expansion->digits.size() + 1 &&
-                users.size() == 1 &&
-                users.front().user && users.front().block == block.id &&
-                users.front().kind == UseKind::Operand && users.front().index == 1 &&
-                function.values[users.front().user->value].kind == ValueKind::Binary &&
-                function.values[users.front().user->value].binary == BinaryOperation::Subtract &&
                 std::any_of(loops.begin(), loops.end(), [&](const CanonicalLoop& loop) {
                     return loop.blocks.contains(block.id.value);
                 })) {
@@ -28382,6 +28403,16 @@ bool vectorize_reduction_loop(
                    : !pattern.stores.empty() || packed_length > 4
                        ? memory_interleave : 4U)
         : ordered_groups;
+    // A second independent select chain amortizes loop control and
+    // lets two vector loads share their instruction. Respect the profile's
+    // interleave budget and keep size and ordered reductions unchanged.
+    if (!ordered && conditional_depth >= 2 && pattern.load_bases.size() == 1 &&
+        options.optimize_for == OptimizationGoal::Speed && options.vector_interleave >= 2) {
+        const auto bytes = vector_bits / 8;
+        const auto one = subtarget.memory_access_instructions(options, {bytes, element_bits / 8, false, true});
+        const auto pair = subtarget.memory_access_instructions(options, {bytes, element_bits / 8, false, true, false, 2});
+        if (pair && pair < 2 * one) interleave = 2;
+    }
     // Do not interleave more streams than one iteration can reach.
     while (interleave > 1U && trip_limit < UInt128{lanes * interleave}) {
         interleave /= 2U;

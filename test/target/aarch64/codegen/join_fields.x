@@ -28,6 +28,11 @@ static i16 limit_value(in i32 x) {
     return (u32)(u16)((i32)x % d);
 }
 
+[[noinline]] global u32 polynomial(in const u32 *v, in u32 n, in u32 seed) {
+    for (u32 i = 0; i < n; ++i) seed = seed * 31u32 + v[i];
+    return seed;
+}
+
 global i32 test_main() {
     const i32 x[7] = {-65539, -1024, -1023, 0, 1023, 1024, 65539};
     const i16 y[7] = {-1023, -1023, -1023, 0, 1023, 1023, 1023};
@@ -44,5 +49,7 @@ global i32 test_main() {
     }
     if (narrow_remainder(65535, -257) != 0u32 || narrow_remainder(65534, 257) != 256u32)
         return 4;
+    const u32 terms[3] = {7u32, 0xffffffffu32, 19u32};
+    if (polynomial(terms, 3u32, 0xffffffffu32) != 0xffffa5dcu32) return 6;
     return 0;
 }

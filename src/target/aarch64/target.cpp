@@ -233,6 +233,7 @@ TargetInfo make_target() {
     result.cost_model.integer_register_bits = &aarch64::integer_register_bits;
     result.cost_model.select = &aarch64::select_instructions;
     result.cost_model.conditional_branch = aarch64::Instruction::BEq;
+    result.cost_model.multiply_add = aarch64::Instruction::Madd;
     result.cost_model.multiply_subtract = aarch64::Instruction::Msub;
     result.cost_model.vector_operation = &aarch64::vector_operation_instructions;
     result.cost_model.memory_access = &aarch64::memory_access_instructions;

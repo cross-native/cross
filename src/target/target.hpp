@@ -921,6 +921,7 @@ struct TargetCostModel {
     bool scalar_select_mask{};
     // Cost of transferring control on a computed condition.
     std::optional<InstructionCostId> conditional_branch{};
+    std::optional<InstructionCostId> multiply_add{};
     std::optional<InstructionCostId> multiply_subtract{};
 };
 
