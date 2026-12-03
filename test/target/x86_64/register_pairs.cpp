@@ -15,8 +15,9 @@ int main() {
             const U y = (U(low) << 64) | high;
             for (uint32_t count : {0U, 1U, 31U, 63U, 64U, 65U, 96U, 127U, 128U, 193U}) {
                 const unsigned k = count & 127U;
-                const std::array<U, 5> expected{x << k, x >> k, U(__int128(x) >> k), x + y, x - y};
-                std::array<uint64_t, 12> actual{};
+                const std::array<U, 8> expected{x << k, x >> k, U(__int128(x) >> k), x + y, x - y,
+                    x * y, U(__int128(int64_t(low)) * int64_t(high)), U(low) * high};
+                std::array<uint64_t, 18> actual{};
                 pair_results(low, high, count, actual.data());
                 for (unsigned i = 0; i < expected.size(); ++i) {
                     if (actual[2*i] != uint64_t(expected[i]) || actual[2*i+1] != uint64_t(expected[i] >> 64)) {
@@ -25,8 +26,8 @@ int main() {
                         return 1;
                     }
                 }
-                if (actual[10] != uint32_t(int64_t(high) >> 19) ||
-                    actual[11] != uint32_t(int64_t(high) >> 48)) return 2;
+                if (actual[16] != uint32_t(int64_t(high) >> 19) ||
+                    actual[17] != uint32_t(int64_t(high) >> 48)) return 2;
             }
         }
     }

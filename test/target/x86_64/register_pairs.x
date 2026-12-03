@@ -22,6 +22,15 @@
     if (add) return x + y;
     return x - y;
 }
+[[abi(PAIR_ABI), noinline]] global u128 pair_product(in u128 x, in u128 y) {
+    return x * y;
+}
+[[abi(PAIR_ABI), noinline]] global i128 signed_product(in i64 x, in i64 y) {
+    return (i128)x * (i128)y;
+}
+[[abi(PAIR_ABI), noinline]] global u128 unsigned_product(in u64 x, in u64 y) {
+    return (u128)x * (u128)y;
+}
 [[abi(PAIR_ABI), noinline]] global u32 field(in i64 x) {
     return (u32)(x >> 19);
 }
@@ -47,6 +56,15 @@ global void pair_results(in u64 low, in u64 high, in u32 count, in u64* output) 
     output[7] = (u64)(add >> 64);
     output[8] = (u64)sub;
     output[9] = (u64)(sub >> 64);
-    output[10] = (u64)field((i64)high);
-    output[11] = (u64)filled_field((i64)high);
+    const u128 product = pair_product(x, y);
+    const u128 signed_wide = (u128)signed_product((i64)low, (i64)high);
+    const u128 unsigned_wide = unsigned_product(low, high);
+    output[10] = (u64)product;
+    output[11] = (u64)(product >> 64);
+    output[12] = (u64)signed_wide;
+    output[13] = (u64)(signed_wide >> 64);
+    output[14] = (u64)unsigned_wide;
+    output[15] = (u64)(unsigned_wide >> 64);
+    output[16] = (u64)field((i64)high);
+    output[17] = (u64)filled_field((i64)high);
 }

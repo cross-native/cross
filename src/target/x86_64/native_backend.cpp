@@ -16710,8 +16710,10 @@ private:
                 return op.defs.front().mode.bits <= 64 && is_wide(op.uses.front());
             case Opcode::Zext: case Opcode::Sext:
                 return is_wide(op.defs.front()) && op.uses.front().mode.bits <= 64;
+            case Opcode::WideningMultiply: case Opcode::WideningMultiplySigned:
+                return is_wide(op.defs.front()) && op.uses.front().mode.bits == 64;
             case Opcode::Shl: case Opcode::ShrS: case Opcode::ShrU:
-            case Opcode::Add: case Opcode::Sub:
+            case Opcode::Add: case Opcode::Sub: case Opcode::Mul:
             case Opcode::Constant:
             case Opcode::Phi:
             case Opcode::And: case Opcode::Or: case Opcode::Xor:
@@ -16803,6 +16805,20 @@ private:
                     const auto& value = std::get<machine::ImmediateOperand>(op.operands.front());
                     emit(Opcode::Constant, dst[0], {}, value.value);
                     emit(Opcode::Constant, dst[1], {}, value.high);
+                } else if (opcode == Opcode::WideningMultiply || opcode == Opcode::WideningMultiplySigned) {
+                    op.defs = {dst[0], dst[1]};
+                    code.push_back(std::move(op));
+                } else if (opcode == Opcode::Mul) {
+                    const auto left = pair(op.uses[0]);
+                    const auto right = pair(op.uses[1]);
+                    const auto temp = [&] { return integer_temporary(machine::i64, op.location); };
+                    const auto lh = temp(), hl = temp(), cross = temp(), high = temp();
+                    emit(Opcode::Mul, lh, {left[0], right[1]});
+                    emit(Opcode::Mul, hl, {left[1], right[0]});
+                    emit(Opcode::Add, cross, {lh, hl});
+                    emit(Opcode::WideningMultiply, dst[0], {left[0], right[0]});
+                    code.back().defs.push_back(high);
+                    emit(Opcode::Add, dst[1], {high, cross});
                 } else if (opcode == Opcode::Zext || opcode == Opcode::Sext) {
                     const auto input = op.uses.front();
                     if (input.mode.bits == 64) copy(dst[0], input);
@@ -17523,7 +17539,7 @@ private:
                 execute.may_trap = operation.may_trap;
                 execute.has_side_effects = operation.has_side_effects;
                 selected.push_back(std::move(execute));
-                if (widening) {
+                if (widening && operation.defs.size() == 1) {
                     auto address = value_home(operation.defs.front());
                     auto store_low = boundary_access(operation, address, low, 64, false);
                     store_low.debug_state = operation.debug_state;

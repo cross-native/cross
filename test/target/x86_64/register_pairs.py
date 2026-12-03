@@ -20,7 +20,7 @@ def body(name):
     return asm.split(f"\n{name}:\n", 1)[1].split(f"\n.size {name},", 1)[0]
 
 if abi == "sysv":
-    for name in ("pair_left", "pair_right", "pair_signed"):
+    for name in ("pair_left", "pair_right", "pair_signed", "pair_product", "signed_product", "unsigned_product"):
         assert not re.search(r"\(%r(?:sp|bp)\)", body(name)), body(name)
         machine = compiled.stderr.split(f"function {name}\n")[1].split("\nfunction ")[0]
         assert not re.search(r"spill size 16 align \d+ offset .*spill-for", machine), machine
