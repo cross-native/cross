@@ -56,18 +56,28 @@ for profile in ("vr4300-o32", "r3000-o32"):
     assert "RA_64=[CFA-" in after_save, (profile, dwarf)
     assert row_before(rows, target_pc) == after_save, (profile, dwarf)
 
-    # The stack adjustment covers the load latency and the save fills the slot.
+    # An independent instruction covers the condition load's latency. Check
+    # the unwind state where the stack adjustment and save actually execute.
     guard = function(assembly, "frame_guard")
-    scheduled_guard = re.search(
-        r"([0-9a-f]+):\s+lw\s+[^\n]+\n"
-        r"\s*[0-9a-f]+:\s+addiu\s+\$sp, \$sp, -0x[^\n]+\n"
-        r"\s*[0-9a-f]+:\s+b(?:eq|ne)z\s+[^\n]+, 0x([0-9a-f]+)[^\n]*\n"
-        r"\s*([0-9a-f]+):\s+sw\s+\$ra, [^\n]+\(\$sp\)", guard)
-    assert scheduled_guard, (profile, guard)
-    load_pc, target_pc, save_pc = (int(value, 16) for value in scheduled_guard.groups())
-    assert row_before(rows, load_pc) == "CFA=SP_64", (profile, dwarf)
+    load = re.search(r"([0-9a-f]+):\s+lw\s+(\$\w+), 0x8\(\$(?:4|a0)\)", guard)
+    adjust = re.search(r"([0-9a-f]+):\s+addiu\s+\$sp, \$sp, -0x([0-9a-f]+)", guard)
+    save = re.search(r"([0-9a-f]+):\s+sw\s+\$ra, [^\n]+\(\$sp\)", guard)
+    assert load and adjust and save, (profile, guard)
+    branch = re.search(rf"([0-9a-f]+):\s+b(?:eq|ne)z(l?)\s+{re.escape(load[2])}, "
+                       r"0x([0-9a-f]+)", guard)
+    assert branch, (profile, guard)
+    load_pc, adjust_pc, frame_size, save_pc, branch_pc, target_pc = (
+        int(value, 16) for value in (load[1], adjust[1], adjust[2], save[1], branch[1], branch[3]))
+    assert branch_pc >= load_pc + 8, (profile, guard)
+    assert adjust_pc < save_pc, (profile, guard)
+    assert save_pc < branch_pc or (save_pc == branch_pc + 4 and not branch[2]), (profile, guard)
+    assert row_before(rows, adjust_pc) == "CFA=SP_64", (profile, dwarf)
+    assert row_before(rows, adjust_pc + 4) == f"CFA=SP_64+{frame_size}", (profile, dwarf)
     assert "RA_64=" not in row_before(rows, save_pc), (profile, dwarf)
-    assert row_before(rows, target_pc) == row_before(rows, save_pc + 4), (profile, dwarf)
+    saved_row = row_before(rows, save_pc + 4)
+    assert "RA_64=[CFA-" in saved_row, (profile, dwarf)
+    assert row_before(rows, target_pc) == saved_row, (profile, dwarf)
+    assert row_before(rows, branch_pc + 8) == saved_row, (profile, dwarf)
 
     # The following load already sees RA in its register. The return slot
     # still runs with the frame allocated.

@@ -4736,6 +4736,7 @@ if(BUILD_TESTING)
     endforeach()
     add_test(NAME cross_mips_split_colors_codegen
         COMMAND "${CMAKE_COMMAND}"
+                -DPYTHON=${Python3_EXECUTABLE}
                 -DCC=$<TARGET_FILE:cross_cc>
                 -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/split_colors.x
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-split-colors
@@ -10603,6 +10604,7 @@ if(BUILD_TESTING)
     endforeach()
     add_test(NAME cross_call_effects_codegen
         COMMAND "${CMAKE_COMMAND}"
+                -DPYTHON=${Python3_EXECUTABLE}
                 -DCC=$<TARGET_FILE:cross_cc>
                 -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/call_effects.x
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/call-effects-codegen
@@ -10817,6 +10819,7 @@ if(BUILD_TESTING)
         LABELS "check.compile;arch.x86_64;arch.aarch64;arch.mips;middle;backend.native;feature.optimization;feature.memory;feature.floating;feature.model;isa.vr4300;opt.O2;opt.O3")
     add_test(NAME cross_load_motion_codegen
         COMMAND "${CMAKE_COMMAND}"
+                -DPYTHON=${Python3_EXECUTABLE}
                 -DCC=$<TARGET_FILE:cross_cc>
                 -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/load_motion.x
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/load-motion-codegen
@@ -10825,6 +10828,7 @@ if(BUILD_TESTING)
         LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;feature.memory;feature.floating;isa.vr4300;profile.n64;opt.O2;opt.Os")
     add_test(NAME cross_load_pre_codegen
         COMMAND "${CMAKE_COMMAND}"
+                -DPYTHON=${Python3_EXECUTABLE}
                 -DCC=$<TARGET_FILE:cross_cc>
                 -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/load_pre.x
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/load-pre-codegen
@@ -10901,6 +10905,7 @@ if(BUILD_TESTING)
         LABELS "check.compile;diagnostics;arch.x86_64;frontend;feature.attributes")
     add_test(NAME cross_positional_aliasing_codegen
         COMMAND "${CMAKE_COMMAND}"
+                -DPYTHON=${Python3_EXECUTABLE}
                 -DCC=$<TARGET_FILE:cross_cc>
                 -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/positional_aliasing.x
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/positional-aliasing-codegen

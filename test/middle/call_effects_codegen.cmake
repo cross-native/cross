@@ -3,13 +3,12 @@
 
 # Which loads of test/middle/call_effects.x leave their loops at -O2, with
 # and without -fipa-modref, on x86-64, MIPS (the n64 profile), and AArch64.
-# A loop's instructions are those from the label that a backward branch
-# targets through that branch and the instruction after it (a MIPS delay
-# slot), the widest such range that holds no return.
+# Count the loads on cyclic paths, including out-of-line call arms.
 
 cmake_minimum_required(VERSION 3.20)
+include("${CMAKE_CURRENT_LIST_DIR}/../support/assembly_loop.cmake")
 
-foreach(required CC SOURCE OUTPUT)
+foreach(required CC SOURCE OUTPUT PYTHON)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")
     endif()
@@ -36,41 +35,6 @@ function(function_body name symbol variable)
     set(${variable} "${body}" PARENT_SCOPE)
 endfunction()
 
-function(only_loop body variable)
-    string(REPLACE "\n" ";" lines "${body}")
-    set(names "")
-    set(positions "")
-    set(best_start -1)
-    set(best_count 0)
-    set(index 0)
-    foreach(line IN LISTS lines)
-        if(line MATCHES "^([^ \t:]+):$")
-            list(APPEND names "${CMAKE_MATCH_1}")
-            list(APPEND positions ${index})
-        elseif(line MATCHES "^[ \t]+[a-z]" AND line MATCHES "[ \t,]([^ \t,]+)$")
-            list(FIND names "${CMAKE_MATCH_1}" found)
-            if(NOT found EQUAL -1)
-                list(GET positions ${found} start)
-                math(EXPR count "${index} - ${start} + 2")
-                list(SUBLIST lines ${start} ${count} range)
-                string(REPLACE ";" "\n" range "${range}")
-                if(count GREATER best_count AND
-                   NOT range MATCHES "\t(jr\t\\$ra|ret|retq)(\n|$)")
-                    set(best_start ${start})
-                    set(best_count ${count})
-                endif()
-            endif()
-        endif()
-        math(EXPR index "${index} + 1")
-    endforeach()
-    if(best_start EQUAL -1)
-        message(FATAL_ERROR "no loop in\n${body}")
-    endif()
-    list(SUBLIST lines ${best_start} ${best_count} loop)
-    string(REPLACE ";" "\n" loop "${loop}")
-    set(${variable} "${loop}" PARENT_SCOPE)
-endfunction()
-
 function(count_in text pattern variable)
     string(REGEX MATCHALL "${pattern}" matches "${text}")
     list(LENGTH matches count)
@@ -80,7 +44,13 @@ endfunction()
 # Expects `expected` matches of `pattern` in the loop of `symbol`.
 function(expect_loop name symbol pattern expected why)
     function_body(${name} ${symbol} body)
-    only_loop("${body}" loop)
+    set(arch mips)
+    if(name MATCHES "^x86")
+        set(arch x86)
+    elseif(name MATCHES "^(a64|aarch64)")
+        set(arch aarch64)
+    endif()
+    assembly_loop("${OUTPUT}-${name}.s" ${symbol} ${arch} loop)
     count_in("${loop}" "${pattern}" count)
     if(NOT count EQUAL expected)
         message(FATAL_ERROR

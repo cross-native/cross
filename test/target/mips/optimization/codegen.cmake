@@ -94,6 +94,7 @@ compile_variant(fix4300_no_schedule -mfix4300 -fno-schedule-insns -fno-schedule-
 compile_variant(r4000 -march=r4000 -mtune=r4000)
 compile_variant(r4000_no_schedule -march=r4000 -mtune=r4000 -fno-schedule-insns)
 compile_variant(r3000 -march=r3000 -mtune=r3000)
+compile_variant(r3000_no_delay -march=r3000 -mtune=r3000 -fno-delayed-branch)
 compile_variant(no_cprop -fno-cprop-registers)
 compile_variant(no_bit_ccp -fno-tree-bit-ccp)
 compile_variant(no_if_conversion -fno-if-conversion)
@@ -121,10 +122,10 @@ compile_unroll_variant(unroll_cisc 100)
 compile_unroll_variant(unroll_risc_no_delay 0 -fno-delayed-branch)
 compile_unroll_variant(unroll_risc_no_iv 0 -fno-ivopts)
 compile_unroll_variant(unroll_risc_no_reorder 0 -fno-reorder-blocks
-                       -fno-tree-loop-rotate)
+                       -fno-tree-loop-rotate -foptimize-for=size)
 compile_unroll_variant(unroll_risc_no_reorder_no_delay 0
                        -fno-reorder-blocks -fno-delayed-branch
-                       -fno-tree-loop-rotate)
+                       -fno-tree-loop-rotate -foptimize-for=size)
 # Record loops at the preset's own unrolling.
 foreach(record_variant "record" "record_no_iv;-fno-ivopts"
                        "record_no_iv_slsr;-fno-ivopts;-fno-tree-slsr"
@@ -874,14 +875,14 @@ if(NOT piece_caller MATCHES "[\t ]jal[\t ]+mips_piece_callee\n[\t ]+move[\t ]+\\
         "stack:\n${piece_stack}\noutgoing:\n${piece_outgoing}\n"
         "x32:\n${piece_x32}")
 endif()
-# A loop's top test runs the next pass's multiply in its slot, on MIPS I
-# too, and -fno-delayed-branch keeps the slot empty.
+# The loop test can run the next multiply in its slot on MIPS I too.
+# Check either branch orientation and keep a disabled control.
 function_body("${OUTPUT}.size.s" mips_lcg_count lcg_count)
 function_body("${OUTPUT}.size_r3000.s" mips_lcg_count lcg_count_r3000)
 function_body("${OUTPUT}.size_no_delay.s" mips_lcg_count lcg_count_empty)
-if(NOT lcg_count MATCHES "[\t ]beq[\t ][^\n]*\n[\t ]+mult[\t ]" OR
-   NOT lcg_count_r3000 MATCHES "[\t ]beq[\t ][^\n]*\n[\t ]+mult[\t ]" OR
-   lcg_count_empty MATCHES "[\t ]beq[\t ][^\n]*\n[\t ]+mult[\t ]")
+if(NOT lcg_count MATCHES "[\t ]b(eq|ne)l?[\t ][^\n]*\n[\t ]+mult[\t ]" OR
+   NOT lcg_count_r3000 MATCHES "[\t ]b(eq|ne)l?[\t ][^\n]*\n[\t ]+mult[\t ]" OR
+   lcg_count_empty MATCHES "[\t ]b(eq|ne)l?[\t ][^\n]*\n[\t ]+mult[\t ]")
     message(FATAL_ERROR
         "a loop test's slot did not start the next multiply, or "
         "-fno-delayed-branch was ignored\n"
@@ -1075,6 +1076,8 @@ if(NOT range_default_shape STREQUAL range_branch_shape OR
         "default:\n${range_default}\nforced:\n${range_forced}")
 endif()
 
+# Use the size goal to exercise the legal copy in an annulled slot. The
+# speed goal can choose to leave a rare exit copy out of the slot.
 function_body("${OUTPUT}.unroll_risc_no_reorder.s"
               mips_affine_exit likely_phi_edge)
 function_body("${OUTPUT}.unroll_risc_no_reorder_no_delay.s"
@@ -1192,7 +1195,7 @@ function_body("${OUTPUT}.enabled.s" mips_store_loop store_loop)
 function_body("${OUTPUT}.no_delay.s" mips_store_loop store_loop_empty)
 function_body("${OUTPUT}.enabled.s" mips_swap_call swap_call)
 function_body("${OUTPUT}.no_delay.s" mips_swap_call swap_call_empty)
-if(NOT store_loop MATCHES "[\t ]beq[^\n]*\n[\t ]+li[\t ]" OR
+if(NOT store_loop MATCHES "[\t ]b(eq|ne)[\t ][^\n]*\n[\t ]+li[\t ][^\n]*,0\n" OR
    NOT store_loop MATCHES "[\t ]bne[^\n]*\n[\t ]+addiu[\t ]" OR
    NOT store_loop_empty MATCHES "[\t ]bne[^\n]*\n[\t ]+nop\n" OR
    NOT swap_call MATCHES
@@ -1410,10 +1413,10 @@ if(NOT inner_count MATCHES
         "was ignored\n"
         "enabled:\n${inner_count}\nwithout:\n${inner_count_unrotated}")
 endif()
-# A branch's delay slot runs the first operation of the block it falls
-# through to when the taken edge does not read its result.
-function_body("${OUTPUT}.enabled.s" mips_fallthrough_delay fallthrough_delay)
-function_body("${OUTPUT}.no_delay.s" mips_fallthrough_delay
+# R3000 has only ordinary branches. Check that a branch can speculate the
+# first operation of its fallthrough and that disabling slots prevents it.
+function_body("${OUTPUT}.r3000.s" mips_fallthrough_delay fallthrough_delay)
+function_body("${OUTPUT}.r3000_no_delay.s" mips_fallthrough_delay
               fallthrough_delay_empty)
 if(NOT fallthrough_delay MATCHES
        "[\t ]and[\t ][^\n]*\n[\t ]+beq[\t ][^\n]*\n[\t ]+li[\t ][^\n]*,0\n" OR
@@ -1435,21 +1438,26 @@ function_body("${OUTPUT}.no_extent_bounds.s" mips_static_search
               static_search_loop)
 function_body("${OUTPUT}.r3000.s" mips_static_search static_search_r3000)
 function_body("${OUTPUT}.enabled.s" mips_pointer_search pointer_search)
-string(REGEX MATCHALL "[\t ]lw[\t ][^\n]*\n([^\t\n][^\n]*:\n)?[\t ]+li[\t ]+[$][a-z0-9]+,[0-6]\n[\t ]+bnel?[\t ]"
-       peeled_tests "${static_search}")
+# The first load can live on the draw's taken edge, with the other arm
+# printed in between that delay slot and the first peeled test.
+set(peeled_test "[\t ]li[\t ]+[$][a-z0-9]+,[0-6]\n[\t ]+bnel?[\t ]")
+string(REGEX MATCHALL "${peeled_test}" peeled_tests "${static_search}")
 list(LENGTH peeled_tests peeled_test_count)
-string(REGEX MATCHALL "[\t ]lw[\t ][^\n]*\n([^\t\n][^\n]*:\n)?[\t ]+li[\t ]+[$][a-z0-9]+,[0-6]\n[\t ]+bnel?[\t ]"
-       looped_tests "${static_search_loop}")
+string(REGEX MATCHALL "${peeled_test}" looped_tests "${static_search_loop}")
 list(LENGTH looped_tests looped_test_count)
+string(REGEX MATCHALL "[\t ]lw[\t ]+[^,]+,(0|4|8|12|16|20|24|28)[(]" static_loads
+       "${static_search}")
+list(LENGTH static_loads static_load_count)
 if(NOT peeled_test_count EQUAL 7 OR NOT looped_test_count EQUAL 0 OR
+   NOT static_load_count EQUAL 8 OR
    NOT static_search MATCHES
-       "[\t ]and[\t ][^\n]*\n[\t ]+beq[\t ][^\n]*\n[\t ]+lw[\t ][^\n]*,0[(]" OR
+       "[\t ]and[\t ][^\n]*\n[\t ]+b(eq|ne)l?[\t ][^\n]*\n[\t ]+lw[\t ][^\n]*,0[(]" OR
    static_search_empty MATCHES
-       "[\t ]beq[\t ][^\n]*\n[\t ]+lw[\t ]" OR
+       "[\t ]b(eq|ne)l?[\t ][^\n]*\n[\t ]+lw[\t ]" OR
    static_search_r3000 MATCHES
-       "[\t ]beq[\t ][^\n]*\n[\t ]+lw[\t ]" OR
+       "[\t ]b(eq|ne)l?[\t ][^\n]*\n[\t ]+lw[\t ]" OR
    pointer_search MATCHES
-       "[\t ]beq[\t ][^\n]*\n[\t ]+lw[\t ]" OR
+       "[\t ]b(eq|ne)l?[\t ][^\n]*\n[\t ]+lw[\t ]" OR
    NOT static_search MATCHES
        "[\t ]andi[\t ]+[$][a-z0-9]+,[$][a-z0-9]+,1\n[\t ]+beq[\t ]" OR
    NOT static_search MATCHES

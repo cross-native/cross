@@ -49,8 +49,10 @@ set(r4000 "-mprofile=n64 -march=r4000")
 set(fix4300 "-mprofile=vr4300-o32 -mfix4300")
 set(off "-fno-schedule-insns2")
 
-compile_function(products "${r4000}" count_products products)
-compile_function(products-off "${r4000} ${off}" count_products products_off)
+# Keep a floating branch so this probe exercises compare-to-branch scheduling.
+set(products_flags "-fno-if-conversion")
+compile_function(products "${r4000} ${products_flags}" count_products products)
+compile_function(products-off "${r4000} ${off} ${products_flags}" count_products products_off)
 if(products MATCHES "\tc\\.[a-z]+\\.s\t[^\n]*\n\tnop\n" OR
    NOT products_off MATCHES "\tc\\.[a-z]+\\.s\t[^\n]*\n\tnop\n")
     message(FATAL_ERROR
@@ -69,11 +71,15 @@ if(near MATCHES "\tmtc1\t[^\n]*\n\tnop\n" OR
 endif()
 
 foreach(function count_products near_zero)
+    set(extra)
+    if(function STREQUAL "count_products")
+        set(extra "${products_flags}")
+    endif()
     foreach(flags n64 off)
         if(flags STREQUAL "off")
-            compile_function(${function}-vr4300-off "${n64} ${off}" ${function} body)
+            compile_function(${function}-vr4300-off "${n64} ${off} ${extra}" ${function} body)
         else()
-            compile_function(${function}-vr4300 "${n64}" ${function} body)
+            compile_function(${function}-vr4300 "${n64} ${extra}" ${function} body)
         endif()
         if(body MATCHES "\t(c\\.[a-z]+\\.[sd]|mtc1|mfc1)\t[^\n]*\n\tnop\n")
             message(FATAL_ERROR

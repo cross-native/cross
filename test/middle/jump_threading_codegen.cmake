@@ -81,8 +81,13 @@ foreach(label mips-Oz mips-Os mips-no-thread)
     expect_count(${label} joined "${mips_branch}" 2)
     expect_count(${label} release "\tandi\t[^\n]*,63\n" 1)
 endforeach()
-compile(mips-limit -O2 -fthread-jumps-limit=64 ${mips})
-expect_count(mips-limit loaded "\tlw\t" 3)
+# Keep the conditional join to exercise threading's copy budget even when
+# the target can turn its unit update into arithmetic.
+foreach(limit 0 64)
+    compile(mips-limit-${limit} -O2 -fno-if-conversion -fthread-jumps-limit=${limit} ${mips})
+endforeach()
+expect_count(mips-limit-0 loaded "\tlw\t" 2)
+expect_count(mips-limit-64 loaded "\tlw\t" 3)
 
 # The copies hold only the operations the limit counts, not the decided
 # conditions, so a copy-free thread adds no instruction.

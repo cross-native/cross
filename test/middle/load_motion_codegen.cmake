@@ -1,14 +1,12 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Which loads of test/middle/load_motion.x leave their loops: a loop's
-# instructions are those from the label that a backward branch targets
-# through that branch and the instruction after it (a MIPS delay slot), the
-# widest such range that holds no return.
+# Which loads of test/middle/load_motion.x leave their loops. Count loads on cyclic paths.
 
 cmake_minimum_required(VERSION 3.20)
+include("${CMAKE_CURRENT_LIST_DIR}/../support/assembly_loop.cmake")
 
-foreach(required CC SOURCE OUTPUT)
+foreach(required CC SOURCE OUTPUT PYTHON)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")
     endif()
@@ -35,41 +33,6 @@ function(function_body name symbol variable)
     set(${variable} "${body}" PARENT_SCOPE)
 endfunction()
 
-function(last_loop body variable)
-    string(REPLACE "\n" ";" lines "${body}")
-    set(names "")
-    set(positions "")
-    set(best_start -1)
-    set(best_count 0)
-    set(index 0)
-    foreach(line IN LISTS lines)
-        if(line MATCHES "^([^ \t:]+):$")
-            list(APPEND names "${CMAKE_MATCH_1}")
-            list(APPEND positions ${index})
-        elseif(line MATCHES "^[ \t]+[a-z]" AND line MATCHES "[ \t,]([^ \t,]+)$")
-            list(FIND names "${CMAKE_MATCH_1}" found)
-            if(NOT found EQUAL -1)
-                list(GET positions ${found} start)
-                math(EXPR count "${index} - ${start} + 2")
-                list(SUBLIST lines ${start} ${count} range)
-                string(REPLACE ";" "\n" range "${range}")
-                if(count GREATER best_count AND
-                   NOT range MATCHES "\t(jr\t\\$ra|ret|retq)(\n|$)")
-                    set(best_start ${start})
-                    set(best_count ${count})
-                endif()
-            endif()
-        endif()
-        math(EXPR index "${index} + 1")
-    endforeach()
-    if(best_start EQUAL -1)
-        message(FATAL_ERROR "no loop in\n${body}")
-    endif()
-    list(SUBLIST lines ${best_start} ${best_count} loop)
-    string(REPLACE ";" "\n" loop "${loop}")
-    set(${variable} "${loop}" PARENT_SCOPE)
-endfunction()
-
 function(count_in text pattern variable)
     string(REGEX MATCHALL "${pattern}" matches "${text}")
     list(LENGTH matches count)
@@ -78,7 +41,13 @@ endfunction()
 
 function(expect_loop name symbol pattern expected why)
     function_body(${name} ${symbol} body)
-    last_loop("${body}" loop)
+    set(arch mips)
+    if(name MATCHES "^x86")
+        set(arch x86)
+    elseif(name MATCHES "^(a64|aarch64)")
+        set(arch aarch64)
+    endif()
+    assembly_loop("${OUTPUT}-${name}.s" ${symbol} ${arch} loop)
     count_in("${loop}" "${pattern}" count)
     if(NOT count EQUAL expected)
         message(FATAL_ERROR
@@ -129,10 +98,7 @@ expect_loop(mips shrinking "${mips_load}" 2 "the count or the items pointer stay
 expect_loop(mips_no_pre shrinking "${mips_load}" 4 "a read was hoisted past a store to it")
 expect_loop(mips other_pointer "${mips_load}" 4 "a read was hoisted past a store that may alias it")
 expect_loop(mips with_call "${mips_load}" 3 "a read was hoisted past a call")
-function_body(mips with_call call_body)
-if(NOT call_body MATCHES "\tjal\ttrim\n[^\n]*\n\tlw\t[^\n]*,0\\(")
-    message(FATAL_ERROR "the count is not read again after the call\n${call_body}")
-endif()
+assembly_loop("${OUTPUT}-mips.s" with_call mips unused bound trim after-call)
 expect_loop(mips_no_pre with_call "${mips_load}" 3 "a read was hoisted past a call")
 expect_loop(mips with_volatile "${mips_load}" 4 "a read was hoisted past a volatile access")
 # A read of a local table at a variable index may fault, so it stays after
@@ -174,7 +140,7 @@ expect_loop(mips_pressure weight_at_spill_limit "\\(\\$sp\\)" 0
 compile(mips_forced_hoist -O2 -mprofile=vr4300-o32 -mfix4300 -ffp-contract=off
         -fno-tree-pre -fno-unroll-loops -fno-peel-loops -DTEST_FORCE_HOIST)
 function_body(mips_forced_hoist weight_at_spill_limit forced_body)
-last_loop("${forced_body}" forced_loop)
+assembly_loop("${OUTPUT}-mips_forced_hoist.s" weight_at_spill_limit mips forced_loop)
 if(NOT forced_loop MATCHES "\\(\\$sp\\)")
     message(FATAL_ERROR "the forced hoist should spill in the loop\n${forced_loop}")
 endif()
