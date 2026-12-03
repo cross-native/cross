@@ -88,6 +88,12 @@ struct FunctionEffects {
     // passed where it may be).
     std::vector<bool> writes_through;
     std::vector<bool> captures;
+    // Reads through an argument and reads of named storage. A missing
+    // object set means the function may read any object.
+    std::vector<bool> reads_through;
+    std::optional<std::vector<hir::ObjectId>> read_objects{std::in_place};
+    // May synchronize with another thread or observe effects on a trap.
+    bool memory_barrier{};
     friend bool operator==(const FunctionEffects&, const FunctionEffects&) = default;
 };
 struct GroupEffects {
@@ -120,6 +126,9 @@ struct MemoryAddress {
     bool escaped{};
     bool own{};
     bool incoming{};
+    // A pointer merge can preserve its storage identity without preserving
+    // an offset. Keep that fact apart from the address's exact value.
+    std::optional<std::pair<Base, std::uint32_t>> origin{};
     friend bool operator==(const MemoryAddress&, const MemoryAddress&) = default;
 };
 
@@ -223,6 +232,10 @@ public:
     // slot, and any other memory always.
     [[nodiscard]] bool call_may_read(const ManagedValue& call,
                                      const MemoryAccess& access) const;
+    // A summarized call both leaves the bytes alone and cannot expose
+    // the motion of a memory access across it through synchronization.
+    [[nodiscard]] bool call_preserves(const ManagedValue& call,
+                                      const MemoryAccess& access) const;
     // Whether a load of `load` after `call` may read a byte that the call
     // wrote: call_may_write, where the kinds of the callee's writes to
     // memory its arguments do not reach must meet the load's as
@@ -247,6 +260,8 @@ private:
     // constant or the address has no variable part yet.
     bool displace(MemoryAddress& address, ValueId index,
                   std::uint64_t scale) const;
+    std::optional<std::pair<MemoryAddress::Base, std::uint32_t>>
+    pointer_origin(ValueId id) const;
 
     // The effects of a direct call's callee, when the group knows them.
     const FunctionEffects* callee_effects(const ManagedValue& call) const;

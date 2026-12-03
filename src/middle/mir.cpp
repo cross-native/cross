@@ -21453,9 +21453,8 @@ BlockId insert_edge_block(ManagedFunction& function, BlockId from, BlockId to) {
     return id;
 }
 
-// Appends a load of what `prototype` loads to the end of `block_id`, in
-// its effect chain, and returns it.
-ValueId append_reload(ManagedFunction& function, BlockId block_id, ManagedValue prototype) {
+// Appends an operation to the block and its effect chain.
+ValueId append_effectful_value(ManagedFunction& function, BlockId block_id, ManagedValue prototype) {
     prototype.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
     ManagedEffect output;
     output.id = EffectId{static_cast<std::uint32_t>(function.effects.size())};
@@ -21478,6 +21477,420 @@ ValueId append_reload(ManagedFunction& function, BlockId block_id, ManagedValue 
     function.values.push_back(std::move(prototype));
     function.effects.push_back(std::move(output));
     return id;
+}
+
+// The loop blocks in reverse postorder from the header.
+std::vector<BlockId> loop_reverse_postorder(const ManagedFunction& function,
+                                            const NaturalLoop& loop) {
+    const auto header = loop.header;
+    const auto inside = [&](BlockId block) { return loop.blocks.contains(block.value); };
+    std::vector<BlockId> order;
+    std::vector<bool> seen(function.blocks.size());
+    std::vector<std::pair<BlockId, std::size_t>> stack{{header, 0}};
+    seen[header.value] = true;
+    while (!stack.empty()) {
+        auto& [block, next] = stack.back();
+        const auto& successors = function.blocks[block.value].terminator.successors;
+        if (next == successors.size()) {
+            order.push_back(block);
+            stack.pop_back();
+            continue;
+        }
+        const auto successor = successors[next++];
+        if (inside(successor) && !seen[successor.value]) {
+            seen[successor.value] = true;
+            stack.push_back({successor, 0});
+        }
+    }
+    std::reverse(order.begin(), order.end());
+    return order;
+}
+
+// Holds a fixed memory location in value SSA, recording whether a store
+// executed for exits that a store does not dominate.
+bool promote_loop_stores(ManagedFunction& function, const hir::Module& hir_module,
+                         const Subtarget& subtarget, const CompilerOptions& options,
+                         const GroupEffects* effects) {
+    struct AccessSite {
+        BlockId block;
+        ValueId id;
+        MemoryAccess access;
+        bool store;
+    };
+    struct State {
+        ValueId value;
+        ValueId dirty;
+    };
+    const auto& target = subtarget.target();
+    const auto& environment = options.floating_environment;
+    const bool size_goal = options.optimize_for != OptimizationGoal::Speed;
+    const auto bool_type = *hir_module.builtin(BuiltinType::Bool);
+    bool changed = false;
+    std::unordered_set<std::uint32_t> done;
+    for (;;) {
+        const DominatorTree dominators(function);
+        const LoopForest forest(function, dominators);
+        if (forest.loops().empty() || !reducible_control_flow(function, dominators)) break;
+        const AccessAnalysis analysis(function, hir_module, target, effects);
+        const UseLists uses(function);
+        std::optional<RegisterBudget> budget;
+        std::optional<BlockLiveness> liveness;
+        std::vector<bool> labeled(function.blocks.size());
+        for (const auto& label : function.labels) labeled[label.block.value] = true;
+        bool promoted = false;
+        for (const auto& loop : forest.loops()) {
+            if (!loop.preheader || done.contains(loop.header.value)) continue;
+            const auto preheader = *loop.preheader;
+            const auto inside = [&](BlockId block) { return loop.blocks.contains(block.value); };
+            const auto reaches_entry = [&](ValueId id) {
+                const auto definition = uses.definition_block(id);
+                return definition && dominators.dominates(*definition, preheader);
+            };
+            const auto can_form = [&](ValueId id) {
+                while (!reaches_entry(id)) {
+                    const auto& step = function.values[id.value];
+                    if (step.kind == ValueKind::SlotAddress || step.kind == ValueKind::GlobalAddress ||
+                        step.kind == ValueKind::ConstantInteger) return !step.patch_sink;
+                    if ((step.kind != ValueKind::Cast || step.cast != CastOperation::Reinterpret) &&
+                        (step.kind != ValueKind::IndexedAddress ||
+                         function.values[step.operands[1].value].kind != ValueKind::ConstantInteger)) {
+                        return false;
+                    }
+                    id = step.operands[0];
+                }
+                return true;
+            };
+            const auto order = loop_reverse_postorder(function, loop);
+            if (order.size() != loop.blocks.size()) continue;
+            std::vector<std::pair<BlockId, BlockId>> exits;
+            std::vector<AccessSite> sites;
+            std::vector<ValueId> calls;
+            std::vector<SlotId> lifetimes;
+            bool blocked = false;
+            for (const auto block_id : order) {
+                const auto& block = function.blocks[block_id.value];
+                const auto& term = block.terminator;
+                if (labeled[block_id.value] || !dominators.dominates(loop.header, block_id) ||
+                    (term.kind != TerminatorKind::Branch &&
+                     term.kind != TerminatorKind::ConditionalBranch)) {
+                    blocked = true;
+                    break;
+                }
+                for (const auto successor : term.successors) {
+                    if (!inside(successor) &&
+                        std::ranges::find(exits, std::pair{block_id, successor}) == exits.end())
+                        exits.emplace_back(block_id, successor);
+                }
+                for (const auto id : block.values) {
+                    const auto& value = function.values[id.value];
+                    if (value.patch_sink || value.kind == ValueKind::PatchValue ||
+                        traps_in_place(value, function, hir_module, environment)) {
+                        blocked = true;
+                        break;
+                    }
+                    if (!value.effect_input && !value.effect_output) continue;
+                    if (value.kind == ValueKind::Call) {
+                        calls.push_back(id);
+                    } else if (value.kind == ValueKind::LifetimeStart ||
+                               value.kind == ValueKind::LifetimeEnd) {
+                        lifetimes.push_back(*value.slot);
+                    } else if (const auto access = analysis.access(value)) {
+                        const bool store = value.kind == ValueKind::Store ||
+                            value.kind == ValueKind::GlobalStore || value.kind == ValueKind::PointerStore;
+                        sites.push_back({block_id, id, *access, store});
+                    } else {
+                        blocked = true;
+                        break;
+                    }
+                }
+                if (blocked) break;
+            }
+            if (blocked || exits.empty()) continue;
+            for (const auto& candidate : sites) {
+                const auto& access = candidate.access;
+                const auto& address = access.address;
+                const auto& store = function.values[candidate.id.value];
+                if (!candidate.store || !faultless_access(function, hir_module, target, access) ||
+                    std::ranges::any_of(lifetimes, [&](SlotId slot) {
+                        return analysis.may_touch(slot, access);
+                    })) {
+                    continue;
+                }
+                if (address.base == MemoryAddress::Base::Slot) {
+                    const auto& slot = function.slots[address.id];
+                    if (slot.result || slot.is_volatile || slot.physical_location) continue;
+                }
+                if (store.kind == ValueKind::PointerStore && !can_form(store.operands[0])) continue;
+                const auto stored = store.operands.back();
+                const auto type = function.values[stored.value].type;
+                if ((!integer_type(hir_module, type) && !pointer_type(hir_module, type) &&
+                     !floating_type(hir_module, type)) || access.size > 8) continue;
+                if (std::ranges::any_of(calls, [&](ValueId id) {
+                        return !analysis.call_preserves(function.values[id.value], access);
+                    })) continue;
+
+                const auto count = function.blocks.size();
+                std::unordered_set<std::uint32_t> group;
+                std::vector<bool> writes(count);
+                std::optional<ValueId> load;
+                bool aliases = false;
+                for (const auto& site : sites) {
+                    const auto& value = function.values[site.id.value];
+                    const auto site_type = site.store
+                        ? function.values[value.operands.back().value].type : value.type;
+                    if (site.access == access && site_type == type &&
+                        !value.partial_update_read && !value.copy_out_read) {
+                        // Any store may supply the exit store's value.
+                        if (site.store && value.memory_alignment != store.memory_alignment) {
+                            aliases = true;
+                            break;
+                        }
+                        group.insert(site.id.value);
+                        if (site.store) writes[site.block.value] = true;
+                        else if (!load) load = site.id;
+                    } else if (site.store ? analysis.may_alias(site.access, access)
+                                          : analysis.may_read_written(access, site.access)) {
+                        aliases = true;
+                        break;
+                    }
+                }
+                if (aliases) continue;
+
+                // Whether every path to the end of a block has stored.
+                std::vector<bool> written(count, true);
+                for (bool progress = true; progress;) {
+                    progress = false;
+                    for (const auto block : order) {
+                        if (writes[block.value] || !written[block.value]) continue;
+                        for (const auto pred : function.blocks[block.value].predecessors) {
+                            if (inside(pred) && written[pred.value]) continue;
+                            written[block.value] = false;
+                            progress = true;
+                            break;
+                        }
+                    }
+                }
+                const auto guards = std::ranges::count_if(exits, [&](const auto& exit) {
+                    return !written[exit.first.value];
+                });
+                if (!load && group.size() == 1 && guards == 0 && calls.empty() &&
+                    std::ranges::all_of(exits, [&](const auto& exit) {
+                        return dominators.dominates(candidate.block, exit.first);
+                    })) {
+                    // The dominating-store fast path already handles this.
+                    continue;
+                }
+                if (size_goal) {
+                    const auto instruction = target.cost_model.inline_instruction_bytes;
+                    const auto removed = group.size() * instruction;
+                    const auto added = (exits.size() + (load ? 1U : 0U) +
+                        static_cast<std::size_t>(guards) * 3U) * instruction;
+                    if (added > removed) continue;
+                }
+
+                bool guard_entry = false;
+                if (load) {
+                    const auto& prototype = function.values[load->value];
+                    if (!std::ranges::all_of(prototype.operands, can_form)) continue;
+                    const auto base_type = address.base == MemoryAddress::Base::Slot
+                        ? function.slots[address.id].type
+                        : hir_module.object(hir::ObjectId{address.id}).type;
+                    const auto declared_alignment = address.base == MemoryAddress::Base::Slot
+                        ? function.slots[address.id].minimum_alignment
+                        : hir_module.object(hir::ObjectId{address.id}).minimum_alignment;
+                    const auto aligned = std::max(declared_alignment,
+                                                  storage_alignment(hir_module, base_type, target));
+                    const auto required = prototype.memory_alignment
+                        ? prototype.memory_alignment : access_alignment(hir_module, type, target);
+                    if (aligned < required || static_cast<std::uint64_t>(address.offset) % required)
+                        continue;
+                    // An in-bounds load can still introduce a read on a
+                    // path that another thread is free to write. Require a
+                    // source access before any exit, call, or infinite path.
+                    std::vector<bool> accessed(count), stops(count);
+                    for (const auto block : order) {
+                        for (const auto id : function.blocks[block.value].values) {
+                            if (group.contains(id.value)) {
+                                accessed[block.value] = true;
+                                break;
+                            }
+                            if (function.values[id.value].kind == ValueKind::Call) {
+                                stops[block.value] = true;
+                                break;
+                            }
+                        }
+                    }
+                    for (bool progress = true; progress;) {
+                        progress = false;
+                        for (auto it = order.rbegin(); it != order.rend(); ++it) {
+                            const auto block = *it;
+                            if (accessed[block.value] || stops[block.value]) continue;
+                            const auto& term = function.blocks[block.value].terminator;
+                            if (!std::ranges::all_of(term.successors, [&](BlockId successor) {
+                                    return accessed[successor.value];
+                                })) continue;
+                            accessed[block.value] = true;
+                            progress = true;
+                        }
+                    }
+                    if (!accessed[loop.header.value]) {
+                        const auto& test = function.blocks[loop.header.value].terminator;
+                        if (stops[loop.header.value] || test.kind != TerminatorKind::ConditionalBranch ||
+                            inside(test.successors[0]) == inside(test.successors[1])) continue;
+                        const bool negated = !inside(test.successors[0]);
+                        if (!accessed[test.successors[negated ? 1 : 0].value]) continue;
+                        guard_entry = !first_test_continues(function, hir_module, dominators,
+                                                          preheader, loop.header, *test.value, negated);
+                        if (guard_entry && size_goal) continue;
+                    }
+                }
+
+                if (!budget) budget.emplace(function, hir_module, subtarget, options);
+                if (budget->modeled()) {
+                    if (!liveness) liveness = block_liveness(function);
+                    const auto pressure = loop_pressure(function, *budget, *liveness, loop.blocks);
+                    const auto capacity = budget->capacity();
+                    const auto interfaces = loop_call_abis(function, hir_module, target, loop.blocks);
+                    const auto preserved = budget->capacity(interfaces);
+                    auto extra = budget->weight(stored);
+                    extra[0] += guards != 0;
+                    bool fits = true;
+                    for (unsigned bank = 0; bank < extra.size(); ++bank) {
+                        if (extra[bank] == 0) continue;
+                        fits &= pressure.peak[bank] + extra[bank] <= capacity[bank] &&
+                            (calls.empty() || pressure.across[bank] + extra[bank] <= preserved[bank]);
+                    }
+                    if (!fits) continue;
+                }
+
+                const auto store_copy = store;
+                auto entry = preheader;
+                if (guard_entry) {
+                    const CanonicalLoop canonical{loop.header, preheader, loop.blocks};
+                    const auto guard = guard_loop_entry(function, hir_module, environment,
+                                                        canonical, dominators);
+                    if (!guard) continue;
+                    entry = *guard;
+                }
+                const auto append = [&](BlockId block, ManagedValue value, bool phi = false) {
+                    value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+                    const auto result = value.id;
+                    auto& values = function.blocks[block.value].values;
+                    values.insert(phi ? values.begin() : values.end(), result);
+                    function.values.push_back(std::move(value));
+                    return result;
+                };
+                const auto form = [&](BlockId block, ValueId address_value) {
+                    return *form_address_again(function, address_value, block,
+                                               function.blocks[block.value].values.size(),
+                                               reaches_entry);
+                };
+                const auto literal = [&](hir::TypeId literal_type, bool one = false) {
+                    ManagedValue value;
+                    value.location = store_copy.location;
+                    value.type = literal_type;
+                    value.kind = floating_type(hir_module, literal_type)
+                        ? ValueKind::ConstantFloating : ValueKind::ConstantInteger;
+                    value.integer = one;
+                    return append(entry, std::move(value));
+                };
+                State initial;
+                if (load) {
+                    auto prototype = function.values[load->value];
+                    for (auto& operand : prototype.operands) operand = form(entry, operand);
+                    initial.value = append_effectful_value(function, entry, std::move(prototype));
+                } else {
+                    initial.value = literal(type);
+                }
+                ValueId yes{};
+                if (guards) {
+                    initial.dirty = literal(bool_type);
+                    yes = literal(bool_type, true);
+                }
+                const auto phi = [&](BlockId block, hir::TypeId phi_type) {
+                    ManagedValue value;
+                    value.location = store_copy.location;
+                    value.type = phi_type;
+                    value.kind = ValueKind::Phi;
+                    return append(block, std::move(value), true);
+                };
+                std::vector<std::optional<State>> merges(count);
+                std::vector<State> leaving(count);
+                ValueReplacements replacements;
+                for (const auto block : order) {
+                    const auto& preds = function.blocks[block.value].predecessors;
+                    State current;
+                    if (preds.size() > 1) {
+                        current.value = phi(block, type);
+                        if (guards) current.dirty = phi(block, bool_type);
+                        merges[block.value] = current;
+                    } else {
+                        const auto pred = preds.front();
+                        current = pred == entry ? initial : leaving[pred.value];
+                    }
+                    for (const auto id : function.blocks[block.value].values) {
+                        if (!group.contains(id.value)) continue;
+                        const auto& operation = function.values[id.value];
+                        if (operation.kind == ValueKind::Store ||
+                            operation.kind == ValueKind::GlobalStore ||
+                            operation.kind == ValueKind::PointerStore) {
+                            current = {operation.operands.back(), yes};
+                        } else {
+                            replacements.add(id, current.value);
+                        }
+                    }
+                    leaving[block.value] = current;
+                }
+                for (const auto block : order) {
+                    if (!merges[block.value]) continue;
+                    const auto merge = *merges[block.value];
+                    for (const auto pred : function.blocks[block.value].predecessors) {
+                        const auto incoming = pred == entry ? initial : leaving[pred.value];
+                        function.values[merge.value.value].incoming.push_back({pred, incoming.value});
+                        if (guards)
+                            function.values[merge.dirty.value].incoming.push_back({pred, incoming.dirty});
+                    }
+                }
+                for (const auto& [from, to] : exits) {
+                    auto edge = insert_edge_block(function, from, to);
+                    const auto state = leaving[from.value];
+                    if (!written[from.value]) {
+                        const auto check = edge;
+                        edge = insert_edge_block(function, check, to);
+                        auto& test = function.blocks[check.value].terminator;
+                        test.kind = TerminatorKind::ConditionalBranch;
+                        test.value = state.dirty;
+                        test.successors = {edge, to};
+                        auto& destination = function.blocks[to.value];
+                        destination.predecessors.push_back(check);
+                        auto& merge = function.effects[destination.effect.value];
+                        merge.incoming.push_back({check, test.effect});
+                        for (const auto id : destination.values) {
+                            auto& incoming = function.values[id.value].incoming;
+                            const auto incoming_store = std::ranges::find(incoming, edge, &PhiIncoming::predecessor);
+                            if (incoming_store != incoming.end()) {
+                                const auto value = incoming_store->value;
+                                incoming.push_back({check, value});
+                            }
+                        }
+                    }
+                    auto copy = store_copy;
+                    if (copy.kind == ValueKind::PointerStore) copy.operands[0] = form(edge, copy.operands[0]);
+                    copy.operands.back() = state.value;
+                    append_effectful_value(function, edge, std::move(copy));
+                }
+                replacements.apply(function);
+                remove_effectful_values(function, group);
+                propagate_trivial_copies(function);
+                done.insert(loop.header.value);
+                changed = promoted = true;
+                break;
+            }
+            if (promoted) break;
+        }
+        if (!promoted) return changed;
+    }
+    return changed;
 }
 
 // GCC's and LLVM GVN's load PRE for loops (-ftree-pre): a scalar load of a
@@ -21527,28 +21940,7 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
             const auto header = loop.header;
             const auto preheader = *loop.preheader;
             const auto inside = [&](BlockId block) { return loop.blocks.contains(block.value); };
-            // The loop's blocks in reverse postorder from the header.
-            std::vector<BlockId> order;
-            {
-                std::vector<bool> seen(function.blocks.size());
-                std::vector<std::pair<BlockId, std::size_t>> stack{{header, 0}};
-                seen[header.value] = true;
-                while (!stack.empty()) {
-                    auto& [block, next] = stack.back();
-                    const auto& successors = function.blocks[block.value].terminator.successors;
-                    if (next == successors.size()) {
-                        order.push_back(block);
-                        stack.pop_back();
-                        continue;
-                    }
-                    const auto successor = successors[next++];
-                    if (inside(successor) && !seen[successor.value]) {
-                        seen[successor.value] = true;
-                        stack.push_back({successor, 0});
-                    }
-                }
-                std::reverse(order.begin(), order.end());
-            }
+            const auto order = loop_reverse_postorder(function, loop);
             if (order.size() != loop.blocks.size() ||
                 std::any_of(order.begin(), order.end(),
                             [&](BlockId block) { return labeled[block.value]; })) {
@@ -21990,7 +22382,7 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                                                   function.blocks[entry.value].values.size(),
                                                   reaches_entry);
             }
-            const auto initial = append_reload(function, entry, prototype);
+            const auto initial = append_effectful_value(function, entry, prototype);
             std::map<std::pair<std::uint32_t, std::uint32_t>, ValueId> edge_loads;
             for (const auto& [from, to] : plan.reloads) {
                 auto at = from;
@@ -21999,7 +22391,7 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                     splits.push_back({at, from});
                 }
                 edge_loads.emplace(std::pair{from.value, to.value},
-                                   append_reload(function, at, prototype));
+                                   append_effectful_value(function, at, prototype));
             }
             std::unordered_map<std::uint32_t, ValueId> phis;
             for (const auto block : plan.phis) {
@@ -33691,11 +34083,12 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::LoopInvariantMotion,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                return sink_loop_stores(function, hir_module,
-                                        subtarget.target(),
-                                        options.floating_environment)
-                    ? PassResult::changed_cfg()
-                    : PassResult::unchanged();
+                const bool promoted = promote_loop_stores(function, hir_module, subtarget,
+                                                          options, group_effects);
+                const bool sunk = sink_loop_stores(function, hir_module, subtarget.target(),
+                                                  options.floating_environment);
+                return promoted || sunk ? PassResult::changed_cfg()
+                                        : PassResult::unchanged();
             });
     }
     if (options.fast_math || options.finite_math_only ||

@@ -152,7 +152,8 @@ struct KeyWriter {
     void put(const WrittenKind& kind) { (*this)(kind.type_classes, kind.record, kind.bytes, kind.defined); }
     void put(const FunctionEffects& effects) {
         (*this)(effects.known, effects.writes_other, effects.other_kinds, effects.other_objects,
-                effects.writes_through, effects.captures);
+                effects.writes_through, effects.captures, effects.reads_through,
+                effects.read_objects, effects.memory_barrier);
     }
 };
 

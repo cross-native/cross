@@ -15,11 +15,29 @@
 
 namespace cross::mir {
 
+namespace {
+
+auto storage_origin(const MemoryAddress& address)
+    -> std::optional<std::pair<MemoryAddress::Base, std::uint32_t>> {
+    if (address.origin) return address.origin;
+    if (address.base == MemoryAddress::Base::Value) return std::nullopt;
+    return std::pair{address.base, address.id};
+}
+
+} // namespace
+
 bool may_alias(const MemoryAccess& left, const MemoryAccess& right) {
     const auto& x = left.address;
     const auto& y = right.address;
     const bool x_identified = x.base != MemoryAddress::Base::Value;
     const bool y_identified = y.base != MemoryAddress::Base::Value;
+    if (x.origin || y.origin) {
+        const auto a = storage_origin(x);
+        const auto b = storage_origin(y);
+        // Offsets of the same recurrence can refer to the same bytes on
+        // different iterations. Use only the storage identity here.
+        if (a && b) return a == b;
+    }
     if (x_identified && y_identified) {
         if (x.base != y.base || x.id != y.id) return false;
     } else if (x_identified || y_identified) {
@@ -54,7 +72,7 @@ bool fits_defined(const MemoryAccess& named, const MemoryAccess& other) {
 bool compatible_access_types(const MemoryAccess& store, const MemoryAccess& load) {
     const auto& x = store.address;
     const auto& y = load.address;
-    if (x.base != MemoryAddress::Base::Value && y.base != MemoryAddress::Base::Value) return true;
+    if (storage_origin(x) && storage_origin(y)) return true;
     if (x.base == y.base && x.id == y.id && x.index == y.index && x.scale == y.scale) return true;
     if (store.type_classes != 0 && load.type_classes != 0 &&
         (store.type_classes & load.type_classes) == 0) {
@@ -188,8 +206,8 @@ void write_other_kind(FunctionEffects& effects, const WrittenKind& kind) {
     }
 }
 
-void write_other_object(FunctionEffects& effects, std::optional<hir::ObjectId> object) {
-    auto& objects = effects.other_objects;
+void add_effect_object(std::optional<std::vector<hir::ObjectId>>& objects,
+                       std::optional<hir::ObjectId> object) {
     if (!objects) return;
     if (object && std::ranges::find(*objects, *object) != objects->end()) return;
     constexpr std::size_t maximum_objects = 16;
@@ -202,15 +220,15 @@ void write_other_object(FunctionEffects& effects, std::optional<hir::ObjectId> o
 void write_other(FunctionEffects& effects, const WrittenKind& kind,
                  std::optional<hir::ObjectId> object = std::nullopt) {
     write_other_kind(effects, kind);
-    write_other_object(effects, object);
+    add_effect_object(effects.other_objects, object);
 }
 
 void merge_other_writes(FunctionEffects& into, const FunctionEffects& from) {
     for (const auto& kind : from.other_kinds) write_other_kind(into, kind);
     if (!from.other_objects) {
-        write_other_object(into, std::nullopt);
+        add_effect_object(into.other_objects, std::nullopt);
     } else {
-        for (const auto object : *from.other_objects) write_other_object(into, object);
+        for (const auto object : *from.other_objects) add_effect_object(into.other_objects, object);
     }
 }
 
@@ -313,6 +331,7 @@ template<class CalleeEffects>
 void summarize_body(const ManagedFunction& function, const hir::Module& hir_module,
                     const TargetInfo& target, const GroupEffects& group,
                     const EffectOrigins& origins, FunctionEffects& effects,
+                    const floating::Environment& environment,
                     CalleeEffects callee_effects) {
     const auto& [argument, own] = origins;
     const auto keep = [&](ValueId id) {
@@ -329,32 +348,55 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
     const auto named = [&](std::optional<hir::ObjectId> object) {
         return object && group.named_objects[object->value] ? object : std::nullopt;
     };
+    const auto object_at = [&](ValueId address) -> std::optional<hir::ObjectId> {
+        auto root = address.value;
+        while (pointer_arithmetic(function.values[root], hir_module))
+            root = function.values[root].operands[0].value;
+        const auto& base = function.values[root];
+        return base.kind == ValueKind::GlobalAddress ? base.object : std::nullopt;
+    };
+    const auto read = [&](ValueId address) {
+        if (argument[address.value]) {
+            set(effects.reads_through, *argument[address.value]);
+        } else if (!own[address.value]) {
+            add_effect_object(effects.read_objects, named(object_at(address)));
+        }
+    };
     const auto write = [&](ValueId address, WrittenKind kind, bool direct_store = false) {
         if (argument[address.value]) {
             set(effects.writes_through, *argument[address.value]);
             return;
         }
         if (own[address.value]) return;
-        auto root = address.value;
-        while (pointer_arithmetic(function.values[root], hir_module)) root = function.values[root].operands[0].value;
-        const auto& base = function.values[root];
-        const auto object = base.kind == ValueKind::GlobalAddress ? base.object : std::nullopt;
+        const auto object = object_at(address);
         if (direct_store && object) kind.defined = defined_object(hir_module, target, *object);
         write_other(effects, kind, named(object));
     };
     for (const auto& block : function.blocks) {
-        if (block.terminator.value) keep(*block.terminator.value);
+        if (block.terminator.value) {
+            keep(*block.terminator.value);
+            if (block.terminator.in_memory) read(*block.terminator.value);
+        }
+        if (block.terminator.kind == TerminatorKind::Trap) effects.memory_barrier = true;
         for (const auto id : block.values) {
             const auto& value = function.values[id.value];
-            if (value.is_volatile_access) write_other(effects, {});
+            if (value.is_volatile_access) {
+                write_other(effects, {});
+                effects.memory_barrier = true;
+            }
+            effects.memory_barrier |= value.kind == ValueKind::PatchValue ||
+                traps_in_place(value, function, hir_module, environment);
             switch (value.kind) {
             case ValueKind::Load:
-            case ValueKind::GlobalLoad:
             case ValueKind::LifetimeStart:
             case ValueKind::LifetimeEnd:
                 break;
+            case ValueKind::GlobalLoad:
+                add_effect_object(effects.read_objects, named(value.object));
+                break;
             case ValueKind::PointerLoad:
             case ValueKind::IndexedLoad:
+                read(value.operands[0]);
                 for (std::size_t index = 1; index < value.operands.size(); ++index)
                     keep(value.operands[index]);
                 break;
@@ -377,14 +419,28 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
                                              group.functions[value.callee->value].known
                                          ? &callee_effects(value.callee->value)
                                          : nullptr;
-                if (!callee) write_other(effects, {});
-                else if (callee->writes_other) merge_other_writes(effects, *callee);
+                if (!callee) {
+                    write_other(effects, {});
+                    effects.read_objects.reset();
+                    effects.memory_barrier = true;
+                } else {
+                    if (callee->writes_other) merge_other_writes(effects, *callee);
+                    if (!callee->read_objects) effects.read_objects.reset();
+                    else for (const auto object : *callee->read_objects)
+                        add_effect_object(effects.read_objects, object);
+                    effects.memory_barrier |= callee->memory_barrier ||
+                        returns_twice(hir_module.function(*value.callee));
+                }
                 for (std::size_t index = 0; index < value.call_arguments.size(); ++index) {
                     const auto& passed = value.call_arguments[index];
                     if (!passed.value) continue;
                     if (!callee || index >= callee->writes_through.size() ||
                         callee->writes_through[index]) {
                         write(*passed.value, {});
+                    }
+                    if (!callee || index >= callee->reads_through.size() ||
+                        callee->reads_through[index]) {
+                        read(*passed.value);
                     }
                     if (!callee || index >= callee->captures.size() ||
                         callee->captures[index]) {
@@ -413,6 +469,7 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
                     value.intrinsic == IntrinsicOperation::Memmove ||
                     value.intrinsic == IntrinsicOperation::Memset) {
                     write_other(effects, {});
+                    effects.read_objects.reset();
                     for (const auto operand : value.operands) write(operand, {});
                 }
                 for (const auto operand : value.operands) keep(operand);
@@ -441,6 +498,8 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
                 // them, may write anything and keep any pointer it is given.
                 if (value.effect_input || value.effect_output) {
                     write_other(effects, {});
+                    effects.read_objects.reset();
+                    effects.memory_barrier = true;
                     for (const auto operand : value.operands) write(operand, {});
                 }
                 for (const auto operand : value.operands) keep(operand);
@@ -477,6 +536,7 @@ GroupEffects infer_group_effects(const ManagedModule& module,
                 arity, function.values[parameter.value].parameter_index + 1U);
         }
         effects.writes_through.assign(arity, false);
+        effects.reads_through.assign(arity, false);
         effects.captures.assign(arity, false);
     }
     // Pointer origins depend only on each body. Reuse them as the call
@@ -498,6 +558,7 @@ GroupEffects infer_group_effects(const ManagedModule& module,
                 if (!effects.known) continue;
                 auto next = effects;
                 summarize_body(function, hir_module, target, group, origins[index], next,
+                    options.floating_environment,
                     [&](std::uint32_t callee) -> const FunctionEffects& {
                         return group.functions[callee];
                     });
@@ -546,6 +607,7 @@ GroupEffects infer_group_effects(const ManagedModule& module,
                 const auto& previous = group.functions[id];
                 next[id] = previous;
                 summarize_body(function, hir_module, target, group, origins[index], next[id],
+                    options.floating_environment,
                     [&](std::uint32_t callee) -> const FunctionEffects& {
                         return positions[callee] < index ? next[callee] : group.functions[callee];
                     });
@@ -823,6 +885,10 @@ bool AccessAnalysis::captured(std::uint32_t slot, std::optional<ValueId> point) 
 bool AccessAnalysis::may_alias(const MemoryAccess& left, const MemoryAccess& right) const {
     const auto& x = left.address;
     const auto& y = right.address;
+    if ((x.origin && (y.origin || y.base != MemoryAddress::Base::Value)) ||
+        (y.origin && x.base != MemoryAddress::Base::Value)) {
+        return mir::may_alias(left, right);
+    }
     if ((x.base == MemoryAddress::Base::Slot && y.base == MemoryAddress::Base::Value) ||
         (y.base == MemoryAddress::Base::Slot && x.base == MemoryAddress::Base::Value)) {
         const auto& slot = x.base == MemoryAddress::Base::Slot ? x : y;
@@ -973,6 +1039,35 @@ bool AccessAnalysis::call_may_read(const ManagedValue& call,
     return false;
 }
 
+bool AccessAnalysis::call_preserves(const ManagedValue& call,
+                                    const MemoryAccess& access) const {
+    const auto* effects = callee_effects(call);
+    if (!effects || effects->memory_barrier ||
+        returns_twice(module_.function(*call.callee)) || call_may_write(call, access)) {
+        return false;
+    }
+    const auto& at = access.address;
+    if (at.base == MemoryAddress::Base::Slot) return !call_may_read(call, access);
+    if (at.base != MemoryAddress::Base::Object || !effects_->named_objects[at.id] ||
+        !effects->read_objects ||
+        std::ranges::find(*effects->read_objects, hir::ObjectId{at.id}) !=
+            effects->read_objects->end()) {
+        return false;
+    }
+    for (std::size_t index = 0; index < call.call_arguments.size(); ++index) {
+        const auto& argument = call.call_arguments[index];
+        if (!argument.value ||
+            (index < effects->reads_through.size() && !effects->reads_through[index])) {
+            continue;
+        }
+        const auto address = decompose(*argument.value);
+        // The callee may read anywhere in the storage the argument names.
+        const auto origin = storage_origin(address);
+        if (!origin || origin == std::pair{at.base, at.id}) return false;
+    }
+    return true;
+}
+
 std::optional<MemoryAccess> AccessAnalysis::access(
     const ManagedValue& value) const {
     if (value.is_volatile_access) return std::nullopt;
@@ -1014,11 +1109,13 @@ std::optional<MemoryAccess> AccessAnalysis::access(
         if (!displace(address, value.operands[1],
                       stride(function_.values[value.operands[0].value]
                                  .type))) {
+            const auto base = address;
             address = {MemoryAddress::Base::Value, value.operands[0].value,
                        value.operands[1],
                        stride(function_.values[value.operands[0].value]
                                   .type)};
-            address.incoming = decompose(value.operands[0]).incoming;
+            address.incoming = base.incoming;
+            address.origin = base.origin;
         }
         return classed(sized(address, value.type));
     }
@@ -1084,6 +1181,10 @@ std::optional<MemoryAccess> AccessAnalysis::sized(MemoryAddress address,
     MemoryAccess access;
     access.address = address;
     access.size = *size;
+    if (!storage_.empty() && address.origin &&
+        address.origin->first == MemoryAddress::Base::Slot) {
+        access.address.origin->second = storage_[address.origin->second];
+    }
     if (address.base == MemoryAddress::Base::Slot) {
         const auto& slot = function_.slots[address.id];
         access.address.addressed = addressed_[address.id];
@@ -1142,6 +1243,42 @@ bool AccessAnalysis::displace(MemoryAddress& address, ValueId index,
     return true;
 }
 
+std::optional<std::pair<MemoryAddress::Base, std::uint32_t>>
+AccessAnalysis::pointer_origin(ValueId id) const {
+    using Base = MemoryAddress::Base;
+    std::optional<std::pair<Base, std::uint32_t>> origin;
+    std::unordered_set<std::uint32_t> visited;
+    std::vector<ValueId> pending{id};
+    while (!pending.empty()) {
+        const auto at = pending.back();
+        pending.pop_back();
+        if (!visited.insert(at.value).second) continue;
+        if (visited.size() > 64) return std::nullopt;
+        const auto& value = function_.values[at.value];
+        if (value.kind == ValueKind::Phi) {
+            for (const auto& incoming : value.incoming) pending.push_back(incoming.value);
+        } else if (value.kind == ValueKind::IndexedAddress ||
+                   (value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret &&
+                    module_.type(function_.values[value.operands[0].value].type)
+                        .kind == hir::Type::Kind::Pointer)) {
+            pending.push_back(value.operands[0]);
+        } else {
+            std::pair<Base, std::uint32_t> root;
+            if (value.kind == ValueKind::GlobalAddress && value.object &&
+                distinct(module_.object(*value.object))) {
+                root = {Base::Object, value.object->value};
+            } else if (value.kind == ValueKind::SlotAddress && value.slot) {
+                root = {Base::Slot, value.slot->value};
+            } else {
+                return std::nullopt;
+            }
+            if (origin && origin != root) return std::nullopt;
+            origin = root;
+        }
+    }
+    return origin;
+}
+
 MemoryAddress AccessAnalysis::decompose(ValueId id) const {
     std::int64_t offset = 0;
     std::optional<ValueId> index;
@@ -1187,6 +1324,7 @@ MemoryAddress AccessAnalysis::decompose(ValueId id) const {
     // existed. A record argument the call owns in its incoming area is
     // excluded.
     const auto& root = function_.values[id.value];
+    if (root.kind == ValueKind::Phi) address.origin = pointer_origin(id);
     address.incoming = root.kind == ValueKind::Parameter &&
                        !root.parameter_address && !root.parameter_memory &&
                        !root.parameter_byte_offset &&
@@ -2191,7 +2329,9 @@ std::optional<ValueId> form_address_again(ManagedFunction& function, ValueId add
         if (reaches(at) || std::find(formation.begin(), formation.end(), at) != formation.end())
             continue;
         const auto& step = function.values[at.value];
-        if (ready || step.kind == ValueKind::ConstantInteger || step.kind == ValueKind::SlotAddress) {
+        if (step.patch_sink) return std::nullopt;
+        if (ready || step.kind == ValueKind::ConstantInteger ||
+            step.kind == ValueKind::SlotAddress || step.kind == ValueKind::GlobalAddress) {
             formation.push_back(at);
             continue;
         }
@@ -2215,6 +2355,7 @@ std::optional<ValueId> form_address_again(ManagedFunction& function, ValueId add
                 const auto& other = function.values[id.value];
                 return other.kind == again.kind && other.type == again.type &&
                        other.slot == again.slot && other.cast == again.cast &&
+                       other.object == again.object && !other.patch_sink &&
                        other.integer == again.integer &&
                        other.integer_high == again.integer_high &&
                        other.operands == again.operands;

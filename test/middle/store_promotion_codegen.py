@@ -1,0 +1,119 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+import argparse
+from pathlib import Path
+import re
+import subprocess
+
+
+TARGETS = {
+    "mips": (["-mprofile=vr4300-o32"], r"b\w*", r"[ls][bhwd](?:c1)?"),
+    "aarch64": (["-target", "aarch64-none-elf"], r"(?:b(?:\.\w+)?|[ct]b(?:n?z))", r"(?:ldr|str)\w*"),
+    "x86_64": (["-target", "x86_64-unknown-linux-gnu"], r"j\w+", r"mov\w*"),
+}
+ATOMIC = {"mips": r"\bsync\b", "aarch64": r"\bstlr\b", "x86_64": r"\bxchg\w*\b"}
+CASES = {
+    "top_tested": ("top_cell", True),
+    "conditional": ("conditional_cell", True),
+    "pair": ("pair_cell", True),
+    "calls_write": ("write_cell", False),
+    "calls_read": ("read_cell", False),
+    "calls_clear": ("clear_cell", True),
+    "effectful": ("volatile_cell", False),
+    "recurrence": ("recurrence_cell", True),
+    "mixed_recurrence": ("mixed_cell", False),
+    "typed_load": ("type_cell", True),
+}
+
+
+def loop_lines(body, branch, delay_slot):
+    labels, lines, edges = {}, [], []
+    for line in body.splitlines():
+        if line.startswith(".L") and line.endswith(":"):
+            labels[line[:-1]] = len(lines)
+        elif re.match(r"\s+[a-z]", line):
+            lines.append(line)
+            edges.append([])
+
+    def reach(start, graph):
+        seen, pending = {start}, [start]
+        while pending:
+            for next_node in graph[pending.pop()]:
+                if next_node not in seen:
+                    seen.add(next_node)
+                    pending.append(next_node)
+        return seen
+
+    backedges = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        opcode = line.split()[0]
+        jump = re.match(rf"\s*{branch}\s+.*?(\.L[\w.]+)\s*$", line)
+        returns = opcode in {"jr", "ret", "retq"}
+        unconditional = opcode in {"b", "j", "jmp", "jmpq"} or returns
+        if delay_slot and (jump or returns):
+            edges[i].append(i + 1)
+            i += 1
+        if jump and jump[1] in labels and labels[jump[1]] < len(lines):
+            target = labels[jump[1]]
+            edges[i].append(target)
+            if target <= i:
+                backedges.append((i, target))
+        if not unconditional and i + 1 < len(lines):
+            edges[i].append(i + 1)
+        i += 1
+    reverse = [[] for _ in lines]
+    for i, successors in enumerate(edges):
+        for successor in successors:
+            reverse[successor].append(i)
+    members = set()
+    for source, target in backedges:
+        members.update(reach(target, edges) & reach(source, reverse))
+    if not members:
+        raise AssertionError(f"no backedge in\n{body}")
+    return (lines[i] for i in sorted(members))
+
+
+def check(args):
+    flags, branch, memory = TARGETS[args.target]
+    for mode, overrides in {
+        "on": ["-fmove-loop-invariants", "-fstrict-aliasing"],
+        "off": ["-fno-move-loop-invariants", "-fstrict-aliasing"],
+        "no-modref": ["-fno-ipa-modref", "-fstrict-aliasing"],
+        "no-strict-aliasing": ["-fno-strict-aliasing"],
+    }.items():
+        output = args.output / f"{mode}.s"
+        subprocess.run(
+            [args.cc, "-S", "-O2", "-fno-tree-loop-rotate", "-fno-eval-calls",
+             *flags, *overrides, args.source, "-o", output],
+            check=True,
+        )
+        asm = output.read_text()
+        for name, (symbol, moved) in CASES.items():
+            moved = (
+                moved
+                and mode != "off"
+                and (mode != "no-modref" or name != "calls_clear")
+                and (mode != "no-strict-aliasing" or name != "typed_load")
+            )
+            body = re.search(rf"\n{name}:\n(.*?)\n\.size\s+{name},", asm, re.S)[1]
+            loop = "\n".join(loop_lines(body, branch, args.target == "mips"))
+            access = rf"(?m)^\s*{memory}\s+[^\n]*\b{symbol}\b"
+            if not re.search(access, body) or bool(re.search(access, loop)) == moved:
+                expected = "outside" if moved else "inside"
+                raise AssertionError(f"{args.target} {mode}: expected {symbol} {expected} the loop of {name}\n{body}")
+            if name == "effectful" and not re.search(ATOMIC[args.target], loop):
+                raise AssertionError(f"{args.target} {mode}: atomic operation left the loop\n{body}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("cc")
+    parser.add_argument("source", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("target", choices=TARGETS)
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    check(args)
