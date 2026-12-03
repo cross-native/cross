@@ -55,12 +55,12 @@ for flags in [
                                   r"mips\.addiu\.lo bb\d+"])
 
 check(["-mprofile=vr4300-o32", "-fPIC"], "R_MIPS_GOT16",
-      [r"mips\.load\.got @.*materialization_local uses\(\$gp:i32\) load",
-       r"mips\.addiu\.lo @.*materialization_local"])
+      [r"mips\.load\.got @.*materialization_local",
+       r"mips\.pointer\.offset %\d+:i32\(\$\w+\), @.*materialization_local reloc\(lo\)"])
 check(["-target", "mips64-unknown-elf", "-mabi=n64", "-march=mips64", "-fPIC"],
       "R_MIPS_GOT_PAGE",
-      [r"mips\.load\.got\.page @.*materialization_local uses\(\$gp:i64\) load",
-       r"mips\.daddiu\.got\.ofst @.*materialization_local"])
+      [r"mips\.load\.got\.page @.*materialization_local",
+       r"mips\.pointer\.offset %\d+:i64\(\$\w+\), @.*materialization_local reloc\(got_ofst\)"])
 check(["-mprofile=vr4300-o32", "-mdata-bases=mips-gp"], "R_MIPS_GPREL16",
       [r"mips\.global\.address @.*materialization_local"])
 
