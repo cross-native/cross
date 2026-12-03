@@ -136,13 +136,30 @@ for bits in float_widths:
     for size in word_bits:
         for signed in (True, False):
             name = ("i" if signed else "u") + str(size)
-            for raw in (infinity, infinity | sign, infinity | 1, infinity | (1 << (fraction - 1)),
-                        image(float(1 << (size - signed)), bits)):
+            boundary = image(float(1 << (size - signed)), bits)
+            exceptional = [infinity, infinity | sign, infinity | 1,
+                           infinity | (1 << (fraction - 1)), boundary]
+            if signed:
+                # The adjacent float past the negative endpoint may still
+                # truncate to that endpoint for a double-to-word cast.
+                raw = sign | (boundary + 1)
+                if math.trunc(unpack(raw, bits)) < -(1 << (size - 1)):
+                    exceptional.append(raw)
+            for raw in exceptional:
                 body.append(f"""
     clear_fcsr(0u32);
     sink = (u64)f{bits}_to_{name}(0x{raw:x}u{bits});""")
                 if size == 32 or wide_native:
                     body.append("    if (flags() != 0x40u32) return 20u32;")
+    threshold = 1 << (24 if bits == 32 else 53)
+    for name, exact, inexact in (("i64", threshold, threshold + 1),
+                                 ("i64", -threshold, -threshold - 1),
+                                 ("u64", 1 << 63, (1 << 63) + 1)):
+        for value, flags in ((exact, 0), (inexact, 4)):
+            body.append(f"""
+    clear_fcsr(0u32);
+    sink = (u64){name}_to_f{bits}(({name})0x{value % (1 << 64):x}u64);
+    if (flags() != {flags}u32) return 23u32;""")
     for size in word_bits:
         body.append(f"""
     clear_fcsr(0u32);
@@ -200,7 +217,7 @@ else:
             "-DEXPECTED=P", "-P", tests / "language/semantics/mips.cmake"]
 
 print("Conversion failure letters:", " ".join(f"{chr(97 + i)}={c[0]}" for i, c in enumerate(cases, 1)),
-      "u=invalid,v=inexact,w=exact", flush=True)
+      "u=invalid,v=inexact,w=exact,x=integer-rounding-flags", flush=True)
 
 
 def run_cmake(input_path, options):
