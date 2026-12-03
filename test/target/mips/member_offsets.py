@@ -85,6 +85,10 @@ for endian in ('big', 'little'):
             formed = re.search(rf'\td?addiu\t(\$\w+),{base},4\n', functions[name])
             assert formed, (endian, config, name, functions[name])
             access(name, 'lhu', 2, re.escape(formed[1]))
+        without_summaries = compile_functions(arch, cpu, config, '-fno-ipa-ra')
+        folded_lane = rf'\tlhu\t[^,\n]+,6\({base}\)\n'
+        assert re.search(folded_lane, without_summaries['terminal_member'])
+        assert not re.search(folded_lane, without_summaries['dead_member'])
 
         for offset in (7, 8, 9):
             access('disjoint_lanes', 'lbu', offset)
