@@ -21,6 +21,11 @@ static void note_calls(in $::meta::call call) {
 [[check($::format::printf)]] i32 report(in const u8 *format, ...);
 static u32 spare() { return 1; }
 static u32 relay<T>(in T value) { return (u32)value; }
+typedef u32 (*callback)(in u32);
+typedef i32 (*other_callback)(in i32);
+global u64 address_bits(in u8 *pointer) { return (u64)pointer; }
+global u8 *address_pointer(in u64 bits) { return (u8 *)bits; }
+global other_callback recast(in callback fn) { return (other_callback)fn; }
 global u32 entry(in u32 x, in u32 unused, in i32 s) {
     u32 local = x;
     u32 maybe;
@@ -40,13 +45,20 @@ foreach(level O0 O2)
     foreach(variant quiet loud)
         set(flags -w)
         if(variant STREQUAL loud)
-            set(flags -Wall -Wextra -Wconversion)
+            set(flags -Wall -Wextra -Wconversion -Wpointer-to-int-cast -Wint-to-pointer-cast)
         endif()
         execute_process(COMMAND "${CC}" -S -${level} -target ${TARGET} ${flags}
             "${OUTPUT}/everything.x" -o "${OUTPUT}/everything-${level}-${variant}.s"
             RESULT_VARIABLE result ERROR_VARIABLE error)
         if(NOT result EQUAL 0 OR (variant STREQUAL loud AND NOT error MATCHES "warning:"))
             message(FATAL_ERROR "${level} ${variant}: unexpected result ${result}\n${error}")
+        endif()
+        if(variant STREQUAL loud)
+            foreach(warning pointer-to-int-cast int-to-pointer-cast cast-function-type)
+                if(NOT error MATCHES "\\[-W${warning}\\]")
+                    message(FATAL_ERROR "${level}: missing -W${warning}\n${error}")
+                endif()
+            endforeach()
         endif()
     endforeach()
     file(READ "${OUTPUT}/everything-${level}-quiet.s" quiet)

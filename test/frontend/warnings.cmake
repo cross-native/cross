@@ -18,7 +18,10 @@ file(MAKE_DIRECTORY "${OUTPUT}")
 # compile(CASE SOURCE FLAGS...) sets `status` and `err`.
 function(compile case source)
     file(WRITE "${OUTPUT}/${case}.x" "${source}")
-    execute_process(COMMAND "${CC}" -S -target x86_64-unknown-linux-gnu ${ARGN}
+    if(NOT warning_target)
+        set(warning_target -target x86_64-unknown-linux-gnu)
+    endif()
+    execute_process(COMMAND "${CC}" -S ${warning_target} ${ARGN}
         "${OUTPUT}/${case}.x" -o "${OUTPUT}/${case}.s"
         RESULT_VARIABLE result OUTPUT_VARIABLE out ERROR_VARIABLE error)
     set(status "${result}" PARENT_SCOPE)
@@ -759,3 +762,128 @@ expect_error(flow_bad_item "${bad_item}" "output 'undeclared' is not declared" -
 if(NOT err MATCHES "error: unused variable" OR err MATCHES "may be used uninitialized|^evaluated")
     message(FATAL_ERROR "flow_bad_item: a real evaluation error must stop lowering\n${err}")
 endif()
+
+# --- Explicit casts ---
+
+set(pointer_casts [=[
+typedef void (*callback)();
+global u64 store(in u8 *object, in callback fn) {
+    return (u64)object ^ (u64)fn;
+}
+global u8 *address(in u32 bits) { return (u8 *)bits; }
+global callback recover(in u64 bits) { return (callback)bits; }
+global u8 *device = (u8 *)4096;
+]=])
+expect_clean(pointer_casts_default "${pointer_casts}")
+expect_clean(pointer_casts_groups "${pointer_casts}" -Wall -Wextra)
+expect(pointer_to_int "${pointer_casts}"
+    "pointer_to_int.x:3:12: warning: cast from pointer to integer 'u64'.*uptr.*iptr.*\\[-Wpointer-to-int-cast\\]"
+    -Wpointer-to-int-cast)
+expect_count(pointer_to_int 2)
+expect(int_to_pointer "${pointer_casts}"
+    "int_to_pointer.x:5:[0-9]+: warning: cast from integer 'u32'.*uptr.*iptr.*\\[-Wint-to-pointer-cast\\]"
+    -Wint-to-pointer-cast)
+expect_count(int_to_pointer 3)
+set(warning_target -mprofile=vr4300-o32)
+expect(equal_width_casts [=[
+typedef void (*callback)();
+global u32 store(in callback fn) { return (u32)fn; }
+global callback recover(in u32 bits) { return (callback)bits; }
+]=] "equal_width_casts.x:2:[0-9]+: warning: cast from pointer to integer 'u32'"
+    -Wpointer-to-int-cast -Wint-to-pointer-cast)
+if(NOT err MATCHES "equal_width_casts.x:3:[0-9]+: warning: cast from integer 'u32'")
+    message(FATAL_ERROR "equal_width_casts: missing integer-to-pointer warning\n${err}")
+endif()
+expect_count(equal_width_casts 2)
+unset(warning_target)
+foreach(warning pointer-to-int-cast int-to-pointer-cast)
+    expect_error(${warning}_error "${pointer_casts}" "error: .*\\[-Werror=${warning}\\]"
+        -Werror=${warning})
+    expect(${warning}_no_error "${pointer_casts}" "warning: .*\\[-W${warning}\\]"
+        -W${warning} -Werror -Wno-error=${warning})
+    expect_clean(${warning}_disabled "${pointer_casts}" -W${warning} -Wno-${warning})
+endforeach()
+
+expect_clean(portable_casts [=[
+typedef void (*callback)();
+typedef uptr address_bits;
+static i32 zero() { return 0; }
+global u8 *empty = (u8 *)(7 - 7);
+global callback empty_callback = (callback)zero();
+global u8 *device = (u8 *)4096uptr;
+global address_bits store(in u8 *object) { return (address_bits)object; }
+global iptr store_fn(in callback fn) { return (iptr)fn; }
+global callback load(in address_bits bits) { return (callback)bits; }
+global u8 *load_signed(in iptr bits) { return (u8 *)bits; }
+global callback clear() { return (callback)(5 - 5); }
+global u8 *clear_helper() { return (u8 *)zero(); }
+global u8 *implicit_null() { return 0; }
+global bool pointer_test(in u8 *p) { return p; }
+]=] -Werror=pointer-to-int-cast -Werror=int-to-pointer-cast)
+expect(runtime_zero [=[
+global u8 *f() { u32 zero = 0; return (u8 *)zero; }
+]=] "warning: .*\\[-Wint-to-pointer-cast\\]" -Wint-to-pointer-cast)
+
+set(function_casts [=[
+typedef void (*carrier)();
+typedef i32 (*callback)(in i32);
+typedef void (*different_result)(in i32);
+typedef i32 (*different_parameter)(in u32);
+typedef i32 (*different_mode)(out i32);
+typedef i32 (*variadic)(in i32, ...);
+typedef i32 (*sysv)(in i32) [[abi("sysv_abi")]];
+typedef i32 (*win64)(in i32) [[abi("ms_abi")]];
+typedef i32 (*win64_alias)(in i32) [[abi("ms")]];
+typedef i32 (*manual_parameter)(in i32 "r10");
+typedef i32 (*manual_result)(in i32) -> "r10";
+typedef i32 (*extra_clobber)(in i32) [[clobber("r10")]];
+global different_result result(in callback p) { return (different_result)p; }
+global different_parameter parameter(in callback p) { return (different_parameter)p; }
+global different_mode mode(in callback p) { return (different_mode)p; }
+global variadic varargs(in callback p) { return (variadic)p; }
+global win64 abi(in sysv p) { return (win64)p; }
+global manual_parameter endpoint(in callback p) { return (manual_parameter)p; }
+global manual_result result_location(in callback p) { return (manual_result)p; }
+global extra_clobber clobber(in callback p) { return (extra_clobber)p; }
+global callback from_carrier(in carrier p) { return (callback)p; }
+global carrier erase_variadic(in variadic p) { return (carrier)p; }
+global carrier erase_manual(in manual_parameter p) { return (carrier)p; }
+global carrier erase_abi(in sysv p) { return (carrier)p; }
+global carrier erase(in callback p) { return (carrier)p; }
+global win64_alias same_abi(in win64 p) { return (win64_alias)p; }
+global callback same(in callback p) { return (callback)p; }
+global u8 *object(in void *p) { return (u8 *)p; }
+static void no_result() {}
+typedef i32 (*reader)();
+global i32 read_result() { return ((reader)no_result)(); }
+]=])
+expect_clean(function_casts_default "${function_casts}" -Wall)
+expect_clean(function_casts_disabled "${function_casts}" -Wno-cast-function-type -Wextra)
+expect(function_casts "${function_casts}"
+    "function_casts.x:13:[0-9]+: warning: cast between incompatible function pointer types .*\\[-Wcast-function-type\\]"
+    -Wextra)
+expect_count(function_casts 13)
+expect_error(function_casts_error "${function_casts}" "error: .*\\[-Werror=cast-function-type\\]"
+    -Werror=cast-function-type)
+
+expect(expanded_casts [=[
+#define STORE(value) ((u64)(value))
+#define LOAD(value) ((u8 *)(value))
+#define RECAST(value) ((other)(value))
+typedef i32 (*callback)(in i32);
+typedef i32 (*other)(in u32);
+static To recast<To, From>(in From value) { return (To)value; }
+global u64 store(in u8 *p) { return STORE(p) ^ recast<u64>(p); }
+global u8 *load(in u64 bits) { return LOAD(bits) == 0 ? 0 : recast<u8 *>(bits); }
+global other convert(in callback p) { return RECAST(p) == 0 ? 0 : recast<other>(p); }
+]=] "expanded_casts.x:6:[0-9]+: warning: cast"
+    -Wpointer-to-int-cast -Wint-to-pointer-cast -Wcast-function-type)
+expect_count(expanded_casts 6)
+set(line 7)
+foreach(warning pointer-to-int-cast int-to-pointer-cast cast-function-type)
+    set(report "[0-9]+: warning: [^\n]*\\[-W${warning}\\]")
+    if(NOT err MATCHES "expanded_casts.x:6:${report}" OR NOT err MATCHES "expanded_casts.x:${line}:${report}")
+        message(FATAL_ERROR "expanded_casts: missing -W${warning} at the generic cast or macro invocation\n${err}")
+    endif()
+    math(EXPR line "${line} + 1")
+endforeach()

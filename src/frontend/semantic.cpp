@@ -21159,8 +21159,7 @@ std::optional<Warning> checker_warning(const FunctionDecl& checker) {
 // prepared and validated once.
 using CheckerEvaluators = std::vector<std::pair<const FunctionDecl*, std::unique_ptr<Evaluator>>>;
 
-// The warnings that need the types of expressions: -Wsign-compare, the
-// -Wconversion family, and the checkers that check attributes name. A
+// Warnings and call checkers that need the types of expressions. A
 // function is read after source validation and before translation-time
 // calls are folded, so a constant is one the source writes and each call
 // keeps its arguments.
@@ -21173,7 +21172,8 @@ public:
     // Whether a warning or a checker that may run needs the walk.
     static bool wanted(Program& program, const Diagnostics& diagnostics) {
         if (diagnostics.enabled(Warning::SignCompare) || conversions(diagnostics) ||
-            diagnostics.enabled(Warning::MissingFieldInitializers) || diagnostics.enabled(Warning::ReturnType)) return true;
+            cast_warnings(diagnostics) || diagnostics.enabled(Warning::MissingFieldInitializers) ||
+            diagnostics.enabled(Warning::ReturnType)) return true;
         for (const auto& function : program.functions)
             for (const auto& attribute : function->attributes) {
                 if (attribute.name != "check") continue;
@@ -21186,6 +21186,7 @@ public:
 
     EvaluationTask<void> run_async() {
         if (!function_.body || !function_.generic_parameters.empty()) co_return;
+        has_null_proofs_ = !evaluation_only(function_);
         library_ = !program_.checker_library_unit.empty() &&
             function_.source_unit == program_.checker_library_unit;
         for (const auto& parameter : function_.parameters)
@@ -21213,6 +21214,11 @@ private:
     static bool conversions(const Diagnostics& diagnostics) {
         return diagnostics.enabled(Warning::Conversion) || diagnostics.enabled(Warning::SignConversion) ||
             diagnostics.enabled(Warning::FloatConversion);
+    }
+
+    static bool cast_warnings(const Diagnostics& diagnostics) {
+        return diagnostics.enabled(Warning::PointerToIntCast) || diagnostics.enabled(Warning::IntToPointerCast) ||
+            diagnostics.enabled(Warning::CastFunctionType);
     }
 
     TypePtr type(const Expr& expression, bool decay = true) {
@@ -21543,6 +21549,61 @@ private:
                 "' changes the value of a constant");
     }
 
+    // --- Explicit casts ---
+
+    static bool non_address_integer(const TypePtr& type) {
+        return is_integer(type) && (!type->nominal_key().empty() ||
+            (type->builtin != BuiltinType::Uptr && type->builtin != BuiltinType::Iptr));
+    }
+
+    EvaluationTask<bool> null_integer_async(const Expr& operand) {
+        if (operand.evaluated_integer) co_return operand.evaluated_integer->value == UInt128{};
+        if (has_null_proofs_) co_return false;
+        // Reuse the source-constant proof where body validation has not
+        // retained it on this expression.
+        std::ostringstream sink;
+        Diagnostics quiet(sink);
+        Evaluator evaluator(program_, quiet, &function_, function_.source_namespace);
+        evaluator.resource_reporting(Evaluator::ResourceReporting::Speculative);
+        const auto value = co_await evaluator.probe_integer_async(operand, types_.local_types);
+        co_return value && value->value == UInt128{};
+    }
+
+    static bool generic_carrier_cast(const FunctionType& from, const FunctionType& to) {
+        const auto automatic = [](const FunctionType& signature) {
+            return !signature.variadic && signature.result_location.value_or("auto") == "auto" &&
+                signature.stack_cleanup.value_or("caller") == "caller" && signature.clobbers.empty() &&
+                std::ranges::all_of(signature.parameters, [](const ParameterDecl& parameter) {
+                    return parameter.location_name.value_or("auto") == "auto";
+                });
+        };
+        return to.parameters.empty() && is_void_type(to.result) && from.abi == to.abi &&
+            automatic(from) && automatic(to);
+    }
+
+    EvaluationTask<void> cast_async(const Expr& node) {
+        if (library_ || !node.left || !node.type || !cast_warnings(diagnostics_)) co_return;
+        const auto& to = node.type;
+        const auto from = type(*node.left);
+        if (!from) co_return;
+        const bool from_pointer = from->kind == Type::Kind::Pointer;
+        const bool to_pointer = to->kind == Type::Kind::Pointer;
+        if (from_pointer && diagnostics_.enabled(Warning::PointerToIntCast) && non_address_integer(to)) {
+            warn(Warning::PointerToIntCast, node.location, "cast from pointer to integer '" + type_name(to) +
+                 "' may depend on the target's pointer width. Use 'uptr' or 'iptr' for addresses");
+        } else if (to_pointer && diagnostics_.enabled(Warning::IntToPointerCast) && non_address_integer(from)) {
+            if (!(co_await null_integer_async(*node.left)))
+                warn(Warning::IntToPointerCast, node.location, "cast from integer '" + type_name(from) +
+                     "' to pointer may depend on the target's pointer width. Use 'uptr' or 'iptr' for addresses");
+        } else if (from_pointer && to_pointer && diagnostics_.enabled(Warning::CastFunctionType) &&
+                   from->pointee && to->pointee && from->pointee->function && to->pointee->function &&
+                   compare_pointee(from->pointee, to->pointee) == PointeeCompatibility::Incompatible &&
+                   !generic_carrier_cast(*from->pointee->function, *to->pointee->function)) {
+            warn(Warning::CastFunctionType, node.location, "cast between incompatible function pointer types '" +
+                 type_name(from) + "' and '" + type_name(to) + "'");
+        }
+    }
+
     // --- -Wsign-compare ---
 
     // Whether `expression` is never negative: a constant that is not, a
@@ -21715,6 +21776,7 @@ private:
         for (const auto& entry : node.initializer_entries)
             if (entry.value) co_await expression_async(*entry.value);
         if (node.kind == Expr::Kind::Binary) co_await comparison_async(node);
+        else if (node.kind == Expr::Kind::Cast) co_await cast_async(node);
         else if (node.kind == Expr::Kind::CompoundLiteral && node.left)
             co_await conversion_async(*node.left, node.type);
         else if (node.kind == Expr::Kind::Assign && node.left && node.right && conversions(diagnostics_)) {
@@ -21776,6 +21838,7 @@ private:
     CheckerEvaluators& checkers_;
     std::uint64_t resources_{program_.evaluation_resource_errors};
     bool library_{};
+    bool has_null_proofs_{};
     GenericExpansionState types_;
     SourceTypeMemo memo_;
     std::optional<FunctionEnd> end_;

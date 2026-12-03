@@ -496,7 +496,7 @@ std::optional<OptionValue> checked_option_value(
 }
 
 // The warning options: the groups, then the warnings. Group membership
-// follows GCC's C front end.
+// uses GCC's C front end as a guide.
 static std::vector<OptionDefinition> with_warning_options(std::vector<OptionDefinition> result) {
     const auto group = [&](std::string name, std::string description,
                            std::vector<std::vector<std::string>> enabled_by = {}) {
@@ -506,12 +506,13 @@ static std::vector<OptionDefinition> with_warning_options(std::vector<OptionDefi
                           std::move(enabled_by)});
     };
     group("all", "enable -Wunused, -Wformat, -Wreturn-type, -Wuninitialized, and -Wmaybe-uninitialized");
-    group("extra", "enable -Wimplicit-fallthrough, -Wmissing-field-initializers, -Wsign-compare, -Wuninitialized, and, "
-                   "with -Wunused, -Wunused-parameter");
+    group("extra", "enable -Wcast-function-type, -Wimplicit-fallthrough, -Wmissing-field-initializers, "
+                   "-Wsign-compare, -Wuninitialized, and, with -Wunused, -Wunused-parameter");
     group("unused", "enable every -Wunused- warning", {{"w.all"}});
     group("error", "make every warning an error");
     group("fatal-errors", "stop at the first error, including a promoted warning");
     const std::unordered_map<std::string_view, std::vector<std::vector<std::string>>> enabled_by{
+        {"cast-function-type", {{"w.extra"}}},
         {"float-conversion", {{"w.conversion"}}},
         {"format", {{"w.all"}}},
         {"implicit-fallthrough", {{"w.extra"}}},

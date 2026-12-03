@@ -659,10 +659,18 @@ keeps that setting whatever groups it also enables, wherever they appear, so
 | `-Wunused-parameter` | `-Wunused` with `-Wextra` | A parameter of a function definition that the body does not use. Unnamed parameters, the parameter of a macro, syntax expander, or call checker, and those of `[[naked]]` functions do not count. |
 | `-Wimplicit-fallthrough` | `-Wextra` | A statement that can complete normally before a `case` or `default` label of the same `switch`. |
 | `-Wsign-compare` | `-Wextra` | A comparison that converts a signed operand to an unsigned type, unless the operand is known to be nonnegative. |
+| `-Wpointer-to-int-cast` | none | An explicit cast from an object or function pointer to an integer type other than `uptr` or `iptr`, even when the integer matches the target's pointer width. |
+| `-Wint-to-pointer-cast` | none | An explicit cast to an object or function pointer from an integer type other than `uptr` or `iptr`. A source-constant integer zero is exempt. A nonzero literal address is checked. |
+| `-Wcast-function-type` | `-Wextra` | An explicit cast between function pointers whose callable types are incompatible. This includes differences in result or parameter types, parameter modes, ABI, variadicness, or manual locations, clobbers, and stack cleanup. |
 | `-Wnamespace-shadow` | none | A relative name use resolves to a namespace member that hides a top-level declaration of the same spelling. The diagnostic gives the selected name and the absolute spelling for the top-level declaration. |
 | `-Wconversion` | none | An implicit integer conversion that may change a value: in an initializer, an assignment, an argument, or a `return`. |
 | `-Wsign-conversion` | `-Wconversion` | An implicit integer conversion that may change the sign of a value. |
 | `-Wfloat-conversion` | `-Wconversion` | An implicit conversion from a floating type to an integer or to a narrower floating type. |
+
+For `-Wcast-function-type`, a cast to `void (*)()` may erase the signature if
+both types use the same ABI, are nonvariadic, and use automatic locations,
+caller cleanup, and no extra clobbers. A cast from that carrier type to a
+different callable type is checked normally.
 
 `[[maybe_unused]]` on a variable, parameter, or function and
 `[[fallthrough]];` before a label mark the intended cases
