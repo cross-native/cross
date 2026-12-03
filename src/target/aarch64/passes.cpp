@@ -397,6 +397,87 @@ bool eliminate_redundant_extensions(machine::Function& function, const ResultWid
     return changed;
 }
 
+// Bits above the widest observed low field need not be extended. Carry
+// the demand backwards through modular arithmetic and PHIs to a fixed
+// point. Unmodelled instructions and physical outputs observe the full word.
+bool discard_unused_extensions(machine::Function& function) {
+    const auto width = [](Opcode op) {
+        switch (op) {
+        case Opcode::Uxtb: case Opcode::Sxtb: return 8U;
+        case Opcode::Uxth: case Opcode::Sxth: return 16U;
+        default: return 0U;
+        }
+    };
+    std::vector<unsigned> demand(function.virtual_registers.size());
+    bool any = false;
+    for (const auto& block : function.blocks) for (const auto& i : block.instructions)
+        any |= width(decode_opcode(i.opcode)) != 0;
+    if (!any) return false;
+
+    bool changed;
+    do {
+        changed = false;
+        const auto require = [&](Register r, unsigned bits) {
+            if (virtual_register(r) && demand[r.id] < bits) {
+                demand[r.id] = bits;
+                changed = true;
+            }
+        };
+        for (const auto& block : function.blocks) for (auto it = block.instructions.rbegin();
+             it != block.instructions.rend(); ++it) {
+            const auto& i = *it;
+            const auto op = decode_opcode(i.opcode);
+            const auto result = i.defs.size() == 1 && virtual_register(i.defs[0]) ? demand[i.defs[0].id] : 64U;
+            const auto imm = [&](unsigned k) { return std::get<machine::ImmediateOperand>(i.operands[k]).value; };
+            for (auto r : i.live_across_call) require(r, 64);
+            for (std::size_t k = 0; k < i.uses.size(); ++k) {
+                unsigned bits = 64;
+                if (const auto field = width(op)) bits = std::min(result, field);
+                else if (plain_copy(i) || op == Opcode::Phi) bits = result;
+                else switch (op) {
+                case Opcode::AddImmediate: case Opcode::SubImmediate: case Opcode::Mul:
+                case Opcode::Madd: case Opcode::Msub: case Opcode::Neg:
+                case Opcode::OrrImmediate: case Opcode::EorImmediate:
+                    bits = result; break;
+                case Opcode::Add: case Opcode::Sub: case Opcode::Eor: case Opcode::Orr: case Opcode::And:
+                case Opcode::Orn: case Opcode::Bic: case Opcode::Eon:
+                    if (!k || i.operands.size() == 2) bits = result;
+                    else if (imm(2) == 0) // LSL
+                        bits = result > imm(3) ? result - static_cast<unsigned>(imm(3)) : 0;
+                    break;
+                case Opcode::LslImmediate:
+                    bits = result > imm(1) ? result - static_cast<unsigned>(imm(1)) : 0;
+                    break;
+                case Opcode::LsrImmediate: bits = std::min(64U, result + static_cast<unsigned>(imm(1))); break;
+                case Opcode::AndImmediate: bits = std::min(result, bit_width(imm(1))); break;
+                case Opcode::TstImmediate: bits = bit_width(imm(1)); break;
+                case Opcode::Ubfx: case Opcode::Sbfx:
+                    bits = static_cast<unsigned>(imm(1)) + std::min(result, static_cast<unsigned>(imm(2)));
+                    break;
+                case Opcode::Store8: case Opcode::Store16:
+                    if (k == 0 && std::get<machine::RegisterOperand>(i.operands[0]).value == i.uses[k])
+                        bits = op == Opcode::Store8 ? 8U : 16U;
+                    break;
+                default: break;
+                }
+                require(i.uses[k], bits);
+            }
+        }
+    } while (changed);
+
+    bool removed = false;
+    for (auto& block : function.blocks) for (auto& i : block.instructions) {
+        const auto field = width(decode_opcode(i.opcode));
+        if (!field || i.defs.size() != 1 || !virtual_register(i.defs[0]) || demand[i.defs[0].id] > field)
+            continue;
+        i.kind = machine::InstructionKind::Copy;
+        i.opcode = {};
+        i.operands.clear();
+        removed = true;
+    }
+    return removed;
+}
+
 std::optional<Extend> register_extension(Opcode opcode) {
     switch (opcode) {
     case Opcode::Uxtb: return Extend::Uxtb;
@@ -454,6 +535,62 @@ bool fold_extended_registers(machine::Function& function) {
                             machine::ImmediateOperand{static_cast<unsigned>(*kind), 0, machine::i64, false}};
             code.erase(code.begin() + static_cast<std::ptrdiff_t>(at - 1));
             changed = true;
+        }
+    }
+    return changed;
+}
+
+// Reuse x*k for (x +/- 2^s)*k. A shifted ADD or SUB takes the
+// multiplier in its register operand and absorbs the power of two.
+bool reuse_shifted_products(machine::Function& function) {
+    const auto size = function.virtual_registers.size();
+    std::vector<const Instruction*> definitions(size);
+    std::vector<unsigned> writes(size), reads(size);
+    unsigned multiplies = 0;
+    for (const auto& block : function.blocks) for (const auto& i : block.instructions) {
+        multiplies += i.opcode == Opcode::Mul;
+        for (auto r : i.defs) if (virtual_register(r)) {
+            definitions[r.id] = &i;
+            ++writes[r.id];
+        }
+        for (auto r : i.uses) if (virtual_register(r)) ++reads[r.id];
+    }
+    if (multiplies < 2) return false;
+    const auto unique = [&](Register r) { return virtual_register(r) && writes[r.id] == 1; };
+    const auto key = [](Register a, Register b) {
+        return (std::uint64_t{std::min(a.id, b.id)} << 32) | std::max(a.id, b.id);
+    };
+    bool changed = false;
+    for (auto& block : function.blocks) {
+        std::unordered_map<std::uint64_t, Register> products;
+        for (auto& i : block.instructions) {
+            if (i.kind == machine::InstructionKind::Call) products.clear();
+            if (i.opcode != Opcode::Mul || i.defs.size() != 1 || !unique(i.defs[0]) ||
+                i.uses.size() != 2 || !unique(i.uses[0]) || !unique(i.uses[1])) continue;
+            const auto a = i.uses[0], b = i.uses[1];
+            if (i.defs[0].mode.bits != 32 && i.defs[0].mode.bits != 64) continue;
+            for (unsigned side = 0; side < 2; ++side) {
+                const auto index = i.uses[side], factor = i.uses[1 - side];
+                const auto& step = *definitions[index.id];
+                if ((step.opcode != Opcode::AddImmediate && step.opcode != Opcode::SubImmediate) ||
+                    reads[index.id] != 1 || !unique(step.uses[0])) continue;
+                const auto amount = std::get<machine::ImmediateOperand>(step.operands[1]).value;
+                if (!std::has_single_bit(amount)) continue;
+                const auto shift = static_cast<unsigned>(std::countr_zero(amount));
+                const auto prior = products.find(key(step.uses[0], factor));
+                if (prior == products.end() || prior->second.mode != i.defs[0].mode ||
+                    index.mode != i.defs[0].mode || shift >= index.mode.bits) continue;
+                i.opcode = step.opcode == Opcode::AddImmediate ? Opcode::Add : Opcode::Sub;
+                i.uses = {prior->second, factor};
+                i.operands = {machine::RegisterOperand{prior->second}, machine::RegisterOperand{factor}};
+                if (shift) {
+                    i.operands.push_back(machine::ImmediateOperand{0, 0, machine::i64, false});
+                    i.operands.push_back(machine::ImmediateOperand{shift, 0, machine::i64, false});
+                }
+                changed = true;
+                break;
+            }
+            products[key(a, b)] = i.defs[0];
         }
     }
     return changed;
@@ -1768,7 +1905,9 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
         return options.cprop_registers && propagate_copies(target);
     });
     passes.add(pass_infos[1], [&](machine::Function& target) {
-        if (!options.machine_combine || !eliminate_redundant_extensions(target, callee_width, result_width)) return false;
+        if (!options.machine_combine) return false;
+        const bool known = eliminate_redundant_extensions(target, callee_width, result_width);
+        if (!discard_unused_extensions(target) && !known) return false;
         // An extension that became a copy of its own width propagates.
         if (options.cprop_registers) (void)propagate_copies(target);
         return true;
@@ -1791,6 +1930,7 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
     });
     passes.add(pass_infos[5], [&](machine::Function& target) {
         if (!options.machine_dce) return false;
+        const bool products = options.machine_combine && reuse_shifted_products(target);
         const bool selected = options.machine_combine && fold_negated_selects(target);
         const bool dead = eliminate_dead_definitions(target);
         const bool flags_folded = options.machine_combine && fold_arithmetic_flags(target);
@@ -1803,7 +1943,7 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
             (void)eliminate_dead_definitions(target);
             return true;
         }
-        return dead || flags_folded || selected;
+        return dead || flags_folded || selected || products;
     });
     // After dead values leave the ladder's blocks holding only their tests.
     passes.add(pass_infos[6], [&](machine::Function& target) {

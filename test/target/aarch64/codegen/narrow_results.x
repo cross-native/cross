@@ -42,6 +42,25 @@ static volatile u32 source_word;
     return (i32)v;
 }
 
+[[noinline, link_name("bits_only")]] global void bits_only(in u32 word, in u16 *dest, in u32 n, in u16 mod) {
+    u16 h = (u16)(word % (u32)mod);
+    for (u32 i = 0; i < n; ++i) {
+        h = (u16)((u32)h * 17u32 + 1u32);
+        dest[i] = (u16)(h ^ (h << 3));
+    }
+}
+[[noinline, link_name("observe_sign")]] global i32 observe_sign(in u32 word, in u16 *dest) {
+    i16 h = (i16)word;
+    *dest = (u16)((u32)(u16)h * 17u32 + 1u32);
+    return (i32)h / 3;
+}
+
+[[noinline, link_name("scaled_steps")]] global u64 scaled_steps(in u64 x, in u64 k, in u64 *saved) {
+    const u64 p = x * k;
+    *saved = p;
+    return (k * (x + 1u64)) ^ ((x - 4u64) * k);
+}
+
 global u32 test_main() {
     source_word = 0xf1288037u32;
     if (residue(257u16) != 56u32 || residue(65535u16) != 61736u32) return 1;
@@ -60,5 +79,13 @@ global u32 test_main() {
     if (limited_step(&limit, -120, &saved) != -97 || saved != -97) return 8;
     limit = -13;
     if (limited_step(&limit, 4, &limit) != -13 || limit != -13) return 9;
+    u16 trace[5];
+    bits_only(0xfedc1234u32, trace, 5, 0xfedfu16);
+    if (trace[0] != 9458u16 || trace[1] != 27163u16 || trace[2] != 35732u16 ||
+        trace[3] != 5853u16 || trace[4] != 29430u16) return 10;
+    if (observe_sign(0xfffd8003u32, &half) != -10921 || half != 0x8034u16) return 11;
+    u64 product;
+    if (scaled_steps(0xffffffffffffffffu64, 0x871362efabc882a3u64, &product) != 0x5c9f1151a51572d1u64 ||
+        product != 0x78ec9d1054377d5du64) return 12;
     return 0;
 }
