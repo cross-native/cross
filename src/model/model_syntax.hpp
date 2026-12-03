@@ -23,6 +23,7 @@ struct ModelEntrySource {
     std::size_t offset{};
     std::size_t size{};
     unsigned line{};
+    std::size_t property_count{};
     std::string domain;
     std::string name;
     std::string architecture;
@@ -64,6 +65,8 @@ class ModelProperties {
 public:
     using Item = std::pair<std::string, ModelProperty>;
 
+    [[nodiscard]] std::size_t size() const { return items_.size(); }
+    void reserve(std::size_t count) { items_.reserve(count); }
     [[nodiscard]] auto begin() const { return items_.begin(); }
     [[nodiscard]] auto end() const { return items_.end(); }
     [[nodiscard]] std::vector<Item>::const_iterator find(
@@ -83,9 +86,9 @@ public:
         std::erase_if(items_, [&](const Item& item) { return item.first == name; });
     }
     // False when the entry already has the property.
-    bool add(std::string name, ModelProperty property) {
+    bool add(std::string_view name, ModelProperty property) {
         if (contains(name)) return false;
-        items_.emplace_back(std::move(name), std::move(property));
+        items_.emplace_back(name, std::move(property));
         return true;
     }
 

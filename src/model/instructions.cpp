@@ -12,6 +12,7 @@
 #include <bit>
 #include <cctype>
 #include <charconv>
+#include <initializer_list>
 #include <limits>
 #include <span>
 #include <tuple>
@@ -138,6 +139,19 @@ constexpr std::size_t property_index(std::string_view name) {
     return index;
 }
 
+// Look up names from the model once. Checks in the compiler use constant
+// slots in the same table, including checks selected at run time.
+struct InstructionProperty {
+    consteval InstructionProperty(const char* name) : index(property_index(name)) {
+        if (index == std::size(instruction_properties)) throw "unknown instruction property";
+    }
+
+    std::string_view name() const { return instruction_properties[index]; }
+    std::size_t index;
+};
+
+using InstructionProperties = std::initializer_list<InstructionProperty>;
+
 class EntryReader {
 public:
     EntryReader(const ModelProperties& properties, ModelProblem& problem) : problem_(problem) {
@@ -158,53 +172,53 @@ public:
 
     [[nodiscard]] bool failed() const { return !problem_.message.empty(); }
 
-    const ModelProperty* find(std::string_view name) const {
-        return properties_[property_index(name)];
+    const ModelProperty* find(InstructionProperty key) const {
+        return properties_[key.index];
     }
 
-    unsigned line(std::string_view name) const {
-        const auto* property = find(name);
+    unsigned line(InstructionProperty key) const {
+        const auto* property = find(key);
         return property ? property->line : 0;
     }
 
-    std::optional<std::string> text(std::string_view name) {
-        const auto* property = find(name);
+    std::optional<std::string> text(InstructionProperty key) {
+        const auto* property = find(key);
         if (!property) return std::nullopt;
         if (property->value.kind != ModelValue::Kind::Text) {
-            fail(property->line, "model property '" + std::string(name) + "' must be text");
+            fail(property->line, "model property '" + std::string(key.name()) + "' must be text");
             return std::nullopt;
         }
         return property->value.text;
     }
 
-    const std::vector<std::string>& list(std::string_view name) {
+    const std::vector<std::string>& list(InstructionProperty key) {
         static const std::vector<std::string> none;
-        const auto* property = find(name);
+        const auto* property = find(key);
         if (!property) return none;
         if (property->value.kind != ModelValue::Kind::List) {
-            fail(property->line, "model property '" + std::string(name) + "' must be a list");
+            fail(property->line, "model property '" + std::string(key.name()) + "' must be a list");
             return none;
         }
         return property->value.list;
     }
 
-    bool boolean(std::string_view name) {
-        const auto* property = find(name);
+    bool boolean(InstructionProperty key) {
+        const auto* property = find(key);
         if (!property) return false;
         if (property->value.kind != ModelValue::Kind::Boolean) {
-            fail(property->line, "model property '" + std::string(name) + "' must be boolean");
+            fail(property->line, "model property '" + std::string(key.name()) + "' must be boolean");
             return false;
         }
         return property->value.boolean;
     }
 
-    std::optional<unsigned> integer(std::string_view name, unsigned minimum,
+    std::optional<unsigned> integer(InstructionProperty key, unsigned minimum,
                                     unsigned maximum) {
-        const auto* property = find(name);
+        const auto* property = find(key);
         if (!property) return std::nullopt;
         if (property->value.kind != ModelValue::Kind::Integer || property->value.negative ||
             property->value.integer < minimum || property->value.integer > maximum) {
-            fail(property->line, "model property '" + std::string(name) +
+            fail(property->line, "model property '" + std::string(key.name()) +
                                      "' must be an integer from " + std::to_string(minimum) +
                                      " to " + std::to_string(maximum));
             return std::nullopt;
@@ -258,18 +272,18 @@ public:
         const auto encoding = reader_.text("encoding");
         if (!encoding) return false;
 
-        const auto signed_property = [&](std::string_view property, int limit) {
+        const auto signed_property = [&](InstructionProperty property, int limit) {
             const auto* value = reader_.find(property);
             if (!value) return 0;
             if (value->value.kind != ModelValue::Kind::Integer ||
                 value->value.integer > static_cast<unsigned>(limit)) {
-                fail(value->line, "'" + std::string(property) + "' is out of range");
+                fail(value->line, "'" + std::string(property.name()) + "' is out of range");
                 return 0;
             }
             const auto magnitude = static_cast<int>(value->value.integer);
             return value->value.negative ? -magnitude : magnitude;
         };
-        const auto operand_property = [&](std::string_view property, auto takes) -> std::optional<unsigned> {
+        const auto operand_property = [&](InstructionProperty property, auto takes) -> std::optional<unsigned> {
             const auto name = reader_.text(property);
             if (!name) return std::nullopt;
             const auto* operand = find_operand(*name);
@@ -277,7 +291,7 @@ public:
                 const auto index = static_cast<unsigned>(operand - entry_.operands.data());
                 if (takes(x86.operands[index].field)) return index;
             }
-            fail(reader_.line(property), "'" + std::string(property) + "' names an unsuitable operand '" +
+            fail(reader_.line(property), "'" + std::string(property.name()) + "' names an unsuitable operand '" +
                                            *name + "'");
             return std::nullopt;
         };
@@ -290,7 +304,7 @@ public:
         x86.mask = operand_property("mask", [](const auto& field) { return field.register_class == "mask"; });
         x86.zeroing = reader_.boolean("zeroing");
         if (x86.mask == 0 || (x86.zeroing && !x86.mask))
-            return fail(reader_.line(x86.mask == 0 ? "mask" : "zeroing"),
+            return fail(x86.mask == 0 ? reader_.line("mask") : reader_.line("zeroing"),
                         "EVEX masking needs a mask operand separate from its destination");
         x86.broadcast = operand_property("broadcast", [](const auto& field) { return field.allow_memory; });
         x86.broadcast_count = reader_.integer("broadcast_count", 2, 64).value_or(0);
@@ -945,7 +959,7 @@ public:
         return true;
     }
 
-    bool features(std::string_view property, std::vector<std::string>& destination) {
+    bool features(InstructionProperty property, std::vector<std::string>& destination) {
         const auto line = reader_.line(property);
         for (const auto& name : reader_.list(property)) {
             const auto& table = target_.subtargets->features;
@@ -955,7 +969,7 @@ public:
                                       name + "'");
             }
             if (std::find(destination.begin(), destination.end(), name) != destination.end()) {
-                return fail(line, "model property '" + std::string(property) + "' lists '" +
+                return fail(line, "model property '" + std::string(property.name()) + "' lists '" +
                                       name + "' twice");
             }
             destination.push_back(name);
@@ -963,7 +977,7 @@ public:
         return !reader_.failed();
     }
 
-    bool effects(std::string_view property, std::vector<ModelEffect>& destination) {
+    bool effects(InstructionProperty property, std::vector<ModelEffect>& destination) {
         const auto line = reader_.line(property);
         for (const auto& name : reader_.list(property)) {
             ModelEffect effect;
@@ -989,7 +1003,7 @@ public:
             }
             if (std::any_of(destination.begin(), destination.end(),
                             [&](const ModelEffect& other) { return other.name == name; })) {
-                return fail(line, "model property '" + std::string(property) + "' lists '" +
+                return fail(line, "model property '" + std::string(property.name()) + "' lists '" +
                                       name + "' twice");
             }
             destination.push_back(std::move(effect));
@@ -1054,7 +1068,8 @@ public:
                                std::optional<unsigned>, std::vector<std::uint64_t>, bool>>
             parsed;
         for (const bool writes : {false, true}) {
-            const auto property = writes ? "hazard_writes" : "hazard_uses";
+            const auto property = writes ? InstructionProperty("hazard_writes")
+                                         : InstructionProperty("hazard_uses");
             const auto line = reader_.line(property);
             for (const auto& item : reader_.list(property)) {
                 const auto condition = item.find(" if ");
@@ -1132,7 +1147,7 @@ public:
         return static_cast<unsigned>(operand - entry_.operands.data());
     }
 
-    bool expansions(std::string_view property, std::vector<ModelExpansion>& destination) {
+    bool expansions(InstructionProperty property, std::vector<ModelExpansion>& destination) {
         const auto line = reader_.line(property);
         for (const auto& item : reader_.list(property)) {
             ModelExpansion expansion;
@@ -2164,6 +2179,7 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
     entry.name = std::move(name);
     entry.origin = origin;
     entry.line = line;
+    entry.property_lines.reserve(properties.size());
     for (const auto& [property, value] : properties) {
         entry.property_lines.emplace_back(property, value.line);
     }
@@ -2202,36 +2218,36 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
             else if (*slot == "either") form.slot = Slot::Either;
             else reader.fail(reader.line("delay_slot_size"), "expected 'short', 'long', or 'either'");
         }
-        for (const auto property : {"macro", "expands", "otherwise", "operation", "latency",
-                                    "issue", "delay_slot", "alias"}) {
+        for (const auto property : InstructionProperties{
+                 "macro", "expands", "otherwise", "operation", "latency", "issue", "delay_slot", "alias"}) {
             if (reader.find(property))
-                reader.fail(reader.line(property), "'" + std::string(property) +
+                reader.fail(reader.line(property), "'" + std::string(property.name()) +
                                                      "' is unavailable on compressed MIPS forms");
         }
     } else {
-        for (const auto property : {"extend", "gp64", "delay_slot_size"}) {
+        for (const auto property : InstructionProperties{"extend", "gp64", "delay_slot_size"}) {
             if (reader.find(property))
-                reader.fail(reader.line(property), "'" + std::string(property) + "' requires 'isa_mode'");
+                reader.fail(reader.line(property), "'" + std::string(property.name()) + "' requires 'isa_mode'");
         }
     }
     if (reader.failed()) return std::nullopt;
     if (entry.architecture == "x86-64") {
         entry.x86.emplace();
-        for (const auto property : {"condition", "delay_slot", "likely", "hazards", "hazard_uses",
-                                    "hazard_writes", "distinct", "constraints", "macro",
-                                    "expands", "otherwise"}) {
+        for (const auto property : InstructionProperties{
+                 "condition", "delay_slot", "likely", "hazards", "hazard_uses", "hazard_writes",
+                 "distinct", "constraints", "macro", "expands", "otherwise"}) {
             if (reader.find(property)) {
-                reader.fail(reader.line(property), "'" + std::string(property) +
+                reader.fail(reader.line(property), "'" + std::string(property.name()) +
                                                     "' is unavailable for x86-64 instruction entries");
                 return std::nullopt;
             }
         }
     } else {
-        for (const auto property : {"requires", "lock", "stack_delta", "x87_stack_delta",
-                                    "x87_stack_reset", "mask", "zeroing", "broadcast",
-                                    "broadcast_count", "rounding"}) {
+        for (const auto property : InstructionProperties{
+                 "requires", "lock", "stack_delta", "x87_stack_delta", "x87_stack_reset",
+                 "mask", "zeroing", "broadcast", "broadcast_count", "rounding"}) {
             if (reader.find(property)) {
-                reader.fail(reader.line(property), "'" + std::string(property) +
+                reader.fail(reader.line(property), "'" + std::string(property.name()) +
                                                     "' is only for x86-64 instruction entries");
                 return std::nullopt;
             }
@@ -2307,7 +2323,7 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
     }
     if (expansion) {
         if (!entry.macro.empty()) {
-            reader.fail(reader.line(reader.find("expands") ? "expands" : "otherwise"),
+            reader.fail(reader.find("expands") ? reader.line("expands") : reader.line("otherwise"),
                         "an instruction is a macro or an expansion, not both");
             return std::nullopt;
         }
@@ -2335,13 +2351,13 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
     }
     const bool encoded = entry.macro.empty() && !expansion;
     if (!encoded) {
-        for (const auto property :
-             {"encoding", "reads", "writes", "keeps", "distinct", "hazards", "control", "condition",
-              "delay_slot", "likely", "privileged", "volatile", "hazard_uses", "hazard_writes",
-              "builtin", "constraints", "operation"}) {
+        for (const auto property : InstructionProperties{
+                 "encoding", "reads", "writes", "keeps", "distinct", "hazards", "control", "condition",
+                 "delay_slot", "likely", "privileged", "volatile", "hazard_uses", "hazard_writes",
+                 "builtin", "constraints", "operation"}) {
             if (reader.find(property)) {
                 reader.fail(reader.line(property),
-                            std::string("a macro has no '") + property +
+                            "a macro has no '" + std::string(property.name()) +
                                 "'; the instructions it expands to have their own");
                 return std::nullopt;
             }

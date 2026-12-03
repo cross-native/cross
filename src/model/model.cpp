@@ -14,6 +14,7 @@
 #include <bit>
 #include <charconv>
 #include <cctype>
+#include <deque>
 #include <fstream>
 #include <limits>
 #include <map>
@@ -45,6 +46,7 @@ struct IndexedModel {
     std::string origin;
     std::vector<ModelEntrySource> entries;
     const ShippedModelSource* instruction_catalog{};
+    std::vector<std::size_t> replacements{};
 };
 
 namespace {
@@ -68,7 +70,8 @@ enum class ModelTokenKind {
 
 struct ModelToken {
     ModelTokenKind kind{ModelTokenKind::Invalid};
-    std::string text;
+    // An input slice, or the lexer's decoded string until the next token.
+    std::string_view text;
     unsigned line{1};
 };
 
@@ -95,13 +98,16 @@ public:
     }
 
     // Skip the rest of a block without allocating tokens for its contents.
-    void skip_block() {
+    std::size_t skip_block() {
+        std::size_t properties = 0;
         unsigned depth = 1;
         while (offset_ < input_.size() && depth != 0) {
-            skip_trivia();
-            if (offset_ == input_.size()) break;
             const char ch = input_[offset_++];
-            if (ch == '{') ++depth;
+            if (ch == '\n') ++line_;
+            else if (ch == ';' && depth == 1) ++properties;
+            else if (ch == '#' || (ch == '/' && offset_ < input_.size() && input_[offset_] == '/')) {
+                while (offset_ < input_.size() && input_[offset_] != '\n') ++offset_;
+            } else if (ch == '{') ++depth;
             else if (ch == '}') --depth;
             else if (ch == '"') {
                 while (offset_ < input_.size()) {
@@ -114,6 +120,7 @@ public:
                 }
             }
         }
+        return properties;
     }
 
     ModelToken next() {
@@ -144,7 +151,7 @@ public:
                 ++offset_;
             }
             return {ModelTokenKind::Integer,
-                    std::string(input_.substr(begin, offset_ - begin)), line};
+                    input_.substr(begin, offset_ - begin), line};
         }
         if (model_letter(ch) || ch == '_') {
             const auto begin = offset_++;
@@ -157,10 +164,10 @@ public:
                 ++offset_;
             }
             return {ModelTokenKind::Identifier,
-                    std::string(input_.substr(begin, offset_ - begin)), line};
+                    input_.substr(begin, offset_ - begin), line};
         }
         ++offset_;
-        return {ModelTokenKind::Invalid, std::string(1, ch), line};
+        return {ModelTokenKind::Invalid, input_.substr(offset_ - 1, 1), line};
     }
 
 private:
@@ -197,9 +204,9 @@ private:
         if (end < input_.size() && input_[end] == '"') {
             offset_ = end + 1;
             return {ModelTokenKind::String,
-                    std::string(input_.substr(begin, end - begin)), line};
+                    input_.substr(begin, end - begin), line};
         }
-        std::string value;
+        decoded_.clear();
         while (offset_ < input_.size() && input_[offset_] != '"') {
             char ch = input_[offset_++];
             if (ch == '\n') {
@@ -208,7 +215,7 @@ private:
                         "newline in model string", line};
             }
             if (ch != '\\') {
-                value.push_back(ch);
+                decoded_.push_back(ch);
                 continue;
             }
             if (offset_ == input_.size()) {
@@ -217,11 +224,11 @@ private:
             }
             ch = input_[offset_++];
             switch (ch) {
-            case 'n': value.push_back('\n'); break;
-            case 'r': value.push_back('\r'); break;
-            case 't': value.push_back('\t'); break;
-            case '\\': value.push_back('\\'); break;
-            case '"': value.push_back('"'); break;
+            case 'n': decoded_.push_back('\n'); break;
+            case 'r': decoded_.push_back('\r'); break;
+            case 't': decoded_.push_back('\t'); break;
+            case '\\': decoded_.push_back('\\'); break;
+            case '"': decoded_.push_back('"'); break;
             default:
                 return {ModelTokenKind::Invalid,
                         "unsupported model string escape", line};
@@ -231,10 +238,11 @@ private:
             return {ModelTokenKind::Invalid, "unterminated model string", line};
         }
         ++offset_;
-        return {ModelTokenKind::String, std::move(value), line};
+        return {ModelTokenKind::String, decoded_, line};
     }
 
     std::string_view input_;
+    std::string decoded_;
     std::size_t offset_{};
     std::size_t token_offset_{};
     unsigned line_{1};
@@ -242,10 +250,11 @@ private:
 
 // Read declaration boundaries and architecture/name metadata. Full parsing
 // diagnoses malformed headers and properties in the selected declarations.
-std::vector<ModelEntrySource> index_model(std::string_view text, bool user_file = false) {
+void index_model(IndexedModel& source, bool user_file = false) {
+    const std::string_view text = source.text;
     const bool scan_replacements = user_file || text.find("replaces") != text.npos;
     ModelLexer lexer(text);
-    std::vector<ModelEntrySource> entries;
+    auto& entries = source.entries;
     for (;;) {
         const auto domain = lexer.next();
         if (domain.kind == ModelTokenKind::End) break;
@@ -272,6 +281,7 @@ std::vector<ModelEntrySource> index_model(std::string_view text, bool user_file 
                     lexer.skip_block();
                     continue;
                 }
+                if (token.kind == ModelTokenKind::Semicolon) ++entry.property_count;
                 if (abi && token.kind == ModelTokenKind::Identifier && token.text == "remove") {
                     const auto removed = lexer.next();
                     if (removed.text == "aliases") entry.explicit_aliases = true;
@@ -290,7 +300,7 @@ std::vector<ModelEntrySource> index_model(std::string_view text, bool user_file 
                     (value.kind == ModelTokenKind::String || value.kind == ModelTokenKind::Identifier)) {
                     entry.architecture = value.text;
                     if (!abi && !scan_replacements) {
-                        lexer.skip_block();
+                        entry.property_count += lexer.skip_block();
                         break;
                     }
                 } else if (token.text == "replaces") {
@@ -303,11 +313,11 @@ std::vector<ModelEntrySource> index_model(std::string_view text, bool user_file 
                     if (token.text == "aliases") entry.explicit_aliases = true;
                     auto& names = token.text == "aliases" ? entry.aliases : entry.inherits;
                     if (value.kind == ModelTokenKind::String || value.kind == ModelTokenKind::Identifier) {
-                        names.push_back(value.text);
+                        names.emplace_back(value.text);
                     } else if (value.kind == ModelTokenKind::LeftBracket) {
                         while ((value = lexer.next()).kind == ModelTokenKind::String ||
                                value.kind == ModelTokenKind::Identifier) {
-                            names.push_back(value.text);
+                            names.emplace_back(value.text);
                             if (lexer.next().kind != ModelTokenKind::Comma) break;
                         }
                     }
@@ -317,12 +327,12 @@ std::vector<ModelEntrySource> index_model(std::string_view text, bool user_file 
                 }
             }
         } else {
-            lexer.skip_block();
+            entry.property_count = lexer.skip_block();
         }
+        if (entry.replaces) source.replacements.push_back(entries.size());
         entry.size = lexer.offset() - entry.offset;
         entries.push_back(std::move(entry));
     }
-    return entries;
 }
 
 bool indexed_name(const ModelEntrySource& entry, std::string_view name) {
@@ -467,15 +477,15 @@ constexpr unsigned max_cpu_cost = 65535;
 
 class ModelParser {
 public:
-    ModelParser(std::string_view text, std::string origin,
-                std::span<const ModelEntrySource> entries)
-        : text_(text), entries_(entries), lexer_(text), origin_(std::move(origin)) {}
+    ModelParser(std::string_view text, const std::string& origin,
+                std::span<const ModelEntrySource* const> entries)
+        : text_(text), entries_(entries), lexer_(text), origin_(origin) {}
 
     std::optional<std::vector<std::shared_ptr<ModelDeclaration>>> parse() {
         std::vector<std::shared_ptr<ModelDeclaration>> result;
         result.reserve(entries_.size());
         while (error_.empty() && next_entry_ < entries_.size()) {
-            const auto& source = entries_[next_entry_++];
+            const auto& source = *entries_[next_entry_++];
             lexer_ = ModelLexer(text_.substr(source.offset, source.size), source.line);
             advance();
             if (current_.kind != ModelTokenKind::Identifier) {
@@ -493,14 +503,14 @@ public:
                 domain != "debug" && domain != "cpu" &&
                 domain != "data_base" && domain != "init_table" &&
                 domain != "instruction" && domain != "address_space") {
-                fail(line, "unknown model domain '" + domain + "'");
+                fail(line, "unknown model domain '" + std::string(domain) + "'");
                 break;
             }
             if (current_.kind != ModelTokenKind::String) {
                 fail(current_.line, "expected quoted model entry name");
                 break;
             }
-            auto name = current_.text;
+            std::string name(current_.text);
             advance();
             if (!expect(ModelTokenKind::LeftBrace, "'{' after model entry name")) {
                 break;
@@ -512,6 +522,9 @@ public:
             entry->offset = source.offset;
             entry->architecture = source.architecture;
             entry->line = line;
+            // Counted terminators are a capacity hint, including on malformed input.
+            if (domain != "mangling" && source.property_count <= 64)
+                entry->body.properties.reserve(source.property_count);
             if (!parse_declaration(*entry)) {
                 error_ += " in " + entry->description();
                 break;
@@ -1236,7 +1249,7 @@ private:
                              "expected mangler helper parameter name");
                         return false;
                     }
-                    const auto parameter_name = current_.text;
+                    const std::string parameter_name(current_.text);
                     if (!parameter_names.insert(parameter_name).second) {
                         fail(current_.line,
                              "duplicate mangler helper parameter '" +
@@ -1280,7 +1293,7 @@ private:
                 }
                 continue;
             }
-            const auto rule_name = current_.text;
+            const std::string rule_name(current_.text);
             const auto line = current_.line;
             advance();
             if (!expect(ModelTokenKind::Equal,
@@ -1396,7 +1409,7 @@ private:
                 result.boolean = current_.text == "true";
             } else {
                 result.kind = ModelValue::Kind::Text;
-                result.text = std::move(current_.text);
+                result.text = current_.text;
             }
             advance();
             return result;
@@ -1444,7 +1457,7 @@ private:
                          "model lists contain only strings or identifiers");
                     return std::nullopt;
                 }
-                result.list.push_back(std::move(current_.text));
+                result.list.emplace_back(current_.text);
                 advance();
                 if (current_.kind == ModelTokenKind::RightBracket) break;
                 if (!expect(ModelTokenKind::Comma, "',' between list items")) {
@@ -1457,7 +1470,7 @@ private:
             return result;
         }
         if (current_.kind == ModelTokenKind::Invalid) {
-            fail(current_.line, "invalid model token '" + current_.text + "'");
+            fail(current_.line, "invalid model token '" + std::string(current_.text) + "'");
         } else {
             fail(current_.line, "expected model property value");
         }
@@ -1469,7 +1482,7 @@ private:
             fail(current_.line, "expected model property name");
             return false;
         }
-        auto name = std::move(current_.text);
+        const auto name = current_.text;
         const auto line = current_.line;
         advance();
         if (!expect(ModelTokenKind::Equal, "'=' after model property name")) {
@@ -1480,11 +1493,10 @@ private:
         if (!expect(ModelTokenKind::Semicolon, "';' after model property")) {
             return false;
         }
-        if (result.contains(name)) {
-            fail(line, "duplicate model property '" + name + "'");
+        if (!result.add(name, {std::move(*value), line})) {
+            fail(line, "duplicate model property '" + std::string(name) + "'");
             return false;
         }
-        result.add(std::move(name), ModelProperty{std::move(*value), line});
         return true;
     }
 
@@ -1533,7 +1545,7 @@ private:
             }
             const auto kind = current_.text;
             if (remove && (kind == "inherits" || kind == "replaces")) {
-                fail(line, kind + " cannot be removed");
+                fail(line, std::string(kind) + " cannot be removed");
                 return false;
             }
             auto blocks = entry.domain == "abi" ? body.blocks.of_kind(kind) : nullptr;
@@ -1549,7 +1561,7 @@ private:
             advance();
             if (!blocks) {
                 if (!body.properties.add(kind, {{}, line, true})) {
-                    fail(line, "duplicate model property '" + kind + "'");
+                    fail(line, "duplicate model property '" + std::string(kind) + "'");
                     return false;
                 }
             } else {
@@ -1557,7 +1569,7 @@ private:
                     fail(line, "expected quoted ABI nested-block name");
                     return false;
                 }
-                AbiNestedBlock block{current_.text, {}, line};
+                AbiNestedBlock block{std::string(current_.text), {}, line};
                 advance();
                 block.removed = remove;
                 if (!remove) {
@@ -1598,7 +1610,7 @@ private:
     std::optional<std::string> text_property(
         const ModelProperties& properties, std::string_view name,
         unsigned required_at = 0) {
-        const auto found = properties.find(std::string(name));
+        const auto found = properties.find(name);
         if (found == properties.end()) {
             if (required_at != 0) {
                 fail(required_at,
@@ -1616,7 +1628,7 @@ private:
 
     std::optional<std::vector<std::string>> list_property(
         const ModelProperties& properties, std::string_view name) {
-        const auto found = properties.find(std::string(name));
+        const auto found = properties.find(name);
         if (found == properties.end()) return std::nullopt;
         if (found->second.value.kind != ModelValue::Kind::List) {
             fail(found->second.line,
@@ -1629,7 +1641,7 @@ private:
     // A text naming one entry or a list naming several, each once.
     std::vector<std::string> names_property(
         const ModelProperties& properties, std::string_view name) {
-        const auto found = properties.find(std::string(name));
+        const auto found = properties.find(name);
         if (found == properties.end()) return {};
         const auto& value = found->second.value;
         if (value.kind == ModelValue::Kind::Text) return {value.text};
@@ -1651,7 +1663,7 @@ private:
 
     std::optional<bool> bool_property(
         const ModelProperties& properties, std::string_view name) {
-        const auto found = properties.find(std::string(name));
+        const auto found = properties.find(name);
         if (found == properties.end()) return std::nullopt;
         if (found->second.value.kind != ModelValue::Kind::Boolean) {
             fail(found->second.line,
@@ -1663,7 +1675,7 @@ private:
 
     std::optional<unsigned> unsigned_property(
         const ModelProperties& properties, std::string_view name) {
-        const auto found = properties.find(std::string(name));
+        const auto found = properties.find(name);
         if (found == properties.end()) return std::nullopt;
         if (found->second.value.kind != ModelValue::Kind::Integer ||
             found->second.value.negative ||
@@ -1680,7 +1692,7 @@ private:
     // The few properties that state offsets may be negative.
     std::optional<int> signed_property(
         const ModelProperties& properties, std::string_view name) {
-        const auto found = properties.find(std::string(name));
+        const auto found = properties.find(name);
         if (found == properties.end()) return std::nullopt;
         const auto& value = found->second.value;
         const auto limit = static_cast<std::uint64_t>(
@@ -3812,10 +3824,10 @@ private:
     }
 
     std::string_view text_;
-    std::span<const ModelEntrySource> entries_;
+    std::span<const ModelEntrySource* const> entries_;
     std::size_t next_entry_{};
     ModelLexer lexer_;
-    std::string origin_;
+    const std::string& origin_;
     ModelToken current_;
     const AbiNestedBlock* current_block_{};
     std::string_view block_kind_;
@@ -3876,7 +3888,7 @@ ModelRegistry::ModelRegistry(bool load_shipped) {
         auto& source = sources.emplace_back();
         source.origin = shipped.name;
         for (const auto piece : shipped.text) source.text += piece;
-        source.entries = index_model(source.text);
+        index_model(source);
     }
     if (!load_sources(sources, diagnostics)) {
         throw std::logic_error("invalid shipped Cross model: " + errors.str());
@@ -4007,25 +4019,31 @@ static bool finish_version(ModelDocument& document, const ModelDeclaration& entr
     return true;
 }
 
+using DeclarationSlots = std::map<std::pair<std::string_view, std::size_t>, std::size_t>;
+
 // Cross-architecture references use the index even when a declaration's
 // body is deferred. Bind those names in exactly the model file order.
 static bool index_replacements(std::span<IndexedModel> sources,
                                std::span<const std::shared_ptr<ModelDeclaration>> loaded,
-                               bool profiles_only, Diagnostics& diagnostics) {
-    using Key = std::pair<std::string, std::string>;
+                               bool profiles_only, DeclarationSlots& slots, Diagnostics& diagnostics) {
+    using Key = std::pair<std::string_view, std::string_view>;
     struct Version {
         const std::string* origin;
         ModelEntrySource* entry;
     };
     std::map<Key, std::vector<Version>> names;
-    for (const auto& source : sources)
-        for (const auto& entry : source.entries)
-            if (entry.replaces && (!profiles_only || entry.domain == "profile")) names[{entry.domain, entry.name}];
+    for (const auto& source : sources) {
+        for (const auto index : source.replacements) {
+            const auto& entry = source.entries[index];
+            if (!profiles_only || entry.domain == "profile") names[{entry.domain, entry.name}];
+        }
+    }
     if (names.empty()) return true;
-    std::vector<ModelEntrySource> prior;
-    prior.reserve(loaded.size());
-    for (const auto& item : loaded) {
+    std::deque<ModelEntrySource> prior;
+    for (std::size_t i = 0; i < loaded.size(); ++i) {
+        const auto& item = loaded[i];
         if (!names.contains({item->domain, item->canonical_name})) continue;
+        slots.emplace(std::pair{std::string_view(item->origin), item->offset}, i);
         if (std::ranges::any_of(sources, [&](const auto& file) { return file.origin == item->origin; })) continue;
         auto& entry = prior.emplace_back();
         entry.offset = item->offset;
@@ -4040,15 +4058,17 @@ static bool index_replacements(std::span<IndexedModel> sources,
         if (props.contains("function_selectable")) entry.function_selectable = props.at("function_selectable").value.boolean;
     }
     std::vector<const ModelEntrySource*> abis;
-    for (const auto& entry : prior)
-        if (entry.domain == "abi") abis.push_back(&entry);
-    for (const auto& source : sources)
-        for (const auto& entry : source.entries)
-            if (entry.domain == "abi") abis.push_back(&entry);
     std::map<const ModelEntrySource*, const ModelEntrySource*> previous;
     // Width may itself be inherited. A valid ABI without a local width
     // has unambiguous bases and agreeing nearest definitions of the width.
     const auto width = [&](const ModelEntrySource& root) {
+        if (abis.empty()) {
+            for (const auto& entry : prior)
+                if (entry.domain == "abi") abis.push_back(&entry);
+            for (const auto& source : sources)
+                for (const auto& entry : source.entries)
+                    if (entry.domain == "abi") abis.push_back(&entry);
+        }
         const auto graph = inheritance_graph(root, [&](const ModelEntrySource& item, std::string_view name)
                 -> const ModelEntrySource* {
             const auto self = previous.find(&item);
@@ -4067,7 +4087,7 @@ static bool index_replacements(std::span<IndexedModel> sources,
                 return pair.first.first == "instruction";
             })) {
             for (const auto piece : source.instruction_catalog->text) source.text += piece;
-            source.entries = index_model(source.text);
+            index_model(source);
         }
         for (auto& entry : source.entries) {
             const auto key = names.find({entry.domain, entry.name});
@@ -4112,43 +4132,43 @@ bool ModelRegistry::load_sources(std::span<IndexedModel> sources, Diagnostics& d
     std::vector<ModelEntrySource*> inferred;
     bool abi_replaced = false;
     if (!profiles_only) {
-        for (auto& source : sources) {
-            for (auto& entry : source.entries) {
-                if (entry.domain != "abi") continue;
-                abi_replaced |= entry.replaces;
-                if (entry.architecture.empty()) inferred.push_back(&entry);
-            }
+        abi_replaced = std::ranges::any_of(sources, [](const auto& source) {
+            return std::ranges::any_of(source.replacements, [&](auto index) {
+                return source.entries[index].domain == "abi";
+            });
+        });
+        if (abi_replaced) {
+            for (auto& source : sources)
+                for (auto& entry : source.entries)
+                    if (entry.domain == "abi" && entry.architecture.empty()) inferred.push_back(&entry);
         }
         if (!index_abi_architectures(sources, declarations_, diagnostics, !abi_replaced)) return false;
     }
-    if (!index_replacements(sources, declarations_, profiles_only, diagnostics)) return false;
+    DeclarationSlots slots;
+    if (!index_replacements(sources, declarations_, profiles_only, slots, diagnostics)) return false;
     if (abi_replaced) {
         for (auto* entry : inferred)
             if (!entry->replaces && !entry->superseded) entry->architecture.clear();
         if (!index_abi_architectures(sources, declarations_, diagnostics)) return false;
     }
     auto active = declarations_;
-    using Location = std::pair<std::string, std::size_t>;
-    std::map<Location, std::size_t> slots;
-    for (std::size_t i = 0; i < active.size(); ++i)
-        slots.emplace(Location{active[i]->origin, active[i]->offset}, i);
-    std::vector<Location> parsed;
+    std::vector<std::pair<const std::string*, std::size_t>> parsed;
     for (auto& source : sources) {
         if (const auto* catalog = source.instruction_catalog) {
             if (profiles_only || (architecture && catalog->instruction_architecture != *architecture)) continue;
             if (source.text.empty()) {
                 for (const auto piece : catalog->text) source.text += piece;
-                source.entries = index_model(source.text);
+                index_model(source);
             }
         }
         const auto& loaded = loaded_entries_[source.origin];
-        std::vector<ModelEntrySource> selected;
+        std::vector<const ModelEntrySource*> selected;
         for (const auto& entry : source.entries) {
             if (loaded.contains(entry.offset) || (profiles_only && entry.domain != "profile")) continue;
             if (architecture && !entry.architecture.empty() && entry.architecture != *architecture &&
                 architecture_target(entry.architecture)) continue;
-            selected.push_back(entry);
-            parsed.emplace_back(source.origin, entry.offset);
+            selected.push_back(&entry);
+            parsed.emplace_back(&source.origin, entry.offset);
         }
         ModelParser parser(source.text, source.origin, selected);
         auto declarations = parser.parse();
@@ -4158,9 +4178,9 @@ bool ModelRegistry::load_sources(std::span<IndexedModel> sources, Diagnostics& d
         }
         for (std::size_t i = 0; i < selected.size(); ++i) {
             auto& entry = (*declarations)[i];
-            const auto& indexed = selected[i];
+            const auto& indexed = *selected[i];
             if (!entry->replaces) {
-                if (indexed.superseded) slots.emplace(Location{source.origin, indexed.offset}, active.size());
+                if (indexed.superseded) slots[{source.origin, indexed.offset}] = active.size();
                 active.push_back(std::move(entry));
                 continue;
             }
@@ -4175,7 +4195,7 @@ bool ModelRegistry::load_sources(std::span<IndexedModel> sources, Diagnostics& d
             entry->previous = active[index];
             if (!keep_identity(*entry, diagnostics)) return false;
             active[index] = std::move(entry);
-            if (indexed.superseded) slots.emplace(Location{source.origin, indexed.offset}, index);
+            if (indexed.superseded) slots[{source.origin, indexed.offset}] = index;
         }
     }
     if (parsed.empty()) return true;
@@ -4197,18 +4217,20 @@ bool ModelRegistry::load_sources(std::span<IndexedModel> sources, Diagnostics& d
     // Install in the original slots, including same-file width-specific
     // alias precedence. Diagnostics refer to the replacement's actual file.
     ModelRegistry next(false);
-    ModelDocument document;
-    std::string group;
-    for (const auto& entry : active) {
-        const auto& original = entry->first_definition();
-        if (original.origin != group) {
-            if (!group.empty() && !next.install_document(document, group, diagnostics)) return false;
-            group = original.origin;
-            document = {};
-        }
-        if (!finish_version(document, *entry, diagnostics)) return false;
+    for (auto group = active.begin(); group != active.end();) {
+        const auto& origin = (*group)->first_definition().origin;
+        const auto end = std::find_if(group, active.end(), [&](const auto& entry) {
+            return entry->first_definition().origin != origin;
+        });
+        ModelDocument document;
+        const auto instructions = std::count_if(group, end, [](const auto& entry) {
+            return entry->domain == "instruction";
+        });
+        document.instructions.reserve(static_cast<std::size_t>(instructions));
+        for (; group != end; ++group)
+            if (!finish_version(document, **group, diagnostics)) return false;
+        if (!next.install_document(document, origin, diagnostics)) return false;
     }
-    if (!next.install_document(document, group, diagnostics)) return false;
     if (!instruction_tables_.empty() && !instructions_pending_) {
         // Rebuilding also invalidates costs and pointers into the previous
         // tables. Finish their successors before handing the registry over.
@@ -4219,7 +4241,7 @@ bool ModelRegistry::load_sources(std::span<IndexedModel> sources, Diagnostics& d
     next.loaded_files_ = std::move(loaded_files_);
     next.loaded_entries_ = std::move(loaded_entries_);
     next.origins_ = std::move(origins_);
-    for (const auto& [origin, offset] : parsed) next.loaded_entries_[origin].insert(offset);
+    for (const auto& [origin, offset] : parsed) next.loaded_entries_[*origin].insert(offset);
     for (const auto& source : sources) {
         if (std::ranges::find(next.origins_, source.origin) == next.origins_.end())
             next.origins_.push_back(source.origin);
@@ -4402,6 +4424,11 @@ bool ModelRegistry::install_document(ModelDocument& document, const std::string&
             instruction_tables_.push_back(std::move(added));
             table = std::prev(instruction_tables_.end());
         }
+        if (table->entries.empty() && count == document.instructions.size()) {
+            table->entries = std::move(document.instructions);
+            instructions_pending_ = true;
+            return true;
+        }
         table->entries.reserve(table->entries.size() + count);
     }
     for (auto& entry : document.instructions) {
@@ -4437,7 +4464,7 @@ bool ModelRegistry::load_files(std::span<const std::filesystem::path> paths, Dia
         auto& source = sources.emplace_back();
         source.origin = identity;
         source.text = contents.str();
-        source.entries = index_model(source.text, true);
+        index_model(source, true);
     }
     if (!load_sources(sources, diagnostics)) return false;
     loaded_files_.insert(names.begin(), names.end());
@@ -4616,6 +4643,7 @@ ResolvedCpu ModelRegistry::resolve_cpu(const TargetInfo& target,
     };
     collect(collect, entry);
     const auto costs = instruction_costs(target);
+    result.instructions.reserve(costs.size());
     for (const auto& instruction : costs) {
         result.instructions.push_back(
             {instruction.latency, instruction.issue, true});
@@ -5054,7 +5082,7 @@ bool check_entries(const ModelRegistry& registry, Diagnostics& diagnostics,
         }
         if (cpu.features) continue;
         if (const auto features = feature_problem(
-                target, registry.resolve_cpu(target, cpu).features)) {
+                target, resolved.features)) {
             return cpu_failure(cpu, "inherits conflicting features: " + *features);
         }
     }
@@ -5146,7 +5174,7 @@ bool configure_models(CompilerOptions& options, Diagnostics& diagnostics) {
         source.origin = shipped.name;
         if (shipped.instruction_architecture.empty()) {
             for (const auto piece : shipped.text) source.text += piece;
-            source.entries = index_model(source.text);
+            index_model(source);
         } else {
             source.instruction_catalog = &shipped;
         }
@@ -5192,7 +5220,7 @@ bool configure_models(CompilerOptions& options, Diagnostics& diagnostics) {
         std::ostringstream contents;
         contents << input.rdbuf();
         IndexedModel source{contents.str(), identity, {}};
-        source.entries = index_model(source.text, true);
+        index_model(source, true);
         sources.push_back(std::move(source));
     }
     if (!registry.load_sources(sources, diagnostics, true)) return false;
