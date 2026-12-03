@@ -911,6 +911,17 @@ private:
                 };
                 native::VariableLocations(function, std::move(target)).resolve(function);
             }
+            // Callers may already keep live values in the registers this
+            // function's private clobber summary promised to preserve.
+            if (options.ipa_ra && options.register_allocation && summarized(entity, options.position_independent)) {
+                const auto written = written_registers(function, file, own);
+                for (const auto& unit : file.units) {
+                    const auto id = unit.id.value;
+                    if (own.preserved_bits[id] < unit.bits &&
+                        !std::ranges::binary_search(written, id, {}, &machine::PhysicalRegisterId::value))
+                        file.reserved.insert(id);
+                }
+            }
             // When there is no free temporary, three EORs exchange a GPR pair.
             if (!native::materialize_phi_copies(function, file, own, is_phi,
                     [](machine::Register a, machine::Register b, const machine::Instruction& near) {
