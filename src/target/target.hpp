@@ -817,6 +817,8 @@ enum class CostedVectorOperation {
     Compare,
     Select,
     ExtractOrdered,
+    FloatToSignedInteger,
+    FloatToUnsignedInteger,
 };
 
 struct VectorOperationCostQuery {

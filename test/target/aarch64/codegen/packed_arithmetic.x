@@ -118,6 +118,39 @@ typedef f32 f32x4 [[vector_size(16)]];
 [[noinline]] static f32 scaled_signed(in i32 x) { return (f32)x / 65536.0f32; }
 [[noinline]] static f64 scaled_unsigned(in u64 x) { return (f64)x * 0.0625f64; }
 
+[[noinline, link_name("points")]] global i32 points(in const f32 *p, in const f32 *coeff, in i32 *dest, in u32 n, in f32 k) {
+    i32 sum = 0;
+    for (u32 i = 0; i < n; ++i) {
+        const f32 v = p[i];
+        const f32 a = coeff[0] * v + coeff[3];
+        const f32 b = coeff[1] * v + coeff[4];
+        const f32 c = coeff[2] * v + coeff[5];
+        f32 scale = k / c;
+        const f32 tx = a * scale * 3.0f32 + 1.25f32;
+        const f32 ty = b * scale * 3.0f32 + 2.5f32;
+        i32 x = (i32)tx, y = (i32)ty;
+        dest[i * 2] = x;
+        dest[i * 2 + 1] = y;
+        sum = sum + x - y;
+    }
+    return sum;
+}
+[[noinline, link_name("bins")]] global u32 bins(in const f32 *p, in const f32 *coeff, in u32 n, in f32 k) {
+    u32 sum = 0;
+    for (u32 i = 0; i < n; ++i) {
+        const f32 v = p[i];
+        const f32 a = coeff[0] * v + coeff[3];
+        const f32 b = coeff[1] * v + coeff[4];
+        const f32 c = coeff[2] * v + coeff[5];
+        f32 scale = k / c;
+        const f32 tx = a * scale * 3.0f32 + 21.25f32;
+        const f32 ty = b * scale * 3.0f32 + 33.25f32;
+        u32 x = (u32)tx, y = (u32)ty;
+        sum += x ^ y;
+    }
+    return sum;
+}
+
 global i32 test_main() {
     f32 results[3];
     union float_word w;
@@ -183,5 +216,13 @@ global i32 test_main() {
     if (w.u != 0x80000000u32 || v[1] != 4.0f32 || v[2] != 8.0f32) return 16;
     const f32x2 rows = separate_rows(data, data + 1);
     if (rows[0] != 30.0f32 || rows[1] != 40.0f32) return 17;
+    const f32 input[4] = {-1.0f32, 0.0f32, 1.0f32, 2.0f32};
+    const f32 coeff[6] = {2.0f32, -3.0f32, 0.0f32, -1.0f32, 2.0f32, 2.0f32};
+    i32 output[8];
+    if (points(input, coeff, output, 4, 2.0f32) != -10 ||
+        output[0] != -7 || output[1] != 17 || output[2] != -1 || output[3] != 8 ||
+        output[4] != 4 || output[5] != 0 || output[6] != 10 || output[7] != -9) return 18;
+    if (bins(input, coeff, 4, 2.0f32) != 130 || bins(input, coeff, 1, 2.0f32) != 60 ||
+        points(input, coeff, output, 0, 0.0f32) != 0) return 19;
     return 0;
 }

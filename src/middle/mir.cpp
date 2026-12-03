@@ -29867,6 +29867,7 @@ struct SlpTree {
 };
 
 struct SlpCost {
+    const UseLists* users{};
     unsigned scalar{};
     unsigned vector{};
     unsigned operations{};
@@ -30029,6 +30030,24 @@ SlpTree build_slp_tree(
                         (!definitions[id.value] || !loop->blocks.contains(definitions[id.value]->value) ||
                         function.values[id.value].kind == ValueKind::ConstantFloating);
                 });
+            // Building both lanes of a native pair from a vector's low
+            // pair is just a register view. The high scalar extraction
+            // also disappears when its only reader belongs to this tree.
+            if (vector_bits == 64 && result.lanes.size() == 2 &&
+                first.kind == ValueKind::ExtractElement &&
+                type_bits(hir_module, function.values[first.operands[0].value].type) <= 128) {
+                const auto& high = function.values[result.lanes[1].value];
+                const auto index_is = [&](const ManagedValue& extract, unsigned lane) {
+                    const auto& index = function.values[extract.operands[1].value];
+                    return index.kind == ValueKind::ConstantInteger && index.integer == lane && !index.integer_high;
+                };
+                if (high.kind == ValueKind::ExtractElement && high.operands[0] == first.operands[0] &&
+                    index_is(first, 0) && index_is(high, 1)) {
+                    if (cost.users && cost.users->uses(high.id).size() == 1 &&
+                        cost.users->definition_block(high.id) == block) ++cost.scalar;
+                    return result;
+                }
+            }
             if (!vector_bits) {
                 cost.vector += all_equivalent || constants ? 1U : static_cast<unsigned>(result.lanes.size());
             } else if (!hoisted) {
@@ -30098,7 +30117,7 @@ SlpTree build_slp_tree(
 
 bool vectorize_slp_group(
     ManagedFunction& function, hir::Module& hir_module,
-    BlockId block_id, const SlpTree& tree, unsigned lanes,
+    BlockId block_id, const SlpTree& tree, unsigned lanes, const std::vector<ValueId>& conversions,
     std::unordered_set<std::uint32_t>& claimed) {
     auto& block = function.blocks[block_id.value];
     const auto scalar_type = function.values[tree.lanes.front().value].type;
@@ -30186,14 +30205,22 @@ bool vectorize_slp_group(
         return result;
     };
 
-    const auto packed = emit(tree);
+    auto packed = emit(tree);
+    const auto& results = conversions.empty() ? tree.lanes : conversions;
+    const auto result_type = function.values[results.front().value].type;
+    if (!conversions.empty()) {
+        auto cast = function.values[conversions.front().value];
+        cast.type = hir_module.vector_of(result_type, lanes);
+        cast.operands = {packed};
+        packed = append(std::move(cast));
+    }
     const auto used = static_cast<unsigned>(tree.lanes.size());
     std::vector<ValueId> extracts;
     extracts.reserve(used);
     for (unsigned lane = 0; lane < used; ++lane) {
         ManagedValue extract;
         extract.location = function.values[tree.lanes[lane].value].location;
-        extract.type = scalar_type;
+        extract.type = result_type;
         extract.kind = ValueKind::ExtractElement;
         extract.operands = {packed, indices[lane]};
         extracts.push_back(append(std::move(extract)));
@@ -30242,7 +30269,7 @@ bool vectorize_slp_group(
         block.values.begin() + static_cast<std::ptrdiff_t>(insertion),
         inserted.begin(), inserted.end());
     for (unsigned lane = 0; lane < used; ++lane) {
-        replace_value_uses(function, tree.lanes[lane], extracts[lane]);
+        replace_value_uses(function, results[lane], extracts[lane]);
     }
     for (const auto id : tree.lanes) claimed.insert(id.value);
     return true;
@@ -30284,6 +30311,7 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
         const auto* loop = scalar_lane && inner && options.move_loop_invariants &&
                 forest.loops()[*inner].preheader ? &forest.loops()[*inner] : nullptr;
         const auto original_values = block.values;
+        std::optional<UseLists> users;
         // A partial tree can claim a wider common subtree before its other
         // consumers are visited. In loops with cheap lane extraction, try
         // the groups that fill more than half a register first.
@@ -30331,11 +30359,46 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
             if (roots.size() < 2 || (wide && roots.size() * 2 <= lanes)) return;
             std::reverse(roots.begin(), roots.end());
 
+            // Price same-width numeric conversions at the end of the
+            // tree, including the transfers to scalar integer registers.
+            std::vector<ValueId> conversions;
+            unsigned width = vector_bits;
             SlpCost cost;
+            if (scalar_lane && loop && options.machine_combine &&
+                options.floating_environment.behavior == floating::ExceptionBehavior::Ignore) {
+                if (!users) users.emplace(function);
+                for (const auto id : roots) {
+                    const auto& reads = users->uses(id);
+                    if (reads.size() != 1 || reads[0].block != block.id || reads[0].kind != UseKind::Operand) break;
+                    const auto& consumer = function.values[reads[0].user->value];
+                    if (consumer.kind != ValueKind::Cast || is_effectful_value(consumer) ||
+                        (consumer.cast != CastOperation::FloatToSignedInteger &&
+                         consumer.cast != CastOperation::FloatToUnsignedInteger) ||
+                        type_bits(hir_module, consumer.type) != element_bits ||
+                        (!conversions.empty() && (function.values[conversions.front().value].type != consumer.type ||
+                                                  function.values[conversions.front().value].cast != consumer.cast)))
+                        break;
+                    conversions.push_back(consumer.id);
+                }
+                if (conversions.size() == roots.size()) {
+                    const auto bits = static_cast<unsigned>(roots.size()) * element_bits;
+                    const auto op = function.values[conversions.front().value].cast == CastOperation::FloatToSignedInteger
+                        ? CostedVectorOperation::FloatToSignedInteger : CostedVectorOperation::FloatToUnsignedInteger;
+                    const auto packed = subtarget.vector_operation({op, element_bits, bits, true});
+                    const auto scalar = subtarget.vector_operation({op, element_bits, element_bits, true});
+                    if (packed && !packed->empty() && scalar && !scalar->empty()) {
+                        width = bits;
+                        cost.users = &*users;
+                        cost.scalar = static_cast<unsigned>(roots.size() * scalar->size());
+                        // Lane zero too moves into the integer bank.
+                        cost.vector = static_cast<unsigned>(packed->size()) + 1U;
+                    } else conversions.clear();
+                } else conversions.clear();
+            }
             std::unordered_set<std::uint32_t> nodes;
             const auto tree = build_slp_tree(
                 function, hir_module, definitions, block.id,
-                roots, claimed, cost, loop, subtarget, scalar_lane ? vector_bits : 0U, nodes);
+                roots, claimed, cost, loop, subtarget, scalar_lane ? width : 0U, nodes);
             // Scalar users read each root from the packed result.
             cost.vector += static_cast<unsigned>(roots.size()) - (scalar_lane ? 1U : 0U);
             if (!tree.operation || cost.operations < 2 ||
@@ -30347,10 +30410,11 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
                 return;
             }
             if (!vectorize_slp_group(function, hir_module, block.id, tree,
-                                     lanes, claimed)) {
+                                     width / element_bits, conversions, claimed)) {
                 return;
             }
             claimed.insert(nodes.begin(), nodes.end());
+            users.reset();
             changed = true;
         };
         if (loop) {

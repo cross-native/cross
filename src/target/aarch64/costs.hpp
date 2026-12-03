@@ -129,6 +129,8 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
         case O::Subtract: return {I::Fsub};
         case O::Multiply: return {I::Fmul};
         case O::Divide: return {I::Fdiv};
+        case O::FloatToSignedInteger: return {I::Fcvtzs};
+        case O::FloatToUnsignedInteger: return {I::Fcvtzu};
         default: return {};
         }
     }
@@ -150,6 +152,8 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
         case O::Subtract: return {I::VectorFadd};
         case O::Multiply: return {I::VectorFmul};
         case O::Divide: return {I::VectorFdiv};
+        case O::FloatToSignedInteger: return {I::VectorFcvtzs};
+        case O::FloatToUnsignedInteger: return {I::VectorFcvtzu};
         case O::Compare: return {I::VectorFcmgt};
         case O::BitAnd:
         case O::BitOr:

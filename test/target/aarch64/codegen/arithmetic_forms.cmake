@@ -22,7 +22,7 @@ foreach(name join_fields packed_arithmetic record_frame)
         endif()
     endif()
     if(name STREQUAL packed_arithmetic)
-        foreach(op "ext v" "trn2 v" "zip2 v" "ld1 [{]v[0-9]+[.]s[}]" "ld2 [{]v" "ld3 [{]v" "ld4 [{]v"
+        foreach(op "fcvtzs v[0-9]+[.]2s" "fcvtzu v[0-9]+[.]2s" "ext v" "trn2 v" "zip2 v" "ld1 [{]v[0-9]+[.]s[}]" "ld2 [{]v" "ld3 [{]v" "ld4 [{]v"
                    "scvtf s[0-9]+, w[0-9]+, #16" "ucvtf d[0-9]+, x[0-9]+, #4")
             if(NOT assembly MATCHES "\t${op}")
                 message(FATAL_ERROR "missing ${op} in packed arithmetic")
@@ -133,5 +133,17 @@ foreach(name join_copies narrow_results)
         if(NOT body MATCHES "ldrsh w" OR body MATCHES "ldrsh [^\n]+\n\tsxth")
             message(FATAL_ERROR "expected a word result from the signed load\n${body}")
         endif()
+    endif()
+endforeach()
+
+
+execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 -fno-eval-calls -ffp-contract=off
+                -ffp-exception-behavior=strict -S "${CMAKE_CURRENT_LIST_DIR}/packed_arithmetic.x"
+                -o "${OUTPUT}/packed-strict.s" COMMAND_ERROR_IS_FATAL ANY)
+file(READ "${OUTPUT}/packed-strict.s" assembly)
+foreach(name points bins)
+    function_body(${name} body)
+    if(body MATCHES "\tfcvtz[su] v")
+        message(FATAL_ERROR "strict exceptions require ordered scalar conversions\n${body}")
     endif()
 endforeach()

@@ -4906,6 +4906,19 @@ private:
         const auto vector = reg(item.operands[0]);
         const auto scalar = item.operands[2];
         if (const auto lane = constant_of(item.operands[1]); lane && *lane < shape.lanes) {
+            // Rebuilding the low pair of a vector only changes the
+            // register view. Both extracts must come from the same vector.
+            const auto& base = value(item.operands[0]);
+            const auto& high = value(scalar);
+            if (options_.machine_combine && shape.lanes == 2 && shape.bits == 64 && *lane == 1 &&
+                base.kind == mir::ValueKind::Splat && high.kind == mir::ValueKind::ExtractElement &&
+                constant_of(high.operands[1]) == 1) {
+                const auto low = low_floating_lane(base.operands[0]);
+                if (low && *low == high.operands[0] && registers_[low->value]) {
+                    copy(to, reg(*low));
+                    return;
+                }
+            }
             if (shape.floating) {
                 define(Opcode::VectorInsertLane, to, {vector, reg(scalar)}, {*lane, 0, shape.element_bits});
             } else {
