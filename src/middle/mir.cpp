@@ -21648,8 +21648,7 @@ bool promote_loop_stores(ManagedFunction& function, const hir::Module& hir_modul
                         group.insert(site.id.value);
                         if (site.store) writes[site.block.value] = true;
                         else if (!load) load = site.id;
-                    } else if (site.store ? analysis.may_alias(site.access, access)
-                                          : analysis.may_read_written(access, site.access)) {
+                    } else if (analysis.may_access_loop_store(access, site.access, site.store)) {
                         aliases = true;
                         break;
                     }

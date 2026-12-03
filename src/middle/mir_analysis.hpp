@@ -218,6 +218,11 @@ public:
                                  const MemoryAccess& right) const;
     [[nodiscard]] bool may_read_written(const MemoryAccess& store,
                                         const MemoryAccess& load) const;
+    // A loop-carried pointer may distinguish storage bases even when its
+    // byte displacement changes on each trip.
+    [[nodiscard]] bool may_access_loop_store(const MemoryAccess& store,
+                                             const MemoryAccess& other,
+                                             bool other_is_store) const;
     // Whether the slot's address may reach more than the loads and stores
     // that address it through address arithmetic.
     [[nodiscard]] bool addressed(SlotId slot) const { return addressed_[slot.value]; }

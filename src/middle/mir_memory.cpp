@@ -31,13 +31,6 @@ bool may_alias(const MemoryAccess& left, const MemoryAccess& right) {
     const auto& y = right.address;
     const bool x_identified = x.base != MemoryAddress::Base::Value;
     const bool y_identified = y.base != MemoryAddress::Base::Value;
-    if (x.origin || y.origin) {
-        const auto a = storage_origin(x);
-        const auto b = storage_origin(y);
-        // Offsets of the same recurrence can refer to the same bytes on
-        // different iterations. Use only the storage identity here.
-        if (a && b) return a == b;
-    }
     if (x_identified && y_identified) {
         if (x.base != y.base || x.id != y.id) return false;
     } else if (x_identified || y_identified) {
@@ -72,7 +65,7 @@ bool fits_defined(const MemoryAccess& named, const MemoryAccess& other) {
 bool compatible_access_types(const MemoryAccess& store, const MemoryAccess& load) {
     const auto& x = store.address;
     const auto& y = load.address;
-    if (storage_origin(x) && storage_origin(y)) return true;
+    if (x.base != MemoryAddress::Base::Value && y.base != MemoryAddress::Base::Value) return true;
     if (x.base == y.base && x.id == y.id && x.index == y.index && x.scale == y.scale) return true;
     if (store.type_classes != 0 && load.type_classes != 0 &&
         (store.type_classes & load.type_classes) == 0) {
@@ -885,10 +878,6 @@ bool AccessAnalysis::captured(std::uint32_t slot, std::optional<ValueId> point) 
 bool AccessAnalysis::may_alias(const MemoryAccess& left, const MemoryAccess& right) const {
     const auto& x = left.address;
     const auto& y = right.address;
-    if ((x.origin && (y.origin || y.base != MemoryAddress::Base::Value)) ||
-        (y.origin && x.base != MemoryAddress::Base::Value)) {
-        return mir::may_alias(left, right);
-    }
     if ((x.base == MemoryAddress::Base::Slot && y.base == MemoryAddress::Base::Value) ||
         (y.base == MemoryAddress::Base::Slot && x.base == MemoryAddress::Base::Value)) {
         const auto& slot = x.base == MemoryAddress::Base::Slot ? x : y;
@@ -906,6 +895,18 @@ bool AccessAnalysis::may_alias(const MemoryAccess& left, const MemoryAccess& rig
 
 bool AccessAnalysis::may_read_written(const MemoryAccess& store, const MemoryAccess& load) const {
     return may_alias(store, load) && compatible_access_types(store, load);
+}
+
+bool AccessAnalysis::may_access_loop_store(const MemoryAccess& store,
+                                           const MemoryAccess& other,
+                                           bool other_is_store) const {
+    if (store.address.origin || other.address.origin) {
+        const auto a = storage_origin(store.address);
+        const auto b = storage_origin(other.address);
+        // A recurrence's offsets can intersect on different iterations.
+        if (a && b) return a == b;
+    }
+    return other_is_store ? may_alias(store, other) : may_read_written(store, other);
 }
 
 const FunctionEffects* AccessAnalysis::callee_effects(const ManagedValue& call) const {
@@ -1535,11 +1536,9 @@ bool sink_stores(ManagedFunction& function, const hir::Module& hir_module,
                             // A load runs after the store in the loop's
                             // order, the store's own pass or a later one.
                             return other.value != store.value &&
-                                   (load_kind(function.values[other.value.value].kind)
-                                        ? analysis.may_read_written(store.access,
-                                                                    other.access)
-                                        : analysis.may_alias(other.access,
-                                                             store.access));
+                                   analysis.may_access_loop_store(
+                                       store.access, other.access,
+                                       store_kind(function.values[other.value.value].kind));
                         }) ||
             !std::all_of(exits.begin(), exits.end(), [&](const auto& exit) {
                 return dominators.dominates(store.block, exit.first);
