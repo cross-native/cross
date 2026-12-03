@@ -42,6 +42,11 @@ for level in ("-O2", "-O3"):
         assert not re.search(r"\t(?:v\w+|mulpd\s+[^%][^\n]*\()", dot), dot
     else:
         assert re.search(r"\tvmulpd\s+[^\n]*\(", dot), dot
+    if arch != "x86-64":
+        for name, mnemonic in (("difference", "vsubpd"), ("quotient4", "vdivpd")):
+            assert re.search(r"\t" + mnemonic + r"\s+[^\n]*\(", body(name)), body(name)
+        for name, mnemonic in (("before_store", "vsubpd"), ("reused", "vdivpd")):
+            assert not re.search(r"\t" + mnemonic + r"\s+[^\n]*\(", body(name)), body(name)
     assert re.search(r"\tleaq\s+-101\(%\w+,%\w+", body("sum_offset")), body("sum_offset")
     assert not re.search(r"\tj[a-z]+\s", body("offset_zero")), body("offset_zero")
     assert re.search(r"\tmov[lq]\s+\$(?:0|-15), [^\n]*\(", body("store_constants")), body("store_constants")
@@ -50,5 +55,10 @@ for level in ("-O2", "-O3"):
     subprocess.run([cxx, "-std=c++17", "-O2", "-ffp-contract=off", fixture.with_suffix(".cpp"), obj, "-o", exe], check=True)
     if supported:
         subprocess.run([exe], check=True)
+if arch != "x86-64":
+    asm = subprocess.check_output([*flags, "-O2", "-ffp-contract=fast", "-S", src, "-o", "-"], text=True)
+    assert "vfmadd" in body("contracted"), body("contracted")
+    asm = subprocess.check_output([*flags, "-O2", "-fno-fold-memory-operands", "-S", src, "-o", "-"], text=True)
+    assert not re.search(r"\tvsubpd\s+[^\n]*\(", body("difference")), body("difference")
 if not supported:
     sys.exit(77)

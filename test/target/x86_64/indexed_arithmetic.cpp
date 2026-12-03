@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 
+extern "C" void checked_packed(double*, double*, uintptr_t, double*);
 extern "C" unsigned checked_scalars(uint64_t, uint64_t, uint64_t*);
 extern "C" uint64_t checked_blend(const uint64_t*, uint64_t*, uintptr_t, uintptr_t);
 extern "C" double checked_offset(uint64_t, double);
@@ -14,6 +15,18 @@ int main() {
     for (unsigned i = 0; i < a.size(); ++i) {
         a[i] = double(int(i % 9) - 4) / 7;
         b[i] = double(int(i % 11) - 5) / 13;
+    }
+    for (unsigned index = 0; index < 5; ++index) {
+        alignas(64) double right[10], result[16];
+        for (unsigned i = 0; i < 10; ++i) right[i] = double(i + 3);
+        checked_packed(a.data() + 1, right, index, result);
+        for (unsigned lane = 0; lane < 4; ++lane) {
+            const double left = a[lane + 1], divisor = double(index + lane + 3);
+            if (result[lane] != left - divisor || result[lane + 4] != left / divisor ||
+                result[lane + 8] != left / divisor + divisor || result[lane + 12] != left - divisor)
+                return 6;
+        }
+        if (right[index] != 2.0) return 7;
     }
     for (unsigned count = 0; count <= 65; ++count) {
         double sum = 0;

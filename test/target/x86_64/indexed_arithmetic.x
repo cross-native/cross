@@ -22,3 +22,30 @@
     return 0;
 }
 [[abi("sysv_abi")]] global f64 checked_offset(in u64 n, in f64 x) { return offset_zero(n, x); }
+
+typedef f64 double4 [[vector_size(32)]];
+[[noinline]] global double4 difference(in double4 a, in f64* b, in uptr k) {
+    return a - *((double4*)(b + k));
+}
+[[noinline]] global double4 quotient4(in double4 a, in f64* b, in uptr k) {
+    return a / *((double4*)(b + k));
+}
+[[noinline]] global double4 reused(in double4 a, in f64* b, in uptr k) {
+    const double4 v = *((double4*)(b + k));
+    return (a / v) + v;
+}
+[[noinline]] global double4 before_store(in double4 a, in f64* b, in uptr k, in f64* dst) {
+    const double4 v = *((double4*)(b + k));
+    *dst = 2.0;
+    return a - v;
+}
+[[abi("sysv_abi")]] global void checked_packed(in f64* a, in f64* b, in uptr k, in double4* result) {
+    const double4 v = *((double4*)a);
+    result[0] = difference(v, b, k);
+    result[1] = quotient4(v, b, k);
+    result[2] = reused(v, b, k);
+    result[3] = before_store(v, b, k, b + k);
+}
+[[noinline]] global double4 contracted(in double4 a, in double4 c, in f64* b, in uptr k) {
+    return a * *((double4*)(b + k)) + c;
+}
