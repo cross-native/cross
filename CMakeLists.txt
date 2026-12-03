@@ -1823,7 +1823,7 @@ if(BUILD_TESTING)
     set_tests_properties(cross_mips_jump_tables_ladder_r3000 PROPERTIES
         LABELS "check.runtime;arch.mips;backend.native;feature.control;isa.r3000;endian.big;endian.little;opt.O2"
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
-    foreach(tables_mode mips_pic mips_large aarch64_pic aarch64_large)
+    foreach(tables_mode mips_pic mips_tiny_pic mips_large aarch64_pic aarch64_large)
         string(REGEX REPLACE "_.*" "" tables_arch "${tables_mode}")
         add_test(NAME cross_${tables_mode}_jump_tables_hoist COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc>

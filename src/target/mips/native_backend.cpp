@@ -16739,22 +16739,18 @@ private:
         // A 16-bit or `lui` constant, a floating constant, or the
         // high part of a global address costs an instruction on
         // every trip, an FPR transfer a hazard delay too.
-        const auto full_table_address = [](const machine::Instruction& value) {
-            if (value.opcode != Opcode::GlobalAddress || value.operands.empty()) return false;
-            const auto* symbol = std::get_if<machine::SymbolOperand>(&value.operands.front());
-            return symbol && symbol->jump_table.has_value();
-        };
         policy.is_constant = [&](const machine::Instruction& value) {
             const auto opcode = decode_opcode(value.opcode);
-            if (opcode == Opcode::GlobalAddress && options_.code_model == CodeModel::Tiny) {
+            if (opcode == Opcode::GlobalAddress && !value.operands.empty()) {
                 const auto* symbol = std::get_if<machine::SymbolOperand>(&value.operands.front());
-                return symbol && !object_data_base(hir_, options_, *symbol) &&
+                if (!symbol) return false;
+                if (symbol->jump_table) return true;
+                return options_.code_model == CodeModel::Tiny &&
+                    !object_data_base(hir_, options_, *symbol) &&
                     pcrel_object(subtarget_, options_, hir_, *symbol);
             }
-            return opcode == Opcode::Constant ||
-                opcode == Opcode::Fconstant ||
-                opcode == Opcode::GlobalHigh || pic_invariant(opcode) ||
-                full_table_address(value);
+            return opcode == Opcode::Constant || opcode == Opcode::Fconstant ||
+                opcode == Opcode::GlobalHigh || pic_invariant(opcode);
         };
         policy.is_phi = phi_instruction;
         policy.bank = [&](const machine::Register& value)
