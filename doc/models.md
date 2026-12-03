@@ -240,7 +240,9 @@ interpreted the same way. An entry cannot contain instructions or runtime
 calls.
 
 Banks, rules, variadic states and variadic shadows are replaced as whole
-blocks by kind and name. Feature-guarded variants of the same variadic
+blocks by kind and name. Two nearest definitions of a bank, state, or
+shadow agree when they set the same properties to the same values, in
+any property order. Feature-guarded variants of the same variadic
 state are inherited, replaced or removed together. A replaced block
 keeps its position. New banks, states and shadows follow inherited ones.
 
@@ -1238,9 +1240,9 @@ them. User models may add presets under other names, selected by
 ## Profiles
 
 A profile inherits property by property, including individual option
-settings such as `m.tune`. For example, this profile changes the calling
-convention of `n64` and keeps its target, mangling and floating-point
-environment.
+settings such as `m.tune`. Given an ABI named `board-calls`, this profile
+changes the calling convention of `n64` and keeps its target, mangling
+and floating-point environment.
 
 ```text
 profile "board" { inherits = "n64"; abi = "board-calls"; }
