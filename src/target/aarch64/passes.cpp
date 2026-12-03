@@ -6,6 +6,8 @@
 #include "backend/native/machine_pass.hpp"
 #include "backend/native/machine_transform.hpp"
 #include "common/options.hpp"
+#include "target/subtarget.hpp"
+#include "target/aarch64/final_words.hpp"
 #include "target/aarch64/jump_tables.hpp"
 #include "target/aarch64/machine.hpp"
 
@@ -1016,6 +1018,47 @@ std::optional<PairCandidate> pair_candidate(const Units& units, const Instructio
     return result;
 }
 
+// Consecutive stores of the low lanes can use one D or Q transfer.
+// A three-float run writes D and the remaining scalar, never a fourth lane.
+bool store_packed_lanes(machine::Function& function) {
+    const Units units(function, false);
+    bool changed = false;
+    for (auto& block : function.blocks) {
+        auto& code = block.instructions;
+        for (std::size_t i = 0; i < code.size(); ++i) {
+            if (code[i].opcode != Opcode::Store32 && code[i].opcode != Opcode::Store64) continue;
+            const auto low = pair_candidate(units, code[i]);
+            if (!low || low->place.space != Place::Space::Register || !low->floating ||
+                !encodable_memory_offset(low->place.offset, low->bytes) || low->data.mode.bits < 2 * low->bytes * 8 || !virtual_register(low->data)) continue;
+            std::vector<std::size_t> stores{i};
+            std::unordered_map<std::uint32_t, unsigned> extracted;
+            for (std::size_t j = i + 1; j < code.size() && stores.size() * low->bytes * 8 < low->data.mode.bits; ++j) {
+                const auto& insn = code[j];
+                if (insn.opcode == Opcode::VectorExtractLane && insn.uses.front() == low->data &&
+                    virtual_register(insn.defs.front()) && signed_immediate(insn.operands[2]) == 8 * low->bytes) {
+                    extracted[insn.defs.front().id] = static_cast<unsigned>(signed_immediate(insn.operands[1]));
+                    continue;
+                }
+                if (insn.opcode != code[i].opcode) break;
+                const auto next = pair_candidate(units, insn);
+                if (!next || next->place.space != low->place.space || next->place.base != low->place.base ||
+                    next->place.offset != low->place.offset + static_cast<std::int64_t>(stores.size() * low->bytes) ||
+                    !virtual_register(next->data) || !extracted.contains(next->data.id) ||
+                    extracted.at(next->data.id) != stores.size()) break;
+                stores.push_back(j);
+            }
+            const auto count = std::bit_floor(stores.size());
+            const auto bytes = static_cast<unsigned>(count * low->bytes);
+            if (count < 2 || !encodable_memory_offset(low->place.offset, bytes)) continue;
+            code[i].opcode = machine_opcode(bytes == 16 ? Opcode::Store128 : Opcode::Store64);
+            code[i].memory.reset();
+            for (auto n = count; --n != 0;) code.erase(code.begin() + static_cast<std::ptrdiff_t>(stores[n]));
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 // Whether `first` and `second` may form one pair: both loads or both
 // stores of one width and register class at adjacent addresses from one
 // base, the lower one a multiple of the width that a pair reaches where it
@@ -1541,6 +1584,15 @@ void optimize_selected(machine::Function& function, const hir::Module& module,
         const bool selected = options.machine_combine && fold_negated_selects(target);
         const bool dead = eliminate_dead_definitions(target);
         const bool flags_folded = options.machine_combine && fold_arithmetic_flags(target);
+        const auto strict = resolved_bool(options, "m.strict-align");
+        const bool packed = options.tree_slp_vectorize && options.machine_combine &&
+            options.optimize_for == OptimizationGoal::Speed && subtarget.has_feature("simd") &&
+            options.floating_environment.behavior == floating::ExceptionBehavior::Ignore &&
+            pack_floating_lanes(target, strict, colors.second);
+        if ((options.machine_combine && !strict && store_packed_lanes(target)) || packed) {
+            (void)eliminate_dead_definitions(target);
+            return true;
+        }
         return dead || flags_folded || selected;
     });
     // After dead values leave the ladder's blocks holding only their tests.
@@ -1577,8 +1629,42 @@ void optimize_selected(machine::Function& function, const hir::Module& module,
     (void)passes.run(function, observer);
 }
 
+// The base of a three-lane transfer can be advanced in place if its
+// physical register dies here. Require a local write as well, so private
+// clobber summaries and fully custom calling conventions remain valid.
+static void select_lane_writeback(machine::Function& function) {
+    std::optional<native::MachineLiveness> live;
+    const Units units(function, true);
+    const auto phi = [](const Instruction& i) { return i.opcode == Opcode::Phi; };
+    for (auto& block : function.blocks) {
+        if (std::ranges::none_of(block.instructions, [](const Instruction& i) {
+            return i.opcode == Opcode::VectorLoadThree;
+        })) continue;
+        if (!live) live = native::unit_liveness(function, zero_register + 1, phi, true);
+        native::walk_liveness(block, live->blocks[live->index(block.id)], units, phi,
+            [&](std::size_t at, const native::LiveSet&, const native::LiveSet& after) {
+                auto& insn = block.instructions[at];
+                if (insn.opcode != Opcode::VectorLoadThree) return;
+                const auto base = insn.uses[0];
+                const auto unit = units(base);
+                if (!unit || after.contains(*unit)) return;
+                for (auto j = at; j-- != 0;) {
+                    const auto& prev = block.instructions[j];
+                    const auto writes = [&](Register r) { return units(r) == unit; };
+                    if (std::ranges::any_of(prev.clobbers, writes)) break;
+                    if (!std::ranges::any_of(prev.defs, writes)) continue;
+                    if (prev.kind == machine::InstructionKind::Target && !phi(prev) &&
+                        std::ranges::find(prev.defs, base) != prev.defs.end())
+                        insn.defs[1] = base;
+                    break;
+                }
+            });
+    }
+}
+
 void optimize_allocated(machine::Function& function, const CompilerOptions& options) {
     if (options.peephole2 && options.register_allocation) {
+        select_lane_writeback(function);
         (void)pair_accesses(function);
         (void)index_updates(function);
     }

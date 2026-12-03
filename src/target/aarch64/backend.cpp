@@ -631,6 +631,10 @@ private:
                         if (index != tie.use)
                             result.distinct.emplace_back(instruction.defs[tie.definition], instruction.uses[index]);
                     }
+                } else if (opcode == Opcode::VectorLoadColumns) {
+                    for (unsigned j = 1; j < instruction.defs.size(); ++j)
+                        for (unsigned k = 0; k < j; ++k)
+                            result.distinct.emplace_back(instruction.defs[j], instruction.defs[k]);
                 } else if (opcode == Opcode::VectorInsertLane || opcode == Opcode::Bfi) {
                     result.distinct.emplace_back(instruction.defs.front(), instruction.uses[1]);
                 } else if (opcode == Opcode::VectorFmla || opcode == Opcode::VectorFmls ||
@@ -641,9 +645,14 @@ private:
                 }
                 return result;
             };
+            policy.destructive = [](const machine::Instruction& instruction) -> std::vector<machine::OperandTie> {
+                if (instruction.opcode == Opcode::VectorLoadThree) return {{1, 0}};
+                return {};
+            };
             policy.preferred_uses = [](const machine::Instruction& instruction) -> std::vector<std::size_t> {
                 switch (decode_opcode(instruction.opcode)) {
                 case Opcode::Bfi:
+                case Opcode::VectorLd1Lane:
                 case Opcode::VectorInsert:
                 case Opcode::VectorInsertLane:
                 case Opcode::VectorFmla:

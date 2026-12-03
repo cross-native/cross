@@ -1,0 +1,515 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "target/aarch64/passes.hpp"
+
+#include "target/aarch64/final_words.hpp"
+#include "target/aarch64/machine.hpp"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <map>
+
+namespace cross::aarch64 {
+namespace {
+
+using machine::Instruction;
+using machine::Register;
+using Code = std::vector<Instruction>;
+
+bool is_virtual(Register reg) { return reg.kind == machine::RegisterKind::Virtual; }
+
+machine::ImmediateOperand imm(unsigned value) { return {value, 0, machine::i64, false}; }
+
+Register temporary(machine::Function& function, unsigned bits,
+                   machine::VirtualRegisterClass bank = machine::VirtualRegisterClass::Floating) {
+    const machine::VirtualRegisterId id{static_cast<std::uint32_t>(function.virtual_registers.size())};
+    const machine::IntegerMode mode{static_cast<std::uint16_t>(bits)};
+    function.virtual_registers.push_back(mode);
+    function.virtual_register_classes.push_back(bank);
+    function.virtual_register_assignments.push_back(std::nullopt);
+    function.rematerialized_immediates.push_back(std::nullopt);
+    return Register::virtual_register(id, mode);
+}
+
+Opcode packed_operation(const Instruction& scalar) {
+    if (scalar.uses.size() != 2 || scalar.defs.size() != 1) return Opcode::None;
+    switch (decode_opcode(scalar.opcode)) {
+    case Opcode::Fadd: return Opcode::VectorFadd;
+    case Opcode::Fsub: return Opcode::VectorFsub;
+    case Opcode::Fmul: return Opcode::VectorFmul;
+    default: return Opcode::None;
+    }
+}
+
+struct Lane { unsigned pack; unsigned index; };
+struct Pack {
+    Opcode op;
+    unsigned bits;
+    std::vector<unsigned> members; // positions in memory or left-operand lane order
+    unsigned position;
+    unsigned left{}, right{}, rotation{};
+    bool needed{};
+    Register result;
+};
+
+unsigned immediate(const Instruction& insn, unsigned index) {
+    return static_cast<unsigned>(std::get<machine::ImmediateOperand>(insn.operands[index]).value);
+}
+
+// SLP uses Q temporaries for some two-lane groups. Propagate demand for
+// their upper D through lane-wise arithmetic. A use we cannot describe
+// observes the entire register, including across a control-flow edge.
+bool fold_pair_construction(machine::Function& fn) {
+    bool candidate = false;
+    for (const auto& block : fn.blocks)
+        for (const auto& i : block.instructions) candidate |= i.opcode == Opcode::VectorInsertLane;
+    if (!candidate) return false;
+    std::vector<bool> upper(fn.virtual_registers.size());
+    std::vector<unsigned> uses(upper.size()), defs(upper.size());
+    std::vector<std::vector<unsigned>> dependencies(upper.size());
+    std::vector<unsigned> pending;
+    const auto require = [&](Register r) {
+        if (is_virtual(r) && r.mode.bits > 64 && !upper[r.id]) {
+            upper[r.id] = true;
+            pending.push_back(r.id);
+        }
+    };
+    for (const auto& block : fn.blocks) {
+        for (const auto& i : block.instructions) {
+            for (auto r : i.defs) if (is_virtual(r)) ++defs[r.id];
+            for (auto r : i.live_across_call) if (is_virtual(r)) ++uses[r.id];
+            for (unsigned k = 0; k < i.uses.size(); ++k) {
+                const auto r = i.uses[k];
+                if (!is_virtual(r)) continue;
+                ++uses[r.id];
+                if (r.mode.bits <= 64) continue;
+                if (i.kind == machine::InstructionKind::Copy && i.defs.size() == 1 && !i.may_store &&
+                    i.defs[0].mode.bits <= 64) continue;
+                switch (decode_opcode(i.opcode)) {
+                case Opcode::VectorFmulElement:
+                    if (k == 1) {
+                        if (immediate(i, 2) * (immediate(i, 3) >= 6 ? 64U : 32U) >= 64) require(r);
+                        continue;
+                    }
+                    [[fallthrough]];
+                case Opcode::VectorFadd: case Opcode::VectorFsub: case Opcode::VectorFmul: case Opcode::VectorFdiv:
+                    if (i.defs.size() == 1 && is_virtual(i.defs[0])) {
+                        dependencies[i.defs[0].id].push_back(r.id);
+                        continue;
+                    }
+                    break;
+                case Opcode::VectorExtractLane: case Opcode::VectorExtract:
+                    if (immediate(i, 1) * immediate(i, 2) < 64) continue;
+                    break;
+                case Opcode::Store32: case Opcode::Store64: if (k == 0) continue; break;
+                case Opcode::Fadd: case Opcode::Fsub: case Opcode::Fmul: case Opcode::Fdiv: continue;
+                default: break;
+                }
+                require(r);
+            }
+        }
+    }
+    while (!pending.empty()) {
+        const auto id = pending.back();
+        pending.pop_back();
+        for (auto source : dependencies[id]) {
+            if (!upper[source]) { upper[source] = true; pending.push_back(source); }
+        }
+    }
+    bool changed = false;
+    for (auto& block : fn.blocks) {
+        auto& code = block.instructions;
+        std::map<unsigned, unsigned> splats;
+        std::vector<bool> remove(code.size());
+        for (unsigned at = 0; at < code.size(); ++at) {
+            auto& i = code[at];
+            if (i.kind == machine::InstructionKind::Call || !i.clobbers.empty()) splats.clear();
+            if (i.opcode == Opcode::VectorDupLane && is_virtual(i.defs[0]) && defs[i.defs[0].id] == 1 &&
+                is_virtual(i.uses[0]) && defs[i.uses[0].id] == 1 && uses[i.defs[0].id] == 1 &&
+                immediate(i, 1) == 0 && (immediate(i, 2) == 4 || immediate(i, 2) == 5)) {
+                splats.emplace(i.defs[0].id, at);
+            }
+            if (i.opcode != Opcode::VectorInsertLane || !is_virtual(i.uses[0]) ||
+                !splats.contains(i.uses[0].id) || !is_virtual(i.defs[0]) || upper[i.defs[0].id] ||
+                immediate(i, 2) != 1 || immediate(i, 3) != 0 || immediate(i, 4) != 32) continue;
+            const auto pos = splats.at(i.uses[0].id);
+            i.opcode = machine_opcode(Opcode::VectorZip1);
+            i.uses[0] = code[pos].uses[0];
+            i.operands = {machine::RegisterOperand{i.uses[0]}, machine::RegisterOperand{i.uses[1]}, imm(4)};
+            remove[pos] = true;
+            changed = true;
+        }
+        unsigned pos = 0;
+        std::erase_if(code, [&](const Instruction&) { return remove[pos++]; });
+    }
+    return changed;
+}
+
+bool can_read_lane(const Instruction& insn, unsigned operand, unsigned lane) {
+    if (insn.kind != machine::InstructionKind::Target) return false;
+    switch (decode_opcode(insn.opcode)) {
+    case Opcode::Fmul: return operand == 1 || lane == 0;
+    case Opcode::Fadd: case Opcode::Fsub: case Opcode::Fdiv:
+    case Opcode::Fneg: case Opcode::Fabs: case Opcode::Fsqrt: return lane == 0;
+    case Opcode::VectorFmulElement: return operand == 1 &&
+        std::get<machine::ImmediateOperand>(insn.operands[2]).value == 0;
+    default: return false;
+    }
+}
+
+bool barrier(const Instruction& insn) {
+    return insn.has_side_effects || insn.may_trap || insn.may_store || !insn.clobbers.empty() ||
+           insn.opcode == Opcode::Phi ||
+           (insn.kind != machine::InstructionKind::Target && insn.kind != machine::InstructionKind::Copy);
+}
+
+// Each ZIP builds a column from two records. When every field in both
+// records is read once, the loads have exactly the footprint of LD2/3/4.
+bool load_columns(machine::Function& fn, unsigned colors) {
+    struct Field { unsigned at; unsigned offset; Register base; };
+    std::vector<unsigned> reads(fn.virtual_registers.size()), defs(reads.size());
+    for (const auto& block : fn.blocks) for (const auto& i : block.instructions) {
+        for (auto r : i.defs) if (is_virtual(r)) ++defs[r.id];
+        for (auto r : i.uses) if (is_virtual(r)) ++reads[r.id];
+        for (auto r : i.live_across_call) if (is_virtual(r)) ++reads[r.id];
+    }
+    bool changed = false;
+    for (auto& block : fn.blocks) {
+        auto& code = block.instructions;
+        std::map<unsigned, Field> fields;
+        using Columns = std::array<std::optional<unsigned>, 4>;
+        std::map<std::pair<unsigned, unsigned>, Columns> groups;
+        std::vector<bool> remove(code.size());
+        for (unsigned at = 0; at < code.size(); ++at) {
+            auto& i = code[at];
+            if (barrier(i)) { fields.clear(); groups.clear(); continue; }
+            if (i.opcode == Opcode::Load32 && i.defs.size() == 1 && i.uses.size() == 1 &&
+                i.operands.size() == 2 && is_virtual(i.defs[0]) && is_virtual(i.uses[0]) &&
+                defs[i.defs[0].id] == 1 && defs[i.uses[0].id] == 1 && reads[i.defs[0].id] == 1) {
+                const auto* off = std::get_if<machine::ImmediateOperand>(&i.operands[1]);
+                if (off && off->value < 32 && off->value % 4 == 0)
+                    fields.emplace(i.defs[0].id, Field{at, static_cast<unsigned>(off->value), i.uses[0]});
+            }
+            if (i.opcode != Opcode::VectorZip1 || !is_virtual(i.uses[0]) || !is_virtual(i.uses[1]) ||
+                !fields.contains(i.uses[0].id) || !fields.contains(i.uses[1].id)) continue;
+            const auto a = fields.at(i.uses[0].id), b = fields.at(i.uses[1].id);
+            if (a.base != b.base || b.offset <= a.offset) continue;
+            const auto n = (b.offset - a.offset) / 4;
+            if (n < 2 || n > 4 || n > colors || a.offset / 4 >= n) continue;
+            auto& group = groups[{a.base.id, n}];
+            group[a.offset / 4] = at;
+            if (!std::all_of(group.begin(), group.begin() + n, [](auto item) { return item.has_value(); })) continue;
+            auto first = at;
+            std::vector<Register> outputs;
+            for (unsigned k = 0; k < n; ++k) {
+                const auto& zip = code[*group[k]];
+                outputs.push_back(zip.defs[0]);
+                remove[*group[k]] = true;
+                for (auto r : zip.uses) {
+                    const auto at_load = fields.at(r.id).at;
+                    first = std::min(first, at_load);
+                    remove[at_load] = true;
+                }
+            }
+            auto& load = code[first];
+            load.opcode = machine_opcode(Opcode::VectorLoadColumns);
+            load.defs = std::move(outputs);
+            load.operands.resize(1);
+            load.memory.reset();
+            load.debug_definition.reset();
+            remove[first] = false;
+            groups.erase({a.base.id, n});
+            changed = true;
+        }
+        unsigned at = 0;
+        std::erase_if(code, [&](const Instruction&) { return remove[at++]; });
+    }
+    return changed;
+}
+
+// Work in one straight-line region. A packed result stays in the SIMD bank
+// across its consumers, including when their lane order is cyclically shifted.
+bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end,
+                 const std::vector<unsigned>& defs, const std::vector<unsigned>& uses, bool strict) {
+    if (end - begin < 3) return false;
+    std::vector<Pack> packs;
+    std::map<unsigned, Lane> lanes;
+    const auto add = [&](Pack pack) {
+        const auto id = static_cast<unsigned>(packs.size());
+        for (unsigned lane = 0; lane < pack.members.size(); ++lane)
+            lanes.emplace(code[pack.members[lane]].defs.front().id, Lane{id, lane});
+        packs.push_back(std::move(pack));
+    };
+    // Keep the original memory footprint. Three S loads use D plus the
+    // third S. All addresses in a run have the same SSA base.
+    using Stream = std::pair<unsigned, unsigned>;
+    std::map<Stream, std::map<std::int64_t, unsigned>> streams;
+    for (auto at = begin; at < end; ++at) {
+        const auto& insn = code[at];
+        if ((insn.opcode != Opcode::Load32 && insn.opcode != Opcode::Load64) ||
+            insn.operands.size() != 2 || insn.uses.size() != 1 || insn.defs.size() != 1) continue;
+        const auto base = insn.uses.front(), dest = insn.defs.front();
+        const auto offset = std::get_if<machine::ImmediateOperand>(&insn.operands[1]);
+        if (!is_virtual(base) || defs[base.id] != 1 || !is_virtual(dest) || defs[dest.id] != 1 || !offset ||
+            fn.virtual_register_classes[dest.id] != machine::VirtualRegisterClass::Floating ||
+            dest.mode.bits != (insn.opcode == Opcode::Load32 ? 32 : 64)) continue;
+        streams[{base.id, dest.mode.bits}].emplace(std::bit_cast<std::int64_t>(offset->value), at);
+    }
+    for (const auto& [stream, offsets] : streams) {
+        const auto bits = stream.second;
+        for (auto it = offsets.begin(); it != offsets.end();) {
+            const auto offset = it->first;
+            std::vector<unsigned> members{it++->second};
+            while (it != offsets.end() && members.size() < 128 / bits &&
+                   offset <= INT32_MAX && it->first == offset + static_cast<std::int64_t>(members.size() * bits / 8))
+                members.push_back(it++->second);
+            if (members.size() < 2 || (strict && offset != 0) ||
+                !encodable_memory_offset(offset, members.size() == 4 || bits == 64 ? 16 : 8)) continue;
+            const auto position = *std::min_element(members.begin(), members.end());
+            add({Opcode::None, bits, std::move(members), position, 0, 0, 0, false, {}});
+        }
+    }
+    if (packs.empty()) return false;
+    // The relative lane displacement is invariant under rotating both
+    // operands together. It also separates independent permutations of
+    // the same inputs without commuting either floating operand.
+    for (;;) {
+        using Key = std::tuple<Opcode, unsigned, unsigned, unsigned>;
+        std::map<Key, std::array<std::optional<unsigned>, 4>> candidates;
+        for (auto at = begin; at < end; ++at) {
+            const auto& insn = code[at];
+            const auto op = packed_operation(insn);
+            if (op == Opcode::None || !is_virtual(insn.defs[0]) || defs[insn.defs[0].id] != 1 ||
+                lanes.contains(insn.defs[0].id) || !is_virtual(insn.uses[0]) || !is_virtual(insn.uses[1])) continue;
+            const auto a = lanes.find(insn.uses[0].id), b = lanes.find(insn.uses[1].id);
+            if (a == lanes.end() || b == lanes.end()) continue;
+            const auto left = a->second, right = b->second;
+            const auto n = static_cast<unsigned>(packs[left.pack].members.size());
+            if (n != packs[right.pack].members.size() || packs[left.pack].bits != insn.defs[0].mode.bits ||
+                packs[right.pack].bits != insn.defs[0].mode.bits) continue;
+            candidates[{op, left.pack, right.pack, (right.index + n - left.index) % n}][left.index] = at;
+        }
+        const auto previous = packs.size();
+        for (const auto& [key, group] : candidates) {
+            const auto [op, left, right, shift] = key;
+            std::vector<unsigned> members;
+            for (unsigned i = 0; i < packs[left].members.size() && group[i]; ++i) members.push_back(*group[i]);
+            if (members.size() != packs[left].members.size()) continue;
+            const auto pos = *std::min_element(members.begin(), members.end());
+            if (pos < packs[left].position || pos < packs[right].position) continue;
+            packs[left].needed = packs[right].needed = true;
+            add({op, packs[left].bits, std::move(members), pos, left, right, shift, true, {}});
+        }
+        if (packs.size() == previous) break;
+    }
+    // Count plain scalar users separately. Users outside this region keep
+    // their scalar SSA definition and its original live range.
+    std::map<unsigned, unsigned> folded;
+    std::vector<std::vector<std::pair<unsigned, Lane>>> readers(end - begin);
+    for (auto at = begin; at < end; ++at) {
+        const auto& insn = code[at];
+        const bool packed = insn.defs.size() == 1 && is_virtual(insn.defs[0]) &&
+            lanes.contains(insn.defs[0].id) && packed_operation(insn) != Opcode::None;
+        if (insn.opcode == Opcode::VectorZip1 && is_virtual(insn.uses[0]) && is_virtual(insn.uses[1]) &&
+            lanes.contains(insn.uses[0].id) && lanes.contains(insn.uses[1].id)) {
+            const auto a = lanes.at(insn.uses[0].id), b = lanes.at(insn.uses[1].id);
+            if (a.index == b.index && packs[a.pack].members.size() == 4 && packs[b.pack].members.size() == 4) {
+                for (unsigned k = 0; k < 2; ++k) {
+                    readers[at - begin].push_back({k, k == 0 ? a : b});
+                    ++folded[insn.uses[k].id];
+                }
+                continue;
+            }
+        }
+        for (unsigned i = 0; i < insn.uses.size(); ++i) {
+            const auto r = insn.uses[i];
+            if (!is_virtual(r) || !lanes.contains(r.id)) continue;
+            const auto lane = lanes.at(r.id);
+            if (packed) ++folded[r.id];
+            else if (can_read_lane(insn, i, lane.index)) {
+                readers[at - begin].push_back({i, lane});
+                ++folded[r.id];
+            }
+        }
+    }
+    const auto post_index = [&](const Pack& p) {
+        const auto& first = code[p.members[0]];
+        return !strict && uses[first.uses.front().id] == p.members.size() &&
+               std::get<machine::ImmediateOperand>(first.operands[1]).value == 0;
+    };
+    int saving = 0;
+    for (auto& pack : packs) {
+        const auto n = static_cast<int>(pack.members.size());
+        if (pack.op == Opcode::None && !pack.needed) {
+            // One Q feeds four element multiplies instead of two LDPs.
+            pack.needed = n != 3 && std::ranges::all_of(pack.members, [&](unsigned at) {
+                const auto reg = code[at].defs[0].id;
+                return folded[reg] != 0 && folded[reg] == uses[reg];
+            });
+        }
+        if (!pack.needed) continue;
+        saving += pack.op == Opcode::None ? (n + 1) / 2 - (n == 3 ? (post_index(pack) ? 2 : 3) : 1) :
+            n - 1 - (pack.rotation ? (n == 3 ? 2 : 1) : 0);
+        for (unsigned j = 0; j < pack.members.size(); ++j) {
+            const auto id = code[pack.members[j]].defs[0].id;
+            if (folded[id] < uses[id] && j != 0) --saving;
+        }
+    }
+    for (auto at = begin; at < end; ++at) {
+        const auto& pair = readers[at - begin];
+        if (code[at].opcode == Opcode::VectorZip1 && pair.size() == 2 &&
+            packs[pair[0].second.pack].needed != packs[pair[1].second.pack].needed) return false;
+    }
+    if (saving <= 0) return false;
+
+    std::vector<Code> before(end - begin);
+    std::vector<bool> removed(end - begin);
+    for (auto& pack : packs) {
+        if (!pack.needed) continue;
+        const auto n = static_cast<unsigned>(pack.members.size());
+        const auto width = n * pack.bits > 64 ? 128U : 64U;
+        const auto shape = (pack.bits == 64 ? 6U : 4U) + (width == 128 ? 1U : 0U);
+        auto& out = before[pack.position - begin];
+        const auto emit = [&](Opcode op, Register dst, std::initializer_list<Register> rs,
+                              std::initializer_list<unsigned> constants) {
+            Instruction insn;
+            insn.location = code[pack.position].location;
+            insn.inline_site = code[pack.position].inline_site;
+            insn.opcode = machine_opcode(op);
+            insn.defs = {dst};
+            insn.uses = rs;
+            for (auto r : rs) insn.operands.push_back(machine::RegisterOperand{r});
+            for (auto c : constants) insn.operands.push_back(imm(c));
+            out.push_back(std::move(insn));
+        };
+        pack.result = temporary(fn, width);
+        if (pack.op == Opcode::None) {
+            auto load = code[pack.members[0]];
+            const auto bytes = n == 3 ? 8U : width / 8;
+            const bool update = n == 3 && post_index(pack);
+            const auto low = n == 3 && !update ? temporary(fn, 128) : pack.result;
+            load.defs = {low};
+            load.memory.reset();
+            load.debug_definition.reset();
+            if (strict) {
+                load.opcode = machine_opcode(Opcode::VectorLd1);
+                load.operands[1] = imm(bytes == 16 ? 1 : 0);
+            } else load.opcode = machine_opcode(bytes == 16 ? Opcode::Load128 : Opcode::Load64);
+            if (update) {
+                load.opcode = machine_opcode(Opcode::VectorLoadThree);
+                load.defs.push_back(temporary(fn, 64, machine::VirtualRegisterClass::Integer));
+            }
+            out.push_back(std::move(load));
+            if (n == 3 && !update) {
+                auto last = code[pack.members[2]];
+                const auto high = temporary(fn, 32);
+                last.defs = {high};
+                last.debug_definition.reset();
+                out.push_back(std::move(last));
+                emit(Opcode::VectorInsertLane, pack.result, {low, high}, {2, 0, 32});
+            }
+        } else {
+            const auto a = packs[pack.left].result, b = packs[pack.right].result;
+            auto right = b;
+            if (pack.rotation) {
+                right = temporary(fn, width);
+                // With three active elements one wrapped lane needs INS.
+                const auto offset = n == 3 && pack.rotation == 2 ? 3 : pack.rotation;
+                const auto shifted = n == 3 ? temporary(fn, width) : right;
+                emit(Opcode::VectorExt, shifted, {b, b}, {offset * pack.bits / 8, width == 128 ? 1U : 0U});
+                if (n == 3) {
+                    const bool one = pack.rotation == 1;
+                    emit(Opcode::VectorInsertLane, right, {shifted, b}, {one ? 2U : 0U, one ? 0U : 2U, 32});
+                }
+            }
+            emit(pack.op, pack.result, {a, right}, {shape});
+        }
+        for (unsigned j = 0; j < n; ++j) {
+            const auto at = pack.members[j];
+            const auto dest = code[at].defs.front();
+            removed[at - begin] = true;
+            if (folded[dest.id] == uses[dest.id]) continue;
+            Instruction extract;
+            extract.location = code[at].location;
+            extract.inline_site = code[at].inline_site;
+            extract.debug_definition = code[at].debug_definition;
+            extract.defs = {dest};
+            extract.uses = {pack.result};
+            if (j == 0) extract.kind = machine::InstructionKind::Copy;
+            else {
+                extract.opcode = machine_opcode(Opcode::VectorExtractLane);
+                extract.operands = {machine::RegisterOperand{pack.result}, imm(j), imm(pack.bits)};
+            }
+            before[at - begin].push_back(std::move(extract));
+        }
+    }
+    Code rewritten;
+    for (auto at = begin; at < end; ++at) {
+        for (auto& insn : before[at - begin]) rewritten.push_back(std::move(insn));
+        if (removed[at - begin]) continue;
+        auto insn = std::move(code[at]);
+        for (const auto& [operand, lane] : readers[at - begin]) {
+            const auto& pack = packs[lane.pack];
+            if (!pack.needed) continue;
+            insn.operands[operand] = machine::RegisterOperand{pack.result};
+            insn.uses[operand] = pack.result;
+            if (insn.opcode == Opcode::VectorFmulElement) insn.operands[2] = imm(lane.index);
+            else if (insn.opcode == Opcode::Fmul && lane.index) {
+                insn.opcode = machine_opcode(Opcode::FmulElement);
+                insn.operands.push_back(imm(lane.index));
+            }
+        }
+        const auto& users = readers[at - begin];
+        if (insn.opcode == Opcode::VectorZip1 && users.size() == 2 && packs[users[0].second.pack].needed) {
+            const auto lane = users[0].second.index;
+            insn.opcode = machine_opcode(lane >= 2 ? Opcode::VectorZip2 :
+                                         lane == 1 ? Opcode::VectorTrn2 : Opcode::VectorZip1);
+            insn.operands[2] = imm(5);
+            if (lane == 3) {
+                const auto result = insn.defs[0], pair = temporary(fn, 128);
+                insn.defs[0] = pair;
+                Instruction extract;
+                extract.location = insn.location;
+                extract.inline_site = insn.inline_site;
+                rewritten.push_back(std::move(insn));
+                insn = std::move(extract);
+                insn.opcode = machine_opcode(Opcode::VectorExt);
+                insn.defs = {result};
+                insn.uses = {pair, pair};
+                insn.operands = {machine::RegisterOperand{pair}, machine::RegisterOperand{pair}, imm(8), imm(1)};
+            }
+        }
+        rewritten.push_back(std::move(insn));
+    }
+    code.erase(code.begin() + begin, code.begin() + end);
+    code.insert(code.begin() + begin, std::make_move_iterator(rewritten.begin()),
+                std::make_move_iterator(rewritten.end()));
+    return true;
+}
+} // namespace
+
+bool pack_floating_lanes(machine::Function& function, bool strict, unsigned colors) {
+    bool changed = fold_pair_construction(function);
+    if (changed && !strict) (void)load_columns(function, colors);
+    std::vector<unsigned> defs(function.virtual_registers.size()), uses(defs.size());
+    for (const auto& block : function.blocks) {
+        for (const auto& insn : block.instructions) {
+            for (auto r : insn.defs) if (is_virtual(r)) ++defs[r.id];
+            for (auto r : insn.uses) if (is_virtual(r)) ++uses[r.id];
+            for (auto r : insn.live_across_call) if (is_virtual(r)) ++uses[r.id];
+        }
+    }
+    for (auto& block : function.blocks) {
+        auto& code = block.instructions;
+        auto end = static_cast<unsigned>(code.size());
+        while (end > 0) {
+            auto begin = end;
+            while (begin && !barrier(code[begin - 1])) --begin;
+            changed = pack_region(function, code, begin, end, defs, uses, strict) || changed;
+            end = begin ? begin - 1 : 0;
+        }
+    }
+    return changed;
+}
+} // namespace cross::aarch64

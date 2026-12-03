@@ -507,6 +507,70 @@ private:
             instruction.operands[0] = reg(to);
             return;
         }
+        case Opcode::VectorLoadColumns: {
+            const auto& dst = instruction.defs;
+            const auto n = static_cast<unsigned>(dst.size());
+            const auto base = instruction.uses.front();
+            bool consecutive = true;
+            for (unsigned k = 1; k < n; ++k)
+                consecutive &= dst[k].id == first_vector + (dst[0].id - first_vector + k) % 32;
+            if (consecutive) {
+                instruction.opcode = Opcode::VectorLoadStructure;
+                return;
+            }
+            // ZIP a pair of complete rows when allocation split the tuple.
+            // The upper half of each result is dead. Use it to retain the
+            // odd column until EXT, without imposing a scratch register.
+            debug_anchor();
+            const auto extract_pair = [&](Register to, Register from) {
+                word(Opcode::VectorExt, {to}, {from, from}, {reg(from), reg(from), imm(8), imm(1)});
+            };
+            const auto load = [&](Opcode op, Register to, unsigned offset) {
+                word(op, {to}, {base}, {reg(base), imm(offset)});
+                extra_.back().may_load = true;
+            };
+            if (n == 3) {
+                load(Opcode::Load64, dst[0], 0);
+                load(Opcode::Load64, dst[1], 12);
+            } else {
+                word(n == 2 ? Opcode::LoadPair64 : Opcode::LoadPair128,
+                     {dst[0], dst[1]}, {base}, {reg(base), imm(0)});
+                extra_.back().may_load = true;
+            }
+            if (n == 4) {
+                word(Opcode::VectorZip2, {dst[2]}, {dst[0], dst[1]}, {reg(dst[0]), reg(dst[1]), imm(5)});
+                extract_pair(dst[3], dst[2]);
+            }
+            word(Opcode::VectorZip1, {dst[0]}, {dst[0], dst[1]}, {reg(dst[0]), reg(dst[1]), imm(5)});
+            if (n == 3) {
+                load(Opcode::Load32, dst[1], 20);
+                load(Opcode::Load32, dst[2], 8);
+                word(Opcode::VectorInsertLane, {dst[2]}, {dst[2], dst[1]},
+                     {reg(dst[2]), reg(dst[1]), imm(1), imm(0), imm(32)});
+            }
+            extract_pair(dst[1], dst[0]);
+            keep_ = false;
+            return;
+        }
+        case Opcode::VectorLoadThree: {
+            const auto result = instruction.defs[0], next = instruction.defs[1], base = instruction.uses[0];
+            debug_anchor();
+            if (next.id == base.id) {
+                word(Opcode::Load64, {result, next}, {base}, {reg(base), imm(0), imm(8)});
+                extra_.back().may_load = true;
+            } else {
+                word(Opcode::Load64, {result}, {base}, {reg(base), imm(0)});
+                extra_.back().may_load = true;
+                word(Opcode::AddImmediate, {next}, {base}, {reg(base), imm(8)});
+            }
+            instruction.debug_continuation = true;
+            instruction.opcode = Opcode::VectorLd1Lane;
+            instruction.defs = {result};
+            instruction.uses = {result, next};
+            instruction.operands = {reg(result), reg(next), imm(32), imm(2)};
+            return;
+        }
+        case Opcode::VectorLd1Lane:
         case Opcode::VectorInsert:
         case Opcode::VectorInsertLane:
         case Opcode::VectorFmla:

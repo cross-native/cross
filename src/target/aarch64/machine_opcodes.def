@@ -332,6 +332,15 @@ X(VectorMls, "aarch64.vector.mls")
 // Floating lanes multiplied by one lane of a register (by element): the
 // factors' registers, the accumulator's first for fmla and fmls, then the
 // lane and the arrangement.
+X(VectorLoadColumns, "aarch64.vector.load.columns")
+X(VectorLoadStructure, "aarch64.vector.ld.structure")
+X(VectorLoadThree, "aarch64.vector.load.three")
+X(VectorLd1Lane, "aarch64.vector.ld1.lane")
+X(VectorZip1, "aarch64.vector.zip1")
+X(VectorZip2, "aarch64.vector.zip2")
+X(VectorTrn2, "aarch64.vector.trn2")
+X(VectorExt, "aarch64.vector.ext")
+X(FmulElement, "aarch64.fmul.element")
 X(VectorFmulElement, "aarch64.vector.fmul.element")
 X(VectorFmlaElement, "aarch64.vector.fmla.element")
 X(VectorFmlsElement, "aarch64.vector.fmls.element")

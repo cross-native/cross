@@ -181,7 +181,7 @@ private:
             "stxr", "stxrb", "stxrh", "stlxr", "stlxrb", "stlxrh", "stxp", "stlxp"};
         constexpr std::string_view no_def[] = {"str", "strb", "strh", "stur", "sturb", "sturh", "stp", "ret", "b", "br", "brk", "nop", "stlr", "stlrb", "stlrh", "clrex", "dmb", "cbz", "cbnz", "tbz", "tbnz"};
         constexpr std::string_view vector_first_def[] = {
-            "dup", "movi", "ins", "umov", "not", "cmeq", "cmgt", "cmge", "cmhi", "cmhs", "cmle", "cmlt",
+            "ext", "zip1", "zip2", "trn2", "dup", "movi", "ins", "umov", "not", "cmeq", "cmgt", "cmge", "cmhi", "cmhs", "cmle", "cmlt",
             "sshl", "ushl", "shl", "sshr", "ushr", "addp", "umaxp", "addv", "faddp", "fcmeq", "fcmgt",
             "fcmge", "fcmle", "fcmlt", "uxtl", "sxtl", "xtn", "fcvtl", "fcvtn", "bsl", "bit", "bif",
             "fmla", "fmls", "ld1", "ld1r", "cmtst", "mla", "mls", "uminv", "umaxv", "sminv", "smaxv",
@@ -190,6 +190,11 @@ private:
             std::end(vector_first_def)) {
             if (auto unit = reg_at(end + 1 + (text.substr(end + 1).starts_with('{') ? 1U : 0U))) {
                 actual.insert(*unit);
+            }
+        } else if (mnemonic == "ld2" || mnemonic == "ld3" || mnemonic == "ld4") {
+            if (auto unit = reg_at(text.find('{') + 1)) {
+                for (unsigned i = 0; i < static_cast<unsigned>(mnemonic[2] - '0'); ++i)
+                    actual.insert(first_vector + (*unit - first_vector + i) % 32);
             }
         } else if (mnemonic.starts_with("casp") || mnemonic == "ldxp" || mnemonic == "ldaxp") {
             if (auto unit = reg_at(end + 1)) actual.insert(*unit);
@@ -979,6 +984,20 @@ private:
                  vector(register_at(instruction, 2), arrangement));
             return;
         }
+        case Opcode::VectorZip1: lanes("zip1", 2); return;
+        case Opcode::VectorZip2: lanes("zip2", 2); return;
+        case Opcode::VectorTrn2: lanes("trn2", 2); return;
+        case Opcode::VectorExt: {
+            const auto bytes = immediate_at(instruction, 3);
+            line("ext " + vector(instruction.defs.front(), bytes) + ", " +
+                 vector(register_at(instruction, 0), bytes) + ", " + vector(register_at(instruction, 1), bytes) +
+                 ", #" + std::to_string(immediate_at(instruction, 2)));
+            return;
+        }
+        case Opcode::FmulElement:
+            line("fmul " + def(width) + ", " + operand(0, width) + ", " +
+                 lane(register_at(instruction, 1), width, immediate_at(instruction, 2)));
+            return;
         case Opcode::VectorFmulElement:
         case Opcode::VectorFmlaElement:
         case Opcode::VectorFmlsElement: {
@@ -994,6 +1013,20 @@ private:
                       immediate_at(instruction, first + 2)));
             return;
         }
+        case Opcode::VectorLoadStructure: {
+            std::string regs;
+            for (auto r : instruction.defs) {
+                if (!regs.empty()) regs += ", ";
+                regs += vector(r, 4);
+            }
+            line("ld" + std::to_string(instruction.defs.size()) + " {" + regs + "}, [" + operand(0, 64) + "]");
+            return;
+        }
+        case Opcode::VectorLd1Lane:
+            line("ld1 {v" + std::to_string(physical(instruction.defs.front()) - first_vector) + "." +
+                 element_letter(immediate_at(instruction, 2)) + "}[" + std::to_string(immediate_at(instruction, 3)) +
+                 "], [" + operand(1, 64) + "]");
+            return;
         case Opcode::VectorSt1Lane:
             line("st1 {v" + std::to_string(physical(register_at(instruction, 0)) - first_vector) + "." +
                  element_letter(immediate_at(instruction, 2)) + "}[" + std::to_string(immediate_at(instruction, 3)) +

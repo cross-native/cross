@@ -34,6 +34,80 @@ static volatile u32 right_branch;
     return sum;
 }
 
+
+[[noinline]] static f32 cyclic(in const f32 *a, in const f32 *b, in const f32 *c, in f32 *r) {
+    const f32 ax = a[0] - c[0], ay = a[1] - c[1], az = a[2] - c[2];
+    const f32 bx = b[0] - c[0], by = b[1] - c[1], bz = b[2] - c[2];
+    const f32 x = ay * bz - az * by;
+    const f32 y = az * bx - ax * bz;
+    const f32 z = ax * by - ay * bx;
+    const f32 length = (x * x + y * y) + z * z;
+    r[0] = x;
+    r[1] = y;
+    r[2] = z;
+    return length;
+}
+
+[[packed]] struct odd_floats { u8 guard; f32 x, y, z, w; u8 end; };
+
+[[noinline]] static void four(in struct odd_floats *dest, in const struct odd_floats *a,
+                             in const struct odd_floats *b) {
+    const f32 x = a->x * b->x, y = a->y * b->y;
+    const f32 z = a->z * b->z, w = a->w * b->w;
+    dest->x = x + x;
+    dest->y = y + y;
+    dest->z = z + z;
+    dest->w = w + w;
+}
+
+[[noinline]] static void two(in f64 *dest, in const f64 *a, in const f64 *b) {
+    const f64 x = a[0] - b[0], y = a[1] - b[1];
+    dest[0] = x * x;
+    dest[1] = y * y;
+}
+
+typedef f32 f32x2 [[vector_size(8)]];
+typedef f32 f32x4 [[vector_size(16)]];
+
+[[noinline]] static f32x2 columns2(in const f32 *p) {
+    f32x2 a = (f32x2)p[0];
+    a[1] = p[2];
+    f32x2 b = (f32x2)p[1];
+    b[1] = p[3];
+    return (a * (f32x2)1.0f32 + b * (f32x2)2.0f32);
+}
+
+[[noinline]] static f32x2 columns3(in const f32 *p) {
+    f32x2 a = (f32x2)p[0];
+    a[1] = p[3];
+    f32x2 b = (f32x2)p[1];
+    b[1] = p[4];
+    f32x2 c = (f32x2)p[2];
+    c[1] = p[5];
+    return (a * (f32x2)1.0f32 + b * (f32x2)2.0f32 + c * (f32x2)3.0f32);
+}
+
+[[noinline]] static f32x2 columns4(in const f32 *p) {
+    f32x2 a = (f32x2)p[0];
+    a[1] = p[4];
+    f32x2 b = (f32x2)p[1];
+    b[1] = p[5];
+    f32x2 c = (f32x2)p[2];
+    c[1] = p[6];
+    f32x2 d = (f32x2)p[3];
+    d[1] = p[7];
+    return (a * (f32x2)1.0f32 + b * (f32x2)2.0f32 + c * (f32x2)3.0f32 + d * (f32x2)4.0f32);
+}
+
+[[noinline]] static f32x4 visible_high(in f32 x, in f32 y) {
+    f32x4 v = (f32x4)x;
+    v[1] = y;
+    return v;
+}
+
+[[noinline]] static f32 scaled_signed(in i32 x) { return (f32)x / 65536.0f32; }
+[[noinline]] static f64 scaled_unsigned(in u64 x) { return (f64)x * 0.0625f64; }
+
 global i32 test_main() {
     f32 results[3];
     union float_word w;
@@ -64,5 +138,38 @@ global i32 test_main() {
         scalar = scalar + x[i] * y[i];
         if (ordered(x, y, i + 1u32) != scalar) return 3;
     }
+    f32 a[3] = {1.0f32, 2.0f32, 5.0f32};
+    f32 b[3] = {-3.0f32, 3.0f32, 4.0f32};
+    f32 origin[3] = {};
+    f32 dest[4] = {0.0f32, 0.0f32, 0.0f32, 123.0f32};
+    if (cyclic(a, b, origin, dest) != 491.0f32 || dest[0] != -7.0f32 || dest[1] != -19.0f32 ||
+        dest[2] != 9.0f32 || dest[3] != 123.0f32) return 9;
+    // Reusing the base as the destination must keep all old input lanes.
+    if (cyclic(a, b, origin, a) != 491.0f32 || a[0] != -7.0f32 || a[2] != 9.0f32) return 10;
+    union float_word nan;
+    nan.u = 0x7fc01234u32;
+    struct odd_floats left = {1, nan.f, -0.0f32, 3.0f32, -2.0f32, 2};
+    struct odd_floats right = {3, 1.0f32, 2.0f32, -2.0f32, 3.0f32, 4};
+    struct odd_floats result = {5, 0, 0, 0, 0, 6};
+    four(&result, &left, &right);
+    w.f = result.x;
+    if (w.u != nan.u) return 11;
+    w.f = result.y;
+    if (w.u != 0x80000000u32 || result.z != -12.0f32 || result.w != -12.0f32 ||
+        result.guard != 5 || result.end != 6) return 12;
+    f64 lhs[2] = {2.0f64, -4.0f64}, rhs[2] = {5.0f64, 6.0f64};
+    two(lhs, lhs, rhs);
+    if (lhs[0] != 9.0f64 || lhs[1] != 100.0f64) return 13;
+    if (scaled_signed(-2147483647i32) != -32768.0f32 ||
+        scaled_unsigned(0xffffffffffffffffu64) != 1152921504606846976.0f64) return 14;
+    f32 data[8] = {1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32, 7.0f32, 8.0f32};
+    f32x2 r2 = columns2(data);
+    f32x2 r3 = columns3(data);
+    f32x2 r4 = columns4(data);
+    if (r2[0] != 5.0f32 || r2[1] != 11.0f32 || r3[0] != 14.0f32 || r3[1] != 32.0f32 ||
+        r4[0] != 30.0f32 || r4[1] != 70.0f32) return 15;
+    f32x4 v = visible_high(-0.0f32, 4.0f32);
+    w.f = v[3];
+    if (w.u != 0x80000000u32 || v[1] != 4.0f32) return 16;
     return 0;
 }

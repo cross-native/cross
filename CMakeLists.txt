@@ -297,6 +297,7 @@ add_library(cross_native_backend
     src/target/aarch64/jump_tables.cpp
     src/target/aarch64/machine.cpp
     src/target/aarch64/passes.cpp
+    src/target/aarch64/lane_packs.cpp
     src/target/aarch64/relaxation.cpp
     src/target/aarch64/selection.cpp
     src/target/backend.cpp
@@ -7749,6 +7750,8 @@ if(BUILD_TESTING)
     foreach(vector_case
             "vectors|O0|O0|" "vectors|O2|O2|" "vectors|O3|O3|" "vectors|strict|O2|-mstrict-align"
             "packed_arithmetic|O2|O2|-fno-eval-calls -ffp-contract=off -fcheck-machine-writes"
+            "packed_arithmetic|strict|O2|-mstrict-align -fno-eval-calls -ffp-contract=off -fcheck-machine-writes"
+            "packed_arithmetic|few|O2|--model=${aarch64_codegen}/vector_abi.xm -mprofile=vector-few -fno-eval-calls -ffp-contract=off -fcheck-machine-writes"
             "packed_arithmetic|O3|O3|-fno-eval-calls -ffp-contract=off -fcheck-machine-writes"
             "record_frame|O2|O2|-fcheck-machine-writes"
             "call_split|pressure|O2|-fno-ipa-ra -fcheck-machine-writes"

@@ -14,6 +14,8 @@ struct CompilerOptions;
 
 namespace cross::aarch64 {
 
+bool pack_floating_lanes(machine::Function& function, bool strict, unsigned colors);
+
 // The passes that optimize_selected runs, for --print-machine-after.
 [[nodiscard]] std::span<const native::MachinePassInfo> selected_passes();
 
