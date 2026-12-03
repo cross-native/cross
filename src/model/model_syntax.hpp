@@ -34,7 +34,8 @@ struct ModelEntrySource {
     bool superseded{};
     bool explicit_aliases{};
     bool explicit_function_selectable{};
-    std::string address_bits;
+    // Zero explicitly restores the triple-derived width.
+    std::optional<unsigned> address_bits;
     std::vector<std::string> inherits;
 };
 

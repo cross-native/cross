@@ -130,3 +130,15 @@ assert 'concat("q", name)' in show("mangling", "plain", layers)
 restricted = show("optimization", "unselectable", layers)
 assert "targets = none;" in restricted
 assert show("optimization", "unselectable", layers, model("restricted.xm", restricted)) == restricted
+
+# Width belongs to the resolved ABI even when only its base declares it.
+widths = model("widths.xm", '''
+abi "word" { inherits = "x32"; }
+abi "word" { inherits = "x64"; address_bits = 64; }
+''')
+for triple, width in [("mips-unknown-elf", 32), ("mips64-unknown-elf", 64)]:
+    flags = ["-target", triple, widths]
+    printed = run(*flags, "--print-model-entry=abi:word")
+    assert f"address_bits = {width};" in printed
+    replay = model("width.xm", printed)
+    assert run(*flags, "--print-abis") == run(*flags, replay, "--print-abis")

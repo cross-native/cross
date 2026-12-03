@@ -272,6 +272,13 @@ std::vector<ModelEntrySource> index_model(std::string_view text, bool user_file 
                     lexer.skip_block();
                     continue;
                 }
+                if (abi && token.kind == ModelTokenKind::Identifier && token.text == "remove") {
+                    const auto removed = lexer.next();
+                    if (removed.text == "aliases") entry.explicit_aliases = true;
+                    if (removed.text == "address_bits") entry.address_bits = 0;
+                    if (removed.text == "function_selectable") entry.explicit_function_selectable = true;
+                    continue;
+                }
                 if (token.kind != ModelTokenKind::Identifier ||
                     (token.text != "architecture" && token.text != "aliases" &&
                      token.text != "function_selectable" && token.text != "inherits" &&
@@ -288,8 +295,10 @@ std::vector<ModelEntrySource> index_model(std::string_view text, bool user_file 
                     }
                 } else if (token.text == "replaces") {
                     entry.replaces = value.kind == ModelTokenKind::Identifier && value.text == "true";
-                } else if (token.text == "address_bits") {
-                    entry.address_bits = value.text;
+                } else if (token.text == "address_bits" && value.kind == ModelTokenKind::Integer) {
+                    unsigned width{};
+                    if (std::from_chars(value.text.data(), value.text.data() + value.text.size(), width).ec == std::errc{})
+                        entry.address_bits = width;
                 } else if (abi && (token.text == "aliases" || token.text == "inherits")) {
                     if (token.text == "aliases") entry.explicit_aliases = true;
                     auto& names = token.text == "aliases" ? entry.aliases : entry.inherits;
@@ -4025,10 +4034,34 @@ static bool index_replacements(std::span<IndexedModel> sources,
         entry.name = item->canonical_name;
         entry.architecture = item->architecture;
         const auto& props = item->resolved_body().properties;
-        if (props.contains("address_bits")) entry.address_bits = std::to_string(props.at("address_bits").value.integer);
+        if (entry.domain == "abi") entry.address_bits = props.contains("address_bits")
+            ? static_cast<unsigned>(props.at("address_bits").value.integer) : 0U;
         if (props.contains("aliases")) entry.aliases = props.at("aliases").value.list;
         if (props.contains("function_selectable")) entry.function_selectable = props.at("function_selectable").value.boolean;
     }
+    std::vector<const ModelEntrySource*> abis;
+    for (const auto& entry : prior)
+        if (entry.domain == "abi") abis.push_back(&entry);
+    for (const auto& source : sources)
+        for (const auto& entry : source.entries)
+            if (entry.domain == "abi") abis.push_back(&entry);
+    std::map<const ModelEntrySource*, const ModelEntrySource*> previous;
+    // Width may itself be inherited. A valid ABI without a local width
+    // has unambiguous bases and agreeing nearest definitions of the width.
+    const auto width = [&](const ModelEntrySource& root) {
+        const auto graph = inheritance_graph(root, [&](const ModelEntrySource& item, std::string_view name)
+                -> const ModelEntrySource* {
+            const auto self = previous.find(&item);
+            if (self != previous.end() && name == item.name) return self->second;
+            for (const auto* abi : abis)
+                if (!abi->superseded && (!abi->replaces || previous.contains(abi)) &&
+                    abi->architecture == item.architecture && indexed_name(*abi, name)) return abi;
+            return nullptr;
+        });
+        for (const auto& [item, depth] : graph)
+            if (item->address_bits) return *item->address_bits;
+        return 0U;
+    };
     for (auto& source : sources) {
         if (source.instruction_catalog && source.text.empty() && std::ranges::any_of(names, [](const auto& pair) {
                 return pair.first.first == "instruction";
@@ -4047,8 +4080,8 @@ static bool index_replacements(std::span<IndexedModel> sources,
             auto matches = versions;
             if (!entry.architecture.empty())
                 std::erase_if(matches, [&](auto prev) { return entry.architecture != prev.entry->architecture; });
-            if (matches.size() > 1 && !entry.address_bits.empty())
-                std::erase_if(matches, [&](auto prev) { return entry.address_bits != prev.entry->address_bits; });
+            if (matches.size() > 1 && entry.domain == "abi" && entry.address_bits)
+                std::erase_if(matches, [&](auto prev) { return width(*prev.entry) != *entry.address_bits; });
             if (matches.size() != 1) {
                 diagnostics.file_error(source.origin + ':' + std::to_string(entry.line),
                     entry.domain + " '" + entry.name + (matches.empty() ? "' replaces no loaded entry" :
@@ -4057,6 +4090,7 @@ static bool index_replacements(std::span<IndexedModel> sources,
                 return false;
             }
             auto* prev = matches.front().entry;
+            if (entry.domain == "abi") previous[&entry] = prev;
             entry.previous_origin = matches.front().origin;
             entry.previous_offset = prev->offset;
             entry.architecture = prev->architecture;
