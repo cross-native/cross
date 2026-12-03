@@ -22,7 +22,7 @@ foreach(name join_fields packed_arithmetic record_frame)
         endif()
     endif()
     if(name STREQUAL packed_arithmetic)
-        foreach(op "ext v" "ld1 [{]v[0-9]+[.]s[}]" "ld2 [{]v" "ld3 [{]v" "ld4 [{]v"
+        foreach(op "ext v" "trn2 v" "zip2 v" "ld1 [{]v[0-9]+[.]s[}]" "ld2 [{]v" "ld3 [{]v" "ld4 [{]v"
                    "scvtf s[0-9]+, w[0-9]+, #16" "ucvtf d[0-9]+, x[0-9]+, #4")
             if(NOT assembly MATCHES "\t${op}")
                 message(FATAL_ERROR "missing ${op} in packed arithmetic")

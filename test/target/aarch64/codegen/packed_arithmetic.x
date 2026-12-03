@@ -99,6 +99,15 @@ typedef f32 f32x4 [[vector_size(16)]];
     return (a * (f32x2)1.0f32 + b * (f32x2)2.0f32 + c * (f32x2)3.0f32 + d * (f32x2)4.0f32);
 }
 
+[[noinline]] static f32x2 separate_rows(in const f32 *p, in const f32 *q) {
+    f32x2 a = (f32x2)p[0], b = (f32x2)p[1], c = (f32x2)p[2], d = (f32x2)p[3];
+    a[1] = q[0];
+    b[1] = q[1];
+    c[1] = q[2];
+    d[1] = q[3];
+    return a + b * (f32x2)2.0f32 + c * (f32x2)3.0f32 + d * (f32x2)4.0f32;
+}
+
 [[noinline]] static f32x4 visible_high(in f32 x, in f32 y) {
     f32x4 v = (f32x4)x;
     v[1] = y;
@@ -171,5 +180,7 @@ global i32 test_main() {
     f32x4 v = visible_high(-0.0f32, 4.0f32);
     w.f = v[3];
     if (w.u != 0x80000000u32 || v[1] != 4.0f32) return 16;
+    const f32x2 rows = separate_rows(data, data + 1);
+    if (rows[0] != 30.0f32 || rows[1] != 40.0f32) return 17;
     return 0;
 }
