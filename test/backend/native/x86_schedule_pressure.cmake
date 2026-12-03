@@ -109,13 +109,20 @@ if(row_copy_count GREATER 12)
     message(FATAL_ERROR "multi-use PHI literals cost ${row_copy_count} SIMD copies\n${rows}")
 endif()
 
-foreach(level O2 O3)
+function(check_comparison abi level limit)
     compile_body("${root}/test/backend/machine/narrow_loads.x" compare_pressure comparison
-                 -${level} -g -ffp-contract=off -mno-avx -mabi=sysv_abi)
+                 -${level} -g -ffp-contract=off -mno-avx -mabi=${abi})
     string(REGEX MATCHALL "[(]%r(sp|bp)[)]" frame_references "${comparison}")
     list(LENGTH frame_references reference_count)
-    if((level STREQUAL "O2" AND reference_count GREATER 22) OR
-       (level STREQUAL "O3" AND reference_count GREATER 26))
-        message(FATAL_ERROR "${level} destructive schedule needs ${reference_count} frame operands\n${comparison}")
+    if(reference_count GREATER limit)
+        message(FATAL_ERROR "${abi} ${level} destructive schedule needs ${reference_count} frame operands\n${comparison}")
     endif()
-endforeach()
+endfunction()
+
+check_comparison(sysv_abi O2 22)
+check_comparison(sysv_abi O3 26)
+check_comparison(x O2 21)
+check_comparison(x O3 20)
+# Keeping the Win64 backedge free of a home-to-home swap avoids four moves.
+check_comparison(ms_abi O2 23)
+check_comparison(ms_abi O3 22)

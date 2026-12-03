@@ -15787,6 +15787,14 @@ private:
         "r8", "r9", "r10", "r11", "rdx", "rdi", "rsi", "rbx", "r12", "r13", "r14", "r15"};
     static constexpr BankPressure ordinary_bank_colors{12, 13};
 
+    unsigned volatile_integer_colors() const {
+        const auto* abi = abi_model(current_.abi);
+        return static_cast<unsigned>(std::ranges::count_if(ordinary_integer_names, [&](auto name) {
+            return current_function_may_clobber(*find_register_view(name)) &&
+                (!abi || !register_reserved(subtarget_.target(), options_, *abi, name));
+        }));
+    }
+
     std::optional<unsigned> scheduling_bank(machine::Register reg) const {
         if (reg.kind != machine::RegisterKind::Virtual) return std::nullopt;
         switch (current_.virtual_register_classes[reg.id]) {
@@ -15806,7 +15814,8 @@ private:
 
     void schedule_region(std::vector<machine::Instruction>& instructions,
                          std::size_t begin, std::size_t end,
-                         machine::BlockId owner, const native::LiveSet& live_out) {
+                         machine::BlockId owner, const native::LiveSet& live_out,
+                         bool favor_integer_copy) {
         const auto count = end - begin;
         if (count < 2) return;
         std::unordered_map<std::uint32_t, std::uint32_t>
@@ -16209,7 +16218,8 @@ private:
                             next_pressure[*bank] <= pressure[*bank]) {
                             // At capacity, avoid a copy only to break a tie
                             // between pressure-neutral schedules.
-                            if (!optimizing_for_size(options_) && next_pressure[*bank] == pressure[*bank])
+                            if (!optimizing_for_size(options_) && (*bank != 0 || favor_integer_copy) &&
+                                next_pressure[*bank] == pressure[*bank])
                                 --score;
                         } else {
                             score -= 32;
@@ -16327,6 +16337,10 @@ private:
 
     void schedule_blocks() {
         if (!options_.schedule_insns) return;
+        // A fresh preserved color needs a save and a restore. When these
+        // colors dominate the ordinary bank, a possible one-move saving
+        // does not justify disturbing pressure-neutral integer live ranges.
+        const bool favor_integer_copy = volatile_integer_colors() * 2 > ordinary_bank_colors[0];
         function_uses_.assign(current_.virtual_registers.size(), 0);
         for (const auto& block : current_.blocks) {
             for (const auto& instruction : block.instructions) {
@@ -16385,7 +16399,7 @@ private:
                 });
             for (std::size_t i = 0; i < regions.size(); ++i) {
                 const auto [begin, end] = regions[i];
-                schedule_region(block.instructions, begin, end, block.id, exits[i]);
+                schedule_region(block.instructions, begin, end, block.id, exits[i], favor_integer_copy);
             }
         }
     }
@@ -16578,12 +16592,7 @@ private:
             options_.optimize_for == OptimizationGoal::MinimumSize) {
             // Extending a materialization to the preheader saves no bytes
             // if it introduces a preserved register with a push and pop.
-            const auto* abi = abi_model(current_.abi);
-            policy.colors[0] = static_cast<unsigned>(std::ranges::count_if(ordinary_integer_names,
-                [&](auto name) {
-                    return current_function_may_clobber(*find_register_view(name)) &&
-                        (!abi || !register_reserved(subtarget_.target(), options_, *abi, name));
-                }));
+            policy.colors[0] = volatile_integer_colors();
             policy.capacity[0] = policy.colors[0] > 3 ? policy.colors[0] - 3 : 0;
         }
         (void)native::hoist_loop_constants(current_, policy);
