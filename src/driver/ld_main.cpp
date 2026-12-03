@@ -396,9 +396,7 @@ public:
             if (failed_) return false;
         }
         options.executable_output = plain_output_ || (options.image_outputs.empty() && options.link_maps.empty());
-        for (const auto& model : models_) {
-            if (!model_registry().load_file(model, diagnostics_)) return false;
-        }
+        if (!models_.empty() && !model_registry().load_files(models_, diagnostics_)) return false;
         if (!cpu_.empty()) {
             options.instruction_cache = [cpu = cpu_](std::uint16_t machine, std::optional<linker::InstructionCache>& cache,
                                                      Diagnostics& diagnostics) {

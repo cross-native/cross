@@ -184,6 +184,7 @@ configure_file(
 )
 
 add_library(cross_targets
+    src/model/declarations.cpp
     src/model/instructions.cpp
     src/model/model.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/generated/shipped_models.cpp"
@@ -7241,6 +7242,12 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/model/cpu_catalog_codegen.cmake")
     set_tests_properties(cross_model_cpu_catalog_codegen PROPERTIES
         LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;backend.native;feature.model;feature.codegen;feature.intrinsics;feature.atomics;feature.vector;feature.floating")
+    add_test(NAME cross_abi_profile_inheritance
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/model/abi_profile_inheritance.py"
+                $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/model/mips.xm"
+                "${CMAKE_CURRENT_BINARY_DIR}/abi-profile-inheritance")
+    set_tests_properties(cross_abi_profile_inheritance PROPERTIES
+        LABELS "check.codegen;diagnostics;arch.mips;feature.abi;feature.model;feature.driver;isa.vr4300;opt.O0;opt.O2")
     add_test(NAME cross_model_inheritance
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

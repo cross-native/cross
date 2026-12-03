@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -22,7 +23,9 @@ namespace cross {
 
 class Diagnostics;
 struct CompilerOptions;
-struct ModelEntrySource;
+struct IndexedModel;
+struct ModelDeclaration;
+struct ModelDocument;
 
 enum class ManglingExpressionKind {
     Literal,
@@ -400,6 +403,7 @@ class ModelRegistry {
 public:
     explicit ModelRegistry(bool load_shipped = true);
 
+    bool load_files(std::span<const std::filesystem::path> paths, Diagnostics& diagnostics);
     bool load_file(const std::filesystem::path& path, Diagnostics& diagnostics);
 
     [[nodiscard]] const AbiEntry* find_abi(
@@ -474,9 +478,11 @@ public:
 
 private:
     friend bool configure_models(CompilerOptions&, Diagnostics&);
-    bool load_text(std::string_view text, std::string origin,
-                   Diagnostics& diagnostics,
-                   std::optional<std::span<const ModelEntrySource>> entries = {});
+    bool load_sources(std::span<IndexedModel> sources, Diagnostics& diagnostics,
+                      bool profiles_only = false,
+                      std::optional<std::string_view> architecture = {});
+    bool install_document(ModelDocument& document, const std::string& origin, Diagnostics& diagnostics);
+    std::vector<std::shared_ptr<ModelDeclaration>> declarations_;
 
     std::vector<AbiEntry> abis_;
     std::vector<ManglingEntry> manglings_;

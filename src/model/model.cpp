@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "model/model.hpp"
+#include "model/inheritance.hpp"
 #include "model/model_syntax.hpp"
 
 #include "common/builtin_type.hpp"
@@ -16,6 +17,7 @@
 #include <fstream>
 #include <limits>
 #include <map>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <tuple>
@@ -24,6 +26,28 @@
 #include <unordered_set>
 
 namespace cross {
+
+struct ModelDocument {
+    std::vector<std::shared_ptr<ModelDeclaration>> declarations;
+    std::vector<AbiEntry> abis;
+    std::vector<ManglingEntry> manglings;
+    std::vector<OptimizationEntry> optimizations;
+    std::vector<ProfileEntry> profiles;
+    std::vector<DebugEntry> debugs;
+    std::vector<CpuEntry> cpus;
+    std::vector<DataBaseEntry> data_bases;
+    std::vector<InitTableEntry> init_tables;
+    std::vector<AddressSpaceEntry> address_spaces;
+    std::vector<ModelInstruction> instructions;
+};
+
+struct IndexedModel {
+    std::string text;
+    std::string origin;
+    std::vector<ModelEntrySource> entries;
+    const ShippedModelSource* instruction_catalog{};
+};
+
 namespace {
 
 enum class ModelTokenKind {
@@ -213,13 +237,6 @@ private:
     unsigned line_{1};
 };
 
-struct IndexedModel {
-    std::string text;
-    std::string origin;
-    std::vector<ModelEntrySource> entries;
-    const ShippedModelSource* instruction_catalog{};
-};
-
 // Read declaration boundaries and architecture/name metadata. Full parsing
 // diagnoses malformed headers and properties in the selected declarations.
 std::vector<ModelEntrySource> index_model(std::string_view text) {
@@ -253,22 +270,24 @@ std::vector<ModelEntrySource> index_model(std::string_view text) {
                 }
                 if (token.kind != ModelTokenKind::Identifier ||
                     (token.text != "architecture" && token.text != "aliases" &&
-                     token.text != "function_selectable")) continue;
+                     token.text != "function_selectable" && token.text != "inherits")) continue;
                 if (lexer.next().kind != ModelTokenKind::Equal) continue;
                 auto value = lexer.next();
                 if (token.text == "architecture" &&
-                    value.kind == ModelTokenKind::String) {
+                    (value.kind == ModelTokenKind::String || value.kind == ModelTokenKind::Identifier)) {
                     entry.architecture = value.text;
                     if (!abi) {
                         lexer.skip_block();
                         break;
                     }
-                } else if (abi && token.text == "aliases") {
-                    if (value.kind == ModelTokenKind::String) {
-                        entry.aliases.push_back(value.text);
+                } else if (abi && (token.text == "aliases" || token.text == "inherits")) {
+                    auto& names = token.text == "aliases" ? entry.aliases : entry.inherits;
+                    if (value.kind == ModelTokenKind::String || value.kind == ModelTokenKind::Identifier) {
+                        names.push_back(value.text);
                     } else if (value.kind == ModelTokenKind::LeftBracket) {
-                        while ((value = lexer.next()).kind == ModelTokenKind::String) {
-                            entry.aliases.push_back(value.text);
+                        while ((value = lexer.next()).kind == ModelTokenKind::String ||
+                               value.kind == ModelTokenKind::Identifier) {
+                            names.push_back(value.text);
                             if (lexer.next().kind != ModelTokenKind::Comma) break;
                         }
                     }
@@ -293,6 +312,7 @@ bool indexed_name(const ModelEntrySource& entry, std::string_view name) {
 bool indexed_abi(std::span<const IndexedModel> sources, std::string_view architecture,
                  std::string_view name, bool function_selectable = false) {
     for (const auto& source : sources) {
+        if (source.instruction_catalog) continue;
         for (const auto& entry : source.entries) {
             if (entry.domain == "abi" &&
                 (architecture.empty() || entry.architecture == architecture) &&
@@ -309,6 +329,7 @@ bool indexed_abi(std::span<const IndexedModel> sources, std::string_view archite
 bool indexed_cpu(std::span<const IndexedModel> sources, std::string_view architecture,
                  std::string_view name, bool modifiers) {
     for (const auto& source : sources) {
+        if (source.instruction_catalog) continue;
         for (const auto& entry : source.entries) {
             if (entry.domain != "cpu" || entry.architecture != architecture) continue;
             if (entry.name == name ||
@@ -420,19 +441,6 @@ bool target_extension(const TargetInfo& target, std::string_view name) {
                        });
 }
 
-struct ModelDocument {
-    std::vector<AbiEntry> abis;
-    std::vector<ManglingEntry> manglings;
-    std::vector<OptimizationEntry> optimizations;
-    std::vector<ProfileEntry> profiles;
-    std::vector<DebugEntry> debugs;
-    std::vector<CpuEntry> cpus;
-    std::vector<DataBaseEntry> data_bases;
-    std::vector<InitTableEntry> init_tables;
-    std::vector<AddressSpaceEntry> address_spaces;
-    std::vector<ModelInstruction> instructions;
-};
-
 // Instruction costs are cycle counts that cost sums must not overflow.
 constexpr unsigned max_cpu_cost = 65535;
 
@@ -485,13 +493,18 @@ public:
                 }
                 continue;
             }
-            if (domain == "abi") {
-                if (auto entries = parse_abi(std::move(name), line)) {
-                    for (auto& entry : *entries) {
-                        entry.source = position(line);
-                        result.abis.push_back(std::move(entry));
-                    }
+            if (domain == "abi" || domain == "profile") {
+                auto entry = std::make_shared<ModelDeclaration>();
+                entry->domain = domain;
+                entry->canonical_name = name;
+                entry->origin = origin_;
+                entry->architecture = source.architecture;
+                entry->line = line;
+                if (!parse_declaration(*entry)) {
+                    error_ += " in " + entry->description();
+                    break;
                 }
+                result.declarations.push_back(std::move(entry));
                 continue;
             }
             if (domain == "cpu") {
@@ -537,13 +550,30 @@ public:
                 } else {
                     fail(problem.line, problem.message);
                 }
-            } else if (auto entry = make_profile(name, *properties, line)) {
-                entry->source = position(line);
-                result.profiles.push_back(std::move(*entry));
             }
         }
         if (!error_.empty()) return std::nullopt;
         return result;
+    }
+
+    bool finish(ModelDocument& document, const ModelDeclaration& entry) {
+        const auto& body = entry.resolved_body();
+        if (entry.domain == "profile") {
+            if (auto profile = make_profile(entry.canonical_name, body.properties, entry.line)) {
+                profile->source = position(entry.line);
+                document.profiles.push_back(std::move(*profile));
+            }
+        } else if (auto abis = make_abi(entry.canonical_name, body.properties, body.blocks, entry.line)) {
+            for (auto& abi : *abis) {
+                abi.source = position(entry.line);
+                document.abis.push_back(std::move(abi));
+            }
+        }
+        if (!error_.empty() && !entry.inherits.empty()) {
+            if (current_block_) error_ += " in " + std::string(block_kind_) + " '" + current_block_->name + "'";
+            error_ += " in " + entry.description();
+        }
+        return error_.empty();
     }
 
     [[nodiscard]] const std::string& error_position() const {
@@ -582,21 +612,6 @@ private:
         bool substitution{};
         const std::unordered_map<std::string, ManglingValueType>* variables{};
         const std::unordered_map<std::string, ManglingHelper>* helpers{};
-    };
-
-    struct AbiNestedBlock {
-        std::string name;
-        ModelProperties properties;
-        unsigned line{};
-    };
-
-    // An ABI entry's blocks in source order, parallel to the entry's banks,
-    // rules, variadic states, and variadic shadows.
-    struct AbiBlocks {
-        std::vector<AbiNestedBlock> banks;
-        std::vector<AbiNestedBlock> rules;
-        std::vector<AbiNestedBlock> variadic_states;
-        std::vector<AbiNestedBlock> variadic_shadows;
     };
 
     std::optional<ManglingExpression> parse_mangling_expression(
@@ -1472,52 +1487,61 @@ private:
         return result;
     }
 
-    std::optional<std::vector<AbiEntry>> parse_abi(std::string name,
-                                                   unsigned entry_line) {
-        ModelProperties properties;
-        AbiBlocks blocks;
+    bool parse_declaration(ModelDeclaration& entry) {
+        auto& body = entry.body;
         while (current_.kind != ModelTokenKind::RightBrace &&
                current_.kind != ModelTokenKind::End) {
+            const auto line = current_.line;
+            const bool remove = current_.text == "remove";
+            if (remove) advance();
             if (current_.kind != ModelTokenKind::Identifier) {
-                fail(current_.line,
-                     "expected ABI property, bank, or rule");
-                return std::nullopt;
+                fail(line, "expected model property or block kind");
+                return false;
             }
-            if (current_.text != "bank" && current_.text != "rule" &&
-                current_.text != "variadic_state" &&
-                current_.text != "variadic_shadow") {
-                if (!parse_property(properties)) return std::nullopt;
+            const auto kind = current_.text;
+            if (remove && kind == "inherits") {
+                fail(line, "inherits names the bases and cannot be removed");
+                return false;
+            }
+            auto blocks = entry.domain == "abi" ? body.blocks.of_kind(kind) : nullptr;
+            if (!blocks && !remove) {
+                if (!parse_property(body.properties)) return false;
                 continue;
             }
-            const bool bank = current_.text == "bank";
-            const bool rule = current_.text == "rule";
-            const bool state = current_.text == "variadic_state";
-            const auto line = current_.line;
             advance();
-            if (current_.kind != ModelTokenKind::String) {
-                fail(current_.line,
-                     "expected quoted ABI nested-block name");
-                return std::nullopt;
+            if (!blocks) {
+                if (!body.properties.add(kind, {{}, line, true})) {
+                    fail(line, "duplicate model property '" + kind + "'");
+                    return false;
+                }
+            } else {
+                if (current_.kind != ModelTokenKind::String) {
+                    fail(line, "expected quoted ABI nested-block name");
+                    return false;
+                }
+                AbiNestedBlock block{current_.text, {}, line};
+                advance();
+                block.removed = remove;
+                if (!remove) {
+                    if (!expect(ModelTokenKind::LeftBrace, "'{' after ABI nested-block name")) return false;
+                    auto properties = parse_properties();
+                    if (!properties) return false;
+                    if (kind == "rule") {
+                        block.before = text_property(*properties, "before");
+                        block.after = text_property(*properties, "after");
+                        properties->erase("before");
+                        properties->erase("after");
+                    }
+                    block.properties = std::move(*properties);
+                }
+                blocks->push_back(std::move(block));
             }
-            auto block_name = current_.text;
-            advance();
-            if (!expect(ModelTokenKind::LeftBrace,
-                        "'{' after ABI nested-block name")) {
-                return std::nullopt;
-            }
-            auto block_properties = parse_properties();
-            if (!block_properties) return std::nullopt;
-            auto& destination = bank ? blocks.banks
-                              : rule ? blocks.rules
-                              : state ? blocks.variadic_states
-                                      : blocks.variadic_shadows;
-            destination.push_back(
-                {std::move(block_name), std::move(*block_properties), line});
+            if (remove && !expect(ModelTokenKind::Semicolon, "';' after remove")) return false;
         }
-        if (!expect(ModelTokenKind::RightBrace, "'}' after ABI entry")) {
-            return std::nullopt;
-        }
-        return make_abi(std::move(name), properties, blocks, entry_line);
+        if (!expect(ModelTokenKind::RightBrace, "'}' after model entry")) return false;
+        entry.inherits = names_property(body.properties, "inherits");
+        body.properties.erase("inherits");
+        return error_.empty();
     }
 
     bool known_properties(
@@ -1972,7 +1996,9 @@ private:
         }
 
         std::unordered_set<std::string> bank_names;
+        block_kind_ = "bank";
         for (const auto& block : blocks.banks) {
+            current_block_ = &block;
             if (!bank_names.insert(block.name).second) {
                 fail(block.line,
                      "duplicate ABI register bank '" + block.name + "'");
@@ -2024,7 +2050,9 @@ private:
         }
 
         std::unordered_set<std::string> rule_names;
+        block_kind_ = "rule";
         for (const auto& block : blocks.rules) {
+            current_block_ = &block;
             if (!rule_names.insert(block.name).second) {
                 fail(block.line, "duplicate ABI rule '" + block.name + "'");
                 return std::nullopt;
@@ -2284,7 +2312,9 @@ private:
             result.rules.push_back(std::move(rule));
         }
 
+        block_kind_ = "variadic_state";
         for (const auto& block : blocks.variadic_states) {
+            current_block_ = &block;
             if (!known_properties(
                     block.properties,
                     {"type", "kind", "cursor", "base", "stride", "limit",
@@ -2393,7 +2423,9 @@ private:
         }
 
         std::unordered_set<std::string> variadic_shadow_names;
+        block_kind_ = "variadic_shadow";
         for (const auto& block : blocks.variadic_shadows) {
+            current_block_ = &block;
             if (!variadic_shadow_names.insert(block.name).second) {
                 fail(block.line, "duplicate ABI variadic shadow '" +
                                      block.name + "'");
@@ -2436,6 +2468,7 @@ private:
             }
             result.variadic_shadows.push_back(std::move(shadow));
         }
+        current_block_ = nullptr;
 
         if (!error_.empty()) return std::nullopt;
         const auto power_of_two = [](unsigned value) {
@@ -3780,96 +3813,11 @@ private:
     ModelLexer lexer_;
     std::string origin_;
     ModelToken current_;
+    const AbiNestedBlock* current_block_{};
+    std::string_view block_kind_;
     std::string error_position_;
     std::string error_;
 };
-
-// An entry and its bases, each once, by inheritance depth: the entry has
-// depth 0 and its direct bases depth 1; a base reached along several paths
-// counts once, at its smallest depth. `base` finds a base by name.
-template <typename Entry, typename Base>
-std::vector<std::pair<const Entry*, unsigned>> inheritance_graph(
-    const Entry& entry, Base base) {
-    std::vector<std::pair<const Entry*, unsigned>> result{{&entry, 0U}};
-    for (std::size_t index = 0; index < result.size(); ++index) {
-        const auto [item, depth] = result[index];
-        for (const auto& name : item->inherits) {
-            const auto* found = base(*item, name);
-            if (found && std::none_of(result.begin(), result.end(),
-                                      [&](const auto& seen) {
-                                          return seen.first == found;
-                                      })) {
-                result.emplace_back(found, depth + 1);
-            }
-        }
-    }
-    return result;
-}
-
-// The inheritance cycle through `entry`, as "a -> b -> a", or nothing.
-template <typename Entry, typename Base>
-std::optional<std::string> inheritance_cycle(const Entry& entry, Base base) {
-    std::vector<const Entry*> path{&entry};
-    std::vector<const Entry*> finished;
-    const auto visit = [&](const auto& self, const Entry& item) -> bool {
-        for (const auto& name : item.inherits) {
-            const auto* next = base(item, name);
-            if (!next) continue;
-            if (next == &entry) {
-                path.push_back(next);
-                return true;
-            }
-            if (std::find(path.begin(), path.end(), next) != path.end() ||
-                std::find(finished.begin(), finished.end(), next) !=
-                    finished.end()) {
-                continue;
-            }
-            path.push_back(next);
-            if (self(self, *next)) return true;
-            path.pop_back();
-            finished.push_back(next);
-        }
-        return false;
-    };
-    if (!visit(visit, entry)) return std::nullopt;
-    std::string result;
-    for (const auto* item : path) {
-        result += (result.empty() ? "" : " -> ") + item->canonical_name;
-    }
-    return result;
-}
-
-// Why an entry's nearest bases set different values of something that the
-// entry does not set, or nothing. `values(entry)` maps the name of each
-// property or block that an entry sets itself to its value.
-template <typename Entry, typename Values>
-std::optional<std::string> inheritance_conflict(
-    const std::vector<std::pair<const Entry*, unsigned>>& graph,
-    Values values) {
-    using Value = std::invoke_result_t<Values, const Entry&>;
-    struct Nearest {
-        typename Value::mapped_type value;
-        const Entry* owner{};
-        unsigned depth{};
-    };
-    const auto own = values(*graph.front().first);
-    std::map<typename Value::key_type, Nearest> nearest;
-    for (const auto& [item, depth] : graph) {
-        if (depth == 0) continue;
-        for (const auto& [key, value] : values(*item)) {
-            if (own.contains(key)) continue;
-            const auto [found, inserted] =
-                nearest.emplace(key, Nearest{value, item, depth});
-            if (!inserted && found->second.depth == depth &&
-                !(found->second.value == value)) {
-                return "inherits different values of " + key + " from '" +
-                       found->second.owner->canonical_name + "' and '" +
-                       item->canonical_name + "'";
-            }
-        }
-    }
-    return std::nullopt;
-}
 
 // The costs of an instruction block; omitted properties have the table's.
 InstructionCost block_cost(std::span<const InstructionCostEntry> costs,
@@ -3919,15 +3867,17 @@ ModelRegistry::ModelRegistry(bool load_shipped) {
     if (!load_shipped) return;
     std::ostringstream errors;
     Diagnostics diagnostics(errors);
-    for (const auto& source : shipped_model_sources()) {
-        std::string text;
-        for (const auto piece : source.text) text += piece;
-        if (!load_text(text, std::string(source.name), diagnostics)) {
-            throw std::logic_error("invalid shipped Cross model: " +
-                                   errors.str());
-        }
-        loaded_files_.insert(std::string(source.name));
+    std::vector<IndexedModel> sources;
+    for (const auto& shipped : shipped_model_sources()) {
+        auto& source = sources.emplace_back();
+        source.origin = shipped.name;
+        for (const auto piece : shipped.text) source.text += piece;
+        source.entries = index_model(source.text);
     }
+    if (!load_sources(sources, diagnostics)) {
+        throw std::logic_error("invalid shipped Cross model: " + errors.str());
+    }
+    for (const auto& source : sources) loaded_files_.insert(source.origin);
     if (!complete_instructions(diagnostics)) {
         throw std::logic_error("invalid shipped Cross model: " + errors.str());
     }
@@ -3940,23 +3890,128 @@ const TargetInfo* architecture_target(std::string_view architecture) {
     return nullptr;
 }
 
-bool ModelRegistry::load_text(std::string_view text, std::string origin,
-                              Diagnostics& diagnostics,
-                              std::optional<std::span<const ModelEntrySource>> entries) {
-    if (entries && loaded_files_.contains(origin)) return true;
-    const auto indexed = entries ? std::vector<ModelEntrySource>{} : index_model(text);
-    std::vector<ModelEntrySource> pending;
-    const auto& loaded = loaded_entries_[origin];
-    for (const auto& entry : entries.value_or(indexed)) {
-        if (!loaded.contains(entry.offset)) pending.push_back(entry);
+static bool index_abi_architectures(std::span<IndexedModel> sources,
+                                    std::span<const std::shared_ptr<ModelDeclaration>> loaded,
+                                    Diagnostics& diagnostics) {
+    // Infer the architecture before filtering, including forward references
+    // to declarations in files that mix several architectures.
+    using Architectures = std::set<std::string>;
+    std::map<std::string, Architectures> known;
+    const auto record = [&](const auto& name, const auto& aliases, const Architectures& arches) {
+        const auto add = [&](const std::string& spelling) {
+            auto& values = known[spelling];
+            const auto size = values.size();
+            values.insert(arches.begin(), arches.end());
+            return values.size() != size;
+        };
+        bool changed = add(name);
+        for (const auto& alias : aliases) changed |= add(alias);
+        return changed;
+    };
+    for (const auto& entry : loaded) {
+        if (entry->domain != "abi") continue;
+        const auto& properties = entry->body.properties;
+        const auto aliases = properties.find("aliases");
+        const std::vector<std::string> none;
+        record(entry->canonical_name, aliases == properties.end() ? none : aliases->second.value.list,
+               {entry->architecture});
     }
-    ModelParser parser(text, origin, pending);
-    auto document = parser.parse();
-    if (!document) {
-        diagnostics.file_error(parser.error_position(), parser.error());
-        return false;
+    std::vector<std::pair<ModelEntrySource*, const std::string*>> unspecified;
+    for (auto& source : sources) {
+        for (auto& entry : source.entries) {
+            if (entry.domain != "abi") continue;
+            if (entry.architecture.empty()) unspecified.emplace_back(&entry, &source.origin);
+            else record(entry.name, entry.aliases, {entry.architecture});
+        }
     }
+    const auto common = [&](const ModelEntrySource& entry) {
+        Architectures result;
+        if (entry.inherits.empty()) return result;
+        result = known[entry.inherits.front()];
+        for (const auto& base : entry.inherits) {
+            std::erase_if(result, [&](const auto& arch) { return !known[base].contains(arch); });
+        }
+        return result;
+    };
+    bool changed;
+    do {
+        changed = false;
+        for (const auto& [entry, origin] : unspecified)
+            changed |= record(entry->name, entry->aliases, common(*entry));
+    } while (changed);
+    for (const auto& [entry, origin] : unspecified) {
+        const auto choices = common(*entry);
+        if (choices.size() == 1) {
+            entry->architecture = *choices.begin();
+        } else if (choices.size() > 1 || (!entry->inherits.empty() &&
+                   std::ranges::all_of(entry->inherits, [&](const auto& base) { return !known[base].empty(); }))) {
+            std::string names;
+            for (const auto& name : entry->inherits) names += (names.empty() ? "'" : ", '") + name + "'";
+            diagnostics.file_error(*origin + ':' + std::to_string(entry->line),
+                                   "abi '" + entry->name + "' needs a common architecture for bases " + names);
+            return false;
+        }
+    }
+    return true;
+}
 
+bool ModelRegistry::load_sources(std::span<IndexedModel> sources, Diagnostics& diagnostics,
+                                 bool profiles_only,
+                                 std::optional<std::string_view> architecture) {
+    if (!profiles_only && !index_abi_architectures(sources, declarations_, diagnostics)) return false;
+    struct Pending {
+        const IndexedModel* source;
+        std::vector<ModelEntrySource> entries;
+        ModelDocument document;
+    };
+    std::vector<Pending> batch;
+    auto declarations = declarations_;
+    for (auto& source : sources) {
+        auto& pending = batch.emplace_back(Pending{&source, {}, {}});
+        if (const auto* catalog = source.instruction_catalog) {
+            if (profiles_only || (architecture && catalog->instruction_architecture != *architecture)) continue;
+            for (const auto piece : catalog->text) source.text += piece;
+            source.entries = index_model(source.text);
+        }
+        const auto& loaded = loaded_entries_[source.origin];
+        for (const auto& entry : source.entries) {
+            if (loaded.contains(entry.offset) || (profiles_only && entry.domain != "profile")) continue;
+            if (architecture && !entry.architecture.empty() && entry.architecture != *architecture &&
+                architecture_target(entry.architecture)) continue;
+            pending.entries.push_back(entry);
+        }
+        ModelParser parser(source.text, source.origin, pending.entries);
+        auto document = parser.parse();
+        if (!document) {
+            diagnostics.file_error(parser.error_position(), parser.error());
+            return false;
+        }
+        pending.document = std::move(*document);
+        for (const auto& entry : pending.document.declarations) declarations.push_back(entry);
+    }
+    if (!resolve_declarations(declarations, declarations_.size(), diagnostics)) return false;
+    for (auto& pending : batch) {
+        const auto& origin = pending.source->origin;
+        ModelParser parser({}, origin, {});
+        for (const auto& entry : pending.document.declarations) {
+            if (!parser.finish(pending.document, *entry)) {
+                diagnostics.file_error(parser.error_position(), parser.error());
+                return false;
+            }
+        }
+    }
+    for (auto& pending : batch) {
+        const auto& origin = pending.source->origin;
+        if (!install_document(pending.document, origin, diagnostics)) return false;
+        for (const auto& entry : pending.entries) loaded_entries_[origin].insert(entry.offset);
+        for (auto& decl : pending.document.declarations) declarations_.push_back(std::move(decl));
+        if (std::find(origins_.begin(), origins_.end(), origin) == origins_.end()) origins_.push_back(origin);
+    }
+    return true;
+}
+
+bool ModelRegistry::install_document(ModelDocument& document, const std::string& origin,
+                                     Diagnostics& diagnostics) {
     // Names and private-call candidates are unique per architecture and
     // address width; find_abi resolves a name shared by address widths. An
     // entry that takes its width from the triple uses its names at each
@@ -4016,7 +4071,7 @@ bool ModelRegistry::load_text(std::string_view text, std::string origin,
         return true;
     };
     for (const bool from_triple : {false, true}) {
-        for (const auto& entry : document->abis) {
+        for (const auto& entry : document.abis) {
             if (entry.address_bits_from_triple == from_triple && !claim(entry)) {
                 return false;
             }
@@ -4039,14 +4094,14 @@ bool ModelRegistry::load_text(std::string_view text, std::string origin,
         }
         return true;
     };
-    if (!unique_names(manglings_, document->manglings, "mangling") ||
-        !unique_names(optimizations_, document->optimizations,
+    if (!unique_names(manglings_, document.manglings, "mangling") ||
+        !unique_names(optimizations_, document.optimizations,
                       "optimization") ||
-        !unique_names(profiles_, document->profiles, "profile") ||
-        !unique_names(debugs_, document->debugs, "debug") ||
-        !unique_names(data_bases_, document->data_bases, "data_base") ||
-        !unique_names(init_tables_, document->init_tables, "init_table") ||
-        !unique_names(address_spaces_, document->address_spaces, "address_space")) {
+        !unique_names(profiles_, document.profiles, "profile") ||
+        !unique_names(debugs_, document.debugs, "debug") ||
+        !unique_names(data_bases_, document.data_bases, "data_base") ||
+        !unique_names(init_tables_, document.init_tables, "init_table") ||
+        !unique_names(address_spaces_, document.address_spaces, "address_space")) {
         return false;
     }
     // CPU names are unique per architecture.
@@ -4054,7 +4109,7 @@ bool ModelRegistry::load_text(std::string_view text, std::string origin,
     for (const auto& entry : cpus_) {
         cpu_names.insert(entry.architecture + '\n' + entry.canonical_name);
     }
-    for (const auto& entry : document->cpus) {
+    for (const auto& entry : document.cpus) {
         if (cpu_names.insert(entry.architecture + '\n' + entry.canonical_name)
                 .second) {
             continue;
@@ -4068,12 +4123,12 @@ bool ModelRegistry::load_text(std::string_view text, std::string origin,
 
     const auto abi_capacity = static_cast<std::size_t>(AbiId::invalid_value);
     if (abis_.size() > abi_capacity ||
-        document->abis.size() > abi_capacity - abis_.size()) {
+        document.abis.size() > abi_capacity - abis_.size()) {
         diagnostics.file_error(
             origin, "ABI model count exceeds the typed registry limit");
         return false;
     }
-    for (const auto& entry : document->abis) {
+    for (const auto& entry : document.abis) {
         if (entry.variadic_states.size() >
             static_cast<std::size_t>(AbiStateId::invalid_value)) {
             diagnostics.file_error(entry.source,
@@ -4084,7 +4139,7 @@ bool ModelRegistry::load_text(std::string_view text, std::string origin,
         }
     }
 
-    for (auto& entry : document->abis) {
+    for (auto& entry : document.abis) {
         entry.id = {static_cast<std::uint32_t>(abis_.size())};
         for (std::size_t index = 0; index < entry.variadic_states.size();
              ++index) {
@@ -4093,33 +4148,33 @@ bool ModelRegistry::load_text(std::string_view text, std::string origin,
         }
         abis_.push_back(std::move(entry));
     }
-    for (auto& entry : document->manglings) {
+    for (auto& entry : document.manglings) {
         manglings_.push_back(std::move(entry));
     }
-    for (auto& entry : document->optimizations) {
+    for (auto& entry : document.optimizations) {
         optimizations_.push_back(std::move(entry));
     }
-    for (auto& entry : document->profiles) {
+    for (auto& entry : document.profiles) {
         profiles_.push_back(std::move(entry));
     }
-    for (auto& entry : document->debugs) {
+    for (auto& entry : document.debugs) {
         debugs_.push_back(std::move(entry));
     }
-    for (auto& entry : document->cpus) {
+    for (auto& entry : document.cpus) {
         cpus_.push_back(std::move(entry));
     }
-    for (auto& entry : document->data_bases) {
+    for (auto& entry : document.data_bases) {
         data_bases_.push_back(std::move(entry));
     }
-    for (auto& entry : document->init_tables) {
+    for (auto& entry : document.init_tables) {
         init_tables_.push_back(std::move(entry));
     }
-    for (auto& space : document->address_spaces) {
+    for (auto& space : document.address_spaces) {
         space.number = first_model_address_space + static_cast<std::uint32_t>(address_spaces_.size());
         address_spaces_.push_back(std::move(space));
     }
     std::unordered_map<std::string, std::size_t> instruction_counts;
-    for (const auto& entry : document->instructions) ++instruction_counts[entry.architecture];
+    for (const auto& entry : document.instructions) ++instruction_counts[entry.architecture];
     for (const auto& [architecture, count] : instruction_counts) {
         auto table = std::find_if(instruction_tables_.begin(), instruction_tables_.end(),
             [&](const InstructionTable& item) { return item.architecture == architecture; });
@@ -4131,7 +4186,7 @@ bool ModelRegistry::load_text(std::string_view text, std::string origin,
         }
         table->entries.reserve(table->entries.size() + count);
     }
-    for (auto& entry : document->instructions) {
+    for (auto& entry : document.instructions) {
         auto table = std::find_if(instruction_tables_.begin(),
                                   instruction_tables_.end(),
                                   [&](const InstructionTable& item) {
@@ -4141,27 +4196,33 @@ bool ModelRegistry::load_text(std::string_view text, std::string origin,
         table->entries.push_back(std::move(entry));
         instructions_pending_ = true;
     }
-    for (const auto& entry : pending) loaded_entries_[origin].insert(entry.offset);
-    if (std::find(origins_.begin(), origins_.end(), origin) == origins_.end()) {
-        origins_.push_back(std::move(origin));
-    }
     return true;
 }
 
-bool ModelRegistry::load_file(const std::filesystem::path& path,
-                              Diagnostics& diagnostics) {
-    const auto identity = normalized(path);
-    if (loaded_files_.contains(identity)) return true;
-    std::ifstream input(path, std::ios::binary);
-    if (!input) {
-        diagnostics.command_error("cannot read Cross model file '" +
-                                  path.string() + "'");
-        return false;
+bool ModelRegistry::load_file(const std::filesystem::path& path, Diagnostics& diagnostics) {
+    return load_files({&path, 1}, diagnostics);
+}
+
+bool ModelRegistry::load_files(std::span<const std::filesystem::path> paths, Diagnostics& diagnostics) {
+    std::vector<IndexedModel> sources;
+    std::unordered_set<std::string> names;
+    for (const auto& path : paths) {
+        const auto identity = normalized(path);
+        if (loaded_files_.contains(identity) || !names.insert(identity).second) continue;
+        std::ifstream input(path, std::ios::binary);
+        if (!input) {
+            diagnostics.command_error("cannot read Cross model file '" + path.string() + "'");
+            return false;
+        }
+        std::ostringstream contents;
+        contents << input.rdbuf();
+        auto& source = sources.emplace_back();
+        source.origin = identity;
+        source.text = contents.str();
+        source.entries = index_model(source.text);
     }
-    std::ostringstream contents;
-    contents << input.rdbuf();
-    if (!load_text(contents.str(), identity, diagnostics)) return false;
-    loaded_files_.insert(identity);
+    if (!load_sources(sources, diagnostics)) return false;
+    loaded_files_.insert(names.begin(), names.end());
     return true;
 }
 
@@ -4321,12 +4382,7 @@ ResolvedCpu ModelRegistry::resolve_cpu(const TargetInfo& target,
             }
             return;
         }
-        for (const auto& feature : *item.features) {
-            if (std::find(result.features.begin(), result.features.end(),
-                          feature) == result.features.end()) {
-                result.features.push_back(feature);
-            }
-        }
+        append_set_members(result.features, *item.features);
     };
     collect(collect, entry);
     const auto costs = instruction_costs(target);
@@ -4502,6 +4558,7 @@ bool check_cpu_options(const ModelRegistry& registry,
 // Checks the names that presets and profiles use, once every file is loaded:
 // parents, architectures, targets, ABIs, manglings, presets, and options.
 bool check_entries(const ModelRegistry& registry, Diagnostics& diagnostics,
+                   std::span<const std::shared_ptr<ModelDeclaration>> declarations,
                    std::span<const IndexedModel> sources,
                    std::optional<std::string_view> architecture) {
     for (const auto& table : registry.init_tables()) {
@@ -4578,10 +4635,15 @@ bool check_entries(const ModelRegistry& registry, Diagnostics& diagnostics,
         if (problem) return preset_failure(preset, *problem);
     }
     for (const auto& profile : registry.profiles()) {
+        const auto context = [&]() {
+            for (const auto& entry : declarations) {
+                if (entry->domain == "profile" && entry->canonical_name == profile.canonical_name)
+                    return entry->description();
+            }
+            return "profile '" + profile.canonical_name + "'";
+        };
         const auto fail = [&](std::string message) {
-            diagnostics.file_error(profile.source,
-                                   "profile '" + profile.canonical_name +
-                                       "' " + std::move(message));
+            diagnostics.file_error(profile.source, context() + " " + message);
             return false;
         };
         const TargetInfo* target{};
@@ -4649,6 +4711,7 @@ bool check_entries(const ModelRegistry& registry, Diagnostics& diagnostics,
         if (!check_options(profile.options, targets, false, diagnostics) ||
             !check_cpu_options(registry, profile.options, targets,
                                diagnostics, sources, architecture)) {
+            diagnostics.command_note("while checking " + context());
             return false;
         }
     }
@@ -4889,13 +4952,7 @@ bool configure_models(CompilerOptions& options, Diagnostics& diagnostics) {
         source.entries = index_model(source.text);
         sources.push_back(std::move(source));
     }
-    for (const auto& source : sources) {
-        std::vector<ModelEntrySource> profiles;
-        for (const auto& entry : source.entries) {
-            if (entry.domain == "profile") profiles.push_back(entry);
-        }
-        if (!registry.load_text(source.text, source.origin, diagnostics, profiles)) return false;
-    }
+    if (!registry.load_sources(sources, diagnostics, true)) return false;
     const auto* requested_profile =
         options.profile_explicit && options.profile != "default"
             ? registry.find_profile(options.profile) : nullptr;
@@ -4910,30 +4967,10 @@ bool configure_models(CompilerOptions& options, Diagnostics& diagnostics) {
     const std::optional<std::string_view> architecture =
         all ? std::nullopt : std::optional<std::string_view>(
                                 requested_target ? requested_target->architecture : std::string_view{});
-    for (const auto& source : sources) {
-        // CPU and ABI names can be referenced across targets. An instruction
-        // catalog is needed only after the profile has selected its architecture.
-        if (const auto* catalog = source.instruction_catalog) {
-            if (!architecture || catalog->instruction_architecture == *architecture) {
-                std::string text;
-                for (const auto piece : catalog->text) text += piece;
-                if (!registry.load_text(text, source.origin, diagnostics)) return false;
-            }
-            continue;
-        }
-        std::vector<ModelEntrySource> selected;
-        for (const auto& entry : source.entries) {
-            if (entry.domain == "profile") continue;
-            if (!architecture || entry.architecture.empty() ||
-                entry.architecture == *architecture || !architecture_target(entry.architecture)) {
-                selected.push_back(entry);
-            }
-        }
-        if (!registry.load_text(source.text, source.origin, diagnostics, selected)) return false;
-    }
+    if (!registry.load_sources(sources, diagnostics, false, architecture)) return false;
     if (!registry.complete_instructions(diagnostics, architecture)) return false;
     registry.install_instruction_tables();
-    if (!check_entries(registry, diagnostics, sources, architecture)) return false;
+    if (!check_entries(registry, diagnostics, registry.declarations_, sources, architecture)) return false;
 
     const ProfileEntry* profile{};
     if (options.profile_explicit && options.profile != "default") {

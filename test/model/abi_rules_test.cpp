@@ -1060,6 +1060,26 @@ int main(int argc, char** argv) {
                             diagnostics)) {
         return fail("could not load ABI stress models");
     }
+    const auto* joined = registry.find_abi("mips", "joined", "mips-unknown-elf");
+    if (!joined) return fail("missing derived ABI");
+    std::vector<std::string> rules;
+    for (const auto& rule : joined->rules) rules.push_back(rule.canonical_name);
+    const std::vector<std::string> expected = {
+        "prefix", "zero", "integer", "preceding", "floating32", "same-gap", "second-after",
+        "first-after", "floating64", "aggregate-registers", "aggregate-result-memory",
+        "argument-memory", "right-only"
+    };
+    if (rules != expected || joined->stack_alignment != 32 ||
+        joined->rules[4].action != AbiRuleAction::Ignore ||
+        joined->reserved_registers != std::vector<std::string>{"s0", "s1", "s2"})
+        return fail("nearest ABI settings, set union, or first-match rule order");
+    const auto* empty = registry.find_abi("mips", "empty-set", "mips-unknown-elf");
+    if (!empty || !empty->reserved_registers.empty() || empty->rules.size() != rules.size())
+        return fail("ABI list override or transitive rule removal");
+    const auto* local = registry.find_abi("mips", "local-identity", "mips-unknown-elf");
+    if (!local || !local->aliases.empty() || local->private_carrier_bits ||
+        !local->elf_abi_tag.empty() || !local->compilation_selectable || !local->function_selectable)
+        return fail("inherited ABI identity");
     const auto* go =
         registry.find_abi("x86-64", "go_internal", {});
     const auto* rust =

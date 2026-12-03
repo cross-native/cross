@@ -27,6 +27,7 @@ struct ModelEntrySource {
     std::string architecture;
     std::vector<std::string> aliases;
     bool function_selectable{true};
+    std::vector<std::string> inherits;
 };
 
 struct ModelValue {
@@ -38,11 +39,14 @@ struct ModelValue {
     bool boolean{};
     std::vector<std::string> list;
     std::vector<std::vector<std::string>> groups;
+
+    bool operator==(const ModelValue&) const = default;
 };
 
 struct ModelProperty {
     ModelValue value;
     unsigned line{};
+    bool removed{};
 };
 
 // The properties of an entry or block in source order. Entries have few,
@@ -66,6 +70,9 @@ public:
         if (found == items_.end()) throw std::out_of_range("model property");
         return found->second;
     }
+    void erase(std::string_view name) {
+        std::erase_if(items_, [&](const Item& item) { return item.first == name; });
+    }
     // False when the entry already has the property.
     bool add(std::string name, ModelProperty property) {
         if (contains(name)) return false;
@@ -76,6 +83,55 @@ public:
 private:
     std::vector<Item> items_;
 };
+
+struct AbiNestedBlock {
+    std::string name;
+    ModelProperties properties;
+    unsigned line{};
+    bool removed{};
+    std::optional<std::string> before{};
+    std::optional<std::string> after{};
+};
+
+struct AbiBlocks {
+    std::vector<AbiNestedBlock> banks;
+    std::vector<AbiNestedBlock> rules;
+    std::vector<AbiNestedBlock> variadic_states;
+    std::vector<AbiNestedBlock> variadic_shadows;
+
+    std::vector<AbiNestedBlock>* of_kind(std::string_view kind) {
+        if (kind == "bank") return &banks;
+        if (kind == "rule") return &rules;
+        if (kind == "variadic_state") return &variadic_states;
+        if (kind == "variadic_shadow") return &variadic_shadows;
+        return nullptr;
+    }
+};
+
+struct ModelBody {
+    ModelProperties properties;
+    AbiBlocks blocks;
+};
+
+// Keep declarations as written: a resolved base alone loses the depth of
+// each setting, and ABI defaults already depend on the target address width.
+struct ModelDeclaration {
+    std::string domain;
+    std::string canonical_name;
+    std::string origin;
+    std::string architecture;
+    unsigned line{};
+    std::vector<std::string> inherits;
+    std::vector<std::shared_ptr<const ModelDeclaration>> bases;
+    ModelBody body;
+    std::optional<ModelBody> resolved;
+
+    const ModelBody& resolved_body() const { return resolved ? *resolved : body; }
+    std::string description() const;
+};
+
+bool resolve_declarations(std::span<const std::shared_ptr<ModelDeclaration>> declarations,
+                          std::size_t first, Diagnostics& diagnostics);
 
 // The compiled-in target of an architecture name that `cc --print-targets`
 // prints.

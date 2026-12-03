@@ -354,3 +354,41 @@ abi "whole_chunks" {
         applies_to = ["arguments"];
     }
 }
+
+# A diamond shares x32's rules. The left base supplies their first slots;
+# only the right base's additional rule is appended at the join.
+abi "joined" {
+    inherits = ["slot-left", "slot-right"];
+    rule "floating32" { match = ["zero"]; action = "ignore"; }
+    rule "prefix" { match = ["zero"]; action = "ignore"; }
+    rule "same-gap" { before = "first-after"; match = ["zero"]; action = "ignore"; }
+    rule "second-after" { after = "floating32"; match = ["zero"]; action = "ignore"; }
+    remove rule "floating-soft";
+}
+
+abi "slot-left" {
+    inherits = "x32";
+    reserved_registers = ["s0", "s1"];
+    stack_alignment = 32;
+    rule "first-after" { after = "floating32"; match = ["zero"]; action = "ignore"; }
+    rule "preceding" { before = "floating32"; match = ["zero"]; action = "ignore"; }
+    rule "floating32" { match = ["zero"]; action = "ignore"; }
+}
+
+abi "slot-right" {
+    inherits = "x32";
+    reserved_registers = ["s1", "s2"];
+    rule "right-only" { match = ["zero"]; action = "ignore"; }
+    rule "floating32" { match = ["zero"]; action = "ignore"; }
+}
+
+abi "tagged-parent" {
+    inherits = "x32";
+    aliases = ["tagged-alias"];
+    elf_abi_tag = "eabi32";
+    compilation_selectable = false;
+    function_selectable = false;
+}
+
+abi "local-identity" { inherits = "tagged-parent"; }
+abi "empty-set" { inherits = "joined"; reserved_registers = []; }
