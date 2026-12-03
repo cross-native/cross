@@ -30277,7 +30277,7 @@ bool vectorize_slp_group(
 
 bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
                    const Subtarget& subtarget, const LoopForest& forest,
-                   const CompilerOptions& options) {
+                   const CompilerOptions& options, bool native) {
     if (options.optimize_for != OptimizationGoal::Speed) return false;
     // Prefer the smallest native packed width for isolated trees: wider
     // groups increase packing latency and register pressure without the
@@ -30364,7 +30364,9 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
             std::vector<ValueId> conversions;
             unsigned width = vector_bits;
             SlpCost cost;
-            if (scalar_lane && loop && options.machine_combine &&
+            // The native selector folds the low-pair build. Serializers
+            // leave the lane widths of the conversions to their consumer.
+            if (native && scalar_lane && loop && options.machine_combine &&
                 options.floating_environment.behavior == floating::ExceptionBehavior::Ignore) {
                 if (!users) users.emplace(function);
                 for (const auto id : roots) {
@@ -33331,7 +33333,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add_serial(
             PassId::SlpVectorization,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
-                if (!vectorize_slp(function, hir_context, subtarget, analyses.loops(), options)) {
+                if (!vectorize_slp(function, hir_context, subtarget, analyses.loops(), options, native)) {
                     return PassResult::unchanged();
                 }
                 if (options.move_loop_invariants &&
@@ -33472,7 +33474,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 return count_passes_down(
                            function, hir_module, analyses.loops().canonical_loops(),
                            preferred_vector_bits(subtarget, options, false, 32) != 0,
-                           aarch64 && options.compare_branch_fusion)
+                           native && aarch64 && options.compare_branch_fusion)
                     ? PassResult::changed_values()
                     : PassResult::unchanged();
             });
