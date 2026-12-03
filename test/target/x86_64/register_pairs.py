@@ -24,6 +24,10 @@ if abi == "sysv":
         assert not re.search(r"\(%r(?:sp|bp)\)", body(name)), body(name)
         machine = compiled.stderr.split(f"function {name}\n")[1].split("\nfunction ")[0]
         assert not re.search(r"spill size 16 align \d+ offset .*spill-for", machine), machine
+    # The fixed accumulator setup is the only input copy a widening
+    # multiply needs after consuming the original 64-bit operands.
+    for name in ("signed_product", "unsigned_product"):
+        assert len(re.findall(r"^\tmovq\s", body(name), re.M)) == 1, body(name)
 if arch == "x86-64-v3":
     assert "rorxq" in body("field"), body("field")
 assert "rorxq" not in body("filled_field"), body("filled_field")

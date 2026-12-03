@@ -75,7 +75,17 @@ bmi, _ = select("bmi2", "-march=x86-64-v3")
 require(bmi, r"x86\.shlx ")
 require(bmi, r"x86\.shrx ")
 
-for name, extra in (("pressure", []), ("pressure-homes", ["-fno-register-allocation"])):
+# Both product halves survive the inline fill and copy loops. The crowded
+# edge should save each product once instead of displacing a loop induction.
+for level in ("-O2", "-O3"):
+    args_speed = [flag for flag in flags if flag != "-Oz"] + [level, "-g"]
+    selected = run(args.cc, *args_speed, "-S", "--print-machine-after=split-wide-register-pairs",
+                   fixture / "fixed_operands.x", "-o", args.output / (level + ".s"))
+    for operation in ("widening.multiply", "widening.multiply.s"):
+        require(selected.stderr, rf"%\d+:i128 = x86\.{re.escape(operation)} ")
+
+for name, extra in (("pressure", []), ("pressure-homes", ["-fno-register-allocation"]),
+                    ("speed-O2", ["-O2", "-g"]), ("speed-O3", ["-O3", "-g"])):
     obj = args.output / (name + ".o")
     exe = args.output / name
     run(args.cc, *flags, "-march=x86-64", *extra, "-c", fixture / "fixed_operands.x", "-o", obj)

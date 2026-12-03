@@ -43,6 +43,7 @@
 #include <iterator>
 #include <limits>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <sstream>
 #include <string>
@@ -16822,6 +16823,37 @@ private:
                    reg.id < count && wide[reg.id];
         };
 
+        const auto wide_product = [&](const machine::Instruction& op) {
+            return op.defs.size() == 1 && is_wide(op.defs.front()) &&
+                (op.opcode == Opcode::Mul || op.opcode == Opcode::WideningMultiply ||
+                 op.opcode == Opcode::WideningMultiplySigned);
+        };
+        if (!optimizing_for_size(options_) && current_.blocks.size() > 1 &&
+            std::ranges::any_of(current_.blocks, [&](const auto& block) {
+                return std::ranges::any_of(block.instructions, wide_product);
+            })) {
+            const auto live = native::virtual_liveness(current_, phi_instruction);
+            for (std::size_t b = 0; b < current_.blocks.size(); ++b) {
+                auto escaping = live.blocks[b].out;
+                unsigned demand = 0;
+                escaping.each([&](std::size_t id) {
+                    if (wide[id]) demand += 2;
+                    else if (current_.virtual_register_classes[id] ==
+                             machine::VirtualRegisterClass::Integer) ++demand;
+                });
+                if (demand <= ordinary_bank_colors[0]) continue;
+                // A multiply produces both words in fixed registers. Saving them
+                // once can avoid spilling a loop-carried value on every trip.
+                for (const auto& op : current_.blocks[b].instructions | std::views::reverse) {
+                    if (op.defs.size() != 1 || !is_wide(op.defs.front()) ||
+                        !escaping.contains(op.defs.front().id)) continue;
+                    if (wide_product(op)) eligible[op.defs.front().id] = false;
+                    for (const auto reg : op.uses)
+                        if (is_wide(reg)) escaping.insert(reg.id);
+                }
+            }
+        }
+
         const auto home_word = [&](const machine::Instruction& op)
             -> std::optional<unsigned> {
             if ((op.opcode != Opcode::AbiLoad && op.opcode != Opcode::AbiStore) ||
@@ -16874,6 +16906,18 @@ private:
                 if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand);
                     reg && wide_reference(reg->value)) apply(reg->value);
         };
+        // Widening multiply reads its original operands. An extension that
+        // has no other reader needs neither a low-word copy nor a high word.
+        std::vector<bool> read(count);
+        for (const auto& state : current_.debug_states)
+            for (const auto& binding : state)
+                if (binding.value && is_wide(*binding.value)) read[binding.value->id] = true;
+        machine::for_each_instruction(current_, [&](const machine::Instruction& op) {
+            for (const auto reg : op.uses) if (is_wide(reg)) read[reg.id] = true;
+            for (const auto& operand : op.operands)
+                if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand);
+                    reg && is_wide(reg->value)) read[reg->value.id] = true;
+        });
         for (bool changed = true; changed;) {
             changed = false;
             machine::for_each_instruction(current_, [&](const machine::Instruction& op) {
@@ -16937,6 +16981,8 @@ private:
                     emit(opcode, op.defs.front(), {pair(op.uses.front())[0]});
                     continue;
                 }
+                if ((opcode == Opcode::Zext || opcode == Opcode::Sext) &&
+                    options_.machine_dce && !read[op.defs.front().id]) continue;
                 const auto dst = pair(op.defs.front());
                 if (opcode == Opcode::Constant) {
                     const auto& value = std::get<machine::ImmediateOperand>(op.operands.front());
