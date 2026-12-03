@@ -78,3 +78,24 @@ compile_body("${root}/test/middle/record_loops.x" integrate36 size_loop -Os)
 if(size_loop MATCHES "\tpushq\t")
     message(FATAL_ERROR "size-oriented constant motion introduced a save\n${size_loop}")
 endif()
+
+# The O2 collision loop has four 256-bit lane-index constants and four
+# scalar PHI literals. None of them should occupy a live spill home.
+execute_process(COMMAND "${CC}" -S -O2 -target x86_64-unknown-linux-gnu
+        -march=x86-64-v3 -mabi=sysv_abi --print-machine-after=final
+        "${OUTPUT}-game.x" -o "${OUTPUT}-collision.s"
+    RESULT_VARIABLE status ERROR_VARIABLE machine)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "collision compilation failed\n${machine}")
+endif()
+string(FIND "${machine}" "\nfunction pressure_game_collide\n" start)
+if(start LESS 0)
+    message(FATAL_ERROR "missing collision machine function")
+endif()
+string(SUBSTRING "${machine}" ${start} -1 collision)
+# Frame slots precede the prologue and the selected instructions.
+string(FIND "${collision}" "\n  prologue" end)
+string(SUBSTRING "${collision}" 0 ${end} frame)
+if(frame MATCHES "spill size (4|32) align [0-9]+ offset [^\n]*spill-for")
+    message(FATAL_ERROR "index vectors or scalar literals occupy spill homes\n${frame}")
+endif()
