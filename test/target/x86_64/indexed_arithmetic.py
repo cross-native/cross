@@ -104,7 +104,15 @@ for level in ("-O2", "-O3"):
             assert re.search(r"\t" + load + r"\s+[^\n]*\(%rip\)", fill), fill
     blend = body("fixture_blend")
     if arch != "x86-64":
-        assert re.search(r"\tvpbroadcastq\s+[^\n]*\(%rip\)", blend), blend
+        lanes = 8 if arch == "x86-64-v4" else 4
+        # The odd group and the next even group read the same index.
+        # Follow the literal operands so this also checks the latch stride.
+        sources = {}
+        for label, reg in re.findall(r"\tvpbroadcastq\s+([.\w]+)\(%rip\), (%\w+)", blend):
+            literal = re.search(r"^" + re.escape(label) + r":\n\s*\.quad (\d+)$", asm, re.M)
+            if literal:
+                sources[int(literal[1])] = set(re.findall(r"\tvpaddq\s+" + reg + r", (%\w+),", blend))
+        assert sources.get(lanes, set()) & sources.get(2 * lanes, set()), blend
     dot = body("fixture_dot")
     if arch == "x86-64":
         assert not re.search(r"\t(?:v\w+|mulpd\s+[^%][^\n]*\()", dot), dot

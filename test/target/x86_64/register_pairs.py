@@ -23,8 +23,17 @@ for name in ("unsigned_quotient", "unsigned_rest", "signed_quotient", "signed_re
     # The restoring loop should only shift registers.
     assert not re.search(r"^\s*(?:shl|rcl)q\s+.*\(", body(name), re.M), body(name)
     assert len(re.findall(r"^\s*divq\s", body(name), re.M)) == 2, body(name)
-compact = subprocess.check_output([*args, "-fno-wide-digit-division", "-S", fixture, "-o", "-"], text=True)
-assert not re.search(r"^\s*divq\s", compact, re.M)
+model = directory / "division.xm"
+model.write_text(f'''cpu "slow-divide" {{
+    architecture = "x86-64";
+    inherits = "{arch}";
+    instruction "divq" {{ latency = 64; }}
+    instruction "shlq" {{ latency = 1; }}
+}}
+''')
+for flags in (["-fno-wide-digit-division"], ["-Os"], ["-Oz"], [f"--model={model}", "-mtune=slow-divide"]):
+    compact = subprocess.check_output([*args, *flags, "-S", fixture, "-o", "-"], text=True)
+    assert not re.search(r"^\s*divq\s", compact, re.M)
 if abi == "sysv":
     for name in ("pair_left", "pair_right", "pair_signed", "pair_product", "signed_product", "unsigned_product"):
         assert not re.search(r"\(%r(?:sp|bp)\)", body(name)), body(name)
