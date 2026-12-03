@@ -1712,6 +1712,10 @@ bool parse_cc_options(int argc, char** argv, CompilerOptions& options,
         }
         if (argument == "--print-targets") { options.print_targets = true; continue; }
         if (argument == "--print-abis" || argument == "-mabi=help") { options.print_abis = true; continue; }
+        if (argument.starts_with("--print-model-entry=")) {
+            options.print_model_entries.emplace_back(argument.substr(std::string_view("--print-model-entry=").size()));
+            continue;
+        }
         if (argument == "--print-models") { options.print_models = true; continue; }
         if (argument == "--print-profiles") { options.print_profiles = true; continue; }
         if (argument == "--print-manglings") { options.print_manglings = true; continue; }
@@ -2040,6 +2044,8 @@ void print_cc_help() {
   --print-targets       list compiled-in target architectures
   --print-abis          list target ABI entries
   --print-models        list loaded model sources
+  --print-model-entry=KIND:NAME
+                        write a resolved replacement in model source
   --print-profiles      list model profiles
   --print-manglings     list name-mangling models
   --print-optimizations list loaded optimization presets

@@ -396,7 +396,12 @@ public:
             if (failed_) return false;
         }
         options.executable_output = plain_output_ || (options.image_outputs.empty() && options.link_maps.empty());
-        if (!models_.empty() && !model_registry().load_files(models_, diagnostics_)) return false;
+        if (!models_.empty()) {
+            auto& registry = model_registry();
+            if (!registry.load_files(models_, diagnostics_) || !registry.complete_instructions(diagnostics_))
+                return false;
+            registry.install_instruction_tables();
+        }
         if (!cpu_.empty()) {
             options.instruction_cache = [cpu = cpu_](std::uint16_t machine, std::optional<linker::InstructionCache>& cache,
                                                      Diagnostics& diagnostics) {

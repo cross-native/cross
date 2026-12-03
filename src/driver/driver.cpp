@@ -386,7 +386,7 @@ void print_cpus(const CompilerOptions& options) {
         if (cpu.architecture != target->architecture) continue;
         const auto resolved = model_registry().resolve_cpu(*target, cpu);
         std::cout << cpu.canonical_name;
-        print_inherits(cpu.inherits);
+        print_inherits(cpu.first_inherits);
         std::cout << "  features: ";
         for (std::size_t index = 0; index < resolved.features.size();
              ++index) {
@@ -396,7 +396,7 @@ void print_cpus(const CompilerOptions& options) {
         if (resolved.function_alignment) {
             std::cout << "  function_alignment: " << *resolved.function_alignment;
         }
-        std::cout << "  source: " << cpu.source << '\n';
+        std::cout << "  source: " << cpu.first_source << '\n';
         for (const auto& cache : resolved.caches) {
             std::cout << "  cache " << cache.name << "  level: " << cache.level
                       << "  kind: " << cache_kind_name(cache.kind)
@@ -1685,6 +1685,14 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     const auto policy = warning_policy(options);
     diagnostics.set_warning_policy(policy);
     if (options.print_targets) { print_targets(); return 0; }
+    if (!options.print_model_entries.empty()) {
+        const auto* target = target_for_triple(options.target);
+        if (!target) return 1;
+        for (const auto& query : options.print_model_entries) {
+            if (!model_registry().print_entry(std::cout, query, *target, options.target, diagnostics)) return 1;
+        }
+        return 0;
+    }
     if (options.print_abis) { print_abis(options); return 0; }
     if (options.print_models) { print_models(); return 0; }
     if (options.print_profiles) { print_profiles(); return 0; }

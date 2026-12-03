@@ -339,6 +339,7 @@ struct CompilerOptions {
     bool print_targets{};
     bool print_abis{};
     bool print_models{};
+    std::vector<std::string> print_model_entries;
     bool print_profiles{};
     bool print_manglings{};
     bool print_optimizations{};

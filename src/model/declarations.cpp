@@ -217,6 +217,14 @@ std::optional<std::string> compose_body(ModelDeclaration& entry) {
     });
     auto& body = entry.resolved.emplace();
     if (auto problem = merge_properties(entry, entry.bases, graph, body)) return problem;
+    if (entry.body.mangling) {
+        auto mangling = std::make_shared<ManglingBody>(*entry.body.mangling);
+        const auto& parent = *entry.bases.front()->resolved_body().mangling;
+        mangling->rules.insert(parent.rules.begin(), parent.rules.end());
+        mangling->helpers.insert(parent.helpers.begin(), parent.helpers.end());
+        mangling->spellings.insert(parent.spellings.begin(), parent.spellings.end());
+        body.mangling = std::move(mangling);
+    }
     if (entry.domain == "profile") {
         const TargetInfo* target{};
         for (const auto& [owner, depth] : graph) {
@@ -228,7 +236,7 @@ std::optional<std::string> compose_body(ModelDeclaration& entry) {
                 return "target architecture differs from base '" + owner->canonical_name + "'";
             target = inherited;
         }
-    } else {
+    } else if (entry.domain == "abi") {
         for (const auto& [kind, member] : block_kinds) {
             if (auto problem = merge_blocks(entry, entry.bases, graph, kind, member, body.blocks.*member))
                 return problem;
@@ -240,10 +248,11 @@ std::optional<std::string> compose_body(ModelDeclaration& entry) {
 } // namespace
 
 bool resolve_declarations(std::span<const std::shared_ptr<ModelDeclaration>> declarations,
-                          std::size_t first, Diagnostics& diagnostics) {
+                          Diagnostics& diagnostics) {
     using Entry = std::shared_ptr<ModelDeclaration>;
     std::map<std::pair<std::string, std::string>, std::vector<Entry>> names;
     for (const auto& entry : declarations) {
+        if (entry->domain != "abi" && entry->domain != "profile") continue;
         names[{entry->domain, entry->canonical_name}].push_back(entry);
         if (entry->domain != "abi") continue;
         const auto aliases = entry->body.properties.find("aliases");
@@ -257,16 +266,20 @@ bool resolve_declarations(std::span<const std::shared_ptr<ModelDeclaration>> dec
         return false;
     };
     std::set<const ModelDeclaration*> done;
-    for (const auto& entry : declarations.first(first)) done.insert(entry.get());
     std::vector<const ModelDeclaration*> path;
     const auto resolve = [&](const auto& self, ModelDeclaration& entry) -> bool {
+        if (entry.domain == "cpu" || entry.domain == "optimization") return true;
+        if (entry.domain != "abi" && entry.domain != "profile" && entry.inherits.empty()) return true;
         if (done.contains(&entry)) return true;
+        entry.bases.clear();
+        entry.resolved.reset();
         const auto cycle = std::ranges::find(path, &entry);
         if (cycle != path.end())
             return fail(entry, "inheritance cycle: " + inheritance_path(cycle, path.end()) + " -> " + entry.canonical_name);
         path.push_back(&entry);
         for (const auto& name : entry.inherits) {
-            auto candidates = names[{entry.domain, name}];
+            auto candidates = entry.previous && name == entry.canonical_name
+                ? std::vector<Entry>{entry.previous} : names[{entry.domain, name}];
             if (!entry.architecture.empty()) {
                 std::erase_if(candidates, [&](const auto& item) { return item->architecture != entry.architecture; });
             }
@@ -300,7 +313,7 @@ bool resolve_declarations(std::span<const std::shared_ptr<ModelDeclaration>> dec
         path.pop_back();
         return true;
     };
-    for (const auto& entry : declarations.subspan(first)) {
+    for (const auto& entry : declarations) {
         if (!resolve(resolve, *entry)) return false;
     }
     return true;

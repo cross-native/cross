@@ -185,6 +185,7 @@ configure_file(
 
 add_library(cross_targets
     src/model/declarations.cpp
+    src/model/print_entry.cpp
     src/model/instructions.cpp
     src/model/model.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/generated/shipped_models.cpp"
@@ -7242,6 +7243,14 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/model/cpu_catalog_codegen.cmake")
     set_tests_properties(cross_model_cpu_catalog_codegen PROPERTIES
         LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;backend.native;feature.model;feature.codegen;feature.intrinsics;feature.atomics;feature.vector;feature.floating")
+    add_test(NAME cross_model_replacement
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/model/replacement.py"
+                $<TARGET_FILE:cross_cc> "${CMAKE_CURRENT_BINARY_DIR}/model-replacement")
+    add_test(NAME cross_model_print_roundtrip
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/model/print_roundtrip.py"
+                $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/model-print-roundtrip")
+    set_tests_properties(cross_model_replacement cross_model_print_roundtrip PROPERTIES
+        LABELS "check.codegen;diagnostics;arch.mips;arch.aarch64;arch.x86_64;feature.abi;feature.model;feature.driver")
     add_test(NAME cross_abi_profile_inheritance
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/model/abi_profile_inheritance.py"
                 $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/model/mips.xm"

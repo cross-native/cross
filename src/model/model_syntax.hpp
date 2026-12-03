@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <optional>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -27,6 +28,13 @@ struct ModelEntrySource {
     std::string architecture;
     std::vector<std::string> aliases;
     bool function_selectable{true};
+    bool replaces{};
+    const std::string* previous_origin{};
+    std::size_t previous_offset{};
+    bool superseded{};
+    bool explicit_aliases{};
+    bool explicit_function_selectable{};
+    std::string address_bits;
     std::vector<std::string> inherits;
 };
 
@@ -108,9 +116,23 @@ struct AbiBlocks {
     }
 };
 
+struct ManglingRule {
+    ManglingExpression expression;
+    unsigned line{};
+};
+
+// Keep each checked expression's source spelling for model-source output.
+struct ManglingBody {
+    std::unordered_map<std::string, ManglingRule> rules;
+    std::unordered_map<std::string, ManglingHelper> helpers;
+    std::map<std::string, std::string> spellings;
+};
+
 struct ModelBody {
     ModelProperties properties;
     AbiBlocks blocks;
+    std::vector<AbiNestedBlock> instructions, caches, memories;
+    std::shared_ptr<ManglingBody> mangling;
 };
 
 // Keep declarations as written: a resolved base alone loses the depth of
@@ -119,19 +141,27 @@ struct ModelDeclaration {
     std::string domain;
     std::string canonical_name;
     std::string origin;
+    std::size_t offset{};
     std::string architecture;
     unsigned line{};
     std::vector<std::string> inherits;
     std::vector<std::shared_ptr<const ModelDeclaration>> bases;
+    bool replaces{};
+    std::shared_ptr<ModelDeclaration> previous;
     ModelBody body;
     std::optional<ModelBody> resolved;
 
+    const ModelDeclaration& first_definition() const {
+        const auto* first = this;
+        while (first->previous) first = first->previous.get();
+        return *first;
+    }
     const ModelBody& resolved_body() const { return resolved ? *resolved : body; }
     std::string description() const;
 };
 
 bool resolve_declarations(std::span<const std::shared_ptr<ModelDeclaration>> declarations,
-                          std::size_t first, Diagnostics& diagnostics);
+                          Diagnostics& diagnostics);
 
 // The compiled-in target of an architecture name that `cc --print-targets`
 // prints.

@@ -2164,7 +2164,6 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
     entry.name = std::move(name);
     entry.origin = origin;
     entry.line = line;
-    entry.shipped = origin.starts_with("shipped:");
     for (const auto& [property, value] : properties) {
         entry.property_lines.emplace_back(property, value.line);
     }
@@ -2579,7 +2578,7 @@ bool ModelRegistry::complete_instructions(
     // The instructions that cpu entries describe, by name.
     std::unordered_map<std::string_view, std::unordered_map<std::string_view, InstructionCostId>>
         indices;
-    for (auto& cpu : cpus_) {
+    const auto resolve_blocks = [&](CpuEntry& cpu) {
         auto& index = indices[cpu.architecture];
         if (index.empty()) {
             const auto costs = instruction_costs(*architecture_target(cpu.architecture));
@@ -2598,6 +2597,12 @@ bool ModelRegistry::complete_instructions(
                 return false;
             }
             block.instruction = found->second;
+        }
+        return true;
+    };
+    for (auto& active : cpus_) {
+        for (auto* cpu = &active; cpu; cpu = cpu->previous.get()) {
+            if (!resolve_blocks(*cpu)) return false;
         }
     }
     return true;

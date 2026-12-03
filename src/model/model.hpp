@@ -146,6 +146,8 @@ struct OptimizationEntry {
     std::string canonical_name;
     std::string source;  // "file:line" of the declaration
     std::vector<std::string> inherits;  // the bases, in order
+    std::shared_ptr<OptimizationEntry> previous;
+    bool no_targets{};
     std::vector<std::string> targets;
     std::vector<OptionAssignment> options;
 };
@@ -337,6 +339,10 @@ struct CpuEntry {
     std::string source;  // "file:line" of the declaration
     std::string architecture;
     std::vector<std::string> inherits;  // the bases, in order
+    std::shared_ptr<CpuEntry> previous;
+    // Provenance of the name shown by --print-cpus.
+    std::string first_source;
+    std::vector<std::string> first_inherits;
     std::optional<std::vector<std::string>> features;
     std::optional<unsigned> issue_width;
     // Bytes, a power of two.
@@ -406,6 +412,8 @@ public:
     bool load_files(std::span<const std::filesystem::path> paths, Diagnostics& diagnostics);
     bool load_file(const std::filesystem::path& path, Diagnostics& diagnostics);
 
+    bool print_entry(std::ostream& output, std::string_view query,
+                     const TargetInfo& target, std::string_view triple, Diagnostics& diagnostics) const;
     [[nodiscard]] const AbiEntry* find_abi(
         std::string_view architecture, std::string_view name,
         std::string_view triple) const;
