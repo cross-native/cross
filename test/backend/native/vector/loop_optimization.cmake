@@ -96,19 +96,33 @@ if(o2_affine_xor MATCHES "vpmuludq")
         "affine vector induction retained an AVX2 qword multiply\n"
         "${o2_affine_xor}")
 endif()
-string(REGEX MATCHALL
-    "vpshufb[\t ]+[.]Lcross[.]machine[.][0-9_]+[.]swap16"
-    packed_byte_swaps "${assembly}")
-list(LENGTH packed_byte_swaps packed_byte_swap_count)
-if(NOT packed_byte_swap_count EQUAL 4)
-    message(FATAL_ERROR
-        "16-bit byte-swap reduction did not select four packed shuffles\n"
-        "${assembly}")
-endif()
+# Both speed levels hoist the shuffle mask for the interleaved loads.
+function(check_shuffle_mask source level)
+    extract_function("${source}" byte_swap_reduction body)
+    string(REGEX MATCH
+        "vmovdqu[\t ]+[.]Lcross[.]machine[.][0-9_]+[.]swap16\\(%rip\\),[\t ]+%ymm([0-9]+)"
+        mask_load "${body}")
+    if(NOT mask_load)
+        message(FATAL_ERROR
+            "${level} byte-swap loop did not allocate one invariant shuffle mask\n"
+            "${body}")
+    endif()
+    set(mask_register "${CMAKE_MATCH_1}")
+    string(REGEX MATCHALL
+        "vpshufb[\t ]+%ymm${mask_register},[\t ]+%ymm"
+        register_byte_swaps "${body}")
+    list(LENGTH register_byte_swaps register_byte_swap_count)
+    if(NOT register_byte_swap_count EQUAL 4 OR
+       body MATCHES
+           "vpshufb[\t ]+[.]Lcross[.]machine[.][0-9_]+[.]swap16")
+        message(FATAL_ERROR
+            "${level} byte-swap loop did not reuse its allocated shuffle mask\n"
+            "${body}")
+    endif()
+endfunction()
+check_shuffle_mask("${assembly}" O2)
 
-# At O3, one allocated shuffle mask feeds every interleaved byte swap.  The
-# constant qword-multiply expansion likewise caches the invariant upper half
-# of its multiplier: only the two data vectors should need a right shift.
+# O3 also caches the upper half of the constant qword multiplier.
 execute_process(
     COMMAND "${CC}" -S -O3 -funwind-tables -march=x86-64-v3
             "${SOURCE}" -o "${OUTPUT}.o3.s"
@@ -122,29 +136,9 @@ if(NOT o3_status EQUAL 0)
         "${o3_stdout}\n${o3_stderr}")
 endif()
 file(READ "${OUTPUT}.o3.s" o3_assembly)
-extract_function("${o3_assembly}" byte_swap_reduction o3_byte_swap)
+check_shuffle_mask("${o3_assembly}" O3)
 extract_function("${o3_assembly}" constant_product_reduction
                  o3_constant_product)
-string(REGEX MATCH
-    "vmovdqu[\t ]+[.]Lcross[.]machine[.][0-9_]+[.]swap16\\(%rip\\),[\t ]+%ymm([0-9]+)"
-    o3_mask_load "${o3_byte_swap}")
-if(NOT o3_mask_load)
-    message(FATAL_ERROR
-        "O3 byte-swap loop did not allocate one invariant shuffle mask\n"
-        "${o3_byte_swap}")
-endif()
-set(o3_mask_register "${CMAKE_MATCH_1}")
-string(REGEX MATCHALL
-    "vpshufb[\t ]+%ymm${o3_mask_register},[\t ]+%ymm"
-    o3_register_byte_swaps "${o3_byte_swap}")
-list(LENGTH o3_register_byte_swaps o3_register_byte_swap_count)
-if(NOT o3_register_byte_swap_count EQUAL 4 OR
-   o3_byte_swap MATCHES
-       "vpshufb[\t ]+[.]Lcross[.]machine[.][0-9_]+[.]swap16")
-    message(FATAL_ERROR
-        "O3 byte-swap loop did not reuse its allocated shuffle mask\n"
-        "${o3_byte_swap}")
-endif()
 string(REGEX MATCHALL "vpbroadcastq" qword_constant_splats
        "${o3_constant_product}")
 string(REGEX MATCHALL "vpsrlq[\t ]+[$]32" qword_high_shifts

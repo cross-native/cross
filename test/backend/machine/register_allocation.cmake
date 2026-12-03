@@ -139,9 +139,9 @@ string(REGEX MATCHALL "rolq[\t ]+%cl" variable_rotates "${v3_rotate}")
 list(LENGTH variable_rotates variable_rotate_count)
 if(NOT variable_rotate_count EQUAL 5 OR
    NOT v3_rotate MATCHES "andl[\t ]+[$]28" OR
-   NOT v3_rotate MATCHES "leaq[\t ]+3\\([^\n]+\\),[\t ]+%rcx" OR
+   NOT v3_rotate MATCHES "leal[\t ]+3\\([^\n]+\\),[\t ]+%ecx" OR
    v3_rotate MATCHES
-       "addq[\t ]+[$]1,[\t ]+%r(8|9|10|11|dx|si|di)[\r\n]+[\t ]*movq[^\n]+,[\t ]+%rcx")
+       "add[ql][\t ]+[$]1,[\t ]+%([er](dx|si|di)|r(8|9|10|11)d?)[\r\n]+[\t ]*mov[ql][^\n]+,[\t ]+%[er]cx")
     message(FATAL_ERROR
         "variable rotate counts were not allocated to RCX before use\n"
         "${v3_rotate}")
