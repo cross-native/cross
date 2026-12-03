@@ -5798,7 +5798,8 @@ private:
         if (value_.patch || value_.uses.empty()) return false;
         const auto left = value_.uses.front();
         const auto opcode = value_.opcode;
-        if (left.mode.bits == 128 && (opcode == Op::Sdivrem || opcode == Op::Udivrem)) {
+        if (opcode == Op::PairUdiv || opcode == Op::PairUrem || opcode == Op::PairUdivrem ||
+            (left.mode.bits == 128 && (opcode == Op::Sdivrem || opcode == Op::Udivrem))) {
             wide_divide(left, value_.uses[1]);
             return true;
         }
@@ -5981,8 +5982,12 @@ private:
     }
 
     void wide_divide(machine::Register left, machine::Register right) {
-        const bool both = value_.defs.size() == 2;
-        const bool quotient = both || value_.opcode == Op::Udiv || value_.opcode == Op::Sdiv;
+        const bool paired = value_.opcode == Op::PairUdiv || value_.opcode == Op::PairUrem ||
+                            value_.opcode == Op::PairUdivrem;
+        const bool both = value_.opcode == Op::Udivrem || value_.opcode == Op::Sdivrem ||
+                          value_.opcode == Op::PairUdivrem;
+        const bool quotient = both || value_.opcode == Op::Udiv || value_.opcode == Op::Sdiv ||
+                              value_.opcode == Op::PairUdiv;
         const bool remainder = both || !quotient;
         const auto rax = gpr("rax", 64);
         const auto rdx = gpr("rdx", 64);
@@ -5994,8 +5999,10 @@ private:
         const auto r11 = gpr("r11", 64);
         // Restoring long division is intentionally inline: Cross cannot
         // manufacture __udivti3/__divti3 or another hidden runtime symbol.
-        load_halves(left, r8, r9);
-        load_halves(right, r10, r11);
+        if (!paired) {
+            load_halves(left, r8, r9);
+            load_halves(right, r10, r11);
+        }
         const bool signed_operation =
             value_.opcode == Opcode::Sdiv || value_.opcode == Opcode::Srem ||
             value_.opcode == Opcode::Sdivrem;
@@ -6104,8 +6111,10 @@ private:
                 place_label(remainder_positive);
             }
         }
-        if (quotient) store_halves(value_.defs.front(), r8, r9);
-        if (remainder) store_halves(value_.defs.back(), rax, rdx);
+        if (!paired) {
+            if (quotient) store_halves(value_.defs.front(), r8, r9);
+            if (remainder) store_halves(value_.defs.back(), rax, rdx);
+        }
     }
 
     void stage_ieee_integer(machine::Register source, machine::Register target) {
@@ -13205,12 +13214,11 @@ private:
         (void)native::eliminate_redundant_loads(current_, eligible);
     }
 
-    void fuse_scalar_division_results() {
-        if (!options_.machine_combine) return;
+    void combine_division_results(bool wide_only) {
         (void)native::fuse_division_results(current_,
-            [](const machine::Instruction& instruction) -> std::optional<native::DivisionKind> {
+            [wide_only](const machine::Instruction& instruction) -> std::optional<native::DivisionKind> {
                 const auto opcode = instruction.opcode;
-                if (instruction.uses.empty() ||
+                if (instruction.uses.empty() || (wide_only && instruction.uses.front().mode.bits != 128) ||
                     (opcode != Opcode::Sdiv && opcode != Opcode::Udiv &&
                      opcode != Opcode::Srem && opcode != Opcode::Urem))
                     return std::nullopt;
@@ -13218,6 +13226,10 @@ private:
                                             opcode == Opcode::Sdiv || opcode == Opcode::Srem};
             },
             Opcode::Sdivrem, Opcode::Udivrem);
+    }
+
+    void fuse_scalar_division_results() {
+        if (options_.machine_combine) combine_division_results(false);
     }
 
     void fuse_compare_branches() {
@@ -16955,6 +16967,7 @@ private:
                 wide[id->value] = eligible[id->value] = true;
         }
         if (std::ranges::none_of(wide, std::identity{})) return;
+        if (options_.optimize_for == OptimizationGoal::Speed) combine_division_results(true);
         const auto is_wide = [&](Reg reg) {
             return reg.kind == machine::RegisterKind::Virtual &&
                    reg.id < count && wide[reg.id];
@@ -17010,6 +17023,9 @@ private:
         const auto supported = [&](const machine::Instruction& op) {
             if (op.kind != machine::InstructionKind::Target || op.patch) return false;
             if (home_word(op)) return true;
+            if ((op.opcode == Opcode::Udiv || op.opcode == Opcode::Urem || op.opcode == Opcode::Udivrem) &&
+                options_.optimize_for == OptimizationGoal::Speed)
+                return is_wide(op.uses.front());
             if (op.defs.size() != 1) return false;
             switch (decode_opcode(op.opcode)) {
             case Opcode::Trunc:
@@ -17125,6 +17141,18 @@ private:
                     const auto& value = std::get<machine::ImmediateOperand>(op.operands.front());
                     emit(Opcode::Constant, dst[0], {}, value.value);
                     emit(Opcode::Constant, dst[1], {}, value.high);
+                } else if (opcode == Opcode::Udiv || opcode == Opcode::Urem || opcode == Opcode::Udivrem) {
+                    const auto left = pair(op.uses[0]);
+                    const auto right = pair(op.uses[1]);
+                    const auto last = pair(op.defs.back());
+                    op.opcode = opcode == Opcode::Udiv ? Opcode::PairUdiv :
+                                opcode == Opcode::Urem ? Opcode::PairUrem : Opcode::PairUdivrem;
+                    op.uses = {left[0], left[1], right[0], right[1]};
+                    op.defs = {dst[0], dst[1]};
+                    if (opcode == Opcode::Udivrem) op.defs.insert(op.defs.end(), last.begin(), last.end());
+                    op.operands.clear();
+                    for (const auto word : op.uses) op.operands.push_back(register_operand(word));
+                    code.push_back(std::move(op));
                 } else if (opcode == Opcode::WideningMultiply || opcode == Opcode::WideningMultiplySigned) {
                     op.defs = {dst[0], dst[1]};
                     code.push_back(std::move(op));
@@ -17731,6 +17759,28 @@ private:
             std::vector<machine::Instruction> selected;
             for (auto& operation : block.instructions) {
                 const auto pair_op = operation.opcode;
+                if (pair_op == Opcode::PairUdiv || pair_op == Opcode::PairUrem || pair_op == Opcode::PairUdivrem) {
+                    const auto results = operation.defs;
+                    const std::array inputs{"r8", "r9", "r10", "r11"};
+                    for (unsigned i = 0; i < inputs.size(); ++i) {
+                        const auto fixed = fixed_gpr(inputs[i], machine::i64);
+                        selected.push_back(integer_copy(operation, fixed, operation.uses[i], true));
+                        operation.uses[i] = fixed;
+                    }
+                    operation.operands.clear();
+                    operation.defs.clear();
+                    operation.clobbers = {flags, fixed_gpr("rcx", machine::i64)};
+                    const std::array outputs{"r8", "r9", "rax", "rdx"};
+                    for (unsigned i = 0; i < outputs.size(); ++i) {
+                        const auto fixed = fixed_gpr(outputs[i], machine::i64);
+                        const bool used = i < 2 ? pair_op != Opcode::PairUrem : pair_op != Opcode::PairUdiv;
+                        (used ? operation.defs : operation.clobbers).push_back(fixed);
+                    }
+                    selected.push_back(operation);
+                    for (unsigned i = 0; i < results.size(); ++i)
+                        selected.push_back(integer_copy(operation, results[i], operation.defs[i], true));
+                    continue;
+                }
                 const bool pair_shift = pair_op == Opcode::PairShl || pair_op == Opcode::PairShrS ||
                                         pair_op == Opcode::PairShrU;
                 if (pair_shift || pair_op == Opcode::PairAdd || pair_op == Opcode::PairSub) {
