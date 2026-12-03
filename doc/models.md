@@ -167,12 +167,20 @@ for platforms whose unwinder must walk Cross frames; the defaults are
 
 ### Inheritance
 
-`optimization` and `cpu` entries name their bases with `inherits`: a text
-naming one entry, or a list naming several entries, each once. A base is an
-entry of the same kind, and for a `cpu` entry of the same architecture,
-declared anywhere in any loaded file; an inheritance cycle is an error. An
-entry starts from its bases, in list order, and then applies its own
-properties and blocks:
+An `abi`, `profile`, `optimization`, or `cpu` entry can name one base with
+`inherits = "name";` or several with `inherits = ["first", "second"];`.
+Each base must be distinct, including when named by an alias, and must be
+an entry of the same kind in a loaded file. It may be declared later.
+An inheritance cycle is an error.
+CPUs and ABIs share their bases' architecture. An ABI base may be named
+by an alias. State `architecture` if the base names leave several
+architectures possible, and `address_bits` if the spelling denotes several
+entries of that architecture. An entry fixed at that width takes precedence
+over an alias whose width follows the triple. A profile may change its
+target triple within its bases' architecture. A profile with no target
+in its ancestry can supply settings to any architecture.
+
+An entry starts from its bases in list order and applies its own settings.
 
 - A property or block that the entry sets replaces what its bases give.
 - Any other property, and any block of a given name such as
@@ -181,10 +189,20 @@ properties and blocks:
   several paths counts once, at its smallest depth. Nearest bases that set
   different values are an error that the entry resolves by setting the
   property or block itself; deeper bases do not take part.
-- A list that holds a set, the `features` of a `cpu` entry, is the union of
-  what the bases give, in order, unless the entry sets it. A base gives its
-  own list or, without one, the union of its bases' lists. The union is
-  checked like a list that the entry states.
+- A set-valued list takes the union of the bases' effective lists, keeping
+  the first occurrence of each element. An explicit list replaces the
+  union, including when it is empty. These lists are CPU `features`, ABI
+  `features`, `call_clobbers`, `pic_call_clobbers`, `call_preserved_views`,
+  and `reserved_registers`, and profile `default_for`, `reserved_registers`,
+  and `fp_traps`. Order is significant for properties such as ABI
+  `stack_order` and `variadic_save_banks` and profile `data_bases`. Each
+  such list comes intact from its nearest definition.
+- In an ABI or profile, `remove property;` clears an inherited property
+  to its default. In an ABI, `remove kind "name";` drops an inherited
+  block, as in `remove rule "floating-soft";`. The named setting must
+  exist in a base. Removal counts as a local definition for descendants
+  and resolves competing definitions at the same depth. Every resolved
+  entry undergoes the usual checks, including references to its blocks.
 
 A base used only for composition need not be complete: a property that an
 entry needs only when it is selected, such as the `targets` of a preset with
@@ -220,6 +238,20 @@ stack layout, the storage that a call may change, and how variadic functions
 work. ABI names have no built-in meaning; shipped and user entries are
 interpreted the same way. An entry cannot contain instructions or runtime
 calls.
+
+Banks, rules, variadic states and variadic shadows are replaced as whole
+blocks by kind and name. Feature-guarded variants of the same variadic
+state are inherited, replaced or removed together. A replaced block
+keeps its position. New banks, states and shadows follow inherited ones.
+
+ABI rules are tried in order. The first match wins. Join the bases' rule
+lists in `inherits` order, taking each name's first position. Two distinct
+nearest bases defining the same rule name are ambiguous even if their
+rule bodies agree. The child can replace or remove that rule. A new rule
+precedes the inherited list unless it sets `before = "name";` or
+`after = "name";` to place it next to a surviving inherited rule. Only a
+new rule can set one of these properties. New rules at the same position
+keep their declaration order.
 
 The following simplified entry passes integers, pointers, `f32`, and `f64`
 in the registers that the System V AMD64 ABI uses for them, passes every
@@ -294,7 +326,8 @@ abi "example-regs" {
 
 | Property | Type | Default | Required |
 | --- | --- | --- | --- |
-| `architecture` | text | | yes |
+| `inherits` | text or list | none | no |
+| `architecture` | text | inherited | yes, after inheritance |
 | `address_bits` | integer | the triple's | no |
 | `stack_alignment` | integer | | yes |
 | `stack_slot_bytes` | integer | | yes |
@@ -319,9 +352,9 @@ abi "example-regs" {
 | `gcc_calling_attribute` | text | `""` | no |
 | `type.NAME` | text | none | no |
 
-An entry also needs at least one `bank` and one `rule` block. It may have
-`variadic_state` and `variadic_shadow` blocks and the properties described
-in [Variadic functions](#variadic-functions).
+Every resolved entry needs at least one `bank` and one `rule` block. It may
+have `variadic_state` and `variadic_shadow` blocks and the properties
+described in [Variadic functions](#variadic-functions).
 
 - `architecture` is an architecture name that `cc --print-targets` prints:
   `x86-64`, `mips`, or `aarch64`. Any other name is an error.
@@ -331,7 +364,14 @@ in [Variadic functions](#variadic-functions).
   of each target triple of its architecture
   ([Loading and selection](#loading-and-selection)), and loading checks the
   entry at each of those widths.
-- `aliases` lists further names for the entry.
+- `aliases` lists further names for this entry. It and `private_carrier_bits`
+  are local to the declaration because each alias and private convention
+  identifies one ABI for a data model.
+- `elf_abi_tag` is local because a distinct calling convention must claim
+  object compatibility explicitly. The two selectability flags are local
+  because they govern use of the entry's own public name. An omitted tag
+  uses the triple's normal object tag and each omitted flag defaults to
+  `true`.
 - `compilation_selectable` allows `-mabi` and a profile's `abi` to make the
   entry the ABI of a compilation. `function_selectable` allows
   `[[abi("name")]]` to name it on a function or function-pointer type. The
@@ -1197,7 +1237,17 @@ them. User models may add presets under other names, selected by
 
 ## Profiles
 
-This example profile configures kernel code:
+A profile inherits property by property, including individual option
+settings such as `m.tune`. For example, this profile changes the calling
+convention of `n64` and keeps its target, mangling and floating-point
+environment.
+
+```text
+profile "board" { inherits = "n64"; abi = "board-calls"; }
+```
+
+Use `default_for = [];` for an explicitly selected profile whose base
+claims default triples. This example profile configures kernel code:
 
 ```text
 profile "x86_64-kernel" {
@@ -1218,6 +1268,7 @@ profile "x86_64-kernel" {
 
 | Property | Type | Default | Required |
 | --- | --- | --- | --- |
+| `inherits` | text or list | none | no |
 | `default_for` | list | `[]` | no |
 | `reserved_registers` | list | `[]` | no |
 | `target` | text | none | no |

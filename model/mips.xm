@@ -154,8 +154,8 @@ abi "x32" {
     }
 }
 
-# The Cross ABI with 64-bit registers, for MIPS III and later. It states no
-# address_bits, so the triple decides: 32-bit addresses and ELF32 objects for
+# The Cross ABI with 64-bit registers, for MIPS III and later. It clears
+# address_bits so the triple decides: 32-bit addresses and ELF32 objects for
 # mips and mipsel triples, 64-bit addresses and ELF64 objects for mips64 and
 # mips64el triples. Pointers, hidden result channels, and the va_list area
 # (its three states, rounded up to 8 bytes) follow that width. Each scalar
@@ -166,37 +166,16 @@ abi "x32" {
 # 32-bit-GPR CPU fails classification instead of silently degrading to a
 # different wire format. At its 32-bit width the alias x yields to x32.
 abi "x64" {
-    architecture = "mips";
+    inherits = "x32";
     aliases = ["x"];
-    llvm_calling_convention = "";
-    gcc_calling_attribute = "";
-    compilation_selectable = true;
-    function_selectable = true;
     private_carrier_bits = 64;
+    remove address_bits;
+    remove variadic_va_list_bytes;
+    features = [];
     # Records keep n64's layout: a 128-bit integer has 16-byte alignment.
     natural_alignment_limit = 16;
-    argument_register_failure = "partial";
-    result_register_failure = "error";
-    stack_layout = "packed";
-    argument_stack_base = 0;
-    stack_alignment = 16;
     stack_slot_bytes = 8;
-    return_address_bytes = 0;
-    stack_order = ["arguments"];
-    variadic_supported = true;
-    variadic_save_banks = ["integer", "floating"];
-    variadic_save_alignment = 8;
     variadic_va_list_alignment = 8;
-    call_clobbers = [
-        "at", "v0", "v1", "a0", "a1", "a2", "a3",
-        "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7",
-        "t8", "t9", "k0", "k1", "gp", "ra", "hi", "lo",
-        "f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7",
-        "f8", "f9", "f10", "f11", "f12", "f13", "f14", "f15",
-        "f16", "f17", "f18", "f19", "f20", "f21", "f22", "f23",
-        "f24", "f25", "f26", "f27", "f28", "f29", "f30", "f31",
-        "memory"
-    ];
 
     bank "integer" {
         class = "integer";
@@ -215,21 +194,6 @@ abi "x64" {
         results = ["v0", "v1", "a0", "a1"];
     }
 
-    bank "floating" {
-        class = "floating";
-        cursor = "floating";
-        register_bits = 64;
-        arguments = [
-            "f12", "f14", "f16", "f18", "f4", "f6", "f8", "f10"
-        ];
-        results = ["f0", "f2", "f4", "f6"];
-    }
-
-    variadic_state "overflow_arg_area" {
-        type = "void*";
-        kind = "stack_address";
-    }
-
     variadic_state "gp_arg_area" {
         type = "u64*";
         kind = "register_save_address";
@@ -245,6 +209,9 @@ abi "x64" {
         stride = 8;
     }
 
+    remove rule "integer";
+    remove rule "aggregate-registers";
+
     rule "zero" {
         match = ["zero"];
         action = "ignore";
@@ -252,6 +219,7 @@ abi "x64" {
     }
 
     rule "integer-small" {
+        before = "floating32";
         match = ["integer", "pointer"];
         action = "direct";
         bank = "integer";
@@ -262,6 +230,7 @@ abi "x64" {
     }
 
     rule "integer-wide" {
+        before = "floating32";
         match = ["integer"];
         action = "split";
         bank = "integer";
@@ -303,6 +272,7 @@ abi "x64" {
     }
 
     rule "aggregate-argument-registers" {
+        before = "aggregate-result-memory";
         match = ["pair", "aggregate", "array"];
         action = "flatten";
         min_bits = 1;
@@ -317,6 +287,7 @@ abi "x64" {
     # At most four 64-bit pieces, which always fit the result registers of
     # either bank; larger records return through a hidden pointer.
     rule "aggregate-result-registers" {
+        before = "aggregate-result-memory";
         match = ["pair", "aggregate", "array"];
         action = "flatten";
         min_bits = 1;
@@ -2623,14 +2594,9 @@ profile "mips-elf" {
 }
 
 profile "mipsel-elf" {
+    inherits = "mips-elf";
     default_for = ["mipsel", "mipsel-*"];
     target = "mipsel-unknown-elf";
-    abi = "x32";
-    mangling = "cross";
-    constructors = "mips-elf-init";
-    destructors = "mips-elf-fini";
-    m.arch = "generic";
-    m.risc-cisc-balance = 0;
 }
 
 # MIPS64 ELF targets default to the 64-bit address model with the Cross ABI;
@@ -2638,106 +2604,69 @@ profile "mipsel-elf" {
 # writer honest about the ISA; -march may narrow it to any MIPS III or later
 # CPU.
 profile "mips64-n64" {
+    inherits = "mips-elf";
     default_for = ["mips64", "mips64-*"];
     target = "mips64-unknown-elf";
     abi = "x64";
-    mangling = "cross";
-    constructors = "mips-elf-init";
-    destructors = "mips-elf-fini";
     m.arch = "mips64";
-    m.risc-cisc-balance = 0;
 }
 
 profile "mips64el-n64" {
+    inherits = "mips64-n64";
     default_for = ["mips64el", "mips64el-*"];
     target = "mips64el-unknown-elf";
-    abi = "x64";
-    mangling = "cross";
-    constructors = "mips-elf-init";
-    destructors = "mips-elf-fini";
-    m.arch = "mips64";
-    m.risc-cisc-balance = 0;
 }
 
 profile "vr4300-x64" {
-    target = "mips-unknown-elf";
+    inherits = "vr4300-o32";
     abi = "x64";
-    mangling = "cross";
-    constructors = "mips-elf-init";
-    destructors = "mips-elf-fini";
-    m.arch = "vr4300";
     m.tune = "vr4300";
-    m.risc-cisc-balance = 0;
 }
 
 profile "vr4300-o32" {
-    target = "mips-unknown-elf";
+    inherits = "mips-elf";
+    default_for = [];
     abi = "o32";
-    mangling = "cross";
-    constructors = "mips-elf-init";
-    destructors = "mips-elf-fini";
     m.arch = "vr4300";
-    m.risc-cisc-balance = 0;
 }
 
 # Threads of the N64 operating system run with FCSR.FS and the
 # invalid-operation enable set; the VR4300 traps on denormal operands.
 profile "n64" {
-    target = "mips-unknown-elf";
-    abi = "o32";
+    inherits = "vr4300-o32";
     mangling = "plain";
-    constructors = "mips-elf-init";
-    destructors = "mips-elf-fini";
-    m.arch = "vr4300";
     m.tune = "vr4300";
     m.fix4300 = true;
-    m.risc-cisc-balance = 0;
     fp_traps = ["invalid"];
     fp_denormal_operand = "trap";
     fp_denormal_result = "flush";
 }
 
 profile "psp-allegrex" {
+    inherits = "mips-elf";
     default_for = ["mipsallegrexel-sony-psp-elf"];
     target = "mipsallegrexel-sony-psp-elf";
     abi = "eabi32";
-    mangling = "cross";
-    constructors = "mips-elf-init";
-    destructors = "mips-elf-fini";
     m.arch = "allegrex";
     m.tune = "allegrex";
-    m.risc-cisc-balance = 0;
 }
 
 profile "allegrex-o32" {
-    target = "mipsallegrexel-sony-psp-elf";
+    inherits = "psp-allegrex";
+    default_for = [];
     abi = "o32";
-    mangling = "cross";
-    constructors = "mips-elf-init";
-    destructors = "mips-elf-fini";
-    m.arch = "allegrex";
-    m.tune = "allegrex";
-    m.risc-cisc-balance = 0;
 }
 
 profile "r3000-o32" {
-    target = "mips-unknown-elf";
-    abi = "o32";
-    mangling = "cross";
-    constructors = "mips-elf-init";
-    destructors = "mips-elf-fini";
+    inherits = "vr4300-o32";
     m.arch = "r3000";
     m.tune = "r3000";
-    m.risc-cisc-balance = 0;
 }
 
 profile "r6000-eabi" {
-    target = "mips-unknown-elf";
+    inherits = "mips-elf";
+    default_for = [];
     abi = "eabi32";
-    mangling = "cross";
-    constructors = "mips-elf-init";
-    destructors = "mips-elf-fini";
     m.arch = "r6000";
     m.tune = "r6000";
-    m.risc-cisc-balance = 0;
 }

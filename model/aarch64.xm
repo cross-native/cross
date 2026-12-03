@@ -1851,14 +1851,9 @@ profile "aarch64-linux" {
 
 # Bare-metal AArch64 ELF.
 profile "aarch64-elf" {
+    inherits = "aarch64-linux";
     default_for = ["aarch64-*"];
     target = "aarch64-none-elf";
-    abi = "x";
-    mangling = "cross";
-    constructors = "aarch64-elf-init";
-    destructors = "aarch64-elf-fini";
-    m.risc-cisc-balance = 0;
-    f.vector-interleave = 4;
 }
 
 # Nintendo Switch homebrew: devkitA64's -march=armv8-a+crc+crypto and
@@ -1867,15 +1862,10 @@ profile "aarch64-elf" {
 # thread pointer, are not settled: the profile reserves x18 until then and
 # describes no thread-local storage model.
 profile "switch" {
+    inherits = "aarch64-elf";
+    default_for = [];
     reserved_registers = ["x18"];
-    target = "aarch64-none-elf";
-    abi = "x";
-    mangling = "cross";
-    constructors = "aarch64-elf-init";
-    destructors = "aarch64-elf-fini";
     f.pie = true;
     m.arch = "armv8-a+crc+crypto";
     m.tune = "cortex-a57";
-    m.risc-cisc-balance = 0;
-    f.vector-interleave = 4;
 }

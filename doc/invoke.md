@@ -282,6 +282,16 @@ models built into `cc`; the readable shipped definitions are in `model/`.
 directory in which to find `--model` names. [models.md](models.md) describes
 the model format, which is unversioned and may change before 1.0.
 
+An ABI or profile in that file may inherit a shipped entry. For example,
+save the following as `board.xm` and compile with
+`cc --model=board.xm -mprofile=board -S unit.x`. The profile keeps the
+`n64` target and options and selects the derived ABI for calls.
+
+```text
+abi "board-calls" { inherits = "x32"; stack_alignment = 32; }
+profile "board" { inherits = "n64"; abi = "board-calls"; }
+```
+
 `-ffixed-REG` reserves the storage named by the target register view `REG`
 from automatic register assignment, including its aliases. It is repeatable;
 its reservations add to `reserved_registers` in the selected profile and the

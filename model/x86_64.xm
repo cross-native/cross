@@ -2035,16 +2035,15 @@ init_table "x86_64-darwin-fini" {
 }
 
 profile "x86_64-windows" {
+    inherits = "x86_64-elf";
+    remove m.red-zone;
     default_for = [
         "x86_64-*-windows-*", "x86_64-*-mingw*",
         "amd64-*-windows-*", "amd64-*-mingw*"
     ];
     target = "x86_64-w64-windows-gnu";
-    abi = "x";
-    mangling = "cross";
     constructors = "x86_64-mingw-init";
     destructors = "x86_64-mingw-fini";
-    m.risc-cisc-balance = 100;
 }
 
 profile "x86_64-elf" {
@@ -2059,15 +2058,12 @@ profile "x86_64-elf" {
 }
 
 profile "x86_64-darwin" {
+    inherits = "x86_64-elf";
     default_for = [
         "x86_64-apple-*", "x86_64-*-darwin*",
         "amd64-apple-*", "amd64-*-darwin*"
     ];
     target = "x86_64-apple-darwin";
-    abi = "x";
-    mangling = "cross";
     constructors = "x86_64-darwin-init";
     destructors = "x86_64-darwin-fini";
-    m.risc-cisc-balance = 100;
-    m.red-zone = true;
 }
