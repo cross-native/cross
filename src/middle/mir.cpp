@@ -29598,7 +29598,9 @@ bool vectorize_reduction_loop(
     // against caller-clobbered registers. A short window limits spills on
     // targets whose vector argument registers are partially preserved.
     const unsigned live_vectors = carrier_count + 4U + (uses_index_lanes ? 4U : 1U);
-    const bool four_loads = stream && interleave % 4 == 0 &&
+    // The legacy two-address expansion needs extra copies after the
+    // loads. Widen the window only for native three-address groups.
+    const bool four_loads = stream && interleave % 4 == 0 && vector_bits >= 256 && subtarget.has_feature("avx2") &&
         RegisterBudget(function, hir_module, subtarget, options).volatile_vector_capacity() >= live_vectors;
     const unsigned load_window = four_loads ? 4 : 2;
     std::array<std::pair<ValueId, ValueId>, 4> issued;
