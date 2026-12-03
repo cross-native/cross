@@ -12644,8 +12644,57 @@ private:
                         cursor = lane_one_position;
                         first_add_lane = 1;
                 }
+                // Reassociation can collect all extracts first and then
+                // combine them in a tree. Each partial must feed its parent
+                // exactly once, and the expansion borrows the input vector.
+                bool tree = false;
+                if (!floating && first_add_lane == 1 && !reduction_operation.valid() &&
+                    vector.kind == machine::RegisterKind::Virtual && use_counts[vector.id] == lanes &&
+                    vector.mode.bits == lanes * element_bits && std::has_single_bit(lanes)) {
+                    std::unordered_set<std::uint32_t> partials;
+                    cursor = first_position;
+                    for (unsigned lane = 0; lane < lanes; ++lane) {
+                        while (dead_lane_constant(cursor)) ++cursor;
+                        if (cursor == block.instructions.size()) break;
+                        const auto& extract = block.instructions[cursor];
+                        if (extract.opcode != Opcode::Vextract || extract.uses.size() != 1 ||
+                            extract.uses.front() != vector || extract.defs.size() != 1 ||
+                            extract.operands.size() != 3) break;
+                        const auto* number = std::get_if<machine::ImmediateOperand>(&extract.operands[1]);
+                        const auto* form = std::get_if<machine::ImmediateOperand>(&extract.operands[2]);
+                        const auto result = extract.defs.front();
+                        if (!number || number->high || number->value != lane || !form ||
+                            !same_shape(*shape, *form) || result.kind != machine::RegisterKind::Virtual ||
+                            result.mode.bits != element_bits || use_counts[result.id] != 1) break;
+                        partials.insert(result.id);
+                        ++cursor;
+                    }
+                    if (partials.size() == lanes && cursor < block.instructions.size()) {
+                        reduction_operation = block.instructions[cursor].opcode;
+                        const bool associative = reduction_operation == Opcode::Add || reduction_operation == Opcode::And ||
+                            reduction_operation == Opcode::Or || reduction_operation == Opcode::Xor;
+                        while (associative && partials.size() > 1 && cursor < block.instructions.size()) {
+                            const auto& node = block.instructions[cursor];
+                            if (node.opcode != reduction_operation || node.uses.size() != 2 || node.defs.size() != 1 ||
+                                node.defs.front().kind != machine::RegisterKind::Virtual ||
+                                node.defs.front().mode.bits != element_bits) break;
+                            if (!std::ranges::all_of(node.uses, [&](const auto& use) {
+                                    return use.kind == machine::RegisterKind::Virtual && partials.contains(use.id);
+                                }) || node.uses[0] == node.uses[1]) break;
+                            const auto result = node.defs.front();
+                            if (partials.size() > 2 && use_counts[result.id] != 1) break;
+                            partials.erase(node.uses[0].id);
+                            partials.erase(node.uses[1].id);
+                            partials.insert(result.id);
+                            final = result;
+                            ++cursor;
+                        }
+                        tree = partials.size() == 1;
+                    }
+                    matches = tree;
+                }
                 for (unsigned lane = first_add_lane;
-                     matches && lane < lanes; ++lane) {
+                     !tree && matches && lane < lanes; ++lane) {
                     while (dead_lane_constant(cursor)) ++cursor;
                     if (cursor + 1 >= block.instructions.size()) {
                         matches = false;

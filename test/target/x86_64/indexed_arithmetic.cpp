@@ -8,6 +8,7 @@ extern "C" uint32_t checked_store_uses(uint32_t*, uint32_t, uint32_t);
 extern "C" void checked_packed(double*, double*, uintptr_t, double*);
 extern "C" unsigned checked_scalars(uint64_t, uint64_t, uint64_t*);
 extern "C" uint64_t checked_blend(const uint64_t*, uint64_t*, uintptr_t, uintptr_t);
+extern "C" void checked_trees(const uint32_t*, uint32_t*);
 extern "C" void checked_singles(uint64_t, float*);
 extern "C" void checked_masks(uint64_t, double, double*);
 extern "C" double checked_offset(uint64_t, double);
@@ -18,6 +19,26 @@ extern "C" uint64_t checked_neighbors(const uint64_t*, uint32_t, uint64_t);
 extern "C" uint64_t checked_bounds(uint64_t);
 
 int main() {
+    alignas(64) uint32_t lanes[16];
+    for (unsigned seed = 0; seed < 32; ++seed) {
+        for (unsigned i = 0; i < 16; ++i)
+            lanes[i] = (UINT32_C(0x9e3779b9) * (seed + i) ^ (1u << i)) | (1u << seed);
+        uint32_t results[18];
+        checked_trees(lanes, results);
+        unsigned index = 0;
+        for (unsigned width : {4u, 8u, 16u}) {
+            uint32_t sum = 0, all = UINT32_MAX, any = 0, parity = 0;
+            for (unsigned i = 0; i < width; ++i) {
+                sum += lanes[i];
+                all &= lanes[i];
+                any |= lanes[i];
+                parity ^= lanes[i];
+            }
+            const uint32_t last = lanes[width - 1];
+            for (uint32_t expected : {sum, all, any, parity, sum - last + lanes[0], parity ^ last ^ (last + 1)})
+                if (results[index++] != expected) return 14;
+        }
+    }
     alignas(64) unsigned char filled[256]{};
     const uint64_t literals[] = {0xf1, 0x89cd, 0x89abcdef, UINT64_C(0x7654fedcba987654)};
     checked_splats(filled);

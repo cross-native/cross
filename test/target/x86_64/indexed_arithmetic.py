@@ -50,6 +50,29 @@ program += '[[abi("sysv_abi")]] global void checked_singles(in u64 n, in f32* de
 for index, mask in enumerate(select_masks):
     program += f"    dest[{index}] = single_bit_{mask}(n, 0.0f32);\n"
 program += "}\n"
+tree_operations = {"sum": "+", "all": "&", "any": "|", "parity": "^", "duplicate": "+", "mixed": "^"}
+tree_calls = []
+for width in (4, 8, 16):
+    vector = f"words{width}"
+    program += f"typedef u32 {vector} [[vector_size({4 * width})]];\n"
+    for kind, operation in tree_operations.items():
+        name = f"tree_{kind}{width}"
+        program += f"[[noinline]] global u32 {name}(in const {vector}* p) {{\n    const {vector} v = *p;\n"
+        leaves = []
+        for lane in range(width):
+            term = f"a{lane}"
+            program += f"    const u32 {term} = v[{lane}];\n"
+            leaves.append(term)
+        if kind == "duplicate":
+            leaves[-1] = leaves[0]
+        if kind == "mixed":
+            leaves[-1] = f"({leaves[-1]} + 1u32)"
+        while len(leaves) > 1:
+            leaves = [f"({a} {operation} {b})" for a, b in zip(leaves[::2], leaves[1::2])]
+        program += f"    return {leaves[0]};\n}}\n"
+        tree_calls.append(f"    dest[{len(tree_calls)}] = {name}((const {vector}*)p);")
+program += '[[abi("sysv_abi")]] global void checked_trees(in const u32* p, in u32* dest) {\n'
+program += "\n".join(tree_calls) + "\n}\n"
 for unit in ("floating", "memory"):
     template = (kernels / (unit + ".x.in")).read_text()
     program += template.replace("@PREFIX@", "fixture_").replace("@ABI@", abi)
@@ -106,6 +129,13 @@ for level in ("-O2", "-O3"):
     assert re.search(r"\t(?:leaq|addq)\s", body("crossing_offset")), body("crossing_offset")
     neighbor = body("neighboring_words")
     assert not re.search(r"\taddl\s+\$2, (%\w+)\n\tmovl\s+\1,", neighbor), neighbor
+    width = {"x86-64": 4, "x86-64-v3": 8, "x86-64-v4": 16}.get(arch)
+    if level == "-O3" and width:
+        for kind, packed in (("sum", "paddd"), ("all", "pand"), ("any", "por"), ("parity", "pxor")):
+            code = body(f"tree_{kind}{width}")
+            assert re.search(r"\tv?" + packed + r"\s", code), code
+        for kind in ("duplicate", "mixed"):
+            assert not re.search(r"\tv?paddd\s", body(f"tree_{kind}{width}"))
     for bits, suffix in zip(literals, "bwdq"):
         fill = body(f"fill{bits}")
         if arch == "x86-64":
