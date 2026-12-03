@@ -905,3 +905,11 @@ if(NOT err MATCHES "required_casts.x:6:[0-9]+: warning: cast between incompatibl
    NOT err MATCHES "required_casts.x:8:[0-9]+: warning: cast from pointer to integer 'u64'")
     message(FATAL_ERROR "required_casts: missing a warning in a required expression\n${err}")
 endif()
+
+expect(type_bound_casts [=[
+typedef u8 bytes[sizeof((u8 *)4096)];
+typedef u8 null_bytes[sizeof((u8 *)(3 - 3))];
+global bytes values;
+global null_bytes zeros;
+]=] "type_bound_casts.x:1:[0-9]+: warning: cast from integer 'i32'" -Wint-to-pointer-cast)
+expect_count(type_bound_casts 1)

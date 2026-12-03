@@ -23633,7 +23633,7 @@ std::optional<unsigned> evaluate_alignment_attribute(
         subject, source_namespace).run();
 }
 
-ContinuationTask<EvaluationIntegerResult> evaluate_target_integer_requirement_async(
+static ContinuationTask<EvaluationIntegerResult> evaluate_target_integer_requirement_impl_async(
     Program& program, const Expr& expression, Diagnostics& diagnostics,
     const LayoutQuery& size_of, const LayoutQuery& align_of,
     std::string_view source_namespace, const FunctionDecl* caller,
@@ -23665,6 +23665,26 @@ ContinuationTask<EvaluationIntegerResult> evaluate_target_integer_requirement_as
         co_return {};
     }
     co_return {EvaluationIntegerResult::Status::Value, Expr::IntegerConstant{value->integer, value->type->builtin}};
+}
+
+ContinuationTask<EvaluationIntegerResult> evaluate_target_integer_requirement_async(
+    Program& program, const Expr& expression, Diagnostics& diagnostics,
+    const LayoutQuery& size_of, const LayoutQuery& align_of,
+    std::string_view source_namespace, const FunctionDecl* caller,
+    std::span<const std::pair<NameKey, TypePtr>> local_types,
+    EvaluationIntegerContext context) {
+    const auto result = co_await evaluate_target_integer_requirement_impl_async(program, expression, diagnostics,
+        size_of, align_of, source_namespace, caller, local_types, context);
+    if (result.value && TypedWarnings::cast_warnings(diagnostics)) {
+        FunctionDecl source;
+        source.source_namespace = source_namespace;
+        if (expression.location.file)
+            source.source_unit = expression.location.file->source_unit_at(expression.location.line);
+        CheckerEvaluators checkers;
+        co_await TypedWarnings(program, diagnostics, caller ? *caller : source, checkers)
+            .root_casts_async(expression, true, {local_types.begin(), local_types.end()});
+    }
+    co_return result;
 }
 
 ContinuationTask<std::optional<Expr::IntegerConstant>> evaluate_target_integer_constant_async(
