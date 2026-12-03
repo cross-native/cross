@@ -1020,6 +1020,72 @@ std::vector<std::optional<std::uint32_t>> color_spill_homes(
     return spill_colors;
 }
 
+// A join's arms can all get one color before its loop-carried consumer
+// gets another. Recolor the already coalesced ranges together. Each move
+// removes a PHI copy without breaking an existing copy or destructive tie.
+static void coalesce_colored_phis(machine::Function& function, const RegisterFile& file,
+    const AllocationPolicy& policy, const AllocationProblem& problem,
+    std::vector<std::optional<RegisterCandidate>>& colors) {
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> moves;
+    for (const auto& block : function.blocks) {
+        for (const auto& phi : block.instructions) {
+            if (!policy.is_phi(phi)) continue;
+            const auto dst = phi.defs.front();
+            for (auto src : phi.uses) if (virtual_reg(dst) && virtual_reg(src) &&
+                colors[dst.id] && colors[src.id] && colors[dst.id] != colors[src.id])
+                moves.emplace_back(dst.id, src.id);
+        }
+    }
+    if (moves.empty()) return;
+    std::vector<std::uint32_t> group(colors.size());
+    std::vector<std::vector<std::uint32_t>> members(colors.size());
+    for (std::uint32_t id = 0; id < group.size(); ++id) {
+        group[id] = id;
+        if (colors[id]) members[id].push_back(id);
+    }
+    const auto join = [&](std::uint32_t a, std::uint32_t b) {
+        a = group[a];
+        b = group[b];
+        if (a == b) return;
+        if (members[a].size() < members[b].size()) std::swap(a, b);
+        for (auto id : members[b]) {
+            group[id] = a;
+            members[a].push_back(id);
+        }
+        members[b].clear();
+    };
+    for (std::uint32_t id = 0; id < colors.size(); ++id) {
+        if (!colors[id]) continue;
+        const auto& value = problem.values[id];
+        for (auto ties : {&value.affinities, &value.destructive})
+            for (auto other : *ties) if (colors[other] == colors[id]) join(id, other);
+    }
+    const auto recolor = [&](std::uint32_t from, std::uint32_t to) {
+        const auto old = *colors[from], color = *colors[to];
+        if (old.count != 1 || color.count != 1) return false;
+        const auto& web = members[group[from]];
+        for (auto id : web) {
+            const auto& value = problem.values[id];
+            if (std::ranges::find(value.endpoints, old.first) != value.endpoints.end() ||
+                endpoint_rank(value, old.first) > endpoint_rank(value, color.first) ||
+                std::ranges::find(value.candidates, color) == value.candidates.end() ||
+                file.intersects(value.forbidden, color) ||
+                problem.needs_call_split(id, color, function.virtual_registers[id].bits) ||
+                std::ranges::any_of(value.neighbors, [&](auto other) {
+                    return colors[other] && file.overlaps(color, *colors[other]);
+                })) return false;
+        }
+        for (auto id : web) {
+            colors[id] = color;
+            function.virtual_register_assignments[id] = machine::PhysicalRegisterId{color.first};
+        }
+        return true;
+    };
+    for (const auto& [dst, src] : moves) {
+        if (colors[src] == colors[dst] || recolor(src, dst) || recolor(dst, src)) join(src, dst);
+    }
+}
+
 std::size_t color_registers(machine::Function& function, const RegisterFile& file,
     const CallPreservation& own, const AllocationPolicy& policy, const AllocationProblem& problem) {
     if (policy.priority == AllocationPriority::Degree) {
@@ -1189,6 +1255,8 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
         }
     }
 
+    if (policy.coalesce_colored_phis)
+        coalesce_colored_phis(function, file, policy, problem, assigned);
     std::size_t uncolored = 0;
     for (auto id : order) if (!assigned[id]) ++uncolored;
     (void)mark_call_splits(function, problem, order);

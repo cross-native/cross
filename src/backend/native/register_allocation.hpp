@@ -47,6 +47,7 @@ struct AllocationPolicy {
     bool enabled{true};
     InstructionPredicate is_phi;
     bool copy_affinities{true};
+    bool coalesce_colored_phis{};
     // Retain simultaneous values even when their only storage is a stack home.
     bool stack_home_interference{};
     // Track fixed operands of selected, block-local transport sequences.

@@ -5,6 +5,7 @@
 #include "backend/native/machine_liveness.hpp"
 #include "backend/native/machine_pass.hpp"
 #include "backend/native/machine_transform.hpp"
+#include "common/control_flow.hpp"
 #include "common/options.hpp"
 #include "target/subtarget.hpp"
 #include "target/aarch64/final_words.hpp"
@@ -1348,6 +1349,41 @@ bool index_updates(machine::Function& function) {
     const Units units(function, true);
     std::unordered_map<unsigned, machine::Block*> by_id;
     for (auto& block : function.blocks) by_id.emplace(block.id.value, &block);
+    std::optional<Dominance> dominance;
+    // A writeback before a fork can replace the update at its join when
+    // all intervening paths leave the register untouched and reconverge.
+    const auto fork_before = [&](const machine::Block& join, unsigned base) -> machine::Block* {
+        if (join.predecessors.size() < 2 || !function.labels.empty() || join.id == function.entry) return nullptr;
+        if (!dominance) {
+            for (unsigned i = 0; i < function.blocks.size(); ++i)
+                if (function.blocks[i].id.value != i) return nullptr;
+            dominance.emplace(function.blocks.size(), function.entry.value,
+                [&](unsigned i) -> const auto& { return function.blocks[i].successors; },
+                [&](unsigned i) -> const auto& { return function.blocks[i].predecessors; });
+        }
+        const auto root = dominance->immediate_dominator(join.id.value);
+        if (!root) return nullptr;
+        auto& fork = function.blocks[*root];
+        if (fork.successors.size() < 2 || !fork.edge_programs.empty()) return nullptr;
+        std::vector<machine::BlockId> pending = join.predecessors;
+        std::unordered_set<unsigned> region;
+        while (!pending.empty()) {
+            const auto id = pending.back();
+            pending.pop_back();
+            if (id == fork.id || !region.insert(id.value).second) continue;
+            if (id == join.id || !dominance->dominates(*root, id.value)) return nullptr;
+            const auto& arm = function.blocks[id.value];
+            if (!arm.edge_programs.empty() || std::ranges::any_of(arm.instructions, [&](const Instruction& i) {
+                return i.kind == machine::InstructionKind::Call || touches(units, i, base);
+            })) return nullptr;
+            pending.insert(pending.end(), arm.predecessors.begin(), arm.predecessors.end());
+        }
+        const auto stays = [&](machine::BlockId id) { return id == join.id || region.contains(id.value); };
+        if (!std::ranges::all_of(fork.successors, stays)) return nullptr;
+        for (auto id : region)
+            if (!std::ranges::all_of(function.blocks[id].successors, stays)) return nullptr;
+        return &fork;
+    };
     bool changed = false;
     for (auto& block : function.blocks) {
         // Continue a backward search across an unconditional, single-entry
@@ -1463,8 +1499,10 @@ bool index_updates(machine::Function& function) {
                 }
                 return true;
             };
-            if (search_back(code, index) && previous)
-                search_back(previous->instructions, previous->instructions.size());
+            if (search_back(code, index)) {
+                auto* start = previous ? previous : fork_before(block, static_cast<unsigned>(*base));
+                if (start) search_back(start->instructions, start->instructions.size());
+            }
             if (found) {
                 for (const auto& [access, form, offset] : rebased) {
                     set_base(*access, form, add.defs.front());

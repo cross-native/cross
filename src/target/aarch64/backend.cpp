@@ -525,6 +525,7 @@ private:
             native::AllocationPolicy policy;
             policy.enabled = options.register_allocation || entity.naked;
             policy.track_fixed_operands = entity.naked;
+            policy.coalesce_colored_phis = options.register_allocation;
             policy.is_phi = [](const machine::Instruction& instruction) { return instruction.opcode == Opcode::Phi; };
             // Seed a packed loop's copy webs from its ABI registers. Without
             // reserving the web, a hot backedge can acquire its default color
