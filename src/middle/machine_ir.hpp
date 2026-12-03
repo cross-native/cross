@@ -298,6 +298,8 @@ struct FrameUnwindRecord {
     FrameUnwindKind kind;
     unsigned reg{}; // DWARF register number for both formats
     std::int64_t offset{};
+    // With Cfa, load the anchor from this base and displacement.
+    std::optional<std::pair<unsigned, std::int64_t>> anchor_home{};
 };
 
 struct FrameEffect {
@@ -595,6 +597,7 @@ struct FrameInfo {
     // Stable pre-realignment CFA anchor. A target may save/reserve it even
     // when the function's ABI does not preserve that register.
     std::optional<PhysicalRegisterId> cfa_anchor_register;
+    bool calls_clobber_cfa_anchor{};
     std::optional<FrameProgram> program;
     // Shrink-wrapped frames run the prologue on entry to this block instead
     // of at function entry; only exits reachable from it run the epilogue.

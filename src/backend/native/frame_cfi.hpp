@@ -15,15 +15,17 @@
 namespace cross::native {
 
 // The call-frame rule that .cfi directives describe at one point of a
-// function: the CFA as a register plus an offset, the CFA's distance from
-// the stack pointer and from a frame register, and the CFA-relative homes of
-// saved registers. Registers are DWARF numbers.
+// function: the CFA as an anchor plus an offset, the CFA's distance from the
+// stack pointer and from a frame register, and the CFA-relative homes of
+// saved registers. The anchor can be in its register or a fixed stack slot.
+// Registers are DWARF numbers.
 struct CfiState {
     unsigned cfa_register{};
     std::int64_t cfa_offset{};
     std::int64_t stack_offset{};
     std::optional<std::pair<unsigned, std::int64_t>> frame_register;
     std::vector<std::pair<unsigned, std::int64_t>> saves;
+    std::optional<std::pair<unsigned, std::int64_t>> anchor_home{};
 };
 
 // Describes frame programs, whose instructions carry typed frame effects,

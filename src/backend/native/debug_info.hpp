@@ -27,6 +27,10 @@ inline bool returns_parameter_cell(const hir::Function& function, std::size_t in
     return index < function.dynamic_outputs.size() && !function.dynamic_outputs[index].empty();
 }
 
+// DWARF expression for a CFA at *(register + displacement) + offset.
+std::vector<std::uint8_t> indirect_cfa_expression(unsigned reg, std::int64_t displacement,
+                                                  std::int64_t offset);
+
 // Where a variable's value is at a point of the code.
 struct DebugLocation {
     enum class Kind : std::uint8_t { None, Register, Memory, Constant, Composite, EntryRegister, LocalSlot };

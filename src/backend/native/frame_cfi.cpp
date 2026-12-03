@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backend/native/frame_cfi.hpp"
+#include "backend/native/debug_info.hpp"
 
 #include <algorithm>
 
@@ -34,7 +35,10 @@ CfiState FrameCfi::after(CfiState state,
         } else {
             state.frame_register = std::pair{destination, distance(base)};
         }
-        if (state.cfa_register == base) state.cfa_register = destination;
+        if (state.cfa_register == base) {
+            state.cfa_register = destination;
+            state.anchor_home.reset();
+        }
         break;
     }
     case machine::FrameOperation::Save:
@@ -67,9 +71,10 @@ namespace {
 template <typename Emit>
 void describe_changes(const CfiState& current, const CfiState& target, Emit emit) {
     using enum machine::FrameUnwindKind;
-    if (target.cfa_register != current.cfa_register &&
-        target.cfa_offset != current.cfa_offset) {
-        emit({Cfa, target.cfa_register, target.cfa_offset});
+    if (target.anchor_home != current.anchor_home ||
+        ((target.anchor_home || target.cfa_register != current.cfa_register) &&
+         target.cfa_offset != current.cfa_offset)) {
+        emit({Cfa, target.cfa_register, target.cfa_offset, target.anchor_home});
     } else if (target.cfa_register != current.cfa_register) {
         emit({CfaRegister, target.cfa_register});
     } else if (target.cfa_offset != current.cfa_offset) {
@@ -105,7 +110,16 @@ void FrameCfi::emit(std::ostream& output,
     using enum machine::FrameUnwindKind;
     switch (record.kind) {
     case Cfa:
-        output << ".cfi_def_cfa " << spelling_(record.reg) << ", " << record.offset << '\n';
+        if (record.anchor_home) {
+            const auto [reg, displacement] = *record.anchor_home;
+            const auto bytes = indirect_cfa_expression(reg, displacement, record.offset);
+            // DW_CFA_def_cfa_expression followed by a small expression block.
+            output << ".cfi_escape 15, " << bytes.size();
+            for (auto byte : bytes) output << ", " << static_cast<unsigned>(byte);
+            output << '\n';
+        } else {
+            output << ".cfi_def_cfa " << spelling_(record.reg) << ", " << record.offset << '\n';
+        }
         break;
     case CfaRegister:
         output << ".cfi_def_cfa_register " << spelling_(record.reg) << '\n';
@@ -148,6 +162,7 @@ void FrameCfi::apply(CfiState& state, const machine::FrameUnwindRecord& record) 
     case Cfa:
         state.cfa_register = record.reg;
         state.cfa_offset = record.offset;
+        state.anchor_home = record.anchor_home;
         break;
     case CfaRegister:
         state.cfa_register = record.reg;

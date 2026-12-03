@@ -16631,10 +16631,8 @@ private:
         }
         // An unwind can cross a call before the caller reloads its anchor.
         // Both the argument copies and the callee must leave it available.
-        const bool unwind = options_.unwind_tables || options_.asynchronous_unwind_tables ||
-            (options_.debug_info && options_.debug_info->frames);
+        const bool unwind = options_.unwind_tables || options_.asynchronous_unwind_tables;
         const auto survives_calls = [&](const RegisterView& view) {
-            if (!unwind) return true;
             for (const auto& block : current_.blocks) {
                 for (const auto& inst : block.instructions) {
                     if (inst.kind != machine::InstructionKind::Call) continue;
@@ -16650,11 +16648,12 @@ private:
         };
         for (const auto candidate : {"r15", "r14", "r13", "r12", "rbx", "rdi", "rsi"}) {
             const auto* view = find_register_view(candidate);
-            if (view && !unavailable.contains(view->storage_id) && survives_calls(*view)) {
-                current_.frame.cfa_anchor_register =
-                    machine::PhysicalRegisterId{view->storage_id};
-                return;
-            }
+            if (!view || unavailable.contains(view->storage_id)) continue;
+            const bool preserved = survives_calls(*view);
+            if (!preserved && unwind) continue;
+            current_.frame.cfa_anchor_register = machine::PhysicalRegisterId{view->storage_id};
+            current_.frame.calls_clobber_cfa_anchor = !preserved;
+            return;
         }
         diagnostics_.error(
             current_.location,
@@ -23427,8 +23426,17 @@ private:
                 return;
             }
             place(frame_copy(sp, fp, function.location), false);
-            place(frame_form(Opcode::SimdMovq, function.location,
-                {register_operand(anchor), local_address(program, *slot)}, {}, false, true));
+            const auto address = local_address(program, *slot);
+            auto& save = place(frame_form(Opcode::SimdMovq, function.location,
+                {register_operand(anchor), address}, {}, false, true));
+            if (cfi && frame.calls_clobber_cfa_anchor) {
+                // Calls can reuse the anchor before the caller reloads it.
+                // The fixed slot remains reachable through the aligned RBP.
+                auto after = cfi_state;
+                after.anchor_home = std::pair{frame_dwarf_reg(address.base), address.offset};
+                save.frame_unwind = unwind.changes(cfi_state, after);
+                cfi_state = std::move(after);
+            }
         }
         // The SEH frame offset is measured from the final fixed RSP.
         // For a larger fixed allocation, the unwind codes can use RSP alone.

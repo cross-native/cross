@@ -303,7 +303,10 @@ private:
                 "seh-end-prologue",
             };
             out_ << " unwind(" << names[static_cast<unsigned>(record.kind)]
-                 << ' ' << record.reg << ' ' << record.offset << ')';
+                 << ' ' << record.reg << ' ' << record.offset;
+            if (record.anchor_home)
+                out_ << " anchor-home(" << record.anchor_home->first << ' ' << record.anchor_home->second << ')';
+            out_ << ')';
         }
     }
 

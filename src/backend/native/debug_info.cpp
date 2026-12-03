@@ -822,6 +822,18 @@ void DebugInfo::prepare_scopes(hir::FunctionId function) {
     }
 }
 
+std::vector<std::uint8_t> indirect_cfa_expression(unsigned reg, std::int64_t displacement,
+                                                  std::int64_t offset) {
+    std::vector<std::uint8_t> bytes{dw::op_bregx};
+    append_uleb(bytes, reg);
+    append_sleb(bytes, displacement);
+    bytes.push_back(dw::op_deref);
+    bytes.push_back(dw::op_consts);
+    append_sleb(bytes, offset);
+    bytes.push_back(dw::op_plus);
+    return bytes;
+}
+
 void DebugInfo::begin_function(hir::FunctionId function, std::span<const mir::DebugFragment> fragments) {
     last_row_.reset();
     prologue_end_ = false;
