@@ -73,8 +73,9 @@ adduh.qb $2,$3,$4
 dpaq_s.w.ph $ac1,$3,$4
 extr.w $2,$ac1,5
 lwx $2,$3($4)
+insv $2,$3
 """,
-        (0x7C031252, 0x7C641018, 0x7C640930, 0x7CA20838, 0x7C83100A),
+        (0x7C031252, 0x7C641018, 0x7C640930, 0x7CA20838, 0x7C83100A, 0x7C62000C),
     ),
     ("34kc", "o32", ("-mmt",)): (
         """dmt $2
@@ -123,11 +124,19 @@ msachiu $2,$3,$4
 """,
         (0x00641158, 0x006413D9),
     ),
+    ("gs464e", "n64", ("-mdspr2",)): (
+        """dpau.h.obl $ac1,$3,$4
+dpaq_sa.l.pw $ac1,$3,$4
+""",
+        (0x7C6408F4, 0x7C640B34),
+    ),
     ("loongson2f", "n64", ()): (
         """mult.g $2,$3,$4
 dmodu.g $2,$3,$4
+madd.s $f2,$f4,$f6
+nmsub.d $f2,$f4,$f6
 """,
-        (0x70641010, 0x7064101F),
+        (0x70641010, 0x7064101F, 0x72062098, 0x7226209B),
     ),
 }
 
@@ -155,6 +164,12 @@ for (cpu, abi, optional), (program, expected) in cases.items():
             assert text_words(oracle)[:len(expected)] == expected, label
 
 micro_cases = (
+    ("interaptiv-mr2", "-mdspr2",
+     "absq_s.ph $2,$3\nadduh.qb $2,$3,$4\ndpaq_s.w.ph $ac1,$3,$4\ninsv $2,$3\n"
+     "rddsp $2\nlbux $2,$3($4)\nbposge32 target\nnop32\ntarget: .insn\nnop32\n",
+     (0x0043113C, 0x0083114D, 0x008342BC, 0x0043413C,
+      0x004FC67C, 0x00641225, 0x4360FFFE, 0, 0)),
+
     ("interaptiv", "-mmt", "dmt $2\nfork $2,$3,$4\nmftr $2,$3,1,0,0\nyield $2,$3\n",
      (0x0040057C, 0x00831027, 0x0062040E, 0x006209BC)),
     ("m14k", "-mmcu", "aclr 7,-2048($4)\naset 1,2047($3)\niret\n",
@@ -173,7 +188,7 @@ for cpu, option, program, expected in micro_cases:
                 option, source, "-o", oracle)
             assert text_words(oracle, micro=True)[:len(expected)] == expected, (cpu, little)
     run(assembler, *flags("24kc", "o32"), source, "-o", out / "micro-reject.o",
-        reject=r"dmt|aclr")
+        reject=r"dmt|aclr|absq_s.ph")
 
 llvm_mc = shutil.which("llvm-mc")
 if llvm_mc:
@@ -200,6 +215,7 @@ for cpu, abi, spelling, diagnostic in (
     ("i6400", "n64", "crc32b $2,$3,$4", r"rt-input|crc32b"),
     ("r3000", "o32", "mult $2,$3,$4", r"mult"),
     ("vr4300", "n64", "macc $2,$3,$4", r"macc"),
+    ("loongson3a", "n64", "dpaq_sa.l.pw $ac1,$3,$4", r"dpaq_sa.l.pw"),
 ):
     source = out / "reject.s"
     source.write_text(".text\n.set noreorder\n" + spelling + "\n")
@@ -212,17 +228,21 @@ builtins = (
     ("34kc", "o32", "global u32 f(in u32 x) { u32 r; $::_yield(r, x); return r; }", "yield"),
     ("vr5400", "o32", "global i32 f(in i32 x, in i32 y) { i32 r; $::_macc(r, x, y); return r; }", "macc"),
     ("loongson2f", "n64", "global i64 f(in i64 x, in i64 y) { i64 r; $::_dmult_g(r, x, y); return r; }", "dmult.g"),
+    ("loongson2f", "n64", "global f32 f(in f32 a, in f32 b, in f32 c) { f32 r = c; $::_madd_s(r, a, b); return r; }", "madd.s"),
+    ("gs464e", "n64", "global void f(in u64 a, in u64 b) { $::_dpau_h_obl(1, a, b); }", "dpau.h.obl"),
     ("i6400", "n64", "global u32 f(in u32 x, in u32 y) { u32 r = x; $::_crc32b(r, y); return r; }", "crc32b"),
     ("r3900", "o32", "global i32 f(in i32 x, in i32 y) { i32 r; $::_mult(r, x, y); return r; }", "mult"),
 )
 for cpu, abi, code, mnemonic in builtins:
-    source = out / f"{cpu}-builtin.x"
+    source = out / f"{cpu}-{mnemonic}-builtin.x"
     source.write_text(code + "\n")
-    obj = out / f"{cpu}-builtin.o"
-    assembly = run(compiler, *flags(cpu, abi), "-O2", "-S", source, "-o", "-")
-    assert re.search(r"\s" + re.escape(mnemonic) + r"\s", assembly), assembly
-    run(compiler, *flags(cpu, abi), "-O2", "-c", source, "-o", obj)
-    assert any(text_words(obj))
+    for little in (False, True):
+        obj = out / f"{cpu}-{mnemonic}-builtin-{little}.o"
+        options = flags(cpu, abi, little)
+        assembly = run(compiler, *options, "-O2", "-S", source, "-o", "-")
+        assert re.search(r"\s" + re.escape(mnemonic) + r"\s", assembly), assembly
+        run(compiler, *options, "-O2", "-c", source, "-o", obj)
+        assert any(text_words(obj))
 
 source = out / "builtin-reject.x"
 source.write_text("global u32 f(in u64 x) { u32 r; $::_dpop(r, x); return r; }\n")

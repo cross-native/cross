@@ -371,6 +371,7 @@ public:
             {"move_source", Register::MoveSource}, {"nonzero", Register::Nonzero},
             {"cp0", Register::Cp0}, {"cp1", Register::Cp1}, {"cp2", Register::Cp2},
             {"fcc", Register::Fcc}, {"tied_gpr", Register::TiedGpr},
+            {"dspacc", Register::DspAccumulator},
         };
         constexpr std::pair<std::string_view, Field> fields[] = {
             {"u", Field::Unsigned}, {"s", Field::Signed}, {"shift", Field::WordShift},
@@ -389,6 +390,7 @@ public:
             switch (reg) {
             case Register::Compact: case Register::Store: case Register::MoveSource:
             case Register::PairFirst: case Register::Fcc: return 3U;
+            case Register::DspAccumulator: return 2U;
             case Register::None: case Register::Zero: case Register::Stack: case Register::Global:
             case Register::Return: case Register::Pc: case Register::PairSecond:
             case Register::TiedGpr: return 0U;

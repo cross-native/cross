@@ -434,11 +434,11 @@ Architecture with_level(const SubtargetTable& table, const Architecture& archite
     if (!extensions) {
         constexpr auto cpu_extensions = bit(Feature::Allegrex) |
             bit(Feature::Octeon) | bit(Feature::OcteonPlus) | bit(Feature::Octeon2) |
-            bit(Feature::Dsp) | bit(Feature::DspR2) | bit(Feature::Mt) |
+            bit(Feature::Dsp) | bit(Feature::DspR2) | bit(Feature::Dsp64) | bit(Feature::Mt) |
             bit(Feature::Mcu) | bit(Feature::Crc) | bit(Feature::Ginv) |
             bit(Feature::GprMult) | bit(Feature::R5900Mult) |
             bit(Feature::Vr41Macc) | bit(Feature::Vr4181Madd) |
-            bit(Feature::Vr54Macc) | bit(Feature::LoongsonInt);
+            bit(Feature::Vr54Macc) | bit(Feature::LoongsonInt) | bit(Feature::LoongsonFma);
         features &= ~cpu_extensions;
     }
     return architecture_from(features | with_prerequisites(table, feature_bit(table, level)));
@@ -3229,6 +3229,11 @@ void MipsTarget::compressed_instruction(Assembler& as, Statement& statement,
     const auto parse_register = [&](Cursor& cursor) -> std::optional<unsigned> {
         if (const auto cc = condition_code(cursor, "$fcc")) return 96U + *cc;
         if (const auto cc = condition_code(cursor, "$cc")) return 96U + *cc;
+        if (const auto accumulator = condition_code(cursor, "$ac")) {
+            if (*accumulator < 4) return 104U + *accumulator;
+            as.error(cursor.location(), "expected an accumulator $ac0-$ac3");
+            return {};
+        }
         auto probe = cursor;
         if (probe.consume("$f") && probe.peek() >= '0' && probe.peek() <= '9') {
             const auto number = fpr(as, cursor);
@@ -3313,7 +3318,10 @@ void MipsTarget::compressed_instruction(Assembler& as, Statement& statement,
                 return number & 31U;
             break;
         case Register::Fcc:
-            if (!model_.soft_float && number >= 96) return number - 96;
+            if (!model_.soft_float && number >= 96 && number < 104) return number - 96;
+            break;
+        case Register::DspAccumulator:
+            if (number >= 104 && number < 108) return number - 104;
             break;
         case Register::Store:
             if (number == 0 || number == 17) return number & 1U;

@@ -12,6 +12,7 @@ namespace cross::mips::compressed {
 enum class Register : std::uint8_t {
     None, Gpr, Fpr, Zero, Compact, Store, Stack, Global, Return, Pc, Split,
     PairFirst, MoveSource, Nonzero, PairSecond, Fpr64, Cp0, Cp1, Cp2, Fcc, TiedGpr,
+    DspAccumulator,
 };
 
 enum class Field : std::uint8_t {

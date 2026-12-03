@@ -467,6 +467,7 @@ const SubtargetTable subtargets{
         {"octeon2", false, false, {"octeon-plus"}, {}},
         {"dsp", false, false, {"mips2"}, {}},
         {"dspr2", false, false, {"dsp"}, {}},
+        {"dsp64", false, false, {"dspr2", "mips64r2"}, {}},
         {"mt", false, false, {"mips32r2"}, {}},
         {"mcu", false, false, {"mips32r2"}, {}},
         {"crc", false, false, {"mips64r6"}, {}},
@@ -477,6 +478,7 @@ const SubtargetTable subtargets{
         {"vr4181-madd", false, false, {"mips3"}, {}},
         {"vr54-macc", false, false, {"mips4"}, {}},
         {"loongson-int", false, false, {"mips3"}, {}},
+        {"loongson-fma", false, false, {"mips3", "hard-float"}, {}},
     },
 };
 

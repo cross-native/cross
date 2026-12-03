@@ -447,7 +447,9 @@ Native MIPS by-value record interfaces support records through 8,191 bytes.
 The selected CPU controls which scalar extension forms the assembler and
 machine instruction built-ins accept. These include MIPS DSP and DSP
 Revision 2, MT, MCU, CRC and GINV, Octeon operations, Loongson 2E/2F
-integer multiply and divide, and vendor multiply and accumulate forms.
+integer multiply and divide, Loongson 2F fused floating-point arithmetic,
+and vendor multiply and accumulate forms. The assembler also accepts the
+microMIPS32 forms of DSP, MT, and MCU.
 For example, `-march=octeon2` enables `$::_dpop` and `-march=74kf`
 enables `$::_adduh_qb`.
 
@@ -614,10 +616,9 @@ R4650 has a single-precision FPU, and the VR4100 series has no LL/SC. The
 doubleword multiply or divide. The compiler expands doubleword arithmetic
 that needs those instructions into inline word operations. The entry has no
 FPU: the R5900's single-precision FPU, which has no infinities, NaNs, or
-denormals and rounds toward zero, is not modeled. Extensions that
-`--print-options=target` does not list, such as DSP, MT, MIPS-3D, MSA,
-SmartMIPS, and the Octeon and Loongson instructions, are not modeled, and
-Release 3 and 5 CPUs produce Release 2 code and objects.
+denormals and rounds toward zero, is not modeled. MIPS-3D, MSA, MDMX,
+paired single, and SmartMIPS are not modeled. Release 3 and 5 CPUs
+produce Release 2 code and objects.
 
 CPUs whose errata compiled code can avoid, and their other spellings,
 enable the workarounds, as GCC does for an explicit `-march` (and, for the

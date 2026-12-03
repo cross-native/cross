@@ -16400,3 +16400,2015 @@ instruction "micromips/aset" {
     encoding = "001000 00 bit:3 address.base:5 0011 address.offset:12";
 }
 
+# MIPS DSP Module for microMIPS32 Architecture, Revision 3.01, chapter 6.
+
+instruction "micromips/dsp/absq_s.ph" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 0001000100 111100";
+    features = ["dsp"];
+    reads = ["rs"];
+    writes = ["rt", "dspcontrol"];
+    mnemonic = "absq_s.ph";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/absq_s.qb" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 0000000100 111100";
+    features = ["dspr2"];
+    reads = ["rs"];
+    writes = ["rt", "dspcontrol"];
+    mnemonic = "absq_s.qb";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/absq_s.w" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 0010000100 111100";
+    features = ["dsp"];
+    reads = ["rs"];
+    writes = ["rt", "dspcontrol"];
+    mnemonic = "absq_s.w";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/addq.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 00000001101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    mnemonic = "addq.ph";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/addq_s.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 10000001101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    mnemonic = "addq_s.ph";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/addq_s.w" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 1100000101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    mnemonic = "addq_s.w";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/addqh.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 00001001101";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+    mnemonic = "addqh.ph";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/addqh_r.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 10001001101";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+    mnemonic = "addqh_r.ph";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/addqh.w" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 00010001101";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+    mnemonic = "addqh.w";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/addqh_r.w" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 10010001101";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+    mnemonic = "addqh_r.w";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/addsc" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 1110000101";
+    features = ["dsp"];
+    reads = ["rs", "rt", "dspcontrol"];
+    writes = ["rd", "dspcontrol"];
+    mnemonic = "addsc";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/addu.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 00100001101";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+    mnemonic = "addu.ph";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/addu_s.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 10100001101";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+    mnemonic = "addu_s.ph";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/addu.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 00011001101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    mnemonic = "addu.qb";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/addu_s.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 10011001101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    mnemonic = "addu_s.qb";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/addwc" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 1111000101";
+    features = ["dsp"];
+    reads = ["rs", "rt", "dspcontrol"];
+    writes = ["rd", "dspcontrol"];
+    mnemonic = "addwc";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/adduh.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 00101001101";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+    mnemonic = "adduh.qb";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/adduh_r.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 10101001101";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+    mnemonic = "adduh_r.qb";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/append" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr", "sa:u5"];
+    encoding = "000000 rt:5 rs:5 sa:5 0 1000010101";
+    features = ["dspr2"];
+    reads = ["rt", "rs"];
+    writes = ["rt"];
+    mnemonic = "append";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/balign" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr", "bp:u2"];
+    encoding = "000000 rt:5 rs:5 bp:2 00100010 111100";
+    features = ["dspr2"];
+    reads = ["rt", "rs"];
+    writes = ["rt"];
+    mnemonic = "balign";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/bitrev" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 0011000100 111100";
+    features = ["dsp"];
+    reads = ["rs"];
+    writes = ["rt"];
+    mnemonic = "bitrev";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/bposge32" {
+    architecture = "mips";
+    operands = ["offset:branch16x2"];
+    encoding = "010000 11011 00000 offset:16";
+    features = ["dsp"];
+    reads = ["dspcontrol"];
+    mnemonic = "bposge32";
+    isa_mode = "micromips";
+    control = "branch";
+    delay_slot_size = "either";
+}
+
+instruction "micromips/dsp/cmp.eq.ph" {
+    architecture = "mips";
+    operands = ["rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 000000 0000000101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["dspcontrol"];
+    mnemonic = "cmp.eq.ph";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/cmp.lt.ph" {
+    architecture = "mips";
+    operands = ["rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 000000 0001000101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["dspcontrol"];
+    mnemonic = "cmp.lt.ph";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/cmp.le.ph" {
+    architecture = "mips";
+    operands = ["rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 000000 0010000101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["dspcontrol"];
+    mnemonic = "cmp.le.ph";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/cmpgdu.eq.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 0110000101";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    mnemonic = "cmpgdu.eq.qb";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/cmpgdu.lt.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 0111000101";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    mnemonic = "cmpgdu.lt.qb";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/cmpgdu.le.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 1000000101";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    mnemonic = "cmpgdu.le.qb";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/cmpgu.eq.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 0011000101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+    mnemonic = "cmpgu.eq.qb";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/cmpgu.lt.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 0100000101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+    mnemonic = "cmpgu.lt.qb";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/cmpgu.le.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 0101000101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+    mnemonic = "cmpgu.le.qb";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/cmpu.eq.qb" {
+    architecture = "mips";
+    operands = ["rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 00000 0 1001000101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["dspcontrol"];
+    mnemonic = "cmpu.eq.qb";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/cmpu.lt.qb" {
+    architecture = "mips";
+    operands = ["rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 00000 0 1010000101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["dspcontrol"];
+    mnemonic = "cmpu.lt.qb";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/cmpu.le.qb" {
+    architecture = "mips";
+    operands = ["rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 00000 0 1011000101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["dspcontrol"];
+    mnemonic = "cmpu.le.qb";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/dpa.w.ph" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 00000010 111100";
+    features = ["dspr2"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "dpa.w.ph";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/dpaq_s.w.ph" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 00001010 111100";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo", "dspcontrol"];
+    mnemonic = "dpaq_s.w.ph";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/dpaq_sa.l.w" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 01001010 111100";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo", "dspcontrol"];
+    mnemonic = "dpaq_sa.l.w";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/dpaqx_s.w.ph" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 10001010 111100";
+    features = ["dspr2"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo", "dspcontrol"];
+    mnemonic = "dpaqx_s.w.ph";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/dpaqx_sa.w.ph" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 11001010 111100";
+    features = ["dspr2"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo", "dspcontrol"];
+    mnemonic = "dpaqx_sa.w.ph";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/dpau.h.qbl" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 10000010 111100";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "dpau.h.qbl";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/dpau.h.qbr" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 11000010 111100";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "dpau.h.qbr";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/dpax.w.ph" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 01000010 111100";
+    features = ["dspr2"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "dpax.w.ph";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/dps.w.ph" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 00010010 111100";
+    features = ["dspr2"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "dps.w.ph";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/dpsq_s.w.ph" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 00011010 111100";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "dpsq_s.w.ph";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/dpsq_sa.l.w" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 01011010 111100";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo", "dspcontrol"];
+    mnemonic = "dpsq_sa.l.w";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/dpsqx_s.w.ph" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 10011010 111100";
+    features = ["dspr2"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo", "dspcontrol"];
+    mnemonic = "dpsqx_s.w.ph";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/dpsqx_sa.w.ph" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 11011010 111100";
+    features = ["dspr2"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo", "dspcontrol"];
+    mnemonic = "dpsqx_sa.w.ph";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/dpsu.h.qbl" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 10010010 111100";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "dpsu.h.qbl";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/dpsu.h.qbr" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 11010010 111100";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "dpsu.h.qbr";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/dpsx.w.ph" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 01010010 111100";
+    features = ["dspr2"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "dpsx.w.ph";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/extp" {
+    architecture = "mips";
+    operands = ["rt:gpr", "ac:dspacc", "size:u5"];
+    encoding = "000000 rt:5 size:5 ac:2 10011001 111100";
+    features = ["dsp"];
+    reads = ["hi", "lo", "dspcontrol"];
+    writes = ["rt", "hi", "lo", "dspcontrol"];
+    mnemonic = "extp";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/extpdp" {
+    architecture = "mips";
+    operands = ["rt:gpr", "ac:dspacc", "size:u5"];
+    encoding = "000000 rt:5 size:5 ac:2 11011001 111100";
+    features = ["dsp"];
+    reads = ["hi", "lo", "dspcontrol"];
+    writes = ["rt", "hi", "lo", "dspcontrol"];
+    mnemonic = "extpdp";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/extpdpv" {
+    architecture = "mips";
+    operands = ["rt:gpr", "ac:dspacc", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 11100010 111100";
+    features = ["dsp"];
+    reads = ["rs", "hi", "lo", "dspcontrol"];
+    writes = ["rt", "hi", "lo", "dspcontrol"];
+    mnemonic = "extpdpv";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/extpv" {
+    architecture = "mips";
+    operands = ["rt:gpr", "ac:dspacc", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 10100010 111100";
+    features = ["dsp"];
+    reads = ["rs", "hi", "lo", "dspcontrol"];
+    writes = ["rt", "hi", "lo", "dspcontrol"];
+    mnemonic = "extpv";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/extr.w" {
+    architecture = "mips";
+    operands = ["rt:gpr", "ac:dspacc", "shift:u5"];
+    encoding = "000000 rt:5 shift:5 ac:2 00111001 111100";
+    features = ["dsp"];
+    reads = ["hi", "lo"];
+    writes = ["rt", "hi", "lo", "dspcontrol"];
+    mnemonic = "extr.w";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/extr_r.w" {
+    architecture = "mips";
+    operands = ["rt:gpr", "ac:dspacc", "shift:u5"];
+    encoding = "000000 rt:5 shift:5 ac:2 01111001 111100";
+    features = ["dsp"];
+    reads = ["hi", "lo"];
+    writes = ["rt", "hi", "lo", "dspcontrol"];
+    mnemonic = "extr_r.w";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/extr_rs.w" {
+    architecture = "mips";
+    operands = ["rt:gpr", "ac:dspacc", "shift:u5"];
+    encoding = "000000 rt:5 shift:5 ac:2 10111001 111100";
+    features = ["dsp"];
+    reads = ["hi", "lo"];
+    writes = ["rt", "hi", "lo", "dspcontrol"];
+    mnemonic = "extr_rs.w";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/extr_s.h" {
+    architecture = "mips";
+    operands = ["rt:gpr", "ac:dspacc", "shift:u5"];
+    encoding = "000000 rt:5 shift:5 ac:2 11111001 111100";
+    features = ["dsp"];
+    reads = ["hi", "lo"];
+    writes = ["rt", "hi", "lo", "dspcontrol"];
+    mnemonic = "extr_s.h";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/extrv.w" {
+    architecture = "mips";
+    operands = ["rt:gpr", "ac:dspacc", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 00111010 111100";
+    features = ["dsp"];
+    reads = ["rs", "hi", "lo"];
+    writes = ["rt", "hi", "lo", "dspcontrol"];
+    mnemonic = "extrv.w";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/extrv_r.w" {
+    architecture = "mips";
+    operands = ["rt:gpr", "ac:dspacc", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 01111010 111100";
+    features = ["dsp"];
+    reads = ["rs", "hi", "lo"];
+    writes = ["rt", "hi", "lo", "dspcontrol"];
+    mnemonic = "extrv_r.w";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/extrv_rs.w" {
+    architecture = "mips";
+    operands = ["rt:gpr", "ac:dspacc", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 10111010 111100";
+    features = ["dsp"];
+    reads = ["rs", "hi", "lo"];
+    writes = ["rt", "hi", "lo", "dspcontrol"];
+    mnemonic = "extrv_rs.w";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/extrv_s.h" {
+    architecture = "mips";
+    operands = ["rt:gpr", "ac:dspacc", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 11111010 111100";
+    features = ["dsp"];
+    reads = ["rs", "hi", "lo"];
+    writes = ["rt", "hi", "lo", "dspcontrol"];
+    mnemonic = "extrv_s.h";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/lbux" {
+    architecture = "mips";
+    operands = ["rd:gpr", "address:mem(gpr,index5)"];
+    encoding = "000000 address.offset:5 address.base:5 rd:5 0 1000100101";
+    features = ["dsp"];
+    reads = ["memory"];
+    writes = ["rd"];
+    mnemonic = "lbux";
+    isa_mode = "micromips";
+    hazards = ["load"];
+}
+
+instruction "micromips/dsp/lhx" {
+    architecture = "mips";
+    operands = ["rd:gpr", "address:mem(gpr,index5)"];
+    encoding = "000000 address.offset:5 address.base:5 rd:5 0 0101100101";
+    features = ["dsp"];
+    reads = ["memory"];
+    writes = ["rd"];
+    mnemonic = "lhx";
+    isa_mode = "micromips";
+    hazards = ["load"];
+}
+
+instruction "micromips/dsp/lwx" {
+    architecture = "mips";
+    operands = ["rd:gpr", "address:mem(gpr,index5)"];
+    encoding = "000000 address.offset:5 address.base:5 rd:5 0 0110100101";
+    features = ["dsp"];
+    reads = ["memory"];
+    writes = ["rd"];
+    mnemonic = "lwx";
+    isa_mode = "micromips";
+    hazards = ["load"];
+}
+
+instruction "micromips/dsp/madd" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 00101010 111100";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "madd";
+    isa_mode = "micromips";
+    volatile = true;
+    excludes = ["mips32r6", "mips64r6"];
+}
+
+instruction "micromips/dsp/maddu" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 01101010 111100";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "maddu";
+    isa_mode = "micromips";
+    volatile = true;
+    excludes = ["mips32r6", "mips64r6"];
+}
+
+instruction "micromips/dsp/mfhi" {
+    architecture = "mips";
+    operands = ["rs:gpr", "ac:dspacc"];
+    encoding = "000000 00000 rs:5 ac:2 00000001 111100";
+    features = ["dsp"];
+    reads = ["hi", "lo"];
+    writes = ["rs"];
+    mnemonic = "mfhi";
+    isa_mode = "micromips";
+    volatile = true;
+    excludes = ["mips32r6", "mips64r6"];
+}
+
+instruction "micromips/dsp/mflo" {
+    architecture = "mips";
+    operands = ["rt:gpr", "ac:dspacc"];
+    encoding = "000000 00000 rt:5 ac:2 01000001 111100";
+    features = ["dsp"];
+    reads = ["hi", "lo"];
+    writes = ["rt"];
+    mnemonic = "mflo";
+    isa_mode = "micromips";
+    volatile = true;
+    excludes = ["mips32r6", "mips64r6"];
+}
+
+instruction "micromips/dsp/modsub" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 1010010101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+    mnemonic = "modsub";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/msub" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 10101010 111100";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "msub";
+    isa_mode = "micromips";
+    volatile = true;
+    excludes = ["mips32r6", "mips64r6"];
+}
+
+instruction "micromips/dsp/msubu" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 11101010 111100";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "msubu";
+    isa_mode = "micromips";
+    volatile = true;
+    excludes = ["mips32r6", "mips64r6"];
+}
+
+instruction "micromips/dsp/mthi" {
+    architecture = "mips";
+    operands = ["rs:gpr", "ac:dspacc"];
+    encoding = "000000 00000 rs:5 ac:2 10000001 111100";
+    features = ["dsp"];
+    reads = ["rs", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "mthi";
+    isa_mode = "micromips";
+    volatile = true;
+    excludes = ["mips32r6", "mips64r6"];
+}
+
+instruction "micromips/dsp/mthlip" {
+    architecture = "mips";
+    operands = ["rs:gpr", "ac:dspacc"];
+    encoding = "000000 00000 rs:5 ac:2 00001001 111100";
+    features = ["dsp"];
+    reads = ["rs", "hi", "lo", "dspcontrol"];
+    writes = ["hi", "lo", "dspcontrol"];
+    mnemonic = "mthlip";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/mtlo" {
+    architecture = "mips";
+    operands = ["rs:gpr", "ac:dspacc"];
+    encoding = "000000 00000 rs:5 ac:2 11000001 111100";
+    features = ["dsp"];
+    reads = ["rs", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "mtlo";
+    isa_mode = "micromips";
+    volatile = true;
+    excludes = ["mips32r6", "mips64r6"];
+}
+
+instruction "micromips/dsp/mul.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 00000101101";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+    mnemonic = "mul.ph";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/mul_s.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 10000101101";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+    mnemonic = "mul_s.ph";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/muleq_s.w.phl" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 0000100101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    mnemonic = "muleq_s.w.phl";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/muleq_s.w.phr" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 0001100101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    mnemonic = "muleq_s.w.phr";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/muleu_s.ph.qbl" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 0010010101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    mnemonic = "muleu_s.ph.qbl";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/muleu_s.ph.qbr" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 0011010101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+    mnemonic = "muleu_s.ph.qbr";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/mulq_rs.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 0100010101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    mnemonic = "mulq_rs.ph";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/mulq_rs.w" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 0110010101";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    mnemonic = "mulq_rs.w";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/mulq_s.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 0101010101";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    mnemonic = "mulq_s.ph";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/mulq_s.w" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 0111010101";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    mnemonic = "mulq_s.w";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/mulsa.w.ph" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 10110010 111100";
+    features = ["dspr2"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "mulsa.w.ph";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/mulsaq_s.w.ph" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 11110010 111100";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "mulsaq_s.w.ph";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/mult" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 00110010 111100";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "mult";
+    isa_mode = "micromips";
+    volatile = true;
+    excludes = ["mips32r6", "mips64r6"];
+}
+
+instruction "micromips/dsp/multu" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 01110010 111100";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "multu";
+    isa_mode = "micromips";
+    volatile = true;
+    excludes = ["mips32r6", "mips64r6"];
+}
+
+instruction "micromips/dsp/packrl.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 0110101101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+    mnemonic = "packrl.ph";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/pick.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 1000101101";
+    features = ["dsp"];
+    reads = ["rs", "rt", "dspcontrol"];
+    writes = ["rd", "dspcontrol"];
+    mnemonic = "pick.ph";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/pick.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 0111101101";
+    features = ["dsp"];
+    reads = ["rs", "rt", "dspcontrol"];
+    writes = ["rd", "dspcontrol"];
+    mnemonic = "pick.qb";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/preceq.w.phl" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 0101000100 111100";
+    features = ["dsp"];
+    reads = ["rs"];
+    writes = ["rt"];
+    mnemonic = "preceq.w.phl";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/preceq.w.phr" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 0110000100 111100";
+    features = ["dsp"];
+    reads = ["rs"];
+    writes = ["rt"];
+    mnemonic = "preceq.w.phr";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/precequ.ph.qbl" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 0111000100 111100";
+    features = ["dsp"];
+    reads = ["rs"];
+    writes = ["rt"];
+    mnemonic = "precequ.ph.qbl";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/precequ.ph.qbla" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 0111001100 111100";
+    features = ["dsp"];
+    reads = ["rs"];
+    writes = ["rt"];
+    mnemonic = "precequ.ph.qbla";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/precequ.ph.qbr" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 1001000100 111100";
+    features = ["dsp"];
+    reads = ["rs"];
+    writes = ["rt"];
+    mnemonic = "precequ.ph.qbr";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/precequ.ph.qbra" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 1001001100 111100";
+    features = ["dsp"];
+    reads = ["rs"];
+    writes = ["rt"];
+    mnemonic = "precequ.ph.qbra";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/preceu.ph.qbl" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 1011000100 111100";
+    features = ["dsp"];
+    reads = ["rs"];
+    writes = ["rt"];
+    mnemonic = "preceu.ph.qbl";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/preceu.ph.qbla" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 1011001100 111100";
+    features = ["dsp"];
+    reads = ["rs"];
+    writes = ["rt"];
+    mnemonic = "preceu.ph.qbla";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/preceu.ph.qbr" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 1101000100 111100";
+    features = ["dsp"];
+    reads = ["rs"];
+    writes = ["rt"];
+    mnemonic = "preceu.ph.qbr";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/preceu.ph.qbra" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 1101001100 111100";
+    features = ["dsp"];
+    reads = ["rs"];
+    writes = ["rt"];
+    mnemonic = "preceu.ph.qbra";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/precr.qb.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 0001101101";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+    mnemonic = "precr.qb.ph";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/precr_sra.ph.w" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr", "sa:u5"];
+    encoding = "000000 rt:5 rs:5 sa:5 01111001101";
+    features = ["dspr2"];
+    reads = ["rt", "rs"];
+    writes = ["rt"];
+    mnemonic = "precr_sra.ph.w";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/precr_sra_r.ph.w" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr", "sa:u5"];
+    encoding = "000000 rt:5 rs:5 sa:5 11111001101";
+    features = ["dspr2"];
+    reads = ["rt", "rs"];
+    writes = ["rt"];
+    mnemonic = "precr_sra_r.ph.w";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/precrq.ph.w" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 0011101101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+    mnemonic = "precrq.ph.w";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/precrq.qb.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 0010101101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+    mnemonic = "precrq.qb.ph";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/precrqu_s.qb.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 0101101101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    mnemonic = "precrqu_s.qb.ph";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/precrq_rs.ph.w" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 0100101101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    mnemonic = "precrq_rs.ph.w";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/prepend" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr", "sa:u5"];
+    encoding = "000000 rt:5 rs:5 sa:5 0 1001010101";
+    features = ["dspr2"];
+    reads = ["rt", "rs"];
+    writes = ["rt"];
+    mnemonic = "prepend";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/rddsp" {
+    architecture = "mips";
+    operands = ["rt:gpr", "mask:u7"];
+    encoding = "000000 rt:5 mask:7 00011001 111100";
+    features = ["dsp"];
+    reads = ["dspcontrol"];
+    writes = ["rt"];
+    mnemonic = "rddsp";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/rddsp/all" {
+    architecture = "mips";
+    operands = ["rt:gpr"];
+    encoding = "000000 rt:5 0111111 00011001 111100";
+    features = ["dsp"];
+    reads = ["dspcontrol"];
+    writes = ["rt"];
+    mnemonic = "rddsp";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/repl.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr", "immediate:s10"];
+    encoding = "000000 immediate:10 rd:5 0 0000111101";
+    features = ["dsp"];
+    writes = ["rd"];
+    mnemonic = "repl.ph";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/repl.qb" {
+    architecture = "mips";
+    operands = ["rt:gpr", "immediate:u8"];
+    encoding = "000000 rt:5 immediate:8 0 010111 111100";
+    features = ["dsp"];
+    writes = ["rt"];
+    mnemonic = "repl.qb";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/replv.ph" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 0000001100 111100";
+    features = ["dsp"];
+    reads = ["rs"];
+    writes = ["rt"];
+    mnemonic = "replv.ph";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/replv.qb" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 0001001100 111100";
+    features = ["dsp"];
+    reads = ["rs"];
+    writes = ["rt"];
+    mnemonic = "replv.qb";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/shilov" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr"];
+    encoding = "000000 00000 rs:5 ac:2 01001001 111100";
+    features = ["dsp"];
+    reads = ["rs", "hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "shilov";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/shll.ph" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr", "sa:u4"];
+    encoding = "000000 rt:5 rs:5 sa:4 001110110101";
+    features = ["dsp"];
+    reads = ["rs"];
+    writes = ["rt", "dspcontrol"];
+    mnemonic = "shll.ph";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/shll_s.ph" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr", "sa:u4"];
+    encoding = "000000 rt:5 rs:5 sa:4 101110110101";
+    features = ["dsp"];
+    reads = ["rs"];
+    writes = ["rt", "dspcontrol"];
+    mnemonic = "shll_s.ph";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/shllv.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 01110001101";
+    features = ["dsp"];
+    reads = ["rt", "rs"];
+    writes = ["rd"];
+    mnemonic = "shllv.ph";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/shllv_s.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 11110001101";
+    features = ["dsp"];
+    reads = ["rt", "rs"];
+    writes = ["rd"];
+    mnemonic = "shllv_s.ph";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/shllv.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 1110010101";
+    features = ["dsp"];
+    reads = ["rt", "rs"];
+    writes = ["rd"];
+    mnemonic = "shllv.qb";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/shllv_s.w" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 1111010101";
+    features = ["dsp"];
+    reads = ["rt", "rs"];
+    writes = ["rd"];
+    mnemonic = "shllv_s.w";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/shll_s.w" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr", "sa:u5"];
+    encoding = "000000 rt:5 rs:5 sa:5 0 1111110101";
+    features = ["dsp"];
+    reads = ["rs"];
+    writes = ["rt", "dspcontrol"];
+    mnemonic = "shll_s.w";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/shra.qb" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr", "sa:u3"];
+    encoding = "000000 rt:5 rs:5 sa:3 0000111 111100";
+    features = ["dspr2"];
+    reads = ["rs"];
+    writes = ["rt"];
+    mnemonic = "shra.qb";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/shra_r.qb" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr", "sa:u3"];
+    encoding = "000000 rt:5 rs:5 sa:3 1000111 111100";
+    features = ["dspr2"];
+    reads = ["rs"];
+    writes = ["rt"];
+    mnemonic = "shra_r.qb";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/shrav.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 00110001101";
+    features = ["dsp"];
+    reads = ["rt", "rs"];
+    writes = ["rd"];
+    mnemonic = "shrav.ph";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/shrav_r.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 10110001101";
+    features = ["dsp"];
+    reads = ["rt", "rs"];
+    writes = ["rd"];
+    mnemonic = "shrav_r.ph";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/shrav.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 00111001101";
+    features = ["dspr2"];
+    reads = ["rt", "rs"];
+    writes = ["rd"];
+    mnemonic = "shrav.qb";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/shrav_r.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 10111001101";
+    features = ["dspr2"];
+    reads = ["rt", "rs"];
+    writes = ["rd"];
+    mnemonic = "shrav_r.qb";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/shrav_r.w" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 1011010101";
+    features = ["dsp"];
+    reads = ["rt", "rs"];
+    writes = ["rd"];
+    mnemonic = "shrav_r.w";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/shra_r.w" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr", "sa:u5"];
+    encoding = "000000 rt:5 rs:5 sa:5 0 1011110101";
+    features = ["dsp"];
+    reads = ["rs"];
+    writes = ["rt"];
+    mnemonic = "shra_r.w";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/shrl.ph" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr", "sa:u4"];
+    encoding = "000000 rt:5 rs:5 sa:4 001111 111100";
+    features = ["dspr2"];
+    reads = ["rs"];
+    writes = ["rt"];
+    mnemonic = "shrl.ph";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/shrlv.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 1100010101";
+    features = ["dspr2"];
+    reads = ["rt", "rs"];
+    writes = ["rd"];
+    mnemonic = "shrlv.ph";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/shrlv.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 1101010101";
+    features = ["dsp"];
+    reads = ["rt", "rs"];
+    writes = ["rd"];
+    mnemonic = "shrlv.qb";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/subq.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 01000001101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    mnemonic = "subq.ph";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/subq_s.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 11000001101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    mnemonic = "subq_s.ph";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/subq_s.w" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 0 1101000101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    mnemonic = "subq_s.w";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/subqh.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 01001001101";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+    mnemonic = "subqh.ph";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/subqh_r.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 11001001101";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+    mnemonic = "subqh_r.ph";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/subqh.w" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 01010001101";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+    mnemonic = "subqh.w";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/subqh_r.w" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 11010001101";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+    mnemonic = "subqh_r.w";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/subu.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 01100001101";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    mnemonic = "subu.ph";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/subu_s.ph" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 11100001101";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    mnemonic = "subu_s.ph";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/subu.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 01011001101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    mnemonic = "subu.qb";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/subu_s.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 11011001101";
+    features = ["dsp"];
+    reads = ["rs", "rt"];
+    writes = ["rd", "dspcontrol"];
+    mnemonic = "subu_s.qb";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/subuh.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 01101001101";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+    mnemonic = "subuh.qb";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/subuh_r.qb" {
+    architecture = "mips";
+    operands = ["rd:gpr", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 rd:5 11101001101";
+    features = ["dspr2"];
+    reads = ["rs", "rt"];
+    writes = ["rd"];
+    mnemonic = "subuh_r.qb";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/wrdsp" {
+    architecture = "mips";
+    operands = ["rt:gpr", "mask:u7"];
+    encoding = "000000 rt:5 mask:7 01011001 111100";
+    features = ["dsp"];
+    reads = ["rt"];
+    writes = ["dspcontrol"];
+    mnemonic = "wrdsp";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/wrdsp/all" {
+    architecture = "mips";
+    operands = ["rt:gpr"];
+    encoding = "000000 rt:5 0111111 01011001 111100";
+    features = ["dsp"];
+    reads = ["rt"];
+    writes = ["dspcontrol"];
+    mnemonic = "wrdsp";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/maq_s.w.phl" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 01101001 111100";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo", "dspcontrol"];
+    mnemonic = "maq_s.w.phl";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/maq_sa.w.phl" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 11101001 111100";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo", "dspcontrol"];
+    mnemonic = "maq_sa.w.phl";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/maq_s.w.phr" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 00101001 111100";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo", "dspcontrol"];
+    mnemonic = "maq_s.w.phr";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/maq_sa.w.phr" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr", "rt:gpr"];
+    encoding = "000000 rt:5 rs:5 ac:2 10101001 111100";
+    features = ["dsp"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo", "dspcontrol"];
+    mnemonic = "maq_sa.w.phr";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/raddu.w.qb" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 1111000100 111100";
+    features = ["dsp"];
+    reads = ["rs"];
+    writes = ["rt"];
+    mnemonic = "raddu.w.qb";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/shilo" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "shift:s6"];
+    encoding = "000000 0000 shift:6 ac:2 0000 0000011101";
+    features = ["dsp"];
+    reads = ["hi", "lo"];
+    writes = ["hi", "lo"];
+    mnemonic = "shilo";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/shll.qb" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr", "sa:u3"];
+    encoding = "000000 rt:5 rs:5 sa:3 0100001 111100";
+    features = ["dsp"];
+    reads = ["rs"];
+    writes = ["rt", "dspcontrol"];
+    mnemonic = "shll.qb";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+instruction "micromips/dsp/shrl.qb" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr", "sa:u3"];
+    encoding = "000000 rt:5 rs:5 sa:3 1100001 111100";
+    features = ["dsp"];
+    reads = ["rs"];
+    writes = ["rt"];
+    mnemonic = "shrl.qb";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/shra.ph" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr", "sa:u4"];
+    encoding = "000000 rt:5 rs:5 sa:4 001100110101";
+    features = ["dsp"];
+    reads = ["rs"];
+    writes = ["rt"];
+    mnemonic = "shra.ph";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/shra_r.ph" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr", "sa:u4"];
+    encoding = "000000 rt:5 rs:5 sa:4 011100110101";
+    features = ["dsp"];
+    reads = ["rs"];
+    writes = ["rt"];
+    mnemonic = "shra_r.ph";
+    isa_mode = "micromips";
+}
+
+instruction "micromips/dsp/insv" {
+    architecture = "mips";
+    operands = ["rt:gpr", "rs:gpr"];
+    encoding = "000000 rt:5 rs:5 0100000100 111100";
+    features = ["dsp"];
+    reads = ["rt", "rs", "dspcontrol"];
+    writes = ["rt"];
+    mnemonic = "insv";
+    isa_mode = "micromips";
+    volatile = true;
+}
+
+# MIPS64 DSP Module, Revision 3.02, table 5.15. These forms are
+# listed in section 2.3 of the Loongson 3A2000/3B2000 manual.
+
+instruction "dpau.h.obl" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr64", "rt:gpr64"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 00011 110100";
+    features = ["dsp64"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    volatile = true;
+}
+
+instruction "dpau.h.obr" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr64", "rt:gpr64"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 00111 110100";
+    features = ["dsp64"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo"];
+    volatile = true;
+}
+
+instruction "dpaq_sa.l.pw" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr64", "rt:gpr64"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 01100 110100";
+    features = ["dsp64"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "dpsq_sa.l.pw" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr64", "rt:gpr64"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 01101 110100";
+    features = ["dsp64"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo", "dspcontrol"];
+    volatile = true;
+}
+
+instruction "mulsaq_s.l.pw" {
+    architecture = "mips";
+    operands = ["ac:dspacc", "rs:gpr64", "rt:gpr64"];
+    encoding = "011111 rs:5 rt:5 000 ac:2 01110 110100";
+    features = ["dsp64"];
+    reads = ["rs", "rt", "hi", "lo"];
+    writes = ["hi", "lo", "dspcontrol"];
+    volatile = true;
+}
+
+# STLS2F01 User Manual UM0447, Appendix B.
+
+instruction "madd.s/loongson" {
+    architecture = "mips";
+    operands = ["fd:fpr32", "fs:fpr32", "ft:fpr32"];
+    encoding = "011100 10000 ft:5 fs:5 fd:5 011000";
+    features = ["loongson-fma"];
+    reads = ["fd", "fs", "ft", "fcsr"];
+    writes = ["fd", "fcsr"];
+    mnemonic = "madd.s";
+}
+
+instruction "msub.s/loongson" {
+    architecture = "mips";
+    operands = ["fd:fpr32", "fs:fpr32", "ft:fpr32"];
+    encoding = "011100 10000 ft:5 fs:5 fd:5 011001";
+    features = ["loongson-fma"];
+    reads = ["fd", "fs", "ft", "fcsr"];
+    writes = ["fd", "fcsr"];
+    mnemonic = "msub.s";
+}
+
+instruction "nmadd.s/loongson" {
+    architecture = "mips";
+    operands = ["fd:fpr32", "fs:fpr32", "ft:fpr32"];
+    encoding = "011100 10000 ft:5 fs:5 fd:5 011010";
+    features = ["loongson-fma"];
+    reads = ["fd", "fs", "ft", "fcsr"];
+    writes = ["fd", "fcsr"];
+    mnemonic = "nmadd.s";
+}
+
+instruction "nmsub.s/loongson" {
+    architecture = "mips";
+    operands = ["fd:fpr32", "fs:fpr32", "ft:fpr32"];
+    encoding = "011100 10000 ft:5 fs:5 fd:5 011011";
+    features = ["loongson-fma"];
+    reads = ["fd", "fs", "ft", "fcsr"];
+    writes = ["fd", "fcsr"];
+    mnemonic = "nmsub.s";
+}
+
+instruction "madd.d/loongson" {
+    architecture = "mips";
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "011100 10001 ft:5 fs:5 fd:5 011000";
+    features = ["loongson-fma"];
+    reads = ["fd", "fs", "ft", "fcsr"];
+    writes = ["fd", "fcsr"];
+    mnemonic = "madd.d";
+}
+
+instruction "msub.d/loongson" {
+    architecture = "mips";
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "011100 10001 ft:5 fs:5 fd:5 011001";
+    features = ["loongson-fma"];
+    reads = ["fd", "fs", "ft", "fcsr"];
+    writes = ["fd", "fcsr"];
+    mnemonic = "msub.d";
+}
+
+instruction "nmadd.d/loongson" {
+    architecture = "mips";
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "011100 10001 ft:5 fs:5 fd:5 011010";
+    features = ["loongson-fma"];
+    reads = ["fd", "fs", "ft", "fcsr"];
+    writes = ["fd", "fcsr"];
+    mnemonic = "nmadd.d";
+}
+
+instruction "nmsub.d/loongson" {
+    architecture = "mips";
+    operands = ["fd:fpr64", "fs:fpr64", "ft:fpr64"];
+    encoding = "011100 10001 ft:5 fs:5 fd:5 011011";
+    features = ["loongson-fma"];
+    reads = ["fd", "fs", "ft", "fcsr"];
+    writes = ["fd", "fcsr"];
+    mnemonic = "nmsub.d";
+}

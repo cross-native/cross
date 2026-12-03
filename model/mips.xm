@@ -1374,9 +1374,9 @@ cpu "extension-vr4181-madd" {
     features = ["vr4181-madd"];
 }
 
-cpu "extension-loongson-int" {
+cpu "extension-loongson-fma" {
     architecture = "mips";
-    features = ["loongson-int"];
+    features = ["loongson-fma"];
 }
 
 cpu "extension-mcu" {
@@ -1402,6 +1402,11 @@ cpu "extension-dspr2" {
 cpu "extension-dspr2-mt" {
     architecture = "mips";
     features = ["dspr2", "mt"];
+}
+
+cpu "extension-dsp64" {
+    architecture = "mips";
+    features = ["dsp64"];
 }
 
 cpu "extension-octeon" {
@@ -1890,7 +1895,7 @@ cpu "loongson2e" {
 
 cpu "loongson2f" {
     architecture = "mips";
-    inherits = ["loongson2e", "extension-loongson-int"];
+    inherits = ["loongson2e", "extension-loongson-fma"];
 }
 
 # The R5900 (the PlayStation 2 Emotion Engine) has no LL/SC and no
@@ -2347,7 +2352,7 @@ cpu "loongson3a" {
 
 cpu "gs464e" {
     architecture = "mips";
-    inherits = ["mips64r2", "errata-loongson3-llsc"];
+    inherits = ["mips64r2", "errata-loongson3-llsc", "extension-dsp64"];
 }
 
 cpu "gs264e" {
