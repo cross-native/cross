@@ -657,6 +657,93 @@ bool fold_arithmetic_flags(machine::Function& fn) {
     return changed;
 }
 
+// CSET and its sole truth test can choose directly at the original flags.
+// Moving CSEL there replaces the live boolean with the selected integer.
+// Its arms must already be available, including on the first loop entry.
+bool fold_boolean_selects(machine::Function& function) {
+    const auto count = function.virtual_registers.size();
+    struct Position { unsigned block, index; };
+    std::vector<Position> definition(count);
+    std::vector<unsigned> defs(count), uses(count);
+    bool candidate = false;
+    for (unsigned b = 0; b < function.blocks.size(); ++b) {
+        const auto& block = function.blocks[b];
+        if (block.id.value != b) return false;
+        for (unsigned k = 0; k < block.instructions.size(); ++k) {
+            const auto& insn = block.instructions[k];
+            for (auto r : insn.defs) if (virtual_register(r)) {
+                definition[r.id] = {b, k};
+                ++defs[r.id];
+            }
+            for (auto r : insn.uses) if (virtual_register(r)) ++uses[r.id];
+            candidate |= insn.opcode == Opcode::Csel && k &&
+                         block.instructions[k - 1].opcode == Opcode::TstImmediate;
+        }
+    }
+    if (!candidate) return false;
+    const Dominance dom(function.blocks.size(), function.entry.value,
+        [&](unsigned b) -> const auto& { return function.blocks[b].successors; },
+        [&](unsigned b) -> const auto& { return function.blocks[b].predecessors; });
+    const auto before = [&](Position a, Position b) {
+        return a.block == b.block ? a.index < b.index : dom.dominates(a.block, b.block);
+    };
+    const auto flags = flags_register();
+    const auto live = native::unit_liveness(function, zero_register + 1,
+        [](const Instruction& i) { return i.opcode == Opcode::Phi; });
+    std::vector<std::vector<unsigned>> removed(function.blocks.size());
+    bool changed = false;
+    for (auto& block : function.blocks) {
+        auto& code = block.instructions;
+        for (unsigned k = 1; k < code.size(); ++k) {
+            auto& select = code[k];
+            auto& test = code[k - 1];
+            if (select.opcode != Opcode::Csel || select.defs.size() != 1 ||
+                !virtual_register(select.defs[0]) || defs[select.defs[0].id] != 1 ||
+                test.opcode != Opcode::TstImmediate || test.uses.size() != 1 ||
+                !(std::get<machine::ImmediateOperand>(test.operands[1]).value & 1U)) continue;
+            const auto pred = test.uses.front();
+            if (!virtual_register(pred) || defs[pred.id] != 1 || uses[pred.id] != 1) continue;
+            const auto pos = definition[pred.id];
+            auto& set = function.blocks[pos.block].instructions[pos.index];
+            if (set.opcode != Opcode::Cset || !before(pos, {block.id.value, k - 1})) continue;
+            const auto cond = std::get<machine::ImmediateOperand>(select.operands[2]).value;
+            const auto original = std::get<machine::ImmediateOperand>(set.operands[0]).value;
+            if (cond > 1 || original >= 14) continue;
+            const auto available = [&](unsigned i) {
+                const auto arm = std::get<machine::RegisterOperand>(select.operands[i]).value;
+                return virtual_register(arm) ? defs[arm.id] == 1 && before(definition[arm.id], pos)
+                                             : arm.id == zero_register;
+            };
+            if (!available(0) || !available(1)) continue;
+            bool needed = live.blocks[live.index(block.id)].out.contains(flags.id);
+            for (auto next = k + 1; next < code.size(); ++next) {
+                const auto& later = code[next];
+                if (std::ranges::find(later.uses, flags) != later.uses.end()) { needed = true; break; }
+                if (writes_flags(later)) { needed = false; break; }
+            }
+            if (needed) continue;
+            std::get<machine::ImmediateOperand>(select.operands[2]).value = original ^ (cond == 0);
+            definition[select.defs.front().id] = pos;
+            set = std::move(select);
+            removed[block.id.value].push_back(k - 1);
+            removed[block.id.value].push_back(k);
+            changed = true;
+        }
+    }
+    if (changed) for (auto& block : function.blocks) {
+        const auto& dead = removed[block.id.value];
+        if (dead.empty()) continue;
+        unsigned index = 0;
+        auto next = dead.begin();
+        std::erase_if(block.instructions, [&](const Instruction&) {
+            if (next == dead.end() || index++ != *next) return false;
+            ++next;
+            return true;
+        });
+    }
+    return changed;
+}
+
 bool hoist_constants(machine::Function& function, std::pair<unsigned, unsigned> colors) {
     native::LoopConstantPolicy policy;
     policy.is_constant = [](const Instruction& instruction) {
@@ -1646,8 +1733,9 @@ void optimize_selected(machine::Function& function, const hir::Module& module,
         return form_jump_tables(target, module, subtarget, options);
     });
     passes.add(pass_infos[7], [&](machine::Function& target) {
-        return options.move_loop_invariants && options.register_allocation &&
-               hoist_constants(target, colors);
+        if (!options.move_loop_invariants || !options.register_allocation) return false;
+        const bool hoisted = hoist_constants(target, colors);
+        return (options.machine_combine && fold_boolean_selects(target)) || hoisted;
     });
     passes.add(pass_infos[8], [&](machine::Function& target) {
         if (!options.schedule_insns || !options.register_allocation) return false;
