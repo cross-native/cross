@@ -15127,8 +15127,7 @@ private:
     void fold_vector_memory_operands() {
         // Machine IR does not prove the alignment of an indexed vector access,
         // so only a form that is VEX-encoded at every width may consume it.
-        if (!options_.fold_memory_operands ||
-            !vex_packed_integer_form(subtarget_, 128)) {
+        if (!options_.fold_memory_operands || !subtarget_.has_feature(Feature::Avx)) {
             return;
         }
         std::vector<unsigned> uses(current_.virtual_registers.size());
@@ -15142,6 +15141,10 @@ private:
                 }
             }
         }
+        for (const auto& state : current_.debug_states)
+            for (const auto& binding : state)
+                if (binding.value && binding.value->kind == machine::RegisterKind::Virtual)
+                    ++uses[binding.value->id];
         for (auto& block : current_.blocks) {
             std::unordered_map<std::uint32_t, std::size_t> definitions;
             for (std::size_t index = 0;
@@ -15158,14 +15161,23 @@ private:
             for (std::size_t index = 0;
                  index < block.instructions.size(); ++index) {
                 auto& consumer = block.instructions[index];
-                if ((consumer.opcode != Opcode::Vadd &&
-                     consumer.opcode != Opcode::Vxor) ||
-                    consumer.defs.size() != 1 ||
-                    consumer.uses.size() != 2 ||
-                    consumer.operands.size() < 3) {
+                if (consumer.defs.size() != 1 || consumer.uses.size() != 2 ||
+                    consumer.operands.size() < 3 || consumer.patch) continue;
+                const auto shape = vector_shape(consumer);
+                if (shape.floating) {
+                    if (consumer.opcode != Opcode::Vadd && consumer.opcode != Opcode::Vsub &&
+                        consumer.opcode != Opcode::Vmul && consumer.opcode != Opcode::Vsdiv) continue;
+                    // Keep contraction available to the multiply-add selector.
+                    if (floating_contraction(options_) && subtarget_.has_feature(Feature::Fma) &&
+                        (consumer.opcode == Opcode::Vmul || consumer.opcode == Opcode::Vadd)) continue;
+                    if (floating_operation_width(subtarget_, options_, consumer.defs.front()) !=
+                        consumer.defs.front().mode.bits) continue;
+                } else if (!vex_packed_integer_form(subtarget_, 128) ||
+                           (consumer.opcode != Opcode::Vadd && consumer.opcode != Opcode::Vxor)) {
                     continue;
                 }
-                for (std::size_t memory_index = 0;
+                // Keep FP operand order, including the choice of NaN payload.
+                for (std::size_t memory_index = shape.floating ? 1U : 0U;
                      memory_index < 2; ++memory_index) {
                     const auto loaded = consumer.uses[memory_index];
                     if (loaded.kind != machine::RegisterKind::Virtual ||
@@ -15195,23 +15207,13 @@ private:
                                    scale->value != 8)) {
                         continue;
                     }
-                    const auto* metadata =
-                        std::get_if<machine::ImmediateOperand>(
-                            &consumer.operands.back());
-                    const bool floating = metadata &&
-                        (metadata->high & (1ULL << 32U)) != 0;
-                    // Exact integer addition and XOR are commutative and may
-                    // consume the indexed load directly. Floating
-                    // contraction/reassociation and noncommutative packed
-                    // operations need separate legality rules.
-                    if (floating) continue;
                     const bool crosses_write = std::any_of(
                         block.instructions.begin() +
                             static_cast<std::ptrdiff_t>(found->second + 1),
                         block.instructions.begin() +
                             static_cast<std::ptrdiff_t>(index),
-                        [](const machine::Instruction& between) {
-                            return between.may_store ||
+                        [&](const machine::Instruction& between) {
+                            return (shape.floating && between.may_trap) || between.may_store ||
                                    between.has_side_effects ||
                                    between.kind ==
                                        machine::InstructionKind::Call;
@@ -15219,7 +15221,7 @@ private:
                     if (crosses_write) continue;
 
                     const auto other = consumer.uses[1 - memory_index];
-                    const auto shape = consumer.operands.back();
+                    const auto metadata = consumer.operands.back();
                     consumer.uses = {other, load.uses[0], load.uses[1]};
                     consumer.operands = {
                         machine::RegisterOperand{other}, load.operands[0],
@@ -15228,7 +15230,9 @@ private:
                             ? load.operands[3]
                             : machine::Operand{machine::ImmediateOperand{
                                   0, 0, machine::i64, true}},
-                        shape};
+                        metadata};
+                    consumer.memory = load.memory;
+                    consumer.may_trap |= load.may_trap;
                     consumer.may_load = true;
                     removed.insert(found->second);
                     break;
@@ -20135,7 +20139,7 @@ private:
                 const auto* immediate = shift && operation.uses.size() == 1 &&
                     operation.operands.size() >= 3
                     ? std::get_if<machine::ImmediateOperand>(&operation.operands[1]) : nullptr;
-                const bool indexed = !shape.floating && operation.uses.size() == 3 &&
+                const bool indexed = operation.may_load && operation.uses.size() == 3 &&
                     operation.operands.size() == 6;
                 if (opcode == Opcode::Invalid || operation.defs.size() != 1 ||
                     (!immediate && !indexed && operation.uses.size() != 2) ||
