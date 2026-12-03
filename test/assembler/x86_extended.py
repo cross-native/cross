@@ -186,3 +186,29 @@ assemble("vaddph slot@GOTTPOFF(%rip), %zmm2, %zmm3\n", ["-mavx10.1"],
          error="@GOTTPOFF needs a 64-bit MOV or ADD register destination")
 assemble("addq slot@TLSDESC(%rip), %r17\n", ["-mapx-f"],
          error="@TLSDESC needs a 64-bit LEA register destination")
+
+for statement in (
+    "vaddps %zmm1,%zmm2,%zmm3{z}",
+    "vaddps {sae},%zmm1,%zmm2,%zmm3",
+    "vaddps %zmm1,{rn-sae},%zmm2,%zmm3",
+    ".intel_syntax noprefix\nvcmpps k3,zmm2,zmm1,2,{sae}",
+):
+    assemble(statement + "\n", ["-mavx512f"], error="invalid operands")
+assemble("vcmpps $2,{sae},%zmm1,%zmm2,%k3\n", ["-mavx512f"], "62 f1 6c 18 c2 d9 02")
+assemble("fs addr32 lock addq $123456,sym(%r12d,%r13d,8)\n", [],
+         "64 67 f0 4b 81 84 ec 00 00 00 00 40 e2 01 00", relocations=[(7, 10, 0)])
+assemble("fs addr32 notrack lock addq $123456,sym(%r12d,%r13d,8)\n", [],
+         error="exceeds 15 bytes")
+assemble(
+    """
+movl slot@GOTPCREL(%rip),%eax
+movl slot@GOTPCREL(%rip),%r8d
+leaq slot@GOTPCREL(%rip),%r8
+call *slot@GOTPCREL(%rip)
+movw slot@GOTPCREL(%rip),%ax
+vaddps slot@GOTPCREL(%rip),%xmm1,%xmm2
+""", [], "8b 05 00000000 44 8b 05 00000000 4c 8d 05 00000000 ff 15 00000000 "
+         "66 8b 05 00000000 c5 f0 58 15 00000000",
+    relocations=[(2, 41, -4), (9, 42, -4), (16, 9, -4), (22, 41, -4),
+                 (29, 9, -4), (37, 9, -4)],
+)

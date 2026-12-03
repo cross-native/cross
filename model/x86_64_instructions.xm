@@ -15314,7 +15314,7 @@ instruction "vaddph.evex.3" {
     mnemonic = "vaddph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 5 58 rvm l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 5 58 rvm l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -15323,7 +15323,7 @@ instruction "vaddsh.evex.1" {
     mnemonic = "vaddsh";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
-    encoding = "evex 5 58 rvm pp=f3 mask zero rounding element16 tuple=scalar positioned-rounding";
+    encoding = "evex 5 58 rvm pp=f3 mask zero rounding element16 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -15332,7 +15332,7 @@ instruction "vcomish.evex.1" {
     mnemonic = "vcomish";
     builtin = false;
     operands = ["op0:xmm", "op1:xm16"];
-    encoding = "evex 5 2f rm sae element16 tuple=scalar positioned-rounding";
+    encoding = "evex 5 2f rm sae element16 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -15359,7 +15359,7 @@ instruction "vcvtdq2ph.evex.3" {
     mnemonic = "vcvtdq2ph";
     builtin = false;
     operands = ["op0:ymm", "op1:zm512"];
-    encoding = "evex 5 5b rm l512 mask zero rounding broadcast32 tuple=full positioned-rounding";
+    encoding = "evex 5 5b rm l512 mask zero rounding broadcast32 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -15386,7 +15386,7 @@ instruction "vcvtpd2ph.evex.3" {
     mnemonic = "vcvtpd2ph";
     builtin = false;
     operands = ["op0:xmm", "op1:zm512"];
-    encoding = "evex 5 5a rm pp=66 w l512 mask zero rounding broadcast64 tuple=full vector-suffix positioned-rounding";
+    encoding = "evex 5 5a rm pp=66 w l512 mask zero rounding broadcast64 tuple=full vector-suffix";
     requires = ["avx512fp16"];
 }
 
@@ -15413,7 +15413,7 @@ instruction "vcvtph2dq.evex.3" {
     mnemonic = "vcvtph2dq";
     builtin = false;
     operands = ["op0:zmm", "op1:ym256"];
-    encoding = "evex 5 5b rm pp=66 l512 mask zero rounding broadcast16 tuple=half positioned-rounding";
+    encoding = "evex 5 5b rm pp=66 l512 mask zero rounding broadcast16 tuple=half";
     requires = ["avx512fp16"];
 }
 
@@ -15440,7 +15440,7 @@ instruction "vcvtph2pd.evex.3" {
     mnemonic = "vcvtph2pd";
     builtin = false;
     operands = ["op0:zmm", "op1:xm128"];
-    encoding = "evex 5 5a rm l512 mask zero sae broadcast16 tuple=quarter positioned-rounding";
+    encoding = "evex 5 5a rm l512 mask zero sae broadcast16 tuple=quarter";
     requires = ["avx512fp16"];
 }
 
@@ -15467,7 +15467,7 @@ instruction "vcvtph2psx.evex.3" {
     mnemonic = "vcvtph2psx";
     builtin = false;
     operands = ["op0:zmm", "op1:ym256"];
-    encoding = "evex 6 13 rm pp=66 l512 mask zero sae broadcast16 tuple=half positioned-rounding";
+    encoding = "evex 6 13 rm pp=66 l512 mask zero sae broadcast16 tuple=half";
     requires = ["avx512fp16"];
 }
 
@@ -15494,7 +15494,7 @@ instruction "vcvtph2qq.evex.3" {
     mnemonic = "vcvtph2qq";
     builtin = false;
     operands = ["op0:zmm", "op1:xm128"];
-    encoding = "evex 5 7b rm pp=66 l512 mask zero rounding broadcast16 tuple=quarter positioned-rounding";
+    encoding = "evex 5 7b rm pp=66 l512 mask zero rounding broadcast16 tuple=quarter";
     requires = ["avx512fp16"];
 }
 
@@ -15521,7 +15521,7 @@ instruction "vcvtph2udq.evex.3" {
     mnemonic = "vcvtph2udq";
     builtin = false;
     operands = ["op0:zmm", "op1:ym256"];
-    encoding = "evex 5 79 rm l512 mask zero rounding broadcast16 tuple=half positioned-rounding";
+    encoding = "evex 5 79 rm l512 mask zero rounding broadcast16 tuple=half";
     requires = ["avx512fp16"];
 }
 
@@ -15548,7 +15548,7 @@ instruction "vcvtph2uqq.evex.3" {
     mnemonic = "vcvtph2uqq";
     builtin = false;
     operands = ["op0:zmm", "op1:xm128"];
-    encoding = "evex 5 79 rm pp=66 l512 mask zero rounding broadcast16 tuple=quarter positioned-rounding";
+    encoding = "evex 5 79 rm pp=66 l512 mask zero rounding broadcast16 tuple=quarter";
     requires = ["avx512fp16"];
 }
 
@@ -15575,7 +15575,7 @@ instruction "vcvtph2uw.evex.3" {
     mnemonic = "vcvtph2uw";
     builtin = false;
     operands = ["op0:zmm", "op1:zm512"];
-    encoding = "evex 5 7d rm l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 5 7d rm l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -15602,7 +15602,7 @@ instruction "vcvtph2w.evex.3" {
     mnemonic = "vcvtph2w";
     builtin = false;
     operands = ["op0:zmm", "op1:zm512"];
-    encoding = "evex 5 7d rm pp=66 l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 5 7d rm pp=66 l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -15629,7 +15629,7 @@ instruction "vcvtps2phx.evex.3" {
     mnemonic = "vcvtps2phx";
     builtin = false;
     operands = ["op0:ymm", "op1:zm512"];
-    encoding = "evex 5 1d rm pp=66 l512 mask zero rounding broadcast32 tuple=full positioned-rounding";
+    encoding = "evex 5 1d rm pp=66 l512 mask zero rounding broadcast32 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -15656,7 +15656,7 @@ instruction "vcvtqq2ph.evex.3" {
     mnemonic = "vcvtqq2ph";
     builtin = false;
     operands = ["op0:xmm", "op1:zm512"];
-    encoding = "evex 5 5b rm w l512 mask zero rounding broadcast64 tuple=full vector-suffix positioned-rounding";
+    encoding = "evex 5 5b rm w l512 mask zero rounding broadcast64 tuple=full vector-suffix";
     requires = ["avx512fp16"];
 }
 
@@ -15665,7 +15665,7 @@ instruction "vcvtsd2sh.evex.1" {
     mnemonic = "vcvtsd2sh";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm64"];
-    encoding = "evex 5 5a rvm pp=f2 w mask zero rounding element64 tuple=scalar positioned-rounding";
+    encoding = "evex 5 5a rvm pp=f2 w mask zero rounding element64 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -15674,7 +15674,7 @@ instruction "vcvtsh2sd.evex.1" {
     mnemonic = "vcvtsh2sd";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
-    encoding = "evex 5 5a rvm pp=f3 mask zero sae element16 tuple=scalar positioned-rounding";
+    encoding = "evex 5 5a rvm pp=f3 mask zero sae element16 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -15683,7 +15683,7 @@ instruction "vcvtsh2si.evex.1" {
     mnemonic = "vcvtsh2si";
     builtin = false;
     operands = ["op0:gpr32", "op1:xm16"];
-    encoding = "evex 5 2d rm pp=f3 rounding element16 tuple=scalar size=32 positioned-rounding";
+    encoding = "evex 5 2d rm pp=f3 rounding element16 tuple=scalar size=32";
     requires = ["avx512fp16"];
 }
 
@@ -15692,7 +15692,7 @@ instruction "vcvtsh2si.evex.2" {
     mnemonic = "vcvtsh2si";
     builtin = false;
     operands = ["op0:gpr64", "op1:xm16"];
-    encoding = "evex 5 2d rm pp=f3 w rounding element16 tuple=scalar long-mode size=64 positioned-rounding";
+    encoding = "evex 5 2d rm pp=f3 w rounding element16 tuple=scalar long-mode size=64";
     requires = ["avx512fp16"];
 }
 
@@ -15701,7 +15701,7 @@ instruction "vcvtsh2ss.evex.1" {
     mnemonic = "vcvtsh2ss";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
-    encoding = "evex 6 13 rvm mask zero sae element16 tuple=scalar positioned-rounding";
+    encoding = "evex 6 13 rvm mask zero sae element16 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -15710,7 +15710,7 @@ instruction "vcvtsh2usi.evex.1" {
     mnemonic = "vcvtsh2usi";
     builtin = false;
     operands = ["op0:gpr32", "op1:xm16"];
-    encoding = "evex 5 79 rm pp=f3 rounding element16 tuple=scalar size=32 positioned-rounding";
+    encoding = "evex 5 79 rm pp=f3 rounding element16 tuple=scalar size=32";
     requires = ["avx512fp16"];
 }
 
@@ -15719,7 +15719,7 @@ instruction "vcvtsh2usi.evex.2" {
     mnemonic = "vcvtsh2usi";
     builtin = false;
     operands = ["op0:gpr64", "op1:xm16"];
-    encoding = "evex 5 79 rm pp=f3 w rounding element16 tuple=scalar long-mode size=64 positioned-rounding";
+    encoding = "evex 5 79 rm pp=f3 w rounding element16 tuple=scalar long-mode size=64";
     requires = ["avx512fp16"];
 }
 
@@ -15746,7 +15746,7 @@ instruction "vcvtss2sh.evex.1" {
     mnemonic = "vcvtss2sh";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm32"];
-    encoding = "evex 5 1d rvm mask zero rounding element32 tuple=scalar positioned-rounding";
+    encoding = "evex 5 1d rvm mask zero rounding element32 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -15773,7 +15773,7 @@ instruction "vcvttph2dq.evex.3" {
     mnemonic = "vcvttph2dq";
     builtin = false;
     operands = ["op0:zmm", "op1:ym256"];
-    encoding = "evex 5 5b rm pp=f3 l512 mask zero sae broadcast16 tuple=half positioned-rounding";
+    encoding = "evex 5 5b rm pp=f3 l512 mask zero sae broadcast16 tuple=half";
     requires = ["avx512fp16"];
 }
 
@@ -15800,7 +15800,7 @@ instruction "vcvttph2qq.evex.3" {
     mnemonic = "vcvttph2qq";
     builtin = false;
     operands = ["op0:zmm", "op1:xm128"];
-    encoding = "evex 5 7a rm pp=66 l512 mask zero sae broadcast16 tuple=quarter positioned-rounding";
+    encoding = "evex 5 7a rm pp=66 l512 mask zero sae broadcast16 tuple=quarter";
     requires = ["avx512fp16"];
 }
 
@@ -15827,7 +15827,7 @@ instruction "vcvttph2udq.evex.3" {
     mnemonic = "vcvttph2udq";
     builtin = false;
     operands = ["op0:zmm", "op1:ym256"];
-    encoding = "evex 5 78 rm l512 mask zero sae broadcast16 tuple=half positioned-rounding";
+    encoding = "evex 5 78 rm l512 mask zero sae broadcast16 tuple=half";
     requires = ["avx512fp16"];
 }
 
@@ -15854,7 +15854,7 @@ instruction "vcvttph2uqq.evex.3" {
     mnemonic = "vcvttph2uqq";
     builtin = false;
     operands = ["op0:zmm", "op1:xm128"];
-    encoding = "evex 5 78 rm pp=66 l512 mask zero sae broadcast16 tuple=quarter positioned-rounding";
+    encoding = "evex 5 78 rm pp=66 l512 mask zero sae broadcast16 tuple=quarter";
     requires = ["avx512fp16"];
 }
 
@@ -15881,7 +15881,7 @@ instruction "vcvttph2uw.evex.3" {
     mnemonic = "vcvttph2uw";
     builtin = false;
     operands = ["op0:zmm", "op1:zm512"];
-    encoding = "evex 5 7c rm l512 mask zero sae broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 5 7c rm l512 mask zero sae broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -15908,7 +15908,7 @@ instruction "vcvttph2w.evex.3" {
     mnemonic = "vcvttph2w";
     builtin = false;
     operands = ["op0:zmm", "op1:zm512"];
-    encoding = "evex 5 7c rm pp=66 l512 mask zero sae broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 5 7c rm pp=66 l512 mask zero sae broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -15917,7 +15917,7 @@ instruction "vcvttsh2si.evex.1" {
     mnemonic = "vcvttsh2si";
     builtin = false;
     operands = ["op0:gpr32", "op1:xm16"];
-    encoding = "evex 5 2c rm pp=f3 sae element16 tuple=scalar size=32 positioned-rounding";
+    encoding = "evex 5 2c rm pp=f3 sae element16 tuple=scalar size=32";
     requires = ["avx512fp16"];
 }
 
@@ -15926,7 +15926,7 @@ instruction "vcvttsh2si.evex.2" {
     mnemonic = "vcvttsh2si";
     builtin = false;
     operands = ["op0:gpr64", "op1:xm16"];
-    encoding = "evex 5 2c rm pp=f3 w sae element16 tuple=scalar long-mode size=64 positioned-rounding";
+    encoding = "evex 5 2c rm pp=f3 w sae element16 tuple=scalar long-mode size=64";
     requires = ["avx512fp16"];
 }
 
@@ -15935,7 +15935,7 @@ instruction "vcvttsh2usi.evex.1" {
     mnemonic = "vcvttsh2usi";
     builtin = false;
     operands = ["op0:gpr32", "op1:xm16"];
-    encoding = "evex 5 78 rm pp=f3 sae element16 tuple=scalar size=32 positioned-rounding";
+    encoding = "evex 5 78 rm pp=f3 sae element16 tuple=scalar size=32";
     requires = ["avx512fp16"];
 }
 
@@ -15944,7 +15944,7 @@ instruction "vcvttsh2usi.evex.2" {
     mnemonic = "vcvttsh2usi";
     builtin = false;
     operands = ["op0:gpr64", "op1:xm16"];
-    encoding = "evex 5 78 rm pp=f3 w sae element16 tuple=scalar long-mode size=64 positioned-rounding";
+    encoding = "evex 5 78 rm pp=f3 w sae element16 tuple=scalar long-mode size=64";
     requires = ["avx512fp16"];
 }
 
@@ -15971,7 +15971,7 @@ instruction "vcvtudq2ph.evex.3" {
     mnemonic = "vcvtudq2ph";
     builtin = false;
     operands = ["op0:ymm", "op1:zm512"];
-    encoding = "evex 5 7a rm pp=f2 l512 mask zero rounding broadcast32 tuple=full positioned-rounding";
+    encoding = "evex 5 7a rm pp=f2 l512 mask zero rounding broadcast32 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -15998,7 +15998,7 @@ instruction "vcvtuqq2ph.evex.3" {
     mnemonic = "vcvtuqq2ph";
     builtin = false;
     operands = ["op0:xmm", "op1:zm512"];
-    encoding = "evex 5 7a rm pp=f2 w l512 mask zero rounding broadcast64 tuple=full vector-suffix positioned-rounding";
+    encoding = "evex 5 7a rm pp=f2 w l512 mask zero rounding broadcast64 tuple=full vector-suffix";
     requires = ["avx512fp16"];
 }
 
@@ -16043,7 +16043,7 @@ instruction "vcvtuw2ph.evex.3" {
     mnemonic = "vcvtuw2ph";
     builtin = false;
     operands = ["op0:zmm", "op1:zm512"];
-    encoding = "evex 5 7d rm pp=f2 l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 5 7d rm pp=f2 l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -16070,7 +16070,7 @@ instruction "vcvtw2ph.evex.3" {
     mnemonic = "vcvtw2ph";
     builtin = false;
     operands = ["op0:zmm", "op1:zm512"];
-    encoding = "evex 5 7d rm pp=f3 l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 5 7d rm pp=f3 l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -16097,7 +16097,7 @@ instruction "vdivph.evex.3" {
     mnemonic = "vdivph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 5 5e rvm l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 5 5e rvm l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -16106,7 +16106,7 @@ instruction "vdivsh.evex.1" {
     mnemonic = "vdivsh";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
-    encoding = "evex 5 5e rvm pp=f3 mask zero rounding element16 tuple=scalar positioned-rounding";
+    encoding = "evex 5 5e rvm pp=f3 mask zero rounding element16 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -16133,7 +16133,7 @@ instruction "vfcmaddcph.evex.3" {
     mnemonic = "vfcmaddcph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 6 56 rvm pp=f2 l512 mask zero rounding broadcast32 tuple=full positioned-rounding";
+    encoding = "evex 6 56 rvm pp=f2 l512 mask zero rounding broadcast32 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -16160,7 +16160,7 @@ instruction "vfmaddcph.evex.3" {
     mnemonic = "vfmaddcph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 6 56 rvm pp=f3 l512 mask zero rounding broadcast32 tuple=full positioned-rounding";
+    encoding = "evex 6 56 rvm pp=f3 l512 mask zero rounding broadcast32 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -16169,7 +16169,7 @@ instruction "vfcmaddcsh.evex.1" {
     mnemonic = "vfcmaddcsh";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm32"];
-    encoding = "evex 6 57 rvm pp=f2 mask zero rounding element32 tuple=scalar positioned-rounding";
+    encoding = "evex 6 57 rvm pp=f2 mask zero rounding element32 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -16178,7 +16178,7 @@ instruction "vfmaddcsh.evex.1" {
     mnemonic = "vfmaddcsh";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm32"];
-    encoding = "evex 6 57 rvm pp=f3 mask zero rounding element32 tuple=scalar positioned-rounding";
+    encoding = "evex 6 57 rvm pp=f3 mask zero rounding element32 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -16205,7 +16205,7 @@ instruction "vfcmulcph.evex.3" {
     mnemonic = "vfcmulcph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 6 d6 rvm pp=f2 l512 mask zero rounding broadcast32 tuple=full positioned-rounding";
+    encoding = "evex 6 d6 rvm pp=f2 l512 mask zero rounding broadcast32 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -16232,7 +16232,7 @@ instruction "vfmulcph.evex.3" {
     mnemonic = "vfmulcph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 6 d6 rvm pp=f3 l512 mask zero rounding broadcast32 tuple=full positioned-rounding";
+    encoding = "evex 6 d6 rvm pp=f3 l512 mask zero rounding broadcast32 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -16241,7 +16241,7 @@ instruction "vfcmulcsh.evex.1" {
     mnemonic = "vfcmulcsh";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm32"];
-    encoding = "evex 6 d7 rvm pp=f2 mask zero rounding element32 tuple=scalar positioned-rounding";
+    encoding = "evex 6 d7 rvm pp=f2 mask zero rounding element32 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -16250,7 +16250,7 @@ instruction "vfmulcsh.evex.1" {
     mnemonic = "vfmulcsh";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm32"];
-    encoding = "evex 6 d7 rvm pp=f3 mask zero rounding element32 tuple=scalar positioned-rounding";
+    encoding = "evex 6 d7 rvm pp=f3 mask zero rounding element32 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -16277,7 +16277,7 @@ instruction "vfmadd132ph.evex.3" {
     mnemonic = "vfmadd132ph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 6 98 rvm pp=66 l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 6 98 rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -16304,7 +16304,7 @@ instruction "vfmadd213ph.evex.3" {
     mnemonic = "vfmadd213ph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 6 a8 rvm pp=66 l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 6 a8 rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -16331,7 +16331,7 @@ instruction "vfmadd231ph.evex.3" {
     mnemonic = "vfmadd231ph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 6 b8 rvm pp=66 l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 6 b8 rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -16358,7 +16358,7 @@ instruction "vfnmadd132ph.evex.3" {
     mnemonic = "vfnmadd132ph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 6 9c rvm pp=66 l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 6 9c rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -16385,7 +16385,7 @@ instruction "vfnmadd213ph.evex.3" {
     mnemonic = "vfnmadd213ph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 6 ac rvm pp=66 l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 6 ac rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -16412,7 +16412,7 @@ instruction "vfnmadd231ph.evex.3" {
     mnemonic = "vfnmadd231ph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 6 bc rvm pp=66 l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 6 bc rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -16421,7 +16421,7 @@ instruction "vfmadd132sh.evex.1" {
     mnemonic = "vfmadd132sh";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
-    encoding = "evex 6 99 rvm pp=66 mask zero rounding element16 tuple=scalar positioned-rounding";
+    encoding = "evex 6 99 rvm pp=66 mask zero rounding element16 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -16430,7 +16430,7 @@ instruction "vfmadd213sh.evex.1" {
     mnemonic = "vfmadd213sh";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
-    encoding = "evex 6 a9 rvm pp=66 mask zero rounding element16 tuple=scalar positioned-rounding";
+    encoding = "evex 6 a9 rvm pp=66 mask zero rounding element16 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -16439,7 +16439,7 @@ instruction "vfmadd231sh.evex.1" {
     mnemonic = "vfmadd231sh";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
-    encoding = "evex 6 b9 rvm pp=66 mask zero rounding element16 tuple=scalar positioned-rounding";
+    encoding = "evex 6 b9 rvm pp=66 mask zero rounding element16 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -16448,7 +16448,7 @@ instruction "vfnmadd132sh.evex.1" {
     mnemonic = "vfnmadd132sh";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
-    encoding = "evex 6 9d rvm pp=66 mask zero rounding element16 tuple=scalar positioned-rounding";
+    encoding = "evex 6 9d rvm pp=66 mask zero rounding element16 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -16457,7 +16457,7 @@ instruction "vfnmadd213sh.evex.1" {
     mnemonic = "vfnmadd213sh";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
-    encoding = "evex 6 ad rvm pp=66 mask zero rounding element16 tuple=scalar positioned-rounding";
+    encoding = "evex 6 ad rvm pp=66 mask zero rounding element16 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -16466,7 +16466,7 @@ instruction "vfnmadd231sh.evex.1" {
     mnemonic = "vfnmadd231sh";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
-    encoding = "evex 6 bd rvm pp=66 mask zero rounding element16 tuple=scalar positioned-rounding";
+    encoding = "evex 6 bd rvm pp=66 mask zero rounding element16 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -16493,7 +16493,7 @@ instruction "vfmaddsub132ph.evex.3" {
     mnemonic = "vfmaddsub132ph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 6 96 rvm pp=66 l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 6 96 rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -16520,7 +16520,7 @@ instruction "vfmaddsub213ph.evex.3" {
     mnemonic = "vfmaddsub213ph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 6 a6 rvm pp=66 l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 6 a6 rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -16547,7 +16547,7 @@ instruction "vfmaddsub231ph.evex.3" {
     mnemonic = "vfmaddsub231ph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 6 b6 rvm pp=66 l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 6 b6 rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -16574,7 +16574,7 @@ instruction "vfmsub132ph.evex.3" {
     mnemonic = "vfmsub132ph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 6 9a rvm pp=66 l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 6 9a rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -16601,7 +16601,7 @@ instruction "vfmsub213ph.evex.3" {
     mnemonic = "vfmsub213ph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 6 aa rvm pp=66 l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 6 aa rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -16628,7 +16628,7 @@ instruction "vfmsub231ph.evex.3" {
     mnemonic = "vfmsub231ph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 6 ba rvm pp=66 l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 6 ba rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -16655,7 +16655,7 @@ instruction "vfnmsub132ph.evex.3" {
     mnemonic = "vfnmsub132ph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 6 9e rvm pp=66 l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 6 9e rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -16682,7 +16682,7 @@ instruction "vfnmsub213ph.evex.3" {
     mnemonic = "vfnmsub213ph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 6 ae rvm pp=66 l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 6 ae rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -16709,7 +16709,7 @@ instruction "vfnmsub231ph.evex.3" {
     mnemonic = "vfnmsub231ph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 6 be rvm pp=66 l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 6 be rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -16718,7 +16718,7 @@ instruction "vfmsub132sh.evex.1" {
     mnemonic = "vfmsub132sh";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
-    encoding = "evex 6 9b rvm pp=66 mask zero rounding element16 tuple=scalar positioned-rounding";
+    encoding = "evex 6 9b rvm pp=66 mask zero rounding element16 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -16727,7 +16727,7 @@ instruction "vfmsub213sh.evex.1" {
     mnemonic = "vfmsub213sh";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
-    encoding = "evex 6 ab rvm pp=66 mask zero rounding element16 tuple=scalar positioned-rounding";
+    encoding = "evex 6 ab rvm pp=66 mask zero rounding element16 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -16736,7 +16736,7 @@ instruction "vfmsub231sh.evex.1" {
     mnemonic = "vfmsub231sh";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
-    encoding = "evex 6 bb rvm pp=66 mask zero rounding element16 tuple=scalar positioned-rounding";
+    encoding = "evex 6 bb rvm pp=66 mask zero rounding element16 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -16745,7 +16745,7 @@ instruction "vfnmsub132sh.evex.1" {
     mnemonic = "vfnmsub132sh";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
-    encoding = "evex 6 9f rvm pp=66 mask zero rounding element16 tuple=scalar positioned-rounding";
+    encoding = "evex 6 9f rvm pp=66 mask zero rounding element16 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -16754,7 +16754,7 @@ instruction "vfnmsub213sh.evex.1" {
     mnemonic = "vfnmsub213sh";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
-    encoding = "evex 6 af rvm pp=66 mask zero rounding element16 tuple=scalar positioned-rounding";
+    encoding = "evex 6 af rvm pp=66 mask zero rounding element16 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -16763,7 +16763,7 @@ instruction "vfnmsub231sh.evex.1" {
     mnemonic = "vfnmsub231sh";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
-    encoding = "evex 6 bf rvm pp=66 mask zero rounding element16 tuple=scalar positioned-rounding";
+    encoding = "evex 6 bf rvm pp=66 mask zero rounding element16 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -16790,7 +16790,7 @@ instruction "vfmsubadd132ph.evex.3" {
     mnemonic = "vfmsubadd132ph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 6 97 rvm pp=66 l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 6 97 rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -16817,7 +16817,7 @@ instruction "vfmsubadd213ph.evex.3" {
     mnemonic = "vfmsubadd213ph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 6 a7 rvm pp=66 l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 6 a7 rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -16844,7 +16844,7 @@ instruction "vfmsubadd231ph.evex.3" {
     mnemonic = "vfmsubadd231ph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 6 b7 rvm pp=66 l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 6 b7 rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -16871,7 +16871,7 @@ instruction "vgetexpph.evex.3" {
     mnemonic = "vgetexpph";
     builtin = false;
     operands = ["op0:zmm", "op1:zm512"];
-    encoding = "evex 6 42 rm pp=66 l512 mask zero sae broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 6 42 rm pp=66 l512 mask zero sae broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -16880,7 +16880,7 @@ instruction "vgetexpsh.evex.1" {
     mnemonic = "vgetexpsh";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
-    encoding = "evex 6 43 rvm pp=66 mask zero sae element16 tuple=scalar positioned-rounding";
+    encoding = "evex 6 43 rvm pp=66 mask zero sae element16 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -16907,7 +16907,7 @@ instruction "vmaxph.evex.3" {
     mnemonic = "vmaxph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 5 5f rvm l512 mask zero sae broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 5 5f rvm l512 mask zero sae broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -16916,7 +16916,7 @@ instruction "vmaxsh.evex.1" {
     mnemonic = "vmaxsh";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
-    encoding = "evex 5 5f rvm pp=f3 mask zero sae element16 tuple=scalar positioned-rounding";
+    encoding = "evex 5 5f rvm pp=f3 mask zero sae element16 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -16943,7 +16943,7 @@ instruction "vminph.evex.3" {
     mnemonic = "vminph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 5 5d rvm l512 mask zero sae broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 5 5d rvm l512 mask zero sae broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -16952,7 +16952,7 @@ instruction "vminsh.evex.1" {
     mnemonic = "vminsh";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
-    encoding = "evex 5 5d rvm pp=f3 mask zero sae element16 tuple=scalar positioned-rounding";
+    encoding = "evex 5 5d rvm pp=f3 mask zero sae element16 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -17024,7 +17024,7 @@ instruction "vmulph.evex.3" {
     mnemonic = "vmulph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 5 59 rvm l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 5 59 rvm l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -17033,7 +17033,7 @@ instruction "vmulsh.evex.1" {
     mnemonic = "vmulsh";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
-    encoding = "evex 5 59 rvm pp=f3 mask zero rounding element16 tuple=scalar positioned-rounding";
+    encoding = "evex 5 59 rvm pp=f3 mask zero rounding element16 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -17132,7 +17132,7 @@ instruction "vscalefph.evex.3" {
     mnemonic = "vscalefph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 6 2c rvm pp=66 l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 6 2c rvm pp=66 l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -17141,7 +17141,7 @@ instruction "vscalefsh.evex.1" {
     mnemonic = "vscalefsh";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
-    encoding = "evex 6 2d rvm pp=66 mask zero rounding element16 tuple=scalar positioned-rounding";
+    encoding = "evex 6 2d rvm pp=66 mask zero rounding element16 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -17168,7 +17168,7 @@ instruction "vsqrtph.evex.3" {
     mnemonic = "vsqrtph";
     builtin = false;
     operands = ["op0:zmm", "op1:zm512"];
-    encoding = "evex 5 51 rm l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 5 51 rm l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -17177,7 +17177,7 @@ instruction "vsqrtsh.evex.1" {
     mnemonic = "vsqrtsh";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
-    encoding = "evex 5 51 rvm pp=f3 mask zero rounding element16 tuple=scalar positioned-rounding";
+    encoding = "evex 5 51 rvm pp=f3 mask zero rounding element16 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -17204,7 +17204,7 @@ instruction "vsubph.evex.3" {
     mnemonic = "vsubph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 5 5c rvm l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 5 5c rvm l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx512fp16"];
 }
 
@@ -17213,7 +17213,7 @@ instruction "vsubsh.evex.1" {
     mnemonic = "vsubsh";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm16"];
-    encoding = "evex 5 5c rvm pp=f3 mask zero rounding element16 tuple=scalar positioned-rounding";
+    encoding = "evex 5 5c rvm pp=f3 mask zero rounding element16 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -17222,7 +17222,7 @@ instruction "vucomish.evex.1" {
     mnemonic = "vucomish";
     builtin = false;
     operands = ["op0:xmm", "op1:xm16"];
-    encoding = "evex 5 2e rm sae element16 tuple=scalar positioned-rounding";
+    encoding = "evex 5 2e rm sae element16 tuple=scalar";
     requires = ["avx512fp16"];
 }
 
@@ -17999,7 +17999,7 @@ instruction "vcomxsd.evex.1" {
     mnemonic = "vcomxsd";
     builtin = false;
     operands = ["op0:xmm", "op1:xm64"];
-    encoding = "evex 0f 2f rm pp=f2 w sae element64 tuple=scalar positioned-rounding";
+    encoding = "evex 0f 2f rm pp=f2 w sae element64 tuple=scalar";
     requires = ["avx10.2"];
 }
 
@@ -18008,7 +18008,7 @@ instruction "vcomxsh.evex.1" {
     mnemonic = "vcomxsh";
     builtin = false;
     operands = ["op0:xmm", "op1:xm16"];
-    encoding = "evex 5 2f rm pp=f3 sae element16 tuple=scalar positioned-rounding";
+    encoding = "evex 5 2f rm pp=f3 sae element16 tuple=scalar";
     requires = ["avx10.2"];
 }
 
@@ -18017,7 +18017,7 @@ instruction "vcomxss.evex.1" {
     mnemonic = "vcomxss";
     builtin = false;
     operands = ["op0:xmm", "op1:xm32"];
-    encoding = "evex 0f 2f rm pp=f3 sae element32 tuple=scalar positioned-rounding";
+    encoding = "evex 0f 2f rm pp=f3 sae element32 tuple=scalar";
     requires = ["avx10.2"];
 }
 
@@ -18026,7 +18026,7 @@ instruction "vucomxsd.evex.1" {
     mnemonic = "vucomxsd";
     builtin = false;
     operands = ["op0:xmm", "op1:xm64"];
-    encoding = "evex 0f 2e rm pp=f2 w sae element64 tuple=scalar positioned-rounding";
+    encoding = "evex 0f 2e rm pp=f2 w sae element64 tuple=scalar";
     requires = ["avx10.2"];
 }
 
@@ -18035,7 +18035,7 @@ instruction "vucomxsh.evex.1" {
     mnemonic = "vucomxsh";
     builtin = false;
     operands = ["op0:xmm", "op1:xm16"];
-    encoding = "evex 5 2e rm pp=f3 sae element16 tuple=scalar positioned-rounding";
+    encoding = "evex 5 2e rm pp=f3 sae element16 tuple=scalar";
     requires = ["avx10.2"];
 }
 
@@ -18044,7 +18044,7 @@ instruction "vucomxss.evex.1" {
     mnemonic = "vucomxss";
     builtin = false;
     operands = ["op0:xmm", "op1:xm32"];
-    encoding = "evex 0f 2e rm pp=f3 sae element32 tuple=scalar positioned-rounding";
+    encoding = "evex 0f 2e rm pp=f3 sae element32 tuple=scalar";
     requires = ["avx10.2"];
 }
 
@@ -18287,7 +18287,7 @@ instruction "vcvt2ps2phx.evex.3" {
     mnemonic = "vcvt2ps2phx";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512"];
-    encoding = "evex 0f38 67 rvm pp=66 l512 mask zero rounding broadcast32 tuple=full positioned-rounding";
+    encoding = "evex 0f38 67 rvm pp=66 l512 mask zero rounding broadcast32 tuple=full";
     requires = ["avx10.2"];
 }
 
@@ -18854,7 +18854,7 @@ instruction "vminmaxpd.evex.3" {
     mnemonic = "vminmaxpd";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512", "op3:i8"];
-    encoding = "evex 0f3a 52 rvm pp=66 w l512 mask zero sae broadcast64 tuple=full positioned-rounding";
+    encoding = "evex 0f3a 52 rvm pp=66 w l512 mask zero sae broadcast64 tuple=full";
     requires = ["avx10.2"];
 }
 
@@ -18881,7 +18881,7 @@ instruction "vminmaxph.evex.3" {
     mnemonic = "vminmaxph";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512", "op3:i8"];
-    encoding = "evex 0f3a 52 rvm l512 mask zero sae broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 0f3a 52 rvm l512 mask zero sae broadcast16 tuple=full";
     requires = ["avx10.2"];
 }
 
@@ -18908,7 +18908,7 @@ instruction "vminmaxps.evex.3" {
     mnemonic = "vminmaxps";
     builtin = false;
     operands = ["op0:zmm", "op1:zmm", "op2:zm512", "op3:i8"];
-    encoding = "evex 0f3a 52 rvm pp=66 l512 mask zero sae broadcast32 tuple=full positioned-rounding";
+    encoding = "evex 0f3a 52 rvm pp=66 l512 mask zero sae broadcast32 tuple=full";
     requires = ["avx10.2"];
 }
 
@@ -18917,7 +18917,7 @@ instruction "vminmaxsd.evex.1" {
     mnemonic = "vminmaxsd";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm64", "op3:i8"];
-    encoding = "evex 0f3a 53 rvm pp=66 w mask zero sae element64 tuple=scalar positioned-rounding";
+    encoding = "evex 0f3a 53 rvm pp=66 w mask zero sae element64 tuple=scalar";
     requires = ["avx10.2"];
 }
 
@@ -18926,7 +18926,7 @@ instruction "vminmaxsh.evex.1" {
     mnemonic = "vminmaxsh";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm16", "op3:i8"];
-    encoding = "evex 0f3a 53 rvm mask zero sae element16 tuple=scalar positioned-rounding";
+    encoding = "evex 0f3a 53 rvm mask zero sae element16 tuple=scalar";
     requires = ["avx10.2"];
 }
 
@@ -18935,7 +18935,7 @@ instruction "vminmaxss.evex.1" {
     mnemonic = "vminmaxss";
     builtin = false;
     operands = ["op0:xmm", "op1:xmm", "op2:xm32", "op3:i8"];
-    encoding = "evex 0f3a 53 rvm pp=66 mask zero sae element32 tuple=scalar positioned-rounding";
+    encoding = "evex 0f3a 53 rvm pp=66 mask zero sae element32 tuple=scalar";
     requires = ["avx10.2"];
 }
 
@@ -19070,7 +19070,7 @@ instruction "vcvttpd2dqs.evex.3" {
     mnemonic = "vcvttpd2dqs";
     builtin = false;
     operands = ["op0:ymm", "op1:zm512"];
-    encoding = "evex 5 6d rm w l512 mask zero sae broadcast64 tuple=full positioned-rounding";
+    encoding = "evex 5 6d rm w l512 mask zero sae broadcast64 tuple=full";
     requires = ["avx10.2"];
 }
 
@@ -19097,7 +19097,7 @@ instruction "vcvttpd2qqs.evex.3" {
     mnemonic = "vcvttpd2qqs";
     builtin = false;
     operands = ["op0:zmm", "op1:zm512"];
-    encoding = "evex 5 6d rm pp=66 w l512 mask zero sae broadcast64 tuple=full positioned-rounding";
+    encoding = "evex 5 6d rm pp=66 w l512 mask zero sae broadcast64 tuple=full";
     requires = ["avx10.2"];
 }
 
@@ -19124,7 +19124,7 @@ instruction "vcvttpd2udqs.evex.3" {
     mnemonic = "vcvttpd2udqs";
     builtin = false;
     operands = ["op0:ymm", "op1:zm512"];
-    encoding = "evex 5 6c rm w l512 mask zero sae broadcast64 tuple=full positioned-rounding";
+    encoding = "evex 5 6c rm w l512 mask zero sae broadcast64 tuple=full";
     requires = ["avx10.2"];
 }
 
@@ -19151,7 +19151,7 @@ instruction "vcvttpd2uqqs.evex.3" {
     mnemonic = "vcvttpd2uqqs";
     builtin = false;
     operands = ["op0:zmm", "op1:zm512"];
-    encoding = "evex 5 6c rm pp=66 w l512 mask zero sae broadcast64 tuple=full positioned-rounding";
+    encoding = "evex 5 6c rm pp=66 w l512 mask zero sae broadcast64 tuple=full";
     requires = ["avx10.2"];
 }
 
@@ -19178,7 +19178,7 @@ instruction "vcvtph2ibs.evex.3" {
     mnemonic = "vcvtph2ibs";
     builtin = false;
     operands = ["op0:zmm", "op1:zm512"];
-    encoding = "evex 5 69 rm l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 5 69 rm l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx10.2"];
 }
 
@@ -19205,7 +19205,7 @@ instruction "vcvtph2iubs.evex.3" {
     mnemonic = "vcvtph2iubs";
     builtin = false;
     operands = ["op0:zmm", "op1:zm512"];
-    encoding = "evex 5 6b rm l512 mask zero rounding broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 5 6b rm l512 mask zero rounding broadcast16 tuple=full";
     requires = ["avx10.2"];
 }
 
@@ -19232,7 +19232,7 @@ instruction "vcvttph2ibs.evex.3" {
     mnemonic = "vcvttph2ibs";
     builtin = false;
     operands = ["op0:zmm", "op1:zm512"];
-    encoding = "evex 5 68 rm l512 mask zero sae broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 5 68 rm l512 mask zero sae broadcast16 tuple=full";
     requires = ["avx10.2"];
 }
 
@@ -19259,7 +19259,7 @@ instruction "vcvttph2iubs.evex.3" {
     mnemonic = "vcvttph2iubs";
     builtin = false;
     operands = ["op0:zmm", "op1:zm512"];
-    encoding = "evex 5 6a rm l512 mask zero sae broadcast16 tuple=full positioned-rounding";
+    encoding = "evex 5 6a rm l512 mask zero sae broadcast16 tuple=full";
     requires = ["avx10.2"];
 }
 
@@ -19286,7 +19286,7 @@ instruction "vcvttps2dqs.evex.3" {
     mnemonic = "vcvttps2dqs";
     builtin = false;
     operands = ["op0:zmm", "op1:zm512"];
-    encoding = "evex 5 6d rm l512 mask zero sae broadcast32 tuple=full positioned-rounding";
+    encoding = "evex 5 6d rm l512 mask zero sae broadcast32 tuple=full";
     requires = ["avx10.2"];
 }
 
@@ -19313,7 +19313,7 @@ instruction "vcvtps2ibs.evex.3" {
     mnemonic = "vcvtps2ibs";
     builtin = false;
     operands = ["op0:zmm", "op1:zm512"];
-    encoding = "evex 5 69 rm pp=66 l512 mask zero rounding broadcast32 tuple=full positioned-rounding";
+    encoding = "evex 5 69 rm pp=66 l512 mask zero rounding broadcast32 tuple=full";
     requires = ["avx10.2"];
 }
 
@@ -19340,7 +19340,7 @@ instruction "vcvtps2iubs.evex.3" {
     mnemonic = "vcvtps2iubs";
     builtin = false;
     operands = ["op0:zmm", "op1:zm512"];
-    encoding = "evex 5 6b rm pp=66 l512 mask zero rounding broadcast32 tuple=full positioned-rounding";
+    encoding = "evex 5 6b rm pp=66 l512 mask zero rounding broadcast32 tuple=full";
     requires = ["avx10.2"];
 }
 
@@ -19367,7 +19367,7 @@ instruction "vcvttps2ibs.evex.3" {
     mnemonic = "vcvttps2ibs";
     builtin = false;
     operands = ["op0:zmm", "op1:zm512"];
-    encoding = "evex 5 68 rm pp=66 l512 mask zero sae broadcast32 tuple=full positioned-rounding";
+    encoding = "evex 5 68 rm pp=66 l512 mask zero sae broadcast32 tuple=full";
     requires = ["avx10.2"];
 }
 
@@ -19394,7 +19394,7 @@ instruction "vcvttps2iubs.evex.3" {
     mnemonic = "vcvttps2iubs";
     builtin = false;
     operands = ["op0:zmm", "op1:zm512"];
-    encoding = "evex 5 6a rm pp=66 l512 mask zero sae broadcast32 tuple=full positioned-rounding";
+    encoding = "evex 5 6a rm pp=66 l512 mask zero sae broadcast32 tuple=full";
     requires = ["avx10.2"];
 }
 
@@ -19421,7 +19421,7 @@ instruction "vcvttps2qqs.evex.3" {
     mnemonic = "vcvttps2qqs";
     builtin = false;
     operands = ["op0:zmm", "op1:ym256"];
-    encoding = "evex 5 6d rm pp=66 l512 mask zero sae broadcast32 tuple=half positioned-rounding";
+    encoding = "evex 5 6d rm pp=66 l512 mask zero sae broadcast32 tuple=half";
     requires = ["avx10.2"];
 }
 
@@ -19448,7 +19448,7 @@ instruction "vcvttps2udqs.evex.3" {
     mnemonic = "vcvttps2udqs";
     builtin = false;
     operands = ["op0:zmm", "op1:zm512"];
-    encoding = "evex 5 6c rm l512 mask zero sae broadcast32 tuple=full positioned-rounding";
+    encoding = "evex 5 6c rm l512 mask zero sae broadcast32 tuple=full";
     requires = ["avx10.2"];
 }
 
@@ -19475,7 +19475,7 @@ instruction "vcvttps2uqqs.evex.3" {
     mnemonic = "vcvttps2uqqs";
     builtin = false;
     operands = ["op0:zmm", "op1:ym256"];
-    encoding = "evex 5 6c rm pp=66 l512 mask zero sae broadcast32 tuple=half positioned-rounding";
+    encoding = "evex 5 6c rm pp=66 l512 mask zero sae broadcast32 tuple=half";
     requires = ["avx10.2"];
 }
 
@@ -19484,7 +19484,7 @@ instruction "vcvttsd2sis.evex.1" {
     mnemonic = "vcvttsd2sis";
     builtin = false;
     operands = ["op0:gpr32", "op1:xm64"];
-    encoding = "evex 5 6d rm pp=f2 sae element64 tuple=scalar size=32 positioned-rounding";
+    encoding = "evex 5 6d rm pp=f2 sae element64 tuple=scalar size=32";
     requires = ["avx10.2"];
 }
 
@@ -19493,7 +19493,7 @@ instruction "vcvttsd2sis.evex.2" {
     mnemonic = "vcvttsd2sis";
     builtin = false;
     operands = ["op0:gpr64", "op1:xm64"];
-    encoding = "evex 5 6d rm pp=f2 w sae element64 tuple=scalar long-mode size=64 positioned-rounding";
+    encoding = "evex 5 6d rm pp=f2 w sae element64 tuple=scalar long-mode size=64";
     requires = ["avx10.2"];
 }
 
@@ -19502,7 +19502,7 @@ instruction "vcvttsd2usis.evex.1" {
     mnemonic = "vcvttsd2usis";
     builtin = false;
     operands = ["op0:gpr32", "op1:xm64"];
-    encoding = "evex 5 6c rm pp=f2 sae element64 tuple=scalar size=32 positioned-rounding";
+    encoding = "evex 5 6c rm pp=f2 sae element64 tuple=scalar size=32";
     requires = ["avx10.2"];
 }
 
@@ -19511,7 +19511,7 @@ instruction "vcvttsd2usis.evex.2" {
     mnemonic = "vcvttsd2usis";
     builtin = false;
     operands = ["op0:gpr64", "op1:xm64"];
-    encoding = "evex 5 6c rm pp=f2 w sae element64 tuple=scalar long-mode size=64 positioned-rounding";
+    encoding = "evex 5 6c rm pp=f2 w sae element64 tuple=scalar long-mode size=64";
     requires = ["avx10.2"];
 }
 
@@ -19520,7 +19520,7 @@ instruction "vcvttss2sis.evex.1" {
     mnemonic = "vcvttss2sis";
     builtin = false;
     operands = ["op0:gpr32", "op1:xm32"];
-    encoding = "evex 5 6d rm pp=f3 sae element32 tuple=scalar size=32 positioned-rounding";
+    encoding = "evex 5 6d rm pp=f3 sae element32 tuple=scalar size=32";
     requires = ["avx10.2"];
 }
 
@@ -19529,7 +19529,7 @@ instruction "vcvttss2sis.evex.2" {
     mnemonic = "vcvttss2sis";
     builtin = false;
     operands = ["op0:gpr64", "op1:xm32"];
-    encoding = "evex 5 6d rm pp=f3 w sae element32 tuple=scalar long-mode size=64 positioned-rounding";
+    encoding = "evex 5 6d rm pp=f3 w sae element32 tuple=scalar long-mode size=64";
     requires = ["avx10.2"];
 }
 
@@ -19538,7 +19538,7 @@ instruction "vcvttss2usis.evex.1" {
     mnemonic = "vcvttss2usis";
     builtin = false;
     operands = ["op0:gpr32", "op1:xm32"];
-    encoding = "evex 5 6c rm pp=f3 sae element32 tuple=scalar size=32 positioned-rounding";
+    encoding = "evex 5 6c rm pp=f3 sae element32 tuple=scalar size=32";
     requires = ["avx10.2"];
 }
 
@@ -19547,7 +19547,7 @@ instruction "vcvttss2usis.evex.2" {
     mnemonic = "vcvttss2usis";
     builtin = false;
     operands = ["op0:gpr64", "op1:xm32"];
-    encoding = "evex 5 6c rm pp=f3 w sae element32 tuple=scalar long-mode size=64 positioned-rounding";
+    encoding = "evex 5 6c rm pp=f3 w sae element32 tuple=scalar long-mode size=64";
     requires = ["avx10.2"];
 }
 

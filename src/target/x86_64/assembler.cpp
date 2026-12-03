@@ -969,6 +969,7 @@ void X86Target::rewrite_aliases(Assembler& as, Instruction& instruction) {
         immediate.constant = value;
         immediate.location = instruction.location;
         instruction.operands.insert(instruction.operands.begin(), immediate);
+        if (!intel_syntax_) ++instruction.rounding_position;
     };
     if (const auto alias = pclmul_alias(mnemonic)) {
         mnemonic = alias->first;
@@ -1251,17 +1252,13 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
             if (form.space == enc::Space::Evex) {
                 if ((form.flags & fl::mask_required) && (count == 0 || !intel[0]->mask)) continue;
                 if (instruction.rounding >= 0) {
-                    const bool positioned = form.positioned_rounding;
-                    const auto flags = instruction.rounding != rounding_sae_only ? fl::rounding :
-                        positioned ? fl::sae : fl::sae | fl::rounding;
-                    if ((form.flags & flags) == 0) continue;
-                    if (positioned) {
-                        const auto immediates = std::ranges::count_if(intel, [](const Operand* operand) {
-                            return operand->type == Operand::Type::Immediate;
-                        });
-                        const auto position = intel_syntax_ ? count - immediates : immediates;
-                        if (instruction.rounding_position != position) continue;
-                    }
+                    const auto required = instruction.rounding == rounding_sae_only ? fl::sae : fl::rounding;
+                    if (!(form.flags & required)) continue;
+                    const auto immediates = std::ranges::count_if(intel, [](const Operand* operand) {
+                        return operand->type == Operand::Type::Immediate;
+                    });
+                    const auto position = intel_syntax_ ? count - immediates : immediates;
+                    if (instruction.rounding_position != position) continue;
                     if (std::any_of(intel.begin(), intel.end(), [](const Operand* operand) {
                             return operand->type != Operand::Type::Register &&
                                    operand->type != Operand::Type::Immediate;
@@ -1274,7 +1271,7 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
                     const auto* operand = intel[index];
                     if (operand->mask != 0 && (index != 0 || (form.flags & enc::flag::mask) == 0)) fits = false;
                     if (operand->zeroing && (index != 0 || operand->type != Operand::Type::Register ||
-                                             (!form.unmasked_zero && !operand->mask) ||
+                                             !operand->mask ||
                                              (form.flags & enc::flag::zero) == 0)) fits = false;
                     if (operand->broadcast != 0) {
                         const unsigned element =
@@ -1854,41 +1851,42 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
             if (memory->expression) {
                 const auto& expression = as.expression(*memory->expression);
                 const auto specifier = expression.specifier;
-                const bool extended = rex2 || form.apx != enc::Apx::None;
-                if (model_.format == Format::Elf && (extended || !form.gas_fixups)) {
-                    const bool mov_load = form.mnemonic == "mov" && form.opcode == 0x8b;
-                    const bool tls_offset = specifier == spec_gottpoff;
-                    const bool tls_descriptor = specifier == spec_tlsdesc;
-                    if ((tls_offset && !(w && (mov_load || form.mnemonic == "add") &&
-                                         intel[0]->type == Operand::Type::Register)) ||
-                        (tls_descriptor && !(w && form.mnemonic == "lea"))) {
-                        as.error(memory->location, tls_offset
-                            ? "@GOTTPOFF needs a 64-bit MOV or ADD register destination"
-                            : "@TLSDESC needs a 64-bit LEA register destination");
-                        return;
-                    }
-                    const bool wide = form.size == 32 || form.size == 64;
-                    const bool arithmetic_load = form.opcode < 0x40 && (form.opcode & 7U) == 3 &&
-                                                 form.apx != enc::Apx::Conditional;
-                    const bool got_relaxable = specifier == spec_gotpcrel &&
-                        ((wide && (mov_load || arithmetic_load ||
-                                   (form.mnemonic == "test" && form.opcode == 0x85))) ||
-                         form.mnemonic == "call" || form.mnemonic == "jmp");
-                    if (extended && (tls_offset || tls_descriptor || got_relaxable)) {
-                        // The psABI counts from the REX2 or EVEX prefix to the
-                        // displacement. Legacy segment overrides precede it.
-                        rip_kind = FixupKind{rex2 ? fixup_riprel4_code4 : fixup_riprel4_code6};
-                    }
-                } else if (specifier == spec_gotpcrel && form.gas_fixups) {
-                    rip_kind = form.opcode == 0x8b && !vex && !evex && w
-                        ? FixupKind{fixup_riprel4_movq_load} : FixupKind{fixup_riprel4_relax_rex};
+                const bool legacy = form.space == enc::Space::Legacy && form.map == enc::Map::One;
+                const bool promoted = form.map == enc::Map::M4 &&
+                    (form.apx == enc::Apx::Promoted || form.apx == enc::Apx::Ndd);
+                const bool integer = legacy || promoted;
+                const bool mov_load = legacy && opcode == 0x8b;
+                const bool add_load = integer && (opcode == 0x03 ||
+                    (opcode == 0x01 && form.layout == L::VMR));
+                const bool tls_offset = specifier == spec_gottpoff;
+                const bool tls_descriptor = specifier == spec_tlsdesc;
+                if (model_.format == Format::Elf &&
+                    ((tls_offset && !(w && (mov_load || add_load))) ||
+                     (tls_descriptor && !(w && legacy && opcode == 0x8d)))) {
+                    as.error(memory->location, tls_offset
+                        ? "@GOTTPOFF needs a 64-bit MOV or ADD register destination"
+                        : "@TLSDESC needs a 64-bit LEA register destination");
+                    return;
+                }
+                const bool wide = size == 32 || size == 64;
+                const bool alu_load = integer && opcode < 0x40 && (opcode & 7U) == 3;
+                const bool indirect_branch = legacy && opcode == 0xff && (form.digit == 2 || form.digit == 4);
+                const bool got_relaxable = specifier == spec_gotpcrel &&
+                    ((wide && (mov_load || alu_load || (integer && opcode == 0x85))) || indirect_branch);
+                if (model_.format == Format::Elf && (rex2 || evex) &&
+                    (got_relaxable || tls_offset || tls_descriptor)) {
+                    rip_kind = FixupKind{rex2 ? fixup_riprel4_code4 : fixup_riprel4_code6};
+                } else if (specifier == spec_gotpcrel && mov_load && w) {
+                    rip_kind = FixupKind{fixup_riprel4_movq_load};
+                } else if (got_relaxable) {
+                    rip_kind = FixupKind{w || rex_r || instruction.rex64 ? fixup_riprel4_relax_rex
+                                                                        : fixup_riprel4_relax};
                 }
             }
             const unsigned vector_length = (form.flags & fl::l512) != 0 ? 2U
                                            : (form.flags & fl::l256) != 0 ? 1U : 0U;
             const unsigned scale = evex ? compressed_scale(form, *memory, 16U << vector_length) : 0U;
-            const auto disp_kind = address_bits == 32 && (!form.gas_fixups || rex2 ||
-                form.apx != enc::Apx::None) ? assembler::fixup::data4 : FixupKind{fixup_signed4};
+            const auto disp_kind = address_bits == 32 ? assembler::fixup::data4 : FixupKind{fixup_signed4};
             if (!encode_memory(as, out, reg, *memory, rip_kind, disp_kind,
                           instruction.force_disp32, evex, scale, trailing, address_bits)) return;
         } else {
@@ -1919,7 +1917,7 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
     if (roles.imm_reg) {
         out.bytes.push_back(static_cast<std::uint8_t>((number(roles.imm_reg) & 0xfU) << 4U));
     }
-    if ((!form.prefix_padding || rex2 || form.apx != enc::Apx::None) && out.bytes.size() > 15) {
+    if (out.bytes.size() > 15) {
         as.error(instruction.location, "x86 instruction exceeds 15 bytes");
         return;
     }

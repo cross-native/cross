@@ -116,10 +116,6 @@ struct Form {
     Layout layout{Layout::None};
     std::uint32_t flags{};
     Tuple tuple{Tuple::None};
-    bool gas_fixups{};
-    bool prefix_padding{};
-    bool unmasked_zero{};
-    bool positioned_rounding{};
     bool exclude_eax_pair{};
     bool no_rex2{};
     // One byte, or 0F followed by the low byte, for the near branch.

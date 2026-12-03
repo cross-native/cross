@@ -1555,8 +1555,7 @@ implicit memory effects.
 
 An entry with `encoding = "forms"` uses the encodings for its assembly
 mnemonic in the instruction table. Its named operands describe the
-built-in interface and may span several assembler alternatives. The
-spelling `"native"` is a synonym. These entries also accept `reg64`,
+built-in interface and may span several assembler alternatives. These entries also accept `reg64`,
 `reg128`, `reg256`, and `reg512` for registers of the given width in
 any class, `s16` for a signed 16-bit immediate, and
 `REGISTER-TYPE+IMMEDIATE-TYPE` for a register or immediate.
@@ -1681,13 +1680,16 @@ extension fields take their default values.
 | `nf`, `cc=N` | Allow `{nf}` on a promoted or NDD form. A conditional form requires a condition field from 0 through 15 and accepts `{dfv=...}` for its default flag values. |
 | `requires=FEATURE`, `no-rex2` | Require the named feature for this row, or exclude REX2 for this opcode. |
 | `exclude-eax-pair` | Exclude the EAX/EAX accumulator exchange from the short `o` encoding. |
-| `unmasked-zero`, `positioned-rounding` | Allow zeroing with an implicit mask, or require the explicit rounding operand at the boundary between immediates and other operands. With positioned rounding, bare `{sae}` requires the `sae` modifier. |
-| `gas-fixups` | Use the traditional signed 32-bit address displacement and relaxable ELF GOTPCREL fixups for ordinary encodings. Extended APX instructions use their prefix-specific relocation rules. |
-| `prefix-padding` | Allow redundant prefixes to take an ordinary instruction past 15 bytes. REX2 and APX encodings retain the 15-byte limit. |
+Every instruction, including its prefixes, must fit in 15 bytes.
+Zeroing requires a register destination with a nonzero writemask.
+An explicit rounding or SAE operand goes between the immediate operands
+and the register operands, first in AT&T or last in Intel syntax when
+there are no immediates. Bare `{sae}` requires `sae`.
 
-A family can set `encoding_defaults` to a space-separated string of
-`gas-fixups` and `prefix-padding`. These modifiers apply to every row
-in the family.
+An ELF symbolic disp32 is unsigned with 32-bit addressing and signed with
+64-bit addressing. An eligible GOTPCREL load, arithmetic operation, test,
+or indirect branch uses the relaxation relocation for its actual prefix.
+Other GOT references retain GOTPCREL.
 
 Let `L` be the vector length in bytes, 16 by default, and `E` the
 element width in bytes. An EVEX tuple defines the scale of a signed

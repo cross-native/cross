@@ -80,24 +80,10 @@ std::string_view word(std::string_view& text) {
     return token;
 }
 
-bool encoding_default(std::string_view key, encoding::Form& form) {
-    if (key == "gas-fixups" && !form.gas_fixups) form.gas_fixups = true;
-    else if (key == "prefix-padding" && !form.prefix_padding) form.prefix_padding = true;
-    else return false;
-    return true;
-}
-
 } // namespace
 
-std::optional<std::string> model_encoding_defaults(std::string_view text, encoding::Form& form) {
-    for (auto key = word(text); !key.empty(); key = word(text)) {
-        if (!encoding_default(key, form)) return "unknown or repeated default '" + std::string(key) + "'";
-    }
-    return std::nullopt;
-}
-
 std::optional<std::string> model_alternative(const TargetInfo& target, std::string_view row,
-                                             const encoding::Form& defaults, NamedEncoding& result) {
+                                             NamedEncoding& result) {
     const auto colon = row.find(':');
     if (colon == row.npos) return "expected 'mnemonic operands : encoding'";
     auto operands = row.substr(0, colon);
@@ -105,7 +91,6 @@ std::optional<std::string> model_alternative(const TargetInfo& target, std::stri
     if (result.mnemonic.empty() ||
         result.mnemonic.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789._") != std::string::npos)
         return "invalid x86 mnemonic '" + result.mnemonic + "'";
-    result.form = defaults;
     unsigned count = 0;
     for (auto type = word(operands); !type.empty(); type = word(operands)) {
         const auto kind = named(type, kinds);
@@ -311,14 +296,8 @@ std::optional<std::string> model_encoding(const TargetInfo& target, std::string_
     for (auto item = word(text); !item.empty(); item = word(text)) {
         if (const auto bit = named(item, flags); bit && !(form.flags & *bit)) {
             form.flags |= *bit;
-        } else if (encoding_default(item, form)) {
-            continue;
         } else if (item == "no-rex2" && !form.no_rex2) {
             form.no_rex2 = true;
-        } else if (item == "unmasked-zero" && !form.unmasked_zero) {
-            form.unmasked_zero = true;
-        } else if (item == "positioned-rounding" && !form.positioned_rounding) {
-            form.positioned_rounding = true;
         } else if (item == "exclude-eax-pair" && !form.exclude_eax_pair) {
             form.exclude_eax_pair = true;
         } else if (item.starts_with("near=") && !form.near_opcode) {
@@ -388,8 +367,6 @@ std::optional<std::string> model_encoding(const TargetInfo& target, std::string_
         ((form.apx == Apx::Conditional) != has_condition) ||
         (form.apx_nf && form.apx != Apx::Promoted && form.apx != Apx::Ndd) ||
         (*map == Map::M4 && form.apx == Apx::None) ||
-        (form.unmasked_zero && !has(flag::zero)) ||
-        (form.positioned_rounding && !has(flag::sae | flag::rounding)) ||
         (form.exclude_eax_pair && (*layout != Layout::O || form.size != 32)) ||
         (has(flag::reverse) && *layout != Layout::RM && *layout != Layout::RVM) ||
         (has(flag::commute | flag::reverse | flag::rev_only) && *space != Space::Vex))

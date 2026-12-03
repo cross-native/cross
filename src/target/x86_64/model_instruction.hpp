@@ -42,8 +42,7 @@ std::optional<ModelOperandForm> model_operand(const TargetInfo& target, std::str
 std::optional<std::string> model_encoding(const TargetInfo& target, std::string_view text,
                                           encoding::Form& form);
 std::optional<std::string> model_alternative(const TargetInfo& target, std::string_view row,
-                                             const encoding::Form& defaults, NamedEncoding& result);
-std::optional<std::string> model_encoding_defaults(std::string_view text, encoding::Form& defaults);
+                                             NamedEncoding& result);
 bool assembler_alias(std::string_view mnemonic);
 unsigned mnemonic_suffix(char last);
 

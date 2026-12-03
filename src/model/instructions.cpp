@@ -89,7 +89,7 @@ std::string_view control_name(InstructionControlEffect control) {
 }
 
 constexpr std::string_view instruction_properties[] = {
-    "forms", "encoding_defaults", "architecture", "mnemonic", "operands", "encoding", "features", "excludes",
+    "forms", "architecture", "mnemonic", "operands", "encoding", "features", "excludes",
     "reads", "writes", "keeps", "distinct", "hazards", "control", "condition", "delay_slot",
     "likely", "privileged", "volatile", "hazard_uses", "hazard_writes", "latency",
     "issue", "builtin", "alias", "macro", "expands", "otherwise", "constraints", "operation",
@@ -307,7 +307,7 @@ public:
         if (reader_.failed()) return false;
         // A signature may span several encodings (for example register or
         // sign-extended immediate). Resolve its spelling once all entries exist.
-        if (*encoding == "forms" || *encoding == "native") {
+        if (*encoding == "forms") {
             entry_.encoded = true;
             return true;
         }
@@ -2245,15 +2245,8 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
             return std::nullopt;
         }
         for (const auto& [property, value] : properties) {
-            if (property != "architecture" && property != "forms" && property != "encoding_defaults") {
+            if (property != "architecture" && property != "forms") {
                 reader.fail(value.line, "an x86 assembler family does not take '" + property + "'");
-                return std::nullopt;
-            }
-        }
-        x86_64::encoding::Form defaults;
-        if (const auto options = reader.text("encoding_defaults")) {
-            if (const auto error = x86_64::model_encoding_defaults(*options, defaults)) {
-                reader.fail(reader.line("encoding_defaults"), *error);
                 return std::nullopt;
             }
         }
@@ -2263,16 +2256,12 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
         auto& alternatives = entry.x86->alternatives;
         alternatives.reserve(rows.size());
         for (const auto& row : rows) {
-            if (const auto error = x86_64::model_alternative(*target, row, defaults, alternatives.emplace_back())) {
+            if (const auto error = x86_64::model_alternative(*target, row, alternatives.emplace_back())) {
                 reader.fail(reader.line("forms"), "'" + row + "': " + *error);
                 return std::nullopt;
             }
         }
         return entry;
-    }
-    if (reader.find("encoding_defaults")) {
-        reader.fail(reader.line("encoding_defaults"), "'encoding_defaults' requires 'forms'");
-        return std::nullopt;
     }
     entry.mnemonic = reader.text("mnemonic").value_or(entry.name);
     if (entry.mnemonic.empty() ||
