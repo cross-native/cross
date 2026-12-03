@@ -21172,6 +21172,37 @@ private:
                         continue;
                     }
                 } else {
+                    // An immediate store saves the instruction that constructs
+                    // its only data operand. Zeroing a register can be shorter.
+                    if (options_.machine_combine && options_.optimize_for == OptimizationGoal::Speed &&
+                        !code.empty() && code.back().opcode == Opcode::Constant &&
+                        target.kind == machine::RegisterKind::Virtual && reads[target.id] == 1 &&
+                        code.back().defs.size() == 1 && code.back().defs.front() == target &&
+                        !code.back().patch && !operation.patch && !code.back().has_side_effects &&
+                        !std::ranges::any_of(current_.debug_states, [&](const auto& state) {
+                            return std::ranges::any_of(state, [&](const auto& binding) { return binding.value == target; });
+                        })) {
+                        auto literal = std::get<machine::ImmediateOperand>(code.back().operands.front());
+                        const auto bits = target.mode.bits;
+                        if (bits != 64 || std::in_range<std::int32_t>(static_cast<std::int64_t>(literal.value))) {
+                            literal.is_signed = bits == 64;
+                            const auto at = indexed ? 2U : 1U;
+                            operation.uses.pop_back();
+                            operation.operands.erase(operation.operands.begin() + at);
+                            for (unsigned i = 0; i < at; ++i) {
+                                operation.uses[i] = *assigned(operation.uses[i]);
+                                operation.operands[i] = register_operand(operation.uses[i]);
+                            }
+                            operation.operands.insert(operation.operands.begin(), literal);
+                            if (operation.operands.size() == (indexed ? 4U : 2U))
+                                operation.operands.push_back(immediate_operand(0, 0, machine::i64));
+                            operation.opcode = bits == 8 ? Opcode::ScalarIndexedMovb :
+                                bits == 16 ? Opcode::ScalarIndexedMovw :
+                                bits == 32 ? Opcode::ScalarIndexedMovl : Opcode::ScalarIndexedMovq;
+                            code.back() = std::move(operation);
+                            continue;
+                        }
+                    }
                     operation.opcode = indexed ? Opcode::ScalarIndexedStore : Opcode::ScalarPointerStore;
                     if (!color) use(indexed ? 2 : 1,
                         load_into(target, fixed_gpr(indexed ? "r10" : "rcx", target.mode)));
