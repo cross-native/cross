@@ -1449,7 +1449,8 @@ private:
 
     // Frame slots that hold source objects for all of the body.
     void describe_homes(const machine::Function& function) {
-        if (!debug_->variables() || !function.frame.program) return;
+        // A shrink-wrapped home needs CFI to follow its base across blocks.
+        if (!debug_->variables() || !function.frame.program || (function.frame.prologue_block && !cfi_)) return;
         const bool fp = function.frame.dynamic_stack || function.frame.program->body_alignment > 16;
         if (cfi_) debug_->frame_base(dwarf_register(fp ? frame_pointer : stack_pointer),
             function.frame.program->stack_size - (fp ? function.frame.local_size : 0U));
