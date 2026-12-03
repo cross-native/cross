@@ -192,13 +192,19 @@ dsp_start = out / "dsp-start.s"
 dsp_start.write_text((tests / "support/mips_entry_start.s").read_text().replace(
     "lui $9,0x2000", "lui $9,0x2100"))  # Status.MX enables the DSP ASE.
 for endian, letter in (("big", "b"), ("little", "l")):
-    for cpu, qemu_cpu, name, code, extra in (
+    n64_cases = [
         ("octeon2", "Octeon68XX", "octeon", octeon, ""),
         ("octeon2", "Octeon68XX", "atomic", atomic_runtime, "-fno-machine-combine"),
         ("vr5400", "VR5432", "multiply", multiply, ""),
         ("loongson3a", "Loongson-3A1000", "fields", fields, ""),
         ("i6400", "I6400", "crc", crc, ""),
-    ):
+    ]
+    emulator = "qemu-system-mips64el" if endian == "little" else "qemu-system-mips64"
+    version = re.search(r"QEMU emulator version (\d+)\.(\d+)", run(emulator, "--version"))
+    # QEMU 11.1 added the Octeon store-atomic instructions.
+    if version and tuple(map(int, version.groups())) >= (11, 1):
+        n64_cases.append(("octeon2", "Octeon68XX", "store-atomic", atomic_runtime, ""))
+    for cpu, qemu_cpu, name, code, extra in n64_cases:
         run("cmake", f"-DCC={compiler}", f"-DSOURCE={source(name, code)}",
             f"-DSTARTUP={tests / 'support/mips_n64_entry_start.s'}",
             f"-DLINKER={tests / 'target/mips/bare-n64.ld'}", f"-DN64_ENDIAN={endian}",
