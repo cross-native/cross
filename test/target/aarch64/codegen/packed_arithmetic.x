@@ -151,6 +151,18 @@ typedef f32 f32x4 [[vector_size(16)]];
     return sum;
 }
 
+[[noinline, link_name("outside")]] global u32 outside(in f32 x, in f32 bound, in u32 hit) {
+    return x > bound || x < -bound ? hit : 0u32;
+}
+
+[[noinline, link_name("inside_closed")]] global u32 inside_closed(in f64 x, in f64 bound, in u32 hit) {
+    return x >= -bound && x <= bound ? hit : 0u32;
+}
+
+[[noinline, link_name("asymmetric")]] global u32 asymmetric(in f32 x, in f32 bound, in u32 hit) {
+    return x >= bound || x < -bound ? hit : 0u32;
+}
+
 global i32 test_main() {
     f32 results[3];
     union float_word w;
@@ -224,5 +236,12 @@ global i32 test_main() {
         output[4] != 4 || output[5] != 0 || output[6] != 10 || output[7] != -9) return 18;
     if (bins(input, coeff, 4, 2.0f32) != 130 || bins(input, coeff, 1, 2.0f32) != 60 ||
         points(input, coeff, output, 0, 0.0f32) != 0) return 19;
+    if (outside(-2.0f32, 2.0f32, 7) || outside(-3.0f32, 2.0f32, 7) != 7 ||
+        outside(-0.0f32, -1.0f32, 7) != 7 || outside(-0.0f32, 0.0f32, 7) ||
+        outside(nan.f, 1.0f32, 7) || outside(1.0f32, nan.f, 7)) return 20;
+    if (inside_closed(-2.0f64, 2.0f64, 7) != 7 || inside_closed(3.0f64, 2.0f64, 7) ||
+        inside_closed(-0.0f64, -0.0f64, 7) != 7 || inside_closed(0.0f64, -1.0f64, 7) ||
+        inside_closed((f64)nan.f, 1.0f64, 7)) return 21;
+    if (asymmetric(2.0f32, 2.0f32, 7) != 7 || asymmetric(-2.0f32, 2.0f32, 7)) return 22;
     return 0;
 }

@@ -3833,7 +3833,43 @@ private:
         }
     }
 
+    // x > r || x < -r, and the corresponding inclusive or inside tests,
+    // compare the magnitude once. This holds for either sign of r and
+    // both ordered comparisons fail when either operand is NaN.
+    std::optional<Condition> magnitude_comparison(const Chain& chain) {
+        if (!options_.machine_combine || chain.comparisons.size() != 2 ||
+            options_.floating_environment.behavior != floating::ExceptionBehavior::Ignore) return std::nullopt;
+        for (unsigned first = 0; first < 2; ++first) {
+            const auto& upper = value(chain.comparisons[first]);
+            const auto& lower = value(chain.comparisons[1 - first]);
+            if (!floating_operands(upper) || !floating_operands(lower)) return std::nullopt;
+            const auto subject = upper.operands[0], bound = upper.operands[1], negative = lower.operands[1];
+            if (subject != lower.operands[0] || folded_.contains(subject.value) || folded_.contains(bound.value))
+                continue;
+            const auto holds = *floating_condition(upper.binary);
+            if (chain.any ? (holds != Condition::Gt && holds != Condition::Ge)
+                          : (holds != Condition::Mi && holds != Condition::Ls)) continue;
+            if (floating_condition(lower.binary) != floating_swapped(holds)) continue;
+            const auto& neg = value(negative);
+            const auto& rhs = value(bound);
+            const auto bits = bits_of(subject);
+            if (bits != 32 && bits != 64) continue;
+            const bool opposite = neg.kind == mir::ValueKind::Unary && neg.unary == mir::UnaryOperation::Negate &&
+                                  neg.operands[0] == bound;
+            const bool constants = neg.kind == mir::ValueKind::ConstantFloating &&
+                                   rhs.kind == mir::ValueKind::ConstantFloating &&
+                                   (rhs.integer ^ neg.integer) == (std::uint64_t{1} << (bits - 1));
+            if ((!opposite && !constants) || (!zero_constant(bound) && !registers_[bound.value])) continue;
+            const auto magnitude = compute_floating(Opcode::Fabs, bits, {reg(subject)});
+            if (zero_constant(bound)) flag_instruction(Opcode::FcmpeZero, {magnitude});
+            else flag_instruction(Opcode::Fcmpe, {magnitude, reg(bound)});
+            return holds;
+        }
+        return std::nullopt;
+    }
+
     Condition emit_chain(const Chain& chain) {
+        if (const auto magnitude = magnitude_comparison(chain)) return *magnitude;
         auto holds = emit_comparison(value(chain.comparisons.front()));
         for (std::size_t index = 1; index < chain.comparisons.size(); ++index) {
             // An or compares where the chain fails so far, an and where it
