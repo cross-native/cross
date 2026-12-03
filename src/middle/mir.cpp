@@ -21670,9 +21670,58 @@ bool promote_loop_stores(ManagedFunction& function, const hir::Module& hir_modul
                         }
                     }
                 }
-                const auto guards = std::ranges::count_if(exits, [&](const auto& exit) {
-                    return !written[exit.first.value];
+                const auto& header_test = function.blocks[loop.header.value].terminator;
+                const bool top_tested = header_test.kind == TerminatorKind::ConditionalBranch &&
+                    inside(header_test.successors[0]) != inside(header_test.successors[1]);
+                const bool exit_on_true = top_tested && !inside(header_test.successors[0]);
+                const auto first_address_test_continues = [&] {
+                    const auto& test = function.values[header_test.value->value];
+                    if (test.kind != ValueKind::Binary ||
+                        (test.binary != BinaryOperation::Equal && test.binary != BinaryOperation::NotEqual) ||
+                        !pointer_type(hir_module, function.values[test.operands[0].value].type)) {
+                        return false;
+                    }
+                    const auto entry_address = [&](ValueId id) {
+                        const auto& value = function.values[id.value];
+                        if (value.kind == ValueKind::Phi && uses.definition_block(id) == loop.header) {
+                            const auto incoming = std::ranges::find(value.incoming, preheader,
+                                                                    &PhiIncoming::predecessor);
+                            if (incoming != value.incoming.end()) id = incoming->value;
+                        }
+                        MemoryAccess result;
+                        result.address = analysis.decompose(id);
+                        // The end pointer may be one past its object.
+                        return result;
+                    };
+                    const auto left = entry_address(test.operands[0]);
+                    const auto right = entry_address(test.operands[1]);
+                    const auto& a = left.address;
+                    const auto& b = right.address;
+                    if (a.base != b.base || a.id != b.id ||
+                        !faultless_access(function, hir_module, target, left) ||
+                        !faultless_access(function, hir_module, target, right)) {
+                        return false;
+                    }
+                    const bool equal = a.offset == b.offset;
+                    const bool condition = test.binary == BinaryOperation::Equal ? equal : !equal;
+                    return condition != exit_on_true;
+                };
+                const bool first_iteration = top_tested &&
+                    (first_test_continues(function, hir_module, dominators, preheader,
+                                          loop.header, *header_test.value, exit_on_true) ||
+                     first_address_test_continues());
+                const bool latches_write = std::ranges::all_of(loop.latches, [&](BlockId latch) {
+                    return written[latch.value];
                 });
+                // The first header test can only enter, and any later
+                // test has followed a store if every backedge writes.
+                if (first_iteration && latches_write) written[loop.header.value] = true;
+                const auto count_guards = [&] {
+                    return std::ranges::count_if(exits, [&](const auto& exit) {
+                        return !written[exit.first.value];
+                    });
+                };
+                auto guards = count_guards();
                 if (!load && group.size() == 1 && guards == 0 && calls.empty() &&
                     std::ranges::all_of(exits, [&](const auto& exit) {
                         return dominators.dominates(candidate.block, exit.first);
@@ -21734,14 +21783,14 @@ bool promote_loop_stores(ManagedFunction& function, const hir::Module& hir_modul
                         }
                     }
                     if (!accessed[loop.header.value]) {
-                        const auto& test = function.blocks[loop.header.value].terminator;
-                        if (stops[loop.header.value] || test.kind != TerminatorKind::ConditionalBranch ||
-                            inside(test.successors[0]) == inside(test.successors[1])) continue;
-                        const bool negated = !inside(test.successors[0]);
-                        if (!accessed[test.successors[negated ? 1 : 0].value]) continue;
-                        guard_entry = !first_test_continues(function, hir_module, dominators,
-                                                          preheader, loop.header, *test.value, negated);
+                        if (stops[loop.header.value] || !top_tested ||
+                            !accessed[header_test.successors[exit_on_true ? 1 : 0].value]) continue;
+                        guard_entry = !first_iteration;
                         if (guard_entry && size_goal) continue;
+                        if (guard_entry && latches_write) {
+                            written[loop.header.value] = true;
+                            guards = count_guards();
+                        }
                     }
                 }
 
