@@ -2363,6 +2363,10 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         const auto emit = [&] {
             return generate(group, group.program, output, diagnostics, extents, inline_bodies);
         };
+        if (opt.inline_group_allowance) {
+            opt.inline_group_growth = opt.inline_group_allowance;
+            return emit();
+        }
         if (!opt.inline_group_growth || !*opt.inline_group_growth || !opt.inline_functions ||
             !target->integrated_assembler) return emit();
         mir::FitCache fit_cache(opt, *subtarget, group.lowered->managed, group.lowered->data,

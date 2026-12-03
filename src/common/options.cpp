@@ -799,6 +799,10 @@ std::span<const OptionDefinition> common_option_definitions() {
          false, {}, 0, ~std::uint64_t{}, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,
          "function-code growth budget in bytes for ordinary and hot inlining in one compilation group"},
+        {"f.inline-group-allowance", {}, OptionValueKind::Unsigned,
+         false, {}, 0, ~std::uint64_t{}, OptionCategory::Optimization, true,
+         OptionImplementation::Implemented,
+         "estimated growth allowance used instead of fitting the group growth budget"},
         {"f.inline-cold-ws-permille", {}, OptionValueKind::Unsigned,
          std::uint64_t{0}, {}, 0, 1000, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,
@@ -1354,6 +1358,10 @@ bool resolve_registered_options(
     if (const auto* growth = find_resolved_option(options, "f.inline-group-growth"))
         if (const auto* bytes = std::get_if<std::uint64_t>(&growth->value))
             options.inline_group_growth = *bytes;
+    options.inline_group_allowance.reset();
+    if (const auto* allowance = find_resolved_option(options, "f.inline-group-allowance"))
+        if (const auto* bytes = std::get_if<std::uint64_t>(&allowance->value))
+            options.inline_group_allowance = *bytes;
     options.inline_cold_ws_permille = static_cast<unsigned>(
         resolved_unsigned(options, "f.inline-cold-ws-permille", 0));
     options.omit_frame_pointer =

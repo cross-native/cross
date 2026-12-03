@@ -70,6 +70,11 @@ assert request == 840 and allowance > request, record
 assert floor_bytes == function_bytes(zero)
 assert growth == max(0, function_bytes(fitted) - floor_bytes) <= request
 calls = [r for r in fitted if r[0] == "inline-call" and r[2] == "expand"]
+# The selected allowance reproduces the fitted group without a fit.
+pinned, pinned_report = compile("-c", 840, unit=many,
+                                options=[*ordinary, f"-finline-group-allowance={allowance}"])
+assert pinned == obj
+assert pinned_report == [r for r in fitted if r[0] != "inline-budget"]
 assert len(calls) == len({r[1] for r in calls}) == 96
 if reader:
     symbols = subprocess.check_output([reader, "-sW", output], text=True)
