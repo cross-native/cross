@@ -12,7 +12,13 @@ extern "C" void checked_masks(uint64_t, double, double*);
 extern "C" double checked_offset(uint64_t, double);
 extern "C" double checked_dot(const double*, const double*, uintptr_t, uintptr_t);
 
+extern "C" uint64_t checked_bounds(uint64_t);
+
 int main() {
+    for (uint64_t value : {UINT64_C(0), UINT64_C(0x80000010), UINT64_C(0xffffff00), UINT64_MAX}) {
+        const uint64_t masked = value & UINT64_C(0xffffff00);
+        if (checked_bounds(value) != (((value & UINT64_C(0x00ffff00)) + 255) * 17 ^ (masked + 256) ^ value)) return 10;
+    }
     for (uint32_t a : {3u, 11u}) {
         constexpr uint32_t b = 3;
         std::array<uint32_t, 3> stored{};

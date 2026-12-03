@@ -55,3 +55,15 @@ typedef f64 double4 [[vector_size(32)]];
 [[noinline]] global double4 contracted(in double4 a, in double4 c, in f64* b, in uptr k) {
     return a * *((double4*)(b + k)) + c;
 }
+
+[[noinline]] global u64 bounded_offset(in u64 value) {
+    return (value & 0x00ffff00u64) + 255u64;
+}
+[[noinline]] global u64 crossing_offset(in u64 value) {
+    return (value & 0xffffff00u64) + 256u64;
+}
+[[abi("sysv_abi")]] global u64 checked_bounds(in u64 value) {
+    const u64 first = bounded_offset(value);
+    const u64 second = crossing_offset(value);
+    return (first * 17u64) ^ second ^ value;
+}

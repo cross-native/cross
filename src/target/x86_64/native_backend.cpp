@@ -1986,7 +1986,7 @@ public:
         return true;
     }
 
-    bool integer_arithmetic() {
+    bool integer_arithmetic(bool dword_sum) {
         if (value_.kind != machine::InstructionKind::Target || value_.defs.size() != 1 ||
             value_.defs.front().mode.bits > 64 || value_.uses.empty()) return false;
         const auto opcode = decode_opcode(base_opcode(value_.opcode));
@@ -2005,7 +2005,7 @@ public:
         }
         if (op == Op::Invalid) return false;
         if (has_property(value_.opcode, OpcodeProperty::Immediate)) {
-            integer_immediate(opcode, op);
+            integer_immediate(opcode, op, dword_sum);
         } else if (has_property(value_.opcode, OpcodeProperty::Memory)) {
             integer_memory(opcode, op);
         } else if (opcode == Op::Neg || opcode == Op::Not) {
@@ -3408,7 +3408,7 @@ private:
         inst.may_load = false;
     }
 
-    void integer_immediate(Op base, Op opcode) {
+    void integer_immediate(Op base, Op opcode, bool dword_sum) {
         const auto source = value_.uses.front();
         const auto target = value_.defs.front();
         const auto bits = source.mode.bits;
@@ -3452,9 +3452,10 @@ private:
             const auto multiplier = base == Op::Add ? 1 : -1;
             if (wrapped != std::numeric_limits<std::int64_t>::min() &&
                 std::in_range<std::int32_t>(multiplier * wrapped)) {
-                auto& inst = form(bits == 64 ? Op::FrameLea : Op::ScalarLeal,
+                const unsigned width = dword_sum ? 32U : bits;
+                auto& inst = form(width == 64 ? Op::FrameLea : Op::ScalarLeal,
                     {machine::FrameAddressOperand{view(*input, 64),
-                     static_cast<std::int32_t>(multiplier * wrapped)}}, r(dest));
+                     static_cast<std::int32_t>(multiplier * wrapped)}}, r(view(dest, width)));
                 inst.may_load = false;
                 return;
             }
@@ -3502,7 +3503,7 @@ private:
             wide_form(base == Op::Add ? inc : dec, {}, r(dest), true);
         } else {
             const bool shift = !variable_shift(base).empty();
-            const unsigned width = dword_mask ? 32 : bits;
+            const unsigned width = dword_mask || dword_sum ? 32 : bits;
             wide_form(width == bits ? opcode : alu_form(base, width),
                       {imm(shift ? immediate.value % bits : immediate.value, !shift && bits == 64)},
                       r(view(dest, width)), true);
@@ -24296,6 +24297,34 @@ private:
             selected.back().debug_definition = machine::VirtualRegisterId{result.id};
     }
 
+    // A dword write computes the full qword sum when the input bound and
+    // the immediate fit together. Track SSA bounds through straight-line
+    // masks and additions, independently of their assigned registers.
+    static bool bounded_dword_sum(const machine::Instruction& op,
+                                  std::unordered_map<std::uint32_t, std::uint32_t>& bounds) {
+        if (op.defs.size() != 1 || op.defs.front().kind != machine::RegisterKind::Virtual ||
+            op.defs.front().mode.bits != 64 || op.uses.size() != 1 || op.patch) return false;
+        const auto source = op.uses.front();
+        const auto result = op.defs.front().id;
+        if (op.opcode == Opcode::Zext && source.mode.bits <= 32) {
+            bounds[result] = static_cast<std::uint32_t>((1ULL << source.mode.bits) - 1);
+            return false;
+        }
+        if ((op.opcode != Opcode::AndImm && op.opcode != Opcode::AddImm) ||
+            op.operands.size() != 2) return false;
+        const auto* immediate = std::get_if<machine::ImmediateOperand>(&op.operands[1]);
+        if (!immediate || immediate->high || immediate->value > UINT32_MAX) return false;
+        if (op.opcode == Opcode::AndImm) {
+            bounds[result] = static_cast<std::uint32_t>(immediate->value);
+            return false;
+        }
+        if (source.kind != machine::RegisterKind::Virtual) return false;
+        const auto it = bounds.find(source.id);
+        if (it == bounds.end() || it->second > UINT32_MAX - immediate->value) return false;
+        bounds[result] = static_cast<std::uint32_t>(it->second + immediate->value);
+        return !defines_arithmetic_flags(op);
+    }
+
     void select_integer_arithmetic(machine::Function& function) {
         plan_fused_integer_address_adds(function);
         const auto homes = spill_slots(function);
@@ -24303,6 +24332,7 @@ private:
         for (auto& block : function.blocks) {
             std::vector<machine::Instruction> code;
             code.reserve(block.instructions.size());
+            std::unordered_map<std::uint32_t, std::uint32_t> bounds;
             const auto early_tests = plan_early_select_tests(function, block);
             std::vector<bool> moved(block.instructions.size());
             for (std::size_t index = 0; index < block.instructions.size(); ++index) {
@@ -24317,10 +24347,13 @@ private:
                 if (moved[index] || fused_integer_add_outputs_.contains(&operation)) continue;
                 const auto first = code.size();
                 SimdSelection selection(function, subtarget_, options_, homes, operation, code);
+                const bool dword_sum = options_.peephole2 &&
+                    options_.optimize_for == OptimizationGoal::Speed &&
+                    bounded_dword_sum(operation, bounds);
                 if (const auto fused = fused_integer_adds_.find(&operation); fused != fused_integer_adds_.end()) {
                     elided[operation.defs.front().id] = true;
                     selection.fused_address_add(*fused->second);
-                } else if (!selection.integer_arithmetic()) {
+                } else if (!selection.integer_arithmetic(dword_sum)) {
                     code.push_back(operation);
                 } else {
                     debug_result(function, operation, std::span(code).subspan(first));
