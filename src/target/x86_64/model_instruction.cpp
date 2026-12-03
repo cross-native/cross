@@ -28,6 +28,7 @@ std::optional<unsigned> number(std::string_view value, unsigned radix = 10) {
 }
 
 constexpr std::pair<std::string_view, Kind> kinds[] = {
+    {"target64", Kind::Target64}, {"tmm", Kind::Tile}, {"sibmem", Kind::SibMem},
     {"gpr8", Kind::R8}, {"gpr16", Kind::R16}, {"gpr32", Kind::R32}, {"gpr64", Kind::R64},
     {"rm8", Kind::Rm8}, {"rm16", Kind::Rm16}, {"rm32", Kind::Rm32}, {"rm64", Kind::Rm64},
     {"mem", Kind::Mem}, {"mem8", Kind::M8}, {"mem16", Kind::M16}, {"mem32", Kind::M32},
@@ -54,7 +55,7 @@ constexpr std::pair<std::string_view, Kind> kinds[] = {
 
 bool memory_kind(Kind k) {
     return (k >= Kind::Rm8 && k <= Kind::M512) || (k >= Kind::Xm8 && k <= Kind::Zm512) ||
-           (k >= Kind::Km8 && k <= Kind::Km64) || k == Kind::M48 || k == Kind::Moffs ||
+           (k >= Kind::Km8 && k <= Kind::Km64) || k == Kind::SibMem || k == Kind::M48 || k == Kind::Moffs ||
            (k >= Kind::VsibX && k <= Kind::VsibZ) || (k >= Kind::Ym64 && k <= Kind::Zm256) ||
            k == Kind::Mmm32 || k == Kind::Mmm64 || k == Kind::R32m16;
 }
@@ -62,12 +63,12 @@ bool memory_kind(Kind k) {
 bool register_kind(Kind k) {
     return (k >= Kind::R8 && k <= Kind::R64) || (k >= Kind::Al && k <= Kind::Xmm0) ||
            (k >= Kind::Xmm && k <= Kind::Zmm) || k == Kind::K || k == Kind::St ||
-           k == Kind::Mm || k == Kind::Seg || k == Kind::Control || k == Kind::Debug ||
+           k == Kind::Mm || k == Kind::Seg || k == Kind::Control || k == Kind::Debug || k == Kind::Tile ||
            (k >= Kind::Es && k <= Kind::Gs);
 }
 
 bool immediate_kind(Kind k) {
-    return (k >= Kind::I8 && k <= Kind::One) || k == Kind::Three;
+    return (k >= Kind::I8 && k <= Kind::One) || k == Kind::Three || k == Kind::Target64;
 }
 
 std::string_view word(std::string_view& text) {
@@ -139,6 +140,7 @@ std::optional<ModelOperandForm> model_operand(const TargetInfo& target, std::str
         case Kind::Zmm: case Kind::Zm128: case Kind::Zm256: case Kind::Zm512: reg("simd", 512); break;
         case Kind::K: case Kind::Km8: case Kind::Km16: case Kind::Km32:
         case Kind::Km64: reg("mask", 64); break;
+        case Kind::Tile: reg("tile", 8192); break;
         case Kind::St: reg("x87", 80); break;
         case Kind::Al: case Kind::Ax: case Kind::Eax: case Kind::Rax: case Kind::Cl:
         case Kind::Dx: case Kind::St0: case Kind::Xmm0:
@@ -165,7 +167,7 @@ std::optional<ModelOperandForm> model_operand(const TargetInfo& target, std::str
         case Kind::M512: case Kind::Zm512: field.memory_bits = 512; break;
         default: break;
         }
-        field.allow_memory = field.memory_bits != 0 || *kind == Kind::Mem ||
+        field.allow_memory = field.memory_bits != 0 || *kind == Kind::Mem || *kind == Kind::SibMem ||
             (*kind >= Kind::VsibX && *kind <= Kind::VsibZ);
         result.kind = *kind;
     } else if (!field.allow_register && !first.starts_with("patch64(") && first != "s16") {
@@ -198,7 +200,7 @@ std::optional<ModelOperandForm> model_operand(const TargetInfo& target, std::str
         switch (*imm_kind) {
         case Kind::S32: case Kind::I32: field.immediate_bits = 32; break;
         case Kind::I16: field.immediate_bits = 16; break;
-        case Kind::I64: field.immediate_bits = 64; break;
+        case Kind::Target64: case Kind::I64: field.immediate_bits = 64; break;
         case Kind::One: case Kind::Three:
             field.immediate_range = true;
             field.immediate_minimum = field.immediate_maximum = *imm_kind == Kind::One ? 1 : 3;
@@ -249,12 +251,12 @@ std::optional<std::string> model_encoding(const TargetInfo& target, std::string_
         {"legacy", Space::Legacy}, {"vex", Space::Vex}, {"evex", Space::Evex}};
     constexpr std::pair<std::string_view, Map> maps[] = {
         {"one", Map::One}, {"0f", Map::M0F}, {"0f38", Map::M0F38}, {"0f3a", Map::M0F3A},
-        {"4", Map::M4}, {"5", Map::M5}, {"6", Map::M6}};
+        {"4", Map::M4}, {"5", Map::M5}, {"6", Map::M6}, {"7", Map::M7}};
     constexpr std::pair<std::string_view, Layout> layouts[] = {
         {"none", Layout::None}, {"o", Layout::O}, {"m", Layout::M}, {"rm", Layout::RM},
         {"mr", Layout::MR}, {"rvm", Layout::RVM}, {"rmv", Layout::RMV}, {"vm", Layout::VM},
         {"mvr", Layout::MVR}, {"rvmr", Layout::RVMR}, {"a", Layout::A}, {"d", Layout::D},
-        {"vrm", Layout::VRM}, {"vmr", Layout::VMR}};
+        {"vrm", Layout::VRM}, {"vmr", Layout::VMR}, {"im", Layout::IM}, {"mrv", Layout::MRV}};
     constexpr std::pair<std::string_view, Prefix> prefixes[] = {
         {"66", Prefix::P66}, {"f3", Prefix::PF3}, {"f2", Prefix::PF2}};
     constexpr std::pair<std::string_view, Tuple> tuples[] = {
@@ -309,7 +311,8 @@ std::optional<std::string> model_encoding(const TargetInfo& target, std::string_
         } else if (item.starts_with("apx=") && form.apx == Apx::None) {
             constexpr std::pair<std::string_view, Apx> promotions[] = {
                 {"rex2", Apx::Rex2}, {"promoted", Apx::Promoted}, {"ndd", Apx::Ndd},
-                {"conditional", Apx::Conditional}, {"push2", Apx::Push2}, {"pop2", Apx::Pop2}};
+                {"conditional", Apx::Conditional}, {"push2", Apx::Push2}, {"pop2", Apx::Pop2},
+                {"evex", Apx::Evex}, {"zu", Apx::ZeroUpper}};
             const auto promotion = named(item.substr(4), promotions);
             if (!promotion) return "unknown APX encoding";
             form.apx = *promotion;
@@ -318,8 +321,10 @@ std::optional<std::string> model_encoding(const TargetInfo& target, std::string_
             if (!cc || *cc > 15) return "cc must be from 0 through 15";
             form.condition = static_cast<std::uint8_t>(*cc);
             has_condition = true;
-        } else if (item == "nf" && !form.apx_nf) {
+        } else if (item == "nf" && !form.apx_nf && !form.fixed_nf) {
             form.apx_nf = true;
+        } else if (item == "nf=1" && !form.apx_nf && !form.fixed_nf) {
+            form.fixed_nf = true;
         } else if (item.starts_with("requires=") && form.required_feature.empty()) {
             const auto features = std::span(target.subtargets->features);
             const auto found = std::ranges::find(features, item.substr(9), &SubtargetFeature::name);
@@ -365,11 +370,13 @@ std::optional<std::string> model_encoding(const TargetInfo& target, std::string_
           form.operands[0] != Kind::R64 || form.operands[1] != Kind::R64)) ||
         (form.apx == Apx::Ndd && *layout != Layout::VM && *layout != Layout::VMR && *layout != Layout::VRM) ||
         ((form.apx == Apx::Conditional) != has_condition) ||
-        (form.apx_nf && form.apx != Apx::Promoted && form.apx != Apx::Ndd) ||
+        (form.apx_nf && form.apx != Apx::Promoted && form.apx != Apx::Ndd && form.apx != Apx::ZeroUpper) ||
+        (form.fixed_nf && form.apx != Apx::Evex && form.apx != Apx::Ndd) ||
         (*map == Map::M4 && form.apx == Apx::None) ||
         (form.exclude_eax_pair && (*layout != Layout::O || form.size != 32)) ||
         (has(flag::reverse) && *layout != Layout::RM && *layout != Layout::RVM) ||
-        (has(flag::commute | flag::reverse | flag::rev_only) && *space != Space::Vex))
+        (has(flag::commute | flag::reverse) && *space != Space::Vex) ||
+        (has(flag::rev_only) && (*space == Space::Legacy || (*layout != Layout::MR && *layout != Layout::MVR))))
         return "incompatible x86 encoding options";
     const auto evex_flags = flag::l512 | flag::mask | flag::zero | flag::broadcast16 |
         flag::broadcast32 | flag::broadcast64 | flag::rounding | flag::sae |
@@ -378,7 +385,7 @@ std::optional<std::string> model_encoding(const TargetInfo& target, std::string_
     if ((*space != Space::Evex && (has(evex_flags) || form.tuple != Tuple::None)) ||
         (*space != Space::Legacy && (has(flag::operand16 | flag::operand32 | flag::fixed_modrm |
                                           flag::lock_ok | flag::address_count) || *map == Map::One)) ||
-        (*space != Space::Evex && *map >= Map::M4) ||
+        (*space != Space::Evex && *map >= Map::M4 && !(*space == Space::Vex && *map == Map::M7)) ||
         (has(flag::mask_required) && !has(flag::mask)) ||
         (*space == Space::Legacy && has(flag::l256)) ||
         (has(flag::l256) && has(flag::l512)) || (has(flag::zero) && !has(flag::mask)) ||
@@ -392,14 +399,14 @@ std::optional<std::string> model_encoding(const TargetInfo& target, std::string_
     const auto count = form.operand_count();
     // Fields in the encoder's operand layouts, in model operand order.
     constexpr std::string_view fields[] = {"", "o", "m", "rm", "mr", "rvm", "rmv",
-                                            "vm", "mvr", "rvmi", "aa", "d", "vrm", "vmr"};
+                                            "vm", "mvr", "rvmi", "aa", "d", "vrm", "vmr", "jm", "mrv"};
     const bool opcode_accumulator_first = *layout == Layout::O && count == 2 &&
         (form.operands[0] == Kind::Ax || form.operands[0] == Kind::Eax || form.operands[0] == Kind::Rax);
     const auto roles = opcode_accumulator_first ? "ao" : fields[static_cast<unsigned>(*layout)];
     if (count < roles.size()) return "too few operands for the encoding layout";
-    if ((*layout == Layout::M || *layout == Layout::VM) !=
+    if ((*layout == Layout::M || *layout == Layout::VM || *layout == Layout::IM) !=
         (form.digit >= 0 && !has(flag::fixed_modrm)))
-        return "m and vm require a ModRM digit and other layouts do not take one";
+        return "m, vm and im require a ModRM digit and other layouts do not take one";
     if (has(flag::fixed_modrm) && *layout != Layout::None)
         return "a fixed ModRM byte requires layout none";
     if (*space == Space::Legacy && roles.find('v') != roles.npos)
@@ -433,6 +440,7 @@ std::optional<std::string> model_encoding(const TargetInfo& target, std::string_
         bool fits = false;
         switch (role) {
         case 'o': case 'i': case 'r': case 'v': fits = register_kind(kind); break;
+        case 'j': fits = kind >= Kind::I8 && kind <= Kind::I64; break;
         case 'm': fits = kind != Kind::Moffs && (register_kind(kind) || memory_kind(kind)); break;
         case 'a': fits = kind == Kind::Moffs || acc; break;
         case 'd': fits = kind == Kind::Rel8 || kind == Kind::Rel32; break;
@@ -447,7 +455,7 @@ std::optional<std::string> model_encoding(const TargetInfo& target, std::string_
         if (role == 'i' || kind == Kind::I8 || kind == Kind::S8) ++width;
         if (kind == Kind::I16) width += 2;
         if (kind == Kind::I32 || kind == Kind::S32) width += 4;
-        if (kind == Kind::I64) {
+        if (kind == Kind::I64 || kind == Kind::Target64) {
             if (form.size == 16 || form.size == 32)
                 return "use i16 or i32 for an immediate field at that operand size";
             width += 8;

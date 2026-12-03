@@ -327,8 +327,7 @@ public:
             (x86.zeroing && !(form.flags & enc::flag::zero)) ||
             (x86.broadcast && !(form.flags & (enc::flag::broadcast16 | enc::flag::broadcast32 |
                                               enc::flag::broadcast64))) ||
-            (!x86.rounding.empty() && !(form.flags & enc::flag::rounding) &&
-             !(x86.rounding == "{sae}" && (form.flags & enc::flag::sae))))
+            (!x86.rounding.empty() && !(form.flags & (x86.rounding == "{sae}" ? enc::flag::sae : enc::flag::rounding))))
             return fail(line, "the x86 encoding does not support a built-in decoration");
         if (!x86.locked_mnemonic.empty() &&
             std::ranges::none_of(x86.operands, [](const auto& operand) {

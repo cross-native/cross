@@ -80,6 +80,16 @@ instruction "addvector" {
     broadcast_count = 16;
 }
 
+instruction "roundvec" {
+    architecture = "x86-64";
+    operands = ["dst:zmm", "a:zmm", "b:zmm", "control:i8"];
+    encoding = "evex 0f3a 50 rvm pp=66 l512 sae";
+    requires = ["avx512dq"];
+    reads = ["a", "b"];
+    writes = ["dst"];
+    rounding = "sae";
+}
+
 instruction "alwayspause" {
     architecture = "x86-64";
     encoding = "legacy one 90 none pp=f3";
@@ -103,6 +113,7 @@ loopagain 1f
 swapword %r9
 extraswap %rax
 loadword 32(%r12,%r10,4), %r11
+loadword obj@GOTPCREL(%rip), %r11
 shiftvector $8, %ymm10, %ymm9
 addvector 64(%r12){1to16}, %zmm19, %zmm18{%k2}{z}
 alwayspause
@@ -119,6 +130,7 @@ jne 1f
 bswapq %r9
 bswapq %rax
 movq 32(%r12,%r10,4), %r11
+movq obj@GOTPCREL(%rip), %r11
 vpslld $8, %ymm10, %ymm9
 vaddps 64(%r12){1to16}, %zmm19, %zmm18{%k2}{z}
 pause
@@ -217,3 +229,26 @@ instruction "extra.family" {
 }
 ]=])
 reject("already has shipped encodings" "${AS}" ${target} "--model=${invalid}" "${source}" -o "${OUTPUT}/bad.o")
+
+
+file(WRITE "${OUTPUT}/round.x" [=[
+typedef f32 f32x16 [[ext_vector_type(16)]];
+[[naked]]
+global void rounded() {
+    register f32x16 dst "zmm0";
+    register f32x16 left "zmm1";
+    register f32x16 right "zmm2";
+    $::_roundvec(dst, left, right, 3);
+    $::_ret();
+}
+]=])
+run("${CC}" ${target} "${loaded}" -mavx512dq -c "${OUTPUT}/round.x" -o "${OUTPUT}/round.o")
+
+foreach(option unmasked-zero positioned-rounding gas-fixups prefix-padding)
+    file(WRITE "${invalid}" "instruction \"badoption\" { architecture = \"x86-64\"; forms = [\"badoption : legacy one 90 none ${option}\"]; }")
+    reject("unknown or repeated encoding option" "${CC}" ${target} "--model=${invalid}" --print-instructions)
+endforeach()
+file(WRITE "${invalid}" "instruction \"badfamily\" { architecture = \"x86-64\"; encoding_defaults = \"\"; forms = [\"badfamily : legacy one 90 none\"]; }")
+reject("encoding_defaults" "${CC}" ${target} "--model=${invalid}" --print-instructions)
+file(WRITE "${invalid}" "instruction \"badencoding\" { architecture = \"x86-64\"; encoding = \"native\"; }")
+reject("expected 'SPACE MAP OPCODE LAYOUT'" "${CC}" ${target} "--model=${invalid}" --print-instructions)

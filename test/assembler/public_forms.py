@@ -310,6 +310,7 @@ def x86():
         ],
     )
     modes = []
+    unsigned_displacements = []
     for mode in (16, 32):
         modes += [
             f".code{mode}",
@@ -340,6 +341,7 @@ def x86():
             "1:",
             ".p2align 4",
         ]
+        unsigned_displacements.append(f".code{mode}")
         for address in (
             "(%bx,%si)",
             "(%bx,%di)",
@@ -354,9 +356,15 @@ def x86():
         ):
             for disp in ("", "-128", "128", "desc+2"):
                 for op in ("movw " + disp + address + ",%dx", "addl $5," + disp + address):
-                    modes.append(op)
+                    if disp == "desc+2" and "%e" in address:
+                        unsigned_displacements.append(op)
+                    else:
+                        modes.append(op)
     modes += [".code64", "entry: ret", "desc: .quad 0"]
     compare("modes", modes, triple)
+    if gnu:
+        # A 32-bit effective address wraps and is zero-extended in long mode.
+        compare("address32", unsigned_displacements, triple, reference=[gnu])
 
 
 def mips():

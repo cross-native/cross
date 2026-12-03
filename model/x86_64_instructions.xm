@@ -19568,3 +19568,30 @@ instruction "vmovw.evex.3" {
     encoding = "evex 5 6e rm pp=f3 element16 tuple=scalar";
     requires = ["avx10.2"];
 }
+
+instruction "vmovd.evex.store" {
+    architecture = "x86-64";
+    mnemonic = "vmovd";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm"];
+    encoding = "evex 0f d6 mr pp=66 reverse-only";
+    requires = ["avx10.2"];
+}
+
+instruction "vmovw.evex.store" {
+    architecture = "x86-64";
+    mnemonic = "vmovw";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm"];
+    encoding = "evex 5 7e mr pp=f3 reverse-only";
+    requires = ["avx10.2"];
+}
+
+instruction "vmovsh.evex.store" {
+    architecture = "x86-64";
+    mnemonic = "vmovsh";
+    builtin = false;
+    operands = ["op0:xmm", "op1:xmm", "op2:xmm"];
+    encoding = "evex 5 11 mvr pp=f3 mask zero reverse-only";
+    requires = ["avx512fp16"];
+}

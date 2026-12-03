@@ -4889,13 +4889,18 @@ private:
         // complete list instead of special-casing one- and two-operand forms.
         // This also permits future VEX/EVEX forms with three or more operands.
         bool emitted_operand = false;
-        if (!instruction.form->assembly_operand_prefix.empty()) {
-            output_ << instruction.form->assembly_operand_prefix;
-            emitted_operand = true;
-        }
+        auto rounding = instruction.form->assembly_operand_prefix;
         for (std::size_t index = instruction.operands.size(); index-- > 0;) {
             if (instruction.form->assembly_mask_operand == index) continue;
             if (emitted_operand) output_ << ", ";
+            if (!rounding.empty()) {
+                const auto& value = instruction.operands[index];
+                const auto* reg = value.kind == mir::Operand::Kind::Register ? find_register(target_, value.reg.name) : nullptr;
+                if (index == 0 || (value.kind != mir::Operand::Kind::Immediate && !(reg && reg->register_class == "integer"))) {
+                    output_ << rounding << ", ";
+                    rounding = {};
+                }
+            }
             output_ << operand(index);
             emitted_operand = true;
         }

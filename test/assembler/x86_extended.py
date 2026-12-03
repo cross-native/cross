@@ -212,3 +212,90 @@ vaddps slot@GOTPCREL(%rip),%xmm1,%xmm2
     relocations=[(2, 41, -4), (9, 42, -4), (16, 9, -4), (22, 41, -4),
                  (29, 9, -4), (37, 9, -4)],
 )
+
+assemble(
+    """
+cfcmovneq (%r19),%r17
+cfcmovneq %r17,(%r19)
+cfcmovneq %r16,%r17,%r18
+{store} cfcmovneq %r17,%r18
+setzuneb %r16b
+{evex} setne (%rax)
+imulzuw $7,%ax
+{nf} imulzuw $0x1234,%ax,%dx
+jmpabs $target+8
+""", ["-mapx-f"],
+    """62 ec fc 08 45 0b  62 ec fc 0c 45 0b  62 ec ec 14 45 c8
+       62 ec fc 0c 45 ca  62 fc 7f 18 45 c0  62 f4 7f 08 45 00
+       62 f4 7d 18 6b c0 07  62 f4 7d 1c 69 d0 34 12
+       d5 00 a1 0000000000000000""", relocations=[(54, 1, 8)],
+)
+assemble(
+    """
+invept descriptor(%rip),%r17
+invvpid (%r17),%r19
+wrssd %r17d,(%r18)
+wrussq %r19,(%r18)
+rdmsr $0x1234,%r16
+wrmsrns %r16,$msr
+urdmsr %r16,%r17
+uwrmsr %r16,%r17
+movrsw src(%rip),%r18w
+cmpaexadd %r16,%r17,(%r18)
+aadd %rax,(%r18)
+""", ["-march=diamondrapids", "-mraoint"],
+    """62 e4 7e 08 f0 0d 00000000  62 ec 7e 08 f1 19
+       62 ec 7c 08 66 0a  62 ec fd 08 65 1a
+       62 ff 7f 08 f6 c0 34120000  62 ff 7e 08 f6 c0 00000000
+       62 ec 7f 08 f8 c1  62 ec 7e 08 f8 c8
+       62 e4 7d 08 8b 15 00000000  62 ea fd 00 e3 0a  62 fc fc 08 fc 02""",
+    relocations=[(6, 2, -4), (44, 10, 0), (66, 2, -4)],
+)
+assemble(
+    """
+ldtilecfg config(%rip)
+{evex} sttilecfg config(%rip)
+tileloadd (%rax),%tmm7
+tileloaddt1 65(%r21,%r28,4),%tmm6
+tilestored %tmm7,slot(%r16,%r17,4)
+tileloaddrs (%r18),%tmm5
+tileloaddrst1 (%r18),%tmm5
+""", ["-march=diamondrapids"],
+    """c4 e2 78 49 05 00000000  62 f2 7d 08 49 05 00000000
+       c4 e2 7b 4b 3c 20  62 ba 79 08 4b 74 a5 41
+       62 fa 7a 08 4b bc 88 00000000  62 fa 7f 08 4a 2c 22  62 fa 7d 08 4a 2c 22""",
+    relocations=[(5, 2, -4), (15, 2, -4), (40, 11, 0)],
+)
+assemble(
+    """
+{store} vmovd %xmm17,%xmm18
+{load} vmovd %xmm17,%xmm18
+{store} vmovw %xmm17,%xmm18
+{load} vmovw %xmm17,%xmm18
+{store} vmovsh %xmm17,%xmm18,%xmm19
+{store} vmovaps %zmm1,%zmm2{%k3}{z}
+{load} vmovups %zmm17,%zmm18
+{store} vmovq %xmm17,%xmm18
+""", ["-mavx10.2"],
+    """62 a1 7d 08 d6 ca  62 a1 7e 08 7e d1  62 a5 7e 08 7e ca  62 a5 7e 08 6e d1
+       62 a5 6e 00 11 cb  62 f1 7c cb 29 ca  62 a1 7c 48 10 d1  62 a1 fd 08 d6 ca""",
+)
+assemble(".intel_syntax noprefix\njmpabs target\n", ["-mapx-f"],
+         "d5 00 a1 0000000000000000", relocations=[(3, 1, 0)])
+for line in ("cfcmovne %al,%cl", "setzuo %ah", "imulzuw %ax,%cx",
+             "jmpabs (%rax)", "tileloadd slot(%rip),%tmm0", "{nf} cfcmovne %rax,%rbx"):
+    assemble(line + "\n", ["-march=diamondrapids"], error="invalid operands")
+for line, flags in (
+    ("cfcmovne %rax,%rbx", []),
+    ("rdmsr $42,%r16", ["-mapx-f"]),
+    ("tileloadd (%r16),%tmm1", ["-mamx-tile"]),
+    ("tileloadd (%rax),%tmm1", ["-mapx-f"]),
+    ("tileloaddrs (%rax),%tmm1", ["-mamx-tile"]),
+    ("{store} vmovd %xmm17,%xmm18", ["-mavx10.1"]),
+):
+    assemble(line + "\n", flags, error="unavailable")
+
+assemble("vcvtsi2ssl %ebx,{rd-sae},%xmm18,%xmm17\n", ["-mavx512f"],
+         "62 e1 6e 30 2a cb")
+assemble("vcvtsi2ssl {rd-sae},%ebx,%xmm18,%xmm17\n", ["-mavx512f"],
+         error="invalid operands")

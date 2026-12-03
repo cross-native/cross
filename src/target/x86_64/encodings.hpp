@@ -31,11 +31,11 @@ enum class Kind : std::uint8_t {
     St, Mm, Mmm64, Seg, Control, Debug, Three, Moffs, Mmm32,
     // Vector-indexed memory, fixed segment and string operands, far pointer.
     VsibX, VsibY, VsibZ, Es, Cs, Ss, Ds, Fs, Gs, SourceIndex, DestIndex, M48,
-    Ym64, Ym128, Zm128, Zm256, R32m16,
+    Ym64, Ym128, Zm128, Zm256, R32m16, Tile, SibMem, Target64,
 };
 
 enum class Space : std::uint8_t { Legacy, Vex, Evex };
-enum class Map : std::uint8_t { One, M0F, M0F38, M0F3A, M4, M5, M6 };
+enum class Map : std::uint8_t { One, M0F, M0F38, M0F3A, M4, M5, M6, M7 };
 enum class Prefix : std::uint8_t { None, P66, PF3, PF2 };
 
 // Where operands go, by Intel operand index.
@@ -54,6 +54,8 @@ enum class Layout : std::uint8_t {
     D,     // operand 0 is a relative branch target
     VRM,   // vvvv = 0, reg = 1, rm = 2
     VMR,   // vvvv = 0, rm = 1, reg = 2
+    IM,    // immediate 0, ModRM.rm = 1, ModRM.reg = digit
+    MRV,   // rm = 0, reg = 1, vvvv = 2
     // A register in ModRM.rm alone with a fixed ModRM.reg (`/digit`) and
     // mod = 3, such as 0F 01 F9 (rdtscp): encoded through `digit` and the
     // opcode's ModRM byte.
@@ -98,7 +100,7 @@ inline constexpr std::uint32_t mask_required = 1U << 30;   // EVEX opmask must b
 inline constexpr std::uint32_t distinct_vsib = 1U << 31;  // gather destination cannot be the index
 } // namespace flag
 
-enum class Apx : std::uint8_t { None, Rex2, Promoted, Ndd, Conditional, Push2, Pop2 };
+enum class Apx : std::uint8_t { None, Rex2, Promoted, Ndd, Conditional, Push2, Pop2, Evex, ZeroUpper };
 
 struct Form {
     std::string_view mnemonic;
@@ -124,6 +126,7 @@ struct Form {
     bool att_default32{};
     Apx apx{Apx::None};
     bool apx_nf{};
+    bool fixed_nf{};
     std::uint8_t condition{};
     std::string_view required_feature;
     [[nodiscard]] unsigned operand_count() const {

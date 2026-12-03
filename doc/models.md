@@ -1567,7 +1567,10 @@ mnemonic, its operand types in Intel order, a colon, and the same encoding
 as an individual entry. A zero-operand row starts with the mnemonic and colon. Fixed operands such as `cl`, `dx`, and the accumulator can be
 explicit in the syntax while occupying no encoding field. The memory
 types `source-index` and `dest-index` specify the implicit string
-source and destination addresses at the current address size.
+source and destination addresses at the current address size. A `tmm` operand selects tile register 0 through 7.
+A `sibmem` operand requires a SIB byte and excludes RIP-relative addressing.
+A `target64` operand emits an absolute 64-bit immediate or symbol address.
+AT&T syntax takes an immediate. Intel syntax also accepts a bare target label.
 
 ```text
 instruction "example.branches" {
@@ -1614,8 +1617,9 @@ Its encoding can be reused by an `alias` unless it requires the
 same operand and field rules as the shipped forms.
 
 - **Space** is `legacy`, `vex`, or `evex`. **Map** is `one`, `0f`,
-  `0f38`, `0f3a`, `4`, `5`, or `6`. The `one` map takes legacy encodings.
-  Map `4` takes extended EVEX APX encodings. Maps `5` and `6` take EVEX encodings. The map supplies legacy
+  `0f38`, `0f3a`, `4`, `5`, `6`, or `7`. The `one` map takes legacy encodings.
+  Map `4` takes extended EVEX APX encodings. Maps `5` and `6` take EVEX encodings. Map `7` takes
+  VEX and EVEX encodings. The map supplies legacy
   escape bytes or the VEX or EVEX map field.
 - **Opcode** is one two-digit hexadecimal byte. Layout `o` adds the
   register number's low three bits to its opcode, which must end in
@@ -1631,8 +1635,9 @@ same operand and field rules as the shipped forms.
 | `none` | No variable register or memory fields. |
 | `o` | Register in the opcode's low bits. An accumulator operand can be present for an exchange form. |
 | `m` | ModRM.r/m, with ModRM.reg set by `digit=0` through `digit=7`. |
+| `im` | A trailing immediate field named as operand 0 and ModRM.r/m as operand 1, with ModRM.reg set by `digit`. |
 | `rm`, `mr` | ModRM.reg then ModRM.r/m, or the reverse. |
-| `rvm`, `rmv`, `mvr`, `vrm`, `vmr` | ModRM.reg (`r`), VEX or EVEX.vvvv (`v`), and ModRM.r/m (`m`), in the named order. |
+| `rvm`, `rmv`, `mvr`, `vrm`, `vmr`, `mrv` | ModRM.reg (`r`), VEX or EVEX.vvvv (`v`), and ModRM.r/m (`m`), in the named order. |
 | `vm` | VEX or EVEX.vvvv and ModRM.r/m, with ModRM.reg set by `digit`. |
 | `rvmr` | VEX `rvm` with a fourth register in bits 7:4 of a trailing byte. |
 | `a` | Fixed accumulator and `moffs`, in either order. |
@@ -1675,16 +1680,22 @@ extension fields take their default values.
 | `default-size`, `long-default32` | For an unsized operand, select the form at the statement's operand width or the mode width. With `long-default32`, the default in 64-bit mode is 32. |
 | `near=HH`, `near=0fHH` | Near alternative for a short `d` branch. Layout chooses the short opcode when the displacement fits and otherwise uses this opcode with a 16- or 32-bit displacement. |
 | `commute` | For VEX `rvm`, swap the two register sources when that permits two-byte VEX. |
-| `reverse`, `reverse-only` | For a VEX register copy, try the same family's matching store direction for two-byte VEX. A `reverse-only` alternative participates only in that choice. |
+| `reverse`, `reverse-only` | For a VEX register copy, try the same family's matching store direction for two-byte VEX. A `reverse-only` store participates in that choice or in explicit `{store}` selection. |
 | `apx=rex2`, `apx=promoted`, `apx=ndd`, `apx=conditional`, `apx=push2`, `apx=pop2` | Require APX-F in long mode. Select mandatory REX2, extended EVEX, its new-data-destination or conditional form, or paired stack operands. Each row specifies its own map, opcode and operands. |
-| `nf`, `cc=N` | Allow `{nf}` on a promoted or NDD form. A conditional form requires a condition field from 0 through 15 and accepts `{dfv=...}` for its default flag values. |
+| `apx=evex`, `apx=zu` | Require APX-F and extended EVEX even with low registers. The zero-upper form sets ND without a vvvv destination. |
+| `nf`, `nf=1`, `cc=N` | Allow `{nf}` on a promoted, NDD or zero-upper form. With `nf=1` the encoding sets the NF bit unconditionally. A conditional form requires a condition field from 0 through 15 and accepts `{dfv=...}` for its default flag values. |
 | `requires=FEATURE`, `no-rex2` | Require the named feature for this row, or exclude REX2 for this opcode. |
 | `exclude-eax-pair` | Exclude the EAX/EAX accumulator exchange from the short `o` encoding. |
+
+With register operands, `{load}` prefers the direction with the destination in
+ModRM.reg and `{store}` prefers the direction with it in ModRM.r/m.
+A single matching direction remains available with either prefix.
+
 Every instruction, including its prefixes, must fit in 15 bytes.
 Zeroing requires a register destination with a nonzero writemask.
-An explicit rounding or SAE operand goes between the immediate operands
-and the register operands, first in AT&T or last in Intel syntax when
-there are no immediates. Bare `{sae}` requires `sae`.
+In Intel order, an explicit rounding or SAE operand follows the vector
+operands and precedes trailing immediates and general-register sources.
+AT&T syntax reverses this order. Bare `{sae}` requires `sae`.
 
 An ELF symbolic disp32 is unsigned with 32-bit addressing and signed with
 64-bit addressing. An eligible GOTPCREL load, arithmetic operation, test,

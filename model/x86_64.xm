@@ -1266,7 +1266,7 @@ cpu "intel" {
     inherits = "generic";
 }
 
-# Intel Core and Xeon. TSX, SGX, CET, Key Locker, AMX, AVX-VNNI,
+# Intel Core and Xeon. TSX, SGX, Key Locker, AVX-VNNI,
 # AVX-512 VP2INTERSECT, and the other
 # extensions that cc --print-options=target does not list are not
 # modeled here or for the other Intel CPUs.
@@ -1477,7 +1477,7 @@ cpu "tigerlake" {
 cpu "ext-sapphirerapids" {
     architecture = "x86-64";
     features = ["serialize", "waitpkg", "cldemote", "movdiri", "movdir64b",
-                "enqcmd", "avx512bf16", "avx512fp16"];
+                "enqcmd", "avx512bf16", "avx512fp16", "amx-tile", "shstk", "vmx"];
 }
 
 cpu "sapphirerapids" {
@@ -1507,7 +1507,7 @@ cpu "graniterapids-d" {
 
 cpu "ext-diamondrapids" {
     architecture = "x86-64";
-    features = ["avx10.2", "apx-f"];
+    features = ["avx10.2", "apx-f", "amx-movrs", "cmpccxadd", "movrs", "msr-imm", "usermsr"];
 }
 
 cpu "diamondrapids" {
@@ -1657,7 +1657,7 @@ cpu "ext-novalake" {
     architecture = "x86-64";
     features = ["avx512f", "avx512dq", "avx512cd", "avx512bw", "avx512vl",
                 "avx512vnni", "avx512vbmi", "avx512vbmi2", "avx512bitalg",
-                "avx512vpopcntdq", "avx10.2", "apx-f"];
+                "avx512vpopcntdq", "avx10.2", "apx-f", "movrs", "msr-imm", "usermsr", "vmx", "shstk"];
 }
 
 cpu "novalake" {
@@ -1667,7 +1667,7 @@ cpu "novalake" {
 
 cpu "ext-sierraforest" {
     architecture = "x86-64";
-    features = ["cldemote", "enqcmd"];
+    features = ["cldemote", "enqcmd", "cmpccxadd"];
 }
 
 cpu "sierraforest" {
@@ -1683,6 +1683,7 @@ cpu "grandridge" {
 cpu "clearwaterforest" {
     architecture = "x86-64";
     inherits = "sierraforest";
+    features = ["msr-imm", "usermsr"];
 }
 
 # AMD. 3DNow!, SSE4a, FMA4, XOP, LWP, TBM, MONITORX, CLZERO, RDPRU, CET,
