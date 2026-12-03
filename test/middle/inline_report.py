@@ -114,5 +114,20 @@ assert growth == max(0, function_bytes(fitted) - floor_bytes) <= request
 if target.startswith(("mips", "x86_64")):
     assert 0 < allowance < request, record
 
+# The called-once pass lists a call it inlines after the ordinary walk
+# refused it.
+once = Path(output).with_suffix(".once.x")
+once.write_text('[[link_name("mixed")]]\nstatic u32 mixed(in u32 v) {\n' + "".join(
+    f"v ^= v {('<<', '>>')[i % 2]} {i + 2}u32;\n" for i in range(24)) +
+    "return v; }\nglobal u32 caller(in u32 v) { return mixed(v) + 1u32; }\n")
+once_flags = ["-target", target, "-O2", "-fno-eval-calls", "-finline-limit=4"]
+_, listed = compile("-c", 0, unit=once, options=once_flags)
+records = [r for r in listed if r[0] == "inline-call" and r[1:3] == ["caller", "mixed"]]
+assert [r[6] for r in records] == ["limit", "called-once"], records
+assert records[1][3] == records[0][3] and records[1][4:6] == ["-", "-"]
+assert records[1][7:] == ["-"] * 4 and not any(r[1] == "mixed" for r in listed if r[0] == "inline-function")
+_, unlisted = compile("-c", 0, unit=once, options=[*once_flags, "-fno-inline-functions-called-once"])
+assert [r[6] for r in unlisted if r[0] == "inline-call"] == ["limit"]
+
 invalid = subprocess.run([cc, "-E", "--print-inlining", source], capture_output=True)
 assert invalid.returncode and b"--print-inlining requires -S or -c" in invalid.stderr

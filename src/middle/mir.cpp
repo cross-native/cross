@@ -12620,6 +12620,12 @@ void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module
                 for (auto parent = call.inline_site; parent; parent = caller.inline_sites[parent->value].parent)
                     in_frame |= caller.inline_sites[parent->value].callee == target;
                 if (in_frame) continue;
+                if (options.print_inlining) {
+                    auto& out = options.listing ? *options.listing : std::cerr;
+                    out << "inline-call\t" << hir_module.function(caller.source).link_symbol << '\t'
+                        << entity.link_symbol << '\t' << written_location(call.location).line
+                        << "\t-\t-\tcalled-once\t-\t-\t-\t-\n";
+                }
                 std::vector<BlockId> layout;
                 for (const auto& block : caller.blocks) layout.push_back(block.id);
                 const auto added = inline_call(caller, site, position, *callee, hir_module);

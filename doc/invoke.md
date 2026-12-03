@@ -2259,8 +2259,10 @@ benefit, and the decision. The remaining columns give the policy
 transport bytes, and the out-of-line body credit. Benefit is the estimated
 call and transport operations saved times the sample count or loop weight.
 A decision is `taken` or the reason the call stayed, such as `limit`, `cold`
-or `budget`. A dash marks a quantity the inliner did not compute. Required
-inlining and the separate called-once pass are outside this report.
+or `budget`. A dash marks a quantity the inliner did not compute. When the
+separate called-once pass (`-finline-functions-called-once`) then inlines a
+call, a further record for it has the decision `called-once` and dashes for
+its quantities. Required inlining is outside this report.
 
 Each `inline-function` record lists an emitted definition's link name, its
 estimated body bytes after ordinary inlining, its assembled code bytes
