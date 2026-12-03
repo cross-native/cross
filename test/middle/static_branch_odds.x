@@ -66,8 +66,25 @@ global u32 shared_delay(in u32 key, in u32 value, in u32 sum, in u32 *target) {
     return (sum << 5) ^ value;
 }
 
+[[runtime_only, noinline]]
+global u32 slot_path(in u32 *condition, in u32 *target, in u32 value) {
+    if ($::expect(*condition != 0u32, 0)) *target = value + 7u32;
+    return *target ^ value;
+}
+
+[[runtime_only, noinline]]
+global u32 slot_read(in u32 *restrict source, in u32 key, in u32 *restrict target) {
+    if ($::expect(key != 0u32, 1)) {
+        u32 value = *source;
+        *target = key;
+        return value + key;
+    }
+    return key;
+}
+
 global i32 test_entry() {
     u32 item = 5u32;
+    u32 flag = 0u32;
     if (call_check(2u32, 4u32) != 6u32 || branch_marker != 41u32) return 6;
     if (call_check(4u32, 2u32) != 6u32 || branch_marker != 41u32) return 7;
     if (store_check(2u32, 4u32) != 6u32 || branch_marker != 51u32) return 8;
@@ -79,6 +96,11 @@ global i32 test_entry() {
     if (conditional_down(0u32, 17u32) != 0xffffffffu32 || conditional_down(8u32, 16u32) != 8u32) return 15;
     if (shared_delay(1u32, 7u32, 2u32, &item) != 71u32 || item != 5u32) return 16;
     if (shared_delay(0u32, 7u32, 2u32, &item) != 71u32 || item != 7u32) return 17;
+    if (slot_path(&flag, &item, 2u32) != 5u32 || item != 7u32) return 18;
+    flag = 1u32;
+    if (slot_path(&flag, &item, 2u32) != 11u32 || item != 9u32) return 19;
+    if (slot_read(&item, 0u32, &flag) != 0u32 || flag != 1u32) return 20;
+    if (slot_read(&item, 5u32, &flag) != 14u32 || flag != 5u32) return 21;
     return 0;
 }
 

@@ -15,6 +15,7 @@ struct BranchPrediction {
     std::uint32_t truth;
     std::uint32_t falsity;
     std::uint64_t taken;
+    friend bool operator==(const BranchPrediction&, const BranchPrediction&) = default;
 };
 
 inline std::uint64_t apply_branch_probability(std::uint64_t count, std::uint64_t odds) {

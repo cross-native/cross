@@ -644,6 +644,15 @@ struct Block {
     // coalesces with the destination and emits no store.
     std::vector<StackSlotId> debug_phi_homes;
     std::optional<BranchPrediction> prediction;
+
+    void redirect_successor(BlockId from, BlockId to) {
+        for (auto& successor : successors)
+            if (successor == from) successor = to;
+        if (!prediction) return;
+        if (prediction->truth == from.value) prediction->truth = to.value;
+        if (prediction->falsity == from.value) prediction->falsity = to.value;
+        if (prediction->truth == prediction->falsity) prediction.reset();
+    }
 };
 
 // A variable of the function's MIR debug table and the register or constant

@@ -56,7 +56,9 @@ struct SpillForwardingPolicy {
 [[nodiscard]] bool schedule_block_layout(
     machine::Function& function,
     const MachineBlockPredicate& is_addressable = {},
-    bool late_conditional_back_edges = false);
+    bool late_conditional_back_edges = false,
+    const std::function<std::optional<machine::BlockId>(const machine::Block&, const EdgeCounts&)>&
+        preferred_fallthrough = {});
 
 // Finish the layout after PHI copies have been planned. Put the latch at
 // the end of a contiguous loop when its back edge and the new fallthrough

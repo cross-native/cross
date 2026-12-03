@@ -9620,8 +9620,9 @@ private:
         const auto framed = machine::framed_blocks(function);
         const auto states = machine::component_entry_states(function);
         const auto physical = native::unit_liveness(function, file.units.size(), phi_instruction);
-        const auto counts = profiled_edges(function);
-        const auto frequencies = allocation_weights(function);
+        auto counts = profiled_edges(function);
+        auto odds = native::estimated_edge_probabilities(function);
+        auto frequencies = allocation_weights(function);
         const auto size = function.blocks.size();
         std::vector<std::optional<machine::StackSlotId>> homes(function.virtual_registers.size());
         for (const auto& slot : function.stack_slots)
@@ -9987,9 +9988,24 @@ private:
                 auto& branch = pred.instructions.back();
                 std::swap(branch.operands[1], branch.operands[2]);
                 std::swap(pred.successors[0], pred.successors[1]);
+                // The condition now selects the opposite route to the join.
+                // Transfer the old direct-edge probability to the bridge.
+                if (pred.prediction) std::swap(pred.prediction->truth, pred.prediction->falsity);
+                for (auto& [dest, hits] : odds[pred.id.value])
+                    dest = dest == target.id.value ? other.value : target.id.value;
                 arm.count.reset();
-                if (pred.id.value < counts.size())
-                    for (const auto& [id, n] : counts[pred.id.value]) if (id == b) arm.count = sample::BlockCount{n};
+                if (pred.id.value < counts.size()) {
+                    for (auto& [dest, hits] : counts[pred.id.value]) {
+                        if (dest == b) {
+                            arm.count = sample::BlockCount{hits};
+                            dest = other.value;
+                        } else {
+                            dest = target.id.value;
+                        }
+                    }
+                    counts[other.value].clear();
+                    if (arm.count) counts[other.value].emplace_back(b, arm.count->executions);
+                }
                 std::swap(direct.inputs, bypass->inputs);
                 std::swap(direct.code, bypass->code);
             }
@@ -10025,14 +10041,19 @@ private:
                     const auto weight = [&](machine::BlockId a, machine::BlockId dest) {
                         const auto& block = function.blocks[a.value];
                         if (std::ranges::find(block.successors, dest) == block.successors.end()) return 0.;
-                        const auto hits = block.sampled_executions().value_or(a.value < size ? frequencies[a.value] : 1);
-                        return static_cast<double>(hits) * edge_probability(counts, block, dest);
+                        const auto hits = block.sampled_executions().value_or(frequencies[a.value]);
+                        return static_cast<double>(hits) *
+                            static_cast<double>(native::edge_probability(odds, a.value, dest.value)) / branch_certain;
                     };
                     const auto hits = weight(pred.id, target_id);
                     const auto word = decode_opcode(split.instructions.front().opcode);
-                    const bool annulled_move = options_.delayed_branch &&
-                        subtarget_.has_feature(Feature::BranchLikely) && split.instructions.size() == 2 &&
+                    const bool move_head = options_.delayed_branch &&
+                        subtarget_.has_feature(Feature::BranchLikely) &&
                         (word == Opcode::MoveGpr || word == Opcode::MovS || word == Opcode::MovD);
+                    const bool annulled_move = move_head && split.instructions.size() == 2;
+                    const auto at = std::ranges::find(layout, pred.id);
+                    const bool can_keep_taken_slot = move_head && layout.end() - at >= 2 &&
+                        at[1] != target_id && std::ranges::find(pred.successors, at[1]) != pred.successors.end();
                     double best = -std::numeric_limits<double>::infinity();
                     auto position = layout.end();
                     unsigned best_adjacency = 0;
@@ -10049,7 +10070,11 @@ private:
                         if (annulled_move && it != layout.end() && prev != pred.id &&
                             std::ranges::find(function.blocks[prev.value].successors, *it) !=
                                 function.blocks[prev.value].successors.end()) continue;
-                        double score = prev == pred.id ? hits : 0.;
+                        // An out-of-line split can issue its first move in
+                        // the conditional slot while still falling into
+                        // the join. Preserve that saving for multi-move
+                        // PHI cycles as well as for a single move.
+                        double score = prev == pred.id || can_keep_taken_slot ? hits : 0.;
                         if (it != layout.end()) {
                             score -= weight(prev, *it);
                             if (*it == target_id) score += hits;
@@ -10070,7 +10095,20 @@ private:
                     for (auto& operand : branch.operands)
                         if (auto* block = std::get_if<machine::BlockOperand>(&operand); block && block->target == target_id)
                             block->target = incoming;
-                    std::ranges::replace(pred.successors, target_id, incoming);
+                    pred.redirect_successor(target_id, incoming);
+                    for (auto& [dest, probability] : odds[pred.id.value])
+                        if (dest == target_id.value) dest = incoming.value;
+                    odds.push_back({{target_id.value, branch_certain}});
+                    frequencies.push_back(std::max<std::uint64_t>(1, apply_branch_probability(
+                        frequencies[pred.id.value], native::edge_probability(odds, pred.id.value, incoming.value))));
+                    if (!counts.empty()) {
+                        for (auto& [dest, count] : counts[pred.id.value]) {
+                            (void)count;
+                            if (dest == target_id.value) dest = incoming.value;
+                        }
+                        counts.emplace_back();
+                        if (split.count) counts.back().emplace_back(target_id.value, split.count->executions);
+                    }
                     std::ranges::replace(function.blocks[b].predecessors, edge.from, incoming);
                     function.blocks.push_back(std::move(split));
                 } else {
@@ -10955,7 +10993,7 @@ private:
                 jump.location = edge.location;
                 jump.operands = {block_operand(target)};
                 edge.instructions.push_back(std::move(jump));
-                std::ranges::replace(pred.successors, target, edge.id);
+                pred.redirect_successor(target, edge.id);
                 for (auto& operand : pred.instructions.back().operands) {
                     auto* child = std::get_if<machine::BlockOperand>(&operand);
                     if (child && child->target == target) child->target = edge.id;
@@ -14100,6 +14138,7 @@ private:
                 part.instructions.push_back(std::move(insn));
             };
             join.successors = block.successors;
+            join.prediction = std::exchange(block.prediction, std::nullopt);
             join.predecessors = {low.id, high.id};
             low.predecessors = high.predecessors = {block.id};
             low.successors = high.successors = {join.id};
@@ -16956,7 +16995,91 @@ private:
                         return label.block == block;
                     });
             },
-            true);
+            true, [&](const machine::Block& source, const EdgeCounts& odds) {
+                return slot_fallthrough(function, source, odds);
+            });
+    }
+
+    // Estimate which arm can supply the slot before allocation. The late
+    // planner still checks assigned registers, frames, copies and hazards.
+    std::optional<machine::BlockId> slot_fallthrough(
+        const machine::Function& function, const machine::Block& source,
+        const EdgeCounts& odds) const {
+        using Kind = machine::InstructionKind;
+        if (!options_.delayed_branch || options_.optimize_for != OptimizationGoal::Speed ||
+            !subtarget_.has_feature(Feature::BranchLikely) || naked_ ||
+            source.instructions.empty() || source.successors.size() != 2) return std::nullopt;
+        const auto& branch = source.instructions.back();
+        if (branch.kind != Kind::ConditionalBranch || branch.condition_predicate == Opcode::Machine ||
+            branch.delay_slot) return std::nullopt;
+        const bool sampled = source.sampled_executions().value_or(0) != 0;
+        const auto yes = source.successors[0], no = source.successors[1];
+        using Offer = std::pair<machine::BlockId, const machine::Instruction*>;
+        const auto head = [&](machine::BlockId id) -> Offer {
+            for (unsigned hop = 0; hop < 2; ++hop) {
+                const auto& block = function.blocks[id.value];
+                if (id == source.id || id == function.entry || block.cold != source.cold ||
+                    function.frame.prologue_block == id) break;
+                const auto first = std::ranges::find_if_not(block.instructions, [&](const auto& op) {
+                    return (sampled && phi_instruction(op)) || frame_schedule_silent(function, op);
+                });
+                if (first == block.instructions.end()) break;
+                if (sampled && first->kind == Kind::Branch && block.successors.size() == 1) {
+                    id = block.successors.front();
+                    continue;
+                }
+                if (slot_candidate(*first, !branch.has_side_effects) && !first->frame_effect)
+                    return {id, &*first};
+                break;
+            }
+            return {id, nullptr};
+        };
+        const auto reads = [](const machine::Instruction& op, machine::Register reg) {
+            return std::ranges::find(op.uses, reg) != op.uses.end();
+        };
+        const auto benefit = [&](machine::BlockId id, Offer offer) {
+            const auto [donor, op] = offer;
+            if (!op) return std::uint64_t{0};
+            const auto probability = native::edge_probability(odds, source.id.value, id.value);
+            if (op->may_load && (!sampled || probability < 3 * branch_certain / 4)) {
+                auto gap = load_gap(subtarget_, *op, &function);
+                const auto& code = function.blocks[donor.value].instructions;
+                for (auto next = op + 1; gap && next != code.data() + code.size(); ++next) {
+                    if (frame_schedule_silent(function, *next)) continue;
+                    // A load with an exposed latency needs a stronger
+                    // bias to pay for choosing a different fallthrough.
+                    if (reads(*next, op->defs.front())) return std::uint64_t{0};
+                    --gap;
+                }
+            }
+            return probability;
+        };
+        const auto left = head(yes);
+        const auto right = head(no);
+        const auto fills_gap = [&](machine::BlockId id, Offer offer) {
+            const auto [donor, op] = offer;
+            if (donor != id || !op || !carried_operation(function, *op) ||
+                function.blocks[id.value].predecessors.size() != 1 || source.instructions.size() < 2) return false;
+            const auto& load = source.instructions[source.instructions.size() - 2];
+            return load.may_load && load.defs.size() == 1 &&
+                load_latency(subtarget_, load, &function) > 1 &&
+                reads(branch, load.defs.front()) && !reads(*op, load.defs.front());
+        };
+        // A pure operation on the fallthrough can fill a branch input
+        // gap before the test. The same word in an annulled slot follows
+        // the test too late to cover the load.
+        const auto prefer_left = fills_gap(yes, left);
+        const auto prefer_right = fills_gap(no, right);
+        if (prefer_left != prefer_right) return prefer_left ? yes : no;
+        if (!slot_needs_operation(source, [&](const auto& op) {
+                return slot_candidate(op, !branch.has_side_effects);
+            })) return std::nullopt;
+        const auto left_gain = benefit(yes, left), right_gain = benefit(no, right);
+        // A hot edge with an eligible annulled slot often saves an issued
+        // instruction. Do not override layout for a cold or tied offer.
+        if (left_gain > branch_certain / 2 && left_gain > right_gain) return no;
+        if (right_gain > branch_certain / 2 && right_gain > left_gain) return yes;
+        return std::nullopt;
     }
 
     // A loop's test, and what else its latch computes, joins the block
@@ -17355,7 +17478,8 @@ private:
 
     // Whether every operation of a block before its branch feeds that
     // branch, so that none of them can fill its delay slot.
-    static bool slot_needs_operation(const machine::Block& block) {
+    static bool slot_needs_operation(
+        const machine::Block& block, const native::MachineInstructionPredicate& eligible = {}) {
         if (block.instructions.empty()) return false;
         const auto& terminator = block.instructions.back();
         if (terminator.kind != machine::InstructionKind::Branch &&
@@ -17382,7 +17506,10 @@ private:
                 [&](const machine::Register& definition) {
                     return live(definition).contains(definition.id);
                 });
-            if (!feeds) return false;
+            if (!feeds) {
+                if (!eligible || eligible(*instruction)) return false;
+                continue;
+            }
             for (const auto def : instruction->defs) live(def).erase(def.id);
             for (const auto use : instruction->uses) live(use).insert(use.id);
         }
@@ -19731,7 +19858,8 @@ private:
     // A value without a color moves through its home (frame_accesses).
     static std::uint64_t weighted_moves(
         const machine::Function& function,
-        const std::vector<std::uint64_t>& weights) {
+        const std::vector<std::uint64_t>& weights,
+        const EdgeCounts* odds = nullptr) {
         const auto color = [&](const machine::Register& value)
             -> std::optional<machine::PhysicalRegisterId> {
             if (value.kind == machine::RegisterKind::Physical) {
@@ -19763,7 +19891,9 @@ private:
                             moves_between(value->value,
                                           instruction.defs.front()) &&
                             from->target.value < weights.size()) {
-                            moves += weights[from->target.value];
+                            const auto count = weights[from->target.value];
+                            moves += odds ? apply_branch_probability(count,
+                                native::edge_probability(*odds, from->target.value, block.id.value)) : count;
                         }
                     }
                 } else if (instruction.kind == machine::InstructionKind::Copy &&
@@ -19842,6 +19972,8 @@ private:
         function = std::move(*headroom_fallback_);
         headroom_fallback_.reset();
         (void)copy_rotations(function);
+        (void)split_sign_extensions(function);
+        (void)merge_tails(function);
         (void)layout_blocks(function);
         (void)select_integer_branches(function);
         (void)schedule_instructions(function);
@@ -19855,9 +19987,10 @@ private:
             return frame_accesses(value, allocation_weights(value));
         };
         const auto cost = [&](const machine::Function& value) {
+            const auto odds = native::estimated_edge_probabilities(value);
             return preserved_register_cycles * allocation_unit() *
                        coloring_saves(value) +
-                   weighted_moves(value, allocation_weights(value)) +
+                   weighted_moves(value, allocation_weights(value), &odds) +
                    frame_access_cycles * accesses(value);
         };
         const bool keep = size

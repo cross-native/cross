@@ -451,6 +451,50 @@ bool block_layout_test() {
     return ok;
 }
 
+bool unresolved_profile_edges_test() {
+    machine::Function function;
+    function.entry = {0};
+    function.layout = {{0}, {1}, {2}, {3}, {4}};
+    function.blocks.resize(6);
+    for (std::uint32_t i = 0; i < function.blocks.size(); ++i)
+        function.blocks[i].id = {i};
+    const auto edge = [&](unsigned from, unsigned to) {
+        function.blocks[from].successors.push_back({to});
+        function.blocks[to].predecessors.push_back({from});
+    };
+    edge(0, 1);
+    edge(0, 2);
+    edge(1, 3);
+    edge(1, 4);
+    edge(2, 3);
+    edge(2, 4);
+    function.blocks[0].count = sample::BlockCount{200, true};
+    function.blocks[1].count = sample::BlockCount{100, true};
+    function.blocks[2].count = sample::BlockCount{100, true};
+    function.blocks[3].count = sample::BlockCount{160, true};
+    function.blocks[4].count = sample::BlockCount{40, true};
+    auto& branch = function.blocks[1];
+    branch.prediction = BranchPrediction{3, 4, branch_certain / 8};
+
+    // Both predecessors can reach both joins. Flow cannot uniquely
+    // determine any of the four transfers, but the joins favor block 3.
+    const auto measured = native::estimated_edge_probabilities(function);
+    bool ok = expect(native::edge_probability(measured, 1, 3) == 4 * branch_certain / 5,
+                     "successor counts should override a contrary static prediction");
+
+    for (auto& block : function.blocks) block.count.reset();
+    branch.redirect_successor({3}, {5});
+    std::erase(function.blocks[3].predecessors, machine::BlockId{1});
+    edge(5, 3);
+    function.blocks[5].predecessors = {{1}};
+    std::swap(branch.successors[0], branch.successors[1]);
+    const auto split = native::estimated_edge_probabilities(function);
+    ok &= expect(native::edge_probability(split, 1, 5) == branch_certain / 8 &&
+                     native::edge_probability(split, 1, 4) == 7 * branch_certain / 8,
+                 "splitting an edge should carry its prediction to the new destination");
+    return ok;
+}
+
 // An arm and its conditional latch precede the header in the initial layout.
 bool rotate_latch_test() {
     machine::Function function;
@@ -872,6 +916,7 @@ int main() {
     ok &= spill_elision_test();
     ok &= entry_capture_test();
     ok &= block_layout_test();
+    ok &= unresolved_profile_edges_test();
     ok &= rotate_latch_test();
     ok &= loop_depth_test();
     ok &= block_frequency_test();

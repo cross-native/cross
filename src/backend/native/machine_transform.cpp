@@ -924,6 +924,7 @@ bool crossjump_allocated_tails(machine::Function& function,
                 tail.location = left.location;
                 tail.predecessors = {left_id, right_id};
                 tail.successors = successors;
+                tail.prediction = left.prediction;
                 tail.origins = left.origins;
                 tail.origins.insert(tail.origins.end(), right.origins.begin(), right.origins.end());
                 auto& head = function.blocks[a].instructions;
@@ -931,10 +932,14 @@ bool crossjump_allocated_tails(machine::Function& function,
                 head.resize(head.size() - length);
                 head.push_back(branch_to(host));
                 function.blocks[a].successors = {host};
+                function.blocks[a].prediction.reset();
                 function.blocks.push_back(std::move(tail));
                 positions.push_back(layout.insert(std::next(positions[a]), host));
             }
             auto& duplicate = function.blocks[other_index];
+            auto& prediction = function.blocks[host.value].prediction;
+            if (prediction != duplicate.prediction) prediction.reset();
+            duplicate.prediction.reset();
             const bool whole_duplicate = length == duplicate.instructions.size() && !pinned(duplicate.id);
             if (whole_duplicate) {
                 for (auto pred : duplicate.predecessors) {
@@ -943,8 +948,7 @@ bool crossjump_allocated_tails(machine::Function& function,
                         for (auto& operand : instruction.operands)
                             if (auto* edge = std::get_if<machine::BlockOperand>(&operand);
                                 edge && edge->target == duplicate.id) edge->target = host;
-                    for (auto& successor : predecessor.successors)
-                        if (successor == duplicate.id) successor = host;
+                    predecessor.redirect_successor(duplicate.id, host);
                     auto& branch = predecessor.instructions.back();
                     if (branch.kind == machine::InstructionKind::ConditionalBranch &&
                         predecessor.successors.size() == 2 &&
@@ -1116,8 +1120,31 @@ std::optional<std::vector<std::uint64_t>> profile_frequencies(
 
 EdgeCounts estimated_edge_probabilities(const machine::Function& function) {
     EdgeCounts sampled;
-    (void)sampled_flow(function, &sampled, true);
+    const auto measured = sampled_flow(function, &sampled, true);
     EdgeCounts result(function.blocks.size());
+    // Keep the sum of known incoming flows separate from the volume of
+    // predecessors whose contribution to a join is still unknown.
+    static constexpr std::uint64_t count_limit = std::uint64_t{1} << 42;
+    const auto add_count = [](std::uint64_t& total, std::uint64_t value) {
+        total = std::min(total + std::min(value, count_limit), count_limit);
+    };
+    std::vector<std::uint64_t> incoming(sampled.size()), unresolved(sampled.size());
+    if (!sampled.empty()) {
+        for (const auto& block : function.blocks) {
+            const auto source = block.id.value;
+            for (const auto& [target, hits] : sampled[source]) add_count(incoming[target], hits);
+            for (auto edge = block.successors.begin(); edge != block.successors.end(); ++edge) {
+                const auto target = *edge;
+                if (target.value < result.size() &&
+                    std::find(block.successors.begin(), edge, target) == edge &&
+                    std::ranges::none_of(sampled[source], [&](const auto& known_edge) {
+                        return known_edge.first == target.value;
+                    })) {
+                    add_count(unresolved[target.value], block.sampled_executions().value_or(measured[source]));
+                }
+            }
+        }
+    }
     for (const auto& block : function.blocks) {
         auto& edges = result[block.id.value];
         for (const auto target : block.successors) {
@@ -1136,8 +1163,39 @@ EdgeCounts estimated_edge_probabilities(const machine::Function& function) {
             edges[1].second = branch_certain - edges[0].second;
         }
 
-        if (sampled.empty() || sampled[block.id.value].size() != edges.size()) continue;
+        if (sampled.empty()) continue;
         const auto& counts = sampled[block.id.value];
+        if (counts.size() != edges.size()) {
+            const auto runs = std::min(block.sampled_executions().value_or(measured[block.id.value]), count_limit);
+            if (edges.size() != 2 || !runs) continue;
+            std::array<std::optional<std::uint64_t>, 2> weight;
+            for (std::size_t i = 0; i < edges.size(); ++i) {
+                const auto target = edges[i].first;
+                const auto known = std::ranges::find_if(counts, [&](const auto& edge) {
+                    return edge.first == target;
+                });
+                if (known != counts.end()) {
+                    weight[i] = std::min(known->second, runs);
+                } else if (const auto hit = function.blocks[target].count;
+                           hit && (hit->executions || hit->observed) && unresolved[target] > 0) {
+                    const auto observed = std::min(hit->executions, count_limit);
+                    const auto left = observed - std::min(observed, incoming[target]);
+                    weight[i] = std::min(runs, apply_branch_probability(left,
+                        runs * branch_certain / unresolved[target]));
+                }
+            }
+            if (weight[0] || weight[1]) {
+                const auto a = weight[0].value_or(runs - weight[1].value_or(0));
+                const auto b = weight[1].value_or(runs - a);
+                if (a + b > 0) {
+                    edges[0].second = a * branch_certain / (a + b);
+                    edges[1].second = branch_certain - edges[0].second;
+                }
+            }
+            continue;
+        }
+        // Complete flow includes zero-count edges. A counted source with
+        // inconsistent all-zero edges continues to use its estimate.
         std::uint64_t total = 0;
         for (const auto& [target, hits] : counts) total += hits;
         if (!total) continue;
@@ -2272,7 +2330,9 @@ void rotate_copy_free_latches(machine::Function& function) {
 bool schedule_block_layout(
     machine::Function& function,
     const MachineBlockPredicate& is_addressable,
-    bool late_conditional_back_edges) {
+    bool late_conditional_back_edges,
+    const std::function<std::optional<machine::BlockId>(const machine::Block&, const EdgeCounts&)>&
+        preferred_fallthrough) {
     const auto count = function.blocks.size();
     const auto entry = function.entry.value;
     if (function.layout.size() < 2 || entry >= count) return false;
@@ -2318,11 +2378,15 @@ bool schedule_block_layout(
     const auto odds = [&](std::uint32_t from, std::uint32_t to) {
         return edge_probability(probability, from, to);
     };
-    const auto frequency = static_block_frequencies(
+    auto frequency = static_block_frequencies(
         count, entry,
         [&](auto block) -> const auto& { return function.blocks[block].successors; },
         [&](auto block) -> const auto& { return function.blocks[block].predecessors; },
         dominance, loops, odds);
+    if (late_conditional_back_edges) {
+        if (auto samples = profile_frequencies(function, branch_certain))
+            frequency = std::move(*samples);
+    }
 
     // Bottom-up chain formation (Pettis and Hansen): visit fallthrough
     // candidates by decreasing weight and join a source that ends its chain
@@ -2341,17 +2405,33 @@ bool schedule_block_layout(
         std::size_t order{};
     };
     std::vector<Edge> edges;
+    std::vector<std::optional<machine::BlockId>> preferred(count);
     for (std::uint32_t source = 0; source < count; ++source) {
         if (!placeable[source] || !falls_through[source]) continue;
+        if (preferred_fallthrough && successors[source].size() == 2) {
+            preferred[source] = preferred_fallthrough(function.blocks[source], probability);
+            if (preferred[source]) {
+                const auto target = preferred[source]->value;
+                if (target == source || target == entry || !placeable[target] ||
+                    ((addressable(source) || addressable(target)) && position[source] + 1 != position[target])) {
+                    preferred[source].reset();
+                }
+            }
+        }
         for (std::size_t index = 0; index < successors[source].size();
              ++index) {
             const auto target = successors[source][index];
-            if (target == source || target == entry || !placeable[target]) {
+            if (target == source || target == entry || !placeable[target] ||
+                (preferred[source] && preferred[source]->value != target)) {
                 continue;
             }
             edges.push_back(
                 {source, target,
-                 apply_branch_probability(frequency[source], odds(source, target)),
+                 // The target prefers this fallthrough for a slot on
+                 // the other edge, or for a gap before the branch.
+                 preferred[source] && function.blocks[source].sampled_executions().value_or(0)
+                     ? frequency[source]
+                     : apply_branch_probability(frequency[source], odds(source, target)),
                  successors[source].size() > 1, back_edge(source, target),
                  position[source] * 4U + index});
         }
@@ -2436,10 +2516,26 @@ bool schedule_block_layout(
         // Keep the MIPS header next to an unconditional latch when the
         // wrap comes from a second exit test. The late layout can copy
         // the header's test to that latch and use its taken-edge slot.
-        const bool keep_latch = late_conditional_back_edges && at != first &&
+        const bool keep_latch = late_conditional_back_edges && wrap.size() > 1 &&
             wrap_odds > branch_certain / 2 &&
             std::ranges::any_of(wrap, [&](auto target) { return !loop.members[target]; });
-        if (at == last || keep_latch || chain[at + 1] != inside ||
+        bool keep_header_fallthrough = false;
+        if (late_conditional_back_edges) {
+            const auto tests = function.blocks[header].sampled_executions();
+            const auto wraps = function.blocks[chain[last]].sampled_executions();
+            if (tests && wraps) {
+                const auto enters = apply_branch_probability(*tests, odds(header, inside));
+                const auto exit_hits = *tests - enters;
+                const auto continues = apply_branch_probability(*wraps, wrap_odds);
+                // Rotation trades the header's fallthrough into the loop
+                // for the wrap and exit fallthroughs. A second test can
+                // send most iterations directly out before the wrap.
+                keep_header_fallthrough = enters > exit_hits && enters - exit_hits > continues;
+            }
+        }
+        if (at == last || keep_latch || keep_header_fallthrough || chain[at + 1] != inside ||
+            (preferred[header] && preferred[header]->value == inside) ||
+            (preferred[chain[last]] && preferred[chain[last]]->value != chain[first]) ||
             std::find(wrap.begin(), wrap.end(), chain[first]) == wrap.end() ||
             (wrap.size() > 1 &&
              wrap_odds == branch_certain / 2) ||
@@ -2892,6 +2988,7 @@ bool merge_branch_tails(machine::Function& function,
             head.instructions.push_back(std::move(instruction));
         }
         head.successors = tail.successors;
+        head.prediction = std::exchange(tail.prediction, std::nullopt);
         for (const auto successor : tail.successors) {
             if (successor.value >= count) continue;
             auto& block = function.blocks[successor.value];

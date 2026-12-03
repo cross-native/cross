@@ -11169,6 +11169,19 @@ if(BUILD_TESTING)
         set_tests_properties(cross_static_branch_odds_${odds_arch}_codegen PROPERTIES
             LABELS "check.compile;arch.${odds_arch};backend.native;feature.block_layout;feature.profile")
     endforeach()
+    add_test(NAME cross_static_branch_odds_mips_profiled
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/static_branch_odds.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/static-branch-odds-mips-profiled
+            -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=b -DMIPS_SINGLE_CASE=ON
+            -DQEMU_CPU=MIPS64R2-generic -DEXPECTED=P
+            "-DCC_FLAGS=-O2;-fno-if-conversion;-fno-eval-calls;-fprofile-sample-use=${CMAKE_SOURCE_DIR}/test/backend/machine/static_branch_odds.prof"
+            -P ${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake)
+    set_tests_properties(cross_static_branch_odds_mips_profiled PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.profile;isa.vr4300;endian.big;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
     # Check scalar comparisons and short-circuit tests at every level on
     # the host, AArch64, and MIPS (VR4300 both byte orders, R3000,
     # MIPS32r2, n64).
