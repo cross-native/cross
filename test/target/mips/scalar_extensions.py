@@ -122,6 +122,20 @@ global u32 test_entry() {
 }
 """
 
+dsp64 = """
+global u32 test_entry() {
+    u32 result;
+    u32 zero = 0u32;
+    $::_mthi(zero, 1);
+    $::_mtlo(zero, 1);
+    u64 a = 0x0101010100000000u64;
+    u64 b = 0x0202020200000000u64;
+    $::_dpau_h_obl(1, a, b);
+    $::_mflo(result, 1);
+    return result == 8u32 ? 0u32 : 1u32;
+}
+"""
+
 
 crc = """
 [[noinline, runtime_only]] global u32 crc(in u32 initial, in u32 datum) {
@@ -189,8 +203,12 @@ if not (shutil.which("qemu-system-mips64") and shutil.which("qemu-system-mips64e
     sys.exit(77)
 
 dsp_start = out / "dsp-start.s"
-dsp_start.write_text((tests / "support/mips_entry_start.s").read_text().replace(
+startup_source = (tests / "support/mips_entry_start.s").read_text()
+dsp_start.write_text(startup_source.replace(
     "lui $9,0x2000", "lui $9,0x2100"))  # Status.MX enables the DSP ASE.
+n64_start = tests / "support/mips_n64_entry_start.s"
+dsp64_start = out / "dsp64-start.s"
+dsp64_start.write_text(n64_start.read_text().replace("lui $9,0x2400", "lui $9,0x2500"))
 for endian, letter in (("big", "b"), ("little", "l")):
     n64_cases = [
         ("octeon2", "Octeon68XX", "octeon", octeon, ""),
@@ -201,12 +219,16 @@ for endian, letter in (("big", "b"), ("little", "l")):
     ]
     emulator = "qemu-system-mips64el" if endian == "little" else "qemu-system-mips64"
     version = re.search(r"QEMU emulator version (\d+)\.(\d+)", run(emulator, "--version"))
+    cpus = run(emulator, "-cpu", "help").split()
     # QEMU 11.1 added the Octeon store-atomic instructions.
     if version and tuple(map(int, version.groups())) >= (11, 1):
         n64_cases.append(("octeon2", "Octeon68XX", "store-atomic", atomic_runtime, ""))
+    if "mips64dspr2" in cpus:
+        n64_cases.append(("gs464e", "mips64dspr2", "dsp64", dsp64, ""))
     for cpu, qemu_cpu, name, code, extra in n64_cases:
+        startup = dsp64_start if name == "dsp64" else n64_start
         run("cmake", f"-DCC={compiler}", f"-DSOURCE={source(name, code)}",
-            f"-DSTARTUP={tests / 'support/mips_n64_entry_start.s'}",
+            f"-DSTARTUP={startup}",
             f"-DLINKER={tests / 'target/mips/bare-n64.ld'}", f"-DN64_ENDIAN={endian}",
             f"-DN64_QEMU_CPU={qemu_cpu}", f"-DMIPS_SOFT_FLOAT={'ON' if cpu == 'octeon2' else 'OFF'}",
             f"-DMIPS_RELEASE6={'ON' if cpu == 'i6400' else 'OFF'}",
@@ -221,3 +243,16 @@ for endian, letter in (("big", "b"), ("little", "l")):
             f"-DSTARTUP={startup}", f"-DMIPS_CPUS={cpu}", f"-DMIPS_ENDIANS={letter}",
             f"-DQEMU_CPU={qemu_cpu}", "-DCC_FLAGS=-fno-eval-calls", "-DEXPECTED=P",
             f"-DOUTPUT={out / name}", "-P", tests / "language/semantics/mips.cmake")
+    if "R5900" in cpus:
+        # Shut down through Malta's reset register with -no-reboot. The R5900
+        # decoder does not recognize the SDBBP semihosting exit.
+        startup = out / "r5900-start.s"
+        startup.write_text(startup_source.replace(".word 0x7000007f",
+            "lui $8,0xbf00\n        addiu $9,$0,0x42\n        sw $9,0x500($8)"))
+        binaries = Path(compiler).parent
+        run("cmake", f"-DCC={compiler}", f"-DSOURCE={source('multiply', multiply)}",
+            f"-DSTARTUP={startup}", f"-DSTARTUP_AS={binaries / 'as'}", f"-DLD={binaries / 'ld'}",
+            "-DSTARTUP_AS_FLAGS=-march=r5900;-mabi=o32;-msoft-float",
+            "-DMIPS_CPUS=r5900", f"-DMIPS_ENDIANS={letter}", "-DQEMU_CPU=R5900",
+            "-DCC_FLAGS=-fno-eval-calls", "-DEXPECTED=P", f"-DOUTPUT={out / 'r5900'}",
+            "-P", tests / "language/semantics/mips.cmake")
