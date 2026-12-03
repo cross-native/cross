@@ -4,6 +4,10 @@
 [[noinline]] global u64 sum_offset(in u64 x, in u64 y) { return (x - 101u64) + y; }
 [[noinline]] global u32 sum_wrap(in u32 x, in u32 y) { return (x + 0x80000000u32) + y; }
 [[noinline]] global u64 sum_large(in u64 x, in u64 y) { return (x + 0x80000000u64) + y; }
+[[noinline]] global u64 offset_product(in u64 x, in u64 y) { return (x * 5u64 + 7u64) + y; }
+[[noinline]] global u64 offset_loaded(in u64 x, in const u64* data, in uptr i) {
+    return (x + 7u64) + data[i];
+}
 [[noinline]] global void store_constants(in u64* dst, in uptr i) {
     dst[i] = 0xfffffffffffffff1u64;
     dst[i+1] = 0x1234567887654321u64;
@@ -19,6 +23,8 @@
     if (sum_offset(x, y) != x + y - 101u64) return 1;
     if (sum_wrap((u32)x, (u32)y) != (u32)(x + y + 0x80000000u64)) return 2;
     if (sum_large(x, y) != x + y + 0x80000000u64) return 3;
+    if (offset_product(x, y) != 5u64 * x + y + 7u64) return 4;
+    if (offset_loaded(x, dst, 1) != dst[1] + x + 7u64) return 5;
     return 0;
 }
 [[abi("sysv_abi")]] global f64 checked_offset(in u64 n, in f64 x) { return offset_zero(n, x); }

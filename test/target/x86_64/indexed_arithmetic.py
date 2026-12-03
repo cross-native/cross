@@ -60,6 +60,8 @@ for level in ("-O2", "-O3"):
         for name, mnemonic in (("before_store", "vsubpd"), ("reused", "vdivpd")):
             assert not re.search(r"\t" + mnemonic + r"\s+[^\n]*\(", body(name)), body(name)
     assert re.search(r"\tleaq\s+-101\(%\w+,%\w+", body("sum_offset")), body("sum_offset")
+    assert re.search(r"\tleaq\s+7\(%\w+,%\w+,4\)", body("offset_product")), body("offset_product")
+    assert re.search(r"\taddq\s+\(%\w+,%\w+,8\)", body("offset_loaded")), body("offset_loaded")
     assert not re.search(r"\tj[a-z]+\s", body("offset_zero")), body("offset_zero")
     for mask in select_masks:
         code = body(f"select_bit_{mask}")

@@ -12888,8 +12888,8 @@ private:
                             if (found == definitions.end() || removed.contains(found->second)) continue;
                             // Keep the independent offset when delaying it
                             // would extend a live range across fixed GPR uses.
-                            if (std::any_of(block.instructions.begin() + found->second + 1,
-                                            block.instructions.begin() + index, [](const auto& op) {
+                            if (std::ranges::any_of(std::span{block.instructions}.subspan(
+                                    found->second + 1, index - found->second - 1), [](const auto& op) {
                                     return division_or_high_product(op.opcode) ||
                                            op.kind == machine::InstructionKind::Call;
                                 })) continue;
@@ -12898,6 +12898,24 @@ private:
                                 offset.uses.size() != 1 || offset.operands.size() != 2 ||
                                 offset.defs.size() != 1 || offset.uses[0].mode != reg.mode ||
                                 reg.mode != instruction.defs[0].mode) continue;
+                            const auto sole_input = [&](machine::Register input) -> const machine::Instruction* {
+                                if (input.kind != machine::RegisterKind::Virtual || uses[input.id] != 1)
+                                    return nullptr;
+                                const auto def = definitions.find(input.id);
+                                return def == definitions.end() ? nullptr : &block.instructions[def->second];
+                            };
+                            // A scaled product can already carry the displacement.
+                            // Leave it off the dependency chain of the other input.
+                            const auto* producer = sole_input(offset.uses.front());
+                            if (producer && producer->opcode == Opcode::MulImm) {
+                                const auto factor = std::get<machine::ImmediateOperand>(producer->operands[1]).value;
+                                if (factor == 3 || factor == 5 || factor == 9) continue;
+                            }
+                            // An ADD can consume the other input directly from memory.
+                            const auto* other = sole_input(instruction.uses[1 - i]);
+                            if (options_.fold_memory_operands && other &&
+                                (other->opcode == Opcode::PointerLoad || other->opcode == Opcode::IndexedLoad))
+                                continue;
                             const auto literal = std::get<machine::ImmediateOperand>(offset.operands[1]);
                             const auto bits = offset.opcode == Opcode::SubImm ? -literal.value : literal.value;
                             const auto displacement = static_cast<std::int32_t>(bits);
@@ -16182,8 +16200,8 @@ private:
                     if (reusable_later && !reusable_now) {
                         if (bank && pressure[*bank] >= ordinary_bank_colors[*bank] &&
                             next_pressure[*bank] <= pressure[*bank]) {
-                            // At capacity, prefer the avoidable copy only to
-                            // break a tie between pressure-neutral schedules.
+                            // At capacity, avoid a copy only to break a tie
+                            // between pressure-neutral schedules.
                             if (next_pressure[*bank] == pressure[*bank]) --score;
                         } else {
                             score -= 32;
@@ -21189,10 +21207,10 @@ private:
                         !std::ranges::any_of(current_.debug_states, [&](const auto& state) {
                             return std::ranges::any_of(state, [&](const auto& binding) { return binding.value == target; });
                         })) {
-                        auto literal = std::get<machine::ImmediateOperand>(code.back().operands.front());
+                        auto immediate = std::get<machine::ImmediateOperand>(code.back().operands.front());
                         const auto bits = target.mode.bits;
-                        if (bits != 64 || std::in_range<std::int32_t>(static_cast<std::int64_t>(literal.value))) {
-                            literal.is_signed = bits == 64;
+                        if (bits != 64 || std::in_range<std::int32_t>(static_cast<std::int64_t>(immediate.value))) {
+                            immediate.is_signed = bits == 64;
                             const auto at = indexed ? 2U : 1U;
                             operation.uses.pop_back();
                             operation.operands.erase(operation.operands.begin() + at);
@@ -21200,7 +21218,7 @@ private:
                                 operation.uses[i] = *assigned(operation.uses[i]);
                                 operation.operands[i] = register_operand(operation.uses[i]);
                             }
-                            operation.operands.insert(operation.operands.begin(), literal);
+                            operation.operands.insert(operation.operands.begin(), immediate);
                             if (operation.operands.size() == (indexed ? 4U : 2U))
                                 operation.operands.push_back(immediate_operand(0, 0, machine::i64));
                             operation.opcode = bits == 8 ? Opcode::ScalarIndexedMovb :
