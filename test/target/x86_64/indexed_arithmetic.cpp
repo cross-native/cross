@@ -16,6 +16,7 @@ extern "C" double checked_offset(uint64_t, double);
 extern "C" double checked_dot(const double*, const double*, uintptr_t, uintptr_t);
 
 extern "C" uint64_t checked_shared_offset(uint64_t, const uint32_t*, const uint32_t*);
+extern "C" void checked_scales(const uint64_t*, uint64_t*);
 extern "C" void checked_splats(unsigned char*);
 extern "C" uint64_t checked_neighbors(const uint64_t*, uint32_t, uint64_t);
 extern "C" uint64_t checked_bounds(uint64_t);
@@ -48,6 +49,14 @@ int main() {
             if (checked_shared_offset(key, lanes, lanes + 7) != (lanes[j] ^ lanes[7 + j]) + uint64_t(j) + key)
                 return 16;
         }
+    }
+    alignas(32) const uint64_t factors[] = {UINT64_MAX, UINT64_C(0x1234567889abcdef), UINT64_C(1) << 32, 0};
+    alignas(32) uint64_t products[12];
+    checked_scales(factors, products);
+    for (unsigned i = 0; i < 4; ++i) {
+        if (products[i] != factors[i] * UINT64_C(0xfedbca9876543210) ||
+            products[4 + i] != factors[i] * UINT64_C(0x100000007) ||
+            products[8 + i] != factors[i] * 29) return 17;
     }
     alignas(64) unsigned char filled[256]{};
     const uint64_t literals[] = {0xf1, 0x89cd, 0x89abcdef, UINT64_C(0x7654fedcba987654)};

@@ -118,10 +118,12 @@ if arch == "x86-64":
 if arch == "x86-64-v4":
     flags.append("-mprefer-vector-width=512")
 literal_file = out / "literals.x"
-literal_file.write_text(splats)
+literal_file.write_text(splats + fixture.read_text())
 for model in ("medium", "large"):
     far = subprocess.check_output([*flags, "-O2", f"-mcmodel={model}", "-S", literal_file, "-o", "-"], text=True)
-    assert not re.search(r"\t(?:vpbroadcast[bwdq]|v?movdqu)\s+[^\n]*\(%rip\)", far), far
+    for name in [*(f"fill{bits}" for bits in literals), "qword_scale", "qword_scale_left"]:
+        code = far.split(f"\n{name}:\n", 1)[1].split(f"\n.size {name},", 1)[0]
+        assert not re.search(r"\t(?:vpbroadcast[bwdq]|v?movdqu|vpmuludq)\s+[^\n]*\(%rip\)", code), code
 features = Path("/proc/cpuinfo").read_text().split()
 supported = (arch == "x86-64" or "avx2" in features) and (arch != "x86-64-v4" or "avx512f" in features)
 for level in ("-O2", "-O3"):
@@ -132,8 +134,18 @@ for level in ("-O2", "-O3"):
     assert re.search(r"\t(?:leaq|addq)\s", body("crossing_offset")), body("crossing_offset")
     if abi == "sysv_abi":
         assert re.search(r"\tleal\s+1\(%rdi\), %eax", body("shared_offset")), body("shared_offset")
+    if arch == "x86-64-v3":
+        for name in ("qword_scale", "qword_scale_left"):
+            assert re.search(r"\tvpmuludq\s+[^,]*\(%rip\)", body(name)), body(name)
+        assert len(re.findall(r"\tvpmuludq\s", body("qword_scale_word"))) == 2, body("qword_scale_word")
+    if arch == "x86-64-v4":
+        assert "vpmullq" in body("qword_scale"), body("qword_scale")
     neighbor = body("neighboring_words")
     assert not re.search(r"\taddl\s+\$2, (%\w+)\n\tmovl\s+\1,", neighbor), neighbor
+    if level == "-O3" and arch == "x86-64" and abi != "ms_abi":
+        # Four outstanding loads spill two more vector values in this SSE2 loop.
+        stack_vectors = re.findall(r"\t(?:movdqu|movdqa)\s+[^\n]*\(%r(?:sp|bp)\)", body("fixture_blend"))
+        assert len(stack_vectors) <= 32, body("fixture_blend")
     if level == "-O3" and arch == "x86-64-v3" and abi == "sysv_abi":
         gather = body("fixture_gather_pair")
         assert re.search(r"\tandq\s+\$-4,", gather), gather
@@ -204,7 +216,8 @@ if arch != "x86-64":
     asm = subprocess.check_output([*flags, "-O2", "-ffp-contract=fast", "-S", src, "-o", "-"], text=True)
     assert "vfmadd" in body("contracted"), body("contracted")
     asm = subprocess.check_output([*flags, "-O2", "-fno-fold-memory-operands", "-S", src, "-o", "-"], text=True)
-    assert not re.search(r"\tvsubpd\s+[^\n]*\(", body("difference")), body("difference")
+    assert not re.search(r"\tvsubpd\s+[^\n]*\(", body("difference"))
+    assert not re.search(r"\tvpmuludq\s+[^,]*\(%rip\)", body("qword_scale")), body("difference")
 # A cheaper loop edge or a wider LEA can also lengthen stack displacements.
 # Bound actual code bytes for the size presets that price those alternatives.
 if arch == "x86-64" and abi == "sysv_abi":

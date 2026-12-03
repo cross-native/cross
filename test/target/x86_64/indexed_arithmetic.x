@@ -29,6 +29,22 @@
 }
 [[abi("sysv_abi")]] global f64 checked_offset(in u64 n, in f64 x) { return offset_zero(n, x); }
 
+typedef u64 qwords4 [[vector_size(32)]];
+[[noinline]] global void qword_scale(in const qwords4* input, in qwords4* output) {
+    *output = *input * 0xfedbca9876543210u64;
+}
+[[noinline]] global void qword_scale_left(in const qwords4* input, in qwords4* output) {
+    *output = 0x0000000100000007u64 * *input;
+}
+[[noinline]] global void qword_scale_word(in const qwords4* input, in qwords4* output) {
+    *output = *input * 29u64;
+}
+[[abi("sysv_abi")]] global void checked_scales(in const qwords4* p, in qwords4* outp) {
+    qword_scale(p, outp);
+    qword_scale_left(p, outp + 1);
+    qword_scale_word(p, outp + 2);
+}
+
 typedef f64 double4 [[vector_size(32)]];
 [[noinline]] global double4 difference(in double4 a, in f64* b, in uptr k) {
     return a - *((double4*)(b + k));

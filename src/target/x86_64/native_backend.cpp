@@ -4582,14 +4582,28 @@ private:
                        left != x0 && left != x1 && right != x0 && right != x1) {
                 // Finish both cross-products before defining a destination
                 // that can coalesce with either input.
-                if (cached_high && scale && resident(value_.uses[2], width)) {
+                const bool high_in_register = cached_high && resident(value_.uses[2], width);
+                const bool high_in_pool = options_.fold_memory_operands &&
+                    options_.optimize_for == OptimizationGoal::Speed &&
+                    options_.code_model != CodeModel::Medium && options_.code_model != CodeModel::Large;
+                if (scale && (high_in_register || high_in_pool)) {
                     const auto source = scaled_index == 0 ? left : right;
                     const auto low = scaled_index == 0 ? right : left;
-                    const auto cached = load_vector(value_.uses[2], 2, chunk, width);
                     high(source, x0);
                     product(x0, low, x0);
-                    product(source, cached, x1);
-                    add(x0, x1, x0);
+                    const auto half = *scale >> 32U;
+                    if (high_in_register) {
+                        const auto cached = load_vector(value_.uses[2], 2, chunk, width);
+                        product(source, cached, x1);
+                    } else if (half) {
+                        // VPMULUDQ reads the low dword of each memory qword.
+                        // Materialize the known cross-product factor there.
+                        machine::LiteralPoolOperand literal{{half, half, {static_cast<std::uint16_t>(width)}},
+                                                             {}, 0, machine::LiteralPoolKind::Vector};
+                        literal.trailing_words.assign(width / 64U - 2U, half);
+                        form(Op::SimdVpmuludq, {literal, r(source)}, r(x1));
+                    }
+                    if (half) add(x0, x1, x0);
                     up(x0);
                     product(source, low, destination);
                 } else {
