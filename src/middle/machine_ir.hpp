@@ -713,6 +713,9 @@ struct Function {
         BlockId block;
     };
     std::vector<LocalLabel> labels;
+    // Selection can split a bound value further. These fragment IDs follow
+    // the MIR debug variables and name byte ranges in the source variable.
+    std::vector<mir::DebugFragment> debug_fragments;
     // With -g, what the variables with a known value hold at points of the
     // code, by variable, and the MIR block of each, which an instruction that
     // a pass moved to a block not holding that block's code does not hold;

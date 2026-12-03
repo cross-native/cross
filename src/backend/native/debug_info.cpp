@@ -822,7 +822,7 @@ void DebugInfo::prepare_scopes(hir::FunctionId function) {
     }
 }
 
-void DebugInfo::begin_function(hir::FunctionId function) {
+void DebugInfo::begin_function(hir::FunctionId function, std::span<const mir::DebugFragment> fragments) {
     last_row_.reset();
     prologue_end_ = false;
     homes_.clear();
@@ -840,8 +840,9 @@ void DebugInfo::begin_function(hir::FunctionId function) {
     entry_end_ = {};
     at_entry_ = false;
     body_ = managed_.find(function);
-    has_fragments_ = body_ && std::any_of(body_->debug_variables.begin(), body_->debug_variables.end(),
-        [](const mir::DebugVariable& variable) { return variable.fragment.has_value(); });
+    machine_fragments_ = fragments;
+    has_fragments_ = !fragments.empty() || (body_ &&
+        std::ranges::any_of(body_->debug_variables, [](const auto& var) { return var.fragment.has_value(); }));
     open_scopes_.clear();
     prepare_scopes(function);
     parameters_.clear();
@@ -909,7 +910,8 @@ void DebugInfo::call_site(std::ostream& out, std::optional<mir::ValueId> id, boo
     const auto stored = [&](mir::ValueId id) -> DebugLocation {
         const auto& source = body_->values[id.value];
         for (const auto& [var, place] : surviving) {
-            if (single_values_[var] == id && body_->debug_variables[var].type == source.type &&
+            if (var < single_values_.size() && single_values_[var] == id &&
+                body_->debug_variables[var].type == source.type &&
                 (place.kind == DebugLocation::Kind::Register || place.kind == DebugLocation::Kind::Memory))
                 return place;
         }
@@ -1151,15 +1153,16 @@ DebugInfo::LocationState DebugInfo::combine_fragments(const LocationState& state
     LocationState result;
     std::map<std::uint32_t, std::vector<std::pair<std::uint64_t, DebugLocation>>> fragments;
     for (const auto& [id, place] : state) {
-        const auto& variable = body_->debug_variables[id];
-        if (!variable.fragment) {
+        const auto fragment = id < body_->debug_variables.size()
+            ? body_->debug_variables[id].fragment
+            : machine_fragments_[id - body_->debug_variables.size()];
+        if (!fragment) {
             result.emplace_back(id, place);
             continue;
         }
-        const auto& fragment = *variable.fragment;
         auto piece = place;
-        piece.bytes = fragment.bytes;
-        fragments[fragment.variable.value].emplace_back(fragment.offset, std::move(piece));
+        piece.bytes = fragment->bytes;
+        fragments[fragment->variable.value].emplace_back(fragment->offset, std::move(piece));
     }
     for (auto& [id, parts] : fragments) {
         const auto size = hir::natural_size(module_, body_->debug_variables[id].type, subtarget_.target());

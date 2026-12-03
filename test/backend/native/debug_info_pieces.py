@@ -24,7 +24,7 @@ subprocess.run([cc, "-c", "-g", "-O2", "-fno-eval-calls", "-fno-peel-loops",
                 "-fno-unroll-loops", *flags[arch], source, "-o", obj], check=True)
 subprocess.run([dump, "--verify", obj], check=True)
 info = subprocess.check_output([dump, "--debug-info", obj], text=True)
-for name in (("input", "result") if arch == "x86_64" else ("total", "input", "result")):
+for name in ("total", "input", "result"):
     match = re.search(rf'DW_AT_name\s+\("{name}"\)(.*?)(?=\n0x|\Z)', info, re.S)
     assert match and any(line.count("DW_OP_piece") >= 2
                          for line in match[1].splitlines()), (arch, name)

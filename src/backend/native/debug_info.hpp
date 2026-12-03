@@ -84,7 +84,7 @@ public:
 
     // Starts `function`: its first row is printed even if it repeats the
     // last row of the previous function.
-    void begin_function(hir::FunctionId function);
+    void begin_function(hir::FunctionId function, std::span<const mir::DebugFragment> fragments = {});
     // Record the actual ABI of this function and of its direct callees.
     void parameter_layouts(const std::function<std::optional<CallLayout>(const hir::Function&)>& classify,
                            const std::function<std::optional<unsigned>(const std::string&)>& dwarf_reg);
@@ -264,6 +264,7 @@ private:
     std::string stem_;
     std::size_t next_label_{};
     std::size_t instruction_{};
+    std::span<const mir::DebugFragment> machine_fragments_;
     bool has_fragments_{};
     const mir::ManagedFunction* body_{};
     ScopeTree scopes_;

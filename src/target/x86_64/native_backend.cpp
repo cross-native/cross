@@ -14043,10 +14043,7 @@ private:
                     if (use.kind == machine::RegisterKind::Virtual) ++reads[use.id];
             }
         }
-        for (const auto& state : current_.debug_states)
-            for (const auto& binding : state)
-                if (binding.value && binding.value->kind == machine::RegisterKind::Virtual)
-                    ++reads[binding.value->id];
+        std::vector<bool> inverted(count);
 
         for (auto& block : current_.blocks) {
             for (auto& op : block.instructions) {
@@ -14072,6 +14069,7 @@ private:
                     case Opcode::VcmpUge: compare->opcode = Opcode::VcmpUlt; break;
                     default: continue;
                     }
+                    inverted[mask.id] = true;
                     op.opcode = Opcode::VandNot;
                     if (i == 1) {
                         std::swap(op.uses[0], op.uses[1]);
@@ -14081,6 +14079,10 @@ private:
                 }
             }
         }
+        for (auto& state : current_.debug_states)
+            for (auto& binding : state)
+                if (binding.value && binding.value->kind == machine::RegisterKind::Virtual &&
+                    inverted[binding.value->id]) binding.value.reset();
     }
 
     void fuse_vector_selects() {
@@ -16682,10 +16684,6 @@ private:
             return reg.kind == machine::RegisterKind::Virtual &&
                    reg.id < count && wide[reg.id];
         };
-        for (const auto& state : current_.debug_states)
-            for (const auto& binding : state)
-                if (binding.value && is_wide(*binding.value))
-                    eligible[binding.value->id] = false;
 
         const auto home_word = [&](const machine::Instruction& op)
             -> std::optional<unsigned> {
@@ -16868,6 +16866,35 @@ private:
             }
             block.instructions = std::move(code);
         }
+        // Track each surviving word with the same fragment mechanism as MIR.
+        // Allocation and the location tracker decide where its range exists.
+        std::unordered_map<std::uint32_t, std::uint32_t> fragments;
+        for (auto& state : current_.debug_states) {
+            std::vector<machine::DebugValue> pieces;
+            for (auto& binding : state) {
+                if (!binding.value || !is_wide(*binding.value) || !eligible[binding.value->id]) continue;
+                const auto& pair = words[binding.value->id];
+                binding.value.reset();
+                if (!pair) continue;
+                const auto first = static_cast<std::uint32_t>(
+                    source_->debug_variables.size() + current_.debug_fragments.size());
+                const auto [it, inserted] = fragments.emplace(binding.variable, first);
+                if (inserted) {
+                    const auto parent = source_->debug_variables[binding.variable].fragment.value_or(
+                        mir::DebugFragment{{binding.variable}, 0, 16});
+                    for (unsigned i = 0; i < 2; ++i)
+                        current_.debug_fragments.push_back({parent.variable, parent.offset + 8 * i, 8});
+                }
+                for (unsigned i = 0; i < 2; ++i) {
+                    machine::DebugValue piece;
+                    piece.variable = it->second + i;
+                    piece.value = (*pair)[i];
+                    pieces.push_back(piece);
+                }
+            }
+            std::ranges::sort(pieces, {}, &machine::DebugValue::variable);
+            state.insert(state.end(), pieces.begin(), pieces.end());
+        }
         // The original values have no storage references after splitting.
         // Drop their unused homes even in leaf functions using the red zone.
         elide_inactive_homes(eligible);
@@ -16883,10 +16910,6 @@ private:
                 if (!op.patch && (op.opcode == Opcode::ShrSImm || op.opcode == Opcode::ShrUImm) &&
                     op.defs.front().kind == machine::RegisterKind::Virtual)
                     shifts[op.defs.front().id] = &op;
-        for (const auto& state : current_.debug_states)
-            for (const auto& binding : state)
-                if (binding.value && binding.value->kind == machine::RegisterKind::Virtual)
-                    shifts[binding.value->id] = nullptr;
         for (auto& block : current_.blocks) {
             for (auto& op : block.instructions) {
                 if (op.opcode != Opcode::Trunc || op.patch) continue;
@@ -16913,11 +16936,6 @@ private:
         const auto count = current_.virtual_registers.size();
         const auto reads = allocated_value_reads(current_);
         std::vector<std::optional<std::uint32_t>> constants(count);
-        std::vector<bool> debug_bound(count);
-        for (const auto& state : current_.debug_states)
-            for (const auto& binding : state)
-                if (binding.value && binding.value->kind == machine::RegisterKind::Virtual)
-                    debug_bound[binding.value->id] = true;
         machine::for_each_instruction(current_, [&](const machine::Instruction& op) {
             if (op.opcode == Opcode::Constant && !op.patch &&
                 op.defs.front().kind == machine::RegisterKind::Virtual &&
@@ -16933,7 +16951,7 @@ private:
             std::vector<const machine::Instruction*> definitions(count);
             const auto single_definition = [&](machine::Register value, unsigned bits) {
                 return value.kind == machine::RegisterKind::Virtual && value.mode.bits == bits &&
-                    reads[value.id] == 1 && !debug_bound[value.id] ? definitions[value.id] : nullptr;
+                    reads[value.id] == 1 ? definitions[value.id] : nullptr;
             };
             for (auto& block : current_.blocks) {
                 for (auto& op : block.instructions) {
@@ -17003,7 +17021,7 @@ private:
                 }
                 auto target = op.defs.front();
                 auto shift = block.instructions.end();
-                if (reads[target.id] == 1 && !debug_bound[target.id]) {
+                if (reads[target.id] == 1) {
                     shift = std::find_if(at + 1, block.instructions.end(), [&](const auto& use) {
                         return (use.opcode == Opcode::ShrUImm || use.opcode == Opcode::ShrSImm) &&
                             !use.patch && use.uses.front() == target && !defines_arithmetic_flags(use);
@@ -20180,8 +20198,7 @@ private:
     }
 
     void forward_scalar_spills(std::vector<machine::Instruction>& code,
-                               const std::vector<unsigned>& reads,
-                               const std::vector<bool>& debug_homes) {
+                               const std::vector<unsigned>& reads) {
         std::vector<bool> remove(code.size());
         for (std::size_t i = 0; i < code.size(); ++i) {
             const auto& save = code[i];
@@ -20226,7 +20243,7 @@ private:
                         read.operands[input] = register_operand(scratch);
                         read.may_load = false;
                     }
-                    if (reads[value.id] == 1 && !debug_homes[value.id]) {
+                    if (reads[value.id] == 1) {
                         remove[i] = true;
                         current_.stack_slots[home.slot.value].elided = true;
                         break;
@@ -20259,11 +20276,6 @@ private:
             return machine::StackSlotOperand{homes[value.id].value(), 0, value.mode};
         };
         const auto reads = allocated_value_reads(current_);
-        std::vector<bool> debug_homes(reads.size());
-        for (const auto& state : current_.debug_states)
-            for (const auto& binding : state)
-                if (binding.value && binding.value->kind == machine::RegisterKind::Virtual)
-                    debug_homes[binding.value->id] = true;
 
         const auto scalar_result = [](const machine::Instruction& value) {
             return value.defs.size() == 1 && value.defs.front().mode.bits <= 64;
@@ -21045,7 +21057,7 @@ private:
                 }
                 code.push_back(std::move(operation));
             }
-            if (options_.peephole2) forward_scalar_spills(code, reads, debug_homes);
+            if (options_.peephole2) forward_scalar_spills(code, reads);
             block.instructions = std::move(code);
         }
     }
@@ -21255,12 +21267,8 @@ private:
             }
             if (instruction.parameter_slot) mark_slot(*instruction.parameter_slot);
             if (instruction.result_slot) mark_slot(*instruction.result_slot);
-            if (instruction.debug_paired_store) mark_slot(*instruction.debug_paired_store);
             for (const auto id : instruction.required_homes) used[id.value] = true;
         });
-        for (const auto& state : current_.debug_states)
-            for (const auto& binding : state)
-                if (binding.spill) mark_slot(*binding.spill);
         for (auto& slot : current_.stack_slots) {
             if (slot.spill_for && slot.spill_for->value < candidates.size() &&
                 candidates[slot.spill_for->value] && !used[slot.spill_for->value]) {
@@ -27396,7 +27404,7 @@ private:
                 native::FrameCfi::apply(cfi_body_, record);
 
         if (debug_) {
-            debug_->begin_function(function.source);
+            debug_->begin_function(function.source, function.debug_fragments);
             debug_->parameter_layouts([&](const hir::Function& callee) -> std::optional<CallLayout> {
                 if (const auto* plan = dynamic_plans_.find(callee.id)) return plan->call;
                 if (manual_plans_.find(callee.id)) return {};
