@@ -2509,10 +2509,9 @@ bool schedule_block_layout(
                         // Taking the direct edge can displace two
                         // fallthroughs: into the arm and out of its tail.
                         const auto arm = successors[source][1 - index];
-                        if (arm != source && placeable[arm] && !addressable(arm) &&
-                            function.blocks[arm].cold == function.blocks[source].cold &&
-                            function.blocks[arm].predecessors.size() == 1 &&
-                            dominance.dominates(arm, other) && !back_edge(source, arm)) {
+                        // Both placements must be available together. An
+                        // arm with another exit can lose its own hot chain.
+                        if (arm == other && function.blocks[arm].predecessors.size() == 1) {
                             const auto enters = apply_branch_probability(frequency[source], odds(source, arm));
                             if (enters && weight - std::min(weight, enters) < frequency[other])
                                 weight = std::min({weight, enters, frequency[other]});

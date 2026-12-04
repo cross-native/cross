@@ -503,19 +503,17 @@ bool profiled_guard_layout_test() {
 bool competing_join_layout_test() {
     machine::Function function;
     function.entry = {0};
-    function.layout = {{0}, {1}, {2}, {3}};
-    function.blocks.resize(4);
+    function.layout = {{0}, {1}, {2}};
+    function.blocks.resize(3);
     for (const auto id : function.layout) {
         function.blocks[id.value].id = id;
         function.blocks[id.value].reachable = true;
     }
-    function.blocks[0].successors = {{3}, {1}};
+    function.blocks[0].successors = {{2}, {1}};
     function.blocks[1].predecessors = {{0}};
     function.blocks[1].successors = {{2}};
-    function.blocks[2].predecessors = {{1}};
-    function.blocks[2].successors = {{3}};
-    function.blocks[3].predecessors = {{0}, {2}};
-    function.blocks[0].prediction = BranchPrediction{3, 1, 3 * branch_certain / 5};
+    function.blocks[2].predecessors = {{0}, {1}};
+    function.blocks[0].prediction = BranchPrediction{2, 1, 3 * branch_certain / 5};
 
     const auto successor = [](machine::Function graph) {
         (void)native::schedule_block_layout(graph);
@@ -525,14 +523,28 @@ bool competing_join_layout_test() {
                      "the two fallthroughs through the arm outweigh the direct edge");
     auto compact = function;
     (void)native::schedule_block_layout(compact, OptimizationGoal::MinimumSize);
-    ok &= expect(compact.layout[1] == machine::BlockId{3},
+    ok &= expect(compact.layout[1] == machine::BlockId{2},
                  "size placement keeps the direct edge's original priority");
+    auto split = function;
+    split.layout.push_back({3});
+    split.layout.push_back({4});
+    split.blocks.resize(5);
+    split.blocks[3].id = {3};
+    split.blocks[4].id = {4};
+    split.blocks[3].reachable = split.blocks[4].reachable = true;
+    split.blocks[1].successors = {{3}, {4}};
+    split.blocks[3].predecessors = {{1}};
+    split.blocks[4].predecessors = {{1}};
+    split.blocks[3].successors = {{2}};
+    split.blocks[2].predecessors = {{0}, {3}};
+    ok &= expect(successor(split) == machine::BlockId{2},
+                 "an arm with a side exit cannot offer both fallthroughs together");
     function.blocks[1].cold = true;
-    ok &= expect(successor(function) == machine::BlockId{3},
+    ok &= expect(successor(function) == machine::BlockId{2},
                  "a cold arm does not offer a fallthrough from hot code");
     function.blocks[1].cold = false;
     function.blocks[0].prediction->taken = 9 * branch_certain / 10;
-    ok &= expect(successor(function) == machine::BlockId{3},
+    ok &= expect(successor(function) == machine::BlockId{2},
                  "a strongly favored direct edge keeps the continuation");
     return ok;
 }
