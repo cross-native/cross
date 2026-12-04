@@ -254,7 +254,8 @@ if arch == "x86-64" and abi == "sysv_abi":
     dump = subprocess.run([*flags, "-O2", points, "-S", src, "-o", os.devnull],
                           check=True, stderr=subprocess.PIPE, text=True).stderr
     for name, literal, retained in (("shifted_field", "1048575", False),
-                                    ("partial_field", "524287", True)):
+                                    ("partial_field", "524287", True),
+                                    ("tested_field", "1048575", True)):
         def has_mask(point):
             header = f"# Machine IR after {point}\nfunction {name}\n"
             body = dump.split(header, 1)[1].split("# Machine IR after", 1)[0]
