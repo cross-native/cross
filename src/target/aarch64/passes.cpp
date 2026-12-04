@@ -2325,6 +2325,71 @@ static void improve_fallthroughs(machine::Function& function) {
 // Consecutive X-register copies preserve all 64 bits. Track which input
 // value each register holds so copying a saved argument back to its
 // unchanged ABI register can become the usual zero-word debug anchor.
+// NZCV can outlive a branch. Track the physical inputs as well as the
+// flags: a W write also kills an available comparison of its X register.
+void elide_redundant_comparisons(machine::Function& fn) {
+    using Kind = machine::InstructionKind;
+    const auto scan = [](machine::Block& block, const Instruction* known, auto redundant) {
+        bool transfer = false;
+        for (auto& i : block.instructions) {
+            const auto op = decode_opcode(i.opcode);
+            if (i.kind == Kind::Branch || i.kind == Kind::ConditionalBranch ||
+                op == Opcode::BCond || op == Opcode::Cbz || op == Opcode::Cbnz ||
+                op == Opcode::Tbz || op == Opcode::Tbnz || op == Opcode::B) {
+                if (i.patch || !i.defs.empty() || !i.clobbers.empty() || i.kind == Kind::Call)
+                    return static_cast<const Instruction*>(nullptr);
+                transfer = true;
+                continue;
+            }
+            if (transfer) return static_cast<const Instruction*>(nullptr);
+            if (i.patch || op == Opcode::LocalLabel || i.kind != Kind::Target) {
+                known = nullptr;
+                continue;
+            }
+            if (flag_comparison(i) && op != Opcode::Fcmp && op != Opcode::FcmpZero &&
+                op != Opcode::Fcmpe && op != Opcode::FcmpeZero) {
+                if (known && i.opcode == known->opcode && i.operands == known->operands) redundant(i);
+                known = &i;
+                continue;
+            }
+            if (!known) continue;
+            const auto kills = [&](Register written) {
+                return written.id == flags || std::ranges::any_of(known->uses, [&](Register r) {
+                    return r.id == written.id;
+                });
+            };
+            if (std::ranges::any_of(i.defs, kills) || std::ranges::any_of(i.clobbers, kills)) known = nullptr;
+        }
+        return known;
+    };
+    std::unordered_map<unsigned, const Instruction*> outgoing;
+    for (auto& block : fn.blocks)
+        if (block.edge_programs.empty()) outgoing[block.id.value] = scan(block, nullptr, [](Instruction&) {});
+
+    std::vector<Instruction*> remove;
+    for (auto& block : fn.blocks) {
+        const Instruction* incoming = nullptr;
+        if (block.id != fn.entry && fn.labels.empty()) {
+            for (auto pred : block.predecessors) {
+                const auto it = outgoing.find(pred.value);
+                if (it == outgoing.end() || !it->second || (incoming &&
+                    (it->second->opcode != incoming->opcode || it->second->operands != incoming->operands))) {
+                    incoming = nullptr;
+                    break;
+                }
+                incoming = it->second;
+            }
+        }
+        scan(block, incoming, [&](Instruction& i) { remove.push_back(&i); });
+    }
+    for (auto* i : remove) {
+        i->opcode = machine_opcode(Opcode::DebugAnchor);
+        i->operands.clear();
+        i->defs.clear();
+        i->uses.clear();
+    }
+}
+
 void elide_redundant_copies(machine::Function& function) {
     for (auto& block : function.blocks) {
         std::array<unsigned, stack_pointer> values;

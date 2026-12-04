@@ -27,7 +27,7 @@ endfunction()
 
 # The text of `function`, a static function, from its label to its .size.
 function(body text function out)
-    string(REGEX MATCH "\n[_a-z0-9]*_${function}:\n" label "${text}")
+    string(REGEX MATCH "\n([_a-z0-9]*_)?${function}:\n" label "${text}")
     if(label STREQUAL "")
         message(FATAL_ERROR "no function ${function}")
     endif()
@@ -61,6 +61,16 @@ expect(combined stored "cset (w[0-9]+), gt\n\tstrb w[0-9]+, \\[x3\\]\n\tcsneg w0
 reject(combined stored "tst ")
 expect(plain both_selects "tst w[0-9]+, #0xff\n")
 expect(plain stored "tst w[0-9]+, #0xff\n")
+
+foreach(name combined plain)
+    body("${${name}}" compare_ranges text)
+    string(REGEX MATCHALL "\tcmp w[0-9]+, #17\n" compares "${text}")
+    list(LENGTH compares count)
+    if((name STREQUAL "combined" AND NOT count EQUAL 1) OR
+       (name STREQUAL "plain" AND NOT count EQUAL 2))
+        message(FATAL_ERROR "${name}: unexpected comparison count ${count}\n${text}")
+    endif()
+endforeach()
 
 expect(combined compare_half "cmp w[0-9]+, w[0-9]+, sxth")
 expect(combined shifted_difference "add w[0-9]+, w[0-9]+, w[0-9]+, lsl #5")

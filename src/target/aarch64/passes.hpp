@@ -35,6 +35,9 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
 // blocks are laid out, and loops that test at the top rotate.
 void optimize_allocated(machine::Function& function, const CompilerOptions& options);
 
+// After final word selection, reuse intact integer comparisons across edges.
+void elide_redundant_comparisons(machine::Function& function);
+
 // After physicalization, omit full-width copies of an identical GPR value.
 void elide_redundant_copies(machine::Function& function);
 

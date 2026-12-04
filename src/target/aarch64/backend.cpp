@@ -1022,6 +1022,7 @@ private:
             }
             select_final_words(function, options.debug_info.has_value(), diagnostics, options.code_model);
             if (diagnostics.errors()) return false;
+            if (options.machine_combine) elide_redundant_comparisons(function);
             relax_branches(function);
         }
         return diagnostics.errors() == 0;

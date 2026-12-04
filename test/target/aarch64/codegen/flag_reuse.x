@@ -57,7 +57,19 @@ volatile u64 zero = 0u64;
     return (u64)(value >> 64) ^ (u64)value;
 }
 
+[[noinline, link_name("compare_ranges")]] global i32 compare_ranges(in i32 x) {
+    return x > 17 ? 8 : (x < 17 ? -1 : 0);
+}
+
+[[noinline, link_name("changed_word")]] global i32 changed_word(in u64 x) {
+    if ((i32)x < 0) return 3;
+    return (i64)x < 0 ? 11 : 7;
+}
+
 global u32 test_main() {
+    if (compare_ranges(18) != 8 || compare_ranges(17) != 0 || compare_ranges(-99) != -1 ||
+        changed_word(0x8000000000000001u64) != 11 || changed_word(0x80000000u64) != 3 ||
+        changed_word(0x7fffffffu64) != 7) return 31;
     const i32 z = (i32)zero;
     if (both_selects(0x100001i32 + z, 6i32 + z, 3i32 + z) != (6i32 ^ -3i32) ||
         both_selects(5i32 + z, 6i32 + z, 3i32 + z) != 5i32) {
