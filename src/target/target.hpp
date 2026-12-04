@@ -272,6 +272,7 @@ struct AbiEntry {
     // One of the target's elf_abi_tags; empty keeps the object writer's
     // default.
     std::string elf_abi_tag;
+    bool bare_elf_traditional_format{};
     // Subtarget features the ABI selects in place of the -march CPU's
     // conflicting ones; options override them.
     std::vector<std::string> features;
@@ -934,6 +935,10 @@ struct TargetCostModel {
     unsigned inline_instruction_bytes{4};
     // Scalar floating selects consume a vector mask made from the condition.
     bool scalar_select_mask{};
+    // Can select between two literal doubles with a bit-indexed table load.
+    bool indexed_double_literal_select{};
+    // A register-zero branch saves the comparison needed for an arbitrary bound.
+    bool cheaper_zero_branch{};
     // Cost of transferring control on a computed condition.
     std::optional<InstructionCostId> conditional_branch{};
     std::optional<InstructionCostId> multiply_add{};
@@ -1082,6 +1087,11 @@ struct TriplePrefix {
     unsigned address_bits{};
 };
 
+// Record extent and offsets in ABI layouts are measured in bits.
+inline constexpr std::uint32_t max_record_transfer_bytes = std::numeric_limits<std::uint32_t>::max() / 8U;
+
+enum class SoftwareFloatExpansion { None, Binary128, Binary32_64_128 };
+
 struct TargetInfo {
     std::string_view architecture;
     std::vector<TriplePrefix> triple_prefixes;
@@ -1146,6 +1156,16 @@ struct TargetInfo {
     bool supports_manual_variadic_parameters{};
     // The target can deliver a manual output or pass its cell on at a tail transfer.
     bool supports_manual_tail_outputs{};
+
+    std::uint32_t record_transfer_limit_bytes{max_record_transfer_bytes};
+    bool expand_wide_integer_vector_lanes{};
+    SoftwareFloatExpansion (*software_float_expansion)(const Subtarget&, bool native_output){};
+    bool reusable_native_fit_results{};
+    bool supports_sample_capture{};
+    bool supports_assembler_small_data{};
+    bool descriptor_tls{};
+    // Assembly for one address-sized DTP-relative offset in a DWARF expression.
+    std::string (*dwarf_dtprel)(unsigned address_bytes, const std::string& symbol){};
 
     [[nodiscard]] bool matches(std::string_view triple) const;
     // The address width of `triple`'s objects; 0 when no prefix matches.

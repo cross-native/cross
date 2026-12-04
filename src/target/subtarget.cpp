@@ -234,8 +234,12 @@ bool Subtarget::has_feature(std::string_view name) const {
     return feature && has_feature(*feature);
 }
 
+bool baseline_registry_feature(const TargetInfo* target, std::string_view name) {
+    return name.empty() || name == "base" || (target && name == target->architecture);
+}
+
 bool Subtarget::supports_registry_feature(std::string_view name) const {
-    return name.empty() || name == "base" || name == target_->architecture || has_feature(name);
+    return baseline_registry_feature(target_, name) || has_feature(name);
 }
 
 bool resolved_target_feature(const CompilerOptions& options, std::string_view name) {
@@ -513,8 +517,7 @@ bool normalize_subtarget_options(const TargetInfo& target,
         }
     }
     const auto known_instruction_feature = [&](std::string_view name) {
-        return name.empty() || name == "base" ||
-               name == target.architecture || find_feature(*table, name);
+        return baseline_registry_feature(&target, name) || find_feature(*table, name);
     };
     for (const auto& instruction : target.instructions) {
         if (!known_instruction_feature(instruction.feature)) {

@@ -233,6 +233,7 @@ TargetInfo make_target() {
     result.cost_model.integer_register_bits = &aarch64::integer_register_bits;
     result.cost_model.select = &aarch64::select_instructions;
     result.cost_model.select_size_delta = &aarch64::select_size_delta;
+    result.cost_model.cheaper_zero_branch = true;
     result.cost_model.conditional_branch = aarch64::Instruction::BEq;
     result.cost_model.multiply_add = aarch64::Instruction::Madd;
     result.cost_model.multiply_subtract = aarch64::Instruction::Msub;
@@ -252,6 +253,16 @@ TargetInfo make_target() {
     // Advanced SIMD: vectors in the d and q views.
     result.native_vector_widths = {{64, "simd", "simd"}, {128, "simd", "simd"}};
     result.max_source_integer_vector_lane_bits = 128;
+    result.expand_wide_integer_vector_lanes = true;
+    result.software_float_expansion = [](const Subtarget& subtarget, bool) {
+        return subtarget.has_feature("fp") ? SoftwareFloatExpansion::Binary128
+                                           : SoftwareFloatExpansion::Binary32_64_128;
+    };
+    result.reusable_native_fit_results = true;
+    result.descriptor_tls = true;
+    result.dwarf_dtprel = [](unsigned bytes, const std::string& symbol) {
+        return "\t.reloc ., R_AARCH64_TLS_DTPREL64, " + symbol + "\n\t." + std::to_string(bytes) + "byte 0\n";
+    };
     result.integrated_assembler = &aarch64::assemble;
     result.elf_machine = aarch64::em_aarch64;
     result.linker = &aarch64::make_linker_target;

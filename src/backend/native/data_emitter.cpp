@@ -79,8 +79,7 @@ public:
             Diagnostics& diagnostics)
         : module_(module), options_(options), diagnostics_(diagnostics),
           format_(subtarget.object_format()),
-          descriptor_tls_(subtarget.target().architecture == "x86-64" ||
-                          subtarget.target().architecture == "aarch64") {
+          descriptor_tls_(subtarget.target().descriptor_tls) {
         // A section is one input to a linker, so when it holds a retained
         // object, each of its pieces carries the retention flag.
         for (const auto& object : module_.data().objects) {

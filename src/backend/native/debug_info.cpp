@@ -292,22 +292,14 @@ public:
                std::string(value) + '\n';
     }
 
-    [[nodiscard]] std::string tls_location(std::string_view architecture,
+    [[nodiscard]] std::string tls_location(const TargetInfo& target,
                                            const std::string& symbol) const {
         const bool wide = address_bytes_ == 8;
         auto result = udata(2 + address_bytes_) + "\t.byte " +
                       std::to_string(wide ? dw::op_const8u : dw::op_const4u) + '\n';
         // The debugger adds the module's TLS block address. The code's
         // choice of TLS access model does not affect this offset.
-        if (architecture == "mips") {
-            // MIPS DTP-relative relocations account for a 0x8000 bias.
-            result += std::string(wide ? "\t.dtpreldword " : "\t.dtprelword ") +
-                      symbol + "+32768\n";
-        } else if (architecture == "aarch64") {
-            result += "\t.reloc ., R_AARCH64_TLS_DTPREL64, " + symbol + '\n' + address("0");
-        } else {
-            result += address(symbol + "@DTPOFF");
-        }
+        result += target.dwarf_dtprel(address_bytes_, symbol);
         return result + "\t.byte " + std::to_string(dw::op_form_tls_address) + '\n';
     }
 
@@ -2022,7 +2014,7 @@ std::string DebugInfo::finish(std::string assembly) {
             if (object.linkage == Linkage::Global)
                 die.attributes.push_back({dw::at_external, dw::form_flag_present, {}});
             // A discarded object has no storage: its value is optimized out.
-            if (object.discarded) {
+            if (object.discarded || (object.is_thread_local && !subtarget_.target().dwarf_dtprel)) {
                 scopes.add(path, std::move(die));
                 continue;
             }
@@ -2031,7 +2023,7 @@ std::string DebugInfo::finish(std::string assembly) {
                 : assembly_symbol(format_, object.link_symbol);
             die.attributes.push_back({dw::at_location, dw::form_exprloc,
                                       object.is_thread_local
-                                          ? writer.tls_location(subtarget_.target().architecture, address)
+                                          ? writer.tls_location(subtarget_.target(), address)
                                           : udata(1 + writer.address_bytes()) + "\t.byte " +
                                           std::to_string(dw::op_addr) + '\n' +
                                           writer.address(address)});

@@ -1373,6 +1373,20 @@ if(BUILD_TESTING)
     set_tests_properties(cross_nominal_identity PROPERTIES
         LABELS "check.unit;arch.independent;feature.nominal")
 
+    add_executable(cross_target_registration_test test/target/registration.cpp)
+    target_link_libraries(cross_target_registration_test PRIVATE cross_middle)
+    cross_component(cross_target_registration_test)
+    add_test(NAME cross_target_registration COMMAND cross_target_registration_test
+        "${CMAKE_CURRENT_BINARY_DIR}/registration-cache")
+    set_tests_properties(cross_target_registration PROPERTIES
+        LABELS "check.unit;arch.aarch64;arch.mips;arch.x86_64;feature.model")
+
+    add_test(NAME cross_assembler_abi_object_format
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/assembler/abi_object_format.py"
+            $<TARGET_FILE:cross_as> "${CMAKE_CURRENT_BINARY_DIR}/abi-object-format")
+    set_tests_properties(cross_assembler_abi_object_format PROPERTIES
+        LABELS "check.compile;arch.mips;feature.assembler;feature.model;feature.abi;profile.custom")
+
     add_executable(cross_options_test test/common/options_test.cpp)
     target_link_libraries(cross_options_test PRIVATE cross_targets)
     cross_component(cross_options_test)

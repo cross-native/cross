@@ -857,6 +857,15 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
     result.data_base_registers = {"gp"};
     // 64-bit integers are native from MIPS III and word pairs before it.
     result.selected_integer_bits = integer_register_bits;
+    // Native aggregate classification stores bit widths in 16 bits.
+    result.record_transfer_limit_bytes = std::numeric_limits<std::uint16_t>::max() / 8U;
+    result.reusable_native_fit_results = true;
+    result.supports_sample_capture = true;
+    result.supports_assembler_small_data = true;
+    result.dwarf_dtprel = [](unsigned bytes, const std::string& symbol) {
+        // MIPS DTP-relative relocations account for a 0x8000 bias.
+        return (bytes == 8 ? "\t.dtpreldword " : "\t.dtprelword ") + symbol + "+32768\n";
+    };
     result.integrated_assembler = &mips::assemble;
     result.elf_machine = mips::em_mips;
     result.linker = &mips::make_linker_target;

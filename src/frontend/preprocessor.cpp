@@ -662,11 +662,7 @@ std::string Preprocessor::evaluate_query(
         return *cpu_model;
     };
     const auto feature_enabled = [&](std::string_view feature) {
-        if (feature.empty() || feature == "base" ||
-            (target && feature == target->architecture)) {
-            return true;
-        }
-        return resolved_target_feature(options_, feature);
+        return baseline_registry_feature(target, feature) || resolved_target_feature(options_, feature);
     };
     const auto instruction_enabled = [&](const InstructionEntry& instruction) {
         if (instruction_feature_conflict(instruction, feature_enabled)) {

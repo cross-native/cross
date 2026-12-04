@@ -1010,9 +1010,7 @@ private:
     bool check_record_transfer(hir::TypeId type, SourceLocation location) const {
         const auto& item = hir_.type(type);
         if (item.kind != hir::Type::Kind::Record || !item.record) return true;
-        // MIPS native classification still stores aggregate widths in 16 bits.
-        const auto limit = target_.architecture == "mips"
-            ? std::numeric_limits<std::uint16_t>::max() / 8U : max_record_transfer_bytes;
+        const auto limit = target_.record_transfer_limit_bytes;
         const auto size = hir_.record(*item.record).size;
         if (size <= limit) return true;
         diagnostics_.error(location, "record transfer of " + std::to_string(size) +
@@ -18948,7 +18946,7 @@ bool if_convert_one_diamond(ManagedFunction& function,
         if (!cost) selects_branch = true;
         // A low bit of a qword can index the two literal doubles directly.
         // The arm costs already account for the address and load.
-        if (floating && bits == 64 && subtarget.target().architecture == "x86-64" &&
+        if (floating && bits == 64 && subtarget.target().cost_model.indexed_double_literal_select &&
             options.machine_combine && options.machine_dce && options.optimize_for == OptimizationGoal::Speed &&
             options.code_model != CodeModel::Medium && options.code_model != CodeModel::Large &&
             function.values[first.value].kind == ValueKind::ConstantFloating &&
@@ -29644,6 +29642,10 @@ bool vectorize_reduction_loop(
             .type;
     const auto index_type = function.values[pattern.index.value].type;
 
+    // These groups can advance packed integer indices without splitting a
+    // 256-bit add into narrower operations, even in a floating-point loop.
+    const bool wide_packed_indices = vector_bits >= 256 &&
+        preferred_vector_bits(subtarget, options, false, 32) >= 256;
     const bool needs_alias_guard = !pattern.stores.empty() &&
         std::any_of(pattern.load_bases.begin(), pattern.load_bases.end(),
                     [&](ValueId base) {
@@ -29939,8 +29941,7 @@ bool vectorize_reduction_loop(
         // overwriting the even group's induction. Advance the even groups
         // by two, cutting the length of the loop-carried dependency in half.
         if (interleave >= 2 && options.optimize_for == OptimizationGoal::Speed &&
-            subtarget.target().architecture == "x86-64" && subtarget.has_feature("avx2") &&
-            vector_bits >= 256 && packed_length <= 4 &&
+            wide_packed_indices && packed_length <= 4 &&
             // Both strides and both indices can be live together.
             RegisterBudget(function, hir_module, subtarget, options).volatile_vector_capacity() >= 4) {
             const auto stride = add_integer_constant(index_type, lanes * 2U);
@@ -30638,8 +30639,10 @@ bool vectorize_reduction_loop(
     };
     // The alias guard lets one stream issue loads before earlier stores.
     std::optional<ValueId> stream;
+    const auto indexed_displacement = subtarget.target().cost_model.indexed_displacement;
     if (options.schedule_insns && options.optimize_for == OptimizationGoal::Speed &&
-        subtarget.target().architecture == "x86-64" && interleave >= 4 && packed_length <= 4 &&
+        indexed_displacement && indexed_displacement(element_bits / 8, vector_bits / 8) &&
+        interleave >= 4 && packed_length <= 4 &&
         needs_alias_guard && pattern.stores.size() == 1 && pattern.load_bases.size() == 1) {
         for (const auto id : required) {
             const auto kind = function.values[id].kind;
@@ -30654,7 +30657,7 @@ bool vectorize_reduction_loop(
     const unsigned live_vectors = carrier_count + 4U + (uses_index_lanes ? 4U : 1U);
     // The legacy two-address expansion needs extra copies after the
     // loads. Widen the window only for native three-address groups.
-    const bool four_loads = stream && interleave % 4 == 0 && vector_bits >= 256 && subtarget.has_feature("avx2") &&
+    const bool four_loads = stream && interleave % 4 == 0 && wide_packed_indices &&
         RegisterBudget(function, hir_module, subtarget, options).volatile_vector_capacity() >= live_vectors;
     const unsigned load_window = four_loads ? 4 : 2;
     std::array<std::pair<ValueId, ValueId>, 4> issued;
@@ -34050,11 +34053,10 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             }
         }
     }
-    // The optional x86 text serializers retain typed floating operations.
-    const bool aarch64 = subtarget.target().architecture == "aarch64";
     const bool native = options.emit == EmitKind::Assembly || options.emit == EmitKind::Object ||
                         options.emit == EmitKind::Link;
-    const bool native_x86 = native && subtarget.target().architecture == "x86-64";
+    const auto float_expansion = subtarget.target().software_float_expansion
+        ? subtarget.target().software_float_expansion(subtarget, native) : SoftwareFloatExpansion::None;
     // Integers wider than the target selects become pairs of halves at
     // every level, before the passes that optimize the halves.
     for (auto& function : module.functions) {
@@ -34065,10 +34067,10 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                                              subtarget.selected_integer_bits() + 1);
             refresh_debug_bindings(function);
         }
-        if (native && (aarch64 || native_x86))
+        if (native && subtarget.target().expand_wide_integer_vector_lanes)
             expand_wide_vector_lanes(function, hir_context, subtarget.target().data_layout.byte_order);
-        const bool software_float = (aarch64 || native_x86) &&
-            expand_software_floating(function, hir_context, aarch64 && !subtarget.has_feature("fp"),
+        const bool software_float = float_expansion != SoftwareFloatExpansion::None &&
+            expand_software_floating(function, hir_context, float_expansion == SoftwareFloatExpansion::Binary32_64_128,
                                      options.floating_environment, subtarget.nan_encoding(),
                                      options.tree_ccp, diagnostics);
         (void)expand_wide_integers(function, hir_context, subtarget, diagnostics, options, software_float);
@@ -34665,9 +34667,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 simplify_integer_operations(function, hir_module, subtarget.target(), size_goal,
                                         options.tree_dce);
-                if (widen_bounded_index_additions(function, hir_module,
-                                                  subtarget.selected_integer_bits(),
-                                                  subtarget.target().architecture == "x86-64") &&
+                const auto indexed_displacement = subtarget.target().cost_model.indexed_displacement;
+                if (widen_bounded_index_additions(function, hir_module, subtarget.selected_integer_bits(),
+                                                  indexed_displacement && indexed_displacement(1, 1)) &&
                     options.tree_fre) {
                     // The widened operand is often extended already.
                     eliminate_fully_redundant_expressions(
@@ -34788,7 +34790,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 return count_passes_down(
                            function, hir_module, analyses.loops().canonical_loops(),
                            preferred_vector_bits(subtarget, options, false, 32) != 0,
-                           native && aarch64 && options.compare_branch_fusion)
+                           native && options.compare_branch_fusion && subtarget.target().cost_model.cheaper_zero_branch)
                     ? PassResult::changed_values()
                     : PassResult::unchanged();
             });

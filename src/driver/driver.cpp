@@ -1769,7 +1769,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     if (!subtarget) return 1;
     if (options.profile_sample_capture &&
         (subtarget->object_format() != ObjectFormat::Elf || serializer(options.emit) ||
-         target->architecture != "mips")) {
+         !target->supports_sample_capture)) {
         diagnostics.command_error("-fprofile-sample-capture requires native MIPS ELF output");
         return 1;
     }

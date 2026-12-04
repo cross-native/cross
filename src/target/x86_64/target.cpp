@@ -369,6 +369,16 @@ TargetInfo with_target_properties(TargetInfo info) {
         return std::has_single_bit(scale) && scale <= 8 && std::in_range<std::int32_t>(bytes);
     };
     info.cost_model.scalar_select_mask = true;
+    info.cost_model.indexed_double_literal_select = true;
+    info.expand_wide_integer_vector_lanes = true;
+    info.software_float_expansion = [](const Subtarget&, bool native_output) {
+        return native_output ? SoftwareFloatExpansion::Binary128 : SoftwareFloatExpansion::None;
+    };
+    info.reusable_native_fit_results = true;
+    info.descriptor_tls = true;
+    info.dwarf_dtprel = [](unsigned bytes, const std::string& symbol) {
+        return "\t." + std::to_string(bytes) + "byte " + symbol + "@DTPOFF\n";
+    };
     info.cost_model.select_memory_intrinsics = [](const CompilerOptions& options) {
         return options.optimize_for == OptimizationGoal::MinimumSize &&
             (options.emit == EmitKind::Assembly || options.emit == EmitKind::Object ||

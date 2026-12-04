@@ -22,7 +22,8 @@ namespace {
 
 bool local_property(std::string_view name) {
     return name == "aliases" || name == "private_carrier_bits" ||
-           name == "elf_abi_tag" || name == "compilation_selectable" ||
+           name == "elf_abi_tag" || name == "bare_elf_traditional_format" ||
+           name == "compilation_selectable" ||
            name == "function_selectable";
 }
 

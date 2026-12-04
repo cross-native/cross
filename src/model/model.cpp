@@ -1810,7 +1810,7 @@ private:
                 {"architecture", "address_bits", "aliases",
                  "llvm_calling_convention", "gcc_calling_attribute",
                  "compilation_selectable", "function_selectable",
-                 "elf_abi_tag", "features", "private_carrier_bits",
+                 "elf_abi_tag", "bare_elf_traditional_format", "features", "private_carrier_bits",
                  "natural_alignment_limit",
                  "call_clobbers", "pic_call_clobbers",
                  "call_preserved_views", "reserved_registers", "argument_register_failure",
@@ -1886,6 +1886,7 @@ private:
                 bool_property(properties, "function_selectable")) {
             result.function_selectable = *value;
         }
+        result.bare_elf_traditional_format = bool_property(properties, "bare_elf_traditional_format").value_or(false);
         if (const auto value = text_property(properties, "elf_abi_tag")) {
             if (value->empty()) {
                 fail(line, "ABI elf_abi_tag must not be empty");
@@ -3985,7 +3986,7 @@ static bool keep_identity(ModelDeclaration& entry, Diagnostics& diagnostics) {
         properties.add("architecture", {std::move(value), entry.line});
     }
     const bool tunes = std::ranges::find(entry.inherits, entry.canonical_name) != entry.inherits.end();
-    for (const auto key : {"aliases", "private_carrier_bits", "elf_abi_tag",
+    for (const auto key : {"aliases", "private_carrier_bits", "elf_abi_tag", "bare_elf_traditional_format",
                            "function_selectable", "compilation_selectable"}) {
         if (!tunes && std::string_view(key) != "aliases" && std::string_view(key) != "private_carrier_bits")
             continue;

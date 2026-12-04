@@ -337,8 +337,8 @@ abi "o32" {
     type.long_double = "f64";
     compilation_selectable = true;
     function_selectable = true;
-    # As GCC, FPRs as wide as the ABI's GPRs unless options select others.
-    features = ["fp32"];
+    bare_elf_traditional_format = true;
+    features = ["fp32"];  # FPRs as wide as the ABI's GPRs unless options select others.
     argument_register_failure = "partial";
     result_register_failure = "error";
     stack_layout = "slots";

@@ -379,6 +379,7 @@ abi "example-regs" {
 | `call_preserved_views` | list | `[]` | no |
 | `reserved_registers` | list | `[]` | no |
 | `elf_abi_tag` | text | none | no |
+| `bare_elf_traditional_format` | boolean | `false` | no |
 | `features` | list | `[]` | no |
 | `private_carrier_bits` | integer | none | no |
 | `natural_alignment_limit` | integer | the target's | no |
@@ -473,6 +474,12 @@ it accepts, and any other tag is an error when the file loads. x86-64 and
 AArch64 define none. MIPS defines `"eabi32"`, which requires
 `address_bits = 32` and writes `EF_MIPS_ABI_EABI32` and GNU's
 `.mdebug.eabi32` and `.gcc_compiled_long32` marker sections.
+
+With `bare_elf_traditional_format = true`, the standalone assembler defaults
+to `--traditional-format` on triples ending in `-elf`. On MIPS ELF32 this
+selects the native GNU section order, string tables, and IRIX symbol split.
+The shipped o32 ABI enables it. Each ABI declaration selects its own
+object convention. A derived ABI defaults to `false`.
 
 `features` selects target extensions for compilations that use this ABI.
 Each extension uses its name from `cc --print-features` and replaces

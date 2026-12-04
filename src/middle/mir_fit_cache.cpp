@@ -393,8 +393,7 @@ FitCache::FitCache(const CompilerOptions& options, const Subtarget& target,
         !options.group_sections && options.model_files.empty() && options.model_paths.empty() &&
         managed.probe_functions.empty() && (!profile || profile->probes.empty()) &&
         target.object_format() == ObjectFormat::Elf &&
-        (target.target().architecture == "mips" || target.target().architecture == "x86-64" ||
-         target.target().architecture == "aarch64")) {
+        target.target().reusable_native_fit_results) {
         KeyWriter context;
         context(std::string_view("cross-mir-v2"));
         disk_context(context, options, target, data, profile.get());

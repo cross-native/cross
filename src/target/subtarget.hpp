@@ -186,6 +186,7 @@ private:
     std::optional<unsigned> function_alignment_;
 };
 
+[[nodiscard]] bool baseline_registry_feature(const TargetInfo* target, std::string_view name);
 [[nodiscard]] bool resolved_target_feature(const CompilerOptions& options, std::string_view name);
 
 // Built-in table selected for a compiled-in target.  It is intentionally

@@ -15,8 +15,6 @@
 
 namespace cross {
 
-// Record extent and offsets in ABI layouts are measured in bits.
-inline constexpr std::uint32_t max_record_transfer_bytes = (std::uint32_t{1} << 29) - 1;
 inline constexpr unsigned large_record_copy_threshold = 8191;
 
 enum class ScalarKind {
