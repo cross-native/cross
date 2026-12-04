@@ -108,6 +108,9 @@ expect(plain truth "tst w0, #0xff\n")
 expect(countdown copy_words "cbz ${w}, ${label}")
 expect(countdown copy_words "cbnz ${w}, ${label}")
 reject(countdown copy_words "b \\.L")
+# A repeated entry to an inner loop can test its one-instruction header
+# directly even when neither outcome follows the entry.
+expect(fused earlier "mov ${w}, ${w}\n\tcbn?z ${w}, ${label}\tb [.]L")
 # A block that only jumps is bypassed.
 reject(fused sum_below "b \\.L[^\n]+\n\\.L[^\n]+:\n\tb \\.L")
 expect(countdown_unordered copy_words "b \\.L")

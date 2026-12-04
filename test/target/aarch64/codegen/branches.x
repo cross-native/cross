@@ -165,6 +165,16 @@ volatile u64 zero = 0u64;
     return count;
 }
 
+[[noinline]] static u32 earlier(in const u32 *items, in u32 count) {
+    u32 total = 0;
+    for (u32 j = 1; j < count; ++j) {
+        u32 i = j;
+        while (i && items[i - 1] > items[j]) --i;
+        total += i;
+    }
+    return total;
+}
+
 global u32 test_main() {
     const u64 z = zero;
     const u32 z32 = (u32)z;
@@ -221,5 +231,8 @@ global u32 test_main() {
         inside(4u32 + z32, 5u32 + z32, 9u32 + z32) != 0u32) {
         return 20u32;
     }
+    u32 mixed[5] = {4u32, 2u32, 7u32, 1u32, 3u32};
+    if (earlier(&source[0], z32) != 0u32 || earlier(&source[0], z32 + 1u32) != 0u32 ||
+        earlier(&source[0], z32 + 5u32) != 10u32 || earlier(&mixed[0], z32 + 5u32) != 6u32) return 22u32;
     return 0u32;
 }

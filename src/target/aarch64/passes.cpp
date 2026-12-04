@@ -1856,11 +1856,21 @@ bool index_updates(machine::Function& function) {
     return changed;
 }
 
+enum class TestPlacement { Fallthrough, NestedEntry };
+
 // A jump to a block that only compares and branches takes a copy of that
 // test where the copy can fall through to one of its targets, as the jump
 // into a loop whose test the layout put at its bottom: the copy is one
 // instruction longer and runs one fewer.
-bool duplicate_tests(machine::Function& function) {
+bool duplicate_tests(machine::Function& function, TestPlacement placement) {
+    const bool nested_entry = placement == TestPlacement::NestedEntry;
+    std::vector<std::optional<machine::BlockId>> following;
+    if (nested_entry) {
+        following.resize(function.blocks.size());
+        for (std::size_t i = 1; i < function.layout.size(); ++i)
+            following[function.layout[i - 1].value] = function.layout[i];
+    }
+    std::vector<unsigned> depths;
     bool changed = false;
     for (std::size_t index = 0; index + 1 < function.layout.size(); ++index) {
         auto& from = function.blocks[function.layout[index].value];
@@ -1876,14 +1886,33 @@ bool duplicate_tests(machine::Function& function) {
         }
         const auto next = function.layout[index + 1];
         const auto& targets = tested.successors;
-        if (targets.size() != 2 || targets[0] == targets[1] ||
-            std::find(targets.begin(), targets.end(), next) == targets.end() ||
+        if (targets.size() != 2 || targets[0] == targets[1] || next == tested_id ||
             std::find(targets.begin(), targets.end(), tested_id) != targets.end()) {
             continue;
+        }
+        const bool separate = std::ranges::find(targets, next) == targets.end();
+        if (separate != nested_entry) continue;
+        if (nested_entry) {
+            const auto direct = following[tested_id.value];
+            if (tested.instructions.size() != 1 || !direct ||
+                std::ranges::find(targets, *direct) == targets.end()) continue;
+            // Reserve the extra word for repeated entries to a deeper loop.
+            if (depths.empty()) depths = native::loop_depths(function);
+            if (!depths[from.id.value] || depths[tested_id.value] <= depths[from.id.value]) continue;
         }
         from.instructions.pop_back();
         from.instructions.insert(from.instructions.end(), tested.instructions.begin(), tested.instructions.end());
         from.successors = targets;
+        // Without a fallthrough the clone costs at most the old B plus
+        // the test. Branch directly to the original layout's fallthrough.
+        if (nested_entry) {
+            auto& ops = from.instructions.back().operands;
+            if (std::get<machine::BlockOperand>(ops.back()).target == following[tested_id.value]) {
+                std::get<machine::ImmediateOperand>(ops[ops.size() - 3]).value ^= 1U;
+                std::swap(ops[ops.size() - 2], ops.back());
+                std::swap(from.successors[0], from.successors[1]);
+            }
+        }
         auto& predecessors = function.blocks[tested_id.value].predecessors;
         if (const auto found = std::find(predecessors.begin(), predecessors.end(), from.id);
             found != predecessors.end()) {
@@ -2123,8 +2152,9 @@ void optimize_allocated(machine::Function& function, const CompilerOptions& opti
         return std::any_of(function.labels.begin(), function.labels.end(),
                            [&](const machine::Function::LocalLabel& label) { return label.block == block; });
     });
-    if (options.optimize_for == OptimizationGoal::Speed) (void)duplicate_tests(function);
+    if (options.optimize_for == OptimizationGoal::Speed) (void)duplicate_tests(function, TestPlacement::Fallthrough);
     improve_fallthroughs(function);
+    if (options.optimize_for == OptimizationGoal::Speed) (void)duplicate_tests(function, TestPlacement::NestedEntry);
 }
 
 } // namespace cross::aarch64
