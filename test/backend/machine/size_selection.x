@@ -11,6 +11,13 @@ global u32 wrap_down(in u32 value, in u32 restart) {
     return value == 0u32 ? restart : value - 1u32;
 }
 
+[[noinline, runtime_only, link_name("adjust_sign")]]
+global i32 adjust_sign(in i32 first, in i32 second) {
+    i32 difference = first - second;
+    if (difference < 0) difference = difference + 2147483647;
+    return difference;
+}
+
 [[noinline, runtime_only, link_name("conditional_store")]]
 global void conditional_store(in u64 tag, in u32 *destination) {
     if (tag != 0u64) *destination = 33u32;
@@ -42,6 +49,8 @@ global u32 test_entry() {
     if (choose_smaller(1, 2, 3, 4) != 3 || choose_smaller(2, 2, 3, 4) != 4) return 1;
     if (wrap_down(0, 13) != 13 || wrap_down(1, 13) != 0 ||
         wrap_down(0xffffffffu32, 13) != 0xfffffffeu32) return 2;
+    if (adjust_sign(9, 2) != 7 || adjust_sign(2, 9) != 2147483640 ||
+        adjust_sign(2, 2) != 0) return 7;
     u32 marker = 13u32;
     conditional_store(0u64, &marker);
     if (marker != 13u32) return 5;

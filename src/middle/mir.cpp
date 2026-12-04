@@ -18874,6 +18874,34 @@ bool if_convert_one_diamond(ManagedFunction& function,
                (step.binary == BinaryOperation::Add &&
                 constant_integer(amount, mask_to(bit_not(UInt128{}), type_bits(hir_module, type))));
     };
+    const auto sign_adjustment = [&](ValueId first, ValueId second, hir::TypeId type)
+        -> std::optional<std::uint64_t> {
+        if (condition_value.kind != ValueKind::Binary ||
+            (condition_value.binary != BinaryOperation::SignedLess &&
+             condition_value.binary != BinaryOperation::SignedGreaterEqual) ||
+            !constant_integer(function.values[condition_value.operands[1].value], {}))
+            return std::nullopt;
+        const auto tested = condition_value.operands[0];
+        if ((first != tested && second != tested) ||
+            std::find(owner.values.begin(), owner.values.end(), tested) == owner.values.end())
+            return std::nullopt;
+        const auto& producer = function.values[tested.value];
+        if (producer.kind != ValueKind::Binary || producer.type != type ||
+            (producer.binary != BinaryOperation::Add &&
+             producer.binary != BinaryOperation::Subtract &&
+             producer.binary != BinaryOperation::BitAnd &&
+             producer.binary != BinaryOperation::BitOr &&
+             producer.binary != BinaryOperation::BitXor)) return std::nullopt;
+        const auto& adjusted = function.values[(first == tested ? second : first).value];
+        if (adjusted.kind != ValueKind::Binary || adjusted.binary != BinaryOperation::Add)
+            return std::nullopt;
+        for (unsigned side : {0U, 1U}) {
+            if (adjusted.operands[side] != tested) continue;
+            const auto& offset = function.values[adjusted.operands[1U - side].value];
+            if (offset.kind == ValueKind::ConstantInteger) return offset.integer;
+        }
+        return std::nullopt;
+    };
     bool selects_branch = false;
     std::optional<std::pair<ValueId, ValueId>> size_selection;
     const auto select_cost =
@@ -18892,6 +18920,7 @@ bool if_convert_one_diamond(ManagedFunction& function,
                 {bits, floating}, tested_against_zero(false).has_value(),
                 arms.size() == 2,
                 selects_decrement(first, type) || selects_decrement(second, type),
+                sign_adjustment(first, second, type),
             };
             const auto delta = subtarget.target().cost_model.select_size_delta(
                 subtarget, options, query);

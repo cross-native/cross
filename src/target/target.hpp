@@ -795,6 +795,9 @@ struct SelectSizeQuery {
     bool tests_zero{};
     bool has_second_transfer{};
     bool selects_decrement_on_zero_test{};
+    // The test orders an arithmetic result against zero. The two arms
+    // choose that result or add a constant to it.
+    std::optional<std::uint64_t> sign_adjustment;
 };
 
 // Contiguous loads or stores of `bytes` bytes each, scalar or vector,

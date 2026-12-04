@@ -8,6 +8,7 @@
 #include "target/x86_64/instructions.hpp"
 
 #include <algorithm>
+#include <utility>
 #include <vector>
 
 namespace cross::x86_64 {
@@ -17,14 +18,24 @@ inline std::optional<int> select_size_delta(const Subtarget& subtarget,
                                             const SelectSizeQuery& query) {
     const auto bits = query.value.bits;
     if (query.value.floating || (bits != 32 && bits != 64) ||
-        !query.selects_decrement_on_zero_test || !query.has_second_transfer ||
+        !query.has_second_transfer ||
         !options.machine_combine || !options.compare_select_fusion)
         return std::nullopt;
     if (!subtarget.has_instruction(bits == 32 ? Instruction::Cmovnel : Instruction::Cmovneq))
         return std::nullopt;
-    // The borrow select uses at most four bytes and changes DEC to SUB
-    // (one extra byte). It removes the zero test and two short transfers.
-    return 4 + 1 - 2 - 2 - 2;
+    if (query.selects_decrement_on_zero_test) {
+        // CMOV uses at most four bytes and changing DEC to SUB adds one
+        // byte. The zero test and two short transfers go away.
+        return 4 + 1 - 2 - 2 - 2;
+    }
+    if (query.sign_adjustment && options.peephole2 &&
+        (bits == 32 || std::in_range<std::int32_t>(
+                           static_cast<std::int64_t>(*query.sign_adjustment)))) {
+        // The producer already sets the sign flag. A flag-preserving LEA
+        // takes the adjustment's place and CMOV takes the two transfers.
+        return 0;
+    }
+    return std::nullopt;
 }
 
 // The instructions x86-64 selects with: CMOVNE for an integer; for an f32 or
