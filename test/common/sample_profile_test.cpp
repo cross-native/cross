@@ -244,5 +244,40 @@ int main() {
         const auto counts = infer({{}, {}}, {4, std::nullopt});
         ok = expect(counts == std::vector<std::uint64_t>{4, 0}, "an unreachable block") && ok;
     }
+    {
+        // The sampled right arm leaves no flow for the uncaptured error
+        // arm. The gap between observations carries the right arm's count.
+        const std::vector<std::vector<std::uint32_t>> cfg{{1, 4}, {2}, {3}, {}, {}};
+        const std::vector<sample::BlockCount> samples{
+            {200, true}, {200, true}, {}, {200, true}, {0, true}};
+        ok = expect(sample::conserve_block_counts(0, cfg, samples) ==
+                        std::vector<std::uint64_t>{200, 200, 200, 200, 0},
+                    "a hole between samples fills without warming an error arm") && ok;
+    }
+    {
+        // The call count closes a loop through an unmeasured latch.
+        const std::vector<std::vector<std::uint32_t>> cfg{{1}, {2, 4}, {3}, {1}, {}};
+        const std::vector<sample::BlockCount> samples{
+            {40, true}, {0, true}, {120, true}, {}, {40, true}};
+        ok = expect(sample::conserve_block_counts(0, cfg, samples) ==
+                        std::vector<std::uint64_t>{40, 160, 120, 120, 40},
+                    "a counted call supplies its latch and overrides a zero header") && ok;
+    }
+    {
+        const std::vector<std::vector<std::uint32_t>> cfg{{1}, {2, 4}, {3}, {1}, {}};
+        const std::vector<sample::BlockCount> samples{
+            {0, true}, {0, true}, {120, true}, {}, {0, true}};
+        ok = expect(sample::conserve_block_counts(0, cfg, samples) ==
+                        std::vector<std::uint64_t>{0, 120, 120, 120, 0},
+                    "loop iterations survive a zero function head") && ok;
+    }
+    {
+        const std::vector<std::vector<std::uint32_t>> cfg{{1}, {2}, {}, {3}};
+        const std::vector<sample::BlockCount> samples{
+            {UINT64_MAX, true}, {0, true}, {}, {30, true}};
+        ok = expect(sample::conserve_block_counts(0, cfg, samples) ==
+                        std::vector<std::uint64_t>{UINT64_MAX, UINT64_MAX, UINT64_MAX, 0},
+                    "flow handles full-width samples and excludes unreachable cycles") && ok;
+    }
     return ok ? 0 : 1;
 }

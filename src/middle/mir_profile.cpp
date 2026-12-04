@@ -581,7 +581,9 @@ std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
             }
         }
     } else for (std::size_t block = 0; block < count; ++block) {
-        const auto observe = [&](SourceLocation location, std::optional<InlineSiteId> site) {
+        const auto& value = function.blocks[block];
+        const auto observe = [&](SourceLocation location, std::optional<InlineSiteId> site,
+                                 const ManagedValue* call = nullptr) {
             const auto code = scope(site);
             if (!code) return;
             const auto at = profile_key(location, code->declaration);
@@ -590,11 +592,27 @@ std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
             // compilation did not, ran as often as the inlined call was entered.
             auto samples = code->record->count(*at);
             if (!samples) samples = code->record->inlined_entries(at->offset);
+            if (call && call->callee) {
+                const auto targets = code->record->calls.find(*at);
+                if (targets != code->record->calls.end()) {
+                    const auto target = targets->second.find(hir_module.function(*call->callee).link_symbol);
+                    // Several calls sharing a key can contribute to one target count.
+                    if (target != targets->second.end() && target->second > samples.value_or(0) &&
+                        std::ranges::none_of(value.values, [&](ValueId id) {
+                            const auto& other = function.values[id.value];
+                            return &other != call && other.kind == ValueKind::Call &&
+                                   other.callee == call->callee && other.inline_site == site &&
+                                   profile_key(other.location, code->declaration) == at;
+                        })) {
+                        samples = target->second;
+                    }
+                }
+            }
             if (samples) known[block] = std::max(known[block].value_or(0), code->scaled(*samples));
         };
-        const auto& value = function.blocks[block];
         for (const auto id : value.values) {
-            observe(function.values[id.value].location, function.values[id.value].inline_site);
+            const auto& op = function.values[id.value];
+            observe(op.location, op.inline_site, op.kind == ValueKind::Call ? &op : nullptr);
         }
         observe(value.terminator.location, value.terminator.inline_site);
     }

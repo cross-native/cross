@@ -44,6 +44,8 @@ global i32 test_entry() {
     for (u32 index = 0u32; index < 8u32; ++index) {
         if (profiled_choice(index) != 11u32 * (index + 1u32)) return 6;
     }
+    if (profiled_latch(4u32, 0u32) != 2u32 * 2246822519u32) return 7;
+    if (profiled_latch(0u32, 123u32) != 0u32 || fill_calls != 16u32) return 8;
     return 0;
 }
 
@@ -101,4 +103,19 @@ global u32 profiled_choice(in u32 selector) {
     if (value == 5u32) return 66u32;
     if (value == 6u32) return 77u32;
     return 88u32;
+}
+
+// The call and the skipped iteration join at an unsampled latch.
+[[noinline, runtime_only]]
+global u32 profiled_latch(in u32 length, in u32 exceptional) {
+    u32 result = 0u32;
+    for (u32 index = 0u32; index < length; ++index) {
+        if (index & 1u32) continue;
+        result = fill(index, result);
+    }
+    if (exceptional == 123u32) {
+        result = fill(result, exceptional);
+        result = fill(result ^ exceptional, length);
+    }
+    return result;
 }

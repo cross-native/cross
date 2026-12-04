@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -72,6 +73,11 @@ struct BlockCount {
     // A local sample supplies the count. Otherwise flow supplies it.
     bool observed{};
 };
+
+// Fit block counts on the reachable CFG for hot/cold partitioning.
+[[nodiscard]] std::vector<std::uint64_t> conserve_block_counts(
+    std::uint32_t entry, std::span<const std::vector<std::uint32_t>> successors,
+    std::span<const BlockCount> samples);
 
 struct Profile {
     std::map<std::string, Record, std::less<>> functions;

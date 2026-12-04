@@ -61,6 +61,22 @@ bool partition_cold_blocks(machine::Function& function, const PartitionPolicy& p
         cold[block] = block != function.entry.value && is_cold(block) &&
             !(policy.stays && policy.stays({block}));
     }
+    if (std::ranges::none_of(cold, [](bool part) { return part; })) return false;
+    std::vector<std::vector<std::uint32_t>> successors(count);
+    std::vector<sample::BlockCount> samples(count);
+    for (std::uint32_t block = 0; block < count; ++block) {
+        for (const auto next : function.blocks[block].successors)
+            successors[block].push_back(next.value);
+        samples[block] = {counts[block], function.blocks[block].count &&
+                                         function.blocks[block].count->observed};
+    }
+    // Require entry-scale flow to override the existing cold candidates.
+    const auto inferred = sample::conserve_block_counts(function.entry.value, successors, samples);
+    const auto warm = std::max({std::uint64_t{1}, counts[function.entry.value],
+                               inferred[function.entry.value]});
+    for (std::uint32_t block = 0; block < count; ++block)
+        if (inferred[block] >= warm) cold[block] = false;
+
     // Cold blocks connected by edges form regions. One that holds no more
     // instructions than the jumps the hot part needs to reach it stays.
     std::vector<std::uint32_t> region(count);

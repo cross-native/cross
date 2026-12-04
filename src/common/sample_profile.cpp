@@ -7,10 +7,115 @@
 
 #include <algorithm>
 #include <charconv>
+#include <deque>
 #include <fstream>
+#include <limits>
 #include <sstream>
 
 namespace cross::sample {
+
+std::vector<std::uint64_t> conserve_block_counts(
+    std::uint32_t entry, std::span<const std::vector<std::uint32_t>> successors,
+    std::span<const BlockCount> samples) {
+    struct Arc {
+        std::size_t to;
+        std::size_t reverse;
+        std::uint64_t capacity;
+        int cost;
+    };
+    const auto source = 2 * samples.size();
+    const auto sink = source + 1;
+    constexpr auto unlimited = std::numeric_limits<std::uint64_t>::max();
+    std::vector<std::vector<Arc>> graph(sink + 1);
+    const auto add = [&](std::size_t from, std::size_t to, std::uint64_t capacity, int cost) {
+        const auto index = graph[from].size();
+        graph[from].push_back({to, graph[to].size(), capacity, cost});
+        graph[to].push_back({from, index, 0, -cost});
+        return index;
+    };
+    const auto incoming = [](std::size_t id) { return 2 * id; };
+    const auto outgoing = [&](std::size_t id) { return incoming(id) + 1; };
+
+    // Start with the samples on the arc through each block. Balance the
+    // resulting excess at its output and deficit at its input. A path may
+    // carry that flow through CFG arcs, increase another block's count, or
+    // pay to cancel a count. Returns feed the entry to close the flow.
+    std::vector<std::uint32_t> reachable{entry};
+    std::vector<bool> seen(samples.size());
+    seen[entry] = true;
+    std::vector<std::size_t> increase(samples.size()), decrease(samples.size());
+    for (std::size_t at = 0; at < reachable.size(); ++at) {
+        const auto block = reachable[at];
+        const auto in = incoming(block);
+        const auto out = outgoing(block);
+        const auto [count, observed] = samples[block];
+        increase[block] = add(in, out, unlimited - count, observed ? 2 : 0);
+        decrease[block] = add(out, in, count, observed ? 4 : 1);
+        if (count != 0) {
+            add(source, out, count, 0);
+            add(in, sink, count, 0);
+        }
+        if (successors[block].empty()) add(out, incoming(entry), unlimited, 0);
+        for (const auto next : successors[block]) {
+            add(out, incoming(next), unlimited, 0);
+            if (!seen[next]) {
+                seen[next] = true;
+                reachable.push_back(next);
+            }
+        }
+    }
+
+    // Send as much flow as possible along each cheapest residual path.
+    // Reverse arcs let a later path undo a choice made by an earlier one.
+    constexpr auto infinity = std::numeric_limits<std::int64_t>::max();
+    std::vector<std::int64_t> distance(graph.size());
+    std::vector<std::pair<std::size_t, std::size_t>> parent(graph.size());
+    std::vector<bool> queued(graph.size());
+    for (;;) {
+        std::ranges::fill(distance, infinity);
+        distance[source] = 0;
+        std::deque<std::size_t> queue{source};
+        queued[source] = true;
+        while (!queue.empty()) {
+            const auto from = queue.front();
+            queue.pop_front();
+            queued[from] = false;
+            if (from == sink) continue;
+            for (std::size_t index = 0; index < graph[from].size(); ++index) {
+                const auto& arc = graph[from][index];
+                const auto cost = distance[from] + arc.cost;
+                if (arc.capacity == 0 || cost >= distance[arc.to]) continue;
+                distance[arc.to] = cost;
+                parent[arc.to] = {from, index};
+                if (!queued[arc.to]) {
+                    queue.push_back(arc.to);
+                    queued[arc.to] = true;
+                }
+            }
+        }
+        if (distance[sink] == infinity) break;
+        auto amount = unlimited;
+        for (auto at = sink; at != source;) {
+            const auto [from, index] = parent[at];
+            amount = std::min(amount, graph[from][index].capacity);
+            at = from;
+        }
+        for (auto at = sink; at != source;) {
+            const auto [from, index] = parent[at];
+            auto& arc = graph[from][index];
+            arc.capacity -= amount;
+            graph[at][arc.reverse].capacity += amount;
+            at = from;
+        }
+    }
+    std::vector<std::uint64_t> counts(samples.size());
+    for (const auto block : reachable) {
+        const auto& added = graph[incoming(block)][increase[block]];
+        const auto& cancelled = graph[outgoing(block)][decrease[block]];
+        counts[block] = cancelled.capacity + graph[added.to][added.reverse].capacity;
+    }
+    return counts;
+}
 
 std::optional<std::uint64_t> Record::count(Key key) const {
     const auto found = lines.find(key);

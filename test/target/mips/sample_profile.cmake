@@ -161,3 +161,21 @@ foreach(variant static disabled profiled)
         message(FATAL_ERROR "${variant} dispatch changed its label order\n${body}")
     endif()
 endforeach()
+
+# An exact call target supplies the loop arm whose line count is zero.
+# Its latch must stay hot, while the explicitly unexecuted calls split.
+get_filename_component(fixture "${SOURCE}" DIRECTORY)
+set(assembly "${OUTPUT}.flow.s")
+compile(flow -S -O2 -mprofile=vr4300-o32
+        "-fprofile-sample-use=${fixture}/sample_profile_flow.prof"
+        --print-machine-after=selection -o "${assembly}")
+string(REGEX MATCH "\nfunction profiled_latch\n[^#]*" body "${machine}")
+if(NOT body MATCHES "\nbb5 [^\n]* count 120\n")
+    message(FATAL_ERROR "flow: expected 120 executions from the call target\n${body}")
+endif()
+function_body("${assembly}" profiled_latch hot)
+function_body("${assembly}" profiled_latch.cold cold)
+if(NOT hot MATCHES "\n\taddiu\t[^\n]*,1\n" OR cold MATCHES "\n\taddiu\t[^\n]*,1\n" OR
+   NOT cold MATCHES "\n\tjal\tfill\n")
+    message(FATAL_ERROR "flow: expected a hot latch and cold error calls\n${hot}\n${cold}")
+endif()
