@@ -4,6 +4,9 @@
 #include <array>
 #include <cstdint>
 
+extern "C" uint64_t narrow_shift_left(const uint64_t*, uint64_t*, uintptr_t);
+extern "C" uint64_t narrow_shift_right(const uint64_t*, uint64_t*, uintptr_t);
+extern "C" uint64_t partial_shift_mask(const uint64_t*, uint64_t*, uintptr_t);
 extern "C" uint32_t checked_store_uses(uint32_t*, uint32_t, uint32_t);
 extern "C" void checked_packed(double*, double*, uintptr_t, double*);
 extern "C" unsigned checked_scalars(uint64_t, uint64_t, uint64_t*);
@@ -26,6 +29,21 @@ extern "C" uint64_t offset_readers(uint64_t, const uint32_t*);
 extern "C" uint32_t shifted_field(uint32_t), partial_field(uint32_t);
 
 int main() {
+    alignas(16) std::array<uint64_t, 37> shift_input{}, left{}, right{}, partial{};
+    for (unsigned i = 0; i < shift_input.size(); ++i) shift_input[i] = ~uint64_t(i) * UINT64_C(0x9e3779b97f4a7c15);
+    uint64_t left_sum = narrow_shift_left(shift_input.data(), left.data(), left.size());
+    uint64_t right_sum = narrow_shift_right(shift_input.data(), right.data(), right.size());
+    uint64_t partial_sum = partial_shift_mask(shift_input.data(), partial.data(), partial.size());
+    for (unsigned i = 0; i < shift_input.size(); ++i) {
+        const auto x = shift_input[i];
+        left_sum -= left[i];
+        right_sum -= right[i];
+        partial_sum -= partial[i];
+        if (left[i] != ((x & UINT64_C(0x1fff1fff1fff1fff)) << 3) ||
+            right[i] != ((x & UINT64_C(0xfffffff0fffffff0)) >> 4) ||
+            partial[i] != ((x & UINT64_C(0x0fff1fff1fff1fff)) << 3)) return 16;
+    }
+    if (left_sum || right_sum || partial_sum) return 16;
     const std::array<uint32_t, 4> items{23, 11, 97, 37};
     for (const uint64_t key : {UINT64_C(1), UINT64_C(0xffffffff), UINT64_MAX}) {
         const uint32_t a = uint32_t(key), b = a + 1U;

@@ -12110,8 +12110,15 @@ private:
         }
         std::vector<const machine::Instruction*> definitions(
             current_.virtual_registers.size());
+        const bool narrow_shifts = options_.optimize_for == OptimizationGoal::Speed &&
+            !subtarget_.has_feature(Feature::Ssse3);
+        std::vector<unsigned> reads(narrow_shifts ? definitions.size() : 0);
         for (const auto& block : current_.blocks) {
             for (const auto& instruction : block.instructions) {
+                if (narrow_shifts) {
+                    for (const auto reg : instruction.uses)
+                        if (reg.kind == machine::RegisterKind::Virtual) ++reads[reg.id];
+                }
                 if (instruction.defs.size() == 1 &&
                     instruction.defs.front().kind ==
                         machine::RegisterKind::Virtual &&
@@ -12147,6 +12154,42 @@ private:
             if (!immediate || immediate->high != 0) return std::nullopt;
             return immediate->value;
         };
+        // A narrower packed shift discards bits at every lane boundary.
+        // It can absorb a single-use mask that clears precisely those bits.
+        const auto narrow_shift = [&](machine::Instruction& shift) {
+            const bool left = shift.opcode == Opcode::Vshl;
+            if ((!left && shift.opcode != Opcode::VshrU) || shift.uses.size() != 1 ||
+                shift.defs.size() != 1 || shift.defs[0].mode.bits != 128 ||
+                shift.operands.size() != 3) return;
+            const auto* mask = definition(shift.uses[0]);
+            if (!mask || mask->opcode != Opcode::Vand || mask->uses.size() != 2 ||
+                reads[shift.uses[0].id] != 1) return;
+            const auto* amount = std::get_if<machine::ImmediateOperand>(&shift.operands[1]);
+            auto* lanes = std::get_if<machine::ImmediateOperand>(&shift.operands[2]);
+            if (!amount || amount->high || !amount->value || !lanes ||
+                (lanes->value != 32 && lanes->value != 64) || lanes->high != 128 / lanes->value)
+                return;
+            for (unsigned i = 0; i < 2; ++i) {
+                const auto bits = splat_constant(mask->uses[i]);
+                if (!bits) continue;
+                const auto* splat = definition(mask->uses[i]);
+                const auto* element = std::get_if<machine::ImmediateOperand>(&splat->operands.back());
+                if (!element || element->value != lanes->value || element->high != lanes->high) continue;
+                for (const unsigned width : {16U, 32U}) {
+                    if (width >= lanes->value || amount->value >= width) continue;
+                    const auto full = (UINT64_C(1) << width) - 1;
+                    const auto low = full >> amount->value;
+                    const auto repeated = (UINT64_MAX / full) * (left ? low : low << amount->value);
+                    const auto lane_mask = UINT64_MAX >> (64 - lanes->value);
+                    if ((*bits & lane_mask) != (repeated & lane_mask)) continue;
+                    shift.uses[0] = mask->uses[1 - i];
+                    shift.operands[0] = register_operand(shift.uses[0]);
+                    lanes->value = width;
+                    lanes->high = 128 / width;
+                    return;
+                }
+            }
+        };
         const auto shifted_mask = [&](machine::Register result,
                                       machine::TargetOpcodeId shift_opcode,
                                       std::uint64_t mask)
@@ -12178,6 +12221,7 @@ private:
         };
         for (auto& block : current_.blocks) {
             for (auto& instruction : block.instructions) {
+                if (narrow_shifts) narrow_shift(instruction);
                 if (instruction.opcode != Opcode::Vor ||
                     instruction.uses.size() != 2 ||
                     instruction.defs.size() != 1 ||

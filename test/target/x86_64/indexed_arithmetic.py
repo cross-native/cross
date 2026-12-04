@@ -148,6 +148,12 @@ for level in ("-O2", "-O3"):
     if arch == "x86-64" and abi != "ms_abi":
         stack_vectors = re.findall(r"\t(?:movdqu|movdqa)\s+[^\n]*\(%r(?:sp|bp)\)", body("fixture_blend"))
         assert not stack_vectors, body("fixture_blend")
+    if arch == "x86-64":
+        for name, opcode in (("narrow_shift_left", "psllw"), ("narrow_shift_right", "psrld"),
+                             ("partial_shift_mask", "psllq")):
+            assert opcode in body(name), body(name)
+        blend = body("fixture_blend")
+        assert "psllw" in blend and "psrlw" in blend and "\tpand\t" not in blend, blend
     if arch == "x86-64-v3" and abi == "sysv_abi":
         gather = body("fixture_gather_pair")
         assert re.search(r"\tandq\s+\$-4,", gather), gather

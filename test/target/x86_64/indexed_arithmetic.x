@@ -121,3 +121,33 @@ typedef f64 double4 [[vector_size(32)]];
     const u32 twice = b + b;
     return a + (twice + twice);
 }
+
+[[abi("sysv_abi"), noinline]] global u64 narrow_shift_left(in const u64* input, in u64* result, in uptr count) {
+    u64 sum = 0;
+    for (uptr i = 0; i < count; ++i) {
+        const u64 value = (input[i] & 0x1fff1fff1fff1fffu64) << 3;
+        result[i] = value;
+        sum += value;
+    }
+    return sum;
+}
+
+[[abi("sysv_abi"), noinline]] global u64 narrow_shift_right(in const u64* input, in u64* result, in uptr count) {
+    u64 sum = 0;
+    for (uptr i = 0; i < count; ++i) {
+        const u64 value = (0xfffffff0fffffff0u64 & input[i]) >> 4;
+        result[i] = value;
+        sum += value;
+    }
+    return sum;
+}
+
+[[abi("sysv_abi"), noinline]] global u64 partial_shift_mask(in const u64* input, in u64* result, in uptr count) {
+    u64 sum = 0;
+    for (uptr i = 0; i < count; ++i) {
+        const u64 value = (input[i] & 0x0fff1fff1fff1fffu64) << 3;
+        result[i] = value;
+        sum += value;
+    }
+    return sum;
+}
