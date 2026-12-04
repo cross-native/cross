@@ -998,21 +998,24 @@ if(NOT grouped_select_branch_count EQUAL 1 OR
 endif()
 
 function_body("${OUTPUT}.unroll_risc.s"
+              mips_matrix_rows rows_risc)
+function_body("${OUTPUT}.unroll_cisc.s"
+              mips_matrix_rows rows_cisc)
+if(NOT rows_risc MATCHES
+       "[\t ]li[\t ]+\\\$[a-z0-9]+,-2\n" OR
+   NOT rows_cisc MATCHES
+       "[\t ]li[\t ]+\\\$[a-z0-9]+,-4\n")
+    message(FATAL_ERROR
+        "row stores did not select factors two and four\n"
+        "RISC:\n${rows_risc}\nCISC:\n${rows_cisc}")
+endif()
+
+# The serial 64-bit store recurrence may fit four lanes on either tune.
+# Check the register cost of the selected group at each endpoint.
+function_body("${OUTPUT}.unroll_risc.s"
               mips_store_pressure pressure_risc)
 function_body("${OUTPUT}.unroll_cisc.s"
               mips_store_pressure pressure_cisc)
-if(pressure_risc STREQUAL pressure_cisc)
-    message(FATAL_ERROR
-        "the RISC endpoint did not reduce pressure-heavy store unrolling")
-endif()
-if(NOT pressure_risc MATCHES
-       "[\t ]li[\t ]+\\\$[a-z0-9]+,-2\n" OR
-   NOT pressure_cisc MATCHES
-       "[\t ]li[\t ]+\\\$[a-z0-9]+,-4\n")
-    message(FATAL_ERROR
-        "store-loop pressure did not select factors two and four\n"
-        "RISC:\n${pressure_risc}\nCISC:\n${pressure_cisc}")
-endif()
 string(REGEX MATCH
        "\\.frame[\t ]+\\\$sp,([0-9]+),\\\$ra"
        pressure_risc_frame "${pressure_risc}")
@@ -1783,15 +1786,15 @@ if(NOT inner_exit_r3000 MATCHES "[\t ]beq[\t ][^\n]*\n[\t ]+sll[\t ]")
         "an R3000 test did not lend its fallthrough block's shift to its "
         "slot\n${inner_exit_r3000}")
 endif()
-# A loop over 40-byte records steps a pointer by the record, or by two in
-# the unrolled loop, with the members at displacements and no multiply;
-# without -fivopts the scaled index takes shifts and additions, and also
-# without -ftree-slsr a multiply.
+# A loop over 40-byte records steps a pointer by one, two or four records,
+# with the members at displacements and no multiply. Without -fivopts the
+# scaled index takes shifts and additions. Disabling -ftree-slsr as well
+# leaves a multiply.
 function_body("${OUTPUT}.record.s" mips_record_sum record_sum)
 function_body("${OUTPUT}.record_no_iv.s" mips_record_sum record_sum_indexed)
 function_body("${OUTPUT}.record_no_iv_slsr.s" mips_record_sum
               record_sum_multiplied)
-set(record_step "[\t ]addiu[\t ]+\\$[a-z0-9]+,\\$[a-z0-9]+,(40|80)\n")
+set(record_step "[\t ]addiu[\t ]+\\$[a-z0-9]+,\\$[a-z0-9]+,(40|80|160)\n")
 if(NOT record_sum MATCHES "${record_step}" OR
    NOT record_sum MATCHES "[\t ]lwc1[\t ][^\n]*,8\\(" OR
    record_sum MATCHES "[\t ]multu?[\t ]" OR
