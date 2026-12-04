@@ -104,3 +104,20 @@ typedef f64 double4 [[vector_size(32)]];
     const u64 total = neighboring_words(p, count);
     return total ^ wrapping_neighbor(p, 0xffffffffu32, keep);
 }
+
+[[abi("sysv_abi"), noinline]] global u32 shifted_field(in u32 input) {
+    return (input >> 12) & 0xfffffu32;
+}
+[[abi("sysv_abi"), noinline]] global u32 partial_field(in u32 input) {
+    return (input >> 12) & 0x7ffffu32;
+}
+
+[[abi("sysv_abi"), noinline]] global u64 offset_readers(in u64 key, in const u32* table) {
+    const u32 a = (u32)key;
+    const u32 b = a + 1u32;
+    return (u64)table[a & 3u32] + (u64)table[b & 3u32] + (u64)a + (u64)b + key;
+}
+[[abi("sysv_abi"), noinline]] global u32 scaled_dword(in u32 a, in u32 b) {
+    const u32 twice = b + b;
+    return a + (twice + twice);
+}

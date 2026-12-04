@@ -21,7 +21,21 @@ extern "C" void checked_splats(unsigned char*);
 extern "C" uint64_t checked_neighbors(const uint64_t*, uint32_t, uint64_t);
 extern "C" uint64_t checked_bounds(uint64_t);
 
+extern "C" uint32_t scaled_dword(uint32_t, uint32_t);
+extern "C" uint64_t offset_readers(uint64_t, const uint32_t*);
+extern "C" uint32_t shifted_field(uint32_t), partial_field(uint32_t);
+
 int main() {
+    const std::array<uint32_t, 4> items{23, 11, 97, 37};
+    for (const uint64_t key : {UINT64_C(1), UINT64_C(0xffffffff), UINT64_MAX}) {
+        const uint32_t a = uint32_t(key), b = a + 1U;
+        if (offset_readers(key, items.data()) != key + a + b + items[a & 3U] + items[b & 3U] ||
+            scaled_dword(a, b) != a + 4U * b) return 1;
+    }
+    for (const uint32_t n : {0U, 0x80000000U, 0xffffffffU, 0x75432100U}) {
+        if (shifted_field(n) != n >> 12 || partial_field(n) != ((n >> 12) & 0x7ffffU))
+            return 1;
+    }
     alignas(64) uint32_t lanes[16];
     for (unsigned seed = 0; seed < 32; ++seed) {
         for (unsigned i = 0; i < 16; ++i)

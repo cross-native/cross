@@ -142,13 +142,25 @@ for level in ("-O2", "-O3"):
         assert "vpmullq" in body("qword_scale"), body("qword_scale")
     neighbor = body("neighboring_words")
     assert not re.search(r"\taddl\s+\$2, (%\w+)\n\tmovl\s+\1,", neighbor), neighbor
-    if level == "-O3" and arch == "x86-64" and abi != "ms_abi":
-        # Four outstanding loads spill two more vector values in this SSE2 loop.
+    assert not re.search(r"\tand[lq]\s", body("shifted_field")), body("shifted_field")
+    assert not re.search(r"\tmovl\s+(%\w+), \1\n", body("offset_readers")), body("offset_readers")
+    assert not re.search(r"\tleaq[^\n]*, %e", body("scaled_dword")), body("scaled_dword")
+    if arch == "x86-64" and abi != "ms_abi":
         stack_vectors = re.findall(r"\t(?:movdqu|movdqa)\s+[^\n]*\(%r(?:sp|bp)\)", body("fixture_blend"))
-        assert len(stack_vectors) <= 32, body("fixture_blend")
-    if level == "-O3" and arch == "x86-64-v3" and abi == "sysv_abi":
+        assert not stack_vectors, body("fixture_blend")
+    if arch == "x86-64-v3" and abi == "sysv_abi":
         gather = body("fixture_gather_pair")
         assert re.search(r"\tandq\s+\$-4,", gather), gather
+        assert re.search(r"\tleaq\s+\(%\w+,%\w+,4\)", gather), gather
+        if level == "-O2":
+            for tune, option in (("explicit", "-funroll-factor=2"), ("narrow", "-mtune=narrow")):
+                model = out / "load-budget.xm"
+                model.write_text('cpu "narrow" { architecture = "x86-64"; inherits = "x86-64-v3"; issue_width = 2; }')
+                limited = subprocess.check_output([*flags, level, f"--model={model}", option,
+                                                   "-S", src, "-o", "-"], text=True)
+                code = limited.split("\nfixture_gather_pair:\n", 1)[1].split("\n.size fixture_gather_pair,", 1)[0]
+                assert re.search(r"\tandq\s+\$-2,", code), (tune, code)
+    if level == "-O3" and arch == "x86-64-v3" and abi == "sysv_abi":
         blend = body("fixture_blend")
         first_store = re.search(r"\tvmovdqu\s+%ymm\d+, \(%\w+,%\w+,8\)", blend)
         assert first_store and re.search(r"\tvmovdqu\s+96\(%\w+,%\w+,8\)", blend[:first_store.start()]), blend
