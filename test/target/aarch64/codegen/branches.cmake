@@ -83,6 +83,9 @@ expect(fused extended "cbn?z w0, ${label}")
 # Bit 0 of a comparison's zero extension is the comparison; another bit is
 # tested in the register that cset sets.
 expect(fused compared_bits "tst ${w}, #0xf0\n\tb\\.(eq|ne) ${label}")
+# Either outcome can be the fallthrough of the first test. Place the call
+# between that test and its join, so the call returns directly to the join.
+reject(fused compared_bits "b [.]L")
 body("${fused}" compared_bits text)
 set(set_register "")
 if(text MATCHES "\tcset (w[0-9]+), ne\n(\t[^\n]*\n)*\ttbn?z (w[0-9]+), #2, ")

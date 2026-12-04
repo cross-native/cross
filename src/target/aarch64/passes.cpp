@@ -14,6 +14,8 @@
 
 #include <algorithm>
 #include <bit>
+#include <iterator>
+#include <list>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -2033,6 +2035,50 @@ static void select_lane_writeback(machine::Function& function) {
     }
 }
 
+// A conditional transfer needs one word if either edge falls through, and
+// two otherwise. Moving a block changes three adjacencies. Preserve every
+// existing fallthrough (a conditional may use its other arm) and gain one.
+static void improve_fallthroughs(machine::Function& function) {
+    if (function.layout.size() < 3 || !function.labels.empty()) return;
+    using Order = std::list<machine::BlockId>;
+    Order order(function.layout.begin(), function.layout.end());
+    std::vector<Order::iterator> positions(function.blocks.size(), order.end());
+    for (auto it = order.begin(); it != order.end(); ++it) positions[it->value] = it;
+    const auto successor = [&](Order::iterator from, Order::iterator to) {
+        if (from == order.end() || to == order.end()) return false;
+        const auto& edges = function.blocks[from->value].successors;
+        return std::ranges::find(edges, *to) != edges.end();
+    };
+    const auto explicit_exit = [&](Order::iterator it) {
+        const auto& block = function.blocks[it->value];
+        if (block.instructions.empty()) return false;
+        const auto kind = block.instructions.back().kind;
+        return kind == machine::InstructionKind::Branch || kind == machine::InstructionKind::ConditionalBranch ||
+               block.successors.empty();
+    };
+    const auto move_before = [&](Order::iterator item, Order::iterator dest) {
+        if (item == order.begin() || dest == order.begin() || item == dest || std::next(item) == dest) return false;
+        const auto before_item = std::prev(item);
+        const auto after_item = std::next(item);
+        const auto before_dest = std::prev(dest);
+        if (!explicit_exit(before_item) || !explicit_exit(item) || !explicit_exit(before_dest)) return false;
+        if ((successor(before_item, item) && !successor(before_item, after_item)) ||
+            (successor(item, after_item) && !successor(item, dest)) ||
+            (successor(before_dest, dest) && !successor(before_dest, item))) return false;
+        order.splice(dest, order, item);
+        return true;
+    };
+    for (const auto& block : function.blocks) {
+        const auto at = positions[block.id.value];
+        if (at == order.end() || !explicit_exit(at) || successor(at, std::next(at))) continue;
+        for (const auto id : block.successors) {
+            const auto target = positions[id.value];
+            if (target != order.end() && at != target && (move_before(at, target) || move_before(target, std::next(at)))) break;
+        }
+    }
+    function.layout.assign(order.begin(), order.end());
+}
+
 void optimize_allocated(machine::Function& function, const CompilerOptions& options) {
     if (options.peephole2 && options.register_allocation) {
         select_lane_writeback(function);
@@ -2046,6 +2092,7 @@ void optimize_allocated(machine::Function& function, const CompilerOptions& opti
                            [&](const machine::Function::LocalLabel& label) { return label.block == block; });
     });
     if (options.optimize_for == OptimizationGoal::Speed) (void)duplicate_tests(function);
+    improve_fallthroughs(function);
 }
 
 } // namespace cross::aarch64
