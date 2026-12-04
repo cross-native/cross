@@ -9,6 +9,9 @@ extern "C" void pair_results(uint64_t, uint64_t, uint32_t, uint64_t*);
 
 extern "C" void division_results(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t*);
 
+extern "C" void checked_memory_divide(const __int128*, const __int128*, __int128*);
+extern "C" void checked_observed_divide(const __int128*, const __int128*, __int128*);
+
 int main() {
     using U = unsigned __int128;
     for (auto low : {UINT64_MAX, UINT64_C(0), UINT64_C(0x7123456789abcdef)}) {
@@ -43,9 +46,19 @@ int main() {
             if (!d || (n == top && d == ~U(0))) continue;
             const U quotient = U(__int128(n) / __int128(d));
             const U remainder = U(__int128(n) % __int128(d));
-            const std::array<U, 6> expected{n / d, n % d, quotient, remainder,
-                                            (n / d) * 31 + n % d, quotient * 31 + remainder};
-            std::array<uint64_t, 12> actual{};
+            for (const auto divide : {checked_memory_divide, checked_observed_divide}) {
+                __int128 left = n, right = d;
+                divide(&left, &right, &left);
+                if (U(left) != quotient) return 4;
+                left = n;
+                divide(&left, &right, &right);
+                if (U(right) != quotient) return 5;
+            }
+            const std::array<U, 9> expected{
+                n / d, n % d, quotient, remainder, (n / d) * 31 + n % d, quotient * 31 + remainder,
+                U(__int128(n) / 7), U(__int128(uint64_t(n)) % __int128(d)),
+                uint64_t(n) / (uint64_t(d) | 1)};
+            std::array<uint64_t, 18> actual{};
             division_results(uint64_t(n), uint64_t(n >> 64), uint64_t(d), uint64_t(d >> 64), actual.data());
             for (unsigned i = 0; i < expected.size(); ++i)
                 if (actual[2*i] != uint64_t(expected[i]) || actual[2*i+1] != uint64_t(expected[i] >> 64))

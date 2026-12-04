@@ -17087,12 +17087,15 @@ private:
         using Pair = std::array<Reg, 2>;
         const auto count = current_.virtual_registers.size();
         std::vector<bool> wide(count), eligible(count);
+        std::vector<std::optional<mir::ValueId>> origins(count);
         for (const auto& value : source_->values) {
             const auto& type = hir_.type(value.type);
             if (type.kind != hir::Type::Kind::Builtin ||
                 (type.builtin != BuiltinType::I128 && type.builtin != BuiltinType::U128)) continue;
-            if (const auto id = value_registers_[value.id.value])
+            if (const auto id = value_registers_[value.id.value]) {
                 wide[id->value] = eligible[id->value] = true;
+                origins[id->value] = value.id;
+            }
         }
         if (std::ranges::none_of(wide, std::identity{})) return;
         if (options_.optimize_for == OptimizationGoal::Speed) combine_division_results(true);
@@ -17132,6 +17135,30 @@ private:
             }
         }
 
+        // A digit divider accepts and produces two independent words. An
+        // ordinary pointer access can transport those words directly too.
+        std::vector<bool> divider_word(count), volatile_word(count);
+        if (options_.optimize_for == OptimizationGoal::Speed) {
+            machine::for_each_instruction(current_, [&](const auto& op) {
+                if (op.opcode != Opcode::Udiv && op.opcode != Opcode::Urem && op.opcode != Opcode::Udivrem &&
+                    op.opcode != Opcode::Sdiv && op.opcode != Opcode::Srem && op.opcode != Opcode::Sdivrem) return;
+                for (const auto* regs : {&op.uses, &op.defs})
+                    for (const auto reg : *regs)
+                        if (is_wide(reg)) divider_word[reg.id] = true;
+            });
+            for (const auto& value : source_->values) {
+                if (!value.is_volatile_access || value.kind != mir::ValueKind::PointerStore) continue;
+                if (const auto reg = value_registers_[value.operands[1].value]) volatile_word[reg->value] = true;
+            }
+        }
+        const auto memory_pair = [&](const machine::Instruction& op) {
+            const bool load = op.opcode == Opcode::PointerLoad;
+            if ((!load && op.opcode != Opcode::PointerStore) || op.may_trap ||
+                op.uses.size() != (load ? 1U : 2U) || op.defs.size() != (load ? 1U : 0U) ||
+                (load && op.has_side_effects) || op.operands.size() != op.uses.size()) return false;
+            const auto data = load ? op.defs[0] : op.uses[1];
+            return is_wide(data) && divider_word[data.id] && !volatile_word[data.id];
+        };
         const auto home_word = [&](const machine::Instruction& op)
             -> std::optional<unsigned> {
             if ((op.opcode != Opcode::AbiLoad && op.opcode != Opcode::AbiStore) ||
@@ -17150,7 +17177,7 @@ private:
         };
         const auto supported = [&](const machine::Instruction& op) {
             if (op.kind != machine::InstructionKind::Target || op.patch) return false;
-            if (home_word(op)) return true;
+            if (home_word(op) || memory_pair(op)) return true;
             if ((op.opcode == Opcode::Udiv || op.opcode == Opcode::Urem || op.opcode == Opcode::Udivrem ||
                  op.opcode == Opcode::Sdiv || op.opcode == Opcode::Srem || op.opcode == Opcode::Sdivrem) &&
                 options_.optimize_for == OptimizationGoal::Speed)
@@ -17258,6 +17285,30 @@ private:
                     else copy(part, op.uses.front());
                     continue;
                 }
+                if (memory_pair(op)) {
+                    const bool load = op.opcode == Opcode::PointerLoad;
+                    const auto parts = pair(load ? op.defs[0] : op.uses[1]);
+                    for (unsigned i = 0; i < parts.size(); ++i) {
+                        auto word = op;
+                        word.clobbers.clear();
+                        if (load) {
+                            word.defs[0] = parts[i];
+                            declare_home_staging(word);
+                        } else {
+                            word.uses[1] = parts[i];
+                            word.operands[1] = register_operand(parts[i]);
+                            declare_home_staging(word, {"rax", "rcx"});
+                        }
+                        if (i) word.operands.push_back(immediate_operand(8, 0, machine::i64));
+                        if (word.memory) {
+                            word.memory->size = 8;
+                            word.memory->address.offset += 8 * i;
+                            if (word.memory->record_offset) *word.memory->record_offset += 8 * i;
+                        }
+                        code.push_back(std::move(word));
+                    }
+                    continue;
+                }
                 const auto opcode = decode_opcode(op.opcode);
                 if (opcode == Opcode::Trunc) {
                     emit(opcode, op.defs.front(), {pair(op.uses.front())[0]});
@@ -17279,12 +17330,19 @@ private:
                     const bool both = opcode == Opcode::Udivrem || opcode == Opcode::Sdivrem;
                     op.opcode = both ? Opcode::PairUdivrem :
                         (opcode == Opcode::Urem || opcode == Opcode::Srem) ? Opcode::PairUrem : Opcode::PairUdiv;
+                    const auto needs_sign = [&](Reg input) {
+                        return signed_pair &&
+                            mir::known_leading_zeros(*source_, hir_, *origins[input.id]) == 0;
+                    };
+                    const bool left_sign = needs_sign(op.uses[0]);
+                    const bool right_sign = needs_sign(op.uses[1]);
                     op.uses = {left[0], left[1], right[0], right[1]};
                     op.defs = {dst[0], dst[1]};
                     if (both) op.defs.insert(op.defs.end(), last.begin(), last.end());
                     op.operands.clear();
                     for (const auto word : op.uses) op.operands.push_back(register_operand(word));
-                    op.operands.push_back(immediate_operand(signed_pair, 0, machine::i8));
+                    op.operands.push_back(immediate_operand(left_sign, 0, machine::i8));
+                    op.operands.push_back(immediate_operand(right_sign, 0, machine::i8));
                     code.push_back(std::move(op));
                 } else if (opcode == Opcode::WideningMultiply || opcode == Opcode::WideningMultiplySigned) {
                     op.defs = {dst[0], dst[1]};
@@ -17896,7 +17954,8 @@ private:
                     const auto results = operation.defs;
                     const auto left_sign = operation.uses[1];
                     const auto right_sign = operation.uses[3];
-                    const bool signed_pair = std::get<machine::ImmediateOperand>(operation.operands.back()).value != 0;
+                    const bool adjust_left = std::get<machine::ImmediateOperand>(operation.operands[4]).value != 0;
+                    const bool adjust_right = std::get<machine::ImmediateOperand>(operation.operands[5]).value != 0;
                     const auto correct = [&](machine::Register low, machine::Register high, machine::Register sign,
                                              std::optional<machine::Register> other = std::nullopt) {
                         auto fix = target_instruction(Opcode::PairDivSign, operation.location);
@@ -17915,16 +17974,30 @@ private:
                         }
                         selected.push_back(std::move(fix));
                     };
+                    std::optional<machine::Register> quotient_sign;
+                    // RDI and RSI are the ordinary volatile colors outside the
+                    // digit divider's fixed registers. When both are preserved,
+                    // carrying two input words through it costs a second save.
+                    if (pair_op == Opcode::PairUdiv && adjust_left && adjust_right &&
+                        !boundary_may_clobber(hir_, dynamic_plans_, current_.source, *find_register_view("rdi")) &&
+                        !boundary_may_clobber(hir_, dynamic_plans_, current_.source, *find_register_view("rsi"))) {
+                        quotient_sign = integer_temporary(machine::i64, operation.location);
+                        auto combine = target_instruction(Opcode::Xor, operation.location);
+                        combine.inline_site = operation.inline_site;
+                        combine.debug_state = operation.debug_state;
+                        combine.uses = {left_sign, right_sign};
+                        combine.defs = {*quotient_sign};
+                        combine.operands = {register_operand(left_sign), register_operand(right_sign)};
+                        selected.push_back(std::move(combine));
+                    }
                     const std::array inputs{"r8", "r9", "r10", "r11"};
                     for (unsigned i = 0; i < inputs.size(); ++i) {
                         const auto fixed = fixed_gpr(inputs[i], machine::i64);
                         selected.push_back(integer_copy(operation, fixed, operation.uses[i], true));
                         operation.uses[i] = fixed;
                     }
-                    if (signed_pair) {
-                        correct(operation.uses[0], operation.uses[1], operation.uses[1]);
-                        correct(operation.uses[2], operation.uses[3], operation.uses[3]);
-                    }
+                    if (adjust_left) correct(operation.uses[0], operation.uses[1], operation.uses[1]);
+                    if (adjust_right) correct(operation.uses[2], operation.uses[3], operation.uses[3]);
                     operation.operands.clear();
                     operation.defs.clear();
                     operation.clobbers = {flags, fixed_gpr("rcx", machine::i64)};
@@ -17935,12 +18008,13 @@ private:
                         (used ? operation.defs : operation.clobbers).push_back(fixed);
                     }
                     selected.push_back(operation);
-                    if (signed_pair) {
-                        if (pair_op != Opcode::PairUrem)
-                            correct(operation.defs[0], operation.defs[1], left_sign, right_sign);
-                        if (pair_op != Opcode::PairUdiv)
-                            correct(operation.defs[results.size() - 2], operation.defs.back(), left_sign);
-                    }
+                    if (quotient_sign)
+                        correct(operation.defs[0], operation.defs[1], *quotient_sign);
+                    else if (pair_op != Opcode::PairUrem && (adjust_left || adjust_right))
+                        correct(operation.defs[0], operation.defs[1], adjust_left ? left_sign : right_sign,
+                                adjust_left && adjust_right ? std::optional{right_sign} : std::nullopt);
+                    if (pair_op != Opcode::PairUdiv && adjust_left)
+                        correct(operation.defs[results.size() - 2], operation.defs.back(), left_sign);
                     for (unsigned i = 0; i < results.size(); ++i)
                         selected.push_back(integer_copy(operation, results[i], operation.defs[i], true));
                     continue;

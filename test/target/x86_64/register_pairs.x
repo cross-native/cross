@@ -83,6 +83,27 @@ global void pair_results(in u64 low, in u64 high, in u32 count, in u64* output) 
     return (u128)q * 31u128 + (u128)(n % d);
 }
 
+[[abi(PAIR_ABI), noinline]] global i128 quotient_seven(in i128 n) { return n / 7i128; }
+[[abi(PAIR_ABI), noinline]] global i128 positive_rest(in u64 n, in i128 d) { return (i128)n % d; }
+[[abi(PAIR_ABI), noinline]] global i128 positive_both(in u64 n, in u64 d) {
+    return (i128)n / (i128)(d | 1u64);
+}
+
+[[abi(PAIR_ABI), noinline]] global void memory_divide(in const i128* numerator,
+        in const i128* divisor, in i128* result) {
+    *result = *numerator / *divisor;
+}
+[[abi(PAIR_ABI), noinline]] global void observed_divide(in const volatile i128* numerator,
+        in const i128* divisor, in volatile i128* result) {
+    *result = *numerator / *divisor;
+}
+global void checked_memory_divide(in const i128* n, in const i128* d, in i128* result) {
+    memory_divide(n, d, result);
+}
+global void checked_observed_divide(in const i128* n, in const i128* d, in i128* result) {
+    observed_divide(n, d, result);
+}
+
 global void division_results(in u64 nlo, in u64 nhi, in u64 dlo, in u64 dhi, in u64* output) {
     const u128 n = ((u128)nhi << 64) | (u128)nlo;
     const u128 d = ((u128)dhi << 64) | (u128)dlo;
@@ -104,4 +125,13 @@ global void division_results(in u64 nlo, in u64 nhi, in u64 dlo, in u64 dhi, in 
     output[9] = (u64)(both >> 64);
     output[10] = (u64)signed_value;
     output[11] = (u64)(signed_value >> 64);
+    const u128 seven = (u128)quotient_seven((i128)n);
+    const u128 rest = (u128)positive_rest(nlo, (i128)d);
+    const u128 positive = (u128)positive_both(nlo, dlo);
+    output[12] = (u64)seven;
+    output[13] = (u64)(seven >> 64);
+    output[14] = (u64)rest;
+    output[15] = (u64)(rest >> 64);
+    output[16] = (u64)positive;
+    output[17] = (u64)(positive >> 64);
 }
