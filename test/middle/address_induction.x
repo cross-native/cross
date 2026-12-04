@@ -22,6 +22,19 @@ global void reverse_copy(in u32 *d, in const u32 *s) {
     for (u32 i = 0u32; i < 16u32; ++i) d[i] = s[15u32 - i];
 }
 
+[[noinline]] global void reverse_bounded(in u8 *dst, in const u8 *src, in uptr n) {
+    for (uptr j = 0; j < n; ++j) dst[j] = src[n - 1 - j];
+}
+
+[[noinline]] global void reverse_grouped(in u8 *dst, in const u8 *src, in uptr n) {
+    for (uptr j = 0; j < (n & ~(uptr)3); j += 4) {
+        dst[j] = src[n - 1 - j];
+        dst[j + 1] = src[n - 2 - j];
+        dst[j + 2] = src[n - (j + 3)];
+        dst[j + 3] = src[n - (j + 4)];
+    }
+}
+
 [[noinline]] global u32 short_up(in const u32 *a, in u32 n) {
     u32 c = 0u32;
     for (u32 i = n & ~3u32; i < n; ++i) c += a[i];
@@ -268,6 +281,24 @@ global u32 test_entry() {
         u32 expected = 3u32 * (39u32 - i) + 1u32;
         if ((u32)result8[i] != expected || (u32)result16[i] != expected ||
             (u32)result64[i] != expected) return 15u32;
+    }
+    for (u32 n = 0u32; n <= 40u32; ++n) {
+        for (u32 i = 0u32; i < 40u32; ++i) result8[i] = 0;
+        reverse_bounded(result8, small8, (uptr)opaque(n));
+        for (u32 i = 0u32; i < 40u32; ++i) {
+            if (result8[i] != (i < n ? small8[n - 1u32 - i] : 0)) return 31u32;
+            result8[i] = 0;
+        }
+        reverse_grouped(result8, small8, (uptr)opaque(n));
+        for (u32 i = 0u32; i < 40u32; ++i) {
+            if (result8[i] != (i < (n & ~3u32) ? small8[n - 1u32 - i] : 0)) return 32u32;
+            result8[i] = small8[i];
+        }
+        reverse_bounded(result8, result8, (uptr)opaque(n));
+        for (u32 i = 0u32; i < n; ++i) {
+            u32 mirror = n - 1u32 - i;
+            if (result8[i] != small8[i > mirror ? i : mirror]) return 33u32;
+        }
     }
     for (u32 i = 0u32; i < 40u32; ++i) {
         bodies[i].x = (i32)(3u32 * i + 1u32);

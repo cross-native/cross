@@ -23716,11 +23716,13 @@ bool reduce_affine_address_inductions(
         std::optional<ValueId> start_address;
         // The base where the preheader reads it; see formed_before.
         ValueId preheader_base;
+        bool reflected{};
     };
-    // An index `phi * scale + offset`.
+    // An index `phi * scale + offset`, optionally relative to the bound.
     struct Affine {
         std::int64_t scale{};
         std::int64_t offset{};
+        std::int64_t bound_scale{};
     };
 
     bool changed = false;
@@ -24445,12 +24447,44 @@ bool reduce_affine_address_inductions(
             const auto end = bounds ? integer_constant(bounds->bound) : std::nullopt;
             const bool guaranteed_entry = entered || (start && end &&
                 (step_elements > 0 ? *start < *end : *start > *end));
+            // For an unsigned zero-to-bound walk, bound - 1 - i traverses
+            // exactly the same index range in reverse. Use the one-past
+            // address as its start so even the last update is in bounds.
+            std::optional<ValueId> reverse_length;
+            if (options.optimize_for == OptimizationGoal::Speed &&
+                options.risc_cisc_balance <= 50 && !target.cost_model.indexed_address && !edge_entry && single_exit &&
+                bounds && !end && original && index_bits == hir_module.address_bits &&
+                unsigned_integer_type(hir_module, index_type)) {
+                if (step_elements == 1) {
+                    reverse_length = bounds->bound;
+                } else if (std::has_single_bit(static_cast<std::uint64_t>(step_elements))) {
+                    // A grouped loop rounds its trip count down to a multiple
+                    // of its step, but still indexes from the original length.
+                    const auto& rounded = function.values[bounds->bound.value];
+                    if (rounded.kind == ValueKind::Binary &&
+                        rounded.binary == BinaryOperation::BitAnd &&
+                        rounded.operands.size() == 2) {
+                        const auto mask = mask_to(negate(UInt128{
+                            static_cast<std::uint64_t>(step_elements)}), index_bits);
+                        for (unsigned side = 0; side < 2; ++side) {
+                            if (folded_integer_constant(function, hir_module,
+                                                        rounded.operands[side]) == mask) {
+                                reverse_length = rounded.operands[1U - side];
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            const bool reverse_ends_at_base =
+                reverse_length && *reverse_length == bounds->bound;
             // A unit walk biased to i starts at the base when i is zero.
             // Otherwise the first access to i - 1 witnesses that address.
             const auto base_on_empty_walk = [&](const Group& group) {
-                return step_elements < 0 && end == 0 &&
-                    group.anchor == 0 && group.scale > 0 &&
-                    unsigned_integer_type(hir_module, index_type);
+                return (group.reflected && reverse_ends_at_base) ||
+                    (step_elements < 0 && end == 0 &&
+                     group.anchor == 0 && group.scale > 0 &&
+                     unsigned_integer_type(hir_module, index_type));
             };
             const bool base_endpoint = !single_exit && step_elements == -1 &&
                 end == 0 && unsigned_integer_type(hir_module, index_type);
@@ -24458,7 +24492,7 @@ bool reduce_affine_address_inductions(
                 const auto bits = type_bits(hir_module, type);
                 // The body range excludes the index on a failed header
                 // test. A header witness must also be exact on that visit.
-                if (!bounds || edge_entry || !single_exit ||
+                if (!bounds || edge_entry || !single_exit || affine.bound_scale != 0 ||
                     bits == 0 || bits >= 64 || index_bits >= 64) return false;
                 const auto left = bounds->minimum * affine.scale + affine.offset;
                 const auto right = bounds->maximum * affine.scale + affine.offset;
@@ -24481,6 +24515,7 @@ bool reduce_affine_address_inductions(
                 std::function<std::optional<Affine>(ValueId)> derive =
                     [&](ValueId id) -> std::optional<Affine> {
                     if (id == index_phi_id) return Affine{1, 0};
+                    if (reverse_length && id == *reverse_length) return Affine{0, 0, 1};
                     if (id.value >= function.values.size()) return std::nullopt;
                     if (const auto found = known.find(id.value);
                         found != known.end()) {
@@ -24524,14 +24559,17 @@ bool reduce_affine_address_inductions(
                             switch (value.binary) {
                             case BinaryOperation::Add:
                                 result = Affine{left->scale + right->scale,
-                                                left->offset + right->offset};
+                                                left->offset + right->offset,
+                                                left->bound_scale + right->bound_scale};
                                 break;
                             case BinaryOperation::Subtract:
                                 result = Affine{left->scale - right->scale,
-                                                left->offset - right->offset};
+                                                left->offset - right->offset,
+                                                left->bound_scale - right->bound_scale};
                                 break;
                             case BinaryOperation::Multiply:
-                                if (left->scale == 0 || right->scale == 0) {
+                                if (left->bound_scale == 0 && right->bound_scale == 0 &&
+                                    (left->scale == 0 || right->scale == 0)) {
                                     const auto& term = left->scale == 0 ? *right : *left;
                                     const auto factor = left->scale == 0
                                         ? left->offset : right->offset;
@@ -24539,7 +24577,8 @@ bool reduce_affine_address_inductions(
                                 }
                                 break;
                             case BinaryOperation::ShiftLeft:
-                                if (right->scale == 0 && right->offset >= 0 && right->offset < 15) {
+                                if (left->bound_scale == 0 && right->bound_scale == 0 &&
+                                    right->scale == 0 && right->offset >= 0 && right->offset < 15) {
                                     const auto factor = std::int64_t{1} << right->offset;
                                     result = Affine{left->scale * factor, left->offset * factor};
                                 }
@@ -24553,14 +24592,19 @@ bool reduce_affine_address_inductions(
                             !(use_body_bounds && exact_affine(*result, value.type))) result.reset();
                     }
                     if (result && (result->scale <= -limit || result->scale >= limit ||
-                                   result->offset <= -limit || result->offset >= limit)) {
+                                   result->offset <= -limit || result->offset >= limit ||
+                                   result->bound_scale < -1 || result->bound_scale > 1)) {
                         result.reset();
                     }
                     known[id.value] = result;
                     return result;
                 };
                 auto result = derive(candidate);
-                if (result && result->scale == 0) result.reset();
+                if (result && (result->scale == 0 ||
+                    (result->bound_scale != 0 &&
+                     (!use_body_bounds || result->bound_scale != 1 ||
+                      result->scale != -1 || result->offset < -step_elements ||
+                      result->offset >= 0)))) result.reset();
                 return result;
             };
 
@@ -24689,12 +24733,14 @@ bool reduce_affine_address_inductions(
                         [&](const Group& candidate) {
                             return candidate.base == *base &&
                                    candidate.element_size == element_size &&
-                                   candidate.scale == affine->scale;
+                                   candidate.scale == affine->scale &&
+                                   candidate.reflected == (affine->bound_scale != 0);
                         });
                     if (group == groups.end()) {
                         groups.push_back({*base, base_value.type,
                                           address_index_type, element_size,
-                                          affine->scale, {}, 0, false, {}, *base});
+                                          affine->scale, {}, 0, false, {}, *base,
+                                          affine->bound_scale != 0});
                         group = std::prev(groups.end());
                     }
                     group->accesses.push_back(
@@ -24818,6 +24864,14 @@ bool reduce_affine_address_inductions(
                     high = high ? std::max(*high, access.element_offset) : access.element_offset;
                 }
                 if (!low) return true;
+                if (group.reflected) {
+                    // The top lane witnesses the one-past start. The other
+                    // lanes stay in [0, length) and the last update is valid.
+                    return *high != -1 ||
+                        std::ranges::any_of(group.accesses, [&](const Access& access) {
+                            return access.block == loop.header;
+                        });
+                }
                 group.anchor = delta < 0 ? *high + 1 : *low - (delta - 1);
                 if (std::any_of(group.accesses.begin(), group.accesses.end(), [&](const Access& access) {
                         return static_cast<std::uint64_t>(std::abs(access.element_offset - group.anchor)) >
@@ -24954,7 +25008,35 @@ bool reduce_affine_address_inductions(
                     const auto& group = groups[index];
                     const auto bytes = group.element_size * static_cast<std::uint64_t>(std::abs(group.scale));
                     std::unordered_set<std::uint32_t> addresses;
-                    for (const auto& access : group.accesses) addresses.insert(access.address.value);
+                    for (const auto& access : group.accesses) {
+                        if (!shared || !group.reflected) {
+                            addresses.insert(access.address.value);
+                            continue;
+                        }
+                        // Address splitting can share an index with a
+                        // trailing constant, but cannot share n - (i + c)
+                        // with n - i. Count the index expressions that
+                        // would still need separate addresses.
+                        const auto& address = function.values[access.address.value];
+                        auto index = address.operands[1];
+                        const auto& value = function.values[index.value];
+                        if (value.kind == ValueKind::Binary &&
+                            value.operands.size() == 2 &&
+                            type_bits(hir_module, value.type) == hir_module.address_bits) {
+                            const auto left = value.operands[0];
+                            const auto right = value.operands[1];
+                            if ((value.binary == BinaryOperation::Add ||
+                                 value.binary == BinaryOperation::Subtract) &&
+                                folded_integer_constant(function, hir_module, right)) {
+                                index = left;
+                            } else if (value.binary == BinaryOperation::Add &&
+                                       folded_integer_constant(function, hir_module, left)) {
+                                index = right;
+                            }
+                        }
+                        addresses.insert(index.value);
+                    }
+                    const auto address_count = shared && !group.reflected ? 1U : addresses.size();
                     const bool new_shape = edge_entry || group.header_access || !original ||
                                            group.scale < 0 || group.anchor != 0;
                     const auto addressing = target.cost_model.indexed_address;
@@ -24974,9 +25056,9 @@ bool reduce_affine_address_inductions(
                             cost = std::max(cost, addressing(subtarget, bytes,
                                 static_cast<unsigned>(storage_size(hir_module, type, target))));
                         }
-                        saving += static_cast<std::int64_t>((shared ? 1U : addresses.size()) * cost * risc_weight);
+                        saving += static_cast<std::int64_t>(address_count * cost * risc_weight);
                     } else {
-                        saving += static_cast<std::int64_t>((shared ? 1U : addresses.size()) * risc_weight);
+                        saving += static_cast<std::int64_t>(address_count * risc_weight);
                         if (bytes > 1 && std::has_single_bit(bytes) &&
                             (!shared || scales.insert(bytes).second)) saving += risc_weight;
                     }
@@ -24991,7 +25073,8 @@ bool reduce_affine_address_inductions(
                     if (group.start_address) continue;
                     const bool guard = !group.header_access && !guaranteed_entry &&
                         !base_on_empty_walk(group);
-                    setup += 100U * (endpoint_cost(group, initial_id) + (guard ? select : 0U));
+                    setup += 100U * ((group.reflected ? 1U : endpoint_cost(group, initial_id)) +
+                                      (guard ? select : 0U));
                     guarded = guarded || guard;
                 }
                 if (!extended) return true;
@@ -25003,7 +25086,9 @@ bool reduce_affine_address_inductions(
                                 [&](const Access& access) { return dominators.dominates(access.block, latch); })) {
                             continue;
                         }
-                        setup += 100U * (endpoint_cost(group, *bound) + (guarded ? select : 0U));
+                        if (!group.reflected || !reverse_ends_at_base) {
+                            setup += 100U * (endpoint_cost(group, *bound) + (guarded ? select : 0U));
+                        }
                         break;
                     }
                 }
@@ -25165,7 +25250,20 @@ bool reduce_affine_address_inductions(
             const auto endpoint = [&](const Group& group, ValueId index, bool guard) {
                 if (guaranteed_entry || base_on_empty_walk(group)) guard = false;
                 ValueId offset;
-                if (const auto source = folded_integer_constant(function, hir_module, index)) {
+                if (group.reflected) {
+                    if (index != initial_id && reverse_ends_at_base) return group.preheader_base;
+                    offset = view(*reverse_length);
+                    if (index != initial_id) {
+                        const auto rounded = view(index);
+                        ManagedValue difference;
+                        difference.location = index_location;
+                        difference.type = address_index_type;
+                        difference.kind = ValueKind::Binary;
+                        difference.binary = BinaryOperation::Subtract;
+                        difference.operands = {offset, rounded};
+                        offset = preappend(std::move(difference));
+                    }
+                } else if (const auto source = folded_integer_constant(function, hir_module, index)) {
                     auto bits = source->low;
                     if (signed_type(hir_module, function.values[index.value].type)) {
                         bits = static_cast<std::uint64_t>(*signed_constant(index));
@@ -25314,7 +25412,8 @@ bool reduce_affine_address_inductions(
                             continue;
                         }
                         const auto affine = affine_offset(address.operands[1], in_loop);
-                        if (!affine || affine->scale != group.scale) continue;
+                        if (!affine || affine->scale != group.scale ||
+                            (affine->bound_scale != 0) != group.reflected) continue;
                         const auto offset = affine->offset - group.anchor;
                         if (offset == 0) {
                             address.kind = ValueKind::Cast;
@@ -25338,7 +25437,11 @@ bool reduce_affine_address_inductions(
                                                               constant->second};
                     }
                 };
-                for (const auto block : loop.blocks) rewrite_addresses(block, true);
+                for (const auto block : loop.blocks) {
+                    if (!group.reflected || block != loop.header.value) {
+                        rewrite_addresses(block, true);
+                    }
+                }
                 const bool exact_start = !extended || group.start_address ||
                     group.header_access || guaranteed_entry || base_on_empty_walk(group);
                 // An entry guard can substitute the base for the address
@@ -25382,7 +25485,11 @@ bool reduce_affine_address_inductions(
                                                latch, groups, selected, base_endpoint);
             if (!bound || read_elsewhere(index_phi_id, {condition_id, update_id}) ||
                 read_elsewhere(update_id, {index_phi_id})) continue;
-            const auto [pointer_id, group] = every_pass.front();
+            const auto base_exit = std::ranges::find_if(every_pass, [&](const auto& candidate) {
+                return candidate.second->reflected == reverse_ends_at_base;
+            });
+            const auto [pointer_id, group] = base_exit != every_pass.end()
+                ? *base_exit : every_pass.front();
             const auto comparison = function.values[condition_id.value].binary;
             // Keep the integer test when the iteration count can branch
             // directly on zero and the stream advances its address anyway.
