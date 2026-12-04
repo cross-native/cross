@@ -61,9 +61,11 @@ endfunction()
 
 set(r "[0-9]+")
 compile(O3 -O3)
-compile(O2 -O2)
-compile(single -O2 -fvector-interleave=1)
-compile(nopeel -O2 -fvector-interleave=1 -fno-peel-loops)
+# Exercise two-way writeback and its single-pass tail as well as the
+# wider O3 group below.
+compile(O2 -O2 -funroll-factor=2)
+compile(single -O2 -fvector-interleave=1 -funroll-factor=2)
+compile(nopeel -O2 -fvector-interleave=1 -funroll-factor=2 -fno-peel-loops)
 compile(O0 -O0)
 compile(scalar -O3 -fno-tree-loop-vectorize -fno-tree-early-exit-vectorize)
 compile(noslp -O3 -fno-tree-slp-vectorize)

@@ -18,8 +18,9 @@ foreach(required CC AS SOURCE OUTPUT)
 endforeach()
 file(MAKE_DIRECTORY "${OUTPUT}")
 
+# Hold the two-way rotating recurrence fixed when comparing machine passes.
 function(compile name)
-    execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 ${ARGN} -S "${SOURCE}"
+    execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 -funroll-factor=2 ${ARGN} -S "${SOURCE}"
                             -o "${OUTPUT}/${name}.s"
                     RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
     if(NOT status EQUAL 0)

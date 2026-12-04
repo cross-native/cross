@@ -34,10 +34,9 @@ global u32 bump(in u32 value) {
 global i64 product(in i64 a, in i64 b) { return a * b; }
 global i32 pick(in i32 c, in i32 a, in i32 b) { return c != 0 ? a : b; }
 global u32 spin(in u32 x, in u32 n) { return $::rotr(x, n); }
-global u32 total(in const u32 *p, in u32 n) {
-    u32 sum = 0u32;
-    for (u32 i = 0u32; i < n; i = i + 1u32) { sum = sum + p[i] * 3u32; }
-    return sum;
+global u32 guarded(in const u32 *p, in u32 key) {
+    if (key != 0u32) return p[0] + key;
+    return p[1] - key;
 }
 ]=])
 file(WRITE "${OUTPUT}/single.x" [=[

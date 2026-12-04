@@ -53,7 +53,8 @@ endif()
 
 # Each safe neighbor uses a displacement from the very same index, including
 # in the unrolled loop. A possibly wrapping sum stays in the narrow domain.
-foreach(flags "" "-fno-unroll-loops")
+# The unrolled displacement checks below refer to a two-iteration group.
+foreach(flags "-funroll-factor=2" "-fno-unroll-loops")
     compile(x86_64-induction -target x86_64-unknown-linux-gnu -mabi=sysv_abi ${flags})
     foreach(function pair_sum pair_differences stride_pairs unmasked_stride_pairs)
         body(${function} text)
