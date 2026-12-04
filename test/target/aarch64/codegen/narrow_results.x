@@ -90,6 +90,18 @@ typedef u64 words2 [[vector_size(16)]];
     return ((u32)(i32)(i8)a[1] < 90u32) && ((u64)(i64)(i32)a[3] <= 91u64);
 }
 
+[[noinline, link_name("select_residue")]] global u32 select_residue(in u32 x, in bool flip) {
+    return (u16)(flip ? 65536u32 - x : x);
+}
+[[noinline, link_name("offset_residue")]] global u32 offset_residue(in u32 x, in bool flip) {
+    return (u16)(flip ? 65537u32 - x : x);
+}
+[[noinline, link_name("wide_residue")]] global u32 wide_residue(in u32 x, in bool flip, in u16 *low) {
+    const u32 v = flip ? 65536u32 - x : x;
+    *low = (u16)v;
+    return v;
+}
+
 global u32 test_main() {
     source_word = 0xf1288037u32;
     if (residue(257u16) != 56u32 || residue(65535u16) != 61736u32) return 1;
@@ -137,5 +149,10 @@ global u32 test_main() {
     lanes[1] = 0xffu32;
     lanes[3] = 0u32;
     if (bounded_pair(lanes)) return 20;
+    const u32 input = source_word;
+    if (select_residue(input, 1 != 0) != 0x7fc9u16 || select_residue(input, 0 != 0) != 0x8037u16) return 21;
+    if (offset_residue(input, 1 != 0) != 0x7fcau16 || offset_residue(input, 0 != 0) != 0x8037u16) return 22;
+    if (wide_residue(input, 1 != 0, &half) != 0x0ed87fc9u32 || half != 0x7fc9u16) return 23;
+    if (wide_residue(input, 0 != 0, &half) != input || half != 0x8037u16) return 24;
     return 0;
 }

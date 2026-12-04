@@ -413,9 +413,19 @@ bool discard_unused_extensions(machine::Function& function, bool& narrowed_extra
         }
     };
     std::vector<unsigned> demand(function.virtual_registers.size());
+    // Meet across every definition, including edge copies after PHIs.
+    constexpr unsigned unseen = 65;
+    std::vector<unsigned> low_zeros(demand.size(), unseen);
     bool any = false;
-    for (const auto& block : function.blocks) for (const auto& i : block.instructions)
-        any |= width(decode_opcode(i.opcode)) != 0 || i.opcode == Opcode::VectorExtract;
+    for (const auto& block : function.blocks) for (const auto& i : block.instructions) {
+        unsigned zeros = 0;
+        if (i.opcode == Opcode::MovImmediate)
+            zeros = static_cast<unsigned>(std::countr_zero(std::get<machine::ImmediateOperand>(i.operands[0]).value));
+        for (auto r : i.defs) {
+            if (virtual_register(r)) low_zeros[r.id] = std::min(low_zeros[r.id], zeros);
+        }
+        any |= width(decode_opcode(i.opcode)) != 0 || i.opcode == Opcode::VectorExtract || zeros != 0;
+    }
     if (!any) return false;
 
     bool changed;
@@ -440,6 +450,7 @@ bool discard_unused_extensions(machine::Function& function, bool& narrowed_extra
                 else if (plain_copy(i) || op == Opcode::Phi) bits = result;
                 else switch (op) {
                 case Opcode::AddImmediate: case Opcode::SubImmediate: case Opcode::Mul:
+                case Opcode::Csel: case Opcode::Csneg: case Opcode::Csinv: case Opcode::Csinc:
                 case Opcode::Madd: case Opcode::Msub: case Opcode::Neg:
                 case Opcode::OrrImmediate: case Opcode::EorImmediate:
                     bits = result; break;
@@ -487,6 +498,15 @@ bool discard_unused_extensions(machine::Function& function, bool& narrowed_extra
                 lane_bits = needed;
                 narrowed_extract = true;
             }
+        }
+        // When the minuend is zero modulo every observed bit, SUB is NEG.
+        // CSNEG can then use the original operand directly.
+        if (i.opcode == Opcode::Sub && bits && i.operands.size() == 2 && i.uses.size() == 2 &&
+            virtual_register(i.uses[0]) && low_zeros[i.uses[0].id] != unseen && low_zeros[i.uses[0].id] >= bits) {
+            i.opcode = machine_opcode(Opcode::Neg);
+            i.operands.erase(i.operands.begin());
+            i.uses.erase(i.uses.begin());
+            removed = true;
         }
         const auto field = width(decode_opcode(i.opcode));
         if (!field || bits > field) continue;
