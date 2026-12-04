@@ -564,6 +564,27 @@ private:
             line("adr " + def(64) + ", " +
                  branch_target(instruction.operands[0]));
             return;
+        case Opcode::JumpTableAnchor: {
+            const auto& table = std::get<machine::SymbolOperand>(instruction.operands[0]);
+            const auto& layout = compact_tables_[*table.jump_table];
+            auto anchor = layout.anchor ? block_label(*layout.anchor) : symbol(table) + ".base";
+            if (!layout.anchor) out_ << anchor << ":\n";
+            line("adr " + def(64) + ", " + anchor);
+            return;
+        }
+        case Opcode::JumpTableLoad: {
+            const auto& table = std::get<machine::SymbolOperand>(instruction.operands[3]);
+            const auto& layout = compact_tables_[*table.jump_table];
+            const auto* mnemonic = layout.load == Opcode::LoadU8 ? "ldrb" :
+                layout.load == Opcode::LoadU16 ? "ldrh" : "ldrsw";
+            const auto index = register_at(instruction, 1);
+            const auto shift = std::countr_zero(layout.bytes);
+            const auto modifier = index.mode.bits <= 32 ? ", uxtw" : shift ? ", lsl" : "";
+            line(std::string(mnemonic) + " " + def(layout.bytes == 4 ? 64 : 32) + ", [" +
+                 operand(0, 64) + ", " + operand(1, index.mode.bits <= 32 ? 32 : 64) + modifier +
+                 (shift ? " #" + std::to_string(shift) : "") + "]");
+            return;
+        }
         case Opcode::Adds: three("adds"); return;
         case Opcode::Subs: three("subs"); return;
         case Opcode::AddsImmediate: with_immediate("adds", false); return;
@@ -1192,6 +1213,7 @@ private:
         emitted_instructions_ = 0;
         function_ = &function;
         literals_.clear();
+        compact_tables_ = compact_jump_table_layout(function, subtarget_, options_);
         patch_cells_.clear();
         vla_starts_.clear();
         const auto& entity = hir_.function(function.source);
@@ -1464,8 +1486,8 @@ private:
 
     // The function's literal pool and jump tables follow it in its
     // read-only section: the literals widest first, each aligned to its
-    // size. A jump table entry is its block's offset from the table, which
-    // needs no absolute relocation.
+    // size. Relative entries use byte offsets from the table or, in a
+    // compact table, instruction offsets from a label in the code.
     void emit_jump_tables(const machine::Function& function) {
         if (function.jump_tables.empty() && literals_.empty()) return;
         const auto& entity = hir_.function(function.source);
@@ -1485,9 +1507,17 @@ private:
         for (std::size_t index = 0; index < function.jump_tables.size(); ++index) {
             const auto label = jump_table_label(hir_, function, index);
             const bool absolute = options_.code_model == CodeModel::Large;
-            out_ << (absolute ? ".p2align 3\n" : ".p2align 2\n") << label << ":\n";
+            const auto& compact = compact_tables_[index];
+            const bool scaled = compact.bytes != 0;
+            const auto bytes = absolute ? 8U : scaled ? compact.bytes : 4U;
+            if (bytes > 1) out_ << ".p2align " << std::countr_zero(bytes) << '\n';
+            out_ << label << ":\n";
+            const auto base = compact.anchor ? block_label(*compact.anchor) : label + ".base";
             for (const auto entry : function.jump_tables[index].entries) {
                 if (absolute) out_ << "\t.xword " << block_label(entry) << '\n';
+                else if (scaled)
+                    out_ << (bytes == 1 ? "\t.byte (" : bytes == 2 ? "\t.hword (" : "\t.word (")
+                         << block_label(entry) << '-' << base << ")/4\n";
                 else out_ << "\t.word " << block_label(entry) << '-' << label << '\n';
             }
         }
@@ -1540,6 +1570,7 @@ private:
         unsigned bytes{};
     };
     std::vector<Literal> literals_; // Indexed by the label's suffix.
+    std::vector<CompactJumpTable> compact_tables_;
 };
 
 } // namespace

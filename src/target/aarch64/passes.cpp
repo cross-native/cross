@@ -1085,6 +1085,7 @@ bool hoist_constants(machine::Function& function, std::pair<unsigned, unsigned> 
         case Opcode::MovImmediate:
         case Opcode::FmovImmediate:
         case Opcode::PageAddress:
+        case Opcode::JumpTableAnchor:
         case Opcode::Adrp:
         case Opcode::AdrpGot:
         case Opcode::Adr: return true;

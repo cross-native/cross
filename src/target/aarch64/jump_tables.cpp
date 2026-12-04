@@ -4,11 +4,13 @@
 
 #include "backend/native/jump_tables.hpp"
 #include "common/options.hpp"
+#include "target/aarch64/final_words.hpp"
 #include "target/aarch64/instructions.hpp"
 #include "target/aarch64/machine.hpp"
 #include "target/subtarget.hpp"
 
 #include <algorithm>
+#include <array>
 #include <initializer_list>
 #include <optional>
 #include <unordered_map>
@@ -18,6 +20,28 @@ namespace cross::aarch64 {
 namespace {
 
 using machine::Register;
+
+struct CompactTableForm {
+    unsigned bytes;
+    std::uint64_t reach;
+    Instruction instruction;
+    Opcode load;
+};
+
+// Entries count four-byte instructions from the first destination in layout.
+// The word form instead uses a signed displacement from the dispatch.
+constexpr unsigned displacement_shift = 2;
+constexpr std::array compact_forms{
+    CompactTableForm{1, 255U << displacement_shift, Instruction::Ldrb, Opcode::LoadU8},
+    CompactTableForm{2, 65535U << displacement_shift, Instruction::Ldrh, Opcode::LoadU16},
+};
+
+bool use_compact_tables(const Subtarget& subtarget, const CompilerOptions& options) {
+    return (options.optimize_for == OptimizationGoal::Size ||
+            options.optimize_for == OptimizationGoal::MinimumSize) &&
+           options.code_model != CodeModel::Large && !options.reorder_blocks_and_partition &&
+           subtarget.object_format() == ObjectFormat::Elf;
+}
 
 constexpr std::uint64_t low_mask(unsigned bits) {
     return bits >= 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << bits) - 1U;
@@ -38,7 +62,7 @@ Register new_register(machine::Function& function, unsigned bits) {
 // b.eq. The dispatch is cmp and b.hi; the mov that zero-extends a 32-bit
 // index; adrp and add of the table's address, ldrsw of the entry, which
 // holds its block's offset from the table, and their add; and br.
-native::JumpTableCosts jump_table_costs(const Subtarget& subtarget, CodeModel model) {
+native::JumpTableCosts jump_table_costs(const Subtarget& subtarget, CodeModel model, bool compact) {
     const auto cost = [&](std::initializer_list<Instruction> instructions) {
         native::SequenceCost result;
         for (const auto instruction : instructions) {
@@ -62,6 +86,19 @@ native::JumpTableCosts jump_table_costs(const Subtarget& subtarget, CodeModel mo
                                Instruction::Movk, Instruction::Movk, Instruction::Movk, Instruction::Ldr,
                                Instruction::Br});
     costs.entry_bytes = model == CodeModel::Large ? 8 : 4;
+    if (compact) {
+        // Price halfwords before allocation. Final layout can use bytes,
+        // or signed words when the destinations span more than halfwords.
+        const auto& form = compact_forms.back();
+        const auto table_address = model == CodeModel::Tiny
+            ? cost({Instruction::Adr}) : cost({Instruction::Adrp, Instruction::Add});
+        costs.dispatch = cost({Instruction::Cmp, Instruction::BHi, Instruction::Adr,
+                               form.instruction, Instruction::Add, Instruction::Br});
+        costs.dispatch.bytes += table_address.bytes;
+        costs.dispatch.cycles += table_address.cycles;
+        costs.entry_bytes = form.bytes;
+        costs.duplicated_copy_bytes = cost({Instruction::Mov}).bytes;
+    }
     return costs;
 }
 
@@ -72,6 +109,40 @@ struct Definition {
     std::vector<std::uint64_t> immediates;
     unsigned operand_bits{};
 };
+
+// A join can copy the original selector on several incoming edges while
+// each of the other edges computes a different value. If the dispatch
+// changes the allocation of the selector or its copy, the shared value
+// may need a move and a branch on each of those incoming edges. Allow for
+// that expansion when choosing a table under the minimum-size goal.
+std::unordered_map<std::uint32_t, unsigned> repeated_phi_inputs(const machine::Function& function) {
+    std::unordered_map<std::uint32_t, std::uint32_t> copies;
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block.instructions) {
+            if (instruction.kind == machine::InstructionKind::Copy && instruction.defs.size() == 1 &&
+                instruction.uses.size() == 1 && instruction.defs[0].kind == machine::RegisterKind::Virtual &&
+                instruction.uses[0].kind == machine::RegisterKind::Virtual) {
+                copies.emplace(instruction.defs[0].id, instruction.uses[0].id);
+            }
+        }
+    }
+    std::unordered_map<std::uint32_t, unsigned> result;
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block.instructions) {
+            if (instruction.opcode != Opcode::Phi) continue;
+            std::unordered_map<std::uint32_t, unsigned> inputs;
+            for (const auto use : instruction.uses) {
+                if (use.kind != machine::RegisterKind::Virtual) continue;
+                const auto source = copies.find(use.id);
+                ++inputs[source == copies.end() ? use.id : source->second];
+            }
+            for (const auto& [id, count] : inputs) {
+                if (count > 1 && inputs.size() > 1) result[id] = std::max(result[id], count);
+            }
+        }
+    }
+    return result;
+}
 
 machine::Instruction make(Opcode opcode, const machine::Instruction& near,
                           std::vector<machine::Operand> operands,
@@ -94,18 +165,18 @@ machine::Operand immediate(std::uint64_t value) {
 // A table dispatch becomes, in its block, the subtraction of a nonzero
 // base and the range check, cmp and b.hi to the fallback, and in a block
 // of its own the table's address (adrp and add), the entry's load at the
-// scaled index (ldrsw), the add that makes it the block's address, and br.
-// A 32-bit index that no subtraction writes is first zero-extended, as a
-// w-register write does. A table without a range check dispatches in its
-// block.
+// scaled index, the add that makes it the block's address, and br. A compact
+// dispatch materializes a text anchor and can extend the index in the load.
+// Other dispatches explicitly zero-extend a 32-bit index a subtraction
+// has not already extended. An unchecked table dispatches in its own block.
 void expand(machine::Function& function, const hir::Module& module, std::size_t block_index,
-            std::size_t table_index, CodeModel model) {
+            std::size_t table_index, CodeModel model, bool compact) {
     const auto table = function.jump_tables[table_index];
     const auto dispatch = std::move(function.blocks[block_index].instructions.back());
     function.blocks[block_index].instructions.pop_back();
     const auto root = function.blocks[block_index].id;
     const auto selector = dispatch.uses.front();
-    const auto bits = selector.mode.bits;
+    const auto bits = compact ? std::max<unsigned>(32, selector.mode.bits) : selector.mode.bits;
     std::vector<machine::Instruction> head;
     auto index = selector;
     bool extended = bits == 64;
@@ -184,7 +255,7 @@ void expand(machine::Function& function, const hir::Module& module, std::size_t 
     for (auto& instruction : head) root_block.instructions.push_back(std::move(instruction));
 
     std::vector<machine::Instruction> body;
-    if (!extended) {
+    if (!extended && !compact) {
         const auto wide = new_register(function, 64);
         body.push_back(make(Opcode::Uxtw, dispatch, {machine::RegisterOperand{index}}, {index}, wide));
         index = wide;
@@ -198,17 +269,25 @@ void expand(machine::Function& function, const hir::Module& module, std::size_t 
         model == CodeModel::Tiny ? Opcode::Adr : Opcode::PageAddress;
     body.push_back(make(materialize, dispatch, {symbol}, {}, address));
     const auto entry = new_register(function, 64);
-    auto load = make(absolute ? Opcode::Load64 : Opcode::LoadS32, dispatch,
-                     {machine::RegisterOperand{address}, machine::RegisterOperand{index},
-                      immediate(absolute ? 3 : 2)}, {address, index}, entry);
+    auto load = make(absolute ? Opcode::Load64 : compact ? Opcode::JumpTableLoad : Opcode::LoadS32,
+                     dispatch, {machine::RegisterOperand{address}, machine::RegisterOperand{index},
+                                immediate(absolute ? 3 : 2)}, {address, index}, entry);
+    if (compact) load.operands.push_back(symbol);
     load.may_load = true;
     body.push_back(std::move(load));
     auto target = entry;
     if (!absolute) {
         target = new_register(function, 64);
-        body.push_back(make(Opcode::Add, dispatch,
-                            {machine::RegisterOperand{address}, machine::RegisterOperand{entry}},
-                            {address, entry}, target));
+        auto anchor = address;
+        std::vector<machine::Operand> operands;
+        if (compact) {
+            anchor = new_register(function, 64);
+            body.push_back(make(Opcode::JumpTableAnchor, dispatch, {symbol}, {}, anchor));
+        }
+        operands = {machine::RegisterOperand{anchor}, machine::RegisterOperand{entry}};
+        if (compact) operands.push_back(immediate(displacement_shift));
+        body.push_back(make(compact ? Opcode::AddShifted : Opcode::Add, dispatch,
+                            std::move(operands), {anchor, entry}, target));
     }
     machine::Instruction jump;
     jump.kind = machine::InstructionKind::IndirectBranch;
@@ -227,6 +306,48 @@ void expand(machine::Function& function, const hir::Module& module, std::size_t 
 
 } // namespace
 
+std::vector<CompactJumpTable> compact_jump_table_layout(
+    const machine::Function& function, const Subtarget& subtarget, const CompilerOptions& options) {
+    if (function.jump_tables.empty()) return {};
+    if (!use_compact_tables(subtarget, options)) return std::vector<CompactJumpTable>(function.jump_tables.size());
+    std::vector<const machine::Block*> blocks(function.blocks.size());
+    for (const auto& block : function.blocks) blocks[block.id.value] = &block;
+    std::vector<std::uint64_t> offsets(blocks.size());
+    std::vector<std::optional<std::uint64_t>> dispatches(function.jump_tables.size());
+    // The common prologue precedes every offset, so it cancels out.
+    std::uint64_t offset = 0;
+    for (const auto id : function.layout) {
+        offsets[id.value] = offset;
+        for (const auto& instruction : blocks[id.value]->instructions) {
+            if (instruction.opcode == Opcode::JumpTableAnchor) {
+                const auto& symbol = std::get<machine::SymbolOperand>(instruction.operands.front());
+                dispatches[*symbol.jump_table] = offset;
+            }
+            if (emits_word(instruction)) offset += 1U << displacement_shift;
+        }
+    }
+    std::vector<CompactJumpTable> result(dispatches.size());
+    for (std::size_t index = 0; index < dispatches.size(); ++index) {
+        if (!dispatches[index]) continue;
+        result[index].bytes = 4;
+        const auto& entries = function.jump_tables[index].entries;
+        const auto [first, last] = std::ranges::minmax_element(
+            entries, {}, [&](machine::BlockId block) { return offsets[block.value]; });
+        const auto anchor = offsets[first->value];
+        const auto dispatch = *dispatches[index];
+        constexpr auto adr_reach = std::uint64_t{1} << 20;
+        if (anchor >= dispatch ? anchor - dispatch >= adr_reach : dispatch - anchor > adr_reach)
+            continue;
+        const auto span = offsets[last->value] - anchor;
+        for (const auto& form : compact_forms) {
+            if (span > form.reach) continue;
+            result[index] = {*first, form.load, form.bytes};
+            break;
+        }
+    }
+    return result;
+}
+
 std::string jump_table_label(const hir::Module& module, const machine::Function& function,
                              std::size_t index) {
     return ".Lcross.a64." + hir::label_stem(module.function(function.source)) + ".jump.table." +
@@ -236,6 +357,7 @@ std::string jump_table_label(const hir::Module& module, const machine::Function&
 bool form_jump_tables(machine::Function& function, const hir::Module& module,
                       const Subtarget& subtarget, const CompilerOptions& options) {
     if (!options.jump_tables || module.function(function.source).naked) return false;
+    const auto compact = use_compact_tables(subtarget, options);
     std::unordered_map<std::uint32_t, Definition> definitions;
     for (const auto& block : function.blocks) {
         for (const auto& value : block.instructions) {
@@ -265,6 +387,13 @@ bool form_jump_tables(machine::Function& function, const hir::Module& module,
         return found->second.immediates.front();
     };
     native::JumpTablePolicy policy;
+    const auto comparison_bits = [&](Register selector) {
+        if (selector.mode.bits == 32 || selector.mode.bits == 64)
+            return static_cast<unsigned>(selector.mode.bits);
+        // CBZ and CMP use the W view for a narrower virtual register.
+        // Preserve that view for both the subtraction and the table range.
+        return compact && selector.mode.bits != 0 && selector.mode.bits < 32 ? 32U : 0U;
+    };
     // The flags of a comparison with a constant, cmp, cmn, or cmp of a mov,
     // decide a b.eq or b.ne.
     policy.equality_branch = [&](const machine::Block& block)
@@ -280,11 +409,12 @@ bool form_jump_tables(machine::Function& function, const hir::Module& module,
             const auto* falsity = std::get_if<machine::BlockOperand>(&branch.operands[3]);
             if (!tested || !nonzero || !truth || !falsity ||
                 tested->value.kind != machine::RegisterKind::Virtual ||
-                (tested->value.mode.bits != 32 && tested->value.mode.bits != 64)) {
+                !comparison_bits(tested->value)) {
                 return std::nullopt;
             }
             native::EqualityBranch result;
             result.selector = tested->value;
+            result.comparison_bits = comparison_bits(tested->value);
             result.truth = nonzero->value != 0 ? falsity->target : truth->target;
             result.falsity = nonzero->value != 0 ? truth->target : falsity->target;
             return result;
@@ -313,10 +443,11 @@ bool form_jump_tables(machine::Function& function, const hir::Module& module,
         native::EqualityBranch result;
         result.selector = left->value;
         result.test = {at};
-        const auto bits = result.selector.mode.bits;
-        if (result.selector.kind != machine::RegisterKind::Virtual || (bits != 32 && bits != 64)) {
+        const auto bits = comparison_bits(result.selector);
+        if (result.selector.kind != machine::RegisterKind::Virtual || !bits) {
             return std::nullopt;
         }
+        result.comparison_bits = bits;
         std::uint64_t value{};
         switch (decode_opcode(compare.opcode)) {
         case Opcode::CmpImmediate:
@@ -365,6 +496,10 @@ bool form_jump_tables(machine::Function& function, const hir::Module& module,
                                ? definitions.find(selector.id) : definitions.end();
         if (found == definitions.end()) return std::nullopt;
         const auto& definition = found->second;
+        // A narrow register can have upper bits in its compared W view.
+        // For those registers only use bounds proved by a full W write.
+        if (selector.mode.bits < 32 && definition.opcode != Opcode::Uxtb &&
+            definition.opcode != Opcode::Uxth) return std::nullopt;
         switch (definition.opcode) {
         case Opcode::AndImmediate:
             if (definition.immediates.size() != 1) return std::nullopt;
@@ -387,12 +522,21 @@ bool form_jump_tables(machine::Function& function, const hir::Module& module,
         }
     };
     policy.goal = options.optimize_for;
-    policy.costs = jump_table_costs(subtarget, options.code_model);
+    policy.costs = jump_table_costs(subtarget, options.code_model, compact);
+    const auto forwarding = compact && options.optimize_for == OptimizationGoal::MinimumSize
+        ? repeated_phi_inputs(function) : std::unordered_map<std::uint32_t, unsigned>{};
+    if (!forwarding.empty()) {
+        policy.selector_copy_bytes = [&](Register selector) {
+            const auto found = forwarding.find(selector.id);
+            return found == forwarding.end() ? 0U :
+                found->second * (policy.costs.duplicated_copy_bytes + policy.costs.landing.bytes);
+        };
+    }
     if (!native::form_jump_tables(function, policy)) return false;
     for (std::size_t index = 0; index < function.blocks.size(); ++index) {
         if (function.blocks[index].instructions.empty()) continue;
         if (const auto table = native::jump_table_index(function.blocks[index].instructions.back())) {
-            expand(function, module, index, *table, options.code_model);
+            expand(function, module, index, *table, options.code_model, compact);
         }
     }
     return true;

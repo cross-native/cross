@@ -7549,7 +7549,7 @@ if(BUILD_TESTING)
     # Dense switches through jump tables: at each level, without register
     # allocation, in position-independent code, and for the Linux triple;
     # and the table forms and relocations.
-    foreach(tables_case "O0|-O0|" "O2|-O2|" "Os|-Os|" "O0_forced|-O0|-fjump-tables"
+    foreach(tables_case "O0|-O0|" "O2|-O2|" "Os|-Os|" "Oz|-Oz|" "O0_forced|-O0|-fjump-tables"
                         "pic|-O2|-fpic" "large|-O2|-mcmodel=large")
         string(REPLACE "|" ";" tables_fields "${tables_case}")
         list(GET tables_fields 0 tables_name)

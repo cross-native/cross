@@ -127,6 +127,11 @@ private:
         return known != 0;
     }
 
+    unsigned fallback_copy_bytes(BlockId id) const {
+        return policy_.costs.duplicated_copy_bytes *
+            static_cast<unsigned>(std::ranges::count_if(function_.blocks[id.value].instructions, policy_.is_phi));
+    }
+
     bool emits_nothing(const machine::Instruction& instruction) const {
         return policy_.emits_nothing && policy_.emits_nothing(instruction);
     }
@@ -153,8 +158,7 @@ private:
         const auto& block = function_.blocks[index];
         if (block.instructions.empty()) return std::nullopt;
         auto test = policy_.equality_branch(block);
-        if (!test || test->truth == test->falsity || test->selector.mode.bits == 0 ||
-            test->selector.mode.bits > 64 ||
+        if (!test || test->truth == test->falsity || test->bits() == 0 || test->bits() > 64 ||
             test->truth.value >= function_.blocks.size() ||
             test->falsity.value >= function_.blocks.size() ||
             std::any_of(test->test.begin(), test->test.end(), [&](std::size_t at) {
@@ -214,7 +218,7 @@ private:
         const auto previous = test_of(predecessor);
         const auto own = test_of(index);
         return previous && own && previous->falsity == block.id &&
-               previous->selector == own->selector &&
+               previous->selector == own->selector && previous->bits() == own->bits() &&
                removable(block, block.predecessors.front(), *own);
     }
 
@@ -230,6 +234,7 @@ private:
             if (consumed_.contains(next) || visited.contains(next)) break;
             auto following = test_of(next);
             if (!following || following->selector != ladder.tests.front().selector ||
+                following->bits() != ladder.tests.front().bits() ||
                 !removable(function_.blocks[next],
                            function_.blocks[ladder.blocks.back()].id, *following)) {
                 break;
@@ -310,7 +315,7 @@ private:
     // table that a mask or an undefined default bounds needs no range
     // check, and holds the fallback in an entry past the cases.
     std::optional<Plan> costed_plan(const Ladder& ladder) const {
-        const auto bits = ladder.tests.front().selector.mode.bits;
+        const auto bits = ladder.tests.front().bits();
         const std::uint64_t mask = bits >= 64 ? ~std::uint64_t{0}
                                               : (std::uint64_t{1} << bits) - 1U;
         const auto extend = [&](std::uint64_t value) {
@@ -330,6 +335,8 @@ private:
         };
         std::optional<Choice> best;
         const auto count = ladder.tests.size();
+        const auto selector_copies = policy_.selector_copy_bytes
+            ? policy_.selector_copy_bytes(ladder.tests.front().selector) : 0U;
         for (std::size_t first = 0; first + 1 < count; ++first) {
             // No later run has more cases. Even a dense table with free
             // landings, a zero base and no range check must beat the best.
@@ -380,10 +387,12 @@ private:
                     const bool bounded =
                         !unreachable(fallback) && !(base == 0 && bound && *bound <= span);
                     const auto entries = span + (bounded ? 0U : 1U);
-                    const auto table_landings =
-                        landings + (entries > seen.size() && has_phi(fallback) ? 1U : 0U);
+                    const bool fallback_landing = entries > seen.size() && has_phi(fallback);
+                    const auto table_landings = landings + (fallback_landing ? 1U : 0U);
+                    const auto copies = bounded && fallback_landing && policy_.costs.duplicated_copy_bytes
+                        ? fallback_copy_bytes(fallback) : 0U;
                     const auto saving = cost_saving(seen.size(), entries, base != 0, bounded,
-                                                    table_landings);
+                                                    table_landings, copies + selector_copies);
                     if (saving && (!best || *saving > best->saving ||
                                    (*saving == best->saving && seen.size() > best->cases))) {
                         best = Choice{first, last, base, span, seen.size(), bounded, *saving};
@@ -410,7 +419,7 @@ private:
     // What a table saves over the tests it replaces in the goal's measure,
     // or none when it does not pay.
     std::optional<double> cost_saving(std::size_t cases, std::uint64_t entries, bool rebase,
-                                      bool bounded, unsigned landings) const {
+                                      bool bounded, unsigned landings, unsigned copy_bytes = 0) const {
         const auto& costs = policy_.costs;
         const auto tests = static_cast<double>(cases);
         double table = 0;
@@ -421,7 +430,7 @@ private:
                     (bounded ? 0.0 : costs.range_check.bytes) +
                     (rebase ? costs.rebase.bytes : 0.0) +
                     static_cast<double>(entries) * costs.entry_bytes +
-                    static_cast<double>(landings) * costs.landing.bytes;
+                    static_cast<double>(landings) * costs.landing.bytes + copy_bytes;
             ladder = tests * costs.step.bytes;
         } else {
             if (entries > speed_growth * cases) return std::nullopt;

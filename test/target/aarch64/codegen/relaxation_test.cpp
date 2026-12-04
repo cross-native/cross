@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/aarch64/emission.hpp"
 #include "target/aarch64/final_words.hpp"
+#include "target/aarch64/jump_tables.hpp"
 #include "target/aarch64/machine.hpp"
 #include "target/aarch64/relaxation.hpp"
 #include "target/aarch64/target.hpp"
@@ -48,6 +49,34 @@ void pad(machine::Block& block, std::size_t words, bool short_constant = false) 
     machine::Instruction nop;
     nop.opcode = Opcode::Nop;
     block.instructions.insert(block.instructions.end(), words % width, nop);
+}
+
+bool compact_table_widths(const Subtarget& subtarget, CompilerOptions options) {
+    options.optimize_for = OptimizationGoal::Size;
+    machine::Function function;
+    function.blocks.resize(3);
+    function.layout = {{0}, {1}, {2}};
+    for (unsigned id = 0; id < function.blocks.size(); ++id) function.blocks[id].id = {id};
+    machine::SymbolOperand label;
+    label.jump_table = 0;
+    machine::Instruction dispatch;
+    dispatch.opcode = Opcode::JumpTableAnchor;
+    dispatch.operands = {label};
+    function.blocks[0].instructions.push_back(std::move(dispatch));
+    machine::JumpTable table;
+    // The first entry can point to a later block than the encoding's anchor.
+    table.entries = {{2}, {1}};
+    function.jump_tables.push_back(std::move(table));
+    machine::Instruction nop;
+    nop.opcode = Opcode::Nop;
+    const auto check = [&](unsigned words, unsigned bytes, Opcode load) {
+        function.blocks[1].instructions.resize(words, nop);
+        const auto layout = compact_jump_table_layout(function, subtarget, options);
+        return layout.size() == 1 && layout[0].bytes == bytes && layout[0].load == load &&
+               layout[0].anchor == (bytes == 4 ? std::nullopt : std::optional{machine::BlockId{1}});
+    };
+    return check(255, 1, Opcode::LoadU8) && check(256, 2, Opcode::LoadU16) &&
+           check(65535, 2, Opcode::LoadU16) && check(65536, 4, Opcode::LoadS32);
 }
 
 machine::Function fixture(unsigned kind, unsigned shape, std::size_t count) {
@@ -153,6 +182,7 @@ int main(int argc, char** argv) {
     options.abi = "x";
     const auto subtarget = resolve_subtarget(aarch64_target(), options, diagnostics);
     if (!subtarget) return 1;
+    if (!compact_table_widths(*subtarget, options)) return 5;
     hir::Module hir;
     hir::Function entity;
     entity.id = {0};

@@ -25,6 +25,13 @@ struct EqualityBranch {
     // The block's instructions before its terminator, by index, that only
     // compute the test, such as a flag-setting compare or the constant.
     std::vector<std::size_t> test;
+    // The comparison can read a wider view than the selector's virtual
+    // register mode.
+    unsigned comparison_bits{};
+
+    [[nodiscard]] unsigned bits() const {
+        return comparison_bits ? comparison_bits : selector.mode.bits;
+    }
 };
 
 // What a sequence of instructions costs on the subtarget: its cycles, by the
@@ -49,6 +56,9 @@ struct JumpTableCosts {
     // edge into a destination that merges them.
     SequenceCost landing;
     unsigned entry_bytes{};
+    // The additional copy of a fallback PHI input when both a table entry
+    // and the range check can reach the fallback.
+    unsigned duplicated_copy_bytes{};
 };
 
 struct JumpTablePolicy {
@@ -62,6 +72,9 @@ struct JumpTablePolicy {
     std::function<std::optional<std::uint64_t>(const machine::Block&,
                                                machine::Register)>
         selector_maximum;
+    // A size allowance for copies that keeping the selector live through
+    // the dispatch can introduce on the case paths.
+    std::function<unsigned(machine::Register)> selector_copy_bytes;
     OptimizationGoal goal{OptimizationGoal::Speed};
     JumpTableCosts costs;
     // A target that keeps a benchmarked rule instead of comparing costs

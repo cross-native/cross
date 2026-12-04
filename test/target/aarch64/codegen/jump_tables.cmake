@@ -5,8 +5,8 @@
 # table: cmp and b.hi (or b.ls when the layout falls into the fallback)
 # check the range, adrp and add address the table, and
 # the entry that ldrsw loads, its block's offset from the table, gives the
-# address that br takes. -fno-jump-tables keeps the compare-and-branch
-# ladder, and under -fpic the table's data needs no absolute relocation.
+# address that br takes. At size goals, byte entries count instructions
+# from a code label materialized by adr. -fno-jump-tables keeps the ladder.
 
 cmake_minimum_required(VERSION 3.20)
 
@@ -30,6 +30,7 @@ endfunction()
 # NAME|LEVEL|FUNCTION|CASES|OPTIONS
 foreach(case "o2|O2|state_step|8|" "o3|O3|opcode|15|" "os|Os|opcode|15|"
              "oz|Oz|state_step|8|" "pic|O2|opcode|15|-fpic"
+             "pic_size|Oz|state_step|8|-fpic"
              "linux|O2|state_step|8|-target aarch64-unknown-linux-gnu")
     string(REPLACE "|" ";" fields "${case}")
     list(GET fields 0 name)
@@ -46,16 +47,27 @@ foreach(case "o2|O2|state_step|8|" "o3|O3|opcode|15|" "os|Os|opcode|15|"
     string(SUBSTRING "${assembly}" ${start} -1 body)
     string(FIND "${body}" "\n.size ${function}," end)
     string(SUBSTRING "${body}" 0 ${end} body)
-    foreach(pattern "\tcmp w[0-9]+, #${last}\n\tb\\.(hi|ls) "
-                    "\tadrp (x[0-9]+), (\\.Lcross\\.a64\\.[0-9_]+\\.jump\\.table\\.0)\n"
-                    "\tldrsw x[0-9]+, \\[x[0-9]+, x[0-9]+, lsl #2\\]\n"
-                    "\tbr x[0-9]+\n")
+    set(patterns "\tcmp w[0-9]+, #${last}\n\tb\\.(hi|ls) "
+                 "\tadrp x[0-9]+, \\.Lcross\\.a64\\.[0-9_]+\\.jump\\.table\\.0\n"
+                 "\tbr x[0-9]+\n")
+    set(compact FALSE)
+    if(level MATCHES "^O[sz]$")
+        set(compact TRUE)
+        list(APPEND patterns "\tadr x[0-9]+, \\.Lcross\\.a64\\.[0-9_]+\\.bb\\.[0-9]+\n"
+             "\tldrb w[0-9]+, \\[x[0-9]+, (w[0-9]+, uxtw|x[0-9]+)\\]\n"
+             "\tadd x[0-9]+, x[0-9]+, x[0-9]+, lsl #2\n")
+        set(entries "jump\\.table\\.0:\n\t\\.byte \\(\\.Lcross\\.a64\\.[0-9_]+\\.bb\\.[0-9]+-\\.Lcross\\.a64\\.[0-9_]+\\.bb\\.[0-9]+\\)/4\n")
+    else()
+        list(APPEND patterns "\tldrsw x[0-9]+, \\[x[0-9]+, x[0-9]+, lsl #2\\]\n")
+        set(entries "jump\\.table\\.0:\n\t\\.word \\.Lcross\\.a64\\.[0-9_]+\\.bb\\.[0-9]+-\\.Lcross\\.a64\\.[0-9_]+\\.jump\\.table\\.0\n")
+    endif()
+    foreach(pattern IN LISTS patterns)
         if(NOT body MATCHES "${pattern}")
             message(FATAL_ERROR "${name}: ${function} lacks '${pattern}'\n${body}")
         endif()
     endforeach()
-    if(NOT assembly MATCHES "jump\\.table\\.0:\n\t\\.word \\.Lcross\\.a64\\.[0-9_]+\\.bb\\.[0-9]+-\\.Lcross\\.a64\\.[0-9_]+\\.jump\\.table\\.0\n")
-        message(FATAL_ERROR "${name}: the table lacks offsets from itself\n${assembly}")
+    if(NOT assembly MATCHES "${entries}")
+        message(FATAL_ERROR "${name}: the table lacks the expected offsets\n${assembly}")
     endif()
     run_cc("${name} ladder" -target aarch64-none-elf -S -${level} ${options} -fno-jump-tables
            "${SOURCE}" -o "${base}.ladder.s")
@@ -71,9 +83,11 @@ foreach(case "o2|O2|state_step|8|" "o3|O3|opcode|15|" "os|Os|opcode|15|"
     foreach(line IN LISTS lines)
         if(line MATCHES "^Relocation section '([^']+)'")
             string(REGEX MATCH "\\.rodata" rodata "${CMAKE_MATCH_1}")
-        elseif(rodata AND line MATCHES " (R_AARCH64_[A-Z0-9_]+) " AND
-               NOT CMAKE_MATCH_1 STREQUAL "R_AARCH64_PREL32")
-            message(FATAL_ERROR "${name}: the table data has ${CMAKE_MATCH_1}")
+        elseif(rodata AND line MATCHES " (R_AARCH64_[A-Z0-9_]+) ")
+            set(relocation "${CMAKE_MATCH_1}")
+            if(compact OR NOT relocation STREQUAL "R_AARCH64_PREL32")
+                message(FATAL_ERROR "${name}: the table data has ${relocation}")
+            endif()
         endif()
     endforeach()
 endforeach()

@@ -50,6 +50,8 @@ X(LoadTlsDescriptor, "aarch64.load.tlsdesc")
 X(AddTlsDescriptor, "aarch64.add.tlsdesc")
 X(CallTlsDescriptor, "aarch64.call.tlsdesc")
 X(Adr, "aarch64.adr")
+X(JumpTableAnchor, "aarch64.jump.table.anchor")
+X(JumpTableLoad, "aarch64.jump.table.load")
 // Integer operations on w or x registers by the mode of their result. Add,
 // sub, and, orr, eor, bic, orn, and eon may shift their second register:
 // their immediates are then the shift's kind (lsl, lsr, asr) and amount.
