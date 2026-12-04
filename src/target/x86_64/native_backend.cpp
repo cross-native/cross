@@ -10811,6 +10811,24 @@ private:
             return instruction;
         }
         const bool floating = floating_value(value.operands.front());
+        if (!floating && options_.machine_combine && options_.optimize_for == OptimizationGoal::Speed &&
+            value.binary == mir::BinaryOperation::BitAnd &&
+            reg(value.id).mode.bits <= 64) {
+            for (unsigned i = 0; i < 2; ++i) {
+                const auto& mask = source_->values[value.operands[i].value];
+                if (mask.kind != ValueKind::ConstantInteger) continue;
+                const auto other = value.operands[1 - i];
+                const auto ones = static_cast<unsigned>(std::countr_one(mask.integer));
+                if (ones + mir::known_leading_zeros(*source_, hir_, other) < reg(value.id).mode.bits)
+                    continue;
+                machine::Instruction copy;
+                copy.kind = machine::InstructionKind::Copy;
+                copy.location = value.location;
+                copy.defs = {reg(value.id)};
+                copy.uses = {reg(other)};
+                return copy;
+            }
+        }
         if (!floating && value.binary == mir::BinaryOperation::Multiply &&
             reg(value.id).mode.bits == 128) {
             const auto& left = source_->values[value.operands[0].value];
