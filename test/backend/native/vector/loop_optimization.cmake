@@ -47,8 +47,8 @@ foreach(opcode vpaddq vmulpd vzeroupper)
     endif()
 endforeach()
 
-# At the O2 ceiling each reduction folds the two main loads and the
-# one-vector remainder into packed adds.
+# Each reduction folds the four main loads and the one-vector remainder
+# into packed adds at the O2 preset ceiling.
 string(REGEX MATCH "[a-zA-Z0-9_]+_optimized_reduction:" local_reduction "${assembly}")
 string(REPLACE ":" "" local_reduction "${local_reduction}")
 foreach(symbol IN ITEMS "${local_reduction}" nested_reduction)
@@ -57,24 +57,29 @@ foreach(symbol IN ITEMS "${local_reduction}" nested_reduction)
         "vpaddq[\t ]+([0-9]+)?\\([^\n]+\\),[\t ]+%ymm[0-9]+,[\t ]+%ymm[0-9]+"
         memory_adds "${body}")
     list(LENGTH memory_adds memory_add_count)
-    if(NOT memory_add_count EQUAL 3 OR NOT body MATCHES "vpaddq[\t ]+32\\(")
+    if(NOT memory_add_count EQUAL 5)
         message(FATAL_ERROR "${symbol} lost its interleaved memory-source adds\n${body}")
     endif()
+    foreach(displacement IN ITEMS 32 64 96)
+        if(NOT body MATCHES "vpaddq[\t ]+${displacement}\\(")
+            message(FATAL_ERROR "${symbol} lost its ${displacement}-byte interleave displacement")
+        endif()
+    endforeach()
 endforeach()
 
-# The nested loop must materialize both the main and cleanup limits once.
+# The nested loop rounds its main limit and masks the packed tail only once.
 extract_function("${assembly}" nested_reduction nested_body)
-foreach(step IN ITEMS 8 4)
-    string(REGEX MATCHALL "andq[\t ]+[$]-${step}," rounded_limits "${nested_body}")
-    list(LENGTH rounded_limits rounded_limit_count)
-    if(NOT rounded_limit_count EQUAL 1)
-        message(FATAL_ERROR "nested reduction lost its shared ${step}-element limit\n${nested_body}")
+foreach(mask IN ITEMS -16 12)
+    string(REGEX MATCHALL "and[ql][\t ]+[$]${mask}," mask_operations "${nested_body}")
+    list(LENGTH mask_operations mask_count)
+    if(NOT mask_count EQUAL 1)
+        message(FATAL_ERROR "nested reduction lost its shared ${mask} mask\n${nested_body}")
     endif()
 endforeach()
 
 extract_function("${assembly}" constant_product_reduction o2_product)
-if(NOT o2_product MATCHES "andq[\t ]+[$]-8,")
-    message(FATAL_ERROR "long packed multiply lost its two-stream limit\n${o2_product}")
+if(NOT o2_product MATCHES "andq[\t ]+[$]-16,")
+    message(FATAL_ERROR "long packed multiply lost its four-stream limit\n${o2_product}")
 endif()
 
 # Index-derived affine terms are carried as packed recurrences. Re-expanding
@@ -111,7 +116,7 @@ function(check_shuffle_mask source level expected_swaps)
             "${body}")
     endif()
 endfunction()
-check_shuffle_mask("${assembly}" O2 3)
+check_shuffle_mask("${assembly}" O2 5)
 
 # O3 also caches the upper half of the constant qword multiplier.
 execute_process(
