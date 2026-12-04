@@ -27,6 +27,7 @@ extern "C" uint64_t checked_bounds(uint64_t);
 extern "C" uint32_t scaled_dword(uint32_t, uint32_t);
 extern "C" uint64_t offset_readers(uint64_t, const uint32_t*);
 extern "C" uint32_t shifted_field(uint32_t), partial_field(uint32_t);
+extern "C" uint64_t tested_field(uint64_t, uint32_t);
 
 int main() {
     alignas(16) std::array<uint64_t, 37> shift_input{}, left{}, right{}, partial{};
@@ -51,8 +52,10 @@ int main() {
             scaled_dword(a, b) != a + 4U * b) return 1;
     }
     for (const uint32_t n : {0U, 0x80000000U, 0xffffffffU, 0x75432100U}) {
-        if (shifted_field(n) != n >> 12 || partial_field(n) != ((n >> 12) & 0x7ffffU))
-            return 1;
+        const uint64_t high = UINT64_C(0xdeadbeef00000000);
+        const uint32_t field = n >> 12;
+        if (shifted_field(n) != field || partial_field(n) != (field & 0x7ffffU) ||
+            tested_field(high + n, 37) != high + (field ? field : 37U)) return 1;
     }
     alignas(64) uint32_t lanes[16];
     for (unsigned seed = 0; seed < 32; ++seed) {

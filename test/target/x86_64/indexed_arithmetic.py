@@ -1,6 +1,7 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import os
 import re
 import subprocess
 import sys
@@ -98,6 +99,11 @@ program += """
     u32 second = store_and_return(p + 1);
     u32 edge = store_on_edge(p + 2, a, b);
     return first + second + edge;
+}
+[[abi("sysv_abi"), noinline]] global u64 tested_field(in u64 input, in u32 fallback) {
+    const u32 field = ((u32)input >> 12) & 0xfffffu32;
+    const u64 high = input & 0xffffffff00000000u64;
+    return high + (field == 0u32 ? fallback : field);
 }
 [[abi("sysv_abi")]] global f64 checked_dot(in const f64* a, in const f64* b, in uptr n, in uptr r) {
     return benchmark_dot(a, b, n, r);
@@ -242,6 +248,18 @@ if arch != "x86-64":
 # A cheaper loop edge or a wider LEA can also lengthen stack displacements.
 # Bound actual code bytes for the size presets that price those alternatives.
 if arch == "x86-64" and abi == "sysv_abi":
+    # Keep a proven mask in the allocator's input so destructive operations
+    # receive the same register preferences. Remove it when both colors match.
+    points = "--print-machine-after=select-binary-immediates,eliminate-identity-copies"
+    dump = subprocess.run([*flags, "-O2", points, "-S", src, "-o", os.devnull],
+                          check=True, stderr=subprocess.PIPE, text=True).stderr
+    for name, literal, retained in (("shifted_field", "1048575", False),
+                                    ("partial_field", "524287", True)):
+        def has_mask(point):
+            header = f"# Machine IR after {point}\nfunction {name}\n"
+            body = dump.split(header, 1)[1].split("# Machine IR after", 1)[0]
+            return any("x86.and.imm" in row and literal + ":u32" in row for row in body.splitlines())
+        assert has_mask("select-binary-immediates") and has_mask("eliminate-identity-copies") == retained, name
     size_cases = (
         ("backend/frame/hard_register_unwind.x", "hard_unwind_realigned_dynamic", 201),
         ("middle/loop_peeling.x", "test_entry", 2938),

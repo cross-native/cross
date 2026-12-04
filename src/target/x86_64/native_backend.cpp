@@ -10825,12 +10825,13 @@ private:
                 const auto ones = static_cast<unsigned>(std::countr_one(mask.integer));
                 if (ones + mir::known_leading_zeros(*source_, hir_, other) < reg(value.id).mode.bits)
                     continue;
-                machine::Instruction copy;
-                copy.kind = machine::InstructionKind::Copy;
-                copy.location = value.location;
-                copy.defs = {reg(value.id)};
-                copy.uses = {reg(other)};
-                return copy;
+                // Keep the two-address operation through scheduling and allocation.
+                // An early copy can extend a live range across a call or force
+                // other destructive instructions to copy their inputs.
+                const auto result = reg(value.id);
+                const auto input = reg(other);
+                implied_masks_.emplace(result.id, ImpliedMask{input, mask.integer});
+                break;
             }
         }
         if (!floating && value.binary == mir::BinaryOperation::Multiply &&
@@ -17874,10 +17875,21 @@ private:
     void eliminate_identity_copies() {
         for (auto& block : current_.blocks) {
             std::erase_if(block.instructions, [&](const machine::Instruction& value) {
-                return value.kind == machine::InstructionKind::Copy &&
-                       value.defs.size() == 1 && value.uses.size() == 1 &&
-                       value.uses.front().kind != machine::RegisterKind::Physical &&
-                       same_storage(current_, value.defs.front(), value.uses.front());
+                if (value.defs.size() != 1 || value.uses.size() != 1 ||
+                    value.uses.front().kind == machine::RegisterKind::Physical) return false;
+                const auto result = value.defs.front();
+                const auto input = value.uses.front();
+                if (value.kind == machine::InstructionKind::Copy)
+                    return same_storage(current_, result, input);
+                if (value.opcode != Opcode::AndImm || result.kind != machine::RegisterKind::Virtual ||
+                    value.operands.size() != 2 || value.patch || value.has_side_effects ||
+                    value.may_load || value.may_store || value.may_trap ||
+                    !value.clobbers.empty()) return false;
+                const auto proof = implied_masks_.find(result.id);
+                if (proof == implied_masks_.end() || proof->second.input != input) return false;
+                const auto* mask = std::get_if<machine::ImmediateOperand>(&value.operands[1]);
+                return mask && mask->value == proof->second.bits && register_unit(current_, input) &&
+                       same_storage(current_, result, input);
             });
         }
     }
@@ -22363,6 +22375,7 @@ private:
         current_.entry = {source.entry.value};
         current_.frame.elide_incoming_saves = elide_noreturn_saves(entity);
         promoted_.clear();
+        implied_masks_.clear();
         tail_input_homes_.clear();
         own_layout_ = entity.variadic ||
             (!manual_plans_.find(entity.id) && !dynamic_plans_.find(entity.id))
@@ -22586,6 +22599,11 @@ private:
     const CompilerOptions& options_;
     Diagnostics& diagnostics_;
     machine::Function current_;
+    struct ImpliedMask {
+        machine::Register input;
+        std::uint64_t bits;
+    };
+    std::unordered_map<std::uint32_t, ImpliedMask> implied_masks_;
     std::vector<bool> shared_gpr_ranges_;
     const mir::ManagedFunction* source_{};
     // Gives the selected instructions what the variables hold, for -g.
