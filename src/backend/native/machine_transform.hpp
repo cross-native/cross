@@ -61,7 +61,8 @@ struct SpillForwardingPolicy {
     bool late_conditional_back_edges = false,
     const std::function<std::optional<machine::BlockId>(const machine::Block&, const EdgeCounts&)>&
         preferred_fallthrough = {},
-    const MachineInstructionPredicate& unresolved_phi = {});
+    // A target can still speculate work or insert copies on these edges.
+    bool price_guarded_arms = true);
 
 // Finish the layout after PHI copies have been planned. Put the latch at
 // the end of a contiguous loop when its back edge and the new fallthrough

@@ -16925,6 +16925,16 @@ private:
 
     void schedule_block_layout() {
         if (!options_.reorder_blocks) return;
+        // Forming chains can move a conditional fallthrough anywhere in
+        // the function. A guarded arm may then execute work on its bypass
+        // or require an out-of-line PHI copy. Its two transfers alone
+        // describe the cost only when neither transformation can intervene.
+        const bool price_guarded_arms =
+            options_.optimize_for == OptimizationGoal::Speed &&
+            !(options_.schedule_insns2 && options_.expensive_optimizations) &&
+            std::ranges::none_of(current_.blocks, [](const auto& block) {
+                return std::ranges::any_of(block.instructions, phi_instruction);
+            });
         (void)native::schedule_block_layout(
             current_, options_.optimize_for, [&](machine::BlockId block) {
                 return std::any_of(
@@ -16932,7 +16942,7 @@ private:
                     [&](const machine::Function::LocalLabel& label) {
                         return label.block == block;
                     });
-            }, false, {}, phi_instruction);
+            }, false, {}, price_guarded_arms);
     }
 
     static bool safely_speculatable_across_branch(

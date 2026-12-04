@@ -521,13 +521,11 @@ bool competing_join_layout_test() {
     };
     bool ok = expect(successor(function) == machine::BlockId{1},
                      "the two fallthroughs through the arm outweigh the direct edge");
-    auto pending_copies = function;
-    pending_copies.blocks[1].instructions.emplace_back();
+    auto unresolved_cost = function;
     (void)native::schedule_block_layout(
-        pending_copies, OptimizationGoal::Speed, {}, false, {},
-        [](const machine::Instruction&) { return true; });
-    ok &= expect(pending_copies.layout[1] == machine::BlockId{2},
-                 "unresolved conditional copies preclude pricing two fallthroughs");
+        unresolved_cost, OptimizationGoal::Speed, {}, false, {}, false);
+    ok &= expect(unresolved_cost.layout[1] == machine::BlockId{2},
+                 "unknown conditional transfer costs preclude pricing two fallthroughs");
     auto compact = function;
     (void)native::schedule_block_layout(compact, OptimizationGoal::MinimumSize);
     ok &= expect(compact.layout[1] == machine::BlockId{2},

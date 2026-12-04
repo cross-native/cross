@@ -2377,7 +2377,7 @@ bool schedule_block_layout(
     bool late_conditional_back_edges,
     const std::function<std::optional<machine::BlockId>(const machine::Block&, const EdgeCounts&)>&
         preferred_fallthrough,
-    const MachineInstructionPredicate& unresolved_phi) {
+    bool price_guarded_arms) {
     const auto count = function.blocks.size();
     const auto entry = function.entry.value;
     if (function.layout.size() < 2 || entry >= count) return false;
@@ -2450,16 +2450,6 @@ bool schedule_block_layout(
         bool defer_join{};
         std::size_t order{};
     };
-    // A conditional edge may need a copy stub after allocation. Joining
-    // two chains can also change the fallthrough of a later conditional
-    // elsewhere in the function. Count both edges of a guarded block
-    // only when the emitter can price these transfers. Unconditional
-    // predecessors issue their copies whichever one gets the join.
-    const bool price_guarded_arms = goal == OptimizationGoal::Speed &&
-        (!unresolved_phi || std::ranges::none_of(
-            function.blocks, [&](const auto& block) {
-                return std::ranges::any_of(block.instructions, unresolved_phi);
-            }));
     // Only compete for a forward fallthrough that the other predecessor
     // could actually use, within the same hot or cold part.
     const auto join_rival = [&](std::uint32_t source, std::uint32_t target)
