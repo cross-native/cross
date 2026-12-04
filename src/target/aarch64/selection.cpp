@@ -4280,7 +4280,7 @@ private:
             define(opcode, to, from, {static_cast<std::uint64_t>(when)})
                 .uses.push_back(flags_register());
         };
-        // Constants that differ by one: cset, csetm, or cinc of the smaller.
+        // Select related constants with one literal and a conditional operation.
         const auto mask = low_mask(bits_of(item.id));
         const auto known_truth = constant_of(truth);
         const auto known_falsity = constant_of(falsity);
@@ -4294,6 +4294,17 @@ private:
             if (t == ((f + 1U) & mask)) return conditional(Opcode::Cinc, condition, {reg(falsity)});
             if (f == ((t + 1U) & mask)) {
                 return conditional(Opcode::Cinc, invert(condition), {reg(truth)});
+            }
+            const bool negate = ((t + f) & mask) == 0;
+            if (negate || (t ^ f) == mask) {
+                const auto cost = [&](mir::ValueId id, std::uint64_t literal) {
+                    return uses_[id.value] > 1 ? 0U : subtarget_.integer_constant_materialization_cost(
+                        {operation_bits(bits_of(id)), literal, 0, false});
+                };
+                const bool keep_truth = cost(truth, t) <= cost(falsity, f);
+                const auto base = reg(keep_truth ? truth : falsity);
+                return conditional(negate ? Opcode::Csneg : Opcode::Csinv,
+                                   keep_truth ? condition : invert(condition), {base, base});
             }
         }
         // An increment that csinc adds where its condition fails, or cinc

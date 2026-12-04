@@ -120,7 +120,16 @@ typedef u64 words2 [[vector_size(16)]];
     return slice;
 }
 
+[[noinline, link_name("signed_choices")]] global u32 signed_choices(in bool a, in bool b) {
+    u32 x = a ? 9u32 : 0xfffffff7u32;
+    u32 y = b ? 0x37u32 : 0xffffffc8u32;
+    return x ^ y;
+}
+
 global u32 test_main() {
+    if (signed_choices(1 != 0, 1 != 0) != 0x3eu32 || signed_choices(1 == 0, 1 != 0) != 0xffffffc0u32 ||
+        signed_choices(1 != 0, 1 == 0) != 0xffffffc1u32 || signed_choices(1 == 0, 1 == 0) != 0x3fu32) return 36;
+
     u32 field_low;
     u64 wide_low;
     if (read_fields(0xf0000880u32, &field_low) != 11u32 || field_low != 17u32) return 31;

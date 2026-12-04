@@ -973,6 +973,10 @@ bool fold_arithmetic_flags(machine::Function& fn) {
 // Moving CSEL there replaces the live boolean with the selected integer.
 // Its arms must already be available, including on the first loop entry.
 bool fold_boolean_selects(machine::Function& function) {
+    const auto integer_select = [](const Instruction& i) {
+        return i.opcode == Opcode::Csel || i.opcode == Opcode::Csneg ||
+               i.opcode == Opcode::Csinc || i.opcode == Opcode::Csinv;
+    };
     const auto count = function.virtual_registers.size();
     struct Position { unsigned block, index; };
     std::vector<Position> definition(count);
@@ -988,7 +992,8 @@ bool fold_boolean_selects(machine::Function& function) {
                 ++defs[r.id];
             }
             for (auto r : insn.uses) if (virtual_register(r)) ++uses[r.id];
-            candidate |= insn.opcode == Opcode::Csel && k &&
+            for (auto r : insn.live_across_call) if (virtual_register(r)) ++uses[r.id];
+            candidate |= integer_select(insn) && k &&
                          block.instructions[k - 1].opcode == Opcode::TstImmediate;
         }
     }
@@ -1009,7 +1014,7 @@ bool fold_boolean_selects(machine::Function& function) {
         for (unsigned k = 1; k < code.size(); ++k) {
             auto& select = code[k];
             auto& test = code[k - 1];
-            if (select.opcode != Opcode::Csel || select.defs.size() != 1 ||
+            if (!integer_select(select) || select.defs.size() != 1 ||
                 !virtual_register(select.defs[0]) || defs[select.defs[0].id] != 1 ||
                 test.opcode != Opcode::TstImmediate || test.uses.size() != 1 ||
                 !(std::get<machine::ImmediateOperand>(test.operands[1]).value & 1U)) continue;
