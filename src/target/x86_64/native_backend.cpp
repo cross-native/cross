@@ -16932,7 +16932,7 @@ private:
                     [&](const machine::Function::LocalLabel& label) {
                         return label.block == block;
                     });
-            });
+            }, false, {}, phi_instruction);
     }
 
     static bool safely_speculatable_across_branch(
