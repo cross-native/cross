@@ -40,6 +40,18 @@ volatile u64 zero = 0u64;
     return z + ((x << 5) - y);
 }
 
+[[noinline, link_name("times_three")]] global u64 times_three(in u64 x) {
+    return (x << 2) - x;
+}
+
+[[noinline, link_name("times_nine")]] global u32 times_nine(in u32 x) {
+    return x * 9u32;
+}
+
+[[noinline, link_name("shift_minus_other")]] global u32 shift_minus_other(in u32 x, in u32 y) {
+    return (x << 2) - y;
+}
+
 [[noinline]] static i32 compare_half(in i32 x, in i16 y) {
     return (i32)(x < y);
 }
@@ -67,6 +79,9 @@ volatile u64 zero = 0u64;
 }
 
 global u32 test_main() {
+    if (times_three(0x8000000000000001u64) != 0x8000000000000003u64 ||
+        times_nine(0x80000001u32) != 0x80000009u32 ||
+        shift_minus_other(7u32, 11u32) != 17u32) return 32;
     if (compare_ranges(18) != 8 || compare_ranges(17) != 0 || compare_ranges(-99) != -1 ||
         changed_word(0x8000000000000001u64) != 11 || changed_word(0x80000000u64) != 3 ||
         changed_word(0x7fffffffu64) != 7) return 31;
