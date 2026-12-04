@@ -173,6 +173,30 @@ global u32 join_paths(in u32 side, in u32 lane, in u32 input) {
     return (value + branch_marker) * 3u32;
 }
 
+[[runtime_only, noinline]]
+global void sampled_store(in u32 *gate, in u32 *dest, in u32 sample) {
+    dest[1] = *gate;
+    if ((*gate & 8u32) != 0u32) *dest = sample;
+    dest[2] = sample;
+}
+
+[[runtime_only, noinline]]
+global void masked_store(in u32 *words, in u32 mask) {
+    if ((words[0] & mask) != 0u32) words[1] = mask;
+}
+
+[[runtime_only, noinline]]
+global void masked_update(in u32 *words, in u32 mask) {
+    if ((words[0] & mask) != 0u32) words[1] += 3u32;
+}
+
+[[runtime_only, noinline]]
+global void store_with_common_value(in u32 *gate, in u32 *dest, in u32 sample) {
+    u32 value = sample ^ 31u32;
+    if ((*gate & 8u32) != 0u32) *dest = sample;
+    dest[1] = value;
+}
+
 global i32 test_entry() {
     u32 item = 5u32;
     u32 flag = 0u32;
@@ -224,6 +248,21 @@ global i32 test_entry() {
     if (join_paths(1u32, 4u32, 2u32) != 48u32 || branch_marker != 11u32) return 38;
     if (join_paths(6u32, 4u32, 2u32) != 120u32 || branch_marker != 17u32) return 39;
     if (join_paths(6u32, 3u32, 3u32) != 114u32 || branch_marker != 19u32) return 40;
+    flag = 0u32;
+    sampled_store(&flag, &outputs[0], 12u32);
+    if (outputs[0] != 7u32 || outputs[1] != 0u32 || outputs[2] != 12u32) return 41;
+    sampled_store(&outputs[2], &outputs[0], 8u32);
+    if (outputs[0] != 8u32 || outputs[1] != 12u32 || outputs[2] != 8u32) return 42;
+    masked_store(&outputs[0], 1u32);
+    masked_update(&outputs[0], 1u32);
+    if (outputs[1] != 12u32) return 43;
+    masked_store(&outputs[0], 8u32);
+    masked_update(&outputs[0], 8u32);
+    if (outputs[1] != 11u32) return 44;
+    store_with_common_value(&flag, &outputs[0], 2u32);
+    if (outputs[0] != 8u32 || outputs[1] != 29u32) return 45;
+    store_with_common_value(&outputs[2], &outputs[0], 7u32);
+    if (outputs[0] != 7u32 || outputs[1] != 24u32) return 46;
     return 0;
 }
 

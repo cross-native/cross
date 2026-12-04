@@ -17409,6 +17409,62 @@ private:
         const auto prefer_left = fills_gap(yes, left);
         const auto prefer_right = fills_gap(no, right);
         if (prefer_left != prefer_right) return prefer_left ? yes : no;
+        // A guarded memory access cannot run on the bypass. If its arm
+        // is taken, the annulled slot can issue it. When the arm falls
+        // through, an ordinary slot needs independent work in the guard.
+        const auto guarded_join = [&](machine::BlockId arm_id, Offer offer,
+                                      machine::BlockId join_id) {
+            const auto [donor, op] = offer;
+            const auto& arm = function.blocks[arm_id.value];
+            const auto& join = function.blocks[join_id.value];
+            if (donor != arm_id || !op || (!op->may_load && !op->may_store) ||
+                arm.predecessors.size() != 1 || arm.successors.size() != 1 ||
+                arm.successors.front() != join_id || join.predecessors.size() != 2 ||
+                join_id == function.entry || join.cold != arm.cold ||
+                arm.instructions.back().kind != Kind::Branch || join.instructions.empty())
+                return false;
+            const bool forwards = std::all_of(op + 1, &arm.instructions.back(),
+                [&](const auto& word) { return frame_schedule_silent(function, word); });
+            // The same return can be emitted at the end of an out-of-line
+            // arm. Its last store or result copy can occupy the return slot.
+            const bool returns = join.instructions.back().kind == Kind::Return &&
+                std::all_of(join.instructions.begin(), join.instructions.end() - 1,
+                    [&](const auto& word) {
+                        return phi_instruction(word) || frame_schedule_silent(function, word) ||
+                            (word.kind == Kind::Copy && word.defs.size() == 1 &&
+                             reads(join.instructions.back(), word.defs.front()));
+                    });
+            if (!forwards && !returns) return false;
+            const auto empty = slot_needs_operation(source, [&](const auto& word) {
+                // An argument copy can coalesce and a zero used on a PHI
+                // edge can travel in $zero. Neither guarantees a local word.
+                if (word.opcode == Opcode::Constant && !word.operands.empty()) {
+                    const auto* imm = std::get_if<machine::ImmediateOperand>(&word.operands.front());
+                    if (imm && imm->value == 0) return false;
+                }
+                // A local load or store cannot cross a conflicting
+                // access or a reader of the value it produces.
+                if (!slot_candidate(word, !branch.has_side_effects)) return false;
+                return std::none_of(&word + 1, &branch, [&](const auto& later) {
+                    return std::ranges::any_of(word.defs, [&](auto def) { return reads(later, def); }) ||
+                        (word.may_store && (later.may_load || later.may_store)) ||
+                        (word.may_load && later.may_store) || later.kind == Kind::Call;
+                });
+            });
+            const auto taken = native::edge_probability(odds, source.id.value, arm_id.value);
+            const auto bypass = branch_certain - taken;
+            // Compare fallthroughs and useful slots per visit. A local
+            // word fills either orientation but prevents forwarding the
+            // arm through the annulled slot. A bare return can still be
+            // emitted directly at the arm's tail in either layout.
+            const auto tail_jump = !returns && !empty ? taken : 0;
+            const auto lost_slot = empty ? taken : 0;
+            const auto other_slot = empty && returns && phi_instruction(join.instructions.front())
+                ? bypass : 0;
+            return taken && taken + tail_jump + other_slot <= bypass + lost_slot;
+        };
+        if (guarded_join(yes, left, no)) return no;
+        if (guarded_join(no, right, yes)) return yes;
         // A fused floating test also needs a word between the compare
         // and branch. That word cannot fill the branch's own slot.
         const unsigned compare_gap =
