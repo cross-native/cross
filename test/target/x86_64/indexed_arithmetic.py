@@ -167,6 +167,7 @@ for level in ("-O2", "-O3"):
             group = re.search(r"\tmovq\s+24\(%\w+,%\w+,8\).*?\tjne\s", gather, re.S)
             assert group and not re.search(r"\tleaq\s+\(%\w+,%\w+,4\)", group[0]), gather
         if level == "-O2":
+            assert re.search(r"\tcmpq\s+\$4,", gather), gather
             assert re.search(r"\tleaq\s+\(%\w+,%\w+,4\)", gather), gather
             for tune, option in (("explicit", "-funroll-factor=2"), ("narrow", "-mtune=narrow")):
                 model = out / "load-budget.xm"
