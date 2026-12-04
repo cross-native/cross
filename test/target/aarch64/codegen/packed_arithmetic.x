@@ -71,6 +71,12 @@ static volatile u32 right_branch;
     return x + y;
 }
 
+// Both input bases arrive in argument registers. The cost of a third
+// lane includes its address until allocation proves writeback is legal.
+[[noinline, link_name("dot_three")]] static f32 dot_three(in const f32 *a, in const f32 *b) {
+    return (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2];
+}
+
 typedef f32 f32x2 [[vector_size(8)]];
 typedef f32 f32x4 [[vector_size(16)]];
 
@@ -260,5 +266,8 @@ global i32 test_main() {
     pair[1] = -0.0f64;
     bits.f = pair_sum(pair, zeros);
     if (bits.u != 0x8000000000000000u64) return 24;
+    f32 cancel[3] = {100000000.0f32, -100000000.0f32, 1.0f32};
+    f32 ones[3] = {1.0f32, 1.0f32, 1.0f32};
+    if (dot_three(cancel, ones) != 1.0f32 || dot_three(ones, ones) != 3.0f32) return 25;
     return 0;
 }

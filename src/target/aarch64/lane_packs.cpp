@@ -427,7 +427,9 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
             });
         }
         if (!pack.needed) continue;
-        saving += pack.op == Opcode::None ? (n + 1) / 2 - (n == 3 ? (post_index(pack) ? 2 : 3) : 1) :
+        // A three-lane load needs an extra address or insert. Only
+        // allocation can prove that the base may be updated in place.
+        saving += pack.op == Opcode::None ? (n + 1) / 2 - (n == 3 ? 3 : 1) :
             n - 1 - rotations(id) * (n == 3 ? 2 : 1);
         for (unsigned j = 0; j < pack.members.size(); ++j) {
             const auto reg = code[pack.members[j]].defs[0].id;
