@@ -5364,7 +5364,7 @@ if(BUILD_TESTING)
             -P "${CMAKE_SOURCE_DIR}/test/target/mips/narrow_results.cmake")
     set_tests_properties(cross_mips_narrow_results_codegen PROPERTIES
         LABELS "check.codegen;arch.mips;backend.native;feature.optimization;feature.abi;feature.division;feature.delay_slots;profile.o32;profile.n64;isa.vr4300;isa.r3000;isa.mips32r2;isa.mips32r6;isa.mips64;isa.mips64r6;isa.allegrex;opt.Oz")
-    foreach(result_cpu vr4300 r3000 mips32r2 mips32r6 allegrex)
+    foreach(result_cpu vr4300 r3000 mips32r2 mips32r6)
         set(result_flags -Oz -fno-eval-calls)
         set(result_emulator R4000)
         set(result_release6 OFF)
@@ -5388,6 +5388,15 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.abi;feature.division;feature.delay_slots;profile.o32;isa.${result_cpu};endian.big;endian.little;opt.Oz"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    add_test(NAME cross_mips_narrow_results_allegrex COMMAND "${CMAKE_COMMAND}"
+        -DCC=$<TARGET_FILE:cross_cc> -DLD=$<TARGET_FILE:cross_ld>
+        -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/narrow_results.x
+        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-narrow-results-psp
+        -DOPT_LEVEL=-Oz -DENDIAN=l -DPPSSPP=${CROSS_PPSSPP_HEADLESS}
+        -P "${CMAKE_SOURCE_DIR}/test/target/mips/wide_division_allegrex.cmake")
+    set_tests_properties(cross_mips_narrow_results_allegrex PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.abi;feature.division;feature.delay_slots;isa.allegrex;endian.little;opt.Oz"
+        SKIP_REGULAR_EXPRESSION "skipping PSP runtime test")
     foreach(result_endian big little)
         set(name cross_mips_narrow_results_n64_${result_endian})
         add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
