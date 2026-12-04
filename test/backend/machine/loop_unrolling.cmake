@@ -49,6 +49,8 @@ endfunction()
 compile_assembly("-fno-unroll-loops" scalar scalar_assembly)
 compile_assembly("-funroll-loops" unrolled unrolled_assembly
                  --print-machine-after=select-binary-immediates)
+compile_assembly("-funroll-loops -funroll-factor=2" pair pair_assembly
+                 --print-machine-after=select-binary-immediates)
 compile_assembly("-funroll-loops -fno-cprop-registers" no-cprop no_cprop_assembly)
 compile_assembly("-funroll-loops -fno-peephole2" no-peephole no_peephole_assembly)
 extract_function("${scalar_assembly}" unroll_power scalar_power)
@@ -56,7 +58,7 @@ extract_function("${unrolled_assembly}" unroll_power unrolled_power)
 extract_function("${unrolled_assembly}" unroll_rotate unrolled_rotate)
 extract_function("${unrolled_assembly}" unroll_sequence unrolled_sequence)
 extract_function("${unrolled_assembly}" unroll_read unrolled_read)
-extract_function("${unrolled_assembly}" unroll_add_read unrolled_add_read)
+extract_function("${pair_assembly}" unroll_add_read unrolled_add_read)
 extract_function("${unrolled_assembly}" unroll_masked_read
                  unrolled_masked_read)
 extract_function("${unrolled_assembly}" unroll_store unrolled_store)
@@ -84,16 +86,16 @@ if(NOT unrolled_store MATCHES "andq[\t ]+[$]-4" OR
         "ordered pointer-store loop was not unrolled four ways\n"
         "${unrolled_store}")
 endif()
-if(NOT unrolled_read MATCHES "andq[\t ]+[$]-2" OR
+if(NOT unrolled_read MATCHES "andq[\t ]+[$]-4" OR
    NOT unrolled_read MATCHES "\\([^\n]*,8\\)")
     message(FATAL_ERROR
-        "two-way memory-reading unroll or indexed memory fold is missing\n"
+        "four-way memory-reading unroll or indexed memory fold is missing\n"
         "${unrolled_read}")
 endif()
 # The pair of iterations adds the bias twice to an independent sum, then
 # feeds one addition into the loop-carried accumulator on the backedge.
 string(REGEX MATCH "\nfunction unroll_add_read\n[^#]*" recurrence
-       "${unrolled_assembly_machine}")
+       "${pair_assembly_machine}")
 set(value "%[0-9]+:i64")
 string(REGEX MATCH "(${value}) = x86\\.add (${value}), (${value})\n"
        doubled_bias "${recurrence}")

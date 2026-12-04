@@ -13782,6 +13782,42 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/machine/if_conversion.cmake")
     set_tests_properties(cross_x86_64_if_conversion PROPERTIES
         LABELS "check.compile;arch.x86_64;backend.native;feature.optimization")
+    foreach(pricing_arch x86_64 aarch64 mips)
+        set(pricing_source "${CMAKE_SOURCE_DIR}/test/middle/unroll_pricing.x")
+        set(pricing_output "${CMAKE_CURRENT_BINARY_DIR}/unroll-pricing-${pricing_arch}")
+        set(pricing_labels "arch.${pricing_arch};middle;feature.loop;feature.unrolling")
+        add_test(NAME cross_unroll_pricing_${pricing_arch}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DARCH=${pricing_arch}
+                    -DSOURCE=${pricing_source} -DOUTPUT=${pricing_output}
+                    -P "${CMAKE_SOURCE_DIR}/test/middle/unroll_pricing.cmake")
+        set_tests_properties(cross_unroll_pricing_${pricing_arch} PROPERTIES
+            LABELS "check.compile;${pricing_labels};opt.O2;opt.Os;opt.Oz")
+        foreach(pricing_factor 3 4)
+            set(name cross_runtime_unroll_pricing_${pricing_arch}_${pricing_factor})
+            set(flags -ffp-contract=off -funroll-factor=${pricing_factor} -fpeel-limit=40)
+            set(args -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${pricing_source}
+                     -DOUTPUT=${pricing_output}-${pricing_factor})
+            if(pricing_arch STREQUAL "aarch64")
+                string(JOIN " " pricing_flags ${flags} -Dtest_entry=test_main)
+                add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}" ${args}
+                    -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld> "-DFLAGS=${pricing_flags}"
+                    -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+            elseif(pricing_arch STREQUAL "mips")
+                add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}" ${args}
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=b -DMIPS_SINGLE_CASE=ON
+                    "-DCC_FLAGS=${flags}" -DEXPECTED=P
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            else()
+                add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}" ${args}
+                    -DHOST_CXX=${CMAKE_CXX_COMPILER} -DENTRY=test_entry -DEXPECTED=0
+                    -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                    "-DCC_FLAGS=-O2;${flags}" -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+            endif()
+            set_tests_properties(${name} PROPERTIES LABELS "check.runtime;${pricing_labels};opt.O2"
+                SKIP_REGULAR_EXPRESSION "skipping: qemu|skipping MIPS")
+        endforeach()
+    endforeach()
     foreach(pressure_arch x86_64 mips)
         foreach(pressure_level O2 O3)
             add_test(NAME cross_unroll_pressure_${pressure_arch}_${pressure_level}

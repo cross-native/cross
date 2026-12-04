@@ -67,7 +67,9 @@ if(NOT a64_records MATCHES "${a64_step}" OR
    NOT a64_records MATCHES "\\[x[0-9]+, #24\\]" OR
    NOT (a64_lanes MATCHES "\\[x[0-9]+, #20\\]" OR
         (a64_lanes MATCHES "\\[x[0-9]+\\], #24" AND
-         a64_lanes MATCHES "\\[x[0-9]+, #-4\\]")) OR
+         a64_lanes MATCHES "\\[x[0-9]+, #-4\\]") OR
+        (a64_lanes MATCHES "\\[x[0-9]+\\], #48" AND
+         a64_lanes MATCHES "\\[x[0-9]+, #-28\\]")) OR
    a64_indexed MATCHES "${a64_step}")
     message(FATAL_ERROR
         "an AArch64 record loop did not step a pointer with its members at "

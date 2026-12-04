@@ -1,0 +1,63 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+cmake_minimum_required(VERSION 3.20)
+
+if(ARCH STREQUAL "aarch64")
+    set(target -mprofile=aarch64-elf -march=cortex-a57)
+    set(packed "fdiv[ \t]+v[0-9]+[.]4s")
+elseif(ARCH STREQUAL "x86_64")
+    set(target -target x86_64-unknown-linux-gnu)
+    set(packed "divps[ \t]")
+else()
+    set(target -mprofile=vr4300-o32)
+    set(packed "fdiv[ \t]+v|divps[ \t]")
+endif()
+
+function(check_pack name expect)
+    execute_process(COMMAND "${CC}" -S ${target} -ffp-contract=off -fpeel-limit=40
+        ${ARGN} "${SOURCE}" -o "${OUTPUT}-${name}.s"
+        RESULT_VARIABLE rc ERROR_VARIABLE errors)
+    if(NOT rc EQUAL 0)
+        message(FATAL_ERROR "${name}: ${errors}")
+    endif()
+    file(READ "${OUTPUT}-${name}.s" asm)
+    string(REGEX MATCH "project_lanes:[^;]*[.]size[ \t]+project_lanes" body "${asm}")
+    if(NOT body OR (expect AND NOT body MATCHES "${packed}") OR
+       (NOT expect AND body MATCHES "${packed}"))
+        message(FATAL_ERROR "${name}: unexpected packed divide\n${body}")
+    endif()
+endfunction()
+
+if(ARCH STREQUAL "mips")
+    check_pack(speed FALSE -O2)
+else()
+    check_pack(speed TRUE -O2)
+endif()
+check_pack(scalar FALSE -O2 -fno-tree-slp-vectorize)
+check_pack(rolled FALSE -O2 -fno-peel-loops -fno-unroll-loops)
+check_pack(size FALSE -Os)
+check_pack(minimum FALSE -Oz)
+check_pack(strict FALSE -O2 -ffp-exception-behavior=strict)
+
+# The scalar cleanup uses n & -factor. Three lanes cannot use that mask.
+foreach(factor IN ITEMS 3 4)
+    if(factor EQUAL 3)
+        set(mask 4294967294)
+    else()
+        set(mask 4294967292)
+    endif()
+    execute_process(COMMAND "${CC}" -emit-llvm -O2 ${target} -funroll-factor=${factor}
+        "${SOURCE}" -o "${OUTPUT}-${factor}.ll" RESULT_VARIABLE rc ERROR_VARIABLE errors)
+    if(NOT rc EQUAL 0)
+        message(FATAL_ERROR "factor ${factor}: ${errors}")
+    endif()
+    file(READ "${OUTPUT}-${factor}.ll" ir)
+    string(REGEX MATCH "define[^\n]*@\"follow\"[^}]*}" body "${ir}")
+    if(NOT body MATCHES "and i32 [^,]+, ${mask}")
+        message(FATAL_ERROR "factor ${factor} rounded the serial loop to the wrong bound")
+    endif()
+    string(REGEX MATCH "define[^\n]*@\"short_pair\"[^}]*}" short_body "${ir}")
+    if(NOT short_body OR short_body MATCHES "and i32 [^,]+, 429496729[24]")
+        message(FATAL_ERROR "the guarded three-trip gather acquired a grouped loop and tail")
+    endif()
+endforeach()
