@@ -3745,6 +3745,25 @@ private:
         define(opcode, to, {reg(field.source)}, {field.lsb, field.width});
     }
 
+    // In an unsigned comparison with a nonnegative bound that fits the
+    // signed field, either extension places a negative input above it.
+    // A W compare of the unsigned field can consume a zero-extending load
+    // or UMOV directly. Keep an extension which another user already needs.
+    mir::ValueId comparison_input(mir::ValueId left, mir::ValueId right, Condition holds) const {
+        if (!options_.machine_combine || signed_condition(holds) || folded_.contains(left.value) ||
+            folded_.contains(right.value)) return left;
+        const auto bound = constant_of(right);
+        if (!bound) return left;
+        const auto view = through_copies(left);
+        bool sign = false;
+        const auto field = extension_source(view, sign);
+        if (field && sign && uses_[view.value] == 1) {
+            const auto bits = bits_of(*field);
+            if ((bits == 8 || bits == 16 || bits == 32) && *bound <= low_mask(bits - 1)) return *field;
+        }
+        return left;
+    }
+
     // Emits the comparison and returns the condition that is true when it
     // holds.
     Condition emit_comparison(const mir::ManagedValue& compare) {
@@ -3756,6 +3775,7 @@ private:
             std::swap(left, right);
             condition = swapped(condition);
         }
+        left = comparison_input(left, right, condition);
         const auto bits = bits_of(left);
         const auto width = operation_bits(bits);
         const bool is_signed = signed_condition(condition);
@@ -3923,6 +3943,7 @@ private:
             std::swap(left, right);
             holds = swapped(holds);
         }
+        left = comparison_input(left, right, holds);
         const auto bits = bits_of(left);
         const auto width = operation_bits(bits);
         const bool is_signed = signed_condition(holds);

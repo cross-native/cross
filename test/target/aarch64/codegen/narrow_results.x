@@ -80,6 +80,16 @@ typedef u64 words2 [[vector_size(16)]];
     return (i32)(i16)a[2] - (i32)(u16)a[2];
 }
 
+[[noinline, link_name("small_bound")]] global bool small_bound(in words4 a) {
+    return (u32)(i32)(i16)a[2] <= 319u32;
+}
+[[noinline, link_name("wide_bound")]] global bool wide_bound(in words4 a) {
+    return (u32)(i32)(i16)a[2] <= 65535u32;
+}
+[[noinline, link_name("bounded_pair")]] global bool bounded_pair(in words4 a) {
+    return ((u32)(i32)(i8)a[1] < 90u32) && ((u64)(i64)(i32)a[3] <= 91u64);
+}
+
 global u32 test_main() {
     source_word = 0xf1288037u32;
     if (residue(257u16) != 56u32 || residue(65535u16) != 61736u32) return 1;
@@ -117,5 +127,15 @@ global u32 test_main() {
     if (low_parts(lanes) != 0x1299u32) return 14;
     if (mixed_parts(lanes, &half) != -65536 || half != 0xabcdu16) return 15;
     if (whole_part(wide, &half) != wide[1] || half != 0xbcdeu16) return 16;
+    if (small_bound(lanes) || wide_bound(lanes) || bounded_pair(lanes)) return 17;
+    lanes[2] = 0x8000013fu32;
+    lanes[3] = 91u32;
+    if (!small_bound(lanes) || !wide_bound(lanes) || !bounded_pair(lanes)) return 18;
+    lanes[2] = 0x80000140u32;
+    lanes[3] = 0x80000000u32;
+    if (small_bound(lanes) || !wide_bound(lanes) || bounded_pair(lanes)) return 19;
+    lanes[1] = 0xffu32;
+    lanes[3] = 0u32;
+    if (bounded_pair(lanes)) return 20;
     return 0;
 }
