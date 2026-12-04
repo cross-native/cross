@@ -102,7 +102,32 @@ typedef u64 words2 [[vector_size(16)]];
     return v;
 }
 
+[[noinline, link_name("read_fields")]] global u32 read_fields(in u32 word, in u32 *low) {
+    u32 slice = word >> 7;
+    *low = slice & 31u32;
+    return (slice & 0x780u32) == 0u32 ? 11u32 : 29u32;
+}
+
+[[noinline, link_name("read_wide_fields")]] global u64 read_wide_fields(in u64 word, in u64 *low) {
+    u64 slice = word >> 35;
+    *low = slice & 63u64;
+    return (slice & 0x300u64) == 0u64 ? 1u64 : 9u64;
+}
+
+[[noinline, link_name("keep_shift")]] global u32 keep_shift(in u32 word, in u32 *low) {
+    u32 slice = word >> 7;
+    *low = slice & 31u32;
+    return slice;
+}
+
 global u32 test_main() {
+    u32 field_low;
+    u64 wide_low;
+    if (read_fields(0xf0000880u32, &field_low) != 11u32 || field_low != 17u32) return 31;
+    if (read_fields(0x00020f00u32, &field_low) != 29u32 || field_low != 30u32) return 32;
+    if (read_wide_fields(0x800001f800000000u64, &wide_low) != 1u64 || wide_low != 63u64) return 33;
+    if (read_wide_fields(0x0000180800000000u64, &wide_low) != 9u64 || wide_low != 1u64) return 34;
+    if (keep_shift(0xf1000f80u32, &field_low) != 0x1e2001fu32 || field_low != 31u32) return 35;
     source_word = 0xf1288037u32;
     if (residue(257u16) != 56u32 || residue(65535u16) != 61736u32) return 1;
     if (unproven(13u16, 1 != 0) != 61747u32 || unproven(13u16, 0 != 0) != 32834u32) return 2;

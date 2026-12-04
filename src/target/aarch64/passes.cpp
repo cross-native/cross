@@ -636,6 +636,65 @@ bool reuse_shifted_products(machine::Function& function) {
     return changed;
 }
 
+// A logical right shift can disappear when every reader can select its
+// field directly from the original word. Keep the original live range if
+// a call or a block boundary separates a reader from the shift.
+bool fold_shifted_fields(machine::Function& function) {
+    std::vector<unsigned> defs(function.virtual_registers.size()), uses(defs.size());
+    bool any = false;
+    for (const auto& block : function.blocks) for (const auto& i : block.instructions) {
+        any |= i.opcode == Opcode::LsrImmediate;
+        for (auto r : i.defs) if (virtual_register(r)) ++defs[r.id];
+        for (auto r : i.uses) if (virtual_register(r)) ++uses[r.id];
+        for (auto r : i.live_across_call) if (virtual_register(r)) ++uses[r.id];
+    }
+    if (!any) return false;
+    bool changed = false;
+    for (auto& block : function.blocks) {
+        std::unordered_map<unsigned, std::vector<Instruction*>> fields;
+        for (auto it = block.instructions.rbegin(); it != block.instructions.rend(); ++it) {
+            auto& i = *it;
+            if (i.kind == machine::InstructionKind::Call || !i.clobbers.empty()) fields.clear();
+            if (i.uses.size() != 1 || !virtual_register(i.uses[0])) continue;
+            const auto source = i.uses[0];
+            if (i.opcode == Opcode::AndImmediate || i.opcode == Opcode::TstImmediate) {
+                fields[source.id].push_back(&i);
+                continue;
+            }
+            if (i.opcode != Opcode::LsrImmediate || !virtual_register(i.defs[0]) ||
+                defs[i.defs[0].id] != 1 || defs[source.id] != 1) continue;
+            const auto dest = i.defs[0];
+            const auto bits = dest.mode.bits;
+            const auto shift = std::get<machine::ImmediateOperand>(i.operands[1]).value;
+            const auto found = fields.find(dest.id);
+            if ((bits != 32 && bits != 64) || bits != source.mode.bits || !shift || shift >= bits ||
+                found == fields.end() || found->second.size() != uses[dest.id]) continue;
+            const auto encodable = [&](const Instruction* user) {
+                const auto mask = std::get<machine::ImmediateOperand>(user->operands[1]).value;
+                if (user->uses[0].mode != dest.mode || !mask || bit_width(mask) + shift > bits) return false;
+                if (user->opcode == Opcode::AndImmediate)
+                    return user->defs[0].mode == dest.mode && (mask & (mask + 1)) == 0;
+                // TST preserves C and V at zero. Keep N clear as well.
+                return bit_width(mask) + shift < bits && logical_immediate(mask << shift, bits);
+            };
+            if (!std::ranges::all_of(found->second, encodable)) continue;
+            for (auto* user : found->second) {
+                user->uses[0] = source;
+                user->operands[0] = machine::RegisterOperand{source};
+                auto& imm = std::get<machine::ImmediateOperand>(user->operands[1]);
+                if (user->opcode == Opcode::AndImmediate) {
+                    const auto width = bit_width(imm.value);
+                    imm.value = shift;
+                    user->opcode = machine_opcode(Opcode::Ubfx);
+                    user->operands.push_back(machine::ImmediateOperand{width, 0, machine::i64, false});
+                } else imm.value <<= shift;
+            }
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 bool redundant_candidate(const Instruction& instruction) {
     const auto opcode = decode_opcode(instruction.opcode);
     // A physical input, including a call result or NZCV, can be redefined
@@ -2002,6 +2061,7 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
     });
     passes.add(pass_infos[5], [&](machine::Function& target) {
         if (!options.machine_dce) return false;
+        const bool fields = options.machine_combine && fold_shifted_fields(target);
         const bool products = options.machine_combine && reuse_shifted_products(target);
         const bool selected = options.machine_combine && fold_negated_selects(target);
         const bool dead = eliminate_dead_definitions(target);
@@ -2015,7 +2075,7 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
             (void)eliminate_dead_definitions(target);
             return true;
         }
-        return dead || flags_folded || selected || products;
+        return dead || flags_folded || selected || products || fields;
     });
     // After dead values leave the ladder's blocks holding only their tests.
     passes.add(pass_infos[6], [&](machine::Function& target) {
