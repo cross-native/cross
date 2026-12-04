@@ -2319,7 +2319,11 @@ private:
                 if (floating(*output)) {
                     form(float_move(to), {physical(operand)}, r(*output));
                 } else {
-                    const auto width = memory ? to : from;
+                    // A distinct dword destination clears its upper half,
+                    // including when other readers still need the source.
+                    const bool dword_truncation = value_.opcode == Op::Trunc && to == 32 &&
+                        from == 64 && options_.optimize_for == OptimizationGoal::Speed;
+                    const auto width = memory || dword_truncation ? to : from;
                     form(integer_move(width), {memory ? operand : r(view(*input, width))}, r(view(*output, width)));
                 }
             }
@@ -24851,6 +24855,14 @@ private:
                     for (const auto& def : value.defs)
                         if (def.kind == machine::RegisterKind::Virtual && def.mode.bits == 32)
                             zero_extended_dwords.insert(def.id);
+                }
+                if (value.opcode == Opcode::Trunc && options_.optimize_for == OptimizationGoal::Speed &&
+                    value.uses.size() == 1 && value.uses[0].mode.bits == 64 && value.defs.size() == 1 &&
+                    value.defs[0].mode.bits == 32 && value.defs[0].kind == machine::RegisterKind::Virtual) {
+                    const auto input = register_unit(function, value.uses[0]);
+                    const auto output = register_unit(function, value.defs[0]);
+                    if (input && output && *input != *output)
+                        zero_extended_dwords.insert(value.defs[0].id);
                 }
                 if (writes_dword_value(value) &&
                     value.defs.front().kind == machine::RegisterKind::Virtual)
