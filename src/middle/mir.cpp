@@ -26434,10 +26434,12 @@ struct UnrollPrice {
         const unsigned short_entry = guarded ? test : 0U;
         const unsigned tail = exact ? trips % factor : (factor - 1U) / 2U;
         const auto throughput = fetch * visits;
-        // A wave past the issue width cannot overlap the earlier dependent
-        // reads. Charge the work deferred to that wave for each such copy.
+        // When another group of copies needs a full extra issue wave, it
+        // cannot all overlap the earlier address chains. The single-issue
+        // estimate already gives those copies no overlap credit.
         const unsigned excess = factor - std::min(factor, std::max(issue, smaller));
-        const unsigned deferred = indirect >= test ? groups * excess * (indirect + parallel) : 0U;
+        const unsigned deferred = parallel && indirect >= test && excess >= smaller
+            ? groups * excess * indirect : 0U;
         return saved + short_entry >= entry + tail * control + deferred +
                                       (growth + throughput - 1U) / throughput;
     }
