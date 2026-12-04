@@ -47,6 +47,16 @@ struct SpillForwardingPolicy {
 [[nodiscard]] bool forward_spill_loads(
     machine::Function& function, const SpillForwardingPolicy& policy);
 
+// Estimated transfers saved by laying a guarded arm between its branch
+// and their shared continuation. A target can discount work that its
+// transfer instruction already performs in the other orientation.
+struct GuardedArmFallthroughs {
+    std::uint64_t entry;
+    std::uint64_t exit;
+};
+using PriceGuardedFallthroughs = std::function<void(
+    const machine::Block&, const machine::Block&, const machine::Block&, GuardedArmFallthroughs&)>;
+
 // Forms hot fallthrough traces and rotates canonical test-first loops in
 // layout only. The CFG and SSA edges remain unchanged; targets retain control
 // over blocks whose source-visible labels make movement undesirable. With
@@ -62,7 +72,8 @@ struct SpillForwardingPolicy {
     const std::function<std::optional<machine::BlockId>(const machine::Block&, const EdgeCounts&)>&
         preferred_fallthrough = {},
     // A target can still speculate work or insert copies on these edges.
-    bool price_guarded_arms = true);
+    bool price_guarded_arms = true,
+    const PriceGuardedFallthroughs& price_fallthroughs = {});
 
 // Finish the layout after PHI copies have been planned. Put the latch at
 // the end of a contiguous loop when its back edge and the new fallthrough

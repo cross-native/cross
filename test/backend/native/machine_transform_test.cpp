@@ -495,6 +495,14 @@ bool profiled_guard_layout_test() {
     function.blocks[1].count = sample::BlockCount{200, true};
     function.blocks[2].count = sample::BlockCount{1000, true};
 
+    auto forwarded = function;
+    (void)native::schedule_block_layout(forwarded, OptimizationGoal::Speed, {}, true, {}, true,
+        [](const auto&, const auto&, const auto&, native::GuardedArmFallthroughs& gain) {
+            gain.exit = 0;
+        });
+    if (!expect(forwarded.layout[1] == machine::BlockId{2},
+                "a forwarded tail cannot discount the sampled direct fallthrough"))
+        return false;
     (void)native::schedule_block_layout(function, OptimizationGoal::Speed, {}, true);
     return expect(function.layout == std::vector<machine::BlockId>{{0}, {1}, {2}},
                   "the guarded arm should fall through to its join");
@@ -521,6 +529,13 @@ bool competing_join_layout_test() {
     };
     bool ok = expect(successor(function) == machine::BlockId{1},
                      "the two fallthroughs through the arm outweigh the direct edge");
+    auto paid_slot = function;
+    (void)native::schedule_block_layout(paid_slot, OptimizationGoal::Speed, {}, false, {}, true,
+        [](const auto&, const auto&, const auto&, native::GuardedArmFallthroughs& gain) {
+            gain.entry = 0;
+        });
+    ok &= expect(paid_slot.layout[1] == machine::BlockId{2},
+                 "an arm that displaces a useful slot must win on the tail alone");
     auto unresolved_cost = function;
     (void)native::schedule_block_layout(
         unresolved_cost, OptimizationGoal::Speed, {}, false, {}, false);

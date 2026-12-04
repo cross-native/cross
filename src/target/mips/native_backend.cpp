@@ -17306,7 +17306,63 @@ private:
             },
             true, [&](const machine::Block& source, const EdgeCounts& odds) {
                 return slot_fallthrough(function, source, odds);
+            }, true, [&](const auto& source, const auto& arm, const auto& join, auto& gain) {
+                price_join_slots(function, source, arm, join, gain);
             });
+    }
+
+    void price_join_slots(const machine::Function& function, const machine::Block& source,
+                          const machine::Block& arm, const machine::Block& join,
+                          native::GuardedArmFallthroughs& gain) const {
+        using Kind = machine::InstructionKind;
+        if (!options_.delayed_branch || !subtarget_.has_feature(Feature::BranchLikely) || naked_ ||
+            arm.instructions.empty() || source.instructions.empty() || join.instructions.empty() ||
+            arm.instructions.back().kind != Kind::Branch || function.frame.prologue_block == arm.id)
+            return;
+        const auto& branch = source.instructions.back();
+        if (branch.kind != Kind::ConditionalBranch || branch.condition_predicate == Opcode::Machine ||
+            branch.delay_slot) return;
+        const auto silent = [&](const auto& op) { return frame_schedule_silent(function, op); };
+        const auto donor = std::ranges::find_if_not(arm.instructions, silent);
+        if (donor == arm.instructions.end() || (!donor->may_load && !donor->may_store) ||
+            donor->frame_effect || !slot_candidate(*donor, !branch.has_side_effects)) return;
+
+        // A guarded memory access can run in the taken slot alone. Check
+        // whether the ordinary branch could issue an independent word in
+        // its place. A local memory operation cannot cross a conflicting
+        // access or a reader of its result.
+        const bool empty = slot_needs_operation(source, [&](const auto& op) {
+            if (!slot_candidate(op, !branch.has_side_effects)) return false;
+            if (op.opcode == Opcode::Constant && !op.operands.empty()) {
+                const auto* imm = std::get_if<machine::ImmediateOperand>(&op.operands.front());
+                if (imm && !imm->value) return false; // An edge can use $zero.
+            }
+            return std::none_of(&op + 1, &branch, [&](const auto& next) {
+                return (op.may_store && (next.may_load || next.may_store)) ||
+                    (op.may_load && next.may_store) || next.kind == Kind::Call ||
+                    std::ranges::any_of(op.defs, [&](auto def) {
+                        return std::ranges::find(next.uses, def) != next.uses.end();
+                    });
+            });
+        });
+        // Displacing the donor from an otherwise empty slot costs its
+        // edge's frequency. A one-word arm also forwards its jump.
+        if (empty) {
+            gain.entry = 0;
+            if (std::all_of(donor + 1, arm.instructions.end() - 1, silent))
+                gain.exit = 0;
+        }
+        // An out-of-line arm can return directly when only PHIs and
+        // the result copy precede the return. Its layout fallthrough
+        // does not also save a separate jump to the shared return.
+        const auto& ret = join.instructions.back();
+        if (ret.kind == Kind::Return &&
+            std::all_of(join.instructions.begin(), join.instructions.end() - 1, [&](const auto& op) {
+                return phi_instruction(op) || silent(op) ||
+                    (op.kind == Kind::Copy && op.defs.size() == 1 &&
+                     std::ranges::find(ret.uses, op.defs.front()) != ret.uses.end());
+            }))
+            gain.exit = 0;
     }
 
     // Estimate which arm can supply the slot before allocation. The late
@@ -17409,62 +17465,6 @@ private:
         const auto prefer_left = fills_gap(yes, left);
         const auto prefer_right = fills_gap(no, right);
         if (prefer_left != prefer_right) return prefer_left ? yes : no;
-        // A guarded memory access cannot run on the bypass. If its arm
-        // is taken, the annulled slot can issue it. When the arm falls
-        // through, an ordinary slot needs independent work in the guard.
-        const auto guarded_join = [&](machine::BlockId arm_id, Offer offer,
-                                      machine::BlockId join_id) {
-            const auto [donor, op] = offer;
-            const auto& arm = function.blocks[arm_id.value];
-            const auto& join = function.blocks[join_id.value];
-            if (donor != arm_id || !op || (!op->may_load && !op->may_store) ||
-                arm.predecessors.size() != 1 || arm.successors.size() != 1 ||
-                arm.successors.front() != join_id || join.predecessors.size() != 2 ||
-                join_id == function.entry || join.cold != arm.cold ||
-                arm.instructions.back().kind != Kind::Branch || join.instructions.empty())
-                return false;
-            const bool forwards = std::all_of(op + 1, &arm.instructions.back(),
-                [&](const auto& word) { return frame_schedule_silent(function, word); });
-            // The same return can be emitted at the end of an out-of-line
-            // arm. Its last store or result copy can occupy the return slot.
-            const bool returns = join.instructions.back().kind == Kind::Return &&
-                std::all_of(join.instructions.begin(), join.instructions.end() - 1,
-                    [&](const auto& word) {
-                        return phi_instruction(word) || frame_schedule_silent(function, word) ||
-                            (word.kind == Kind::Copy && word.defs.size() == 1 &&
-                             reads(join.instructions.back(), word.defs.front()));
-                    });
-            if (!forwards && !returns) return false;
-            const auto empty = slot_needs_operation(source, [&](const auto& word) {
-                // An argument copy can coalesce and a zero used on a PHI
-                // edge can travel in $zero. Neither guarantees a local word.
-                if (word.opcode == Opcode::Constant && !word.operands.empty()) {
-                    const auto* imm = std::get_if<machine::ImmediateOperand>(&word.operands.front());
-                    if (imm && imm->value == 0) return false;
-                }
-                // A local load or store cannot cross a conflicting
-                // access or a reader of the value it produces.
-                if (!slot_candidate(word, !branch.has_side_effects)) return false;
-                return std::none_of(&word + 1, &branch, [&](const auto& later) {
-                    return std::ranges::any_of(word.defs, [&](auto def) { return reads(later, def); }) ||
-                        (word.may_store && (later.may_load || later.may_store)) ||
-                        (word.may_load && later.may_store) || later.kind == Kind::Call;
-                });
-            });
-            const auto taken = native::edge_probability(odds, source.id.value, arm_id.value);
-            const auto bypass = branch_certain - taken;
-            // Compare fallthroughs and useful slots per visit. A local
-            // word fills either orientation but prevents forwarding the
-            // arm through the annulled slot. A bare return can still be
-            // emitted directly at the arm's tail in either layout.
-            const auto tail_jump = !returns && !empty ? taken : 0;
-            const auto lost_slot = empty ? taken : 0;
-            const auto other_slot = empty && returns && phi_instruction(join.instructions.front())
-                ? bypass : 0;
-            return taken && taken + tail_jump + other_slot <= bypass + lost_slot;
-        };
-        if (guarded_join(yes, left, no)) return no;
-        if (guarded_join(no, right, yes)) return yes;
         // A fused floating test also needs a word between the compare
         // and branch. That word cannot fill the branch's own slot.
         const unsigned compare_gap =

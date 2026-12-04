@@ -2377,7 +2377,7 @@ bool schedule_block_layout(
     bool late_conditional_back_edges,
     const std::function<std::optional<machine::BlockId>(const machine::Block&, const EdgeCounts&)>&
         preferred_fallthrough,
-    bool price_guarded_arms) {
+    bool price_guarded_arms, const PriceGuardedFallthroughs& price_fallthroughs) {
     const auto count = function.blocks.size();
     const auto entry = function.entry.value;
     if (function.layout.size() < 2 || entry >= count) return false;
@@ -2482,7 +2482,8 @@ bool schedule_block_layout(
              ++index) {
             const auto target = successors[source][index];
             if (target == source || target == entry || !placeable[target]) continue;
-            auto weight = apply_branch_probability(frequency[source], odds(source, target));
+            const auto direct = apply_branch_probability(frequency[source], odds(source, target));
+            auto weight = direct;
             const bool sampled = function.blocks[source].sampled_executions().value_or(0) != 0;
             if (preferred[source] == machine::BlockId{target} && sampled) {
                 // This fallthrough buys a slot on the taken edge or a
@@ -2515,8 +2516,19 @@ bool schedule_block_layout(
                         // arm with another exit can lose its own hot chain.
                         if (arm == other && function.blocks[arm].predecessors.size() == 1) {
                             const auto enters = apply_branch_probability(frequency[source], odds(source, arm));
-                            if (enters && weight - std::min(weight, enters) < frequency[other])
-                                weight = std::min({weight, enters, frequency[other]});
+                            if (enters && weight - std::min(weight, enters) < frequency[other]) {
+                                GuardedArmFallthroughs gain{enters, frequency[other]};
+                                if (price_fallthroughs) {
+                                    price_fallthroughs(function.blocks[source], function.blocks[arm],
+                                                       function.blocks[target], gain);
+                                    // The sampled discount above assumes a real arm-tail jump.
+                                    // Compare a revised price with the full bypass flow.
+                                    if (gain.entry != enters || gain.exit != frequency[other])
+                                        weight = direct;
+                                }
+                                if (gain.entry > weight || gain.exit > weight - gain.entry)
+                                    weight = std::min({weight, enters, frequency[other]});
+                            }
                         }
                     } else {
                         // On a tie, let a reconverged arm fall through to
