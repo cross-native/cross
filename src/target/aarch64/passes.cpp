@@ -400,7 +400,7 @@ bool eliminate_redundant_extensions(machine::Function& function, const ResultWid
 // Bits above the widest observed low field need not be extended. Carry
 // the demand backwards through modular arithmetic and PHIs to a fixed
 // point. Unmodelled instructions and physical outputs observe the full word.
-bool discard_unused_extensions(machine::Function& function) {
+bool discard_unused_extensions(machine::Function& function, bool& narrowed_extract) {
     const auto width = [](Opcode op) {
         switch (op) {
         case Opcode::Uxtb: case Opcode::Sxtb: return 8U;
@@ -411,7 +411,7 @@ bool discard_unused_extensions(machine::Function& function) {
     std::vector<unsigned> demand(function.virtual_registers.size());
     bool any = false;
     for (const auto& block : function.blocks) for (const auto& i : block.instructions)
-        any |= width(decode_opcode(i.opcode)) != 0;
+        any |= width(decode_opcode(i.opcode)) != 0 || i.opcode == Opcode::VectorExtract;
     if (!any) return false;
 
     bool changed;
@@ -471,9 +471,21 @@ bool discard_unused_extensions(machine::Function& function) {
 
     bool removed = false;
     for (auto& block : function.blocks) for (auto& i : block.instructions) {
+        if (i.defs.size() != 1 || !virtual_register(i.defs[0])) continue;
+        const auto bits = demand[i.defs[0].id];
+        // UMOV can read the low byte, halfword or word of a wider lane
+        // directly. It also clears the remaining bits in the integer bank.
+        if (i.opcode == Opcode::VectorExtract && bits && bits <= 32) {
+            auto& lane_bits = std::get<machine::ImmediateOperand>(i.operands[2]).value;
+            const auto needed = std::max(8U, std::bit_ceil(bits));
+            if (needed < lane_bits) {
+                std::get<machine::ImmediateOperand>(i.operands[1]).value *= lane_bits / needed;
+                lane_bits = needed;
+                narrowed_extract = true;
+            }
+        }
         const auto field = width(decode_opcode(i.opcode));
-        if (!field || i.defs.size() != 1 || !virtual_register(i.defs[0]) || demand[i.defs[0].id] > field)
-            continue;
+        if (!field || bits > field) continue;
         i.kind = machine::InstructionKind::Copy;
         i.opcode = {};
         i.operands.clear();
@@ -1911,7 +1923,10 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
     passes.add(pass_infos[1], [&](machine::Function& target) {
         if (!options.machine_combine) return false;
         const bool known = eliminate_redundant_extensions(target, callee_width, result_width);
-        if (!discard_unused_extensions(target) && !known) return false;
+        bool narrowed_extract = false;
+        const bool unused = discard_unused_extensions(target, narrowed_extract);
+        if (narrowed_extract) (void)eliminate_redundant_extensions(target, callee_width, result_width);
+        if (!known && !unused && !narrowed_extract) return false;
         // An extension that became a copy of its own width propagates.
         if (options.cprop_registers) (void)propagate_copies(target);
         return true;

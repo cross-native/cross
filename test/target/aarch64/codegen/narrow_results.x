@@ -66,6 +66,20 @@ static volatile u32 source_word;
     return (u16)(mask ^ ((u32)signed_word >> 19));
 }
 
+typedef u32 words4 [[vector_size(16)]];
+typedef u64 words2 [[vector_size(16)]];
+[[noinline, link_name("low_parts")]] global u32 low_parts(in words4 a) {
+    return (u32)(u16)a[1] + (u32)(u8)a[3];
+}
+[[noinline, link_name("whole_part")]] global u64 whole_part(in words2 a, in u16 *low) {
+    *low = (u16)a[1];
+    return a[1];
+}
+[[noinline, link_name("mixed_parts")]] global i32 mixed_parts(in words4 a, in u16 *low) {
+    *low = (u16)a[2];
+    return (i32)(i16)a[2] - (i32)(u16)a[2];
+}
+
 global u32 test_main() {
     source_word = 0xf1288037u32;
     if (residue(257u16) != 56u32 || residue(65535u16) != 61736u32) return 1;
@@ -94,5 +108,14 @@ global u32 test_main() {
         product != 0x78ec9d1054377d5du64) return 12;
     if (shifted_sign(0x1234ffffu32, 0xf00du32) != 0xeff2u16 ||
         shifted_sign(0xffff7fffu32, 0x7381u32) != 0x7381u16) return 13;
+    words4 lanes = (words4)source_word;
+    lanes[1] = 0xfeed1234u32;
+    lanes[2] = 0x9087abcdu32;
+    lanes[3] = 0xcba98765u32;
+    words2 wide = (words2)0u64;
+    wide[1] = 0x890123456789bcdeu64;
+    if (low_parts(lanes) != 0x1299u32) return 14;
+    if (mixed_parts(lanes, &half) != -65536 || half != 0xabcdu16) return 15;
+    if (whole_part(wide, &half) != wide[1] || half != 0xbcdeu16) return 16;
     return 0;
 }
