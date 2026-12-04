@@ -13936,8 +13936,8 @@ using BytePointers = std::unordered_map<std::uint32_t, hir::TypeId>;
 // Fold merges whose inputs have the same address and type. A new PHI
 // address belongs in its own block, after the remaining PHIs.
 bool fold_address_merges(ManagedFunction& function,
-                                 const hir::Module& module,
-                                 const TargetInfo& target, const BytePointers& byte_pointers) {
+                         const hir::Module& module, const TargetInfo& target,
+                         const BytePointers& byte_pointers, bool removes_dead) {
     std::vector<std::pair<BlockId, ValueId>> candidates;
     for (const auto& block : function.blocks) {
         for (const auto id : block.values) {
@@ -13969,6 +13969,35 @@ bool fold_address_merges(ManagedFunction& function,
         return (left.kind == ValueKind::GlobalAddress && left.object == right.object) ||
                (left.kind == ValueKind::SlotAddress && left.slot == right.slot);
     };
+    std::vector<std::size_t> use_counts(function.values.size());
+    if (removes_dead) {
+        const UseLists uses(function);
+        for (const auto& value : function.values)
+            use_counts[value.id.value] = uses.uses(value.id).size();
+    }
+    // A replay replaces the work on the incoming edges only if those
+    // computations die. Count the uses within the paths, including shared
+    // steps, and stop at values already available at the join.
+    const auto paths_die = [&](BlockId block, const std::vector<ValueId>& inputs) {
+        std::unordered_map<std::uint32_t, std::size_t> path_uses;
+        std::vector<ValueId> pending;
+        const auto count = [&](ValueId value) {
+            if (dominates_block(value, block)) return;
+            auto [entry, inserted] = path_uses.try_emplace(value.value, 0);
+            ++entry->second;
+            if (inserted) pending.push_back(value);
+        };
+        for (const auto input : inputs) count(input);
+        while (!pending.empty()) {
+            const auto step = pending.back();
+            pending.pop_back();
+            const auto& value = function.values[step.value];
+            for (const auto operand : value.operands) count(operand);
+        }
+        return std::all_of(path_uses.begin(), path_uses.end(), [&](const auto& entry) {
+            return use_counts[entry.first] == entry.second;
+        });
+    };
     ValueReplacements replacements;
     std::unordered_set<std::uint32_t> removed;
     bool changed;
@@ -13988,21 +14017,37 @@ bool fold_address_merges(ManagedFunction& function,
             if (inputs.empty() || std::any_of(inputs.begin(), inputs.end(), [&](ValueId input) {
                     return removed.contains(input.value);
                 })) continue;
-            ScaledIndices indices;
-            const auto address = constant_address_offset(
-                function, module, target, inputs.front(), &indices);
-            if (!address || address->first == id || removed.contains(address->first.value)) continue;
-            const auto [base, offset] = *address;
-            std::sort(indices.begin(), indices.end());
-            if (!std::all_of(inputs.begin() + 1, inputs.end(), [&](ValueId input) {
+            const auto matching_address = [&](ScaledIndices* indices)
+                -> std::optional<std::pair<ValueId, UInt128>> {
+                const auto address = constant_address_offset(
+                    function, module, target, inputs.front(), indices);
+                if (!address || address->first == id || removed.contains(address->first.value))
+                    return std::nullopt;
+                if (indices) std::sort(indices->begin(), indices->end());
+                for (auto it = inputs.begin() + 1; it != inputs.end(); ++it) {
                     ScaledIndices other_indices;
                     const auto other = constant_address_offset(
-                        function, module, target, input, &other_indices);
+                        function, module, target, *it, indices ? &other_indices : nullptr);
                     if (!other || removed.contains(other->first.value) ||
-                        other->second != offset || !same_root(base, other->first)) return false;
-                    std::sort(other_indices.begin(), other_indices.end());
-                    return indices == other_indices;
-                })) continue;
+                        other->second != address->second || !same_root(address->first, other->first))
+                        return std::nullopt;
+                    if (indices) {
+                        std::sort(other_indices.begin(), other_indices.end());
+                        if (*indices != other_indices) return std::nullopt;
+                    }
+                }
+                return address;
+            };
+            // Preserve the constant-offset rewrite when the indexed base
+            // already agrees, including the existing materialization policy.
+            auto address = matching_address(nullptr);
+            const bool compare_indices = !address;
+            if (compare_indices) {
+                ScaledIndices indices;
+                address = matching_address(&indices);
+                if (!address) continue;
+            }
+            const auto [base, offset] = *address;
 
             auto kept = inputs.front();
             if (source.kind == ValueKind::Phi) {
@@ -14020,7 +14065,17 @@ bool fold_address_merges(ManagedFunction& function,
                     // at the join. The comparison's sorted indices are never
                     // used to change the path or the merged pointer type.
                     std::vector<ValueId> path;
-                    if (!indices.empty()) {
+                    if (compare_indices) {
+                        // Keep common machine tails available when every
+                        // incoming block has its own effects.
+                        const bool effectful_edges = std::all_of(
+                            source.incoming.begin(), source.incoming.end(),
+                            [&](const PhiIncoming& incoming) {
+                                const auto& pred = function.blocks[incoming.predecessor.value];
+                                return pred.terminator.effect != pred.effect;
+                            });
+                        if (!removes_dead || effectful_edges || !paths_die(block, inputs))
+                            continue;
                         for (auto step = kept; step != base && !dominates_block(step, block);) {
                             path.push_back(step);
                             step = function.values[step.value].operands[0];
@@ -14044,6 +14099,11 @@ bool fold_address_merges(ManagedFunction& function,
                         value.inline_site = source.inline_site;
                         added.push_back(value.id);
                         definitions.push_back(block);
+                        use_counts.push_back(0);
+                        if (removes_dead) {
+                            for (const auto operand : value.operands)
+                                ++use_counts[replacements.resolve(operand).value];
+                        }
                         function.values.push_back(std::move(value));
                         return added.back();
                     };
@@ -14101,6 +14161,14 @@ bool fold_address_merges(ManagedFunction& function,
                     });
                     values.insert(where, added.begin(), added.end());
                 }
+            }
+            if (removes_dead) {
+                for (const auto operand : source.operands)
+                    --use_counts[replacements.resolve(operand).value];
+                for (const auto& incoming : source.incoming)
+                    --use_counts[replacements.resolve(incoming.value).value];
+                use_counts[kept.value] += use_counts[id.value];
+                use_counts[id.value] = 0;
             }
             replacements.add(id, kept);
             removed.insert(id.value);
@@ -14373,7 +14441,8 @@ void eliminate_fully_redundant_expressions(
     }
     replacements.apply(function);
     remove_replaced_values(function, removed);
-    if (fold_address_merges(function, hir_module, subtarget.target(), byte_pointers)) {
+    if (fold_address_merges(function, hir_module, subtarget.target(), byte_pointers,
+                            options.tree_dce)) {
         if (options.tree_copy_prop) propagate_trivial_copies(function);
         if (options.tree_dce) remove_dead_address_values(function, hir_module);
     }

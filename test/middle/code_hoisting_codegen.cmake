@@ -55,3 +55,13 @@ count_in(hoisted divided "\tdiv\t" divisions)
 if(NOT divisions EQUAL 2)
     message(FATAL_ERROR "divided: ${divisions} divisions, expected one in each arm\n${body}")
 endif()
+
+# Keep the address PHI when both incoming addresses already feed loads.
+# A fifth multiply would recompute the address for the final field.
+foreach(level O1 Og)
+    compile(${level} -${level})
+    count_in(${level} chain "\tmultu\t" scales)
+    if(NOT scales EQUAL 4)
+        message(FATAL_ERROR "chain: -${level} emits ${scales} address multiplies, expected 4\n${body}")
+    endif()
+endforeach()
