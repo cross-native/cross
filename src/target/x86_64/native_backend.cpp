@@ -18330,7 +18330,11 @@ private:
                         opcode == Opcode::Vmul || opcode == Opcode::VmulImm ||
                         packed_vector_compare_predicate(instruction.opcode).has_value();
                     const auto register_form = [&](machine::Register reg) {
-                        if (!vector_register_safe) return false;
+                        // A native immediate shift has one input. Legacy SSE
+                        // copies it to the assigned destination before shifting.
+                        if (!vector_register_safe &&
+                            !(immediate_shift && vector_shape && !floating_vector && reg.mode.bits == 128 &&
+                              options_.optimize_for == OptimizationGoal::Speed)) return false;
                         if (!vector_shape || floating_vector || (!integer_packed && !byte_swap)) return true;
                         const auto bits = reg.mode.bits;
                         if (opcode == Opcode::Vmul && vector_shape->value == 8)
