@@ -26004,8 +26004,9 @@ private:
         const auto frequencies = native::estimated_block_frequencies(current_, entry);
         // Realigning once needs the alignment, framing and restoration
         // moves, and the anchor and frame-pointer saves and restores.
-        // A short per-call area needs at least six words, plus a test for
-        // an empty area that might leave SP unchanged.
+        // The separate-area path opens an area for every call, including
+        // those with the entry alignment. Charge for that setup as well.
+        // An empty area also tests whether SP has moved before probing it.
         constexpr unsigned shared_words = 10;
         auto remaining = shared_words * entry;
         for (const auto& block : current_.blocks) {
@@ -26013,12 +26014,7 @@ private:
                 if (call.kind != machine::InstructionKind::Call || call.must_tail) continue;
                 const auto site = classify_call_site(hir_, subtarget_, options_, call);
                 if (!site) continue;
-                const auto& [transport, layout] = *site;
-                const auto* registered = call.direct_callee
-                    ? abi_model(hir_.function(*call.direct_callee).abi) : transport;
-                if (interface_stack_alignment(layout, *transport, registered) <=
-                    current_.frame.stack_alignment) continue;
-                const unsigned words = layout.call.outgoing_area_size ? 6U : 8U;
+                const unsigned words = site->second.call.outgoing_area_size ? 6U : 8U;
                 const auto frequency = frequencies[block.id.value];
                 if (frequency > remaining / words) return true;
                 remaining -= words * frequency;

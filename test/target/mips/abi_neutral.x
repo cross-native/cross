@@ -86,6 +86,14 @@ global u32 loop_alignment(in u32 rounds) {
     return sum;
 }
 
+[[abi(ORDER_ABI), noinline, runtime_only]]
+global u32 mixed_alignment(in u32 value) {
+    const u32 first = constants();
+    const u32 second = constants();
+    const u32 aligned = check_call_alignment(value, 0u32, 0u32, 0u32, 0u32, 0u32, (WORD)value);
+    return first + second + aligned;
+}
+
 [[abi(ENTRY_ABI)]] global u32 misaligned_repeated();
 
 [[abi(ORDER_ABI), noinline, runtime_only]]
@@ -134,6 +142,7 @@ global u32 variadic_entry() {
     if (check_view(23u32) != 46u32) return 8u32;
     if (anchor_frame(5u32) != 15u32) return 9u32;
     if (misaligned_repeated() != 90u32) return 10u32;
+    if (mixed_alignment(6u32) != 1336u32) return 11u32;
     return 0u32;
 }
 
