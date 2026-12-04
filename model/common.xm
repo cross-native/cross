@@ -139,7 +139,7 @@ optimization "O2" {
     f.strict-aliasing = true;
     f.ccp-rounds = 2;
     f.if-conversion-memory-limit = 12;
-    f.unroll-factor = 2;
+    f.unroll-factor = 4;
     f.unroll-register-pressure = true;
     f.peel-limit = 72;
     f.peel-times = 16;
@@ -201,6 +201,7 @@ optimization "O3" {
 optimization "Os" {
     inherits = "O2";
     f.optimize-for = "size";
+    f.unroll-factor = 2;
     f.thread-jumps-limit = 0;
     f.size-loop-growth = 2;
     f.if-conversion-limit = 5;

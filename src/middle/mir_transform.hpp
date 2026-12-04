@@ -39,8 +39,8 @@ canonicalize_bitwise_operations(ManagedFunction& function,
 [[nodiscard]] bool eliminate_forwarding_blocks(ManagedFunction& function);
 // Merges each block into its predecessor when that is the block's only
 // predecessor and the block its only successor.
-[[nodiscard]] bool merge_block_chains(ManagedFunction& function,
-                                      bool test_only = false);
+[[nodiscard]] bool merge_block_chains(ManagedFunction& function, bool test_only = false,
+                                      std::span<const ManagedBlock> region = {});
 [[nodiscard]] bool factor_common_phi_tails(
     ManagedFunction& function, const hir::Module& hir_module);
 // Reuse an existing unsigned `index + 1` latch value in expressions shaped
@@ -121,6 +121,11 @@ canonicalize_bitwise_operations(ManagedFunction& function,
 // Reuse while the idom paths used by the queries stay valid and edits
 // can only remove qualifying edges along those paths.
 using DominatingEdgeIndex = std::unordered_map<std::uint32_t, std::optional<BlockId>>;
+
+// Inclusive unsigned bounds under the branch conditions on entry to a block.
+std::optional<std::pair<std::uint64_t, std::uint64_t>> unsigned_bounds_on_entry(
+    const ManagedFunction& function, const hir::Module& module,
+    const DominatorTree& dominators, BlockId block, ValueId value);
 
 // The most passes through HEADER that a loop entered from PREHEADER makes,
 // when the bounds of its header phis decide its exit TEST (which leaves on

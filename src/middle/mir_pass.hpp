@@ -40,6 +40,7 @@ enum class PassId : std::uint8_t {
     ReductionVectorization,
     EarlyExitVectorization,
     CompleteLoopPeeling,
+    PackedLoopPeeling,
     LoopUnrolling,
     UnitRecurrenceReassociation,
     RecurrenceRebalancing,

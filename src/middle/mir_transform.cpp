@@ -2343,19 +2343,23 @@ bool eliminate_forwarding_blocks(ManagedFunction& function) {
     return true;
 }
 
-bool merge_block_chains(ManagedFunction& function, bool test_only) {
+bool merge_block_chains(ManagedFunction& function, bool test_only,
+                        std::span<const ManagedBlock> region) {
+    const auto inside = [&](BlockId id) {
+        return region.empty() || (id.value >= region.front().id.value && id.value <= region.back().id.value);
+    };
     std::vector<bool> labeled(function.blocks.size());
     for (const auto& label : function.labels) labeled[label.block.value] = true;
     std::vector<bool> merged(function.blocks.size());
     ValueReplacements replacements;
     std::unordered_map<std::uint32_t, EffectId> forwarded;
     for (auto& head : function.blocks) {
-        while (!merged[head.id.value] &&
+        while (inside(head.id) && !merged[head.id.value] &&
                head.terminator.kind == TerminatorKind::Branch &&
                head.terminator.successors.size() == 1) {
             const auto next_id = head.terminator.successors.front();
             auto& next = function.blocks[next_id.value];
-            if (next_id == head.id || next_id == function.entry ||
+            if (!inside(next_id) || next_id == head.id || next_id == function.entry ||
                 labeled[next_id.value] || next.predecessors.size() != 1 ||
                 (test_only && (!next.values.empty() ||
                                next.terminator.kind != TerminatorKind::ConditionalBranch))) {

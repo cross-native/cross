@@ -50,6 +50,7 @@ std::string_view pass_name(PassId pass) {
     case PassId::EarlyExitVectorization:
         return "early-exit-vectorization";
     case PassId::CompleteLoopPeeling: return "complete-loop-peeling";
+    case PassId::PackedLoopPeeling: return "packed-loop-peeling";
     case PassId::LoopUnrolling: return "loop-unrolling";
     case PassId::UnitRecurrenceReassociation:
         return "unit-recurrence-reassociation";
@@ -72,7 +73,7 @@ std::string_view pass_name(PassId pass) {
 // Other passes can duplicate individual expressions without a binding map.
 static bool copies_bindings(PassId pass) {
     return pass == PassId::BranchThreading || pass == PassId::CompleteLoopPeeling ||
-           pass == PassId::LoopUnrolling || pass == PassId::MemoryVectorization ||
+           pass == PassId::PackedLoopPeeling || pass == PassId::LoopUnrolling || pass == PassId::MemoryVectorization ||
            pass == PassId::ReductionVectorization || pass == PassId::EarlyExitVectorization;
 }
 

@@ -10779,9 +10779,10 @@ std::vector<KnownArgument> known_arguments(const ManagedFunction& caller,
 // accesses, multiplications, divisions, and indexed addresses cost what the
 // target's cost model gives them, a call one more per argument it passes,
 // and a conditional branch or a trap one.
-std::size_t inline_cost(const ManagedFunction& function, const hir::Module& hir_module,
+std::size_t estimated_instructions(const ManagedFunction& function, const hir::Module& hir_module,
                         const Subtarget& subtarget, const CompilerOptions& options,
-                        std::span<const KnownArgument> arguments = {}) {
+                        std::span<const KnownArgument> arguments = {},
+                        std::span<const ValueId> sequence = {}) {
     const auto& target = subtarget.target();
     const auto& values = function.values;
     const UseLists uses(function);
@@ -11027,6 +11028,13 @@ std::size_t inline_cost(const ManagedFunction& function, const hir::Module& hir_
         default: return 1;
         }
     };
+    // A straight-line sequence uses the same lowering costs, without the
+    // inter-block forwarding and reachability estimates for an entire call.
+    if (!sequence.empty()) {
+        std::size_t instructions = 0;
+        for (const auto id : sequence) instructions += cost(id);
+        return instructions;
+    }
     // Scalar replacement keeps a local record in registers when no pointer
     // holds its address, no access indexes it, and nothing but its loads and
     // stores names it.
@@ -12084,16 +12092,16 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         ? &module.fit_cache->inline_prices : nullptr;
     if (original) original->resize(revisions.size());
     const auto body_cost = [&](const ManagedFunction& body) {
-        if (!budget) return inline_cost(body, hir_module, subtarget, options);
+        if (!budget) return estimated_instructions(body, hir_module, subtarget, options);
         const auto id = body.source.value;
         auto& cost = body_costs[id];
         if (cost) return *cost;
         if (original && !revisions[id]) {
             auto& initial = (*original)[id].body;
-            if (!initial) initial = inline_cost(body, hir_module, subtarget, options);
+            if (!initial) initial = estimated_instructions(body, hir_module, subtarget, options);
             cost = initial;
         } else {
-            cost = inline_cost(body, hir_module, subtarget, options);
+            cost = estimated_instructions(body, hir_module, subtarget, options);
         }
         return *cost;
     };
@@ -12217,7 +12225,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             const auto estimate = [&] {
                 const auto arguments = known_arguments(caller, call, hir_module);
                 return std::ranges::any_of(arguments, &KnownArgument::constant)
-                    ? inline_cost(*callee, hir_module, subtarget, options, arguments)
+                    ? estimated_instructions(*callee, hir_module, subtarget, options, arguments)
                     : body_cost(*callee);
             };
             const auto cost = [&] {
@@ -12650,7 +12658,7 @@ void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module
             }
             if (changed) {
                 references[caller.source.value].reset();
-                const auto operations = inline_cost(caller, hir_module, subtarget, options);
+                const auto operations = estimated_instructions(caller, hir_module, subtarget, options);
                 current_sizes[caller.source.value] = inline_size(caller, hir_module, subtarget, operations);
                 break;
             }
@@ -26383,110 +26391,179 @@ void peel_single_iteration_remainders(
     ManagedFunction& function, const hir::Module& hir_module,
     std::span<const CompletePeel> remainders);
 
+bool unroll_load(ValueKind kind) {
+    return kind == ValueKind::Load || kind == ValueKind::GlobalLoad ||
+           kind == ValueKind::IndexedLoad || kind == ValueKind::PointerLoad;
+}
+
+struct UnrollPrice {
+    unsigned body;
+    unsigned control;
+    unsigned parallel;
+    unsigned budget;
+    unsigned trips;
+    bool exact;
+    unsigned fetch;
+    unsigned visits;
+    unsigned issue;
+    unsigned indirect;
+    unsigned test;
+    unsigned guard_trips;
+
+    bool guard_group(unsigned factor) const {
+        if (exact || factor <= 2 || factor > issue || indirect < test) return false;
+        // The early test avoids entering the group on a short call. Putting
+        // the update in the latch can leave a scaled contribution there
+        // instead of hoisting it. Charge one issue slot per group and keep
+        // the ordinary entry when the recurring issue cost wins.
+        return guard_trips / factor <= test + std::min(indirect, issue - 1U);
+    }
+
+    bool pays(unsigned factor, bool guarded) const {
+        const unsigned smaller = std::max(1U, factor / 2);
+        const unsigned groups = trips / factor;
+        if (!groups || (factor - 1U) * body > budget) return false;
+        // At factor one the scalar loop already exists. The first grouped
+        // loop adds a complete body and its entry into the scalar cleanup.
+        const unsigned copies = smaller == 1 ? factor : factor - smaller;
+        const unsigned growth = copies * body;
+        const unsigned saved = groups * (factor / smaller - 1) * (control + parallel);
+        // A short guarded call needs only the test of the original bound.
+        // Normal entry also prepares the rounded limit and the group state.
+        const unsigned entry = smaller == 1 ? (guarded ? test : control + 1U) : 0U;
+        const unsigned short_entry = guarded ? test : 0U;
+        const unsigned tail = exact ? trips % factor : (factor - 1U) / 2U;
+        const auto throughput = fetch * visits;
+        // A wave past the issue width cannot overlap the earlier dependent
+        // reads. Charge the work deferred to that wave for each such copy.
+        const unsigned excess = factor - std::min(factor, std::max(issue, smaller));
+        const unsigned deferred = indirect >= test ? groups * excess * (indirect + parallel) : 0U;
+        return saved + short_entry >= entry + tail * control + deferred +
+                                      (growth + throughput - 1U) / throughput;
+    }
+};
+
+UnrollPrice price_unroll(const ManagedFunction& function, const hir::Module& module,
+                         const Subtarget& subtarget, const CompilerOptions& options,
+                         const UnrollLoopPattern& loop,
+                         std::span<const sample::BlockCount> counts,
+                         const DominatorTree& dom, bool nested) {
+    const auto& costs = subtarget.target().cost_model;
+    const auto insns = estimated_instructions(function, module, subtarget, options, {}, loop.body_values);
+    const auto branch = costs.conditional_branch
+        ? std::max(1U, subtarget.instruction_cost(*costs.conditional_branch).issue) : 1U;
+    const auto& bound = function.values[loop.bound.value];
+    const bool exact = bound.kind == ValueKind::ConstantInteger;
+    // The static header frequency counts backedges; use two such groups
+    // as the horizon for paying a runtime entry and scalar remainder.
+    unsigned trips = 2U * static_loop_iterations;
+    bool estimated = true;
+    if (exact) {
+        estimated = false;
+        trips = bound.integer_high ? 65536U : static_cast<unsigned>(std::min<std::uint64_t>(bound.integer, 65536U));
+    } else if (const auto bounds = unsigned_bounds_on_entry(function, module, dom, loop.loop.preheader, loop.bound);
+               bounds && bounds->second < 2 * trips) {
+        trips = static_cast<unsigned>((bounds->first + bounds->second) / 2);
+        estimated = false;
+    }
+    if (!exact && !counts.empty()) {
+        const auto entries = counts[loop.loop.preheader.value].executions;
+        if (entries) {
+            const auto observed = counts[loop.body.value].executions / entries;
+            trips = static_cast<unsigned>(std::min<std::uint64_t>(observed, 65536U));
+            estimated = false;
+        }
+    }
+
+    // Follow the address operand through the body and its header phis. A
+    // load on a recurrence cannot overlap the preceding iteration's load.
+    std::unordered_set<std::uint32_t> loaded;
+    const auto depends = [&](const ManagedValue& v) {
+        return std::ranges::any_of(v.operands, [&](ValueId id) { return loaded.contains(id.value); });
+    };
+    for (const auto id : loop.body_values) {
+        const auto& v = function.values[id.value];
+        if (unroll_load(v.kind) || depends(v)) loaded.insert(id.value);
+    }
+    std::unordered_set<std::uint32_t> carried;
+    for (const auto id : loop.phis) {
+        const auto next = *phi_value_from(function.values[id.value], loop.backedge);
+        if (loaded.contains(next.value)) carried.insert(id.value);
+    }
+    auto serial = carried;
+    loaded = std::move(carried);
+    unsigned independent = 0;
+    unsigned indirect = 0;
+    for (const auto id : loop.body_values) {
+        const auto& v = function.values[id.value];
+        const bool dependent = depends(v);
+        const bool carried_address = std::ranges::any_of(
+            v.operands, [&](ValueId operand) { return serial.contains(operand.value); });
+        if (carried_address) serial.insert(id.value);
+        if (unroll_load(v.kind)) {
+            if (!dependent) ++independent;
+            if (dependent && !carried_address) ++indirect;
+        }
+        if (unroll_load(v.kind) || dependent) loaded.insert(id.value);
+    }
+    const auto width = std::max(1U, subtarget.issue_width());
+    const auto bytes = std::max(1U, costs.inline_instruction_bytes);
+    unsigned budget = 64;
+    unsigned fetch = width;
+    for (const auto& cache : subtarget.caches()) {
+        if (cache.level != 1 || cache.kind == CacheKind::Data || !cache.line) continue;
+        // Bound additional hot code by cache lines and L1 capacity.
+        const auto lines = options.expensive_optimizations ? 8U : 4U;
+        budget = static_cast<unsigned>(std::min<std::uint64_t>(std::uint64_t{lines} * cache.line,
+                                                                cache.size / (512U / lines)) / bytes);
+        fetch = std::max(width, cache.line / bytes);
+        break;
+    }
+    // When only the exiting test consumes the induction update, one
+    // increment per group suffices.
+    const auto next = *phi_value_from(function.values[loop.index.value], loop.backedge);
+    const auto uses_index = [&](ValueId id) {
+        const auto& v = function.values[id.value];
+        return id != next && std::ranges::find(v.operands, loop.index) != v.operands.end();
+    };
+    const unsigned step = !std::ranges::any_of(loop.body_values, uses_index) &&
+                          !std::ranges::any_of(loop.header_values, uses_index);
+    const auto body = static_cast<unsigned>(std::max<std::size_t>(insns, 1U + step)) - step;
+    // Admitting one copy of a larger body still requires it to earn its
+    // issue and fetch cost. Keep the cache ceiling for further copies.
+    budget = std::max(budget, std::min(4U * budget, body));
+    // Use the upper end of the static trip estimate when protecting a
+    // hoisted contribution in a nested loop at the expensive setting.
+    const unsigned guard_trips = estimated && nested && options.expensive_optimizations
+        ? 2U * trips : trips;
+    return {body, branch + 1U + step, std::min(independent, width - 1U), budget, trips, exact,
+            fetch, nested ? static_loop_iterations : 1U, width, indirect, branch + 1U, guard_trips};
+}
+
 void unroll_loops(ManagedFunction& function,
                   const hir::Module& hir_module,
                   const CompilerOptions& options,
                   const Subtarget& subtarget,
-                  std::span<const CanonicalLoop> loops) {
+                  const LoopForest& forest, const DominatorTree& dom,
+                  std::span<const sample::BlockCount> counts) {
+    const auto& loops = forest.canonical_loops();
     if (options.unroll_factor < 2 || loops.empty()) return;
     const bool native_vectors =
         preferred_vector_bits(subtarget, options, false, 32) != 0;
     std::vector<CompletePeel> remainders;
+    const auto initial_blocks = function.blocks.size();
     auto definitions = value_definition_blocks(function);
     for (const auto& loop : loops) {
         const auto pattern =
             find_unrollable_loop(function, hir_module, loop, definitions);
-        if (!pattern) continue;
-        const auto body_cost = pattern->body_values.size();
-        if (body_cost == 0 || body_cost > 48) continue;
-        // Four copies are profitable for compact recurrence and memory loops.
-        // Larger memory bodies get two copies to expose independent misses
-        // without excessive register pressure or instruction-cache growth.
-        const bool reads_memory = std::any_of(
-            pattern->body_values.begin(), pattern->body_values.end(),
-            [&](ValueId id) {
-                const auto kind = function.values[id.value].kind;
-                return kind == ValueKind::Load ||
-                       kind == ValueKind::PointerLoad ||
-                       kind == ValueKind::IndexedLoad ||
-                       kind == ValueKind::GlobalLoad;
-            });
-        const bool contains_select = std::any_of(
-            pattern->body_values.begin(), pattern->body_values.end(),
-            [&](ValueId id) {
-                return function.values[id.value].kind == ValueKind::Select;
-            });
-        const bool contains_pointer_store = std::any_of(
-            pattern->body_values.begin(), pattern->body_values.end(),
-            [&](ValueId id) {
-                return function.values[id.value].kind ==
-                       ValueKind::PointerStore;
-            });
-        const bool contains_floating_recurrence = std::any_of(
-            pattern->phis.begin(), pattern->phis.end(),
-            [&](ValueId id) {
-                return floating_type(hir_module,
-                                     function.values[id.value].type);
-            });
-        // A four-way store loop keeps the address, stored value, and each
-        // loop-carried result live together.  That is cheap on a wide CISC
-        // register file but can turn a compact load/store loop into spills on
-        // a smaller RISC bank.  Blend the largest body admitted at factor four
-        // instead of selecting a different MIR dialect for each architecture.
-        // Factor two still exposes independent memory operations and retains
-        // the user's explicit upper bound.
-        const auto balance = std::min(options.risc_cisc_balance, 100U);
-        const auto four_way_store_budget =
-            (12U * (100U - balance) + 24U * balance) / 100U;
-        const bool store_pressure_limited =
-            contains_pointer_store && body_cost > four_way_store_budget;
-        // When addresses themselves depend on a load, interleaving short
-        // read-only bodies can hide two cache-hit latencies. Price the
-        // resulting live ranges on the actual clones below.
-        unsigned indirect_reads = 0;
-        unsigned parallel_reads = 0;
-        if (body_cost <= 24 && reads_memory && !contains_pointer_store &&
-            subtarget.target().architecture == "x86-64" && options.optimize_for == OptimizationGoal::Speed) {
-            std::unordered_set<std::uint32_t> load_dependent, carried;
-            for (const auto phi : pattern->phis)
-                if (phi != pattern->index) carried.insert(phi.value);
-            for (const auto id : pattern->body_values) {
-                const auto& value = function.values[id.value];
-                const bool load = value.kind == ValueKind::PointerLoad || value.kind == ValueKind::IndexedLoad;
-                const bool dependent = std::ranges::any_of(value.operands, [&](ValueId operand) {
-                    return load_dependent.contains(operand.value);
-                });
-                const bool serial = std::ranges::any_of(value.operands, [&](ValueId operand) {
-                    return carried.contains(operand.value);
-                });
-                if (serial) carried.insert(id.value);
-                if (load && dependent) {
-                    ++indirect_reads;
-                    if (!serial) ++parallel_reads;
-                }
-                if (load || dependent) load_dependent.insert(id.value);
-            }
-        }
-        const unsigned preferred =
-            body_cost <= 24 && !store_pressure_limited &&
-                (contains_select || contains_pointer_store || !reads_memory || indirect_reads >= 2 ||
-                 (options.unroll_factor >= 4 &&
-                  contains_floating_recurrence))
-                ? 4U
-                : 2U;
-        unsigned budget = options.unroll_factor;
-        if (parallel_reads >= 2 && options.peel_loops) {
-            // Estimate simultaneous scalar loads from the tune's issue
-            // width and move issue cost. A pointer chase through a carried
-            // value has no independent next iteration to fill these slots.
-            const auto* limit = find_resolved_option(options, "f.unroll-factor");
-            const auto move = find_instruction_cost(subtarget.target(), "movq");
-            if (limit && limit->origin == OptionOrigin::Preset && move) {
-                const auto issue = std::max(1U, subtarget.instruction_cost(*move).issue);
-                budget = std::clamp(std::bit_floor(subtarget.issue_width() / issue), 2U, 4U);
-            }
-        }
-        unsigned factor = std::min(preferred, budget);
+        if (!pattern || pattern->body_values.empty() || pattern->body_values.size() > 48) continue;
+        // Earlier clones can introduce new predecessors on this path.
+        std::optional<DominatorTree> updated;
+        if (function.blocks.size() != initial_blocks) updated.emplace(function);
+        const auto inner = forest.innermost_loop(loop.header);
+        const auto price = price_unroll(function, hir_module, subtarget, options, *pattern, counts,
+                                        updated ? *updated : dom, inner && forest.loops()[*inner].parent);
+        unsigned factor = options.unroll_factor;
         // A source vector wider than a native instruction already supplies
         // independent groups of lanes in each iteration. Count those groups
         // toward the interleave factor before cloning the loop and its tail.
@@ -26504,11 +26581,18 @@ void unroll_loops(ManagedFunction& function,
                 groups = std::max(groups, bits / native + (bits % native != 0));
             }
         }
-        factor /= groups;
+        factor = std::bit_floor(factor / groups);
+        const auto guard_group = [&](unsigned lanes) {
+            return options.peel_loops && price.guard_group(lanes);
+        };
+        while (factor >= 2 && !price.pays(factor, guard_group(factor))) factor /= 2;
         if (factor < 2) continue;
         // Memory loops can keep their address recurrences when the main
         // loop index has no consumers past its exit.
-        const bool reuse_limit = native_vectors && (reads_memory || contains_pointer_store);
+        const bool reuse_limit = native_vectors && std::ranges::any_of(pattern->body_values, [&](ValueId id) {
+            const auto kind = function.values[id.value].kind;
+            return unroll_load(kind) || kind == ValueKind::PointerStore;
+        });
         const auto accept_remainder = [&](unsigned selected_factor) {
             if (options.peel_loops && reuse_limit && selected_factor == 2 &&
                 function.blocks[pattern->exit.value].predecessors.size() == 1 &&
@@ -26525,12 +26609,9 @@ void unroll_loops(ManagedFunction& function,
                                       pattern->exit, std::move(blocks), 1, true, false, {}});
             }
         };
-        // Change an existing loop's entry only when the tune widens its
-        // budget. An already admitted group can keep its hoisted terms.
-        const bool widened_budget = budget > options.unroll_factor;
         if (!options.unroll_register_pressure) {
             if (unroll_loop(function, *pattern, hir_module, factor, options.ivopts,
-                            reuse_limit && std::has_single_bit(factor), widened_budget && factor == 4)) {
+                            reuse_limit, guard_group(factor))) {
                 accept_remainder(factor);
             }
             // An abandoned in-place clone can already have appended values.
@@ -26540,12 +26621,13 @@ void unroll_loops(ManagedFunction& function,
         // Cost the actual clones, including hoisted invariants and the
         // rounded bound, before accepting the larger live ranges.
         for (; factor >= 2; factor /= 2) {
+            if (!price.pays(factor, guard_group(factor))) continue;
             auto candidate = function;
             const BlockId header{
                 static_cast<std::uint32_t>(function.blocks.size())};
             const BlockId body{header.value + 1U};
             if (!unroll_loop(candidate, *pattern, hir_module, factor, options.ivopts,
-                             reuse_limit && std::has_single_bit(factor), widened_budget && factor == 4)) break;
+                             reuse_limit, guard_group(factor))) break;
             const std::array blocks{header, body};
             if (loop_pressure_fits(candidate, hir_module, subtarget, options,
                                    blocks, 0, false)) {
@@ -27368,7 +27450,8 @@ struct PeelLayout {
 // copy leaves without one.
 std::pair<unsigned, unsigned> peel_completely(ManagedFunction& function,
                      const hir::Module& hir_module, const CompletePeel& peel,
-                     PeelLayout* batch = nullptr, const UseLists* uses = nullptr) {
+                     PeelLayout* batch = nullptr, const UseLists* uses = nullptr,
+                     bool locate_copies = false) {
     const unsigned copies = peel.backedges + 1U;
     const unsigned last = peel.backedges;
     const auto block_base = static_cast<std::uint32_t>(function.blocks.size());
@@ -27674,7 +27757,7 @@ std::pair<unsigned, unsigned> peel_completely(ManagedFunction& function,
     if (batch) return {};
     const auto order = layout.order();
     std::pair<unsigned, unsigned> region{};
-    if (peel.early) {
+    if (peel.early || locate_copies) {
         const auto live = reachable_blocks(function, {}, {}, true);
         for (const auto id : order) {
             if (!live[id.value]) continue;
@@ -28358,7 +28441,7 @@ bool fold_shifted_mask_tests(ManagedFunction& function,
 // did not previously overflow.
 bool rebalance_unsigned_add_recurrences(
     ManagedFunction& function, const hir::Module& hir_module,
-    const CompilerOptions& options, const UseLists& use_lists, bool exit_uses) {
+    const CompilerOptions& options, const UseLists& use_lists) {
     struct Candidate {
         ValueId phi;
         std::size_t incoming_index{};
@@ -28403,8 +28486,11 @@ bool rebalance_unsigned_add_recurrences(
                                kind == ValueKind::Atomic;
                     });
                 if (writes_memory) continue;
-                const bool shared_result = exit_uses && std::ranges::all_of(
-                    use_lists.uses(incoming.value), [&](const ValueUse& use) {
+                // The guarded group sends its updated sum to the latch
+                // PHI and to the scalar tail on separate outgoing edges.
+                const bool shared_result = block.id == incoming.predecessor &&
+                    backedge_block.terminator.kind == TerminatorKind::ConditionalBranch &&
+                    std::ranges::all_of(use_lists.uses(incoming.value), [&](const ValueUse& use) {
                         return use.kind == UseKind::PhiIncoming &&
                             function.values[use.user->value].incoming[use.index].predecessor ==
                                 incoming.predecessor;
@@ -31120,8 +31206,7 @@ SlpTree build_slp_tree(
         std::vector<ValueId> child_lanes;
         child_lanes.reserve(result.lanes.size());
         for (const auto id : result.lanes) {
-            child_lanes.push_back(
-                function.values[id.value].operands[operand]);
+            child_lanes.push_back(function.values[id.value].operands[operand]);
         }
         result.operands.push_back(build_slp_tree(
             function, hir_module, definitions, block,
@@ -31136,6 +31221,14 @@ bool vectorize_slp_group(
     std::unordered_set<std::uint32_t>& claimed) {
     auto& block = function.blocks[block_id.value];
     const auto scalar_type = function.values[tree.lanes.front().value].type;
+    const auto compatible = [&](const auto& self, const SlpTree& node) -> bool {
+        return std::ranges::all_of(node.lanes, [&](ValueId id) {
+            return function.values[id.value].type == scalar_type;
+        }) && std::ranges::all_of(node.operands, [&](const SlpTree& child) {
+            return self(self, child);
+        });
+    };
+    if (!compatible(compatible, tree)) return false;
     const auto vector_type = hir_module.vector_of(scalar_type, lanes);
     const auto index_type = *hir_module.builtin(BuiltinType::Uptr);
     std::vector<ValueId> inserted;
@@ -31290,25 +31383,28 @@ bool vectorize_slp_group(
     return true;
 }
 
-bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
-                   const Subtarget& subtarget, const LoopForest& forest,
-                   const CompilerOptions& options, bool native) {
-    if (options.optimize_for != OptimizationGoal::Speed) return false;
+const VectorWidthEntry* slp_width(const Subtarget& subtarget) {
     // Prefer the smallest native packed width for isolated trees: wider
     // groups increase packing latency and register pressure without the
     // amortization available to a counted loop.
-    unsigned vector_bits{};
-    unsigned lane_bits{};
+    const VectorWidthEntry* selected = nullptr;
     for (const auto& width : subtarget.target().native_vector_widths) {
-        const auto feature = width.floating_feature;
-        if (!feature.empty() && !subtarget.has_feature(feature)) continue;
-        if (width.bits < 128) continue;
-        if (vector_bits == 0 || width.bits < vector_bits) {
-            vector_bits = width.bits;
-            lane_bits = width.lane_bits;
-        }
+        if (width.bits < 128 || (!width.floating_feature.empty() &&
+            !subtarget.has_feature(width.floating_feature))) continue;
+        if (!selected || width.bits < selected->bits) selected = &width;
     }
-    if (vector_bits == 0) return false;
+    return selected;
+}
+
+bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
+                   const Subtarget& subtarget, const LoopForest& forest,
+                   const CompilerOptions& options, bool native,
+                   std::optional<BlockId> only = std::nullopt) {
+    if (options.optimize_for != OptimizationGoal::Speed) return false;
+    const auto* width_entry = slp_width(subtarget);
+    if (!width_entry) return false;
+    const auto vector_bits = width_entry->bits;
+    const auto lane_bits = width_entry->lane_bits;
     const bool native_pair = std::ranges::any_of(subtarget.target().native_vector_widths,
         [&](const auto& width) {
             return width.bits == 64 && (width.floating_feature.empty() ||
@@ -31322,6 +31418,7 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
     std::unordered_set<std::uint32_t> claimed;
     bool changed = false;
     for (auto& block : function.blocks) {
+        if (only && block.id != *only) continue;
         const auto inner = forest.innermost_loop(block.id);
         const auto* loop = scalar_lane && inner && options.move_loop_invariants &&
                 forest.loops()[*inner].preheader ? &forest.loops()[*inner] : nullptr;
@@ -31442,6 +31539,83 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
             try_root(cursor, false);
     }
     return changed;
+}
+
+// The scalar budget has already rejected these loops. Bound the trial by
+// one native pack, and commit the peeled CFG only with its actual SLP tree.
+bool peel_packed_loop(ManagedFunction& function, hir::Module& module,
+                      const Subtarget& subtarget, const CompilerOptions& options,
+                      const ConstantObjects* objects, const BytePointers& byte_pointers,
+                      const LoopForest& forest, const DominatorTree& dominators,
+                      bool native) {
+    const auto* width = slp_width(subtarget);
+    if (!width) return false;
+    const auto definitions = value_definition_blocks(function);
+    DominatingEdgeIndex edges;
+    for (const auto& loop : forest.canonical_loops()) {
+        unsigned lanes = 0;
+        for (const auto member : loop.blocks) {
+            for (const auto id : function.blocks[member].values) {
+                const auto& value = function.values[id.value];
+                if (!slp_operation(value, module)) continue;
+                const auto bits = type_bits(module, value.type);
+                if (bits && bits <= width->lane_bits) lanes = std::max(lanes, width->bits / bits);
+            }
+        }
+        if (lanes < 2) continue;
+        const auto peel = plan_complete_peel(function, module, subtarget.target(),
+            options.floating_environment, objects, true, dominators, definitions, loop,
+            options.peel_limit * lanes, std::min(lanes, options.peel_times), false, edges);
+        if (!peel || peel->bounded || peel->early || peel->backedges < 2 ||
+            peel->exiting != peel->header || peel->blocks.front() != peel->header ||
+            !std::ranges::all_of(peel->blocks, [&](BlockId id) {
+                return id == peel->header ||
+                    function.blocks[id.value].terminator.kind == TerminatorKind::Branch;
+            })) continue;
+
+        auto trial = function;
+        const auto [first, count] = peel_completely(trial, module, *peel, nullptr, nullptr, true);
+        if (count < 2) continue;
+        if (options.tree_copy_prop) propagate_trivial_copies(trial);
+        for (unsigned pass = 0; pass < std::max(1U, options.ccp_rounds); ++pass) {
+            bool folded = fold_constants(trial, module, options.floating_environment, subtarget.nan_encoding());
+            if (objects && fold_constant_object_reads(trial, module, *objects, subtarget.target())) folded = true;
+            if (!folded) break;
+        }
+        const auto remaining = trial.blocks.size() - count + 1;
+        (void)merge_block_chains(trial, false, std::span(trial.blocks).subspan(first, count));
+        if (trial.blocks.size() != remaining) continue;
+        const BlockId packed{first};
+        if (options.tree_fre) {
+            eliminate_fully_redundant_expressions(trial, module, subtarget, options, byte_pointers);
+            const auto room = call_register_room(trial, module, subtarget, options);
+            if (forward_memory_values(trial, module, subtarget.target(), nullptr, &room))
+                eliminate_fully_redundant_expressions(trial, module, subtarget, options, byte_pointers);
+        }
+        eliminate_dead_values(trial, module, options.floating_environment);
+        const DominatorTree trial_dom(trial);
+        const LoopForest trial_forest(trial, trial_dom);
+        if (!vectorize_slp(trial, module, subtarget, trial_forest, options, native, packed)) continue;
+        eliminate_dead_values(trial, module, options.floating_environment);
+        const auto& values = trial.blocks[first].values;
+        std::vector<ValueId> rolled_values;
+        for (const auto block : peel->blocks) {
+            const auto& original = function.blocks[block.value].values;
+            rolled_values.insert(rolled_values.end(), original.begin(), original.end());
+        }
+        const auto rolled_cost = estimated_instructions(function, module, subtarget, options, {}, rolled_values);
+        const auto packed_cost = estimated_instructions(trial, module, subtarget, options, {}, values);
+        // Compare one execution of the fixed-trip loop with the actual
+        // packed body. Charge the increase in static instructions against
+        // the peel allowance and the instructions saved on this visit.
+        const auto rolled_work = rolled_cost * peel->backedges;
+        if (values.empty() || packed_cost >= rolled_work ||
+            packed_cost > rolled_cost + options.peel_limit + (rolled_work - packed_cost))
+            continue;
+        function = std::move(trial);
+        return true;
+    }
+    return false;
 }
 
 // Narrow the select tree produced by integer promotion before packing a
@@ -33663,7 +33837,7 @@ bool schedule_loop_test_loads(ManagedModule& module, hir::Module& hir_module,
 
 std::uint64_t estimated_body_bytes(const ManagedFunction& function, const hir::Module& module,
                                    const Subtarget& subtarget, const CompilerOptions& options) {
-    return inline_cost(function, module, subtarget, options) *
+    return estimated_instructions(function, module, subtarget, options) *
            subtarget.target().cost_model.inline_instruction_bytes;
 }
 
@@ -33688,7 +33862,7 @@ void inline_calls(ManagedModule& module, hir::Module& hir_context,
         auto& function = module.functions[index];
         const auto id = function.source.value;
         const auto operations = !prices.empty() && prices[id] ? *prices[id]
-            : inline_cost(function, hir_context, subtarget, options);
+            : estimated_instructions(function, hir_context, subtarget, options);
         if (options.print_inlining)
             function.estimated_inline_bytes = operations * subtarget.target().cost_model.inline_instruction_bytes;
         if (options.inline_functions_called_once)
@@ -34237,6 +34411,25 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 return PassResult::changed_cfg();
             });
     }
+    if (options.peel_loops && options.peel_limit && options.tree_slp_vectorize &&
+        options.tree_ccp && options.tree_dce && options.optimize_for == OptimizationGoal::Speed &&
+        options.floating_environment.behavior == floating::ExceptionBehavior::Ignore &&
+        slp_width(subtarget)) {
+        pipeline.add_serial(PassId::PackedLoopPeeling,
+            [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
+                bool changed = false;
+                for (;;) {
+                    const auto& dominators = analyses.dominators();
+                    const auto& forest = analyses.loops();
+                    if (!peel_packed_loop(function, hir_context, subtarget, options,
+                            constant_objects ? &*constant_objects : nullptr,
+                            byte_pointers, forest, dominators, native)) break;
+                    analyses.invalidate(PreservedAnalyses::none());
+                    changed = true;
+                }
+                return changed ? PassResult::changed_cfg() : PassResult::unchanged();
+            });
+    }
     // Preserve vectorizable reductions before expanding scalar bodies. The
     // unroller then handles dependency-heavy scalar loops and vector cleanup
     // tails without hiding the canonical reduction shape from vectorization.
@@ -34245,8 +34438,12 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             PassId::LoopUnrolling,
             [&](ManagedFunction& function,
                 FunctionAnalysisManager& analyses) {
-                unroll_loops(function, hir_module, options, subtarget,
-                             analyses.loops().canonical_loops());
+                const auto& forest = analyses.loops();
+                if (!forest.canonical_loops().empty()) {
+                    const auto& dominators = analyses.dominators();
+                    const auto counts = sample_block_counts(module, function, hir_module);
+                    unroll_loops(function, hir_module, options, subtarget, forest, dominators, counts);
+                }
                 return PassResult::changed_cfg();
             });
     }
@@ -34267,8 +34464,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             [&](ManagedFunction& function,
                 FunctionAnalysisManager& analyses) {
                 return rebalance_unsigned_add_recurrences(
-                           function, hir_module, options, analyses.uses(),
-                           subtarget.target().architecture == "x86-64" && options.optimize_for == OptimizationGoal::Speed)
+                           function, hir_module, options, analyses.uses())
                     ? PassResult::changed_values()
                     : PassResult::unchanged();
             });
