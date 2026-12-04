@@ -980,6 +980,7 @@ private:
             optimize_allocated(function, options);
             native::settle_resolved_locations(function);
             native::physicalize_registers(function);
+            if (options.cprop_registers && options.register_allocation) elide_redundant_copies(function);
             shrink_wrap_frame(function, hir_module.function(function.source),
                               hir_module, own, options);
             // -freorder-blocks-and-partition: B reaches the other part, so a

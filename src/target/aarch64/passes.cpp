@@ -13,9 +13,11 @@
 #include "target/aarch64/machine.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <iterator>
 #include <list>
+#include <numeric>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -2077,6 +2079,36 @@ static void improve_fallthroughs(machine::Function& function) {
         }
     }
     function.layout.assign(order.begin(), order.end());
+}
+
+// Consecutive X-register copies preserve all 64 bits. Track which input
+// value each register holds so copying a saved argument back to its
+// unchanged ABI register can become the usual zero-word debug anchor.
+void elide_redundant_copies(machine::Function& function) {
+    for (auto& block : function.blocks) {
+        std::array<unsigned, stack_pointer> values;
+        bool tracking = false;
+        for (auto& instruction : block.instructions) {
+            if (!plain_copy(instruction) || !instruction.clobbers.empty() || instruction.patch ||
+                instruction.frame_effect) {
+                tracking = false;
+                continue;
+            }
+            const auto to = instruction.defs.front();
+            const auto from = instruction.uses.front();
+            if (to.id == from.id) continue;
+            if (to.id >= stack_pointer || from.id >= stack_pointer || to.mode.bits != 64 || from.mode.bits != 64) {
+                tracking = false;
+                continue;
+            }
+            if (!tracking) {
+                std::iota(values.begin(), values.end(), 0U);
+                tracking = true;
+            }
+            if (values[to.id] == values[from.id]) instruction.uses.front() = to;
+            values[to.id] = values[from.id];
+        }
+    }
 }
 
 void optimize_allocated(machine::Function& function, const CompilerOptions& options) {

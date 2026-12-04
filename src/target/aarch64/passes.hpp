@@ -35,4 +35,7 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
 // blocks are laid out, and loops that test at the top rotate.
 void optimize_allocated(machine::Function& function, const CompilerOptions& options);
 
+// After physicalization, omit full-width copies of an identical GPR value.
+void elide_redundant_copies(machine::Function& function);
+
 } // namespace cross::aarch64

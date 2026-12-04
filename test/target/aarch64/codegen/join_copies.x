@@ -72,6 +72,20 @@ static const u32 trips[5] = {0, 2, 3, 0, 4};
     return count;
 }
 
+[[noinline, runtime_only]] static u64 combine(in u64 a, in u64 b) {
+    return a - b;
+}
+
+[[noinline, link_name("saved_arg")]] global u64 saved_arg(in u64 a, in u64 b) {
+    const u64 first = combine(a, b);
+    return combine(b, first);
+}
+
+[[noinline, link_name("narrow_arg")]] global u64 narrow_arg(in u64 a, in u64 b) {
+    const u64 first = combine(a, (u32)b);
+    return combine(b, first);
+}
+
 global u32 test_main() {
     if (update(values, values, 9) != 9u32 ||
         update(values, values + 5, 9) != 49u32) return 1;
@@ -84,5 +98,8 @@ global u32 test_main() {
     if (serial_hash(99, 0) != 99 || serial_hash(99, 1) != 116 ||
         serial_hash(99, 18) != 2202 || serial_hash(99, 19) != 2608) return 7;
     if (first_set(values, 9) != 3 || first_set(values, 2) != 2) return 8;
+    const u64 b = 0x8000000000000007u64;
+    if (saved_arg(3u64, b) != 11u64) return 9;
+    if (narrow_arg(3u64, b) != 0x800000000000000bu64) return 10;
     return 0;
 }
