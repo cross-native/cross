@@ -35,7 +35,7 @@ static volatile u32 right_branch;
 }
 
 
-[[noinline]] static f32 cyclic(in const f32 *a, in const f32 *b, in const f32 *c, in f32 *r) {
+[[noinline, link_name("cyclic")]] static f32 cyclic(in const f32 *a, in const f32 *b, in const f32 *c, in f32 *r) {
     const f32 ax = a[0] - c[0], ay = a[1] - c[1], az = a[2] - c[2];
     const f32 bx = b[0] - c[0], by = b[1] - c[1], bz = b[2] - c[2];
     const f32 x = ay * bz - az * by;
@@ -64,6 +64,11 @@ static volatile u32 right_branch;
     const f64 x = a[0] - b[0], y = a[1] - b[1];
     dest[0] = x * x;
     dest[1] = y * y;
+}
+
+[[noinline, link_name("pair_sum")]] static f64 pair_sum(in const f64 *a, in const f64 *b) {
+    const f64 x = a[0] - b[0], y = a[1] - b[1];
+    return x + y;
 }
 
 typedef f32 f32x2 [[vector_size(8)]];
@@ -243,5 +248,17 @@ global i32 test_main() {
         inside_closed(-0.0f64, -0.0f64, 7) != 7 || inside_closed(0.0f64, -1.0f64, 7) ||
         inside_closed((f64)nan.f, 1.0f64, 7)) return 21;
     if (asymmetric(2.0f32, 2.0f32, 7) != 7 || asymmetric(-2.0f32, 2.0f32, 7)) return 22;
+    f64 zeros[2] = {0.0f64, 0.0f64};
+    union double_word { f64 f; u64 u; };
+    union double_word first, second, bits;
+    first.u = 0x7ff8000000000123u64;
+    second.u = 0x7ff8000000000456u64;
+    f64 pair[2] = {first.f, second.f};
+    bits.f = pair_sum(pair, zeros);
+    if (bits.u != first.u) return 23;
+    pair[0] = -0.0f64;
+    pair[1] = -0.0f64;
+    bits.f = pair_sum(pair, zeros);
+    if (bits.u != 0x8000000000000000u64) return 24;
     return 0;
 }

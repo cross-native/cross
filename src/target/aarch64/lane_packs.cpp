@@ -323,11 +323,26 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
     // Count plain scalar users separately. Users outside this region keep
     // their scalar SSA definition and its original live range.
     std::map<unsigned, unsigned> folded;
+    std::map<unsigned, Lane> pairwise;
     std::vector<std::vector<std::pair<unsigned, Lane>>> readers(end - begin);
     for (auto at = begin; at < end; ++at) {
         const auto& insn = code[at];
         const bool packed = insn.defs.size() == 1 && is_virtual(insn.defs[0]) &&
             lanes.contains(insn.defs[0].id) && packed_operation(insn) != Opcode::None;
+        // FADDP reads two consecutive elements in operand order. A pair
+        // above lane zero needs one EXT, paid for by its two private extracts.
+        if (!packed && insn.opcode == Opcode::Fadd && insn.uses.size() == 2 &&
+            is_virtual(insn.uses[0]) && is_virtual(insn.uses[1])) {
+            const auto a = lanes.find(insn.uses[0].id), b = lanes.find(insn.uses[1].id);
+            if (a != lanes.end() && b != lanes.end() && a->second.pack == b->second.pack &&
+                a->second.index + 1 == b->second.index &&
+                (!a->second.index || (uses[a->first] == 1 && uses[b->first] == 1))) {
+                pairwise.emplace(at, a->second);
+                ++folded[a->first];
+                ++folded[b->first];
+                continue;
+            }
+        }
         if (insn.opcode == Opcode::VectorZip1 && is_virtual(insn.uses[0]) && is_virtual(insn.uses[1]) &&
             lanes.contains(insn.uses[0].id) && lanes.contains(insn.uses[1].id)) {
             const auto a = lanes.at(insn.uses[0].id), b = lanes.at(insn.uses[1].id);
@@ -424,6 +439,8 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
         if (code[at].opcode == Opcode::VectorZip1 && pair.size() == 2 &&
             packs[pair[0].second.pack].needed != packs[pair[1].second.pack].needed) return false;
     }
+    for (const auto& [at, lane] : pairwise)
+        if (lane.index && packs[lane.pack].needed) --saving;
     if (saving <= 0) return false;
 
     std::vector<Code> before(end - begin);
@@ -517,6 +534,28 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
         for (auto& insn : before[at - begin]) rewritten.push_back(std::move(insn));
         if (removed[at - begin]) continue;
         auto insn = std::move(code[at]);
+        if (const auto sum = pairwise.find(at); sum != pairwise.end() && packs[sum->second.pack].needed) {
+            const auto lane = sum->second;
+            const auto& pack = packs[lane.pack];
+            auto pair = pack.result;
+            if (lane.index) {
+                pair = temporary(fn, 128);
+                Instruction extract;
+                extract.location = insn.location;
+                extract.inline_site = insn.inline_site;
+                extract.opcode = machine_opcode(Opcode::VectorExt);
+                extract.defs = {pair};
+                extract.uses = {pack.result, pack.result};
+                extract.operands = {machine::RegisterOperand{pack.result}, machine::RegisterOperand{pack.result},
+                                    imm(lane.index * pack.bits / 8), imm(1)};
+                rewritten.push_back(std::move(extract));
+            }
+            insn.opcode = machine_opcode(Opcode::VectorFaddpScalar);
+            insn.uses = {pair};
+            insn.operands = {machine::RegisterOperand{pair}, imm(pack.bits == 64 ? 7 : 4)};
+            rewritten.push_back(std::move(insn));
+            continue;
+        }
         for (const auto& [operand, lane] : readers[at - begin]) {
             const auto& pack = packs[lane.pack];
             if (!pack.needed) continue;

@@ -36,7 +36,7 @@ foreach(name join_fields packed_arithmetic record_frame)
         message(FATAL_ERROR "missing selected field or remainder in ${name}")
     elseif(name STREQUAL packed_arithmetic AND
            (NOT assembly MATCHES "\tfdiv v" OR NOT assembly MATCHES "\tfmul v" OR
-            NOT assembly MATCHES "\tldp q" OR assembly MATCHES "\tfaddp "))
+            NOT assembly MATCHES "\tldp q"))
         message(FATAL_ERROR "expected packed arithmetic and ordered scalar accumulation")
     elseif(name STREQUAL record_frame AND NOT machine MATCHES "local size 64 align 16 offset [0-9]+ \"c\"")
         message(FATAL_ERROR "expected the word-aligned record c to be aligned for its Q accesses")
@@ -169,6 +169,14 @@ endforeach()
 
 
 file(READ "${OUTPUT}/packed_arithmetic.s" assembly)
+function_body(cyclic body)
+if(NOT body MATCHES "\tfaddp s[0-9]+, v[0-9]+[.]2s")
+    message(FATAL_ERROR "expected one ordered addition of adjacent f32 lanes\n${body}")
+endif()
+function_body(pair_sum body)
+if(NOT body MATCHES "\tfaddp d[0-9]+, v[0-9]+[.]2d")
+    message(FATAL_ERROR "expected one ordered addition of the low f64 pair\n${body}")
+endif()
 foreach(name outside inside_closed)
     function_body(${name} body)
     if(NOT body MATCHES "\tfabs " OR body MATCHES "\tfccmpe ")
