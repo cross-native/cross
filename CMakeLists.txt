@@ -1374,7 +1374,7 @@ if(BUILD_TESTING)
         LABELS "check.unit;arch.independent;feature.nominal")
 
     add_executable(cross_target_registration_test test/target/registration.cpp)
-    target_link_libraries(cross_target_registration_test PRIVATE cross_middle)
+    target_link_libraries(cross_target_registration_test PRIVATE cross_native_backend)
     cross_component(cross_target_registration_test)
     add_test(NAME cross_target_registration COMMAND cross_target_registration_test
         "${CMAKE_CURRENT_BINARY_DIR}/registration-cache")
