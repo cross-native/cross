@@ -29455,8 +29455,29 @@ bool vectorizable_reduction_term(
                value.operands[1], required, narrowed);
 }
 
+// A scaled lane index becomes an additive packed recurrence in the emitter.
+std::optional<ValueId> scaled_vector_index(
+    const ManagedFunction& function, const hir::Module& module,
+    const VectorLoopPattern& loop, const std::vector<std::optional<BlockId>>& definitions,
+    const ManagedValue& value) {
+    if (value.kind != ValueKind::Binary || value.binary != BinaryOperation::Multiply ||
+        value.operands.size() != 2 || !integer_type(module, value.type)) return std::nullopt;
+    std::optional<ValueId> scale;
+    if (value.operands[0] == loop.index) scale = value.operands[1];
+    else if (value.operands[1] == loop.index) scale = value.operands[0];
+    if (!scale) return std::nullopt;
+    const auto& scalar = function.values[scale->value];
+    if (scalar.type != value.type ||
+        !vector_element_compatible(module, function.values[loop.index.value].type, value.type) ||
+        (scalar.kind != ValueKind::ConstantInteger && definitions[scale->value] &&
+         loop.loop.blocks.contains(definitions[scale->value]->value))) return std::nullopt;
+    return scale;
+}
+
 struct PackedLoopCost {
     unsigned latency{};
+    unsigned recurrence_latency{};
+    unsigned scaled_indices{};
     std::size_t longest{1};
     std::size_t scalar{};
     std::size_t packed{};
@@ -29520,6 +29541,7 @@ std::optional<PackedLoopCost> packed_loop_cost(
         }
         if (pattern.reduction->condition)
             cost.latency += query(CostedVectorOperation::Select, reduction_type);
+        cost.recurrence_latency = cost.latency;
     }
     for (const auto raw : required) {
         if (!definitions[raw] ||
@@ -29553,6 +29575,11 @@ std::optional<PackedLoopCost> packed_loop_cost(
                   type);
         } else if (value.kind == ValueKind::Binary &&
                    value.operands.size() == 2) {
+            if (!ordered && scaled_vector_index(function, hir_module, pattern, definitions, value)) {
+                ++cost.scaled_indices;
+                latency[raw] = query(CostedVectorOperation::Add, value.type);
+                continue;
+            }
             const auto operation = binary_operation(value.binary);
             if (!operation) continue;
             // A narrowed comparison, and a mask combining comparisons,
@@ -29645,6 +29672,8 @@ VectorInterleave price_vector_interleave(
     };
     if (loop.reduction) count_splat(loop.reduction->term);
     for (const auto& store : loop.stores) count_splat(store.value);
+    bool index_as_data = loop.reduction && loop.reduction->term == loop.index;
+    for (const auto& store : loop.stores) index_as_data |= store.value == loop.index;
     unsigned operands = 1;
     for (const auto id : function.blocks[loop.body.value].values) {
         if (!required.contains(id.value)) continue;
@@ -29652,7 +29681,9 @@ VectorInterleave price_vector_interleave(
         if (value.kind != ValueKind::Binary && value.kind != ValueKind::Select &&
             value.kind != ValueKind::Unary && value.kind != ValueKind::Cast) continue;
         if (value.kind == ValueKind::Select) operands = 3;
+        if (scaled_vector_index(function, module, loop, definitions, value)) continue;
         for (const auto use : value.operands) {
+            index_as_data |= use == loop.index;
             if (value.kind == ValueKind::Binary && use == value.operands[1] &&
                 (value.binary == BinaryOperation::ShiftLeft ||
                  value.binary == BinaryOperation::ShiftRightLogical ||
@@ -29661,7 +29692,8 @@ VectorInterleave price_vector_interleave(
             count_splat(use);
         }
     }
-    const auto invariants = splats.size() + 2 * (required.contains(loop.index.value) + loop.affine_values.size());
+    const auto invariants = splats.size() +
+        2 * (index_as_data + loop.affine_values.size() + cost.scaled_indices);
     const auto capacity = RegisterBudget(function, module, subtarget, options, bits).volatile_vector_capacity();
     const auto per_stream = operands + loop.reduction.has_value();
     // The target expands one packed operation at a time. Its internal
@@ -29678,7 +29710,7 @@ VectorInterleave price_vector_interleave(
     const auto scalar = estimated_instructions(function, module, subtarget, options, {},
                                                 function.blocks[loop.body.value].values) + branch + 1;
     const auto body = [&](unsigned groups) {
-        auto work = groups * (cost.packed + required.contains(loop.index.value) + loop.affine_values.size());
+        auto work = groups * (cost.packed + index_as_data + loop.affine_values.size());
         for (auto id : function.blocks[loop.body.value].values) {
             if (!required.contains(id.value)) continue;
             const auto& value = function.values[id.value];
@@ -29745,6 +29777,7 @@ struct VectorRemainder {
     ValueId narrow_index;
     ValueId carrier;
     std::vector<ValueId> affines;
+    unsigned step;
 };
 
 bool vectorize_reduction_loop(
@@ -29756,7 +29789,8 @@ bool vectorize_reduction_loop(
     unsigned vector_bits,
     std::size_t packed_length, UInt128 trip_limit, unsigned interleave,
     const Subtarget& subtarget, const CompilerOptions& options,
-    const VectorRemainder* entry, VectorRemainder* remainder) {
+    const VectorRemainder* entry, VectorRemainder* remainder,
+    BlockId* packed_header = nullptr) {
     const auto scalar_type =
         pattern.element_type;
     const auto element_bits = type_bits(hir_module, scalar_type);
@@ -29797,6 +29831,7 @@ bool vectorize_reduction_loop(
         alias_guard_id.value + (needs_alias_guard ? 1U : 0U)};
     const BlockId vector_body_id{vector_header_id.value + 1U};
     const BlockId vector_exit_id{vector_header_id.value + 2U};
+    if (packed_header) *packed_header = vector_header_id;
     const auto vector_entry_id = needs_alias_guard
         ? alias_guard_id : pattern.loop.preheader;
     const auto address_cost = subtarget.target().cost_model.indexed_address;
@@ -30164,35 +30199,10 @@ bool vectorize_reduction_loop(
     for (const auto raw_id : required) {
         const ValueId id{raw_id};
         const auto& value = function.values[id.value];
-        if (value.kind != ValueKind::Binary ||
-            value.binary != BinaryOperation::Multiply ||
-            value.operands.size() != 2 ||
-            !integer_type(hir_module, value.type)) {
-            continue;
+        if (const auto scale = scaled_vector_index(function, hir_module, pattern, definitions, value)) {
+            const auto initial = add_integer_constant(value.type, 0);
+            vector_affines.push_back({id, initial, id, *scale});
         }
-        std::optional<ValueId> scale;
-        if (value.operands[0] == pattern.index) {
-            scale = value.operands[1];
-        } else if (value.operands[1] == pattern.index) {
-            scale = value.operands[0];
-        }
-        if (!scale) continue;
-        const bool invariant =
-            function.values[scale->value].kind ==
-                ValueKind::ConstantInteger ||
-            !definitions[scale->value] ||
-            !pattern.loop.blocks.contains(
-                definitions[scale->value]->value);
-        if (!invariant ||
-            function.values[scale->value].type != value.type ||
-            !vector_element_compatible(
-                hir_module,
-                function.values[pattern.index.value].type,
-                value.type)) {
-            continue;
-        }
-        const auto initial = add_integer_constant(value.type, 0);
-        vector_affines.push_back({id, initial, id, *scale});
     }
     std::vector<VectorAffineState> affine_states;
     affine_states.reserve(vector_affines.size());
@@ -30320,14 +30330,34 @@ bool vectorize_reduction_loop(
         affine.carrier =
             append_value(vector_header.values, std::move(carrier_phi));
     }
+    std::optional<ValueId> packed_remaining;
+    if (entry) {
+        // The main group rounds the bound down by its own step. Only the
+        // low bits between the two steps count toward the packed tail.
+        // Counting those elements down makes the empty path a zero test.
+        const auto tail_mask = add_integer_constant(index_type, entry->step - vector_step);
+        ManagedValue masked;
+        masked.location = vector_header.location;
+        masked.type = index_type;
+        masked.kind = ValueKind::Binary;
+        masked.binary = BinaryOperation::BitAnd;
+        masked.operands = {bound, tail_mask};
+        const auto tail = append_value(preheader_values, std::move(masked));
+        ManagedValue remaining;
+        remaining.location = vector_header.location;
+        remaining.type = index_type;
+        remaining.kind = ValueKind::Phi;
+        remaining.incoming = {{vector_entry_id, tail}, {vector_body_id, ValueId{}}};
+        packed_remaining = append_value(vector_header.values, std::move(remaining));
+    }
     ManagedValue vector_condition;
     vector_condition.location = vector_header.location;
     vector_condition.type = bool_type;
     vector_condition.kind = ValueKind::Binary;
-    vector_condition.binary = pointer_induction ? BinaryOperation::NotEqual
-                                                 : BinaryOperation::UnsignedLess;
-    vector_condition.operands = {vector_index, pointer_induction
-        ? pattern.initial_index : vector_limit};
+    vector_condition.binary = pointer_induction || packed_remaining
+        ? BinaryOperation::NotEqual : BinaryOperation::UnsignedLess;
+    vector_condition.operands = {packed_remaining.value_or(vector_index),
+        pointer_induction || packed_remaining ? pattern.initial_index : vector_limit};
     const auto vector_condition_id =
         append_value(vector_header.values, std::move(vector_condition));
 
@@ -30997,6 +31027,16 @@ bool vectorize_reduction_loop(
         append_value(vector_body.values, std::move(vector_index_next));
     function.values[vector_index.value].incoming[1].value =
         vector_index_next_id;
+    if (packed_remaining) {
+        ManagedValue advance;
+        advance.location = vector_body.location;
+        advance.type = index_type;
+        advance.kind = ValueKind::Binary;
+        advance.binary = BinaryOperation::Subtract;
+        advance.operands = {*packed_remaining, vector_step_constant};
+        const auto next = append_value(vector_body.values, std::move(advance));
+        function.values[packed_remaining->value].incoming[1].value = next;
+    }
     if (uses_index_lanes) {
         ManagedValue vector_lane_index_next;
         vector_lane_index_next.location =
@@ -31062,7 +31102,8 @@ bool vectorize_reduction_loop(
     }
     if (remainder) {
         remainder->preheader = vector_exit_id;
-        remainder->index = vector_limit;
+        remainder->index = pointer_induction ? vector_limit : vector_index;
+        remainder->step = vector_step;
         remainder->lane_index = vector_lane_index;
         if (narrow_lane_index) remainder->narrow_index = *narrow_lane_index;
         for (const auto& affine : affine_states) remainder->affines.push_back(affine.carrier);
@@ -31137,7 +31178,7 @@ bool vectorize_reduction_loop(
             // A packed countdown finishes at zero. Its scalar tail starts
             // at the rounded bound, including when the lanes carry indices.
             vector_initial = pointer_induction ||
-                (!needs_alias_guard && narrowed.empty() && !required.contains(pattern.index.value))
+                (!entry && !needs_alias_guard && narrowed.empty() && !required.contains(pattern.index.value))
                 ? vector_limit : vector_index;
         } else if (pattern.reduction && id == pattern.reduction->phi) {
             vector_initial = scalar_reduction;
@@ -32237,6 +32278,40 @@ std::optional<ReductionVectorPlan> plan_reduction_vectorization(
                                std::move(narrowed), width, *cost, trip_limit, groups};
 }
 
+// A complete peel exposes the independent lane-wise operations without
+// carrying a vector induction or paying loop control between vectors. When
+// work on those terms can fill the issue slots of the remaining recurrence,
+// keep one carrier and let peeling expose the terms without extra combines
+// and concurrently live sums. Use the same proof and limit as the peel pass.
+bool prefer_peeled_reduction(
+    ManagedFunction& function, hir::Module& module, const Subtarget& subtarget,
+    const CompilerOptions& options, const ReductionVectorPlan& plan,
+    const std::vector<std::optional<BlockId>>& definitions) {
+    const auto count = folded_integer_constant(function, module, plan.pattern.bound);
+    if (!count || count->high || count->low / plan.lanes(module) > options.peel_times ||
+        std::uint64_t{plan.cost.recurrence_latency} * subtarget.issue_width() > plan.cost.packed) {
+        return false;
+    }
+    auto trial = function;
+    BlockId header;
+    if (!vectorize_reduction_loop(trial, module, plan.pattern, definitions, plan.required,
+                                  plan.narrowed, plan.width, plan.cost.longest, plan.trip_limit,
+                                  1, subtarget, options, nullptr, nullptr, &header)) return false;
+    const DominatorTree dom(trial);
+    const LoopForest forest(trial, dom);
+    const auto& loops = forest.canonical_loops();
+    const auto loop = std::ranges::find(loops, header, &CanonicalLoop::header);
+    if (loop == loops.end()) return false;
+    const auto trial_definitions = value_definition_blocks(trial);
+    DominatingEdgeIndex edges;
+    const auto peel = plan_complete_peel(trial, module, subtarget.target(),
+        options.floating_environment, nullptr, options.tree_ccp, dom, trial_definitions,
+        *loop, options.peel_limit, options.peel_times, options.loop_bounds_from_extents, edges);
+    if (!peel || peel->bounded || peel->early) return false;
+    function = std::move(trial);
+    return true;
+}
+
 void vectorize_reduction_loops(ManagedFunction& function,
                                hir::Module& hir_module,
                                const Subtarget& subtarget,
@@ -32261,6 +32336,8 @@ void vectorize_reduction_loops(ManagedFunction& function,
         const auto choice = ordered ? VectorInterleave{plan->ordered_groups}
             : price_vector_interleave(candidate, hir_module, subtarget, options, plan->pattern,
                                       plan->cost, plan->width, plan->trip_limit, nested, plan->required, defs, counts);
+        if (!ordered && options.peel_loops && choice.groups > 1 && plan->pattern.reduction &&
+            prefer_peeled_reduction(candidate, hir_module, subtarget, options, *plan, defs)) return true;
         VectorRemainder remainder;
         if (!vectorize_reduction_loop(candidate, hir_module, plan->pattern, defs, plan->required,
                                       plan->narrowed, plan->width, plan->cost.longest, plan->trip_limit,
@@ -32271,11 +32348,17 @@ void vectorize_reduction_loops(ManagedFunction& function,
             vectorize_reduction_loop(candidate, hir_module, plan->pattern, defs, plan->required,
                                      plan->narrowed, plan->width, plan->cost.longest, plan->trip_limit,
                                      choice.cleanup, subtarget, options, &remainder, nullptr);
+            const auto header = candidate.blocks[remainder.preheader.value].terminator.successors.front();
+            const auto& targets = candidate.blocks[header.value].terminator.successors;
             if (choice.single_pass) {
-                const auto header = candidate.blocks[remainder.preheader.value].terminator.successors.front();
-                const auto& targets = candidate.blocks[header.value].terminator.successors;
                 single_passes.push_back({header, remainder.preheader, targets[0], header, targets[1],
                                          {header, targets[0]}, 1, true, false, {}});
+            } else {
+                // A zero remainder can go straight to the scalar tail's
+                // entry. Keep the packed induction copies on the taken edge.
+                const CanonicalLoop cleanup{header, remainder.preheader, {header.value, targets[0].value}};
+                const DominatorTree dom(candidate);
+                (void)guard_loop_entry(candidate, hir_module, options.floating_environment, cleanup, dom);
             }
         }
         return true;
