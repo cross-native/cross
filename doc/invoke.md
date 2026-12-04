@@ -1227,6 +1227,7 @@ symbol with non-default visibility.
 | `--sample-profile=FILE` | Order hot code by the line or probe sample profile FILE ([Linking](#linking), code order). |
 | `--dump-sample-probes ELF` | Print the versioned probe map of one linked ELF image to standard output. Give this command the linked resident image or overlay ELF. |
 | `-march=CPU`, `--model=FILE` | The CPU whose instruction cache the order follows: a `cpu` model entry of the inputs' architecture, spelled as for `cc`, from the shipped models or a model file of your own. |
+| `--temporal-profile=FILE` | Order hot code using the measured reuse between functions or pieces of functions. See [Linking](#linking). |
 | `--print-section-order=FILE` | Write the order to FILE as input section descriptions with a comment giving the cache interference score when cache facts are available. |
 | `--section-order-seed=FILE` | Preserve slots from a previous stable or ordinary order fragment. Omit to compute a fresh order. |
 | `--section-order-slack=BYTES` | Reserve this many bytes after each newly placed hot cluster. The default is zero. |
@@ -1328,9 +1329,78 @@ FILE as empty, so linking with the same script regenerates the order.
 }
 ```
 
-`--sample-profile` does not apply to `-r`, and `--print-section-order` needs
-it. The order sees code by sections and functions, not the lines within them
-that run most.
+Section ordering applies to final links. `--print-section-order` requires
+a sample or temporal profile.
+
+**Temporal profiles.** Pass `--temporal-profile=FILE` to use measured
+instruction reuse when placing code. Use it with `--sample-profile=FILE`
+to retain function counts, block heat and call-chain information. Alone,
+the temporal profile supplies function heat from piece visits. The
+`cpu` model selected by `-march` supplies the cache geometry. A link
+without cache facts can still order hot sections by density.
+
+The file contains whitespace-separated records, one per line. Blank lines
+and lines whose first nonblank character is `#` are ignored. Numbers are
+unsigned decimal. The first record gives the format version. For example,
+
+```text
+temporal 1
+piece 0 900 "update"
+piece 1 420 "consume" 12 0
+location "consume" 12 0 160 32 48
+edge 0 1 117
+```
+
+- `piece ID VISITS NAME [LINE DISCRIMINATOR]` declares the next vertex
+  of the graph. IDs start at zero and increase by one. NAME is a function
+  link name. Double quotes support spaces and backslash escapes within
+  the name. VISITS counts entries into this piece in the fetch stream.
+  A piece without ranges or a line key covers the whole function.
+- `range ID BODY_SIZE OFFSET LENGTH` assigns a nonempty byte interval
+  relative to the function entry to a previously declared piece without a line key. It
+  applies to a function of exactly BODY_SIZE bytes. Ranges for the same
+  function and body size must be disjoint. A whole-function vertex is
+  exclusive with ranges for the same function. A producer can split large
+  bodies into pieces, or describe discontiguous code with several ranges.
+- `relative ID DENOMINATOR OFFSET LENGTH` expresses the same half-open
+  interval as fractions of the function body. For a body of S bytes
+  the endpoints are floor(S × OFFSET / DENOMINATOR) and
+  floor(S × (OFFSET + LENGTH) / DENOMINATOR). Empty projections are
+  skipped. Use one denominator for all pieces of this function and keep
+  them disjoint. This coordinate system estimates where a chunk moves
+  when a function grows or shrinks. Use a byte range when an exact
+  body extent is required, or a source key when code moves within a body.
+- `location NAME LINE DISCRIMINATOR BODY_SIZE OFFSET LENGTH` supplies a
+  range by source key. Append these records after the piece declarations.
+  The linker joins them by (NAME, LINE, DISCRIMINATOR) and ignores keys
+  absent from the graph. Each source key identifies one piece.
+  LINE is the offset from the function declaration line and DISCRIMINATOR
+  identifies a path on that line, as in a sample profile. For a changed
+  build a producer can map that key through its line table and supply
+  updated ranges while retaining the measured edges. A line key with
+  no matching range is skipped. Size checks detect changed extents.
+  A producer reusing byte ranges across builds must also verify that their
+  contents still correspond when the extent stays the same.
+- `edge A B COUNT` connects two distinct previously declared pieces.
+  Each unordered pair occurs at most once. For each pair of consecutive
+  visits to a piece, count each distinct intervening piece once if the
+  reuse interval fits the producer's working-set window. Sum both
+  directions. Choose a window near the instruction-cache capacity in
+  distinct code bytes. Start a new history at each independent capture.
+  An absent edge between declared, resolved pieces represents zero
+  observed co-activity. Omit unobserved pieces to leave their costs to
+  the sample profile.
+
+The linker matches unique, sized ELF function definitions by link name
+and applies their ranges within the defining input section. Unknown,
+ambiguous and stale endpoints supply no placement evidence. A crossing
+cache line receives the measured cost in proportion to each piece's
+share. When a set holds more distinct lines than it has ways, line pairs
+covered by the graph use the observed edge weight. Sections with more measured cross-section reuse
+are placed first as independent sections. The remaining sections retain
+their call chains. Uncovered pairs use
+the ordinary cache model. The same section order can be written with
+`--print-section-order` and included in a linker script.
 
 **Stable code order.** Pass any of `--section-order-seed`,
 `--section-order-slack`, or `--section-order-report` with `--sample-profile`

@@ -160,7 +160,7 @@ bool debugging_section(std::string_view name) {
 
 BlockProfiles block_profiles(const Options& options) {
     if (options.relocatable) return BlockProfiles::Preserve;
-    return options.sample_profile ? BlockProfiles::Read : BlockProfiles::Ignore;
+    return (options.sample_profile || options.temporal_profile) ? BlockProfiles::Read : BlockProfiles::Ignore;
 }
 
 bool reserved_section(const InputSection& section) {
@@ -1301,8 +1301,12 @@ bool Link::run(std::span<const std::string> scope_definitions) {
         diagnostics_.command_error("-r and --sample-profile may not be used together");
         return false;
     }
-    if (options_.section_order && !options_.sample_profile) {
-        diagnostics_.command_error("--print-section-order requires --sample-profile");
+    if (options_.temporal_profile && options_.relocatable) {
+        diagnostics_.command_error("-r and --temporal-profile may not be used together");
+        return false;
+    }
+    if (options_.section_order && !options_.sample_profile && !options_.temporal_profile) {
+        diagnostics_.command_error("--print-section-order requires --sample-profile or --temporal-profile");
         return false;
     }
     if (options_.stable_order && !options_.section_order) {
@@ -1527,7 +1531,7 @@ bool Link::run(std::span<const std::string> scope_definitions) {
     const ContextFactory factory = [this](const InputSection& section) { return context(section); };
     if (dynamic_) size_dynamic_relocations(position_independent() ?
         target_->relative_relocations(included_sections(), factory) : 0);
-    if (options_.sample_profile && !order_sections()) return false;
+    if ((options_.sample_profile || options_.temporal_profile) && !order_sections()) return false;
     // Lay out again until the program headers that SIZEOF_HEADERS counts,
     // the target's thunks, and the dynamic relocations settle.
     const Insert insert = [this](InputSection& after, std::unique_ptr<InputSection> section) {

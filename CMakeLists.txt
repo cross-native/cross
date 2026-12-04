@@ -93,6 +93,7 @@ add_library(cross_common
     src/common/incremental_cache.cpp
     src/common/options.cpp
     src/common/sample_profile.cpp
+    src/common/temporal_profile.cpp
     src/common/source.cpp
     src/common/workers.cpp
 )

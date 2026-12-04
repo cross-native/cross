@@ -108,6 +108,7 @@ void print_help() {
                           print a linked ELF image's sample probe map
   -march=CPU              follow the instruction cache of CPU's model
   --model=FILE            load a Cross model file, for its CPUs
+  --temporal-profile=FILE  weigh cache conflicts using a temporal relationship graph
   --print-section-order=FILE
                           write that order as input section descriptions
   --section-order-seed=FILE
@@ -258,6 +259,8 @@ public:
                        argument == "-)") {
             } else if ((value = take(argument, "--sample-profile", {}))) {
                 options.sample_profile = *value;
+            } else if ((value = take(argument, "--temporal-profile", {}))) {
+                options.temporal_profile = *value;
             } else if ((value = take(argument, "--print-section-order", {}))) {
                 options.section_order = *value;
             } else if ((value = take(argument, "--section-order-seed", {}))) {

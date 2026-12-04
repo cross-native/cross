@@ -467,6 +467,7 @@ struct Options {
     // write that order as input section descriptions; and the cache of the
     // `-march` CPU, which the order follows (unset without -march).
     std::optional<std::filesystem::path> sample_profile;
+    std::optional<std::filesystem::path> temporal_profile;
     std::optional<std::filesystem::path> section_order;
     StableSectionOrder stable_order;
     CacheLookup instruction_cache;

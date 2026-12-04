@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "common/sample_profile.hpp"
+#include "common/temporal_profile.hpp"
+#include "common/uint128.hpp"
 #include "linker/link.hpp"
 
 #include <algorithm>
@@ -14,6 +15,7 @@
 #include <set>
 #include <span>
 #include <sstream>
+#include <unordered_set>
 
 namespace cross::linker {
 namespace {
@@ -218,6 +220,128 @@ std::vector<std::vector<std::size_t>> cluster(const std::vector<Node>& nodes, co
     return result;
 }
 
+constexpr auto no_piece = std::numeric_limits<std::size_t>::max();
+
+struct TemporalGraph {
+    struct Range {
+        std::uint64_t start, end;
+        std::size_t piece;
+    };
+    std::unordered_map<const InputSection*, std::vector<Range>> sections;
+    const std::vector<sample::TemporalProfile::Neighbors>& weights;
+    std::unordered_map<const InputSection*, double> visits;
+    std::unordered_map<const InputSection*, double> pressure;
+
+    TemporalGraph(const sample::TemporalProfile& profile, const std::vector<std::unique_ptr<InputFile>>& files)
+        : weights(profile.edges) {
+        struct Definition { const InputSection* section; std::uint64_t start, size; };
+        std::unordered_map<std::string_view, Definition> functions;
+        for (const auto& file : files) {
+            for (const auto& sym : file->symbols) {
+                if (sym.type != elf::stt_func || !sym.shndx || sym.shndx >= file->sections.size()) continue;
+                const auto* section = file->sections[sym.shndx].get();
+                if (!section || !code(*section) || (sym.global && sym.global->section != section) ||
+                    !sym.size || sym.value > section->size || sym.size > section->size - sym.value) continue;
+                auto [it, fresh] = functions.emplace(sym.name, Definition{section, sym.value, sym.size});
+                if (!fresh && (it->second.section != section || it->second.start != sym.value ||
+                               it->second.size != sym.size)) it->second.section = nullptr;
+            }
+        }
+        for (std::size_t id = 0; id < profile.pieces.size(); ++id) {
+            const auto& piece = profile.pieces[id];
+            const auto def = functions.find(piece.function);
+            if (def == functions.end() || !def->second.section) continue;
+            const auto [section, start, size] = def->second;
+            bool matched = false;
+            if (piece.ranges.empty() && !piece.line) {
+                sections[section].push_back({start, start + size, id});
+                matched = true;
+            }
+            for (const auto& r : piece.ranges) {
+                auto lo = r.offset, hi = lo + r.length;
+                if (r.body_size != size) {
+                    if (!r.relative) continue;
+                    // Floor both ends so adjacent intervals still partition the body.
+                    const auto project = [&](std::uint64_t offset) {
+                        const auto product = multiply(UInt128{offset}, UInt128{size});
+                        return divide(product, UInt128{r.body_size}).first.low;
+                    };
+                    lo = project(lo);
+                    hi = project(hi);
+                    if (lo == hi) continue;
+                }
+                sections[section].push_back({start + lo, start + hi, id});
+                matched = true;
+            }
+            if (matched) visits[section] += static_cast<double>(piece.visits);
+        }
+        for (auto& [section, ranges] : sections) {
+            std::ranges::sort(ranges, {}, &Range::start);
+            // Aliased functions can bind independent profile keys to the same bytes.
+            if (std::adjacent_find(ranges.begin(), ranges.end(), [](auto a, auto b) {
+                    return a.end > b.start;
+                }) != ranges.end()) {
+                ranges.clear();
+                visits.erase(section);
+            }
+        }
+        std::vector<const InputSection*> owners(profile.pieces.size());
+        for (const auto& [section, ranges] : sections)
+            for (const auto& r : ranges) owners[r.piece] = section;
+        for (std::size_t id = 0; id < owners.size(); ++id) {
+            if (!owners[id]) continue;
+            for (const auto& [peer, count] : weights[id])
+                if (count && owners[peer] && owners[id] != owners[peer])
+                    pressure[owners[id]] += static_cast<double>(count);
+        }
+    }
+
+    [[nodiscard]] double weight(std::size_t a, std::size_t b) const {
+        const auto& peers = weights[a];
+        auto it = std::ranges::lower_bound(peers, b, {}, &sample::TemporalProfile::Neighbors::value_type::first);
+        return it != peers.end() && it->first == b ? static_cast<double>(it->second) : 0.0;
+    }
+
+    // Place the sections with the most measured reuse first, while the
+    // most cache colours are available. Keep call chains among the rest.
+    void prioritize(std::vector<std::vector<std::size_t>>& clusters, const std::vector<Node>& nodes) const {
+        std::vector<std::size_t> measured;
+        for (auto& members : clusters) {
+            auto tail = std::stable_partition(members.begin(), members.end(), [&](auto i) {
+                return !pressure.contains(nodes[i].section);
+            });
+            measured.insert(measured.end(), tail, members.end());
+            members.erase(tail, members.end());
+        }
+        std::stable_sort(measured.begin(), measured.end(), [&](auto i, auto j) {
+            return pressure.at(nodes[i].section) > pressure.at(nodes[j].section);
+        });
+        std::vector<std::vector<std::size_t>> ranked;
+        for (auto i : measured) ranked.push_back({i});
+        for (auto& members : clusters)
+            if (!members.empty()) ranked.push_back(std::move(members));
+        clusters = std::move(ranked);
+    }
+
+    // Partition a line into measured pieces and uncovered bytes.
+    template<class Emit>
+    void parts(const InputSection& section, std::uint64_t begin, std::uint64_t end, Emit emit) const {
+        const auto found = sections.find(&section);
+        if (found == sections.end()) { emit(no_piece, 1.0); return; }
+        const double length = static_cast<double>(end - begin);
+        const auto& ranges = found->second;
+        auto it = std::upper_bound(ranges.begin(), ranges.end(), begin,
+                                   [](auto offset, const auto& r) { return offset < r.end; });
+        std::uint64_t covered = 0;
+        for (; it != ranges.end() && it->start < end; ++it) {
+            const auto bytes = std::min(it->end, end) - std::max(it->start, begin);
+            emit(it->piece, static_cast<double>(bytes) / length);
+            covered += bytes;
+        }
+        if (covered < end - begin) emit(no_piece, static_cast<double>(end - begin - covered) / length);
+    }
+};
+
 // Places clusters densest first, each at the shift (in cache lines) past
 // the code before it at which it interferes least with the code already
 // in the sets it takes, and fills the gap with code that never ran. Code
@@ -227,15 +351,17 @@ std::vector<std::vector<std::size_t>> cluster(const std::vector<Node>& nodes, co
 class Placer {
 public:
     Placer(const std::vector<Node>& nodes, const Affinities& affinity, const InstructionCache& cache,
-           std::uint64_t start)
+           std::uint64_t start, const TemporalGraph* temporal)
         : nodes_(nodes), line_(cache.line), ways_(cache.ways),
           sets_(std::max<std::uint64_t>(cache.size / (cache.line * cache.ways), 1)), occupants_(sets_),
-          affinity_(affinity), placed_(nodes.size()), position_(start) {}
+          affinity_(affinity), placed_(nodes.size()), temporal_(temporal),
+          measured_(temporal ? temporal->weights.size() : 0), uncovered_(temporal ? sets_ : 0),
+          tag_count_(temporal ? sets_ : 0), position_(start) {}
 
     // Hot code outside the description keeps its sets.
     void occupy(std::uint64_t address, const InputSection& section, double samples) {
         sample_lines(section, samples, address, [&](std::uint64_t line, double heat) {
-            occupants_[line % sets_].push_back({line, used, heat, 0});
+            insert(section, address, {line, used, heat, 0});
         });
     }
 
@@ -267,7 +393,7 @@ public:
     void record(std::size_t index, std::uint64_t address) {
         if (nodes_[index].samples == 0) return;
         sample_lines(*nodes_[index].section, nodes_[index].samples, address, [&](std::uint64_t line, double heat) {
-            occupants_[line % sets_].push_back({line, index, heat, nodes_[index].explained});
+            insert(*nodes_[index].section, address, {line, index, heat, nodes_[index].explained});
             placed_[index].emplace_back(line, heat);
         });
     }
@@ -286,12 +412,12 @@ public:
                     const auto& left = occupants[a];
                     const auto& right = occupants[b];
                     if (left.line == right.line || (left.node == used && right.node == used)) continue;
-                    result += heat_cost(left.heat, left.explained, right);
-                    if (left.node != used && right.node != used) {
-                        const auto& row = affinity_[left.node];
-                        if (const auto it = row.find(right.node); it != row.end()) {
-                            result += std::min({it->second, left.heat, right.heat});
-                        }
+                    if (left.piece != no_piece && right.piece != no_piece) {
+                        result += temporal_->weight(left.piece, right.piece) * left.share * right.share;
+                    } else {
+                        const auto share = left.share * right.share;
+                        result += heat_cost(left.heat, left.explained, right) * share;
+                        result += call_cost(left, right) * share;
                     }
                 }
             }
@@ -305,7 +431,37 @@ private:
         std::size_t node{};
         double heat{};
         double explained{};
+        std::size_t piece{no_piece};
+        double share{1};
     };
+
+    template<class Emit>
+    void parts(const InputSection& section, std::uint64_t address, std::uint64_t line, Emit emit) const {
+        if (!temporal_) { emit(no_piece, 1.0); return; }
+        const auto begin = std::max(line * line_, address) - address;
+        const auto end = begin + std::min(line_ - (address + begin) % line_, section.size - begin);
+        temporal_->parts(section, begin, end, emit);
+    }
+
+    void insert(const InputSection& section, std::uint64_t address, Occupant entry) {
+        if (temporal_ && tags_.insert(entry.line).second) ++tag_count_[entry.line % sets_];
+        parts(section, address, entry.line, [&](std::size_t piece, double share) {
+            entry.piece = piece;
+            entry.share = share;
+            occupants_[entry.line % sets_].push_back(entry);
+            if (piece != no_piece) measured_[piece].emplace_back(entry.line, share);
+            else if (temporal_) uncovered_[entry.line % sets_].push_back(entry);
+        });
+    }
+
+    [[nodiscard]] double call_cost(const Occupant& left, const Occupant& right) const {
+        if (left.node != used && right.node != used) {
+            const auto& row = affinity_[left.node];
+            if (const auto it = row.find(right.node); it != row.end())
+                return std::min({it->second, left.heat, right.heat});
+        }
+        return 0;
+    }
 
     [[nodiscard]] static double heat_cost(double heat, double known, const Occupant& other) {
         // Even full entry counts leave the interleaving of separate calls
@@ -356,8 +512,61 @@ private:
         }
     }
 
+    // Score shifts with distinct physical tags for associativity. Reuse the
+    // per-set costs of each piece across its lines and candidate shifts.
+    [[nodiscard]] std::uint64_t temporal_shift(const std::vector<std::size_t>& members) const {
+        struct Part { std::size_t row; std::uint64_t line; double share; };
+        std::vector<Part> parts_to_place;
+        std::vector<std::vector<double>> rows;
+        std::vector<std::uint64_t> own(sets_);
+        std::optional<std::uint64_t> last;
+        auto at = position_;
+        for (auto index : members) {
+            const auto& node = nodes_[index];
+            const auto& section = *node.section;
+            at = align_up(at, section.alignment);
+            std::map<std::pair<std::size_t, double>, std::size_t> cached;
+            sample_lines(section, node.samples, at, [&](std::uint64_t line, double heat) {
+                if (last != line) ++own[line % sets_];
+                last = line;
+                parts(section, at, line, [&](std::size_t piece, double share) {
+                    auto [it, fresh] = cached.emplace(std::pair{piece, heat}, rows.size());
+                    if (fresh) {
+                        auto& row = rows.emplace_back(sets_);
+                        Occupant here{line, index, heat, node.explained, piece, share};
+                        const auto& proxies = piece == no_piece ? occupants_ : uncovered_;
+                        for (std::size_t set = 0; set < sets_; ++set)
+                            for (const auto& o : proxies[set])
+                                row[set] += (heat_cost(heat, node.explained, o) + call_cost(here, o)) * o.share;
+                        if (piece != no_piece) {
+                            for (const auto& [peer, weight] : temporal_->weights[piece])
+                                for (const auto& [tag, fraction] : measured_[peer])
+                                    row[tag % sets_] += static_cast<double>(weight) * fraction;
+                        }
+                    }
+                    parts_to_place.push_back({it->second, line, share});
+                });
+            });
+            at += section.size;
+        }
+        double least = std::numeric_limits<double>::infinity();
+        std::uint64_t best = 0;
+        for (std::uint64_t shift = 0; shift < shifts(); ++shift) {
+            double cost = 0;
+            for (auto [row, line, share] : parts_to_place) {
+                const auto set = (line + shift) % sets_;
+                if (own[line % sets_] + tag_count_[set] > ways_) cost += rows[row][set] * share;
+            }
+            if (cost < least) { least = cost; best = shift; }
+            if (least == 0) break;
+        }
+        return best;
+    }
+
     // The shift whose interference is least, the smallest of equal ones.
     [[nodiscard]] std::uint64_t best_shift(const std::vector<std::size_t>& members) const {
+        if (shifts() == 1) return 0;
+        if (temporal_) return temporal_shift(members);
         // The cluster's lines from the current position, and how many of
         // them share each set.
         std::vector<std::pair<std::size_t, std::uint64_t>> lines;
@@ -430,6 +639,11 @@ private:
     const Affinities& affinity_;
     // Each placed node's lines and their heat.
     std::vector<std::vector<std::pair<std::uint64_t, double>>> placed_;
+    const TemporalGraph* temporal_;
+    std::vector<std::vector<std::pair<std::uint64_t, double>>> measured_;
+    std::vector<std::vector<Occupant>> uncovered_;
+    std::unordered_set<std::uint64_t> tags_;
+    std::vector<std::uint64_t> tag_count_;
     std::vector<std::size_t> cold_;
     std::uint64_t spare_{};
     std::uint64_t position_;
@@ -559,7 +773,7 @@ struct StableHash {
     }
 };
 
-std::uint64_t profile_fingerprint(const sample::Profile& profile) {
+std::uint64_t profile_fingerprint(const sample::Profile& profile, const sample::TemporalProfile* temporal) {
     StableHash hash;
     for (const auto& [name, record] : profile.functions) {
         hash.text(name);
@@ -584,6 +798,22 @@ std::uint64_t profile_fingerprint(const sample::Profile& profile) {
                 hash.text(target);
                 hash.number(std::bit_cast<std::uint64_t>(count));
             }
+        }
+    }
+    if (temporal) {
+        hash.text("temporal 1");
+        for (std::size_t i = 0; i < temporal->pieces.size(); ++i) {
+            const auto& piece = temporal->pieces[i];
+            hash.text(piece.function);
+            hash.number(piece.visits);
+            hash.number(piece.line.has_value());
+            if (piece.line) { hash.number(piece.line->offset); hash.number(piece.line->discriminator); }
+            hash.number(piece.ranges.size());
+            for (const auto& r : piece.ranges) {
+                hash.number(r.body_size); hash.number(r.offset); hash.number(r.length); hash.number(r.relative);
+            }
+            hash.number(temporal->edges[i].size());
+            for (const auto& [j, count] : temporal->edges[i]) { hash.number(j); hash.number(count); }
         }
     }
     return hash.value;
@@ -971,7 +1201,7 @@ bool Link::order_sections() {
         diagnostics_.command_error("cannot read section order seed '" + stable.seed->string() + "'");
         return false;
     }
-    auto profile = sample::read(*options_.sample_profile, diagnostics_);
+    auto profile = options_.sample_profile ? sample::read(*options_.sample_profile, diagnostics_) : sample::Profile{};
     if (!profile) return false;
     std::optional<InstructionCache> cache;
     if (options_.instruction_cache && !options_.instruction_cache(object_.machine, cache, diagnostics_)) return false;
@@ -1032,6 +1262,19 @@ bool Link::order_sections() {
             add_targets(*record, entry.targets);
         }
     }
+    std::optional<sample::TemporalProfile> graph;
+    std::optional<TemporalGraph> temporal;
+    if (options_.temporal_profile) {
+        graph = sample::read_temporal(*options_.temporal_profile, diagnostics_);
+        if (!graph) return false;
+        temporal.emplace(*graph, files_);
+        for (const auto& [section, visits] : temporal->visits) {
+            auto& entry = counts[section];
+            if (entry.samples == 0) entry.samples = visits;
+            peak_samples = std::max(peak_samples, entry.samples);
+        }
+        if (temporal->visits.empty()) temporal.reset();
+    }
     // A callee: the caller's own definition of the name, else its only
     // definition.
     const auto callee = [&](std::string_view name, const InputFile& file) -> InputSection* {
@@ -1075,7 +1318,7 @@ bool Link::order_sections() {
     std::string fragment;
     std::ostringstream report;
     std::uint64_t padding = 0, bytes = 0;
-    const auto current_profile = stable ? profile_fingerprint(*profile) : 0;
+    const auto current_profile = stable ? profile_fingerprint(*profile, graph ? &*graph : nullptr) : 0;
     if (stable) {
         fragment = std::string(stable_version) + "\n";
         fragment += "/* cross-order-profile " + std::to_string(current_profile) + " */\n";
@@ -1220,8 +1463,9 @@ bool Link::order_sections() {
             for (std::size_t node = 0; node < nodes.size(); ++node) {
                 if (nodes[node].calls > 0) nodes[node].explained = std::min(inflow[node] / nodes[node].calls, 1.0);
             }
-            const auto clusters = prior ? std::vector<std::vector<std::size_t>>{} :
+            auto clusters = prior ? std::vector<std::vector<std::size_t>>{} :
                                           cluster(nodes, hot, edges, cache ? cache->size : unbounded_cluster);
+            if (temporal && cache && !prior) temporal->prioritize(clusters, nodes);
             std::vector<std::size_t> order;
             std::optional<double> score;
             const auto origin = placement->output ? placement->output->address : 0;
@@ -1252,7 +1496,7 @@ bool Link::order_sections() {
                 // The code that runs elsewhere in the output section keeps
                 // its sets.
                 const auto affinity = interference(nodes, edges, recorded.size(), inflow);
-                Placer placer(nodes, affinity, *cache, addresses ? origin + item.offset : 0);
+                Placer placer(nodes, affinity, *cache, addresses ? origin + item.offset : 0, temporal ? &*temporal : nullptr);
                 populate(placer);
                 placer.fillers(cold);
                 std::set<std::vector<std::size_t>> starts;
@@ -1338,7 +1582,7 @@ bool Link::order_sections() {
                 });
                 if (cache) {
                     const auto affinity = interference(nodes, edges, recorded.size(), inflow);
-                    Placer placer(nodes, affinity, *cache, origin + item.offset);
+                    Placer placer(nodes, affinity, *cache, origin + item.offset, temporal ? &*temporal : nullptr);
                     populate(placer);
                     for (const auto i : order) placer.record(i, origin + slots[i].offset);
                     score = placer.score();

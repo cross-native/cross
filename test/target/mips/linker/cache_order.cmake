@@ -99,6 +99,8 @@ foreach(endian big little)
     expect_symbols("direct ${endian}" "${out}/direct.elf" cold_c=80001000 main=80001080 hot_a=800010a0
                    cold_a=80001100 vec_handler=80001200)
 
+    include("${CMAKE_CURRENT_LIST_DIR}/temporal_order.cmake")
+
     # The handler covers every set. Uniform weights tie at every shift.
     # Its block counts favor the sets occupied by the rarely used half.
     file(READ "${sources}/cache_order.s" assembly)
