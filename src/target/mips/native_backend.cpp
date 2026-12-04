@@ -25480,15 +25480,15 @@ private:
         const auto& entity = hir_.function(function.source);
         if (entity.dynamic_save_if_written.empty() || function.frame.elide_incoming_saves) return;
         const auto written = clobbered_registers(function, true);
+        // Allocation and the earlier preservation plan already price
+        // colors used in this body. The late choice only intercepts
+        // clobbers whose costs would otherwise pass on through it.
+        const auto local = clobbered_registers(function, true, false);
         for (const auto& name : entity.dynamic_save_if_written) {
             const auto reg = *gpr_id(name);
-            if (!written.contains(reg.value)) continue;
-            // The prologue must be able to use the original staging palette.
-            bool scratch = false;
-            for (unsigned slot = 0; slot < 4; ++slot) {
-                scratch |= staging_gpr(function, slot) == reg;
+            if (written.contains(reg.value) && !local.contains(reg.value)) {
+                save_register(function, reg);
             }
-            if (!scratch) save_register(function, reg);
         }
     }
 
@@ -25508,10 +25508,11 @@ private:
             std::move(summary), private_kept_bits(function), static_cast<std::uint16_t>(result_width_)};
     }
 
-    // The registers that a function changes for its callers, with or
-    // without its home registers.
+    // The registers that a function changes for its callers. Omitting
+    // call effects counts only actual local definitions, so a value
+    // read directly from a call's result register is not a local write.
     std::unordered_set<std::uint32_t> clobbered_registers(
-        const machine::Function& function, bool homes) const {
+        const machine::Function& function, bool homes, bool include_calls = true) const {
         const auto& entity = hir_.function(function.source);
         // With paired FPRs a frame saves an even FPR as a doubleword,
         // which keeps its odd partner too.
@@ -25546,22 +25547,26 @@ private:
         }
         if (release6(subtarget_)) append_name(release6_condition_fpr(subtarget_));
         if (pic_ != PicModel::None && hir_.address_bits > 32) append_name("t9");
-        for (const auto assignment :
-             function.virtual_register_assignments) {
-            if (assignment) append(*assignment);
-        }
-        for (std::uint32_t id = 0; homes && id < function.virtual_register_homes.size(); ++id) {
-            if (const auto home = machine::home_register(function, id)) append(*home);
+        if (include_calls) {
+            for (const auto assignment : function.virtual_register_assignments) {
+                if (assignment) append(*assignment);
+            }
+            for (std::uint32_t id = 0; homes && id < function.virtual_register_homes.size(); ++id) {
+                if (const auto home = machine::home_register(function, id)) append(*home);
+            }
         }
         for (const auto& block : function.blocks) {
             for (const auto& instruction : block.instructions) {
                 // Frame saves, restores and SP updates implement the
                 // callee's preservation contract.
-                if (instruction.frame_effect) continue;
+                if (instruction.frame_effect ||
+                    (!include_calls && instruction.kind == machine::InstructionKind::Call)) continue;
                 for (const auto& definition : instruction.defs) {
-                    if (definition.kind ==
-                        machine::RegisterKind::Physical) {
+                    if (definition.kind == machine::RegisterKind::Physical) {
                         append({definition.id});
+                    } else if (!include_calls) {
+                        allocated_register_units(subtarget_, function, definition, homes,
+                            [&](auto unit) { append({unit}); });
                     }
                 }
                 for (const auto& clobber : instruction.clobbers) {
@@ -27516,8 +27521,8 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
 
     // The pressure estimate above prices the allocator's choice of colors.
     // It cannot see that a body actually changes a particular free register,
-    // including a register it only changes through a call. Price those
-    // registers individually and let allocation report which need a save.
+    // through its calls. Price those registers individually and let
+    // allocation report which clobbers would actually pass through.
     struct SaveCost {
         std::uint64_t cycles{};
         std::uint64_t bytes{};
@@ -27588,6 +27593,26 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
             if (call.callee) already_clobbered |= known_call_writes(*call.callee);
         }
         for (const auto callee : planned_callees[caller]) {
+            if (calls_of[callee].empty()) continue;
+            auto save_runs = runs;
+            const auto target = managed.functions[callee].source;
+            if (!size_goal && options.shrink_wrap &&
+                mir::sample_record(managed, managed.functions[callee], module)) {
+                // A sampled caller can save on the paths that reach the
+                // clobber. Use matching counts on both sides before
+                // moving such a save into a measured callee.
+                std::uint64_t executions = 0;
+                bool measured = true;
+                const auto& calling = managed.functions[caller];
+                for (const auto& call : calls_of[caller]) {
+                    if (call.callee != target) continue;
+                    const auto frequency = mir::sampled_call_count(
+                        managed, calling, calling.values[call.call.value], module);
+                    measured &= frequency.has_value();
+                    executions += frequency.value_or(0);
+                }
+                if (measured) save_runs = std::min(save_runs, executions);
+            }
             // Charge each caller once, even if it calls this callee more
             // than once. Colors needed for its own values are already paid.
             for (std::size_t reg = demand; reg < preserved_registers.size(); ++reg) {
@@ -27596,7 +27621,7 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
                 if (already_clobbered.test(reg) || bits == 0 || abi_clobbers(*abi, name, false) ||
                     std::ranges::find(entity.clobbers, name) != entity.clobbers.end() ||
                     (planned[caller] && !planned_preserves(entity, name))) continue;
-                caller_costs[callee][reg].add(runs, transfer_issue(bits), transfer_bytes);
+                caller_costs[callee][reg].add(save_runs, transfer_issue(bits), transfer_bytes);
             }
         }
     }
@@ -27619,14 +27644,12 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
                 return forwards_call_result(body, block, call.call,
                                             is_void(module, body.values[call.call.value].type));
             });
-        // A leaf may need a frame solely for this save. Preserving a
-        // register changed by a sibling may also require saving the link.
-        if (calls_of[index].empty() || sibling_exit) {
+        // Preserving a register changed by a sibling may need a frame
+        // to hold the register and the function's return address.
+        if (sibling_exit) {
             const auto adjust = module.address_bits > 32 ? Instruction::Daddiu : Instruction::Addiu;
             issue += 2 * subtarget.instruction_cost(adjust).issue;
             bytes += 8;
-        }
-        if (sibling_exit) {
             issue += transfer_issue(module.address_bits);
             bytes += transfer_bytes;
         }
