@@ -1363,12 +1363,19 @@ std::optional<std::pair<std::size_t, std::int64_t>> FunctionPlanner::scan_delay_
                     continue;
                 }
             }
-            // An integer copy that allocation made a no-op emits
-            // nothing.
+            // A coalesced integer view emits nothing. At size goals a
+            // return can also read a different word-sized view of the
+            // same GPR after the selected producer runs in its slot.
             if (crossed.kind == machine::InstructionKind::Target &&
                 crossed.opcode == Opcode::Reinterpret &&
                 crossed.defs.size() == 1 && crossed.uses.size() == 1 &&
-                crossed.defs.front().mode == crossed.uses.front().mode &&
+                (crossed.defs.front().mode == crossed.uses.front().mode ||
+                 (terminator.kind == machine::InstructionKind::Return &&
+                  (options_.optimize_for == OptimizationGoal::Size ||
+                   options_.optimize_for == OptimizationGoal::MinimumSize) &&
+                  !crossed.patch && !crossed.has_side_effects &&
+                  crossed.defs.front().mode.bits <= 32 &&
+                  crossed.uses.front().mode.bits <= 32)) &&
                 assigned_gpr(function, crossed.defs.front()) &&
                 same_physical_assignment(function, crossed.defs.front(),
                                          crossed.uses.front())) {

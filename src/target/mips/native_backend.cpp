@@ -4555,7 +4555,22 @@ private:
                     } else {
                         const bool sign = is_signed_integer(hir_, callee->result_type) ||
                                           is_address_value(hir_, callee->result_type);
-                        receive_scalar(call.defs[definitions++], pieces, sign, nullptr, call.location, after);
+                        const auto destination = call.defs[definitions++];
+                        const auto* entity = call.direct_callee ? &hir_.function(*call.direct_callee) : nullptr;
+                        const auto* summary = entity && !sign &&
+                                (destination.mode.bits == 8 || destination.mode.bits == 16) &&
+                                pieces.size() == 1 && pieces.front().location.kind == LocationKind::Register &&
+                                pieces.front().location.reg == "v0" &&
+                                pieces.front().value_bit_offset == 0 &&
+                                pieces.front().value_bits == destination.mode.bits &&
+                                private_clobbers(*entity)
+                            ? earlier_summary(*entity) : nullptr;
+                        if (summary && summary->result_width <= destination.mode.bits) {
+                            receive_piece(destination, pieces.front(), false, nullptr, call.location, after,
+                                          /*bit_image=*/true);
+                        } else {
+                            receive_scalar(destination, pieces, sign, nullptr, call.location, after);
+                        }
                         if (!after.empty()) call_result_types_.emplace(call.defs.front().id, callee->result_type);
                     }
                 }
@@ -16304,6 +16319,14 @@ private:
                       &definition.operands[1])
                 : nullptr;
         };
+        const auto input = [&](std::size_t index) {
+            const auto value = definition.uses[index];
+            if (value.kind != machine::RegisterKind::Virtual ||
+                value.id >= definitions.size() || !definitions[value.id]) {
+                return KnownExtension{};
+            }
+            return known_extension(*definitions[value.id], definitions, depth + 1);
+        };
         // The width normalize_integer() extends from, if it extends.
         const auto normal_width = [&](unsigned width) -> unsigned {
             if (width <= 8) return 8;
@@ -16422,6 +16445,22 @@ private:
                 mask && mask->high == 0 &&
                 mask->value < (std::uint64_t{1} << 31)) {
                 known.zero = static_cast<unsigned>(std::bit_width(mask->value));
+            } else if (definition.uses.size() == 2) {
+                const auto left = input(0);
+                const auto right = input(1);
+                const auto width = std::min(left.zero, right.zero);
+                if (width < bits) known.zero = width;
+            }
+            break;
+        case Opcode::Srem:
+        case Opcode::Urem:
+            // A remainder's magnitude is bounded by the dividend. A
+            // nonnegative dividend also makes the signed remainder
+            // nonnegative. Leave the sign bit of a MIPS III word clear
+            // before claiming zeroes in the rest of its register.
+            if (!definition.uses.empty() && (bits == 32 || (bits == 64 && mips3))) {
+                const auto dividend = input(0);
+                if (dividend.zero < bits) known.zero = dividend.zero;
             }
             break;
         case Opcode::ShrU:
@@ -16485,6 +16524,53 @@ private:
         }
         if (known.zero <= 64) known.sign = std::min(known.sign, known.zero + 1);
         return known;
+    }
+
+    // A resolved call can use the actual zero extension of an unsigned
+    // byte or halfword result. Publish it only when every normal return
+    // places one proven value in v0 and there are no tail transfers.
+    unsigned narrow_result_width(const machine::Function& function) const {
+        const auto& entity = hir_.function(function.source);
+        const auto& type = hir_.type(entity.result_type);
+        if (type.kind != hir::Type::Kind::Builtin ||
+            (type.builtin != BuiltinType::U8 && type.builtin != BuiltinType::U16) ||
+            !private_clobbers(entity)) {
+            return 64;
+        }
+        using Kind = machine::InstructionKind;
+        std::vector<const machine::Instruction*> definitions(function.virtual_registers.size());
+        for (const auto& block : function.blocks) {
+            for (const auto& instruction : block.instructions) {
+                if (instruction.must_tail || instruction.tail_transfer) return 64;
+                for (const auto reg : instruction.defs) {
+                    if (reg.kind == machine::RegisterKind::Virtual) definitions[reg.id] = &instruction;
+                }
+            }
+        }
+        const auto mode = type.builtin == BuiltinType::U8 ? machine::i8 : machine::i16;
+        const auto result = machine::Register::physical_register({2}, mode);
+        unsigned widest = 0;
+        bool returns = false;
+        for (const auto& block : function.blocks) {
+            if (block.instructions.empty() || block.instructions.back().kind != Kind::Return) continue;
+            const auto& returned = block.instructions.back().uses;
+            if (block.instructions.size() < 2 || returned.size() != 1 ||
+                returned.front() != result) return 64;
+            const auto& copy = block.instructions[block.instructions.size() - 2];
+            if (copy.kind != Kind::Copy || copy.defs.size() != 1 ||
+                copy.defs.front() != result || copy.uses.size() != 1) {
+                return 64;
+            }
+            const auto source = copy.uses.front();
+            if (source.kind != machine::RegisterKind::Virtual ||
+                function.virtual_register_classes[source.id] != machine::VirtualRegisterClass::Integer) return 64;
+            const auto* definition = definitions[source.id];
+            if (!definition) return 64;
+            widest = std::max(widest, known_extension(*definition, definitions).zero);
+            if (widest > mode.bits) return 64;
+            returns = true;
+        }
+        return returns ? widest : 64;
     }
 
     // The bits of each integer value's register that some reader observes,
@@ -23606,7 +23692,9 @@ private:
             {{LoweringPass::FoldUndemandedBits},
              Stage::InstructionCombining, "fold-undemanded-bits"},
             [this](machine::Function& function) {
-                return fold_undemanded_bits(function);
+                const bool changed = fold_undemanded_bits(function);
+                result_width_ = options_.machine_combine ? narrow_result_width(function) : 64;
+                return changed;
             });
         passes.add(
             {{LoweringPass::FoldExtendedShifts},
@@ -25390,7 +25478,7 @@ private:
                       return left.value < right.value;
                   });
         (inputs_ ? summary_ : group_->summaries[entity.id.value]) = PrivateCallSummary{
-            std::move(summary), private_kept_bits(function)};
+            std::move(summary), private_kept_bits(function), static_cast<std::uint16_t>(result_width_)};
     }
 
     // The registers that a function changes for its callers, with or
@@ -26125,6 +26213,7 @@ private:
     bool traps_in_place_{};
     const FunctionInputs* inputs_{};
     std::optional<PrivateCallSummary> summary_;
+    unsigned result_width_{64};
     AllocatedInterface allocated_interface_;
     LoweringGroup* group_{};
     machine::Function current_;

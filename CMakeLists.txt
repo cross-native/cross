@@ -5356,6 +5356,65 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.frame;isa.mips64;profile.n64;endian.${phi_endian};opt.O2"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    add_test(NAME cross_mips_narrow_results_codegen
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/narrow_results.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-narrow-results-codegen
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/narrow_results.cmake")
+    set_tests_properties(cross_mips_narrow_results_codegen PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.optimization;feature.abi;feature.division;feature.delay_slots;profile.o32;profile.n64;isa.vr4300;isa.r3000;isa.mips32r2;isa.mips32r6;isa.mips64;isa.mips64r6;isa.allegrex;opt.Oz")
+    foreach(result_cpu vr4300 r3000 mips32r2 mips32r6 allegrex)
+        set(result_flags -Oz -fno-eval-calls)
+        set(result_emulator R4000)
+        set(result_release6 OFF)
+        if(result_cpu STREQUAL "mips32r2")
+            list(APPEND result_flags -mfp32)
+            set(result_emulator MIPS64R2-generic)
+        elseif(result_cpu STREQUAL "mips32r6")
+            set(result_emulator mips32r6-generic)
+            set(result_release6 ON)
+        endif()
+        set(name cross_mips_narrow_results_${result_cpu})
+        add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/narrow_results.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-narrow-results-${result_cpu}
+            -DEXPECTED=P "-DCC_FLAGS=${result_flags}"
+            -DMIPS_CPUS=${result_cpu} -DQEMU_CPU=${result_emulator} -DMIPS_RELEASE6=${result_release6}
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.abi;feature.division;feature.delay_slots;profile.o32;isa.${result_cpu};endian.big;endian.little;opt.Oz"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    foreach(result_endian big little)
+        set(name cross_mips_narrow_results_n64_${result_endian})
+        add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/narrow_results.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+            -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-narrow-results-n64-${result_endian}
+            -DN64_ENDIAN=${result_endian} "-DEXTRA_FLAGS=-Oz -fno-eval-calls"
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.abi;feature.division;feature.delay_slots;profile.n64;isa.mips64;endian.${result_endian};opt.Oz"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        set(name cross_mips_narrow_results_n64_r6_${result_endian})
+        add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/narrow_results.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+            -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-narrow-results-n64-r6-${result_endian}
+            -DN64_ENDIAN=${result_endian} -DN64_QEMU_CPU=I6400 -DMIPS_RELEASE6=ON
+            "-DEXTRA_FLAGS=-Oz -fno-eval-calls -march=mips64r6"
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.abi;feature.division;feature.delay_slots;profile.n64;isa.mips64r6;endian.${result_endian};opt.Oz"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     # Bytes and halfwords that a load already extends convert to floating
     # values without another extension; truncated sums keep theirs.
     foreach(conversion_level O0 O2 O3 Os)
