@@ -60,6 +60,10 @@ execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 -fno-eval-calls
                 -fno-unroll-loops -S "${CMAKE_CURRENT_LIST_DIR}/join_copies.x"
                 -o "${OUTPUT}/join_copies.s" COMMAND_ERROR_IS_FATAL ANY)
 file(READ "${OUTPUT}/join_copies.s" assembly)
+function_body(choose_word body)
+if(NOT body MATCHES "\tcmp w0, w1, uxth" OR body MATCHES "\tmov w[0-9]+, w0")
+    message(FATAL_ERROR "expected the incoming value to keep its result register\n${body}")
+endif()
 function_body(field_hash body)
 if(NOT body MATCHES "ldrh w[0-9]+, \\[x[0-9]+\\], #8")
     message(FATAL_ERROR "expected post-indexed reads from the field cursor\n${body}")

@@ -98,7 +98,15 @@ struct reading { u32 stamp; u16 sample; u16 state; };
     return 0;
 }
 
+[[noinline, link_name("choose_word")]] global u16 choose_word(in u32 word, in u16 a, in u16 b) {
+    if (word < a) return a;
+    if ((word ^ 9u32) > b) return b;
+    return (u16)word;
+}
+
 global u32 test_main() {
+    if (choose_word(5u32, 8u16, 90u16) != 8u16 || choose_word(27u32, 2u16, 9u16) != 9u16 ||
+        choose_word(41u32, 7u16, 60u16) != 41u16) return 33;
     struct reading records[37];
     u32 expected = 11u32;
     for (u32 i = 0; i < 37; ++i) {

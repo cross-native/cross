@@ -606,12 +606,36 @@ private:
                             pending.insert(pending.end(), partners[id].begin(), partners[id].end());
                         }
                     }
-                    policy.ranked_endpoints = [&](std::uint32_t id) {
-                        const auto found = endpoints.find(id);
-                        return found != endpoints.end() ? found->second : std::vector<native::RankedEndpoint>{};
-                    };
                 }
             }
+            // A parameter returned in its incoming register can satisfy both
+            // copies with one color. Give that agreement priority over a
+            // different argument competing for the result register.
+            if (options.optimize_for == OptimizationGoal::Speed && !entity.naked && body.entry.value < body.blocks.size()) {
+                using K = machine::RegisterKind;
+                std::unordered_map<unsigned, unsigned> incoming;
+                for (const auto& i : body.blocks[body.entry.value].instructions) {
+                    if (i.kind != machine::InstructionKind::Copy || i.uses.size() != 1 || i.defs.size() != 1 ||
+                        i.uses[0].kind != K::Physical || i.defs[0].kind != K::Virtual) break;
+                    incoming.emplace(i.defs[0].id, i.uses[0].id);
+                }
+                for (const auto& block : body.blocks) {
+                    if (block.instructions.empty() || block.instructions.back().kind != machine::InstructionKind::Return)
+                        continue;
+                    for (const auto& i : block.instructions) {
+                        if (i.kind != machine::InstructionKind::Copy || i.uses.size() != 1 || i.defs.size() != 1 ||
+                            i.uses[0].kind != K::Virtual || i.defs[0].kind != K::Physical) continue;
+                        const auto arg = incoming.find(i.uses[0].id);
+                        if (arg != incoming.end() && arg->second == i.defs[0].id)
+                            endpoints[arg->first].push_back({static_cast<std::uint16_t>(arg->second), 3});
+                    }
+                }
+            }
+            if (!endpoints.empty())
+                policy.ranked_endpoints = [&](std::uint32_t id) {
+                    const auto found = endpoints.find(id);
+                    return found != endpoints.end() ? found->second : std::vector<native::RankedEndpoint>{};
+                };
             if (options.rematerialize) policy.is_rematerializable = [](const machine::Instruction& instruction) {
                 return instruction.opcode == Opcode::MovImmediate || instruction.opcode == Opcode::Adrp ||
                        instruction.opcode == Opcode::AdrpGot || instruction.opcode == Opcode::Adr ||
