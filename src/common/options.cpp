@@ -578,7 +578,7 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.vector-interleave", {}, OptionValueKind::Unsigned,
          std::uint64_t{2}, {}, 1, 16, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,
-         "maximum independent vector reduction streams"},
+         "maximum vectors per iteration of a packed reduction or store loop"},
         {"f.tree-ccp", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Implemented,
          "constant folding, constant-object reads, and conditional "
