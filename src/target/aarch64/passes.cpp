@@ -1620,6 +1620,131 @@ bool reaches(std::int64_t offset, unsigned bytes) {
            (offset >= 0 && offset % bytes == 0 && offset / static_cast<std::int64_t>(bytes) <= 4095);
 }
 
+// A field-only pointer induction can start at the field itself. Translate
+// both sides of its equality test by the same displacement so the memory
+// operation at offset zero can absorb the backedge increment.
+bool bias_field_cursors(machine::Function& fn) {
+    struct Site { machine::Block* block{}; Instruction* insn{}; };
+    struct Value {
+        Site definition, access;
+        unsigned defs{}, uses{};
+        bool observed{};
+    };
+    std::vector<Value> values(fn.virtual_registers.size());
+    for (const auto& state : fn.debug_states) for (const auto& d : state)
+        for (const auto r : {d.value, d.entry_register})
+            if (r && virtual_register(*r)) values[r->id].observed = true;
+    for (auto& block : fn.blocks) for (auto& i : block.instructions) {
+        for (auto r : i.defs) if (virtual_register(r)) {
+            ++values[r.id].defs;
+            values[r.id].definition = {&block, &i};
+        }
+        for (auto r : i.uses) if (virtual_register(r)) ++values[r.id].uses;
+        for (auto r : i.live_across_call) if (virtual_register(r)) values[r.id].observed = true;
+        if (i.debug_definition) values[i.debug_definition->value].observed = true;
+        const auto form = access_form(decode_opcode(i.opcode));
+        if (!form || form->pair || i.operands.size() != form->first + 2) continue;
+        const auto* base = std::get_if<machine::RegisterOperand>(&i.operands[form->first]);
+        if (base && virtual_register(base->value)) values[base->value.id].access = {&block, &i};
+    }
+    const auto private_word = [&](Register r, unsigned uses) {
+        return virtual_register(r) && r.id < values.size() && r.mode.bits == 64 &&
+               !values[r.id].observed && values[r.id].defs == 1 && values[r.id].uses == uses;
+    };
+    const auto amount = [](const Instruction& i) -> std::optional<std::int64_t> {
+        if ((i.opcode != Opcode::AddImmediate && i.opcode != Opcode::SubImmediate) || i.uses.size() != 1 ||
+            i.defs.size() != 1 || i.operands.size() != 2) return std::nullopt;
+        const auto value = signed_immediate(i.operands[1]);
+        return i.opcode == Opcode::AddImmediate ? value : -value;
+    };
+    const auto set_amount = [](Instruction& i, std::int64_t value) {
+        i.opcode = machine_opcode(value >= 0 ? Opcode::AddImmediate : Opcode::SubImmediate);
+        std::get<machine::ImmediateOperand>(i.operands[1]).value = static_cast<std::uint64_t>(std::abs(value));
+    };
+    std::optional<native::MachineLiveness> live;
+    std::vector<std::pair<machine::Block*, Instruction>> setup;
+    for (auto& tested : fn.blocks) {
+        auto& code = tested.instructions;
+        if (code.size() < 2 || code.back().kind != machine::InstructionKind::ConditionalBranch ||
+            !code.back().condition_predicate.empty() || code.back().operands.empty() ||
+            !std::holds_alternative<machine::ImmediateOperand>(code.back().operands[0]) ||
+            condition_at(code.back(), 0) > Condition::Ne) continue;
+        auto& cmp = code[code.size() - 2];
+        if (cmp.opcode != Opcode::Cmp || cmp.operands.size() != 2 || cmp.uses.size() != 2) continue;
+        for (unsigned side = 0; side < 2; ++side) {
+            const auto compared = cmp.uses[side], bound = cmp.uses[1 - side];
+            if (!private_word(bound, 1) || !virtual_register(compared) || values[compared.id].defs != 1)
+                continue;
+            auto* limit = values[bound.id].definition.insn;
+            const auto extent = amount(*limit);
+            if (!extent) continue;
+            const auto& producer = *values[compared.id].definition.insn;
+            const bool top = producer.opcode == Opcode::Phi;
+            if (!top && !amount(producer)) continue;
+            const auto cursor = top ? compared : producer.uses[0];
+            if (!private_word(cursor, top ? 3 : 2)) continue;
+            auto [home, phi] = values[cursor.id].definition;
+            if (phi->opcode != Opcode::Phi || phi->uses.size() != 2 || home->predecessors.size() != 2) continue;
+            const auto initial = limit->uses[0];
+            const auto incoming = std::ranges::find(phi->uses, initial);
+            if (incoming == phi->uses.end() || !virtual_register(initial) || values[initial.id].defs != 1) continue;
+            const auto first = static_cast<unsigned>(incoming - phi->uses.begin());
+            const auto entry_id = std::get<machine::BlockOperand>(phi->operands[2 * first]).target;
+            const auto entry = std::ranges::find(fn.blocks, entry_id, &machine::Block::id);
+            if (entry == fn.blocks.end() || entry->successors.size() != 1 ||
+                entry->successors[0] != home->id || entry->instructions.empty() ||
+                entry->instructions.back().kind != machine::InstructionKind::Branch) continue;
+            const auto next = phi->uses[1 - first];
+            if (!private_word(next, top ? 1 : 2)) continue;
+            auto [latch, step] = values[next.id].definition;
+            if (top ? home != &tested : (next != compared || latch != &tested)) continue;
+            const auto stride = amount(*step);
+            if (!stride || !*stride || *stride < -256 || *stride > 255 || step->uses[0] != cursor ||
+                latch->id != std::get<machine::BlockOperand>(phi->operands[2 * (1 - first)]).target ||
+                *extent % *stride || *extent / *stride < 2) continue;
+            const auto use = values[cursor.id].access;
+            if (!use.insn) continue;
+            auto& access = *use.insn;
+            const auto form = *access_form(decode_opcode(access.opcode));
+            auto* offset = std::get_if<machine::ImmediateOperand>(&access.operands[form.first + 1]);
+            if (!offset) continue;
+            const auto field = std::bit_cast<std::int64_t>(offset->value);
+            if (!field || field == *stride || field < -4095 || field > 4095 ||
+                !arithmetic_immediate(static_cast<std::uint64_t>(std::abs(*extent + field)))) continue;
+            // The existing post-index combiner reaches through a single
+            // fallthrough predecessor of the latch.
+            if (use.block == latch) {
+                if (&access >= step) continue;
+            } else if (latch->predecessors.size() != 1 || latch->predecessors[0] != use.block->id ||
+                       use.block->successors.size() != 1 || use.block->successors[0] != latch->id) continue;
+            if (!live) live = native::unit_liveness(fn, zero_register + 1U,
+                [](const Instruction& i) { return i.opcode == Opcode::Phi; });
+            if (live->blocks[live->index(tested.id)].out.contains(flags)) continue;
+            const machine::VirtualRegisterId id{static_cast<std::uint32_t>(fn.virtual_registers.size())};
+            const auto start = Register::virtual_register(id, machine::i64);
+            fn.virtual_registers.push_back(machine::i64);
+            fn.virtual_register_classes.push_back(machine::VirtualRegisterClass::Integer);
+            fn.virtual_register_assignments.push_back(std::nullopt);
+            fn.rematerialized_immediates.push_back(std::nullopt);
+            Instruction bias;
+            bias.location = limit->location;
+            bias.inline_site = limit->inline_site;
+            bias.defs = {start};
+            bias.uses = {initial};
+            bias.operands = limit->operands;
+            set_amount(bias, field);
+            setup.emplace_back(&*entry, std::move(bias));
+            set_amount(*limit, *extent + field);
+            phi->uses[first] = start;
+            phi->operands[2 * first + 1] = machine::RegisterOperand{start};
+            offset->value = 0;
+            break;
+        }
+    }
+    for (auto& [block, i] : setup) block->instructions.insert(block->instructions.end() - 1, std::move(i));
+    return !setup.empty();
+}
+
 // Before allocation, a loop's pointer update, an add of an immediate to a
 // base that a PHI defines and takes the sum from, where the block leaves
 // the base dead and every reader after the add is a load or store that
@@ -2100,7 +2225,9 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
             });
     });
     passes.add(pass_infos[9], [&](machine::Function& target) {
-        return options.peephole2 && options.register_allocation && rebase_updates(target);
+        if (!options.peephole2 || !options.register_allocation) return false;
+        const bool biased = options.optimize_for == OptimizationGoal::Speed && bias_field_cursors(target);
+        return rebase_updates(target) || biased;
     });
     passes.add(pass_infos[10], [&](machine::Function& target) {
         return options.schedule_insns && options.peephole2 && options.register_allocation &&

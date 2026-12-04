@@ -60,6 +60,10 @@ execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 -fno-eval-calls
                 -fno-unroll-loops -S "${CMAKE_CURRENT_LIST_DIR}/join_copies.x"
                 -o "${OUTPUT}/join_copies.s" COMMAND_ERROR_IS_FATAL ANY)
 file(READ "${OUTPUT}/join_copies.s" assembly)
+function_body(field_hash body)
+if(NOT body MATCHES "ldrh w[0-9]+, \\[x[0-9]+\\], #8")
+    message(FATAL_ERROR "expected post-indexed reads from the field cursor\n${body}")
+endif()
 function_body(update body)
 if(NOT body MATCHES "ldr w[0-9]+, \\[x[0-9]+\\], #4")
     message(FATAL_ERROR "expected the post-indexed cursor at the switch\n${body}")

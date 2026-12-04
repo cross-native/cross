@@ -86,7 +86,29 @@ static const u32 trips[5] = {0, 2, 3, 0, 4};
     return combine(b, first);
 }
 
+struct reading { u32 stamp; u16 sample; u16 state; };
+
+[[noinline, link_name("field_hash")]] global u32 field_hash(in const struct reading *p, in u32 v) {
+    for (u32 i = 0; i < 37; ++i) v = v * 3u32 + p[i].sample;
+    return v;
+}
+
+[[noinline, link_name("field_escape")]] global uptr field_escape(in const struct reading *p, in u16 needle) {
+    for (u32 i = 0; i < 37; ++i) if (p[i].sample == needle) return (uptr)&p[i];
+    return 0;
+}
+
 global u32 test_main() {
+    struct reading records[37];
+    u32 expected = 11u32;
+    for (u32 i = 0; i < 37; ++i) {
+        records[i].stamp = 1000u32 + i;
+        records[i].sample = (u16)(7u32 * i + 3u32);
+        records[i].state = (u16)(99u32 - i);
+        expected = expected * 3u32 + 7u32 * i + 3u32;
+    }
+    if (field_hash(records, 11u32) != expected || field_escape(records, 31u16) != (uptr)&records[4] ||
+        field_escape(records, 999u16) != 0) return 31;
     if (update(values, values, 9) != 9u32 ||
         update(values, values + 5, 9) != 49u32) return 1;
     u32 state;
