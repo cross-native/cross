@@ -31478,6 +31478,139 @@ const VectorWidthEntry* slp_width(const Subtarget& subtarget) {
     return selected;
 }
 
+struct ConstantStore {
+    ValueId store;
+    ValueId base;
+    UInt128 offset;
+    ValueId value;
+    hir::TypeId type;
+    unsigned bits;
+    bool zero;
+};
+
+bool vectorize_constant_stores_for_size(ManagedFunction& function, hir::Module& module,
+                                        const Subtarget& subtarget, const CompilerOptions& options) {
+    const auto& target = subtarget.target();
+    const auto saving = target.cost_model.constant_store_pack_saving;
+    if (!saving) return false;
+
+    const auto describe = [&](ValueId id) -> std::optional<ConstantStore> {
+        const auto& store = function.values[id.value];
+        if (store.kind != ValueKind::PointerStore || store.is_volatile_access ||
+            store.bit_field_region || store.lane_access) return std::nullopt;
+        const auto address = store.operands.front();
+        if (module.type(function.values[address.value].type).address_space != 0)
+            return std::nullopt;
+        const auto stored = store.operands.back();
+        const auto& value = function.values[stored.value];
+        if (value.kind != ValueKind::ConstantFloating || !slp_scalar_type(module, value.type))
+            return std::nullopt;
+        const auto bits = type_bits(module, value.type);
+        if (storage_size(module, value.type, target) != bits / 8)
+            return std::nullopt;
+        const auto offset = constant_address_offset(function, module, target, address);
+        if (!offset) return std::nullopt;
+        return ConstantStore{id, offset->first, offset->second, stored, value.type,
+                             bits, value.integer == 0};
+    };
+
+    std::unordered_set<std::uint32_t> removed;
+    for (auto& block : function.blocks) {
+        std::vector<ConstantStore> run;
+        std::unordered_map<std::uint32_t, std::vector<ValueId>> insertions;
+        const auto pack = [&] {
+            for (std::size_t start = 0; start < run.size();) {
+                const auto& first = run[start];
+                unsigned lanes = 1;
+                int best = 0;
+                for (const auto& width : target.native_vector_widths) {
+                    const auto count = width.bits / first.bits;
+                    if (count < 2 || count > run.size() - start || first.bits > width.lane_bits ||
+                        (!width.floating_feature.empty() && !subtarget.has_feature(width.floating_feature)))
+                        continue;
+                    const auto zero = std::ranges::all_of(std::span(run).subspan(start, count),
+                                                          &ConstantStore::zero);
+                    const auto bytes = saving(subtarget, options, {first.bits, width.bits, zero});
+                    if (bytes <= best) continue;
+                    lanes = count;
+                    best = bytes;
+                }
+                if (lanes == 1) {
+                    ++start;
+                    continue;
+                }
+                const auto last = run[start + lanes - 1].store;
+                const auto location = function.values[last.value].location;
+                const auto inline_site = function.values[last.value].inline_site;
+                const auto address = function.values[first.store.value].operands.front();
+                const auto vector_type = module.vector_of(first.type, lanes);
+                auto& before = insertions[last.value];
+                const auto append = [&](ValueKind kind, hir::TypeId type, std::vector<ValueId> operands,
+                                        std::uint64_t integer = 0) {
+                    const ValueId id{static_cast<std::uint32_t>(function.values.size())};
+                    ManagedValue value;
+                    value.id = id;
+                    value.kind = kind;
+                    value.type = type;
+                    value.location = location;
+                    value.inline_site = inline_site;
+                    value.operands = std::move(operands);
+                    value.integer = integer;
+                    function.values.push_back(std::move(value));
+                    before.push_back(id);
+                    return id;
+                };
+                auto vector = append(ValueKind::Splat, vector_type, {first.value});
+                for (unsigned lane = 1; lane < lanes; ++lane) {
+                    const auto value = run[start + lane].value;
+                    if (equivalent_slp_leaf(function.values[first.value.value], function.values[value.value]))
+                        continue;
+                    const auto index = append(ValueKind::ConstantInteger, *module.builtin(BuiltinType::Uptr),
+                                              {}, lane);
+                    vector = append(ValueKind::InsertElement, vector_type, {vector, index, value});
+                }
+                auto& store = function.values[last.value];
+                store.operands = {address, vector};
+                store.memory_alignment = function.values[first.store.value].memory_alignment;
+                store.type_classes = 0;
+                store.access_record.reset();
+                store.access_offset.reset();
+                for (unsigned lane = 0; lane + 1 < lanes; ++lane)
+                    removed.insert(run[start + lane].store.value);
+                start += lanes;
+            }
+        };
+
+        // Only consecutive effects can join a pack, so no intervening
+        // operation can observe the individual writes. Place the packed
+        // store at the last effect, after all of its inputs are defined.
+        for (const auto id : block.values) {
+            if (!is_effectful_value(function.values[id.value])) continue;
+            const auto store = describe(id);
+            if (!run.empty() && (!store || store->type != run.back().type ||
+                store->base != run.back().base ||
+                store->offset != mask_to(add(run.back().offset, UInt128{run.back().bits / 8}),
+                                         module.address_bits))) {
+                pack();
+                run.clear();
+            }
+            if (store) run.push_back(*store);
+        }
+        pack();
+        if (insertions.empty()) continue;
+        std::vector<ValueId> values;
+        for (const auto id : block.values) {
+            if (const auto it = insertions.find(id.value); it != insertions.end())
+                values.insert(values.end(), it->second.begin(), it->second.end());
+            values.push_back(id);
+        }
+        block.values = std::move(values);
+    }
+    if (removed.empty()) return false;
+    remove_effectful_values(function, removed);
+    return true;
+}
+
 bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
                    const Subtarget& subtarget, const LoopForest& forest,
                    const CompilerOptions& options, bool native,
@@ -34649,6 +34782,10 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add_serial(
             PassId::SlpVectorization,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
+                if (native && size_goal) {
+                    return vectorize_constant_stores_for_size(function, hir_context, subtarget, options)
+                        ? PassResult::changed_values() : PassResult::unchanged();
+                }
                 if (!vectorize_slp(function, hir_context, subtarget, analyses.loops(), options, native)) {
                     return PassResult::unchanged();
                 }

@@ -387,6 +387,23 @@ TargetInfo with_target_properties(TargetInfo info) {
     return info;
 }
 
+int constant_store_pack_saving(const Subtarget&, const CompilerOptions& options,
+                               const ConstantStorePackCostQuery& query) {
+    if (!options.register_allocation || options.code_model == CodeModel::Medium ||
+        options.code_model == CodeModel::Large || query.vector_bits > 256)
+        return 0;
+    if (query.vector_bits > 128 && resolved_text(options, "m.prefer-vector-width", "none") == "128")
+        return 0;
+    // MOVSS/MOVSD each takes a prefix, opcode and ModRM. A packed store
+    // uses at most five bytes for the corresponding fields. The first
+    // addressing suffix is common to both, and omitted from both prices.
+    // Count either a zero idiom or a RIP-relative literal load, plus the
+    // VZEROUPPER that a 256-bit value may require on exit.
+    const int scalar = 4 * static_cast<int>(query.vector_bits / query.element_bits);
+    const int packed = 5 + (query.all_zero ? 5 : 9) + (query.vector_bits == 256 ? 3 : 0);
+    return scalar - packed;
+}
+
 TargetInfo target = with_target_properties({
     "x86-64",
     {{"x86_64", 64}, {"amd64", 64}},
@@ -664,7 +681,8 @@ TargetInfo target = with_target_properties({
      .integer_register_bits = integer_register_bits,
      .select = x86_64::select_instructions,
      .vector_operation = x86_64::vector_operation_instructions,
-     .select_size_delta = &x86_64::select_size_delta},
+     .select_size_delta = &x86_64::select_size_delta,
+     .constant_store_pack_saving = constant_store_pack_saving},
     {{0, 0, 0, 0, true, true, true, true, false, true, true}},
     {{64, 64, "integer", {0}, {1, 2, 4, 8}, {"rsp"}, 32, "base"}},
     {{"integer128", {}}, {"binary128_storage", {}}, {"binary128_arithmetic", {}},

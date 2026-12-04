@@ -16516,6 +16516,25 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/native/vector/constant_lanes.cmake")
     set_tests_properties(cross_vector_constant_lanes_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;backend.native;feature.vector;opt.O2")
+    foreach(pack_level Os Oz)
+        add_test(NAME cross_size_constant_stores_codegen_${pack_level}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/vector/size_constant_stores.x
+                -DLEVEL=${pack_level}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/size-constant-stores-${pack_level}
+                -P "${CMAKE_SOURCE_DIR}/test/backend/native/vector/size_constant_stores.cmake")
+        set_tests_properties(cross_size_constant_stores_codegen_${pack_level} PROPERTIES
+            LABELS "check.compile;arch.x86_64;backend.native;feature.vector;feature.memory;opt.${pack_level}")
+        add_test(NAME cross_size_constant_stores_runtime_${pack_level}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/vector/size_constant_stores.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-size-constant-stores-${pack_level}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-${pack_level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_size_constant_stores_runtime_${pack_level} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;feature.vector;feature.memory;opt.${pack_level}")
+    endforeach()
     # Splats of loads, stores of lanes, and partial SLP groups.
     foreach(lane_mode O0 O2 O2-avx2 O2-avx2-unfolded O3-avx2 Os)
         string(REGEX MATCH "^O[0-9s]" lane_level "${lane_mode}")

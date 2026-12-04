@@ -812,6 +812,14 @@ struct MemoryAccessCostQuery {
     unsigned count{1};
 };
 
+// Consecutive same-type floating stores, with the first store's address
+// available for the packed access. Costs cover executable code.
+struct ConstantStorePackCostQuery {
+    unsigned element_bits{};
+    unsigned vector_bits{};
+    bool all_zero{};
+};
+
 // A packed operation that target-independent vectorization creates on
 // vectors of `vector_bits` holding lanes of `element_bits`; a uniform shift
 // moves every lane by one immediate amount.
@@ -947,6 +955,8 @@ struct TargetCostModel {
                                                 unsigned source_bits, unsigned target_bits){};
     std::optional<int> (*select_size_delta)(
         const Subtarget&, const CompilerOptions&, const SelectSizeQuery&){};
+    int (*constant_store_pack_saving)(
+        const Subtarget&, const CompilerOptions&, const ConstantStorePackCostQuery&){};
 };
 
 // Direct typed instruction-memory addressing. These are encoding constraints,
