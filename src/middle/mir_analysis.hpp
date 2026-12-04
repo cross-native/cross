@@ -228,6 +228,10 @@ public:
     [[nodiscard]] bool addressed(SlotId slot) const { return addressed_[slot.value]; }
     // Whether a pointer other than those may reach the slot.
     [[nodiscard]] bool escaped(SlotId slot) const { return escaped_[slot.value]; }
+    // Whether a path has let the slot's address escape by this operation.
+    [[nodiscard]] bool captured(SlotId slot, ValueId point) const {
+        return captured(slot.value, point);
+    }
     // Whether `call` may write a byte of `access`.
     [[nodiscard]] bool call_may_write(const ManagedValue& call,
                                       const MemoryAccess& access) const;

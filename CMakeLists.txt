@@ -10944,14 +10944,17 @@ if(BUILD_TESTING)
         set_tests_properties(cross_store_promotion_codegen_${promotion_target} PROPERTIES
             LABELS "check.compile;arch.${promotion_target};backend.native;middle;feature.optimization;feature.memory;opt.O2")
     endforeach()
-    foreach(promotion_mode on off no-modref no-strict-aliasing)
-        set(promotion_flags "-fno-tree-loop-rotate;-fno-eval-calls")
+    foreach(promotion_mode on off no-modref no-strict-aliasing size)
+        set(promotion_flags "-fno-tree-loop-rotate;-fno-eval-calls;-fno-tree-pre;-fno-tree-fre")
+        set(promotion_opt O2)
         if(promotion_mode STREQUAL "off")
             list(APPEND promotion_flags -fno-move-loop-invariants)
         elseif(promotion_mode STREQUAL "no-modref")
             list(APPEND promotion_flags -fno-ipa-modref)
         elseif(promotion_mode STREQUAL "no-strict-aliasing")
             list(APPEND promotion_flags -fno-strict-aliasing)
+        elseif(promotion_mode STREQUAL "size")
+            set(promotion_opt Os)
         endif()
         set(promotion_source ${CMAKE_SOURCE_DIR}/test/middle/store_promotion.x)
         set(promotion_output ${CMAKE_CURRENT_BINARY_DIR}/runtime-store-promotion)
@@ -10961,7 +10964,7 @@ if(BUILD_TESTING)
                 -DSOURCE=${promotion_source}
                 -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
                 -DOUTPUT=${promotion_output}-x86_64-${promotion_mode}
-                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-O2;${promotion_flags}"
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-${promotion_opt};${promotion_flags}"
                 -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
         add_test(NAME cross_runtime_store_promotion_mips_${promotion_mode}
             COMMAND "${CMAKE_COMMAND}"
@@ -10970,19 +10973,19 @@ if(BUILD_TESTING)
                 -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
                 -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=b
                 -DOUTPUT=${promotion_output}-mips-${promotion_mode}
-                -DEXPECTED=P "-DCC_FLAGS=-O2;${promotion_flags}"
+                -DEXPECTED=P "-DCC_FLAGS=-${promotion_opt};${promotion_flags}"
                 -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
         string(JOIN " " promotion_aarch64_flags ${promotion_flags})
         add_test(NAME cross_runtime_store_promotion_aarch64_${promotion_mode}
             COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
                 -DSOURCE=${promotion_source}
-                -DOPT_LEVEL=-O2 "-DFLAGS=${promotion_aarch64_flags}"
+                -DOPT_LEVEL=-${promotion_opt} "-DFLAGS=${promotion_aarch64_flags}"
                 -DOUTPUT=${promotion_output}-aarch64-${promotion_mode}
                 -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
         foreach(promotion_target x86_64 mips aarch64)
             set_tests_properties(cross_runtime_store_promotion_${promotion_target}_${promotion_mode}
-                PROPERTIES LABELS "check.runtime;arch.${promotion_target};backend.native;middle;feature.optimization;feature.memory;opt.O2")
+                PROPERTIES LABELS "check.runtime;arch.${promotion_target};backend.native;middle;feature.optimization;feature.memory;opt.${promotion_opt}")
         endforeach()
         set_tests_properties(cross_runtime_store_promotion_mips_${promotion_mode}
             PROPERTIES SKIP_REGULAR_EXPRESSION "skipping MIPS")

@@ -21508,8 +21508,9 @@ std::vector<BlockId> loop_reverse_postorder(const ManagedFunction& function,
 
 // Holds a fixed memory location in value SSA, recording whether a store
 // executed for exits that a store does not dominate.
-bool promote_loop_stores(ManagedFunction& function, const hir::Module& hir_module,
-                         const Subtarget& subtarget, const CompilerOptions& options,
+bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
+                         const hir::Module& hir_module, const Subtarget& subtarget,
+                         const CompilerOptions& options,
                          const GroupEffects* effects) {
     struct AccessSite {
         BlockId block;
@@ -21535,6 +21536,7 @@ bool promote_loop_stores(ManagedFunction& function, const hir::Module& hir_modul
         const UseLists uses(function);
         std::optional<RegisterBudget> budget;
         std::optional<BlockLiveness> liveness;
+        std::optional<std::vector<std::uint64_t>> frequencies;
         std::vector<bool> labeled(function.blocks.size());
         for (const auto& label : function.labels) labeled[label.block.value] = true;
         bool promoted = false;
@@ -21632,6 +21634,7 @@ bool promote_loop_stores(ManagedFunction& function, const hir::Module& hir_modul
                 const auto count = function.blocks.size();
                 std::unordered_set<std::uint32_t> group;
                 std::vector<bool> writes(count);
+                std::size_t store_sites = 0;
                 std::optional<ValueId> load;
                 bool aliases = false;
                 for (const auto& site : sites) {
@@ -21646,8 +21649,12 @@ bool promote_loop_stores(ManagedFunction& function, const hir::Module& hir_modul
                             break;
                         }
                         group.insert(site.id.value);
-                        if (site.store) writes[site.block.value] = true;
-                        else if (!load) load = site.id;
+                        if (site.store) {
+                            writes[site.block.value] = true;
+                            ++store_sites;
+                        } else if (!load) {
+                            load = site.id;
+                        }
                     } else if (analysis.may_access_loop_store(access, site.access, site.store)) {
                         aliases = true;
                         break;
@@ -21728,14 +21735,6 @@ bool promote_loop_stores(ManagedFunction& function, const hir::Module& hir_modul
                     // The dominating-store fast path already handles this.
                     continue;
                 }
-                if (size_goal) {
-                    const auto instruction = target.cost_model.inline_instruction_bytes;
-                    const auto removed = group.size() * instruction;
-                    const auto added = (exits.size() + (load ? 1U : 0U) +
-                        static_cast<std::size_t>(guards) * 3U) * instruction;
-                    if (added > removed) continue;
-                }
-
                 bool guard_entry = false;
                 if (load) {
                     const auto& prototype = function.values[load->value];
@@ -21785,12 +21784,202 @@ bool promote_loop_stores(ManagedFunction& function, const hir::Module& hir_modul
                         if (stops[loop.header.value] || !top_tested ||
                             !accessed[header_test.successors[exit_on_true ? 1 : 0].value]) continue;
                         guard_entry = !first_iteration;
-                        if (guard_entry && size_goal) continue;
                         if (guard_entry && latches_write) {
                             written[loop.header.value] = true;
                             guards = count_guards();
                         }
                     }
+                }
+
+                // The general forwarding pass has already run. Plan the
+                // reloads whose every predecessor has the promoted value.
+                std::map<std::uint32_t, std::vector<ValueId>> exit_loads;
+                for (const auto& exit : exits) {
+                    const auto to = exit.second;
+                    const auto& destination = function.blocks[to.value];
+                    if (labeled[to.value] || exit_loads.contains(to.value) ||
+                        (guard_entry && header_test.successors[exit_on_true ? 0 : 1] == to) ||
+                        !std::ranges::all_of(destination.predecessors, [&](BlockId predecessor) {
+                            return inside(predecessor) && (load || written[predecessor.value]);
+                        })) {
+                        continue;
+                    }
+                    for (const auto id : destination.values) {
+                        const auto& value = function.values[id.value];
+                        if (!value.effect_input && !value.effect_output) continue;
+                        if (value.kind != ValueKind::Load && value.kind != ValueKind::GlobalLoad &&
+                            value.kind != ValueKind::PointerLoad && value.kind != ValueKind::IndexedLoad)
+                            break;
+                        const auto other = analysis.access(value);
+                        if (!other) break;
+                        if (*other == access && value.type == type &&
+                            !value.partial_update_read && !value.copy_out_read)
+                            exit_loads[to.value].push_back(id);
+                    }
+                }
+
+                // An unobserved frame store needs no exit write when every
+                // exit can forward its reads and then overwrites the bytes
+                // or returns without exposing the slot.
+                bool dead = false;
+                if (options.tree_dse && !load && address.base == MemoryAddress::Base::Slot) {
+                    const SlotId slot{address.id};
+                    std::vector<std::optional<bool>> overwritten(count);
+                    const auto kills = [&](auto&& self, BlockId block) -> bool {
+                        if (labeled[block.value] || inside(block)) return false;
+                        auto& known = overwritten[block.value];
+                        if (known) return *known;
+                        known = false;
+                        const auto& destination = function.blocks[block.value];
+                        const auto reloads = exit_loads.find(block.value);
+                        for (const auto id : destination.values) {
+                            const auto& value = function.values[id.value];
+                            if (value.patch_sink || traps_in_place(value, function, hir_module, environment))
+                                return false;
+                            if (!value.effect_input && !value.effect_output) continue;
+                            if (analysis.captured(slot, id)) return false;
+                            if (value.kind == ValueKind::LifetimeStart || value.kind == ValueKind::LifetimeEnd) {
+                                if (value.slot != slot) continue;
+                                known = true;
+                                return true;
+                            }
+                            if (value.kind == ValueKind::Call &&
+                                (!value.callee || !returns_twice(hir_module.function(*value.callee))) &&
+                                !analysis.call_may_read(value, access)) {
+                                continue;
+                            }
+                            if (reloads != exit_loads.end() &&
+                                std::ranges::find(reloads->second, id) != reloads->second.end()) {
+                                continue;
+                            }
+                            const auto other = analysis.access(value);
+                            if (!other || value.partial_update_read || value.copy_out_read) return false;
+                            if (value.kind == ValueKind::Store || value.kind == ValueKind::GlobalStore ||
+                                value.kind == ValueKind::PointerStore) {
+                                if (other->address == address && other->size == access.size) {
+                                    known = true;
+                                    return true;
+                                }
+                            } else if (analysis.may_read_written(access, *other)) {
+                                return false;
+                            }
+                        }
+                        const auto& term = destination.terminator;
+                        if (term.kind == TerminatorKind::Return && !term.in_memory) {
+                            known = true;
+                            return true;
+                        }
+                        if (term.kind != TerminatorKind::Branch &&
+                            term.kind != TerminatorKind::ConditionalBranch) return false;
+                        const auto all_paths = std::ranges::all_of(term.successors, [&](BlockId next) {
+                            return self(self, next);
+                        });
+                        known = all_paths;
+                        return all_paths;
+                    };
+                    dead = std::ranges::all_of(group, [&](std::uint32_t id) {
+                        return !analysis.captured(slot, ValueId{id});
+                    }) && std::ranges::all_of(exits, [&](const auto& exit) {
+                        return kills(kills, exit.second);
+                    });
+                }
+                if (dead) guards = 0;
+                const bool discard = dead && exit_loads.empty();
+
+                const auto bytes = static_cast<unsigned>(access.size);
+                const auto bits = type_bits(hir_module, type);
+                const auto copy_cost = floating_type(hir_module, type) ? 1U :
+                    (bits + subtarget.integer_register_bits() - 1) / subtarget.integer_register_bits();
+                const auto memory_cost = [&](const ManagedValue& value, bool is_store) {
+                    const auto alignment = value.memory_alignment
+                        ? value.memory_alignment : access_alignment(hir_module, type, target);
+                    const auto instructions = subtarget.memory_access_instructions(
+                        options, {bytes, alignment, is_store});
+                    // A target can lack an exact scalar access estimate (for
+                    // example, a register pair). Charge at least its parts.
+                    return instructions ? instructions : copy_cost;
+                };
+                const auto load_speed = subtarget.integer_reload_latency(bits).value_or(1U);
+                const auto store_cost = memory_cost(store, true);
+                const auto bool_bits = type_bits(hir_module, bool_type);
+                const auto flag_set = subtarget.integer_constant_materialization_cost(
+                    {bool_bits, 1, 0, false});
+                const auto flag_clear = subtarget.integer_constant_materialization_cost(
+                    {bool_bits, 0, 0, false});
+                const auto initial_value = floating_type(hir_module, type) ? 1U :
+                    subtarget.integer_constant_materialization_cost({bits, 0, 0, false});
+                const auto init_size = load ? memory_cost(function.values[load->value], false) :
+                                             initial_value;
+                const auto branch = target.cost_model.conditional_branch;
+                const auto branch_speed = branch && subtarget.has_instruction(*branch)
+                    ? std::max(1U, subtarget.instruction_cost(*branch).issue) : 1U;
+                // The extra first test can repeat part of the pure header.
+                // Count its non-phi operations as well as the new branch.
+                const auto repeated = guard_entry ? static_cast<std::uint64_t>(
+                    std::ranges::count_if(function.blocks[loop.header.value].values, [&](ValueId id) {
+                        return function.values[id.value].kind != ValueKind::Phi;
+                    })) : 0;
+                const auto entry_size = discard ? 0 : init_size + (guards ? flag_clear : 0U) +
+                    (guard_entry ? 1 + repeated : 0);
+                const auto entry_speed = entry_size + (load ? load_speed : 0U) +
+                    (guard_entry ? branch_speed - 1U : 0U);
+                if (!frequencies)
+                    frequencies = block_frequencies(module, function, hir_module,
+                                                    std::uint64_t{1} << 20);
+                const auto& runs = *frequencies;
+                const auto entries = runs[preheader.value];
+                std::uint64_t removed_size = 0, added_size = entry_size;
+                UInt128 removed_body, added_body;
+                for (const auto& site : sites) {
+                    if (!group.contains(site.id.value)) continue;
+                    const auto& value = function.values[site.id.value];
+                    const auto memory = memory_cost(value, site.store);
+                    // A single value supplied on every backedge can share
+                    // its carried register. Price a copy for competing
+                    // definitions, including one carried past a skipped store.
+                    const auto scalar = site.store && !discard ? (guards ? flag_set : 0U) +
+                        (!latches_write || store_sites > 1 ? copy_cost : 0U) : 0U;
+                    const auto frequency = runs[site.block.value];
+                    removed_size += memory;
+                    added_size += scalar;
+                    removed_body = add(removed_body,
+                        multiply(frequency, memory + (site.store ? 0U : load_speed)));
+                    added_body = add(added_body, multiply(frequency, scalar));
+                }
+                auto removed_speed = removed_body;
+                auto added_speed = add(added_body, multiply(entries, entry_speed));
+                for (const auto& [from, to] : exits) {
+                    if (dead) break;
+                    const bool guarded = !written[from.value];
+                    // A shared destination can require a jump from the new
+                    // exit block. A single-predecessor exit can merge with it.
+                    const bool jump = function.blocks[to.value].predecessors.size() > 1;
+                    const auto frequency = std::min({entries, runs[from.value], runs[to.value]});
+                    added_size += store_cost + guarded + jump;
+                    added_speed = add(added_speed,
+                        multiply(frequency, store_cost + (guarded ? branch_speed : 0U) + jump));
+                }
+                for (const auto& [block, reloads] : exit_loads) {
+                    const auto frequency = std::min(entries, runs[block]);
+                    for (const auto reload : reloads) {
+                        const auto memory = memory_cost(function.values[reload.value], false);
+                        removed_size += memory;
+                        removed_speed = add(removed_speed, multiply(frequency, memory + load_speed));
+                    }
+                    if (function.blocks[block].predecessors.size() > 1) {
+                        added_size += copy_cost;
+                        added_speed = add(added_speed, multiply(frequency, copy_cost));
+                    }
+                }
+                const bool speed_gain = added_body < removed_body && added_speed < removed_speed;
+                const bool profitable = size_goal && added_size != removed_size
+                    ? added_size < removed_size : speed_gain;
+                if (!profitable) continue;
+                if (discard) {
+                    remove_effectful_values(function, group);
+                    done.insert(loop.header.value);
+                    changed = promoted = true;
+                    break;
                 }
 
                 if (!budget) budget.emplace(function, hir_module, subtarget, options);
@@ -21899,9 +22088,14 @@ bool promote_loop_stores(ManagedFunction& function, const hir::Module& hir_modul
                             function.values[merge.dirty.value].incoming.push_back({pred, incoming.dirty});
                     }
                 }
+                std::map<std::uint32_t, std::vector<PhiIncoming>> exit_values;
                 for (const auto& [from, to] : exits) {
-                    auto edge = insert_edge_block(function, from, to);
                     const auto state = leaving[from.value];
+                    if (dead) {
+                        if (exit_loads.contains(to.value)) exit_values[to.value].push_back({from, state.value});
+                        continue;
+                    }
+                    auto edge = insert_edge_block(function, from, to);
                     if (!written[from.value]) {
                         const auto check = edge;
                         edge = insert_edge_block(function, check, to);
@@ -21911,6 +22105,8 @@ bool promote_loop_stores(ManagedFunction& function, const hir::Module& hir_modul
                         test.successors = {edge, to};
                         auto& destination = function.blocks[to.value];
                         destination.predecessors.push_back(check);
+                        if (exit_loads.contains(to.value))
+                            exit_values[to.value].push_back({check, state.value});
                         auto& merge = function.effects[destination.effect.value];
                         merge.incoming.push_back({check, test.effect});
                         for (const auto id : destination.values) {
@@ -21926,6 +22122,21 @@ bool promote_loop_stores(ManagedFunction& function, const hir::Module& hir_modul
                     if (copy.kind == ValueKind::PointerStore) copy.operands[0] = form(edge, copy.operands[0]);
                     copy.operands.back() = state.value;
                     append_effectful_value(function, edge, std::move(copy));
+                    if (exit_loads.contains(to.value)) exit_values[to.value].push_back({edge, state.value});
+                }
+
+                for (auto& [id, incoming] : exit_values) {
+                    auto value = incoming.front().value;
+                    if (!std::ranges::all_of(incoming, [&](const PhiIncoming& argument) {
+                            return argument.value == value;
+                        })) {
+                        value = phi(BlockId{id}, type);
+                        function.values[value.value].incoming = std::move(incoming);
+                    }
+                    for (const auto reload : exit_loads.at(id)) {
+                        replacements.add(reload, value);
+                        group.insert(reload.value);
+                    }
                 }
                 replacements.apply(function);
                 remove_effectful_values(function, group);
@@ -34131,8 +34342,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::LoopInvariantMotion,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                const bool promoted = promote_loop_stores(function, hir_module, subtarget,
-                                                          options, group_effects);
+                const bool promoted = promote_loop_stores(module, function, hir_module,
+                                                          subtarget, options, group_effects);
                 const bool sunk = sink_loop_stores(function, hir_module, subtarget.target(),
                                                   options.floating_environment);
                 return promoted || sunk ? PassResult::changed_cfg()

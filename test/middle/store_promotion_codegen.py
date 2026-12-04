@@ -14,8 +14,9 @@ TARGETS = {
 }
 ATOMIC = {"mips": r"\bsync\b", "aarch64": r"\bstlr\b", "x86_64": r"\bxchg\w*\b"}
 CASES = {
-    "top_tested": ("top_cell", True),
+    "top_tested": ("top_cell", False),
     "conditional": ("conditional_cell", True),
+    "exit_pair": ("exit_cell", True),
     "pair": ("pair_cell", True),
     "calls_write": ("write_cell", False),
     "calls_read": ("read_cell", False),
@@ -25,6 +26,13 @@ CASES = {
     "mixed_recurrence": ("mixed_cell", False),
     "typed_load": ("type_cell", True),
 }
+RELOAD = {
+    "mips": r"(?m)^\s*lw\s+.*\bexit_cell\b",
+    "aarch64": r"(?m)^\s*ldr\s+.*\bexit_cell\b",
+    "x86_64": r"(?m)^\s*mov\w*\s+exit_cell\(",
+}
+EXIT_TEST = {"mips": r"b(?:eq|ne)\w*", "aarch64": r"(?:b\.\w+|[ct]b(?:n?z))",
+             "x86_64": r"j(?!mp)\w+"}
 
 
 def loop_lines(body, branch, delay_slot):
@@ -83,18 +91,28 @@ def check(args):
         "off": ["-fno-move-loop-invariants", "-fstrict-aliasing"],
         "no-modref": ["-fno-ipa-modref", "-fstrict-aliasing"],
         "no-strict-aliasing": ["-fno-strict-aliasing"],
+        "size": ["-Os", "-fstrict-aliasing"],
     }.items():
         output = args.output / f"{mode}.s"
+        # Keep the load/store groups and exit reload for the late pass.
         subprocess.run(
             [args.cc, "-S", "-O2", "-fno-tree-loop-rotate", "-fno-eval-calls",
+             "-fno-tree-pre", "-fno-tree-fre",
              *flags, *overrides, args.source, "-o", output],
             check=True,
         )
         asm = output.read_text()
+        if args.target == "mips":
+            body = re.search(r"\nminimum_index:\n(.*?)\n\.size\s+minimum_index,", asm, re.S)[1]
+            loop = "\n".join(loop_lines(body, branch, True))
+            if not re.search(r"(?m)^\s*sw\s+\$\w+,\d+\(\$sp\)", loop):
+                raise AssertionError(f"{mode}: expected minimum-index store in the loop\n{body}")
         for name, (symbol, moved) in CASES.items():
+            if mode == "size" and name not in {"conditional", "exit_pair"}:
+                continue
             moved = (
                 moved
-                and mode != "off"
+                and mode not in {"off", "size"}
                 and (mode != "no-modref" or name != "calls_clear")
                 and (mode != "no-strict-aliasing" or name != "typed_load")
             )
@@ -106,6 +124,12 @@ def check(args):
                 raise AssertionError(f"{args.target} {mode}: expected {symbol} {expected} the loop of {name}\n{body}")
             if name == "effectful" and not re.search(ATOMIC[args.target], loop):
                 raise AssertionError(f"{args.target} {mode}: atomic operation left the loop\n{body}")
+            if name == "exit_pair" and moved:
+                if len(re.findall(RELOAD[args.target], body)) != 1:
+                    raise AssertionError(f"{args.target} {mode}: expected only the entry load\n{body}")
+                branches = rf"(?m)^\s*{EXIT_TEST[args.target]}\s+[^\n]+"
+                if not set(re.findall(branches, body)) - set(re.findall(branches, loop)):
+                    raise AssertionError(f"{args.target} {mode}: expected a dirty test at the exit\n{body}")
 
 
 if __name__ == "__main__":

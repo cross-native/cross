@@ -3,6 +3,7 @@
 
 global u32 top_cell;
 global u32 conditional_cell;
+global u32 exit_cell;
 global u32 pair_cell;
 global u32 write_cell;
 global u32 read_cell;
@@ -20,9 +21,40 @@ global u32 [[atomic]] atomic_cell;
 }
 
 [[noinline]] global void conditional(in u32 n, in u32 mask) {
-    for (u32 i = 0u32; i < n; ++i) {
-        if ((i & mask) != 0u32) conditional_cell = i * 5u32;
+    u32 i = 0u32;
+    do {
+        u32 old = conditional_cell;
+        if ((i & mask) != 0u32) conditional_cell = old * 5u32 + i;
+        ++i;
+    } while (i < n);
+}
+
+[[noinline]] static u32 read_index(in u32 *p) { return *p; }
+
+[[noinline]] global u32 minimum_index(in u32 *p, in u32 n) {
+    u32 index[1];
+    index[0] = 0u32;
+    u32 minimum = p[0];
+    for (u32 i = 1u32; i < n; ++i) {
+        u32 value = p[i];
+        if (value < minimum) {
+            minimum = value;
+            index[0] = i;
+        }
     }
+    return read_index(index);
+}
+
+[[noinline]] global u32 exit_pair(in u32 n, in u32 mask) {
+    u32 i = 0u32;
+    u32 sum = 0u32;
+    do {
+        u32 value = exit_cell;
+        sum = sum + value;
+        if ((i & mask) != 0u32) exit_cell = value * 3u32 + i;
+        ++i;
+    } while (i < n);
+    return sum + exit_cell;
 }
 
 [[noinline]] global void pair(in u32 n) {
@@ -101,7 +133,7 @@ global u32 test_entry() {
     if (top_cell != 9u32 || conditional_cell != 4u32) return 1u32;
     $::runtime(top_tested(4u32));
     $::runtime(conditional(6u32, 2u32));
-    if (top_cell != 23u32 || conditional_cell != 15u32) return 2u32;
+    if (top_cell != 23u32 || conditional_cell != 113u32) return 2u32;
     pair_cell = 2u32;
     $::runtime(pair(0u32));
     if (pair_cell != 2u32) return 3u32;
@@ -130,6 +162,15 @@ global u32 test_entry() {
     floats[0] = 1.0f32;
     floats[1] = 4.0f32;
     if ($::runtime(typed_load(2u32, floats)) != 5.0f32 || type_cell != 3u32) return 8u32;
+    values[0] = 9u32;
+    values[1] = 4u32;
+    values[2] = 6u32;
+    values[3] = 2u32;
+    if ($::runtime(minimum_index(values, 1u32)) != 0u32 ||
+        $::runtime(minimum_index(values, 4u32)) != 3u32) return 9u32;
+    exit_cell = 2u32;
+    if ($::runtime(exit_pair(4u32, 0u32)) != 10u32 || exit_cell != 2u32) return 10u32;
+    if ($::runtime(exit_pair(4u32, 1u32)) != 42u32 || exit_cell != 24u32) return 11u32;
     return 0u32;
 }
 
