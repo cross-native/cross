@@ -57,6 +57,27 @@ DEFINE_CHOOSE(f64)
     return result;
 }
 
+// The low bits cover every scalar and packed remainder after a long prefix.
+[[noinline]] global u64 window_sum(in const u64 *p, in uptr suffix) {
+    const uptr n = 128 + (suffix & 31);
+    u64 total = 19u64;
+    for (uptr i = 0; i < n; ++i) total += p[i] ^ i;
+    return total;
+}
+
+[[noinline]] global u64 short_sum(in const u64 *p, in uptr n) {
+    if (n > 3) return 0u64;
+    u64 total = 19u64;
+    for (uptr i = 0; i < n; ++i) total += p[i] ^ i;
+    return total;
+}
+
+[[noinline]] global u64 exact_sum(in const u64 *p) {
+    u64 total = 19u64;
+    for (uptr i = 0; i < 157; ++i) total += p[i] ^ i;
+    return total;
+}
+
 union representation32 { f32 value; u32 bits; };
 union representation64 { f64 value; u64 bits; };
 static f32 make_f32(in u32 bits) { union representation32 x; x.bits = bits; return x.value; }
@@ -89,6 +110,16 @@ static u64 left64[6] = {0u64, 0x8000000000000000u64, 0x7ff8000000001234u64, 0x3f
 static u64 right64[6] = {0x8000000000000000u64, 0u64, 0x3ff0000000000000u64, 0xfff0000000005432u64, 0x3ff0000000000000u64, 0x4000000000000000u64};
 
 global i32 test_main() {
+    u64 words[160];
+    const volatile u64 *observed = words;
+    for (uptr i = 0; i < 160; ++i) words[i] = i * 277u64 + 5u64;
+    u64 total = 19u64;
+    for (uptr n = 0; n < 160; ++n) {
+        if (n <= 3 && short_sum(words, n) != total) return 16;
+        if (n >= 128 && window_sum(words, n - 128) != total) return 17;
+        if (n == 157 && exact_sum(words) != total) return 18;
+        total += observed[n] ^ n;
+    }
     f32 a[66], b[66], dot_a[65], dot_b[65];
     f64 aa[66], bb[66];
     i32 overlap[66], expected_overlap[66];
