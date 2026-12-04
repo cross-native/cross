@@ -26357,9 +26357,12 @@ void unroll_loops(ManagedFunction& function,
                                       pattern->exit, std::move(blocks), 1, true, false, {}});
             }
         };
+        // Change an existing loop's entry only when the tune widens its
+        // budget. An already admitted group can keep its hoisted terms.
+        const bool widened_budget = budget > options.unroll_factor;
         if (!options.unroll_register_pressure) {
             if (unroll_loop(function, *pattern, hir_module, factor, options.ivopts,
-                            reuse_limit && std::has_single_bit(factor), indirect_reads >= 2 && factor == 4)) {
+                            reuse_limit && std::has_single_bit(factor), widened_budget && factor == 4)) {
                 accept_remainder(factor);
             }
             // An abandoned in-place clone can already have appended values.
@@ -26374,7 +26377,7 @@ void unroll_loops(ManagedFunction& function,
                 static_cast<std::uint32_t>(function.blocks.size())};
             const BlockId body{header.value + 1U};
             if (!unroll_loop(candidate, *pattern, hir_module, factor, options.ivopts,
-                             reuse_limit && std::has_single_bit(factor), indirect_reads >= 2 && factor == 4)) break;
+                             reuse_limit && std::has_single_bit(factor), widened_budget && factor == 4)) break;
             const std::array blocks{header, body};
             if (loop_pressure_fits(candidate, hir_module, subtarget, options,
                                    blocks, 0, false)) {

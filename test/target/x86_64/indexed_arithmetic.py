@@ -157,8 +157,11 @@ for level in ("-O2", "-O3"):
     if arch == "x86-64-v3" and abi == "sysv_abi":
         gather = body("fixture_gather_pair")
         assert re.search(r"\tandq\s+\$-4,", gather), gather
-        assert re.search(r"\tleaq\s+\(%\w+,%\w+,4\)", gather), gather
+        if level == "-O3":
+            group = re.search(r"\tmovq\s+24\(%\w+,%\w+,8\).*?\tjne\s", gather, re.S)
+            assert group and not re.search(r"\tleaq\s+\(%\w+,%\w+,4\)", group[0]), gather
         if level == "-O2":
+            assert re.search(r"\tleaq\s+\(%\w+,%\w+,4\)", gather), gather
             for tune, option in (("explicit", "-funroll-factor=2"), ("narrow", "-mtune=narrow")):
                 model = out / "load-budget.xm"
                 model.write_text('cpu "narrow" { architecture = "x86-64"; inherits = "x86-64-v3"; issue_width = 2; }')

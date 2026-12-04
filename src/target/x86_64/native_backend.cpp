@@ -13074,7 +13074,12 @@ private:
             // A scaled summand carried into a block occupies a register for
             // its whole live range. Absorb single-use doublings into the SIB.
             const auto count = current_.virtual_registers.size();
-            std::vector<std::optional<machine::Register>> doubled(count);
+            struct Doubling {
+                machine::Register source;
+                machine::BlockId block;
+            };
+            std::vector<std::optional<Doubling>> doubled(count);
+            std::optional<std::vector<unsigned>> depths;
             std::vector<unsigned> reads(count);
             for (const auto& block : current_.blocks) {
                 for (const auto& op : block.instructions) {
@@ -13083,7 +13088,7 @@ private:
                     if (op.opcode == Opcode::Add && op.defs.size() == 1 && op.uses.size() == 2 &&
                         op.uses[0] == op.uses[1] && op.uses[0].kind == machine::RegisterKind::Virtual &&
                         op.defs[0].kind == machine::RegisterKind::Virtual && !op.patch && !op.has_side_effects)
-                        doubled[op.defs[0].id] = op.uses[0];
+                        doubled[op.defs[0].id] = Doubling{op.uses[0], block.id};
                 }
             }
             for (auto& block : current_.blocks) {
@@ -13097,7 +13102,14 @@ private:
                         unsigned scale = 1;
                         while (scale < 8 && doubled[index.id] && !debug_read[index.id] &&
                                (scale == 1 || reads[index.id] == 2)) {
-                            index = *doubled[index.id];
+                            const auto& twice = *doubled[index.id];
+                            // Folding an outer addition into an inner SIB can
+                            // spend an address-generation port each iteration.
+                            if (twice.block != block.id) {
+                                if (!depths) depths = native::loop_depths(current_);
+                                if ((*depths)[twice.block.value] < (*depths)[block.id.value]) break;
+                            }
+                            index = twice.source;
                             scale *= 2;
                         }
                         if (scale == 1 || index.mode != op.defs[0].mode) continue;
