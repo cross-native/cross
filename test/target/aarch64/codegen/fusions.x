@@ -554,11 +554,16 @@ const u64 expected[255][6] = {
     {0xfffffffffffffffeu64, 0xfffffffffffffffeu64, 0x0u64, 0xfffffffffffffffeu64, 0x0u64, 0x0u64}
 };
 
+[[noinline]] static u64 complement64(in u64 x) { return 0u64 - (x + 1u64); }
+[[noinline]] static u32 complement32(in u32 x) { return 0u32 - (x + 1u32); }
+
 global u32 test_main() {
     for (u32 i = 0u32; i < 6u32; i = i + 1u32) {
         u64 a = inputs[i];
         u64 b = inputs[(i + 1u32) % 6u32];
         u64 n = inputs[(i + 3u32) % 6u32];
+        if (complement64(a) != (a ^ 0xffffffffffffffffu64)) return 190u32;
+        if (complement32((u32)a) != ((u32)a ^ 0xffffffffu32)) return 191u32;
         if ((u64)(u8)madd8(a, b, n) != expected[0][i]) return 1u32;
         if ((u64)(u8)msub8(a, b, n) != expected[1][i]) return 2u32;
         if ((u64)(u8)madd_left8(a, b, n) != expected[2][i]) return 3u32;

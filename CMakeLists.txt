@@ -8217,8 +8217,8 @@ if(BUILD_TESTING)
     set_tests_properties(cross_aarch64_codegen_fusion_forms PROPERTIES
         LABELS "check.compile;arch.aarch64;backend.native;feature.codegen;feature.optimization;feature.assembler;opt.O2")
     foreach(fusion_variant O0 O0-machine-combine Og O2 O2-no-machine-combine O2-no-ccp
-                           O2-no-compare-fusion Os)
-        string(REGEX MATCH "^O[0-9gs]" fusion_level "${fusion_variant}")
+                           O2-no-compare-fusion Os Oz)
+        string(REGEX MATCH "^O[0-9gsz]" fusion_level "${fusion_variant}")
         set(fusion_flags "-fwrapv -fcheck-machine-writes")
         if(fusion_variant STREQUAL "O0-machine-combine")
             string(APPEND fusion_flags " -fmachine-combine")

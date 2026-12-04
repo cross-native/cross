@@ -869,8 +869,8 @@ bool reuse_comparison_flags(machine::Function& function) {
 }
 
 // A truncate or copy can initially hide a negated select arm from MIR
-// instruction selection. After copy propagation CSNEG reads the source.
-bool fold_negated_selects(machine::Function& fn) {
+// instruction selection. Also recognize the complement - (x + 1).
+bool fold_negations(machine::Function& fn, bool size_goal) {
     std::vector<unsigned> definitions(fn.virtual_registers.size()), reads(definitions.size());
     for (const auto& block : fn.blocks) for (const auto& i : block.instructions) {
         for (auto r : i.defs) if (virtual_register(r)) ++definitions[r.id];
@@ -880,9 +880,31 @@ bool fold_negated_selects(machine::Function& fn) {
     bool changed = false;
     for (auto& block : fn.blocks) {
         std::unordered_map<std::uint32_t, Register> negated;
+        std::unordered_map<std::uint32_t, Register> incremented;
         for (auto& i : block.instructions) {
-            if (i.kind == machine::InstructionKind::Call || !i.clobbers.empty()) negated.clear();
-            for (auto d : i.defs) if (virtual_register(d)) negated.erase(d.id);
+            if (i.kind == machine::InstructionKind::Call || !i.clobbers.empty()) {
+                negated.clear();
+                incremented.clear();
+            }
+            for (auto d : i.defs) if (virtual_register(d)) {
+                negated.erase(d.id);
+                incremented.erase(d.id);
+            }
+            if (size_goal && i.opcode == Opcode::AddImmediate && !i.patch &&
+                virtual_register(i.defs[0]) && virtual_register(i.uses[0]) &&
+                reads[i.defs[0].id] == 1 && definitions[i.uses[0].id] == 1 &&
+                std::get<machine::ImmediateOperand>(i.operands[1]).value == 1) {
+                incremented.emplace(i.defs[0].id, i.uses[0]);
+            }
+            if (size_goal && i.opcode == Opcode::Neg && !i.patch && virtual_register(i.uses[0])) {
+                const auto source = incremented.find(i.uses[0].id);
+                if (source != incremented.end() && source->second.mode.bits == i.defs[0].mode.bits) {
+                    i.opcode = machine_opcode(Opcode::Mvn);
+                    i.uses[0] = source->second;
+                    i.operands[0] = machine::RegisterOperand{source->second};
+                    changed = true;
+                }
+            }
             if (i.opcode == Opcode::Neg && virtual_register(i.defs[0]) && virtual_register(i.uses[0]) &&
                 definitions[i.uses[0].id] == 1 && reads[i.defs[0].id] == 1) {
                 negated.emplace(i.defs[0].id, i.uses[0]);
@@ -2211,7 +2233,9 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
         if (!options.machine_dce) return false;
         const bool fields = options.machine_combine && fold_shifted_fields(target);
         const bool products = options.machine_combine && reuse_shifted_products(target);
-        const bool selected = options.machine_combine && fold_negated_selects(target);
+        const bool size_goal = options.optimize_for == OptimizationGoal::Size ||
+                               options.optimize_for == OptimizationGoal::MinimumSize;
+        const bool negations = options.machine_combine && fold_negations(target, size_goal);
         const bool dead = eliminate_dead_definitions(target);
         const bool flags_folded = options.machine_combine && fold_arithmetic_flags(target);
         const auto strict = resolved_bool(options, "m.strict-align");
@@ -2223,7 +2247,7 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
             (void)eliminate_dead_definitions(target);
             return true;
         }
-        return dead || flags_folded || selected || products || fields;
+        return dead || flags_folded || negations || products || fields;
     });
     // After dead values leave the ladder's blocks holding only their tests.
     passes.add(pass_infos[6], [&](machine::Function& target) {
