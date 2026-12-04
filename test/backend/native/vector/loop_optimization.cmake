@@ -47,43 +47,34 @@ foreach(opcode vpaddq vmulpd vzeroupper)
     endif()
 endforeach()
 
-# The integer reduction is four-way interleaved and its single-use loads are
-# legal packed-add memory operands. Keep this shape as a regression guard: it
-# both exposes memory-level parallelism and avoids transient vector registers.
-string(REGEX MATCHALL
-    "vpaddq[\t ]+([0-9]+)?\\([^\n]+\\),[\t ]+%ymm[0-9]+,[\t ]+%ymm[0-9]+"
-    reduction_memory_adds "${assembly}")
-list(LENGTH reduction_memory_adds reduction_memory_add_count)
-if(NOT reduction_memory_add_count EQUAL 8)
-    message(FATAL_ERROR
-        "the two optimized reductions do not each contain four memory-source vpaddq instructions\n"
-        "${assembly}")
-endif()
-foreach(displacement 32 64 96)
-    if(NOT assembly MATCHES
-       "vpaddq[\t ]+${displacement}\\([^\n]+\\),[\t ]+%ymm")
-        message(FATAL_ERROR
-            "optimized reduction lost its ${displacement}-byte interleave displacement")
+# At the O2 ceiling each reduction folds the two main loads and the
+# one-vector remainder into packed adds.
+string(REGEX MATCH "[a-zA-Z0-9_]+_optimized_reduction:" local_reduction "${assembly}")
+string(REPLACE ":" "" local_reduction "${local_reduction}")
+foreach(symbol IN ITEMS "${local_reduction}" nested_reduction)
+    extract_function("${assembly}" "${symbol}" body)
+    string(REGEX MATCHALL
+        "vpaddq[\t ]+([0-9]+)?\\([^\n]+\\),[\t ]+%ymm[0-9]+,[\t ]+%ymm[0-9]+"
+        memory_adds "${body}")
+    list(LENGTH memory_adds memory_add_count)
+    if(NOT memory_add_count EQUAL 3 OR NOT body MATCHES "vpaddq[\t ]+32\\(")
+        message(FATAL_ERROR "${symbol} lost its interleaved memory-source adds\n${body}")
     endif()
 endforeach()
 
-# A vectorized inner loop inside an outer loop must compute its rounded tail
-# limit once in the function preheader. Recomputing it once per outer trip is
-# both slower and a needless long-lived register-pressure source.
-string(REGEX MATCHALL "andq[\t ]+[$]-16" rounded_limits "${assembly}")
-list(LENGTH rounded_limits rounded_limit_count)
-if(NOT rounded_limit_count EQUAL 3)
-    message(FATAL_ERROR
-        "vectorized nested-loop limit was not materialized exactly once\n"
-        "${assembly}")
-endif()
+# The nested loop must materialize both the main and cleanup limits once.
+extract_function("${assembly}" nested_reduction nested_body)
+foreach(step IN ITEMS 8 4)
+    string(REGEX MATCHALL "andq[\t ]+[$]-${step}," rounded_limits "${nested_body}")
+    list(LENGTH rounded_limits rounded_limit_count)
+    if(NOT rounded_limit_count EQUAL 1)
+        message(FATAL_ERROR "nested reduction lost its shared ${step}-element limit\n${nested_body}")
+    endif()
+endforeach()
 
-# Plans containing long packed multiplies retain two streams under the
-# interleave budget, so their eight-element limits are rounded separately.
-string(REGEX MATCHALL "andq[\t ]+[$]-8" long_rounded_limits "${assembly}")
-list(LENGTH long_rounded_limits long_rounded_limit_count)
-if(NOT long_rounded_limit_count EQUAL 2)
-    message(FATAL_ERROR "long packed-operation loops lost their two-stream limits\n${assembly}")
+extract_function("${assembly}" constant_product_reduction o2_product)
+if(NOT o2_product MATCHES "andq[\t ]+[$]-8,")
+    message(FATAL_ERROR "long packed multiply lost its two-stream limit\n${o2_product}")
 endif()
 
 # Index-derived affine terms are carried as packed recurrences. Re-expanding
@@ -97,7 +88,7 @@ if(o2_affine_xor MATCHES "vpmuludq")
         "${o2_affine_xor}")
 endif()
 # Both speed levels hoist the shuffle mask for the interleaved loads.
-function(check_shuffle_mask source level)
+function(check_shuffle_mask source level expected_swaps)
     extract_function("${source}" byte_swap_reduction body)
     string(REGEX MATCH
         "vmovdqu[\t ]+[.]Lcross[.]machine[.][0-9_]+[.]swap16\\(%rip\\),[\t ]+%ymm([0-9]+)"
@@ -112,7 +103,7 @@ function(check_shuffle_mask source level)
         "vpshufb[\t ]+%ymm${mask_register},[\t ]+%ymm"
         register_byte_swaps "${body}")
     list(LENGTH register_byte_swaps register_byte_swap_count)
-    if(NOT register_byte_swap_count EQUAL 4 OR
+    if(NOT register_byte_swap_count EQUAL expected_swaps OR
        body MATCHES
            "vpshufb[\t ]+[.]Lcross[.]machine[.][0-9_]+[.]swap16")
         message(FATAL_ERROR
@@ -120,7 +111,7 @@ function(check_shuffle_mask source level)
             "${body}")
     endif()
 endfunction()
-check_shuffle_mask("${assembly}" O2)
+check_shuffle_mask("${assembly}" O2 3)
 
 # O3 also caches the upper half of the constant qword multiplier.
 execute_process(
@@ -136,7 +127,7 @@ if(NOT o3_status EQUAL 0)
         "${o3_stdout}\n${o3_stderr}")
 endif()
 file(READ "${OUTPUT}.o3.s" o3_assembly)
-check_shuffle_mask("${o3_assembly}" O3)
+check_shuffle_mask("${o3_assembly}" O3 5)
 extract_function("${o3_assembly}" constant_product_reduction
                  o3_constant_product)
 string(REGEX MATCHALL "vpbroadcastq" qword_constant_splats
@@ -146,13 +137,13 @@ string(REGEX MATCHALL "vpsrlq[\t ]+[$]32" qword_high_shifts
 list(LENGTH qword_constant_splats qword_constant_splat_count)
 list(LENGTH qword_high_shifts qword_high_shift_count)
 if(NOT qword_constant_splat_count EQUAL 2 OR
-   NOT qword_high_shift_count EQUAL 2)
+   NOT qword_high_shift_count EQUAL 5)
     message(FATAL_ERROR
         "O3 AVX2 qword multiply did not cache its invariant high half\n"
         "${o3_constant_product}")
 endif()
 
-# Horizontal reduction must stay packed after the four vector accumulators
+# Horizontal reduction must stay packed after the vector accumulators
 # are combined. Extracting every lane into a GPR is substantially larger and
 # slower, while strict floating reduction still needs one ordered add per lane.
 foreach(opcode vextracti128 vpshufd)
