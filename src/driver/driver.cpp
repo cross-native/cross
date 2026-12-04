@@ -2135,19 +2135,6 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             mir::assign_sample_probes(managed_mir, hir_module, *subtarget, group_options);
         managed_mir.sample_profile = sample_profile;
         mir::validate_sample_probes(managed_mir, diagnostics, group_options.verbose);
-        if (!serializer(group_options.emit) &&
-            (!group_options.debug_info ||
-             (!group_options.debug_info->types && !group_options.debug_info->variables))) {
-            // HIR still borrows declarations for attributes and refers to
-            // the source statements of labels and any unlowered bodies.
-            std::unordered_set<const FunctionDecl*> retained;
-            for (const auto& function : hir_module.functions)
-                if (function.definition &&
-                    (!function.labels.empty() || function.ownership == hir::BodyOwnership::ManagedAst))
-                    retained.insert(function.definition);
-            for (auto& declaration : group.program.functions)
-                if (!retained.contains(declaration.get())) declaration->body.reset();
-        }
         group.lowered.emplace(LoweredGroup{std::move(data_module), std::move(raw_mir),
                                            std::move(managed_mir)});
         return true;
