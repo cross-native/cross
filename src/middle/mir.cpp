@@ -25446,7 +25446,7 @@ bool unroll_loop(ManagedFunction& function,
                  const UnrollLoopPattern& pattern,
                  const hir::Module& hir_module,
                  unsigned factor,
-                 bool select_affine_exit, bool reuse_limit) {
+                 bool select_affine_exit, bool reuse_limit, bool guard_group) {
     if (factor < 2) return false;
     const auto& old_header = function.blocks[pattern.loop.header.value];
     const auto& old_body = function.blocks[pattern.body.value];
@@ -26004,6 +26004,43 @@ bool unroll_loop(ManagedFunction& function,
     function.effects[header_effect.value].incoming.push_back(
         {body_id, current_effect});
 
+    if (guard_group && !affine_exit) {
+        // Test the absolute trip count before entering the first full group.
+        // The latch tests the next index, leaving the scalar loop at its
+        // natural induction value even when the main group never ran.
+        ManagedValue enough = function.values[guard_id.value];
+        enough.binary = BinaryOperation::UnsignedGreaterEqual;
+        enough.operands = {pattern.bound, factor_id};
+        header.terminator.value = append_value(preheader_values, std::move(enough));
+        auto& next_group = function.values[guard_id.value];
+        next_group.binary = BinaryOperation::NotEqual;
+        next_group.operands = {state.at(pattern.index.value), unrolled_limit};
+        std::erase(header.values, guard_id);
+        body.values.insert(body.values.begin(), header.values.begin(), header.values.end());
+        body.values.push_back(guard_id);
+        header.values.clear();
+        for (const auto original : pattern.phis) {
+            auto& main_phi = function.values[new_phis.at(original.value).value];
+            main_phi.incoming[0].predecessor = header_id;
+            auto merged = main_phi;
+            merged.incoming[1].value = state.at(original.value);
+            new_phis[original.value] = append_value(exit.values, std::move(merged));
+        }
+        body.predecessors = {header_id, body_id};
+        header.predecessors = {pattern.loop.preheader};
+        exit.predecessors = {header_id, body_id};
+        body.terminator.kind = TerminatorKind::ConditionalBranch;
+        body.terminator.value = guard_id;
+        body.terminator.successors = {body_id, exit_id};
+        function.effects[header_effect.value].incoming.pop_back();
+        function.effects[body_effect.value].incoming.push_back({body_id, current_effect});
+        function.effects[exit_effect.value].incoming.push_back({body_id, current_effect});
+        for (auto& binding : function.debug_bindings) {
+            if (binding.block == header_id) binding.block = body_id;
+        }
+        reuse_limit = false;
+    }
+
     auto& preheader = function.blocks[pattern.loop.preheader.value];
     std::replace(preheader.terminator.successors.begin(),
                  preheader.terminator.successors.end(),
@@ -26239,16 +26276,26 @@ void unroll_loops(ManagedFunction& function,
         // read-only bodies can hide two cache-hit latencies. Price the
         // resulting live ranges on the actual clones below.
         unsigned indirect_reads = 0;
-        if (options.unroll_factor >= 4 && body_cost <= 24 && reads_memory && !contains_pointer_store &&
+        unsigned parallel_reads = 0;
+        if (body_cost <= 24 && reads_memory && !contains_pointer_store &&
             subtarget.target().architecture == "x86-64" && options.optimize_for == OptimizationGoal::Speed) {
-            std::unordered_set<std::uint32_t> load_dependent;
+            std::unordered_set<std::uint32_t> load_dependent, carried;
+            for (const auto phi : pattern->phis)
+                if (phi != pattern->index) carried.insert(phi.value);
             for (const auto id : pattern->body_values) {
                 const auto& value = function.values[id.value];
                 const bool load = value.kind == ValueKind::PointerLoad || value.kind == ValueKind::IndexedLoad;
                 const bool dependent = std::ranges::any_of(value.operands, [&](ValueId operand) {
                     return load_dependent.contains(operand.value);
                 });
-                if (load && dependent) ++indirect_reads;
+                const bool serial = std::ranges::any_of(value.operands, [&](ValueId operand) {
+                    return carried.contains(operand.value);
+                });
+                if (serial) carried.insert(id.value);
+                if (load && dependent) {
+                    ++indirect_reads;
+                    if (!serial) ++parallel_reads;
+                }
                 if (load || dependent) load_dependent.insert(id.value);
             }
         }
@@ -26259,7 +26306,19 @@ void unroll_loops(ManagedFunction& function,
                   contains_floating_recurrence))
                 ? 4U
                 : 2U;
-        unsigned factor = std::min(preferred, options.unroll_factor);
+        unsigned budget = options.unroll_factor;
+        if (parallel_reads >= 2 && options.peel_loops) {
+            // Estimate simultaneous scalar loads from the tune's issue
+            // width and move issue cost. A pointer chase through a carried
+            // value has no independent next iteration to fill these slots.
+            const auto* limit = find_resolved_option(options, "f.unroll-factor");
+            const auto move = find_instruction_cost(subtarget.target(), "movq");
+            if (limit && limit->origin == OptionOrigin::Preset && move) {
+                const auto issue = std::max(1U, subtarget.instruction_cost(*move).issue);
+                budget = std::clamp(std::bit_floor(subtarget.issue_width() / issue), 2U, 4U);
+            }
+        }
+        unsigned factor = std::min(preferred, budget);
         // A source vector wider than a native instruction already supplies
         // independent groups of lanes in each iteration. Count those groups
         // toward the interleave factor before cloning the loop and its tail.
@@ -26300,7 +26359,7 @@ void unroll_loops(ManagedFunction& function,
         };
         if (!options.unroll_register_pressure) {
             if (unroll_loop(function, *pattern, hir_module, factor, options.ivopts,
-                            reuse_limit && std::has_single_bit(factor))) {
+                            reuse_limit && std::has_single_bit(factor), indirect_reads >= 2 && factor == 4)) {
                 accept_remainder(factor);
             }
             // An abandoned in-place clone can already have appended values.
@@ -26315,7 +26374,7 @@ void unroll_loops(ManagedFunction& function,
                 static_cast<std::uint32_t>(function.blocks.size())};
             const BlockId body{header.value + 1U};
             if (!unroll_loop(candidate, *pattern, hir_module, factor, options.ivopts,
-                             reuse_limit && std::has_single_bit(factor))) break;
+                             reuse_limit && std::has_single_bit(factor), indirect_reads >= 2 && factor == 4)) break;
             const std::array blocks{header, body};
             if (loop_pressure_fits(candidate, hir_module, subtarget, options,
                                    blocks, 0, false)) {
@@ -28128,7 +28187,7 @@ bool fold_shifted_mask_tests(ManagedFunction& function,
 // did not previously overflow.
 bool rebalance_unsigned_add_recurrences(
     ManagedFunction& function, const hir::Module& hir_module,
-    const CompilerOptions& options, const UseLists& use_lists) {
+    const CompilerOptions& options, const UseLists& use_lists, bool exit_uses) {
     struct Candidate {
         ValueId phi;
         std::size_t incoming_index{};
@@ -28173,6 +28232,12 @@ bool rebalance_unsigned_add_recurrences(
                                kind == ValueKind::Atomic;
                     });
                 if (writes_memory) continue;
+                const bool shared_result = exit_uses && std::ranges::all_of(
+                    use_lists.uses(incoming.value), [&](const ValueUse& use) {
+                        return use.kind == UseKind::PhiIncoming &&
+                            function.values[use.user->value].incoming[use.index].predecessor ==
+                                incoming.predecessor;
+                    });
                 std::vector<ValueId> leaves;
                 bool valid = true;
                 const auto flatten = [&](const auto& self, ValueId id,
@@ -28190,7 +28255,7 @@ bool rebalance_unsigned_add_recurrences(
                     const auto definition = use_lists.definition_block(id);
                     const bool local_single_use =
                         definition && *definition == incoming.predecessor &&
-                        use_lists.uses(id).size() == 1;
+                        (use_lists.uses(id).size() == 1 || (depth == 0 && shared_result));
                     if (local_single_use && value.kind == ValueKind::Binary &&
                         value.binary == BinaryOperation::Add &&
                         value.type == phi.type && value.operands.size() == 2 &&
@@ -28274,9 +28339,11 @@ bool rebalance_unsigned_add_recurrences(
             layer = std::move(next);
         }
         const auto root = append_add(candidate.phi, layer.front());
-        function.values[candidate.phi.value]
-            .incoming[candidate.incoming_index]
-            .value = root;
+        auto& edge = function.values[candidate.phi.value].incoming[candidate.incoming_index];
+        const auto old = edge.value;
+        if (old.value >= use_lists.value_count()) continue;
+        for (const auto& use : use_lists.uses(old))
+            function.values[use.user->value].incoming[use.index].value = root;
     }
     return !candidates.empty();
 }
@@ -34017,8 +34084,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             [&](ManagedFunction& function,
                 FunctionAnalysisManager& analyses) {
                 return rebalance_unsigned_add_recurrences(
-                           function, hir_module, options,
-                           analyses.uses())
+                           function, hir_module, options, analyses.uses(),
+                           subtarget.target().architecture == "x86-64" && options.optimize_for == OptimizationGoal::Speed)
                     ? PassResult::changed_values()
                     : PassResult::unchanged();
             });

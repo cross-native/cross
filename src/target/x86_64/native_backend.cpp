@@ -13022,6 +13022,49 @@ private:
             for (const auto& binding : state)
                 if (binding.value && binding.value->kind == machine::RegisterKind::Virtual)
                     debug_read[binding.value->id] = true;
+        if (options_.combine_addresses && options_.optimize_for == OptimizationGoal::Speed) {
+            // A scaled summand carried into a block occupies a register for
+            // its whole live range. Absorb single-use doublings into the SIB.
+            const auto count = current_.virtual_registers.size();
+            std::vector<std::optional<machine::Register>> doubled(count);
+            std::vector<unsigned> reads(count);
+            for (const auto& block : current_.blocks) {
+                for (const auto& op : block.instructions) {
+                    for (const auto r : op.uses)
+                        if (r.kind == machine::RegisterKind::Virtual) ++reads[r.id];
+                    if (op.opcode == Opcode::Add && op.defs.size() == 1 && op.uses.size() == 2 &&
+                        op.uses[0] == op.uses[1] && op.uses[0].kind == machine::RegisterKind::Virtual &&
+                        op.defs[0].kind == machine::RegisterKind::Virtual && !op.patch && !op.has_side_effects)
+                        doubled[op.defs[0].id] = op.uses[0];
+                }
+            }
+            for (auto& block : current_.blocks) {
+                for (auto& op : block.instructions) {
+                    if (op.opcode != Opcode::Add || op.uses.size() != 2 || op.uses[0] == op.uses[1] ||
+                        op.defs.size() != 1 || op.patch || op.has_side_effects ||
+                        (op.defs[0].mode.bits != 32 && op.defs[0].mode.bits != 64)) continue;
+                    for (unsigned i = 0; i < 2; ++i) {
+                        auto index = op.uses[i];
+                        if (index.kind != machine::RegisterKind::Virtual || reads[index.id] != 1) continue;
+                        unsigned scale = 1;
+                        while (scale < 8 && doubled[index.id] && !debug_read[index.id] &&
+                               (scale == 1 || reads[index.id] == 2)) {
+                            index = *doubled[index.id];
+                            scale *= 2;
+                        }
+                        if (scale == 1 || index.mode != op.defs[0].mode) continue;
+                        const auto base = op.uses[1 - i];
+                        op.opcode = Opcode::IndexedAddress;
+                        op.uses = {base, index};
+                        op.operands = {register_operand(base), register_operand(index),
+                                       immediate_operand(scale, 0, machine::i64)};
+                        if (op.defs[0].mode.bits == 32)
+                            op.operands.push_back(immediate_operand(0, 0, machine::i64));
+                        break;
+                    }
+                }
+            }
+        }
         bool changed = true;
         while (changed) {
             changed = false;
@@ -13277,6 +13320,54 @@ private:
                     }
                 }
             }
+        }
+        if (options_.optimize_for == OptimizationGoal::Speed) {
+            // Hoisting a comparison may keep its boolean live across a loop.
+            // Compare at its only branch when the operand is live there anyway.
+            std::unordered_map<std::uint32_t, machine::Block*> branches;
+            for (auto& block : current_.blocks) {
+                if (block.instructions.empty()) continue;
+                const auto& branch = block.instructions.back();
+                if (branch.kind == machine::InstructionKind::ConditionalBranch &&
+                    branch.condition_predicate.empty() && branch.uses.size() == 1 && branch.operands.size() == 3 &&
+                    branch.uses[0].kind == machine::RegisterKind::Virtual && uses[branch.uses[0].id] == 1)
+                    branches.emplace(branch.uses[0].id, &block);
+            }
+            for (const auto& state : current_.debug_states)
+                for (const auto& binding : state)
+                    if (binding.value && binding.value->kind == machine::RegisterKind::Virtual)
+                        branches.erase(binding.value->id);
+            std::optional<native::MachineLiveness> live;
+            std::unordered_set<std::uint32_t> folded;
+            for (auto& block : current_.blocks) {
+                for (const auto& op : block.instructions) {
+                    if (op.defs.size() != 1 || op.defs[0].kind != machine::RegisterKind::Virtual ||
+                        op.uses.size() != 1 || op.uses[0].kind != machine::RegisterKind::Virtual ||
+                        op.uses[0].mode.bits > 64 || op.operands.size() != 2 ||
+                        !std::holds_alternative<machine::ImmediateOperand>(op.operands[1]) ||
+                        op.patch || op.has_side_effects || op.may_load || op.may_store) continue;
+                    const auto base = binary_base_opcode(op.opcode);
+                    if (!has_property(base, OpcodeProperty::Comparison) ||
+                        has_property(base, OpcodeProperty::Floating) || has_property(base, OpcodeProperty::Vector)) continue;
+                    const auto it = branches.find(op.defs[0].id);
+                    if (it == branches.end() || it->second == &block) continue;
+                    if (!live) live = native::virtual_liveness(current_, phi_instruction);
+                    auto& dest = *it->second;
+                    if (!live->blocks[live->index(dest.id)].out.contains(op.uses[0].id)) continue;
+                    auto& branch = dest.instructions.back();
+                    branch.condition_predicate = op.opcode;
+                    branch.uses = op.uses;
+                    branch.operands[0] = op.operands[0];
+                    branch.operands.push_back(op.operands[1]);
+                    folded.insert(op.defs[0].id);
+                }
+            }
+            if (!folded.empty())
+                for (auto& block : current_.blocks)
+                    std::erase_if(block.instructions, [&](const auto& op) {
+                        return op.defs.size() == 1 && op.defs[0].kind == machine::RegisterKind::Virtual &&
+                            folded.contains(op.defs[0].id);
+                    });
         }
         for (auto& block : current_.blocks) {
             if (block.instructions.empty()) continue;
