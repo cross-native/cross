@@ -48,7 +48,8 @@ std::vector<std::uint64_t> conserve_block_counts(
         const auto block = reachable[at];
         const auto in = incoming(block);
         const auto out = outgoing(block);
-        const auto [count, observed] = samples[block];
+        const auto count = samples[block].executions;
+        const auto observed = samples[block].observed;
         increase[block] = add(in, out, unlimited - count, observed ? 2 : 0);
         decrease[block] = add(out, in, count, observed ? 4 : 1);
         if (count != 0) {

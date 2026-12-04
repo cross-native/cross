@@ -46,6 +46,10 @@ global i32 test_entry() {
     }
     if (profiled_latch(4u32, 0u32) != 2u32 * 2246822519u32) return 7;
     if (profiled_latch(0u32, 123u32) != 0u32 || fill_calls != 16u32) return 8;
+    const u32 factor = 2246822519u32;
+    const u32 expected = ((factor * factor + 1u32) * factor + 2u32) * factor + 3u32;
+    if (profiled_inline_gap(1u32, 1u32) != expected ||
+        profiled_inline_gap(1u32, 0u32) != 1u32 || fill_calls != 20u32) return 9;
     return 0;
 }
 
@@ -116,6 +120,29 @@ global u32 profiled_latch(in u32 length, in u32 exceptional) {
     if (exceptional == 123u32) {
         result = fill(result, exceptional);
         result = fill(result ^ exceptional, length);
+    }
+    return result;
+}
+
+[[always_inline]]
+global u32 repeated_fill(in u32 seed) {
+    u32 result = seed;
+    for (u32 index = 0u32; index < 4u32; ++index) {
+        result = fill(result, index);
+    }
+    return result;
+}
+
+[[noinline, runtime_only]]
+global u32 profiled_inline_gap(in u32 seed, in u32 mode) {
+    u32 result = seed;
+    if (mode != 0u32) {
+        result ^= seed >> 1;
+        result = repeated_fill(result);
+    }
+    if (mode == 123u32) {
+        result = fill(result, mode);
+        result = fill(result, mode + 1u32);
     }
     return result;
 }

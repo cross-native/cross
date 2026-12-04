@@ -179,3 +179,31 @@ if(NOT hot MATCHES "\n\taddiu\t[^\n]*,1\n" OR cold MATCHES "\n\taddiu\t[^\n]*,1\
    NOT cold MATCHES "\n\tjal\tfill\n")
     message(FATAL_ERROR "flow: expected a hot latch and cold error calls\n${hot}\n${cold}")
 endif()
+
+# A neighboring inline record supplies a sampled loop without changing
+# the ordinary count inputs. Two plausible records leave the gap unknown.
+file(READ "${fixture}/sample_profile_flow.prof" inline_flow)
+set(ambiguous_inline "${OUTPUT}.ambiguous-inline.prof")
+file(WRITE "${ambiguous_inline}"
+    "${inline_flow} 5: repeated_fill:400\n  3: 160 fill:160\n")
+foreach(variant shifted ambiguous)
+    set(profile "${fixture}/sample_profile_flow.prof")
+    set(expected_cold_calls 1)
+    if(variant STREQUAL "ambiguous")
+        set(profile "${ambiguous_inline}")
+        set(expected_cold_calls 2)
+    endif()
+    set(assembly "${OUTPUT}.inline-${variant}.s")
+    compile(inline-${variant} -S -O2 -mprofile=vr4300-o32 -fno-unroll-loops
+            "-fprofile-sample-use=${profile}" --print-machine-after=selection -o "${assembly}")
+    string(REGEX MATCH "\nfunction profiled_inline_gap\n[^#]*" body "${machine}")
+    if(NOT body MATCHES "\nbb3 [^\n]* count 0\n")
+        message(FATAL_ERROR "${variant}: expected the original loop count before partitioning\n${body}")
+    endif()
+    function_body("${assembly}" profiled_inline_gap.cold cold)
+    string(REGEX MATCHALL "\n\tjal\tfill\n" cold_calls "${cold}")
+    list(LENGTH cold_calls count)
+    if(NOT count EQUAL expected_cold_calls)
+        message(FATAL_ERROR "${variant}: expected ${expected_cold_calls} cold calls\n${cold}")
+    endif()
+endforeach()

@@ -8,3 +8,18 @@ profiled_latch:800:40
  7: 0 fill:0
  8: 0 fill:0
  10: 40
+profiled_inline_gap:800:100
+ 0.1: 100
+ 2: 100
+ 3: 40
+ 6: 40
+ 7: 0 fill:0
+ 8: 0 fill:0
+ 10: 100
+ 3: repeated_fill:400
+  1: 40
+  2.1: 40
+  2.2: 160
+  2.3: 160
+  3: 160 fill:160
+  5: 40

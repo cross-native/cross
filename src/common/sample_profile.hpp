@@ -72,6 +72,8 @@ struct BlockCount {
     std::uint64_t executions{};
     // A local sample supplies the count. Otherwise flow supplies it.
     bool observed{};
+    // A recovered inline sample used only by cold partitioning.
+    std::uint64_t partition_hint{};
 };
 
 // Fit block counts on the reachable CFG for hot/cold partitioning.

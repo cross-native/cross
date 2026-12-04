@@ -374,10 +374,10 @@ struct Scope {
 class Scopes {
 public:
     Scopes(const ManagedModule& module, const ManagedFunction& function,
-           const hir::Module& hir_module)
+           const hir::Module& hir_module, bool recover_inline_lines = false)
         : module_(module), function_(function), hir_module_(hir_module),
           record_(sample_record(module, function, hir_module)),
-          memo_(function.inline_sites.size()) {}
+          memo_(function.inline_sites.size()), recover_inline_lines_(recover_inline_lines) {}
 
     [[nodiscard]] bool recorded() const { return record_ != nullptr; }
     [[nodiscard]] const sample::Record& root() const { return *record_; }
@@ -394,6 +394,39 @@ public:
 private:
     [[nodiscard]] unsigned declared(hir::FunctionId id) const {
         return written_location(hir_module_.function(id).location).line;
+    }
+
+    // Only recover an adjacent record whose callee and discriminator agree
+    // and whose site has no competing caller within the same window.
+    const sample::Record* adjacent_inline(const Scope& parent, const InlineSite& call,
+                                          sample::Key at, std::string_view callee) const {
+        const auto nearby = [](sample::Key a, sample::Key b) {
+            const auto [lo, hi] = std::minmax(a.offset, b.offset);
+            return hi - lo <= 1 && a.discriminator == b.discriminator;
+        };
+        const sample::Record* match = nullptr;
+        for (const auto& child : parent.record->inlined) {
+            if (child.name != callee || !nearby(at, child.site)) continue;
+            if (match) return nullptr;
+            match = &child;
+        }
+        if (!match) return nullptr;
+        const auto competes = [&](SourceLocation location) {
+            const auto key = profile_key(location, parent.declaration);
+            return key && nearby(*key, match->site);
+        };
+        for (const auto& other : function_.inline_sites) {
+            if (&other != &call && other.parent == call.parent && other.callee == call.callee &&
+                competes(other.location)) return nullptr;
+        }
+        for (const auto& block : function_.blocks) {
+            for (const auto id : block.values) {
+                const auto& value = function_.values[id.value];
+                if (value.kind == ValueKind::Call && value.callee == call.callee &&
+                    value.inline_site == call.parent && competes(value.location)) return nullptr;
+            }
+        }
+        return match;
     }
 
     std::optional<Scope> resolve(const InlineSite& call) {
@@ -414,6 +447,11 @@ private:
         const auto& callee = hir_module_.function(call.callee).link_symbol;
         if (const auto* inlined = parent->record->inlined_at(*at, callee))
             return Scope{inlined, declared(call.callee), parent->calls, parent->entries};
+        if (recover_inline_lines_) {
+            if (const auto* inlined = adjacent_inline(*parent, call, *at, callee))
+                return Scope{inlined, declared(call.callee), parent->calls, parent->entries};
+            return std::nullopt;
+        }
         // The profiled program called the callee here: its own record
         // counts all of its calls, and this one takes its share.
         const auto* own = module_.sample_profile->find(callee);
@@ -428,6 +466,7 @@ private:
     const hir::Module& hir_module_;
     const sample::Record* record_;
     std::vector<std::optional<std::optional<Scope>>> memo_;
+    bool recover_inline_lines_{};
 };
 
 // A line shared by both paths can give one arm the whole diamond's count.
@@ -499,6 +538,8 @@ std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
         if (function.blocks[block].id.value != block) return {};
     }
     std::vector<std::optional<std::uint64_t>> known(count);
+    std::vector<std::uint64_t> partition_hints;
+    std::optional<Scopes> recovered;
     std::vector<bool> shared;
     if (!scope.root().identity.empty()) {
         using Origin = std::pair<std::uint32_t, std::uint32_t>;
@@ -585,7 +626,19 @@ std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
         const auto observe = [&](SourceLocation location, std::optional<InlineSiteId> site,
                                  const ManagedValue* call = nullptr) {
             const auto code = scope(site);
-            if (!code) return;
+            if (!code) {
+                if (!site) return;
+                if (!recovered) recovered.emplace(module, function, hir_module, true);
+                const auto adjacent = (*recovered)(site);
+                if (!adjacent) return;
+                const auto at = profile_key(location, adjacent->declaration);
+                if (!at) return;
+                if (const auto samples = adjacent->record->count(*at); samples && *samples) {
+                    if (partition_hints.empty()) partition_hints.resize(count);
+                    partition_hints[block] = std::max(partition_hints[block], adjacent->scaled(*samples));
+                }
+                return;
+            }
             const auto at = profile_key(location, code->declaration);
             if (!at) return;
             // Code of a call that the profiled program inlined, and that the
@@ -626,7 +679,8 @@ std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
     std::vector<sample::BlockCount> result;
     result.reserve(count);
     for (std::size_t block = 0; block < count; ++block) {
-        result.push_back({counts[block], known[block].has_value() && (shared.empty() || !shared[block])});
+        result.push_back({counts[block], known[block].has_value() && (shared.empty() || !shared[block]),
+                          partition_hints.empty() ? 0 : partition_hints[block]});
     }
     return result;
 }

@@ -67,8 +67,10 @@ bool partition_cold_blocks(machine::Function& function, const PartitionPolicy& p
     for (std::uint32_t block = 0; block < count; ++block) {
         for (const auto next : function.blocks[block].successors)
             successors[block].push_back(next.value);
-        samples[block] = {counts[block], function.blocks[block].count &&
-                                         function.blocks[block].count->observed};
+        const auto& sample = function.blocks[block].count;
+        samples[block] = {counts[block], sample && sample->observed};
+        if (sample && !sample->observed)
+            samples[block].executions = std::max(counts[block], sample->partition_hint);
     }
     // Require entry-scale flow to override the existing cold candidates.
     const auto inferred = sample::conserve_block_counts(function.entry.value, successors, samples);
