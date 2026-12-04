@@ -1,0 +1,77 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The bridge is above the O2 callee limit and the mix call grows it too
+// much outside a loop. Called-once inlining brings the mix call to the loop.
+global u32 mix(in u32 x, in u32 salt) {
+    x ^= salt;
+    x += x << 5u32;
+    x ^= x >> 7u32;
+    x += x << 3u32;
+    x ^= x >> 11u32;
+    x ^= x >> 17u32;
+    x += salt;
+    return x ^ (x << 13u32);
+}
+
+[[noinline]] global u32 boundary(in u32 x) { return x ^ 19u32; }
+
+[[link_name("bridge")]]
+static u32 bridge(in u32 x, in u32 salt) {
+    x ^= x >> 5u32;
+    x += x << 6u32;
+    x ^= x >> 7u32;
+    x += x << 8u32;
+    x ^= x >> 9u32;
+    x += x << 10u32;
+    x ^= x >> 11u32;
+    x += x << 12u32;
+    x ^= x >> 13u32;
+    x += x << 14u32;
+    x ^= x >> 15u32;
+    x += x << 16u32;
+    x ^= x >> 17u32;
+    x += x << 18u32;
+    x ^= x >> 19u32;
+    x += x << 20u32;
+    x ^= x >> 21u32;
+    x += x << 22u32;
+    return mix(x, salt) ^ boundary(x);
+}
+
+[[noinline]] global u32 loop_entry(in u32 x, in u32 count) {
+    for (u32 step = 0u32; step < count; step += 1u32)
+        x = bridge(x, step);
+    return x;
+}
+
+[[link_name("straight_bridge")]]
+static u32 straight_bridge(in u32 x, in u32 salt) {
+    return mix(x, salt) ^ boundary(x);
+}
+
+[[noinline]] global u32 straight_entry(in u32 x, in u32 salt) {
+    return straight_bridge(x, salt);
+}
+
+[[always_inline, link_name("required_bridge")]]
+static u32 required_bridge(in u32 x, in u32 salt) { return mix(x, salt); }
+
+[[noinline]] global u32 required_entry(in u32 x, in u32 salt) {
+    return required_bridge(x, salt);
+}
+
+global u32 recur_entry(in u32 n) {
+    if (n == 0u32) return 1u32;
+    return recur_entry(n - 1u32) + boundary(n);
+}
+
+global u32 test_entry() {
+    if (loop_entry($::runtime(21u32), $::runtime(9u32)) != 2284032787u32) return 1u32;
+    if (straight_entry($::runtime(21u32), $::runtime(10u32)) != 75031488u32) return 2u32;
+    if (required_entry($::runtime(21u32), $::runtime(10u32)) != 75031494u32) return 3u32;
+    if (recur_entry($::runtime(5u32)) != 97u32) return 4u32;
+    return 0u32;
+}
+
+global u32 test_main() { return test_entry(); }

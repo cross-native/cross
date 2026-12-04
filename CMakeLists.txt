@@ -9556,6 +9556,68 @@ if(BUILD_TESTING)
         set_tests_properties(cross_inline_loops_runtime_aarch64_${mode} PROPERTIES
             LABELS "check.runtime;arch.aarch64;middle;backend.native;feature.optimization;feature.calls;endian.little;opt.${loops_level}")
     endforeach()
+    set(context_source "${CMAKE_SOURCE_DIR}/test/middle/inline_context.x")
+    foreach(arch x86_64 aarch64 mips)
+        if(arch STREQUAL "x86_64")
+            set(context_target x86_64-unknown-linux-gnu)
+        elseif(arch STREQUAL "aarch64")
+            set(context_target aarch64-none-elf)
+        else()
+            set(context_target mips-unknown-elf)
+        endif()
+        add_test(NAME cross_inline_context_codegen_${arch}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/inline_context.py"
+                $<TARGET_FILE:cross_cc> "${context_target}"
+                "${CMAKE_CURRENT_BINARY_DIR}/inline-context-${arch}.s")
+        set_tests_properties(cross_inline_context_codegen_${arch} PROPERTIES
+            LABELS "check.compile;arch.${arch};middle;backend.native;feature.optimization;feature.calls")
+    endforeach()
+    foreach(mode O1 O2 O3 Os Oz O2-limit O2-growth O2-disabled O2-profile O2-zero)
+        string(REGEX MATCH "^O[123sz]" level "${mode}")
+        set(flags "-${level}" -fno-eval-calls)
+        if(mode STREQUAL "O2-limit")
+            list(APPEND flags -finline-limit=0)
+        elseif(mode STREQUAL "O2-growth")
+            list(APPEND flags -finline-growth-outside-loops=32)
+        elseif(mode STREQUAL "O2-disabled")
+            list(APPEND flags -fno-inline)
+        elseif(mode STREQUAL "O2-profile")
+            list(APPEND flags -finline-hot-limit=0
+                "-fprofile-sample-use=${CMAKE_SOURCE_DIR}/test/middle/inline_context.prof")
+        elseif(mode STREQUAL "O2-zero")
+            list(APPEND flags -finline-group-growth=0)
+        endif()
+        add_test(NAME cross_inline_context_runtime_x86_64_${mode}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${context_source} -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-context-x86_64-${mode}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${flags}"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        add_test(NAME cross_inline_context_runtime_mips_${mode}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${context_source} -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-context-mips-${mode}
+                -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=b -DMIPS_SINGLE_CASE=ON
+                -DEXPECTED=P "-DCC_FLAGS=${flags}"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        string(REPLACE ";" " " context_aarch64_flags "${flags}")
+        add_test(NAME cross_inline_context_runtime_aarch64_${mode}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${context_source} "-DFLAGS=${context_aarch64_flags}"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-context-aarch64-${mode}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        foreach(arch x86_64 aarch64 mips)
+            set_tests_properties(cross_inline_context_runtime_${arch}_${mode} PROPERTIES
+                LABELS "check.runtime;arch.${arch};middle;backend.native;feature.optimization;feature.calls;opt.${level}")
+        endforeach()
+        set_property(TEST cross_inline_context_runtime_mips_${mode} APPEND PROPERTY
+            LABELS "profile.o32;isa.vr4300;endian.big")
+        set_tests_properties(cross_inline_context_runtime_mips_${mode} PROPERTIES
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        set_tests_properties(cross_inline_context_runtime_aarch64_${mode} PROPERTIES
+            SKIP_REGULAR_EXPRESSION "skipping: qemu-system-aarch64")
+    endforeach()
     # -fprofile-sample-use: hot calls inline within -finline-hot-limit, calls
     # that never ran stay, and inlined code counts by its callee's record;
     # the decisions on x86-64, MIPS o32 and n64, and AArch64, and the same
