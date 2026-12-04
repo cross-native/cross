@@ -34782,10 +34782,6 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add_serial(
             PassId::SlpVectorization,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
-                if (native && size_goal) {
-                    return vectorize_constant_stores_for_size(function, hir_context, subtarget, options)
-                        ? PassResult::changed_values() : PassResult::unchanged();
-                }
                 if (!vectorize_slp(function, hir_context, subtarget, analyses.loops(), options, native)) {
                     return PassResult::unchanged();
                 }
@@ -35105,6 +35101,18 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     if (module.fit_cache)
         reuse.emplace(*module.fit_cache, hir_module, group_effects, "scalar", !data_module);
     (void)pipeline.run(module, {}, options.jobs, reuse ? &*reuse : nullptr);
+    // Cost observations reuse the ordinary scalar passes. Only the
+    // candidate gets the packs, independently of the scalar cache.
+    if (native && size_goal && options.tree_slp_vectorize && module.allow_constant_store_packs &&
+        subtarget.target().cost_model.constant_store_pack_saving) {
+        for (auto& function : module.functions) {
+            if (!vectorize_constant_stores_for_size(function, hir_context, subtarget, options)) continue;
+            module.has_constant_store_packs = true;
+            if (options.tree_dce)
+                eliminate_dead_values(function, hir_context, options.floating_environment);
+            refresh_debug_bindings(function);
+        }
+    }
     if (preferred_vector_bits(subtarget, options, false, 8) >= 64) {
         run_jobs(module.functions.size(), options.jobs, [&](std::size_t index) {
             auto& function = module.functions[index];

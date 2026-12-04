@@ -2174,11 +2174,12 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         std::string body;
         std::string stack_usage;
         std::vector<SourceNameRecord> source_names;
+        bool constant_store_packs{};
     };
-    const auto generate = [&](CompilationGroup& group, const Program& program, GroupAssembly& output,
-                              Diagnostics& messages, std::vector<assembler::SymbolExtent>& sizes,
-                              std::vector<InlineBody>& bodies, mir::InlineBudgetUsage* usage = nullptr,
-                              mir::FitCache* fit_cache = nullptr) {
+    const auto generate_unpriced = [&](CompilationGroup& group, const Program& program, GroupAssembly& output,
+                                       Diagnostics& messages, std::vector<assembler::SymbolExtent>& sizes,
+                                       std::vector<InlineBody>& bodies, mir::InlineBudgetUsage* usage,
+                                       mir::FitCache* fit_cache) {
         auto& hir_module = *group.hir;
         const auto& group_options = group.options;
         const auto* backend = target_backend_for(*target);
@@ -2357,10 +2358,112 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         }
         auto text = native::emit_module_assembly(codegen_module, std::move(functions),
                                                  *subtarget, group_options, messages);
+        output.constant_store_packs = managed_mir.has_constant_store_packs;
         if (!debug.active()) managed_mir = {};
         raw_mir = {};
         output.body = debug.finish(std::move(text));
         output.header = std::move(managed.header) + debug_files.directives();
+        return messages.errors() == 0;
+    };
+
+    // Observe the unit after allocation, literal interning and assembly.
+    // An instruction-only estimate cannot know which scalar constants
+    // disappear, which packs share a literal, or how much padding is emitted.
+    const auto generate = [&](CompilationGroup& group, const Program& program, GroupAssembly& output,
+                              Diagnostics& messages, std::vector<assembler::SymbolExtent>& sizes,
+                              std::vector<InlineBody>& bodies, mir::InlineBudgetUsage* usage = nullptr,
+                              mir::FitCache* fit_cache = nullptr) {
+        auto& opt = group.options;
+        const bool size = opt.optimize_for == OptimizationGoal::Size ||
+                          opt.optimize_for == OptimizationGoal::MinimumSize;
+        const bool native = opt.emit == EmitKind::Assembly || opt.emit == EmitKind::Object ||
+                            opt.emit == EmitKind::Link;
+        const auto emit = [&] {
+            return generate_unpriced(group, program, output, messages, sizes, bodies, usage, fit_cache);
+        };
+        if (!size || !native || !opt.tree_slp_vectorize || !target->cost_model.constant_store_pack_saving ||
+            !target->integrated_assembler || group.lowered->managed.functions.empty()) return emit();
+
+        struct Observation {
+            CompilationGroup group;
+            GroupAssembly assembly;
+            DiagnosticBuffer diagnostics;
+            std::ostringstream listing;
+            std::vector<assembler::SymbolExtent> sizes;
+            std::vector<InlineBody> bodies;
+            mir::InlineBudgetUsage usage;
+            bool valid{};
+        };
+        const auto observe = [&](Observation& observation, bool pack) {
+            auto& trial = observation.group;
+            trial.hir = group.hir;
+            trial.lowered = group.lowered;
+            trial.lowered->managed.allow_constant_store_packs = pack;
+            trial.options = opt;
+            if (opt.group_sections)
+                trial.options.group_sections = std::make_shared<GroupSections>(*opt.group_sections);
+            if (opt.call_interfaces)
+                trial.options.call_interfaces = std::make_shared<native::CallInterfaces>(*opt.call_interfaces);
+            trial.options.verbose = false;
+            trial.options.print_machine_after.clear();
+            if (opt.listing) trial.options.listing = &observation.listing;
+            if (usage) observation.usage = *usage;
+            Diagnostics pending(messages, observation.diagnostics);
+            try {
+                observation.valid = generate_unpriced(trial, program, observation.assembly, pending,
+                    observation.sizes, observation.bodies, usage ? &observation.usage : nullptr, fit_cache);
+            } catch (const FatalDiagnostic&) {
+                // The transformation is optional. A diagnostic from the
+                // chosen lowering is emitted when that lowering is published.
+            }
+        };
+        const auto bytes = [&](const Observation& observation) -> std::optional<assembler::CodeAndReadOnlySize> {
+            std::string text = observation.assembly.header;
+            if (const auto& sections = observation.group.options.group_sections)
+                text += group_preamble(*sections);
+            text += observation.assembly.body;
+            SourceManager sources;
+            const auto* listing = sources.add("<store-pack-size>", std::move(text));
+            assembler::CodeAndReadOnlySize result;
+            assembler::Options as;
+            as.compiler_output = true;
+            as.code_and_read_only_size = &result;
+            std::ostringstream discarded;
+            Diagnostics quiet(discarded);
+            if (!target->integrated_assembler({listing}, *subtarget, as, sources, quiet)) return {};
+            return result;
+        };
+        Observation packed, scalar;
+        observe(packed, true);
+        bool keep = packed.valid && !packed.assembly.constant_store_packs;
+        if (!keep) {
+            observe(scalar, false);
+            const auto packed_size = packed.valid ? bytes(packed) : std::nullopt;
+            const auto scalar_size = scalar.valid && packed_size ? bytes(scalar) : std::nullopt;
+            keep = packed_size && scalar_size && packed_size->bytes < scalar_size->bytes &&
+                packed_size->bytes + packed_size->section_padding <
+                scalar_size->bytes + scalar_size->section_padding;
+        }
+        auto& chosen = keep ? packed : scalar;
+        if (!chosen.valid || opt.verbose || !opt.print_machine_after.empty()) {
+            group.lowered->managed.allow_constant_store_packs = keep;
+            return emit();
+        }
+        group.hir = std::move(chosen.group.hir);
+        group.lowered.reset();
+        opt.group_sections = std::move(chosen.group.options.group_sections);
+        opt.call_interfaces = std::move(chosen.group.options.call_interfaces);
+        output = std::move(chosen.assembly);
+        chosen.diagnostics.replay(messages);
+        if (opt.listing) *opt.listing << chosen.listing.str();
+        if (usage) *usage = chosen.usage;
+        for (auto& body : chosen.bodies) {
+            body.first_extent += sizes.size();
+            body.end_extent += sizes.size();
+            bodies.push_back(std::move(body));
+        }
+        sizes.insert(sizes.end(), std::make_move_iterator(chosen.sizes.begin()),
+                     std::make_move_iterator(chosen.sizes.end()));
         return messages.errors() == 0;
     };
 

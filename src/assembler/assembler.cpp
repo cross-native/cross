@@ -5639,6 +5639,18 @@ std::optional<std::vector<std::uint8_t>> Assembler::run(
     }
     auto object = impl_->write();
     if (diagnostics_.errors() != errors) return std::nullopt;
+    if (auto* size = options_.code_and_read_only_size) {
+        *size = {};
+        for (const auto& section : sections_) {
+            if (section.zero_fill || section.size == 0) continue;
+            const bool read_only = section.name.starts_with(".rodata") ||
+                                   section.name.starts_with(".rdata") ||
+                (section.segment == "__TEXT" &&
+                 (section.name == "__const" || section.name.starts_with("__literal")));
+            if (section.code || read_only) size->bytes += section.size;
+            if (read_only && !section.code) size->section_padding += section.alignment - 1;
+        }
+    }
     return object;
 }
 

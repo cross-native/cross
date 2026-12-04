@@ -98,6 +98,13 @@ bool LiteralPool::matches(const Entry& entry, const machine::LiteralPoolOperand&
     return literal.value == operand.value && literal.trailing_words == operand.trailing_words;
 }
 
+bool LiteralPool::shares(const machine::LiteralPoolOperand& literal) const {
+    if (!shared_) return false;
+    if (literal.kind == Kind::Floating) return !split_section_;
+    return share_vectors_ && literal.kind == Kind::Vector &&
+           (!split_section_ || literal.value.mode.bits == 128 || literal.value.mode.bits == 256);
+}
+
 void LiteralPool::intern(const machine::LiteralPoolOperand& operand, std::string_view prefix,
                          std::size_t& next_vector) {
     const auto matches_operand = [&](const Entry& entry) { return matches(entry, operand); };
@@ -106,8 +113,8 @@ void LiteralPool::intern(const machine::LiteralPoolOperand& operand, std::string
             found->literal.value.mode.bits = std::max(found->literal.value.mode.bits, operand.value.mode.bits);
         return;
     }
-    if (operand.kind == Kind::Floating && shared_) {
-        uses_shared_floating_ = true;
+    if (shares(operand)) {
+        uses_shared_literals_ = true;
         if (std::ranges::any_of(*shared_, matches_operand)) return;
     }
     std::string label;
@@ -117,12 +124,14 @@ void LiteralPool::intern(const machine::LiteralPoolOperand& operand, std::string
 }
 
 void LiteralPool::prepare(const machine::Function& function, const hir::Function& entity,
-                          std::string_view prefix, bool split_section, bool include_rematerialized) {
+                          std::string_view prefix, bool split_section, bool include_rematerialized,
+                          bool share_vectors) {
     function_ = &function;
     entity_ = &entity;
     split_section_ = split_section;
-    shared_ = split_section ? nullptr : &unit_entries_[entity.unit_index];
-    uses_shared_floating_ = false;
+    shared_ = !split_section || share_vectors ? &unit_entries_[entity.unit_index] : nullptr;
+    share_vectors_ = share_vectors;
+    uses_shared_literals_ = false;
     entries_.clear();
     std::size_t next_vector = 0;
     if (include_rematerialized)
@@ -143,9 +152,9 @@ void LiteralPool::prepare(const machine::Function& function, const hir::Function
     });
     std::size_t next_float = 0;
     for (auto& entry : entries_) {
-        if (entry.literal.kind != Kind::Floating) continue;
-        entry.label = std::string(prefix) + ".float." + std::to_string(next_float++);
-        if (shared_) shared_->push_back(entry);
+        if (entry.literal.kind == Kind::Floating)
+            entry.label = std::string(prefix) + ".float." + std::to_string(next_float++);
+        if (shares(entry.literal)) shared_->push_back(entry);
     }
 }
 

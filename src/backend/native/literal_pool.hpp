@@ -36,9 +36,9 @@ class LiteralPool {
 public:
     void prepare(const machine::Function& function, const hir::Function& entity,
                  std::string_view label_prefix, bool split_section,
-                 bool include_rematerialized);
+                 bool include_rematerialized, bool share_vectors);
 
-    bool uses_shared_floating() const { return uses_shared_floating_; }
+    bool uses_shared_literals() const { return uses_shared_literals_; }
 
     [[nodiscard]] std::string reference(const machine::LiteralPoolOperand& operand) const;
 
@@ -55,11 +55,13 @@ private:
     void intern(const machine::LiteralPoolOperand& operand, std::string_view label_prefix,
                 std::size_t& next_vector);
     static bool matches(const Entry& entry, const machine::LiteralPoolOperand& operand);
+    bool shares(const machine::LiteralPoolOperand& literal) const;
 
     const machine::Function* function_{};
     const hir::Function* entity_{};
     bool split_section_{};
-    bool uses_shared_floating_{};
+    bool share_vectors_{};
+    bool uses_shared_literals_{};
     std::vector<Entry> entries_;
     std::unordered_map<std::uint32_t, std::vector<Entry>> unit_entries_;
     std::vector<Entry>* shared_{};

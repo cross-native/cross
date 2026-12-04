@@ -535,8 +535,16 @@ struct SymbolExtent {
     std::uint64_t bytes{};
 };
 
+struct CodeAndReadOnlySize {
+    std::uint64_t bytes{};
+    // Within a section, alignment is already in bytes. An independently
+    // placed constant section can also need this much leading padding.
+    std::uint64_t section_padding{};
+};
+
 struct Options {
     std::span<SymbolExtent> symbol_extents;
+    CodeAndReadOnlySize* code_and_read_only_size{};
     std::optional<unsigned> small_data_limit;
     std::vector<std::filesystem::path> include_paths;
     // Directory of the main source for `.include` and `.incbin` lookups.

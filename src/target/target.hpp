@@ -813,7 +813,8 @@ struct MemoryAccessCostQuery {
 };
 
 // Consecutive same-type floating stores, with the first store's address
-// available for the packed access. Costs cover executable code.
+// available for the packed access. This executable-cost screen proposes
+// packs for the subsequent code-and-literal size observation.
 struct ConstantStorePackCostQuery {
     unsigned element_bits{};
     unsigned vector_bits{};

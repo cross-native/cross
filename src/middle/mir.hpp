@@ -520,6 +520,8 @@ struct ManagedModule {
     std::shared_ptr<const sample::Profile> sample_profile;
     std::vector<sample::ProbeFunction> probe_functions;
     FitCache* fit_cache{}; // Borrowed from the driver for size observations.
+    bool allow_constant_store_packs{};
+    bool has_constant_store_packs{};
 };
 
 ManagedModule lower_managed(hir::Module& hir_module,

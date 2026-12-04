@@ -23725,8 +23725,13 @@ public:
         for (auto& function : module_.functions) {
             next_label_ = 0;
             const auto& entity = hir_.function(function.source);
+            const bool split = !entity.section && own_section(entity);
+            const bool size = options_.optimize_for == OptimizationGoal::Size ||
+                              options_.optimize_for == OptimizationGoal::MinimumSize;
+            const bool share_vectors = size && options_.tree_slp_vectorize &&
+                (!split || (format_ == ObjectFormat::Elf && options_.merge_constants));
             literal_pool_.prepare(function, entity, label_prefix(function),
-                                  !entity.section && own_section(entity), !absolute_data_model());
+                                  split, !absolute_data_model(), share_vectors);
             emitted_tables_.clear();
             for (const auto id : function.layout)
                 for (const auto& op : function.blocks[id.value].instructions)
@@ -23740,7 +23745,7 @@ public:
             if (literal_pool_.emit(output_, format_, options_, diagnostics_, tables_in_pool) && tables_in_pool)
                 emit_jump_tables(function, false);
             result.functions.push_back({function.source, output_.str(), stack_usage_,
-                                        literal_pool_.uses_shared_floating()});
+                                        literal_pool_.uses_shared_literals()});
             output_.str({});
         }
         return result;
