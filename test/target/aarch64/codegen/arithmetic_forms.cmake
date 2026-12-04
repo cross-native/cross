@@ -22,7 +22,7 @@ foreach(name join_fields packed_arithmetic record_frame)
         endif()
     endif()
     if(name STREQUAL packed_arithmetic)
-        foreach(op "fcvtzs v[0-9]+[.]2s" "fcvtzu v[0-9]+[.]2s" "ext v" "trn2 v" "zip2 v" "ld1 [{]v[0-9]+[.]s[}]" "ld2 [{]v" "ld3 [{]v" "ld4 [{]v"
+        foreach(op "fcvtzs v[0-9]+[.]2s" "fcvtzu v[0-9]+[.]2s" "ext v" "trn2 v" "zip2 v" "ld2 [{]v" "ld3 [{]v" "ld4 [{]v"
                    "scvtf s[0-9]+, w[0-9]+, #16" "ucvtf d[0-9]+, x[0-9]+, #4")
             if(NOT assembly MATCHES "\t${op}")
                 message(FATAL_ERROR "missing ${op} in packed arithmetic")
@@ -196,6 +196,11 @@ endforeach()
 
 file(READ "${OUTPUT}/packed_arithmetic.s" assembly)
 function_body(cyclic body)
+if(NOT body MATCHES "\tldur d[0-9]+, \\[x[0-9]+, #4\\]" OR
+   NOT body MATCHES "\tld1 [{]v[0-9]+[.]d[}]\\[1\\]" OR body MATCHES "\tins " OR
+   NOT body MATCHES "\tstr d[0-9]+, " OR NOT body MATCHES "\tstr s[0-9]+, ")
+    message(FATAL_ERROR "expected cyclic inputs with a repeated lane and an exact three-float store\n${body}")
+endif()
 if(NOT body MATCHES "\tfaddp s[0-9]+, v[0-9]+[.]2s")
     message(FATAL_ERROR "expected one ordered addition of adjacent f32 lanes\n${body}")
 endif()

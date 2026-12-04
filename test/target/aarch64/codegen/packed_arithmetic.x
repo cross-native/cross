@@ -212,6 +212,13 @@ global i32 test_main() {
         dest[2] != 9.0f32 || dest[3] != 123.0f32) return 9;
     // Reusing the base as the destination must keep all old input lanes.
     if (cyclic(a, b, origin, a) != 491.0f32 || a[0] != -7.0f32 || a[2] != 9.0f32) return 10;
+    // The low pair and last scalar may overwrite the common input.
+    f32 window[5] = {71.0f32, 1.0f32, 2.0f32, 3.0f32, 79.0f32};
+    f32 left_edge[3] = {4.0f32, 1.0f32, 5.0f32};
+    f32 right_edge[3] = {0.0f32, 6.0f32, 4.0f32};
+    if (cyclic(left_edge, right_edge, &window[1], &window[1]) != 227.0f32 ||
+        window[1] != -9.0f32 || window[2] != -5.0f32 || window[3] != 11.0f32 ||
+        window[0] != 71.0f32 || window[4] != 79.0f32) return 32;
     union float_word nan;
     nan.u = 0x7fc01234u32;
     struct odd_floats left = {1, nan.f, -0.0f32, 3.0f32, -2.0f32, 2};

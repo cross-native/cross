@@ -552,6 +552,17 @@ private:
             keep_ = false;
             return;
         }
+        case Opcode::VectorLoadThreeOverlap: {
+            const auto result = instruction.defs[0], base = instruction.uses[0];
+            debug_anchor();
+            word(Opcode::Load64, {result}, {base}, {reg(base), imm(4)});
+            extra_.back().may_load = true;
+            instruction.debug_continuation = true;
+            instruction.opcode = Opcode::VectorLd1Lane;
+            instruction.uses = {result, base};
+            instruction.operands = {reg(result), reg(base), imm(64), imm(1)};
+            return;
+        }
         case Opcode::VectorLoadThree: {
             const auto result = instruction.defs[0], next = instruction.defs[1], base = instruction.uses[0];
             debug_anchor();

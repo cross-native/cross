@@ -320,51 +320,6 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
         }
         if (packs.size() == previous) break;
     }
-    // Count plain scalar users separately. Users outside this region keep
-    // their scalar SSA definition and its original live range.
-    std::map<unsigned, unsigned> folded;
-    std::map<unsigned, Lane> pairwise;
-    std::vector<std::vector<std::pair<unsigned, Lane>>> readers(end - begin);
-    for (auto at = begin; at < end; ++at) {
-        const auto& insn = code[at];
-        const bool packed = insn.defs.size() == 1 && is_virtual(insn.defs[0]) &&
-            lanes.contains(insn.defs[0].id) && packed_operation(insn) != Opcode::None;
-        // FADDP reads two consecutive elements in operand order. A pair
-        // above lane zero needs one EXT, paid for by its two private extracts.
-        if (!packed && insn.opcode == Opcode::Fadd && insn.uses.size() == 2 &&
-            is_virtual(insn.uses[0]) && is_virtual(insn.uses[1])) {
-            const auto a = lanes.find(insn.uses[0].id), b = lanes.find(insn.uses[1].id);
-            if (a != lanes.end() && b != lanes.end() && a->second.pack == b->second.pack &&
-                a->second.index + 1 == b->second.index &&
-                (!a->second.index || (uses[a->first] == 1 && uses[b->first] == 1))) {
-                pairwise.emplace(at, a->second);
-                ++folded[a->first];
-                ++folded[b->first];
-                continue;
-            }
-        }
-        if (insn.opcode == Opcode::VectorZip1 && is_virtual(insn.uses[0]) && is_virtual(insn.uses[1]) &&
-            lanes.contains(insn.uses[0].id) && lanes.contains(insn.uses[1].id)) {
-            const auto a = lanes.at(insn.uses[0].id), b = lanes.at(insn.uses[1].id);
-            if (a.index == b.index && packs[a.pack].members.size() == 4 && packs[b.pack].members.size() == 4) {
-                for (unsigned k = 0; k < 2; ++k) {
-                    readers[at - begin].push_back({k, k == 0 ? a : b});
-                    ++folded[insn.uses[k].id];
-                }
-                continue;
-            }
-        }
-        for (unsigned i = 0; i < insn.uses.size(); ++i) {
-            const auto r = insn.uses[i];
-            if (!is_virtual(r) || !lanes.contains(r.id)) continue;
-            const auto lane = lanes.at(r.id);
-            if (packed) ++folded[r.id];
-            else if (can_read_lane(insn, i, lane.index)) {
-                readers[at - begin].push_back({i, lane});
-                ++folded[r.id];
-            }
-        }
-    }
     const auto post_index = [&](const Pack& p) {
         const auto& first = code[p.members[0]];
         return !strict && uses[first.uses.front().id] == p.members.size() &&
@@ -415,6 +370,148 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
         }
         orientation[id] = best;
     }
+
+    const auto physical = [&](Lane lane) {
+        const auto n = static_cast<unsigned>(packs[lane.pack].members.size());
+        lane.index = (n + lane.index - orientation[lane.pack]) % n;
+        return lane;
+    };
+    // Count plain scalar users separately. Users outside this region keep
+    // their scalar SSA definition and its original live range.
+    std::map<unsigned, unsigned> folded;
+    std::map<unsigned, Lane> pairwise;
+    std::vector<std::vector<std::pair<unsigned, Lane>>> readers(end - begin);
+    // Two scalar stores immediately following this region can read the
+    // low D directly, in their original memory order.
+    const auto store_pair = [&]() -> std::optional<std::pair<Lane, Lane>> {
+        if (strict || code.size() - end < 2) return std::nullopt;
+        const auto& a = code[end];
+        const auto& b = code[end + 1];
+        for (const auto* store : {&a, &b}) {
+            if (store->opcode != Opcode::Store32 || store->has_side_effects || store->may_trap ||
+                store->uses.size() != 2 || store->operands.size() != 3 || !is_virtual(store->uses[0]) ||
+                !lanes.contains(store->uses[0].id) ||
+                !std::holds_alternative<machine::RegisterOperand>(store->operands[1]) ||
+                !std::holds_alternative<machine::ImmediateOperand>(store->operands[2])) return std::nullopt;
+        }
+        const auto low = std::get<machine::ImmediateOperand>(a.operands[2]).value;
+        const auto high = std::get<machine::ImmediateOperand>(b.operands[2]).value;
+        const auto x = lanes.at(a.uses[0].id), y = lanes.at(b.uses[0].id);
+        if (x.pack != y.pack || !packs[x.pack].needed || a.uses[1] != b.uses[1] || high != low + 4 ||
+            !encodable_memory_offset(std::bit_cast<std::int64_t>(low), 8)) return std::nullopt;
+        return std::pair{x, y};
+    }();
+    const auto stores_low_pair = [&] {
+        return store_pair && !physical(store_pair->first).index && physical(store_pair->second).index == 1;
+    };
+    const auto scan_readers = [&] {
+        folded.clear();
+        pairwise.clear();
+        for (auto& row : readers) row.clear();
+        if (stores_low_pair()) {
+            ++folded[code[end].uses[0].id];
+            ++folded[code[end + 1].uses[0].id];
+        }
+        for (auto at = begin; at < end; ++at) {
+            const auto& insn = code[at];
+            const bool packed = insn.defs.size() == 1 && is_virtual(insn.defs[0]) &&
+                lanes.contains(insn.defs[0].id) && packed_operation(insn) != Opcode::None;
+            // FADDP reads two consecutive elements in operand order. A pair
+            // above lane zero needs one EXT, paid for by its two private extracts.
+            if (!packed && insn.opcode == Opcode::Fadd && insn.uses.size() == 2 &&
+                is_virtual(insn.uses[0]) && is_virtual(insn.uses[1])) {
+                const auto a = lanes.find(insn.uses[0].id), b = lanes.find(insn.uses[1].id);
+                if (a != lanes.end() && b != lanes.end() && a->second.pack == b->second.pack &&
+                    physical(a->second).index + 1 == physical(b->second).index &&
+                    (!physical(a->second).index || (uses[a->first] == 1 && uses[b->first] == 1))) {
+                    pairwise.emplace(at, physical(a->second));
+                    ++folded[a->first];
+                    ++folded[b->first];
+                    continue;
+                }
+            }
+            if (insn.opcode == Opcode::VectorZip1 && is_virtual(insn.uses[0]) && is_virtual(insn.uses[1]) &&
+                lanes.contains(insn.uses[0].id) && lanes.contains(insn.uses[1].id)) {
+                const auto a = lanes.at(insn.uses[0].id), b = lanes.at(insn.uses[1].id);
+                if (a.index == b.index && packs[a.pack].members.size() == 4 && packs[b.pack].members.size() == 4) {
+                    for (unsigned k = 0; k < 2; ++k) {
+                        readers[at - begin].push_back({k, k == 0 ? a : b});
+                        ++folded[insn.uses[k].id];
+                    }
+                    continue;
+                }
+            }
+            for (unsigned i = 0; i < insn.uses.size(); ++i) {
+                const auto r = insn.uses[i];
+                if (!is_virtual(r) || !lanes.contains(r.id)) continue;
+                const auto lane = physical(lanes.at(r.id));
+                if (packed) ++folded[r.id];
+                else if (can_read_lane(insn, i, lane.index)) {
+                    readers[at - begin].push_back({i, lane});
+                    ++folded[r.id];
+                }
+            }
+        }
+    };
+    std::vector<bool> repeated(packs.size());
+    const auto rotation_words = [&](unsigned input, unsigned shift) {
+        if (!shift) return 0;
+        if (packs[input].members.size() != 3 || (shift == 1 && repeated[input])) return 1;
+        return 2;
+    };
+    const auto pack_words = [&](unsigned id) {
+        const auto& p = packs[id];
+        if (p.op == Opcode::None) return p.members.size() != 3 ? 1 : orientation[id] ? 2 : 3;
+        const auto [ls, rs] = shifts(id);
+        return 1 + rotation_words(p.left, ls) +
+            (p.left == p.right && ls == rs ? 0 : rotation_words(p.right, rs));
+    };
+    const auto price = [&] {
+        scan_readers();
+        int words = 0;
+        for (unsigned id = 0; id < packs.size(); ++id) {
+            const auto& p = packs[id];
+            if (!p.needed) continue;
+            if (p.op == Opcode::None) repeated[id] = orientation[id] != 0;
+            else {
+                const auto [ls, rs] = shifts(id);
+                repeated[id] = !ls && !rs && repeated[p.left] && repeated[p.right];
+            }
+            words += pack_words(id);
+            // An in-place writeback can make the ordered load two words.
+            // Give it that lower bound when comparing different orders.
+            if (p.op == Opcode::None && p.members.size() == 3 && !orientation[id] && post_index(p)) --words;
+            for (unsigned j = 0; j < p.members.size(); ++j) {
+                const auto reg = code[p.members[j]].defs[0].id;
+                if (folded[reg] < uses[reg] && physical({id, j}).index) ++words;
+            }
+        }
+        for (const auto& [at, lane] : pairwise) {
+            if (packs[lane.pack].needed && lane.index) ++words;
+        }
+        return words;
+    };
+    // Overlapping D reads of [y,z] and [x,y] yield [y,z,x,y] without
+    // reading outside the triple. The repeated first lane wraps an EXT.
+    // Lane-wise operations on two such inputs retain the repeated lane.
+    std::vector<bool> rotate_group(packs.size());
+    for (unsigned id = 0; id < packs.size(); ++id) {
+        const auto& p = packs[id];
+        if (p.members.size() != 3 || !p.needed || strict) continue;
+        rotate_group[id] = p.op == Opcode::None ?
+            std::get<machine::ImmediateOperand>(code[p.members[0]].operands[1]).value == 0 :
+            rotate_group[p.left] && rotate_group[p.right];
+    }
+    if (std::ranges::any_of(rotate_group, [](bool rotate) { return rotate; })) {
+        const auto original = orientation;
+        const auto original_price = price();
+        for (unsigned id = 0; id < packs.size(); ++id)
+            if (rotate_group[id]) orientation[id] = (orientation[id] + 1) % 3;
+        if (price() >= original_price) {
+            orientation = original;
+            (void)price();
+        }
+    } else scan_readers();
     int saving = 0;
     for (unsigned id = 0; id < packs.size(); ++id) {
         auto& pack = packs[id];
@@ -429,11 +526,10 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
         if (!pack.needed) continue;
         // A three-lane load needs an extra address or insert. Only
         // allocation can prove that the base may be updated in place.
-        saving += pack.op == Opcode::None ? (n + 1) / 2 - (n == 3 ? 3 : 1) :
-            n - 1 - rotations(id) * (n == 3 ? 2 : 1);
+        saving += (pack.op == Opcode::None ? (n + 1) / 2 : n) - pack_words(id);
         for (unsigned j = 0; j < pack.members.size(); ++j) {
             const auto reg = code[pack.members[j]].defs[0].id;
-            if (folded[reg] < uses[reg] && j != 0) --saving;
+            if (folded[reg] < uses[reg] && physical({id, j}).index) --saving;
         }
     }
     for (auto at = begin; at < end; ++at) {
@@ -470,8 +566,9 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
         if (pack.op == Opcode::None) {
             auto load = code[pack.members[0]];
             const auto bytes = n == 3 ? 8U : width / 8;
-            const bool update = n == 3 && post_index(pack);
-            const auto low = n == 3 && !update ? temporary(fn, 128) : pack.result;
+            const bool overlap = n == 3 && orientation[id] != 0;
+            const bool update = n == 3 && !overlap && post_index(pack);
+            const auto low = n == 3 && !update && !overlap ? temporary(fn, 128) : pack.result;
             load.defs = {low};
             load.memory.reset();
             load.debug_definition.reset();
@@ -483,8 +580,9 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
                 load.opcode = machine_opcode(Opcode::VectorLoadThree);
                 load.defs.push_back(temporary(fn, 64, machine::VirtualRegisterClass::Integer));
             }
+            if (overlap) load.opcode = machine_opcode(Opcode::VectorLoadThreeOverlap);
             out.push_back(std::move(load));
-            if (n == 3 && !update) {
+            if (n == 3 && !update && !overlap) {
                 auto last = code[pack.members[2]];
                 const auto high = temporary(fn, 32);
                 last.defs = {high};
@@ -494,22 +592,24 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
             }
         } else {
             const auto a = packs[pack.left].result, b = packs[pack.right].result;
-            const auto rotate = [&](Register input, unsigned lanes) {
+            const auto rotate = [&](unsigned source, unsigned lanes) {
+                const auto input = packs[source].result;
                 if (!lanes) return input;
                 const auto result = temporary(fn, width);
                 // With three active elements one wrapped lane needs INS.
                 const auto offset = n == 3 && lanes == 2 ? 3 : lanes;
-                const auto shifted = n == 3 ? temporary(fn, width) : result;
+                const bool fix_wrap = rotation_words(source, lanes) == 2;
+                const auto shifted = fix_wrap ? temporary(fn, width) : result;
                 emit(Opcode::VectorExt, shifted, {input, input}, {offset * pack.bits / 8, width == 128 ? 1U : 0U});
-                if (n == 3) {
+                if (fix_wrap) {
                     const bool one = lanes == 1;
                     emit(Opcode::VectorInsertLane, result, {shifted, input}, {one ? 2U : 0U, one ? 0U : 2U, 32});
                 }
                 return result;
             };
             const auto [ls, rs] = shifts(id);
-            const auto left = rotate(a, ls);
-            const auto right = a == b && ls == rs ? left : rotate(b, rs);
+            const auto left = rotate(pack.left, ls);
+            const auto right = a == b && ls == rs ? left : rotate(pack.right, rs);
             emit(pack.op, pack.result, {left, right}, {shape});
         }
         for (unsigned j = 0; j < n; ++j) {
@@ -523,10 +623,11 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
             extract.debug_definition = code[at].debug_definition;
             extract.defs = {dest};
             extract.uses = {pack.result};
-            if (j == 0) extract.kind = machine::InstructionKind::Copy;
+            const auto lane = physical({id, j}).index;
+            if (lane == 0) extract.kind = machine::InstructionKind::Copy;
             else {
                 extract.opcode = machine_opcode(Opcode::VectorExtractLane);
-                extract.operands = {machine::RegisterOperand{pack.result}, imm(j), imm(pack.bits)};
+                extract.operands = {machine::RegisterOperand{pack.result}, imm(lane), imm(pack.bits)};
             }
             before[at - begin].push_back(std::move(extract));
         }
@@ -590,6 +691,15 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
             }
         }
         rewritten.push_back(std::move(insn));
+    }
+    if (stores_low_pair()) {
+        auto& store = code[end];
+        const auto result = packs[store_pair->first.pack].result;
+        store.opcode = machine_opcode(Opcode::Store64);
+        store.uses[0] = result;
+        store.operands[0] = machine::RegisterOperand{result};
+        store.memory.reset();
+        code.erase(code.begin() + end + 1);
     }
     code.erase(code.begin() + begin, code.begin() + end);
     code.insert(code.begin() + begin, std::make_move_iterator(rewritten.begin()),
