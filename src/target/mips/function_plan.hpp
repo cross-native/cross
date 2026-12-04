@@ -194,6 +194,8 @@ void apply_dynamic_plan(const hir::Module& module, const hir::Function& entity,
                         SignatureLayout& layout);
 bool keeps_whole(std::string_view name, bool word_addresses);
 bool planned_preserves(const hir::Function& entity, std::string_view name);
+bool planned_preserves(const hir::Function& entity, std::string_view name,
+                       const machine::Function& body);
 const AbiEntry* managed_abi_model(const hir::Module& module,
                                   const hir::Function& function,
                                   const Subtarget& subtarget,

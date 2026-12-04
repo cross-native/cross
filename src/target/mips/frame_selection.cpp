@@ -1200,7 +1200,7 @@ std::string_view FunctionPlanner::mandatory_tail_failure(
         : ManagedSignatureClassification{};
     const auto changes = [&](unsigned id) {
         if (custom) return writable.test(id);
-        if ((caller.dynamic_registers && !planned_preserves(caller, name_of(id))) ||
+        if ((caller.dynamic_registers && !planned_preserves(caller, name_of(id), function)) ||
             abi_clobbers(*own.abi, name_of(id), false) || contains(caller.clobbers, id)) return true;
         const auto outputs = [&](const auto& pieces) {
             return std::ranges::any_of(pieces, [&](const auto& piece) {
@@ -1297,7 +1297,7 @@ bool FunctionPlanner::can_emit_tail_call(const machine::Function& function,
         if (custom) return writable.test(physical);
         const auto name = physical < fpr_physical_base
             ? gpr_name({physical}) : fpr_name({physical});
-        return (caller.dynamic_registers && !planned_preserves(caller, name)) ||
+        return (caller.dynamic_registers && !planned_preserves(caller, name, function)) ||
                abi_clobbers(*plan_.active_signature->abi, name, false) ||
                permits_clobber(caller.clobbers, physical);
     };

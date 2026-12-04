@@ -1619,6 +1619,16 @@ bool planned_preserves(const hir::Function& entity, std::string_view name) {
                entity.dynamic_free.end();
 }
 
+bool planned_preserves(const hir::Function& entity, std::string_view name,
+                       const machine::Function& body) {
+    if (planned_preserves(entity, name)) return true;
+    if (std::ranges::find(entity.dynamic_save_if_written, name) ==
+        entity.dynamic_save_if_written.end()) return false;
+    const auto physical = gpr_id(name);
+    return physical && std::ranges::find(body.callee_saved_registers, *physical) !=
+               body.callee_saved_registers.end();
+}
+
 // A planned function's own contract: none for what it changes freely, and
 // the s-registers it keeps only as far as its callees keep them, as an o32
 // callee keeps their low words, which its summary passes on to its callers
@@ -1632,7 +1642,7 @@ void unpreserve_planned(const hir::Function& entity, const native::RegisterFile&
         const auto name = unit < fpr_physical_base
             ? gpr_name({static_cast<std::uint32_t>(unit)})
             : fpr_name({static_cast<std::uint32_t>(unit)});
-        if (!planned_preserves(entity, name)) own.preserved_bits[unit] = 0;
+        if (!planned_preserves(entity, name, function)) own.preserved_bits[unit] = 0;
     }
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block.instructions) {
@@ -24276,6 +24286,7 @@ private:
             {{LoweringPass::MaterializeFrameInstructions},
              Stage::FrameFinalization, "materialize-frame-instructions"},
             [this, &unframed_phi](machine::Function& function) {
+                save_priced_clobbers(function);
                 for (const auto& block : function.blocks) {
                     if (std::ranges::any_of(block.instructions, phi_instruction)) {
                         unframed_phi = function;
@@ -25463,6 +25474,22 @@ private:
                     (bits < unit.bits ? "/" + std::to_string(bits) : ""));
         }
         return result;
+    }
+
+    void save_priced_clobbers(machine::Function& function) const {
+        const auto& entity = hir_.function(function.source);
+        if (entity.dynamic_save_if_written.empty() || function.frame.elide_incoming_saves) return;
+        const auto written = clobbered_registers(function, true);
+        for (const auto& name : entity.dynamic_save_if_written) {
+            const auto reg = *gpr_id(name);
+            if (!written.contains(reg.value)) continue;
+            // The prologue must be able to use the original staging palette.
+            bool scratch = false;
+            for (unsigned slot = 0; slot < 4; ++slot) {
+                scratch |= staging_gpr(function, slot) == reg;
+            }
+            if (!scratch) save_register(function, reg);
+        }
     }
 
     void record_private_clobbers(const machine::Function& function) {
@@ -27484,6 +27511,138 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
         }
         for (const auto index : order) {
             if (planned[index]) plan(index, true);
+        }
+    }
+
+    // The pressure estimate above prices the allocator's choice of colors.
+    // It cannot see that a body actually changes a particular free register,
+    // including a register it only changes through a call. Price those
+    // registers individually and let allocation report which need a save.
+    struct SaveCost {
+        std::uint64_t cycles{};
+        std::uint64_t bytes{};
+
+        void add(std::uint64_t runs, unsigned issue, unsigned size) {
+            cycles += runs * issue;
+            bytes += size;
+        }
+    };
+    using SaveCosts = std::array<SaveCost, preserved_registers.size()>;
+    std::vector<SaveCosts> caller_costs(count);
+    const auto transfer_issue = [&](unsigned bits) {
+        const auto store = bits > 32 ? Instruction::Sd : Instruction::Sw;
+        const auto load = bits > 32 ? Instruction::Ld : Instruction::Lw;
+        return subtarget.instruction_cost(store).issue +
+               subtarget.instruction_cost(load).issue;
+    };
+    constexpr unsigned transfer_bytes = 2 * 4;
+    const auto entry_runs = [&](std::size_t index) {
+        if (size_goal) return std::uint64_t{0};
+        const auto& body = managed.functions[index];
+        if (const auto* record = mir::sample_record(managed, body, module)) {
+            return record->entries();
+        }
+        std::uint64_t runs = 0;
+        bool sampled = false;
+        for (const auto& site : sites_of[index]) {
+            const auto& caller = managed.functions[site.caller];
+            const auto& call = caller.values[site.call.value];
+            const auto measured = mir::sampled_call_count(managed, caller, call, module);
+            sampled |= measured.has_value();
+            runs += measured.value_or(site.frequency);
+        }
+        return sampled ? runs : std::max<std::uint64_t>(runs, 1);
+    };
+    std::vector<std::optional<RegisterMask>> call_writes(module.functions.size());
+    const auto known_call_writes = [&](hir::FunctionId id) {
+        auto& cached = call_writes[id.value];
+        if (cached) return *cached;
+        const auto& entity = module.function(id);
+        const auto* abi = managed_abi_model(module, entity, subtarget, options);
+        const auto& layout = interface(id);
+        RegisterMask writes;
+        for (std::size_t reg = 0; reg < writes.size(); ++reg) {
+            const auto name = preserved_registers[reg];
+            writes[reg] = (abi && abi_clobbers(*abi, name, false)) ||
+                          std::ranges::find(entity.clobbers, name) != entity.clobbers.end() ||
+                          (layout && layout_uses_register(*layout, name));
+        }
+        cached = writes;
+        return writes;
+    };
+    for (std::size_t caller = 0; caller < count; ++caller) {
+        if (planned_callees[caller].empty() || entity_at(caller).naked) continue;
+        const auto& entity = entity_at(caller);
+        const auto* abi = managed_abi_model(module, entity, subtarget, options);
+        auto demand = fixed[caller].demand;
+        if (planned[caller]) {
+            for (const auto& call : calls_of[caller]) {
+                const auto callee = call.callee ? indices.find(call.callee->value) : indices.end();
+                const bool leaf = callee != indices.end() && calls_of[callee->second].empty();
+                demand = std::max<std::size_t>(demand, spill_need(call, leaf));
+            }
+        }
+        const auto runs = entry_runs(caller);
+        RegisterMask already_clobbered;
+        for (const auto& call : calls_of[caller]) {
+            if (call.callee) already_clobbered |= known_call_writes(*call.callee);
+        }
+        for (const auto callee : planned_callees[caller]) {
+            // Charge each caller once, even if it calls this callee more
+            // than once. Colors needed for its own values are already paid.
+            for (std::size_t reg = demand; reg < preserved_registers.size(); ++reg) {
+                const auto name = preserved_registers[reg];
+                const auto bits = gpr_preserved_view_bits(*abi, name, subtarget.integer_register_bits());
+                if (already_clobbered.test(reg) || bits == 0 || abi_clobbers(*abi, name, false) ||
+                    std::ranges::find(entity.clobbers, name) != entity.clobbers.end() ||
+                    (planned[caller] && !planned_preserves(entity, name))) continue;
+                caller_costs[callee][reg].add(runs, transfer_issue(bits), transfer_bytes);
+            }
+        }
+    }
+    for (const auto index : order) {
+        if (!planned[index] || std::ranges::none_of(caller_costs[index], [](const SaveCost& cost) {
+                return cost.bytes != 0;
+            })) continue;
+        const auto& body = managed.functions[index];
+        auto& entity = entity_at(index);
+        const auto& layout = interface(body.source);
+        if (!layout) continue;
+        const auto runs = entry_runs(index);
+        const auto* abi = managed_abi_model(module, entity, subtarget, options);
+        const auto bits = preserved_integer_bits(*abi, subtarget.integer_register_bits());
+        unsigned issue = transfer_issue(bits);
+        unsigned bytes = transfer_bytes;
+        const bool sibling_exit = options.optimize_sibling_calls && calls_of[index].size() == 1 &&
+            std::ranges::any_of(body.blocks, [&](const auto& block) {
+                const auto& call = calls_of[index].front();
+                return forwards_call_result(body, block, call.call,
+                                            is_void(module, body.values[call.call.value].type));
+            });
+        // A leaf may need a frame solely for this save. Preserving a
+        // register changed by a sibling may also require saving the link.
+        if (calls_of[index].empty() || sibling_exit) {
+            const auto adjust = module.address_bits > 32 ? Instruction::Daddiu : Instruction::Addiu;
+            issue += 2 * subtarget.instruction_cost(adjust).issue;
+            bytes += 8;
+        }
+        if (sibling_exit) {
+            issue += transfer_issue(module.address_bits);
+            bytes += transfer_bytes;
+        }
+        for (std::size_t reg = 0; reg < preserved_registers.size(); ++reg) {
+            const auto name = preserved_registers[reg];
+            const auto cost = caller_costs[index][reg];
+            if (cost.bytes == 0 ||
+                bound.contains(std::string(name)) ||
+                std::ranges::find(abi->reserved_registers, name) != abi->reserved_registers.end() ||
+                std::ranges::find(entity.dynamic_free, name) == entity.dynamic_free.end() ||
+                layout_uses_register(*layout, name) ||
+                std::ranges::find(entity.clobbers, name) != entity.clobbers.end()) continue;
+            if (size_goal ? cost.bytes > bytes
+                          : std::pair(cost.cycles, cost.bytes) > std::pair(runs * issue, std::uint64_t{bytes})) {
+                entity.dynamic_save_if_written.emplace_back(name);
+            }
         }
     }
     return changed;
