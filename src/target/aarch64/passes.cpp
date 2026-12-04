@@ -530,32 +530,49 @@ std::optional<Extend> register_extension(Opcode opcode) {
     }
 }
 
-// Combine an adjacent extension after known-bit simplification. This keeps
-// extending loads and the free upper zeros of W definitions available first.
-bool fold_extended_registers(machine::Function& function) {
+// Fold a private operand after common shifts and extending loads have
+// been shared, and known-bit simplification has handled free W extensions.
+bool fold_register_operands(machine::Function& function) {
     std::vector<unsigned> uses(function.virtual_registers.size());
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block.instructions) {
             for (const auto& use : instruction.uses) {
                 if (virtual_register(use)) ++uses[use.id];
             }
+            for (auto r : instruction.live_across_call) if (virtual_register(r)) ++uses[r.id];
         }
     }
     bool changed = false;
     for (auto& block : function.blocks) {
         auto& code = block.instructions;
         for (std::size_t at = 1; at < code.size(); ++at) {
-            const auto& extension = code[at - 1];
+            const auto& producer = code[at - 1];
             auto& alu = code[at];
             const bool add = alu.opcode == Opcode::Add;
             const bool compare = alu.opcode == Opcode::Cmp || alu.opcode == Opcode::Cmn;
             if ((!add && !compare && alu.opcode != Opcode::Sub) || alu.uses.size() != 2 ||
-                extension.defs.size() != 1 || extension.uses.size() != 1) continue;
-            const auto kind = register_extension(decode_opcode(extension.opcode));
-            const auto result = extension.defs.front();
-            if (!kind || !virtual_register(result) || uses[result.id] != 1 ||
+                producer.defs.size() != 1 || producer.uses.size() != 1) continue;
+            const auto result = producer.defs.front();
+            if (!virtual_register(result) || uses[result.id] != 1 ||
                 (result.mode.bits > 32) != ((compare ? alu.uses.front() : alu.defs.front()).mode.bits > 32)) continue;
 
+            // (x<<2)-x is 3*x. The shifted ADD uses just x. Wait until
+            // CSE so a second use of 4*x keeps the shared shift alive.
+            if (producer.opcode == Opcode::LslImmediate && alu.opcode == Opcode::Sub &&
+                alu.operands.size() == 2 && alu.uses[0] == result && alu.uses[1] == producer.uses[0] &&
+                std::get<machine::ImmediateOperand>(producer.operands[1]).value == 2) {
+                alu.opcode = Opcode::Add;
+                alu.uses[0] = alu.uses[1];
+                alu.operands[0] = alu.operands[1];
+                alu.operands.push_back(machine::ImmediateOperand{0, 0, machine::i64, false});
+                alu.operands.push_back(machine::ImmediateOperand{1, 0, machine::i64, false});
+                code.erase(code.begin() + static_cast<std::ptrdiff_t>(at - 1));
+                changed = true;
+                continue;
+            }
+
+            const auto kind = register_extension(decode_opcode(producer.opcode));
+            if (!kind) continue;
             const bool swap = add && alu.uses[0] == result && alu.operands.size() == 2;
             if (!swap && alu.uses[1] != result) continue;
             const auto first = alu.uses[swap ? 1 : 0];
@@ -567,7 +584,7 @@ bool fold_extended_registers(machine::Function& function) {
                 shift = std::get<machine::ImmediateOperand>(alu.operands[3]).value;
                 if (shift > 4) continue;
             }
-            const auto input = extension.uses.front();
+            const auto input = producer.uses.front();
             if (!compare) alu.opcode = add ? Opcode::AddExtended : Opcode::SubExtended;
             alu.uses = {first, input};
             alu.operands = {machine::RegisterOperand{first}, machine::RegisterOperand{input},
@@ -2239,7 +2256,7 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
                cluster_accesses(target);
     });
     passes.add(pass_infos[11], [&](machine::Function& target) {
-        return options.machine_combine && fold_extended_registers(target);
+        return options.machine_combine && fold_register_operands(target);
     });
     (void)passes.run(function, observer);
     return result_width;

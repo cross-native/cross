@@ -44,6 +44,12 @@ volatile u64 zero = 0u64;
     return (x << 2) - x;
 }
 
+[[noinline, link_name("scale_shared")]] global u64 scale_shared(in u64 x, in u64 *four) {
+    u64 three = x * 3u64;
+    *four = x << 2;
+    return three;
+}
+
 [[noinline, link_name("times_nine")]] global u32 times_nine(in u32 x) {
     return x * 9u32;
 }
@@ -79,6 +85,8 @@ volatile u64 zero = 0u64;
 }
 
 global u32 test_main() {
+    u64 four;
+    if (scale_shared(0x8000000000000005u64, &four) != 0x800000000000000fu64 || four != 20u64) return 33;
     if (times_three(0x8000000000000001u64) != 0x8000000000000003u64 ||
         times_nine(0x80000001u32) != 0x80000009u32 ||
         shift_minus_other(7u32, 11u32) != 17u32) return 32;

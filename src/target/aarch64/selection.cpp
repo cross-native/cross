@@ -2027,11 +2027,6 @@ private:
                           arithmetic_immediate((~*known + 1U) & low_mask(width)))) {
                 return std::nullopt;
             }
-            // A signed-digit expansion of 3*x is (x<<2)-x. AArch64
-            // can instead add x to its own shifted second operand.
-            if (item.binary == BinaryOperation::Subtract && binary_is(left, BinaryOperation::ShiftLeft) &&
-                value(left).operands[0] == right && constant_of(value(left).operands[1]) == 2 &&
-                foldable(left, item)) return left;
             for (const auto side : {right, left}) {
                 if (side == left && item.binary == BinaryOperation::Subtract) break;
                 if ((binary_is(side, BinaryOperation::Multiply) || constant_shift(side)) &&
@@ -4029,11 +4024,6 @@ private:
                 define(Opcode::Neg, to, {reg(right)});
                 return;
             }
-            if (!add && folded == left) {
-                const auto x = reg(right);
-                define(Opcode::Add, to, {x, x}, {0, 1});
-                return;
-            }
             if (folded) {
                 define_shifted(add ? Opcode::Add : Opcode::Sub, to, reg(other), *folded);
                 return;
@@ -4313,7 +4303,7 @@ private:
             if (f == ((t + 1U) & mask)) {
                 return conditional(Opcode::Cinc, invert(condition), {reg(truth)});
             }
-            const bool negate = ((t + f) & mask) == 0;
+            const bool negate = t != f && ((t + f) & mask) == 0;
             if (negate || (t ^ f) == mask) {
                 const auto cost = [&](mir::ValueId id, std::uint64_t literal) {
                     return uses_[id.value] > 1 ? 0U : subtarget_.integer_constant_materialization_cost(
