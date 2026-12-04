@@ -144,7 +144,7 @@ optimization "O2" {
     f.peel-limit = 72;
     f.peel-times = 16;
     f.thread-jumps-limit = 6;
-    f.vector-interleave = 2;
+    f.vector-interleave = 4;
     f.inline-limit = 36;
     f.inline-growth-outside-loops = 8;
     f.inline-callee-growth = 14;
@@ -202,6 +202,7 @@ optimization "Os" {
     inherits = "O2";
     f.optimize-for = "size";
     f.unroll-factor = 2;
+    f.vector-interleave = 2;
     f.thread-jumps-limit = 0;
     f.size-loop-growth = 2;
     f.if-conversion-limit = 2;
