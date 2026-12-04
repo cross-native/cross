@@ -9822,6 +9822,18 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;opt.${division_level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    add_test(NAME cross_runtime_division_by_constant_mips_x32_pressure
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/division_by_constant.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/middle/division_by_constant_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-division-mips-x32-pressure
+            -DMIPS_CPUS=mips32r2 -DMIPS_ENDIANS=b -DMIPS_SINGLE_CASE=ON
+            -DQEMU_CPU=MIPS64R2-generic -DEXPECTED=P "-DCC_FLAGS=-O2;-g;-mabi=x32"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_runtime_division_by_constant_mips_x32_pressure PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.register_allocation;isa.mips32r2;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
     add_test(NAME cross_runtime_division_by_constant_llvm
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

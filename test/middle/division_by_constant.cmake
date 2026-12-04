@@ -116,3 +116,18 @@ compile(vr4300-O2 ${vr4300} -O2)
 expect(vr4300-O2 quotient_707 ".end" "\tddivu\t" FALSE)
 expect(vr4300-O2 quotient_707 ".end" "\tdmultu\t" TRUE)
 expect(vr4300-O2 quotient_810 ".end" "\tdmult\t" TRUE)
+
+# sample's fifth argument occupies t0 in x32. Its callers still need the
+# conditional colors of the staging palette inside the quotient loops.
+compile(x32-pressure -target mips-unknown-elf -march=mips32r2 -mabi=x32 -O2 -g)
+body(check_701 ".end")
+string(REGEX MATCHALL "\tlw\t" loads "${text}")
+string(REGEX MATCHALL "\tsw\t" stores "${text}")
+list(LENGTH loads load_count)
+list(LENGTH stores store_count)
+if(NOT text MATCHES "\tli\t[$]t0,0\n")
+    message(FATAL_ERROR "check_701 did not form the fifth argument in t0")
+endif()
+if(load_count GREATER 12 OR store_count GREATER 11)
+    message(FATAL_ERROR "x32 staging introduced spills in check_701 (${load_count} lw, ${store_count} sw)")
+endif()

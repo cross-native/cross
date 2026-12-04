@@ -2289,6 +2289,14 @@ static std::uint32_t interface_stack_alignment(const ManagedSignatureLayout& lay
 }
 
 constexpr std::array<std::string_view, 4> scratch_register_names{"t0", "t1", "t2", "t3"};
+using ScratchNames = decltype(scratch_register_names);
+
+static bool is_scalar_staging(const machine::Function& function, machine::PhysicalRegisterId reg) {
+    for (unsigned slot = 0; slot < scratch_register_names.size(); ++slot) {
+        if (staging_gpr(function, slot) == reg) return true;
+    }
+    return false;
+}
 
 std::optional<std::string_view> assigned_gpr(
     const machine::Function& function,
@@ -2333,10 +2341,10 @@ machine::Instruction interface_call(const mir::ManagedValue& value) {
     return call;
 }
 
-unsigned layout_scratch_mask(const ManagedSignatureLayout& layout) {
+unsigned layout_scratch_mask(const ManagedSignatureLayout& layout, const ScratchNames& names) {
     unsigned mask = 0;
-    for (unsigned i = 0; i < scratch_register_names.size(); ++i) {
-        const auto name = scratch_register_names[i];
+    for (unsigned i = 0; i < names.size(); ++i) {
+        const auto name = names[i];
         if (interface_uses_gpr(layout, name))
             mask |= 1U << i;
     }
@@ -2344,43 +2352,45 @@ unsigned layout_scratch_mask(const ManagedSignatureLayout& layout) {
 }
 
 unsigned own_scratch_mask(const hir::Module& module, const hir::Function& entity,
-                          const Subtarget& subtarget, const CompilerOptions& options) {
+                          const Subtarget& subtarget, const CompilerOptions& options,
+                          const ScratchNames& names = scratch_register_names) {
     const auto* abi = managed_abi_model(module, entity, subtarget, options);
     const auto layout = abi ? classify_managed_interface(module, entity, subtarget, *abi)
                             : std::nullopt;
     if (!layout) return 15U;
-    auto mask = layout_scratch_mask(*layout);
+    auto mask = layout_scratch_mask(*layout, names);
     // Unnamed incoming arguments have no fixed types. Their register-save
     // and home banks can carry any remaining argument channel.
     if (entity.variadic) for (const auto& bank : abi->banks) {
         if (!variadic_saves_bank(*abi, bank)) continue;
-        for (unsigned i = 0; i < 4; ++i) {
+        for (unsigned i = 0; i < names.size(); ++i) {
             if (std::find(bank.arguments.begin(), bank.arguments.end(),
-                          scratch_register_names[i]) != bank.arguments.end()) mask |= 1U << i;
+                          names[i]) != bank.arguments.end()) mask |= 1U << i;
         }
     }
     for (const auto& name : entity.dynamic_outputs) {
-        for (unsigned i = 0; i < 4; ++i) if (name == scratch_register_names[i]) mask |= 1U << i;
+        for (unsigned i = 0; i < names.size(); ++i) if (name == names[i]) mask |= 1U << i;
     }
     return mask;
 }
 
 unsigned call_scratch_mask(const hir::Module& module, const Subtarget& subtarget,
-                           const CompilerOptions& options, const machine::Instruction& call) {
+                           const CompilerOptions& options, const machine::Instruction& call,
+                           const ScratchNames& names = scratch_register_names) {
     const auto site = classify_call_site(module, subtarget, options, call);
     if (!site) return 15U;
-    auto mask = layout_scratch_mask(site->second);
+    auto mask = layout_scratch_mask(site->second, names);
     if (call.direct_callee) {
         // A sibling call's stack arguments may need an address above the
         // frame's signed displacement range.
         if ((options.optimize_sibling_calls || call.must_tail) &&
             std::any_of(site->second.call.arguments.begin(), site->second.call.arguments.end(),
                         [](const ArgumentAssignment& argument) { return argument.stack_size != 0; })) {
-            mask |= 1U; // t0
+            mask |= 1U; // first staging role
         }
         const auto& entity = module.function(*call.direct_callee);
         for (const auto& name : entity.dynamic_outputs) {
-            for (unsigned i = 0; i < 4; ++i) if (name == scratch_register_names[i]) mask |= 1U << i;
+            for (unsigned i = 0; i < names.size(); ++i) if (name == names[i]) mask |= 1U << i;
         }
     }
     return mask;
@@ -7966,9 +7976,8 @@ private:
                             return instruction.kind == machine::InstructionKind::Call;
                         });
                 });
-        // Native-width scalar instructions leave these registers
-        // available for operands. They are preferred because they
-        // require no prologue save under o32/EABI.
+        // Prefer ordinary colors. Add a staging register later, with the
+        // restrictions on its role's live ranges.
         for (const auto id : {2U, 3U, 4U, 5U, 6U, 7U,
                               14U, 15U, 24U, 25U}) {
             if (id != 25 || !calls_through_t9) integer_colors.push_back({id});
@@ -7991,19 +8000,27 @@ private:
         if (function.expansion_registers) {
             for (unsigned id = 8; id <= 11; ++id) integer_colors.push_back({id});
         }
-        if (scratch_colors_) for (unsigned i : {2U, 3U}) {
-            if ((scratch_channels_ & (1U << i)) != 0) integer_colors.push_back({8U + i});
+        if (function.expansion_registers) {
+            std::erase_if(integer_colors, [&](auto color) {
+                return std::ranges::find(*function.expansion_registers, color) !=
+                    function.expansion_registers->end();
+            });
         }
-        if (low_scratch_colors_) for (unsigned i : {0U, 1U}) {
-            if ((scratch_channels_ & (1U << i)) != 0) integer_colors.push_back({8U + i});
-        }
+        const auto add_scratch = [&](unsigned slot) {
+            if ((scratch_channels_ & (1U << slot)) != 0)
+                integer_colors.push_back(staging_gpr(function, slot));
+        };
+        if (scratch_colors_) for (unsigned slot : {2U, 3U}) add_scratch(slot);
+        if (low_scratch_colors_) for (unsigned slot : {0U, 1U}) add_scratch(slot);
         // A planned function takes the s-registers it changes freely before
         // those it keeps for its callers.
         const auto& entity = hir_.function(function.source);
         for (const bool kept : {false, true}) {
             for (std::uint32_t id = 16; id <= 23; ++id) {
-                if (function.frame.cfa_anchor_register &&
-                    function.frame.cfa_anchor_register->value == id) {
+                if (function.frame.cfa_anchor_register == machine::PhysicalRegisterId{id} ||
+                    (function.expansion_registers &&
+                     std::ranges::find(*function.expansion_registers, machine::PhysicalRegisterId{id}) !=
+                         function.expansion_registers->end())) {
                     continue;
                 }
                 const bool keeps =
@@ -8016,12 +8033,6 @@ private:
         if (!entity.dynamic_registers) {
             std::stable_partition(integer_colors.begin(), integer_colors.end(), [&](auto color) {
                 return abi_clobbers(abi, gpr_name(color), pic_ != PicModel::None);
-            });
-        }
-        if (function.expansion_registers) {
-            std::erase_if(integer_colors, [&](auto color) {
-                return std::ranges::find(*function.expansion_registers, color) !=
-                    function.expansion_registers->end();
             });
         }
         std::erase_if(integer_colors, [&](machine::PhysicalRegisterId color) {
@@ -8251,12 +8262,15 @@ private:
     }
 
     unsigned scratch_boundary_mask(const machine::Function& function) const {
-        auto mask = own_scratch_mask(hir_, hir_.function(function.source), subtarget_, options_);
-        for (unsigned i = 0; hard_units_.any() && i < scratch_register_names.size(); ++i)
-            if (hard_units_.test(8 + i)) mask |= 1U << i;
+        auto names = scratch_register_names;
+        for (unsigned i = 0; i < names.size(); ++i)
+            names[i] = gpr_name(staging_gpr(function, i));
+        auto mask = own_scratch_mask(hir_, hir_.function(function.source), subtarget_, options_, names);
+        for (unsigned i = 0; hard_units_.any() && i < names.size(); ++i)
+            if (hard_units_.test(staging_gpr(function, i).value)) mask |= 1U << i;
         for (const auto& block : function.blocks) for (const auto& value : block.instructions) {
             if (value.kind == machine::InstructionKind::Call) {
-                mask |= call_scratch_mask(hir_, subtarget_, options_, value);
+                mask |= call_scratch_mask(hir_, subtarget_, options_, value, names);
             }
         }
         return mask;
@@ -8265,7 +8279,7 @@ private:
     // Only classified transport reserves scratch colors at a boundary.
     bool scratch_colors_eligible(const machine::Function& function) const {
         scratch_channels_ = 0;
-        if (!options_.register_allocation || naked_ || function.expansion_registers) return false;
+        if (!options_.register_allocation || naked_) return false;
         scratch_channels_ = ~scratch_boundary_mask(function) & 15U;
         return scratch_channels_ != 0;
     }
@@ -8472,13 +8486,14 @@ private:
         return result;
     }
 
-    bool add_scratch_clobbers(machine::Instruction& instruction, unsigned mask) const {
+    bool add_scratch_clobbers(const machine::Function& function,
+                              machine::Instruction& instruction, unsigned mask) const {
         const auto mode = subtarget_.has_feature(Feature::Mips3) ? machine::i64 : machine::i32;
         bool changed = false;
         for (unsigned i = 0; i < scratch_register_names.size(); ++i) {
             if ((scratch_channels_ & mask & (1U << i)) == 0) continue;
             const auto scratch = machine::Register::physical_register(
-                *gpr_id(scratch_register_names[i]), mode);
+                staging_gpr(function, i), mode);
             if (std::find(instruction.clobbers.begin(), instruction.clobbers.end(),
                           scratch) == instruction.clobbers.end()) {
                 instruction.clobbers.push_back(scratch);
@@ -8503,7 +8518,7 @@ private:
             const bool clobbers = low
                 ? !keeps_low_scratches(function, instruction)
                 : uses_scratch_colors(instruction);
-            if (clobbers) add_scratch_clobbers(instruction, low ? 3U : 12U);
+            if (clobbers) add_scratch_clobbers(function, instruction, low ? 3U : 12U);
         }
     }
 
@@ -9064,8 +9079,10 @@ private:
         }
         // Argument setup and result capture use the scratches independently
         // of the callee's own clobbers, including in exact private summaries.
-        for (unsigned scratch = 8U; scratch < 12U; ++scratch) {
-            if (scratch < 10U ? !low_scratch_colors_ : !scratch_colors_) continue;
+        for (unsigned slot = 0; slot < scratch_register_names.size(); ++slot) {
+            if (slot < 2U ? !low_scratch_colors_ : !scratch_colors_) continue;
+            if ((scratch_channels_ & (1U << slot)) == 0) continue;
+            const auto scratch = staging_gpr(function, slot).value;
             for (const auto& call : problem.calls) {
                 const auto& instruction = function.blocks[call.block].instructions[call.instruction];
                 for (const auto* registers : {&instruction.uses, &instruction.defs}) {
@@ -9561,15 +9578,14 @@ private:
     native::RegisterFile spill_register_file(const machine::Function& function,
                                              bool scratch_temporaries, bool local_splits = false) const {
         auto file = register_file(function);
-        // t0-t3 are physical registers 8-11.
-        const auto emitter_scratch = [](std::uint32_t unit) {
-            return (unit >= 8 && unit <= 11) ||
+        const auto emitter_scratch = [&](std::uint32_t unit) {
+            return is_scalar_staging(function, {unit}) ||
                 (unit >= fpr_physical_base && unit < fpr_physical_base + 6);
         };
         auto& integer_order = file.classes[0].order;
         for (unsigned i = 0; i < 4; ++i) {
             const native::RegisterCandidate color{
-                static_cast<std::uint16_t>(8U + i)};
+                static_cast<std::uint16_t>(staging_gpr(function, i).value)};
             if ((scratch_temporaries || local_splits) && (scratch_channels_ & (1U << i)) != 0 &&
                 std::find(integer_order.begin(), integer_order.end(), color) ==
                     integer_order.end()) {
@@ -11952,8 +11968,8 @@ private:
             // Those reads need the scratches, which their trial colors.
             const bool colored_scratch = scratch_colors_ && std::any_of(
                 function.virtual_register_assignments.begin(),
-                function.virtual_register_assignments.end(), [](const auto& color) {
-                    return color && color->value >= 8U && color->value <= 11U;
+                function.virtual_register_assignments.end(), [&](const auto& color) {
+                    return color && is_scalar_staging(function, *color);
                 });
             for (std::uint32_t id = 0; id < count && !colored_scratch; ++id) {
                 if (!formation[id] || !problem.values[id].active) continue;
