@@ -1,0 +1,45 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+cmake_minimum_required(VERSION 3.20)
+
+function(compile target suffix extra)
+    execute_process(COMMAND "${CC}" -target "${target}" "-${LEVEL}"
+        -fno-eval-calls ${extra} -S "${SOURCE}" -o "${OUTPUT}-${suffix}.s"
+        RESULT_VARIABLE status ERROR_VARIABLE error)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "${target} ${LEVEL} failed\n${error}")
+    endif()
+    file(READ "${OUTPUT}-${suffix}.s" assembly)
+    set(${suffix} "${assembly}" PARENT_SCOPE)
+endfunction()
+
+function(check_body assembly symbol wanted unwanted)
+    string(FIND "${assembly}" "${symbol}:" start)
+    if(start EQUAL -1)
+        message(FATAL_ERROR "${symbol} is missing")
+    endif()
+    string(SUBSTRING "${assembly}" "${start}" -1 tail)
+    string(FIND "${tail}" ".size ${symbol}," length)
+    string(SUBSTRING "${tail}" 0 "${length}" body)
+    if(NOT body MATCHES "${wanted}" OR (unwanted AND body MATCHES "${unwanted}"))
+        message(FATAL_ERROR "${symbol} did not select ${wanted}\n${body}")
+    endif()
+endfunction()
+
+if(ARCH STREQUAL aarch64)
+    compile(aarch64-none-elf selected "")
+    compile(aarch64-none-elf branches -fno-if-conversion)
+    compile(aarch64-none-elf tiny -mcmodel=tiny)
+    check_body("${selected}" choose_smaller "[\t ]csel[\t ]" "[\t ]b\\.")
+    check_body("${branches}" choose_smaller "[\t ]b\\." "[\t ]csel[\t ]")
+    check_body("${selected}" scale_precisely "ldr[\t ]+d[0-9]+,[^\n]*literal" "movk")
+    check_body("${tiny}" scale_precisely "ldr[\t ]+d[0-9]+,[\t ]*\\.L[^\n]*literal" "adrp|movk")
+else()
+    compile(x86_64-unknown-linux-gnu selected "")
+    compile(x86_64-unknown-linux-gnu branches -fno-if-conversion)
+    check_body("${selected}" wrap_down "sub[lq][^\n]*\n[^\n]*cmov(ae|b)l" "[\t ]j[a-z]+[\t ]")
+    check_body("${branches}" wrap_down "[\t ]j[a-z]+[\t ]" "[\t ]cmov")
+    check_body("${selected}" conditional_store "[\t ]testq[\t ]" "cmpq")
+    check_body("${selected}" read_raw_word "[\t ](xorl|movl)[\t ][^\n]*\\(" "movss|movd")
+endif()

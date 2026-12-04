@@ -2172,7 +2172,10 @@ public:
             }
             if (has_property(op, OpcodeProperty::Immediate)) {
                 const auto& bound = std::get<machine::ImmediateOperand>(value_.operands.back());
-                if (bound.value == 0 && bound.high == 0 && (base == Op::CmpSlt || base == Op::CmpSge)) {
+                // The predicates read the same flags from either form.
+                // A register test omits the encoded zero.
+                if (bound.value == 0 && bound.high == 0 &&
+                    (optimizing_for_size(options_) || base == Op::CmpSlt || base == Op::CmpSge)) {
                     form(test(bits), {r(left_reg), r(left_reg)}).defs = {flags()};
                 } else {
                     form(cmp, {imm(bound.value, bits == 64), r(left_reg)}).defs = {flags()};
@@ -15737,21 +15740,36 @@ private:
                 }
             }
         }
+        const bool load_float_bits = optimizing_for_size(options_) && options_.fold_memory_operands;
         for (auto& block : current_.blocks) {
             for (auto& extension : block.instructions) {
-                if ((extension.opcode != Opcode::Zext && extension.opcode != Opcode::Sext) ||
+                const bool reinterpret = load_float_bits && extension.opcode == Opcode::Reinterpret;
+                if ((!reinterpret && extension.opcode != Opcode::Zext && extension.opcode != Opcode::Sext) ||
                     extension.uses.size() != 1 || extension.defs.size() != 1 ||
                     extension.patch || extension.defs[0].mode.bits > 64) continue;
                 const auto source = extension.uses[0];
-                // MOVSLQ and MOVL extend a dword to a qword.
-                const bool dword = source.mode.bits == 32 &&
-                    extension.defs[0].mode.bits == 64;
-                if (source.kind != machine::RegisterKind::Virtual || uses[source.id] != 1 ||
-                    (source.mode.bits != 8 && source.mode.bits != 16 && !dword)) continue;
+                if (source.kind != machine::RegisterKind::Virtual || uses[source.id] != 1) continue;
                 const auto found = definitions.find(source.id);
                 if (found == definitions.end()) continue;
                 auto& load = *found->second;
                 if (load.patch) continue;
+                if (reinterpret) {
+                    const auto result = extension.defs.front();
+                    if ((source.mode.bits != 32 && source.mode.bits != 64) ||
+                        result.mode != source.mode || result.kind != machine::RegisterKind::Virtual ||
+                        current_.virtual_register_classes[result.id] != machine::VirtualRegisterClass::Integer ||
+                        (load.opcode != Opcode::FpointerLoad && load.opcode != Opcode::FindexedLoad)) continue;
+                    // Read the same bytes at the original load, directly in
+                    // the result's register bank.
+                    load.opcode = load.opcode == Opcode::FpointerLoad ? Opcode::PointerLoad : Opcode::IndexedLoad;
+                    load.defs = extension.defs;
+                    merged.insert(&extension);
+                    continue;
+                }
+                // MOVSLQ and MOVL extend a dword to a qword.
+                const bool dword = source.mode.bits == 32 &&
+                    extension.defs[0].mode.bits == 64;
+                if (source.mode.bits != 8 && source.mode.bits != 16 && !dword) continue;
                 const bool indexed = load.opcode == Opcode::IndexedLoad;
                 const bool pointer = load.opcode == Opcode::PointerLoad;
                 if (!indexed && !pointer && load.opcode != Opcode::Load &&

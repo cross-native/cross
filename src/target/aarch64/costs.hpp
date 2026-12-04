@@ -76,6 +76,17 @@ inline std::vector<InstructionCostId> select_instructions(const Subtarget& subta
     return {Instruction::Csel};
 }
 
+inline std::optional<int> select_size_delta(const Subtarget& subtarget,
+                                            const CompilerOptions&,
+                                            const SelectSizeQuery& query) {
+    if (select_instructions(subtarget, query.value).empty()) return std::nullopt;
+    // One A64 word each for the select, the removed conditional branch,
+    // and any additional transfer. A zero test can be part of the branch
+    // instruction but needs its own word before a select.
+    constexpr int word_bytes = 4;
+    return word_bytes * (int(query.tests_zero) - int(query.has_second_transfer));
+}
+
 inline unsigned integer_register_bits(const Subtarget&) { return 64; }
 
 // Register-offset loads/stores absorb an unscaled index or a shift by the

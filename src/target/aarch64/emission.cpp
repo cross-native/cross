@@ -1448,7 +1448,7 @@ private:
         }
     }
 
-    // The label of a vector literal of `bytes` (8 or 16) with `words`, the
+    // The label of a literal of `bytes` (4, 8, or 16) with `words`, the
     // low and high 64 bits, in the function's literal pool.
     std::string literal(const machine::Operand& operand) {
         const auto& value = std::get<machine::LiteralPoolOperand>(operand).value;
@@ -1471,13 +1471,13 @@ private:
         const auto& entity = hir_.function(function.source);
         native::LiteralPoolSections sections(out_, format_, options_, diagnostics_, function, entity,
                                              !entity.section && own_section(entity));
-        for (const unsigned bytes : {16U, 8U}) {
+        for (const unsigned bytes : {16U, 8U, 4U}) {
             for (std::size_t index = 0; index < literals_.size(); ++index) {
                 const auto& entry = literals_[index];
                 if (entry.bytes != bytes) continue;
                 if (!sections.select(bytes, bytes)) return;
-                out_ << ".p2align " << (bytes == 16 ? 4 : 3) << "\n.Lcross.a64." << stem_ << ".literal." << index
-                     << ":\n\t.xword " << hex(entry.words[0]) << '\n';
+                out_ << ".p2align " << std::countr_zero(bytes) << "\n.Lcross.a64." << stem_ << ".literal." << index
+                     << (bytes == 4 ? ":\n\t.word " : ":\n\t.xword ") << hex(entry.words[0]) << '\n';
                 if (bytes == 16) out_ << "\t.xword " << hex(entry.words[1]) << '\n';
             }
         }
@@ -1534,13 +1534,12 @@ private:
     std::string stem_;
     std::ostringstream out_;
     std::unordered_map<std::uint64_t, std::size_t> vla_starts_;
-    // The function's vector literals, by their index in its pool.
     std::map<std::uint32_t, const Instruction*> patch_cells_;
     struct Literal {
         std::array<std::uint64_t, 2> words{};
         unsigned bytes{};
     };
-    std::vector<Literal> literals_;
+    std::vector<Literal> literals_; // Indexed by the label's suffix.
 };
 
 } // namespace

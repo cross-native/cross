@@ -4442,9 +4442,8 @@ private:
                (source.integer & low_mask(bits_of(id) - 1U)) == 0;
     }
 
-    // Puts the floating constant with `bits_value` in `to`: fmov of an 8-bit
-    // immediate or, for +0.0, of the zero register; otherwise fmov of its
-    // bits from a general register.
+    // Immediate FMOV, a load including its literal's storage when cheaper
+    // for size, or FMOV from materialized bits in a general register.
     void floating_constant(Register to, std::uint64_t bits_value) {
         const auto bits = to.mode.bits;
         bits_value &= low_mask(bits);
@@ -4453,6 +4452,14 @@ private:
                        : std::bit_cast<double>(bits_value);
         if (bits_value == 0 || encoders::fp8(number)) {
             define(Opcode::FmovImmediate, to, {}, {bits_value});
+            return;
+        }
+        const bool size = options_.optimize_for == OptimizationGoal::Size ||
+                          options_.optimize_for == OptimizationGoal::MinimumSize;
+        const auto load_words = options_.code_model == CodeModel::Tiny ? 1U : 2U;
+        if (size && (bits == 32 || bits == 64) && options_.code_model != CodeModel::Large &&
+            constant_instructions(bits_value, bits) + 1U > load_words + bits / 32U) {
+            pool_constant(Opcode::ScalarPoolConstant, to, bits_value, 0, bits / 8U);
             return;
         }
         define(Opcode::FmovFromGeneral, to, {constant(bits, bits_value)});
@@ -5985,9 +5992,14 @@ private:
             const auto bit = lane * shape.element_bits;
             words[bit / 64U] |= (lanes[lane] & low_mask(shape.element_bits)) << (bit % 64U);
         }
-        auto instruction = target(Opcode::VectorConstant);
-        instruction.operands = {immediate_operand(words[0]), immediate_operand(words[1]),
-                                immediate_operand(shape.bytes())};
+        pool_constant(Opcode::VectorConstant, to, words[0], words[1], shape.bytes());
+    }
+
+    void pool_constant(Opcode opcode, Register to, std::uint64_t low,
+                       std::uint64_t high, unsigned width) {
+        auto instruction = target(opcode);
+        instruction.operands = {immediate_operand(low), immediate_operand(high),
+                                immediate_operand(width)};
         instruction.defs = {to, new_register(64)};
         instruction.may_load = true;
         emit(std::move(instruction));

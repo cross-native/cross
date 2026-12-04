@@ -789,6 +789,14 @@ struct SelectCostQuery {
     bool constant_operands{};
 };
 
+// Cost of replacing the transfers of a single-result scalar diamond.
+struct SelectSizeQuery {
+    SelectCostQuery value;
+    bool tests_zero{};
+    bool has_second_transfer{};
+    bool selects_decrement_on_zero_test{};
+};
+
 // Contiguous loads or stores of `bytes` bytes each, scalar or vector,
 // starting at an address aligned to `alignment` bytes.
 struct MemoryAccessCostQuery {
@@ -929,6 +937,8 @@ struct TargetCostModel {
     std::optional<InstructionCostId> multiply_subtract{};
     unsigned (*scalar_conversion_instructions)(const Subtarget&, mir::CastOperation,
                                                 unsigned source_bits, unsigned target_bits){};
+    std::optional<int> (*select_size_delta)(
+        const Subtarget&, const CompilerOptions&, const SelectSizeQuery&){};
 };
 
 // Direct typed instruction-memory addressing. These are encoding constraints,

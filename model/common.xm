@@ -204,14 +204,14 @@ optimization "Os" {
     f.unroll-factor = 2;
     f.thread-jumps-limit = 0;
     f.size-loop-growth = 2;
-    f.if-conversion-limit = 5;
+    f.if-conversion-limit = 2;
     f.inline-limit = 10;
     f.inline-growth-outside-loops = 10;
     f.inline-hot-limit = 0;
     f.tree-pre = false;
     f.unroll-loops = false;
     f.peel-loops = false;
-    f.if-conversion = false;
+    f.if-conversion = true;
     f.align-loops = false;
     f.reorder-blocks-and-partition = false;
 }
@@ -220,7 +220,6 @@ optimization "Oz" {
     inherits = "Os";
     f.optimize-for = "minimum-size";
     f.size-loop-growth = 0;
-    f.if-conversion-limit = 3;
     f.inline-limit = 4;
 }
 

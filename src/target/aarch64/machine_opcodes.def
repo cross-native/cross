@@ -360,6 +360,7 @@ X(VectorMinMaxPair, "aarch64.vector.min.max.pair")
 // bits and its bytes' arrangement (8b or 16b), and a general register for
 // the pool's page (adrp and ldr).
 X(VectorConstant, "aarch64.vector.constant")
+X(ScalarPoolConstant, "aarch64.scalar.pool.constant")
 
 // Final words and zero-width records.
 X(Mov, "aarch64.mov")

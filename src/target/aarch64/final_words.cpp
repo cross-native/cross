@@ -628,11 +628,16 @@ private:
             instruction.operands = {reg(first), reg(second), imm(arrangement)};
             return;
         }
-        case Opcode::VectorConstant: {
-            const auto bytes = imm(instruction, 2) != 0 ? 16U : 8U;
+        case Opcode::VectorConstant:
+        case Opcode::ScalarPoolConstant: {
+            const auto bytes = opcode == Opcode::VectorConstant
+                ? (imm(instruction, 2) != 0 ? 16U : 8U)
+                : static_cast<unsigned>(imm(instruction, 2));
             const auto bits = machine::ImmediateOperand{imm(instruction, 0),
                 bytes == 16 ? imm(instruction, 1) : 0, {static_cast<std::uint16_t>(8 * bytes)}, false};
-            const auto literal = machine::LiteralPoolOperand{bits, {}, 0, machine::LiteralPoolKind::Vector};
+            const auto kind = opcode == Opcode::VectorConstant
+                ? machine::LiteralPoolKind::Vector : machine::LiteralPoolKind::Floating;
+            const auto literal = machine::LiteralPoolOperand{bits, {}, 0, kind};
             const auto page = instruction.defs[1];
             debug_anchor();
             if (model_ == CodeModel::Tiny) {

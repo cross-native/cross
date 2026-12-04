@@ -19612,6 +19612,37 @@ if(BUILD_TESTING)
         -P "${CMAKE_SOURCE_DIR}/test/middle/required_constants_errors.cmake")
     set_tests_properties(cross_required_constants_errors PROPERTIES
         LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;middle;feature.evaluation")
+    foreach(level Os Oz)
+        set(source "${CMAKE_SOURCE_DIR}/test/backend/machine/size_selection.x")
+        set(prefix "${CMAKE_CURRENT_BINARY_DIR}/size-selection-${level}")
+        foreach(arch aarch64 x86_64)
+            add_test(NAME cross_size_selection_${arch}_${level}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${source}
+                    -DOUTPUT=${prefix}-${arch} -DARCH=${arch} -DLEVEL=${level}
+                    -P "${CMAKE_SOURCE_DIR}/test/backend/machine/size_selection.cmake")
+            set_tests_properties(cross_size_selection_${arch}_${level} PROPERTIES
+                LABELS "check.compile;arch.${arch};backend.native;feature.optimization;feature.floating;opt.${level}")
+        endforeach()
+        add_test(NAME cross_size_selection_runtime_x86_64_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${source} -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${prefix}-runtime-x86 -DENTRY=test_entry -DEXPECTED=0
+                "-DCC_FLAGS=-${level};-fno-eval-calls;-target;x86_64-unknown-linux-gnu"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_size_selection_runtime_x86_64_${level} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;feature.optimization;feature.floating;opt.${level}")
+        add_test(NAME cross_size_selection_runtime_aarch64_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${source} -DOUTPUT=${prefix}-runtime-aarch64
+                -DOPT_LEVEL=-${level} -DFLAGS=-fno-eval-calls
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_size_selection_runtime_aarch64_${level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.optimization;feature.floating;opt.${level}"
+            SKIP_REGULAR_EXPRESSION "skipping:")
+    endforeach()
     foreach(fixture narrow_units narrow_units_unaligned)
         foreach(mode O0 O2 O3 Os no-vector)
             set(flags -${mode} -fno-eval-calls)

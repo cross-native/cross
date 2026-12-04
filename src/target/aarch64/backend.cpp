@@ -1051,7 +1051,8 @@ private:
                       opcode == Opcode::MovImmediate || opcode == Opcode::StackAddress ||
                       opcode == Opcode::ReadStackPointer || opcode == Opcode::StackSave ||
                       opcode == Opcode::StackRestore || opcode == Opcode::StackAllocate ||
-                      opcode == Opcode::VectorConstant || opcode == Opcode::VectorSelect))) {
+                      opcode == Opcode::VectorConstant || opcode == Opcode::ScalarPoolConstant ||
+                      opcode == Opcode::VectorSelect))) {
                     diagnostics.error(instruction.location,
                                       "AArch64 Machine IR contains an unselected opcode '" +
                                           std::string(opcode_name(instruction.opcode)) + "'");

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "common/options.hpp"
 #include "target/subtarget.hpp"
 #include "target/x86_64/features.hpp"
 #include "target/x86_64/instructions.hpp"
@@ -10,6 +11,21 @@
 #include <vector>
 
 namespace cross::x86_64 {
+
+inline std::optional<int> select_size_delta(const Subtarget& subtarget,
+                                            const CompilerOptions& options,
+                                            const SelectSizeQuery& query) {
+    const auto bits = query.value.bits;
+    if (query.value.floating || (bits != 32 && bits != 64) ||
+        !query.selects_decrement_on_zero_test || !query.has_second_transfer ||
+        !options.machine_combine || !options.compare_select_fusion)
+        return std::nullopt;
+    if (!subtarget.has_instruction(bits == 32 ? Instruction::Cmovnel : Instruction::Cmovneq))
+        return std::nullopt;
+    // The borrow select uses at most four bytes and changes DEC to SUB
+    // (one extra byte). It removes the zero test and two short transfers.
+    return 4 + 1 - 2 - 2 - 2;
+}
 
 // The instructions x86-64 selects with: CMOVNE for an integer; for an f32 or
 // f64 a mask blend, VBLENDVPS/PD with AVX or BLENDVPS/PD with SSE4.1 where

@@ -18619,6 +18619,7 @@ bool if_convert_one_diamond(ManagedFunction& function,
                             const hir::Module& hir_module,
                             const Subtarget& subtarget,
                             std::size_t owner_index, bool hoisted_constants,
+                            bool price_size,
                             std::optional<DominatorTree>& dominance,
                             const CompilerOptions& options,
                             std::unordered_map<std::uint32_t, EffectId>& forwarded) {
@@ -18721,6 +18722,7 @@ bool if_convert_one_diamond(ManagedFunction& function,
                std::all_of(arm.values.begin(), arm.values.end(), [&](ValueId id) {
                    const auto& value = function.values[id.value];
                    if (value.kind != ValueKind::PointerLoad && value.kind != ValueKind::GlobalLoad) return true;
+                   if (price_size) return false;
                    if (!dominance) dominance.emplace(function);
                    return dereferenceable_load(value, function, hir_module, subtarget.target(), *dominance, owner.id);
                });
@@ -18843,7 +18845,37 @@ bool if_convert_one_diamond(ManagedFunction& function,
         result.binary = step.operation;
         result.operands = {step.base, amount};
     };
+    const auto& condition_value = function.values[condition.value];
+    const auto tested_against_zero = [&](bool equality_only) -> std::optional<ValueId> {
+        if (condition_value.kind == ValueKind::Unary &&
+            condition_value.unary == UnaryOperation::IsZero) {
+            return condition_value.operands.front();
+        }
+        if (condition_value.kind != ValueKind::Binary ||
+            !comparison(condition_value.binary) ||
+            (equality_only && condition_value.binary != BinaryOperation::Equal &&
+             condition_value.binary != BinaryOperation::NotEqual)) return std::nullopt;
+        for (unsigned side : {0U, 1U}) {
+            const auto literal = condition_value.operands[side];
+            if (constant_integer(function.values[literal.value], {}))
+                return condition_value.operands[1U - side];
+        }
+        return std::nullopt;
+    };
+    const auto selects_decrement = [&](ValueId arm, hir::TypeId type) {
+        const auto tested = tested_against_zero(true);
+        if (!tested) return false;
+        const auto& step = function.values[arm.value];
+        if (step.type != type || function.values[tested->value].type != type ||
+            step.kind != ValueKind::Binary || step.operands.front() != *tested)
+            return false;
+        const auto& amount = function.values[step.operands[1].value];
+        return (step.binary == BinaryOperation::Subtract && constant_integer(amount, 1)) ||
+               (step.binary == BinaryOperation::Add &&
+                constant_integer(amount, mask_to(bit_not(UInt128{}), type_bits(hir_module, type))));
+    };
     bool selects_branch = false;
+    std::optional<std::pair<ValueId, ValueId>> size_selection;
     const auto select_cost =
         [&](hir::TypeId type, ValueId first, ValueId second) -> std::optional<unsigned> {
         const bool floating = floating_type(hir_module, type);
@@ -18851,6 +18883,21 @@ bool if_convert_one_diamond(ManagedFunction& function,
         if (bits == 0 || bits > 64 ||
             (!floating && !if_conversion_scalar_type(hir_module, type))) {
             return std::nullopt;
+        }
+        if (price_size) {
+            if (first == second) return 0U;
+            const auto selected = std::pair{first, second};
+            if (size_selection && *size_selection != selected) return std::nullopt;
+            const SelectSizeQuery query{
+                {bits, floating}, tested_against_zero(false).has_value(),
+                arms.size() == 2,
+                selects_decrement(first, type) || selects_decrement(second, type),
+            };
+            const auto delta = subtarget.target().cost_model.select_size_delta(
+                subtarget, options, query);
+            if (!delta || *delta > 0) return std::nullopt;
+            size_selection = selected;
+            return cost_scale;
         }
         // The arm already pays for the arithmetic. Charge one word
         // for the predicate as a value, even without a conditional move.
@@ -18914,8 +18961,8 @@ bool if_convert_one_diamond(ManagedFunction& function,
         // its misprediction with a select. Other diamonds retain the ordinary
         // profile-sensitive threshold because simultaneously live arm values
         // can cost more save/restore code than CMOV removes.
-        if ((!selects_branch ||
-             options.if_conversion_memory_limit_explicit) &&
+        if ((!price_size || options.if_conversion_memory_limit_explicit) &&
+            (!selects_branch || options.if_conversion_memory_limit_explicit) &&
             unpredictable_memory_condition(
                 function, hir_module, condition)) {
             limit = std::max(
@@ -19499,7 +19546,7 @@ bool if_convert_diamonds(
     ManagedFunction& function, const hir::Module& hir_module,
     const Subtarget& subtarget, const CompilerOptions& options,
     const std::unordered_set<std::uint32_t>* owners = nullptr,
-    bool hoisted_constants = false) {
+    bool hoisted_constants = false, bool price_size = false) {
     // Converting a diamond can expose another one at the same owner (its
     // absorbed merge ends in a branch) or at an earlier block (an enclosing
     // diamond whose arm was this one), so sweep until nothing changes.
@@ -19513,9 +19560,10 @@ bool if_convert_diamonds(
                 continue;
             }
             while (if_convert_one_diamond(function, hir_module, subtarget,
-                                          index, hoisted_constants, dominance, options, forwarded) ||
-                   combine_branch_conditions(function, hir_module, subtarget,
-                                             index, options, forwarded, true)) {
+                                          index, hoisted_constants, price_size,
+                                          dominance, options, forwarded) ||
+                   (!price_size && combine_branch_conditions(
+                       function, hir_module, subtarget, index, options, forwarded, true))) {
                 dominance.reset();
                 converted = changed = true;
             }
@@ -34160,25 +34208,37 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                     : PassResult::unchanged();
             });
     }
-    if (options.if_conversion) {
+    const auto* select_setting = find_resolved_option(options, "f.if-conversion");
+    const bool explicit_if_conversion = select_setting &&
+        (select_setting->origin == OptionOrigin::Profile ||
+         select_setting->origin == OptionOrigin::CommandLine);
+    const bool price_size_selects = size_goal && native &&
+        !explicit_if_conversion && subtarget.target().cost_model.select_size_delta;
+    const bool if_conversion = options.if_conversion &&
+        (!size_goal || price_size_selects || explicit_if_conversion);
+    if (if_conversion) {
         pipeline.add(
             PassId::IfConversion,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 const bool changed = if_convert_diamonds(
-                    function, hir_module, subtarget, options);
+                    function, hir_module, subtarget, options, nullptr,
+                    false, price_size_selects);
                 if (changed && options.tree_copy_prop) {
                     propagate_trivial_copies(function);
                 }
                 return changed ? PassResult::changed_cfg()
                                : PassResult::unchanged();
             });
-        pipeline.add(
-            PassId::SelectFactoring,
-            [](ManagedFunction& function, FunctionAnalysisManager&) {
-                factor_common_select_addends(function);
-                return PassResult::changed_values();
-            });
-    } else if (options.tree_reassoc) {
+        if (!price_size_selects) {
+            pipeline.add(
+                PassId::SelectFactoring,
+                [](ManagedFunction& function, FunctionAnalysisManager&) {
+                    factor_common_select_addends(function);
+                    return PassResult::changed_values();
+                });
+        }
+    }
+    if ((!if_conversion || price_size_selects) && options.tree_reassoc) {
         pipeline.add(
             PassId::RangeTestCombining,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
@@ -34334,7 +34394,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             return PassResult::changed_cfg();
         });
     }
-    if (options.tree_loop_vectorize && options.if_conversion) {
+    if (options.tree_loop_vectorize && if_conversion && !price_size_selects) {
         pipeline.add(
             PassId::IfConversion,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {

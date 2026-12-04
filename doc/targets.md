@@ -1285,7 +1285,10 @@ and `cc -c` assembles it with `as`. Code generation covers:
   registers where an ABI model of your own places them;
 - constants, with `movz`, `movn`, `movk`, or one `orr` of a logical
   immediate; floating constants with `fmov` of an 8-bit immediate, of the
-  zero register for +0.0, or of their bits from a general register;
+  zero register for +0.0, or of their bits from a general register. Size
+  presets use a read-only literal pool when the load and literal together
+  take fewer bytes than the register sequence. The tiny code model uses
+  a PC-relative load and the small code model uses a page address and load;
 - with the `simd` extension, fixed vectors of 8- to 64-bit
   integer, `f32`, or `f64` lanes in SIMD and floating-point registers: lane-wise arithmetic, logic (with `bic` and
   `orn` for a complement), shifts by constants and by lanes (`ushl` and
