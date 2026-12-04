@@ -155,6 +155,24 @@ global u32 *guarded_destination(in i32 key, in i32 limit, in i32 *source, in i32
     return table + (value & 7);
 }
 
+[[runtime_only, noinline]]
+global u32 join_paths(in u32 side, in u32 lane, in u32 input) {
+    u32 value;
+    if (side < lane) {
+        value = input + 3u32;
+    } else {
+        if (input < lane) {
+            branch_marker = 17u32;
+            value = input + lane;
+        } else {
+            branch_marker = 19u32;
+            value = lane - input;
+        }
+        value ^= branch_marker;
+    }
+    return (value + branch_marker) * 3u32;
+}
+
 global i32 test_entry() {
     u32 item = 5u32;
     u32 flag = 0u32;
@@ -202,6 +220,10 @@ global i32 test_entry() {
     if (guarded_destination(15, 50, &source, &result) != &join_lookup[5] || result != 45) return 35;
     if (guarded_destination(7, 50, &source, &result) != &join_lookup[5] || result != 93) return 36;
     if (guarded_destination(15, 10, &source, &result) != &join_lookup[5] || result != 93) return 37;
+    branch_marker = 11u32;
+    if (join_paths(1u32, 4u32, 2u32) != 48u32 || branch_marker != 11u32) return 38;
+    if (join_paths(6u32, 4u32, 2u32) != 120u32 || branch_marker != 17u32) return 39;
+    if (join_paths(6u32, 3u32, 3u32) != 114u32 || branch_marker != 19u32) return 40;
     return 0;
 }
 

@@ -2446,7 +2446,22 @@ bool schedule_block_layout(
         std::uint64_t weight{};
         bool conditional{};
         bool back{};
+        bool defer_join{};
         std::size_t order{};
+    };
+    // Only compete for a forward fallthrough that the other predecessor
+    // could actually use, within the same hot or cold part.
+    const auto join_rival = [&](std::uint32_t source, std::uint32_t target)
+        -> std::optional<std::uint32_t> {
+        const auto& preds = function.blocks[target].predecessors;
+        if (preds.size() != 2 || addressable(source) || addressable(target) ||
+            back_edge(source, target)) return std::nullopt;
+        const auto other = preds.front().value == source ? preds.back().value : preds.front().value;
+        if (other == source || !placeable[other] || !falls_through[other] ||
+            successors[other].size() != 1 || addressable(other) || back_edge(other, target) ||
+            function.blocks[other].cold != function.blocks[target].cold ||
+            function.blocks[source].cold != function.blocks[target].cold) return std::nullopt;
+        return other;
     };
     std::vector<Edge> edges;
     std::vector<std::optional<machine::BlockId>> preferred(count);
@@ -2484,8 +2499,37 @@ bool schedule_block_layout(
                                        apply_branch_probability(frequency[source], odds(source, arm))});
                 }
             }
+            bool defer_join = false;
+            if (weight && !preferred[source]) {
+                if (const auto rival = join_rival(source, target)) {
+                    const auto other = *rival;
+                    if (successors[source].size() == 2) {
+                        // Taking the direct edge can displace two
+                        // fallthroughs: into the arm and out of its tail.
+                        const auto arm = successors[source][1 - index];
+                        if (arm != source && placeable[arm] && !addressable(arm) &&
+                            function.blocks[arm].cold == function.blocks[source].cold &&
+                            function.blocks[arm].predecessors.size() == 1 &&
+                            dominance.dominates(arm, other) && !back_edge(source, arm)) {
+                            const auto enters = apply_branch_probability(frequency[source], odds(source, arm));
+                            if (enters && weight - std::min(weight, enters) < frequency[other])
+                                weight = std::min({weight, enters, frequency[other]});
+                        }
+                    } else {
+                        // On a tie, let a reconverged arm fall through to
+                        // the continuation instead of the single bypass.
+                        const auto& preds = function.blocks[source].predecessors;
+                        const auto& merged = function.blocks[other].predecessors;
+                        defer_join = preds.size() == 1 && merged.size() > 1 &&
+                            successors[preds.front().value].size() == 2 &&
+                            dominance.dominates(preds.front().value, other) &&
+                            frequency[other] == weight &&
+                            std::ranges::none_of(merged, [&](auto pred) { return back_edge(pred.value, other); });
+                    }
+                }
+            }
             edges.push_back({source, target, weight, successors[source].size() > 1,
-                             back_edge(source, target), position[source] * 4U + index});
+                             back_edge(source, target), defer_join, position[source] * 4U + index});
         }
     }
     std::stable_sort(edges.begin(), edges.end(),
@@ -2502,6 +2546,7 @@ bool schedule_block_layout(
                              return !left.conditional;
                          }
                          if (left.back != right.back) return !left.back;
+                         if (left.defer_join != right.defer_join) return !left.defer_join;
                          return left.order < right.order;
                      });
     std::vector<std::uint32_t> chain_of(count);

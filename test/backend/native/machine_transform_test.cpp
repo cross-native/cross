@@ -500,6 +500,39 @@ bool profiled_guard_layout_test() {
                   "the guarded arm should fall through to its join");
 }
 
+bool competing_join_layout_test() {
+    machine::Function function;
+    function.entry = {0};
+    function.layout = {{0}, {1}, {2}, {3}};
+    function.blocks.resize(4);
+    for (const auto id : function.layout) {
+        function.blocks[id.value].id = id;
+        function.blocks[id.value].reachable = true;
+    }
+    function.blocks[0].successors = {{3}, {1}};
+    function.blocks[1].predecessors = {{0}};
+    function.blocks[1].successors = {{2}};
+    function.blocks[2].predecessors = {{1}};
+    function.blocks[2].successors = {{3}};
+    function.blocks[3].predecessors = {{0}, {2}};
+    function.blocks[0].prediction = BranchPrediction{3, 1, 3 * branch_certain / 5};
+
+    const auto successor = [](machine::Function graph) {
+        (void)native::schedule_block_layout(graph);
+        return graph.layout[1];
+    };
+    bool ok = expect(successor(function) == machine::BlockId{1},
+                     "the two fallthroughs through the arm outweigh the direct edge");
+    function.blocks[1].cold = true;
+    ok &= expect(successor(function) == machine::BlockId{3},
+                 "a cold arm does not offer a fallthrough from hot code");
+    function.blocks[1].cold = false;
+    function.blocks[0].prediction->taken = 9 * branch_certain / 10;
+    ok &= expect(successor(function) == machine::BlockId{3},
+                 "a strongly favored direct edge keeps the continuation");
+    return ok;
+}
+
 bool unresolved_profile_edges_test() {
     machine::Function function;
     function.entry = {0};
@@ -966,6 +999,7 @@ int main() {
     ok &= entry_capture_test();
     ok &= block_layout_test();
     ok &= profiled_guard_layout_test();
+    ok &= competing_join_layout_test();
     ok &= unresolved_profile_edges_test();
     ok &= rotate_latch_test();
     ok &= loop_depth_test();

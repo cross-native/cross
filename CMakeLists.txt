@@ -11379,7 +11379,7 @@ if(BUILD_TESTING)
         -P ${CMAKE_SOURCE_DIR}/test/middle/loop_kernel_edges_codegen.cmake)
     set_tests_properties(cross_loop_kernel_edges_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;middle;feature.optimization;isa.vr4300;opt.O2")
-    foreach(odds_arch x86_64 mips)
+    foreach(odds_arch x86_64 aarch64 mips)
         add_test(NAME cross_static_branch_odds_${odds_arch}_codegen
             COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
