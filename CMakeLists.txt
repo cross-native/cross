@@ -1383,7 +1383,7 @@ if(BUILD_TESTING)
 
     add_test(NAME cross_assembler_abi_object_format
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/assembler/abi_object_format.py"
-            $<TARGET_FILE:cross_as> "${CMAKE_CURRENT_BINARY_DIR}/abi-object-format")
+            $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_cc> "${CMAKE_CURRENT_BINARY_DIR}/abi-object-format")
     set_tests_properties(cross_assembler_abi_object_format PROPERTIES
         LABELS "check.compile;arch.mips;feature.assembler;feature.model;feature.abi;profile.custom")
 

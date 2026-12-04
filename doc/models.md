@@ -478,8 +478,9 @@ AArch64 define none. MIPS defines `"eabi32"`, which requires
 With `bare_elf_traditional_format = true`, the standalone assembler defaults
 to `--traditional-format` on triples ending in `-elf`. On MIPS ELF32 this
 selects the native GNU section order, string tables, and IRIX symbol split.
-The shipped o32 ABI enables it. Each ABI declaration selects its own
-object convention. A derived ABI defaults to `false`.
+The shipped `o32` ABI sets it to `true`. Like `elf_abi_tag`, the property
+is local to the declaration. A derived ABI or full replacement that omits
+it uses `false`.
 
 `features` selects target extensions for compilations that use this ABI.
 Each extension uses its name from `cc --print-features` and replaces
