@@ -13823,12 +13823,25 @@ std::optional<UInt128> folded_integer_constant(
     const ManagedFunction& function, const hir::Module& hir_module,
     ValueId id);
 
-// Constant address identity is independent of the record path. Keep the
-// result type when replacing a merge; access classes and record paths
-// belong to the memory operation, not to this identity.
+using ScaledIndices =
+    std::vector<std::tuple<std::uint32_t, std::optional<CastOperation>, std::uint64_t>>;
+
+// Lowering an index to address width can emit the same cast on both edges
+// before value numbering has a single definition for it.
+bool is_address_index_cast(const ManagedFunction& function,
+                           const hir::Module& module, const ManagedValue& index) {
+    return index.kind == ValueKind::Cast && index.operands.size() == 1 &&
+           (index.cast == CastOperation::SignExtend ||
+            index.cast == CastOperation::ZeroExtend ||
+            index.cast == CastOperation::Truncate) &&
+           integer_type(module, function.values[index.operands.front().value].type);
+}
+
+// Compare byte displacements independently of the record path. Constant-only
+// users stop at a variable index and retain the indexed address as their base.
 std::optional<std::pair<ValueId, UInt128>> constant_address_offset(
     const ManagedFunction& function, const hir::Module& module,
-    const TargetInfo& target, ValueId id) {
+    const TargetInfo& target, ValueId id, ScaledIndices* indices) {
     const auto& result = module.type(function.values[id.value].type);
     if (result.kind != hir::Type::Kind::Pointer) return std::nullopt;
     const auto bits = type_bits(module, function.values[id.value].type);
@@ -13849,12 +13862,33 @@ std::optional<std::pair<ValueId, UInt128>> constant_address_offset(
         if (address.kind != ValueKind::IndexedAddress || address.operands.size() != 2)
             return std::pair{id, mask_to(offset, bits)};
         const auto& pointer = module.type(address.type);
-        const auto index = folded_integer_constant(function, module, address.operands[1]);
-        if (!index || !pointer.pointee)
+        const auto base = address.operands[0];
+        const auto& base_type = module.type(function.values[base.value].type);
+        if (!pointer.pointee || base_type.address_space != result.address_space)
             return std::pair{id, mask_to(offset, bits)};
-        offset = add(offset, multiply(*index, UInt128{storage_size(module, *pointer.pointee, target)}));
-        id = address.operands[0];
+        const auto index_id = address.operands[1];
+        const auto index = folded_integer_constant(function, module, index_id);
+        if (!index && !indices) return std::pair{id, mask_to(offset, bits)};
+
+        const auto scale = storage_size(module, *pointer.pointee, target);
+        if (index) {
+            offset = add(offset, multiply(*index, UInt128{scale}));
+        } else {
+            const auto& term = function.values[index_id.value];
+            if (is_address_index_cast(function, module, term)) {
+                indices->emplace_back(term.operands.front().value, term.cast, scale);
+            } else {
+                indices->emplace_back(index_id.value, std::nullopt, scale);
+            }
+        }
+        id = base;
     }
+}
+
+std::optional<std::pair<ValueId, UInt128>> constant_address_offset(
+    const ManagedFunction& function, const hir::Module& module,
+    const TargetInfo& target, ValueId id) {
+    return constant_address_offset(function, module, target, id, nullptr);
 }
 
 // Drop obsolete address paths before CFG cleanup. Other dead computations
@@ -13883,8 +13917,13 @@ void remove_dead_address_values(ManagedFunction& function,
         const auto id = pending.back();
         pending.pop_back();
         removed.insert(id.value);
-        for (const auto operand : function.values[id.value].operands) {
-            if (--counts[operand.value] == 0 && removable(operand)) pending.push_back(operand);
+        const auto& value = function.values[id.value];
+        for (const auto operand : value.operands) {
+            if (--counts[operand.value] != 0) continue;
+            const bool index_cast = value.kind == ValueKind::IndexedAddress &&
+                operand == value.operands[1] &&
+                is_address_index_cast(function, module, function.values[operand.value]);
+            if (removable(operand) || index_cast) pending.push_back(operand);
         }
     }
     remove_replaced_values(function, removed);
@@ -13894,9 +13933,9 @@ void remove_dead_address_values(ManagedFunction& function,
 // share the group's HIR.
 using BytePointers = std::unordered_map<std::uint32_t, hir::TypeId>;
 
-// Fold only merges made trivial by constant-address identity. A new PHI
-// address belongs in its own block, never above the branch that reaches it.
-bool fold_constant_address_merges(ManagedFunction& function,
+// Fold merges whose inputs have the same address and type. A new PHI
+// address belongs in its own block, after the remaining PHIs.
+bool fold_address_merges(ManagedFunction& function,
                                  const hir::Module& module,
                                  const TargetInfo& target, const BytePointers& byte_pointers) {
     std::vector<std::pair<BlockId, ValueId>> candidates;
@@ -13949,13 +13988,20 @@ bool fold_constant_address_merges(ManagedFunction& function,
             if (inputs.empty() || std::any_of(inputs.begin(), inputs.end(), [&](ValueId input) {
                     return removed.contains(input.value);
                 })) continue;
-            const auto address = constant_address_offset(function, module, target, inputs.front());
+            ScaledIndices indices;
+            const auto address = constant_address_offset(
+                function, module, target, inputs.front(), &indices);
             if (!address || address->first == id || removed.contains(address->first.value)) continue;
             const auto [base, offset] = *address;
-            if (!std::all_of(inputs.begin(), inputs.end(), [&](ValueId input) {
-                    const auto other = constant_address_offset(function, module, target, input);
-                    return other && !removed.contains(other->first.value) &&
-                           other->second == offset && same_root(base, other->first);
+            std::sort(indices.begin(), indices.end());
+            if (!std::all_of(inputs.begin() + 1, inputs.end(), [&](ValueId input) {
+                    ScaledIndices other_indices;
+                    const auto other = constant_address_offset(
+                        function, module, target, input, &other_indices);
+                    if (!other || removed.contains(other->first.value) ||
+                        other->second != offset || !same_root(base, other->first)) return false;
+                    std::sort(other_indices.begin(), other_indices.end());
+                    return indices == other_indices;
                 })) continue;
 
             auto kept = inputs.front();
@@ -13970,6 +14016,27 @@ bool fold_constant_address_merges(ManagedFunction& function,
                     const bool available = dominates_block(base, block);
                     if (!available && root.kind != ValueKind::GlobalAddress &&
                         root.kind != ValueKind::SlotAddress) continue;
+                    // Rebuild the chosen indexed path only from values available
+                    // at the join. The comparison's sorted indices are never
+                    // used to change the path or the merged pointer type.
+                    std::vector<ValueId> path;
+                    if (!indices.empty()) {
+                        for (auto step = kept; step != base && !dominates_block(step, block);) {
+                            path.push_back(step);
+                            step = function.values[step.value].operands[0];
+                        }
+                        if (std::any_of(path.begin(), path.end(), [&](ValueId step_id) {
+                                const auto& step = function.values[step_id.value];
+                                if (step.kind != ValueKind::IndexedAddress) return false;
+                                const auto index = step.operands[1];
+                                if (dominates_block(index, block) ||
+                                    folded_integer_constant(function, module, index)) return false;
+                                const auto& cast = function.values[index.value];
+                                return !is_address_index_cast(function, module, cast) ||
+                                       !dominates_block(cast.operands.front(), block);
+                            })) continue;
+                    }
+
                     std::vector<ValueId> added;
                     const auto append = [&](ManagedValue value) {
                         value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
@@ -13980,16 +14047,38 @@ bool fold_constant_address_merges(ManagedFunction& function,
                         function.values.push_back(std::move(value));
                         return added.back();
                     };
-                    auto origin = base;
-                    if (!available) origin = append(root);
-                    kept = origin;
-                    if (offset != UInt128{} || function.values[origin.value].type != source.type) {
+                    if (!path.empty()) {
+                        auto origin = function.values[path.back().value].operands[0];
+                        if (!dominates_block(origin, block)) origin = append(root);
+                        for (auto step_id = path.rbegin(); step_id != path.rend(); ++step_id) {
+                            auto step = function.values[step_id->value];
+                            step.operands[0] = origin;
+                            if (step.kind == ValueKind::IndexedAddress &&
+                                !dominates_block(step.operands[1], block)) {
+                                const auto index_id = step.operands[1];
+                                auto index = function.values[index_id.value];
+                                if (const auto bits = folded_integer_constant(function, module, index_id)) {
+                                    index.kind = ValueKind::ConstantInteger;
+                                    index.integer = bits->low;
+                                    index.integer_high = bits->high;
+                                    index.operands.clear();
+                                }
+                                step.operands[1] = append(std::move(index));
+                            }
+                            origin = append(std::move(step));
+                        }
+                        kept = origin;
+                    } else {
+                        kept = available ? base : append(root);
+                    }
+                    if (path.empty() &&
+                        (offset != UInt128{} || function.values[kept.value].type != source.type)) {
                         const auto byte_type = byte_pointers.at(module.type(source.type).address_space);
                         ManagedValue cast;
                         cast.kind = ValueKind::Cast;
                         cast.cast = CastOperation::Reinterpret;
                         cast.type = byte_type;
-                        cast.operands = {origin};
+                        cast.operands = {kept};
                         const auto bytes = append(cast);
                         ManagedValue index;
                         index.kind = ValueKind::ConstantInteger;
@@ -14284,7 +14373,7 @@ void eliminate_fully_redundant_expressions(
     }
     replacements.apply(function);
     remove_replaced_values(function, removed);
-    if (fold_constant_address_merges(function, hir_module, subtarget.target(), byte_pointers)) {
+    if (fold_address_merges(function, hir_module, subtarget.target(), byte_pointers)) {
         if (options.tree_copy_prop) propagate_trivial_copies(function);
         if (options.tree_dce) remove_dead_address_values(function, hir_module);
     }

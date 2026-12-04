@@ -9969,6 +9969,53 @@ if(BUILD_TESTING)
         set_tests_properties(cross_constant_recurrences_codegen_${recurrence_arch} PROPERTIES
             LABELS "check.codegen;arch.${recurrence_arch};backend.native;middle;feature.optimization;feature.model")
     endforeach()
+    set(indexed_merge_source ${CMAKE_SOURCE_DIR}/test/middle/indexed_address_merges.x)
+    foreach(arch mips aarch64 x86_64)
+        add_test(NAME cross_indexed_address_merges_codegen_${arch}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DARCH=${arch}
+                -DSOURCE=${indexed_merge_source}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/indexed-address-merges-${arch}
+                -P "${CMAKE_SOURCE_DIR}/test/middle/indexed_address_merges_codegen.cmake")
+        set_tests_properties(cross_indexed_address_merges_codegen_${arch} PROPERTIES
+            LABELS "check.codegen;arch.${arch};backend.native;middle;feature.optimization;feature.memory;opt.O2")
+    endforeach()
+    foreach(aliasing strict-aliasing no-strict-aliasing)
+        add_test(NAME cross_indexed_address_merges_host_${aliasing}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${indexed_merge_source}
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/indexed-address-merges-host-${aliasing}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-O2;-fno-eval-calls;-f${aliasing}"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_indexed_address_merges_host_${aliasing} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.optimization;feature.memory;opt.O2")
+        add_test(NAME cross_indexed_address_merges_aarch64_${aliasing}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${indexed_merge_source}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/indexed-address-merges-aarch64-${aliasing}
+                "-DFLAGS=-fno-eval-calls -f${aliasing} -mstrict-align"
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_indexed_address_merges_aarch64_${aliasing} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.memory;opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping:")
+        foreach(profile n64 vr4300-o32)
+            add_test(NAME cross_indexed_address_merges_${profile}_${aliasing}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${indexed_merge_source}
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/indexed-address-merges-${profile}-${aliasing}
+                    -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=b -DMIPS_SINGLE_CASE=ON -DEXPECTED=P
+                    "-DCC_FLAGS=-O2;-fno-eval-calls;-f${aliasing};-mprofile=${profile}"
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(cross_indexed_address_merges_${profile}_${aliasing} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.memory;profile.${profile};opt.O2"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
+
     # Floating constant folding, constant-object reads, memory value
     # forwarding, conditional replacement, shared store addresses, and one
     # qualified bool condition that selects and branches share.
