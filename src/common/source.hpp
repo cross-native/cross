@@ -327,10 +327,20 @@ struct ColumnOrigin {
     bool expansion{};
 };
 
+struct SourceUnitRange {
+    std::size_t last_line;
+    std::string name;
+};
+
 struct SourceFile {
+private:
+    struct Contents;
+    std::shared_ptr<const Contents> contents_;
+
+public:
     std::filesystem::path path;
-    std::string text;
-    std::vector<std::size_t> line_starts{0};
+    const std::string& text;
+    const std::vector<std::size_t>& line_starts;
     struct LineDirective {
         unsigned physical_line;
         unsigned presumed_line;
@@ -348,8 +358,8 @@ struct SourceFile {
     // Sorted by line and column; only lines whose columns do not follow
     // their origin's have entries.
     std::vector<ColumnOrigin> column_origins;
-    // Primary translation-unit identity is distinct from a line's include path.
-    std::vector<std::string> line_units;
+    // Consecutive line ranges with the same primary translation-unit identity.
+    std::vector<SourceUnitRange> line_units;
     // Sorted by begin; serialization records one exact range per token.
     std::vector<SourceTokenOrigin> token_origins;
 
@@ -357,8 +367,10 @@ struct SourceFile {
                std::vector<SourceExpansion> expansions = {},
                std::vector<SourceTokenOrigin> token_origins = {},
                std::vector<SourceLocation> line_origins = {},
-               std::vector<std::string> line_units = {},
+               std::vector<SourceUnitRange> line_units = {},
                std::vector<ColumnOrigin> column_origins = {});
+    // Each include needs its own locations and #line state. Its bytes are shared.
+    SourceFile(std::filesystem::path path, const SourceFile& snapshot);
     [[nodiscard]] std::string_view line(unsigned line) const;
     [[nodiscard]] std::string source_unit_at(unsigned line) const;
     // The written position of an emitted one, or `location` itself when this
@@ -391,7 +403,7 @@ public:
                           std::vector<SourceExpansion> expansions = {},
                           std::vector<SourceTokenOrigin> token_origins = {},
                           std::vector<SourceLocation> line_origins = {},
-                          std::vector<std::string> line_units = {},
+                          std::vector<SourceUnitRange> line_units = {},
                           std::vector<ColumnOrigin> column_origins = {});
     ExpansionId next_expansion() { return {++next_expansion_}; }
 

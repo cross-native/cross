@@ -54,28 +54,41 @@ std::string fresh_identifier_link_stem(const FreshIdentifier& identifier) {
            std::to_string(identifier.ordinal);
 }
 
+struct SourceFile::Contents {
+    explicit Contents(std::string source_text) : text(std::move(source_text)) {
+        for (std::size_t i = 0; i < text.size(); ++i) {
+            if (text[i] == '\n') line_starts.push_back(i + 1);
+        }
+    }
+
+    std::string text;
+    std::vector<std::size_t> line_starts{0};
+};
+
 SourceFile::SourceFile(std::filesystem::path source_path, std::string source_text,
                        std::vector<SourceExpansion> source_expansions,
                        std::vector<SourceTokenOrigin> source_token_origins,
                        std::vector<SourceLocation> source_line_origins,
-                       std::vector<std::string> source_line_units,
+                       std::vector<SourceUnitRange> source_line_units,
                        std::vector<ColumnOrigin> source_column_origins)
-    : path(std::move(source_path)), text(std::move(source_text)),
+    : contents_(std::make_shared<const Contents>(std::move(source_text))),
+      path(std::move(source_path)), text(contents_->text), line_starts(contents_->line_starts),
       expansions(std::move(source_expansions)),
       line_origins(std::move(source_line_origins)),
       column_origins(std::move(source_column_origins)),
       line_units(std::move(source_line_units)),
-      token_origins(std::move(source_token_origins)) {
-    for (std::size_t i = 0; i < text.size(); ++i) {
-        if (text[i] == '\n') {
-            line_starts.push_back(i + 1);
-        }
-    }
-}
+      token_origins(std::move(source_token_origins)) {}
+
+SourceFile::SourceFile(std::filesystem::path source_path, const SourceFile& snapshot)
+    : contents_(snapshot.contents_), path(std::move(source_path)),
+      text(contents_->text), line_starts(contents_->line_starts) {}
 
 std::string SourceFile::source_unit_at(unsigned number) const {
-    if (number != 0 && number <= line_units.size() &&
-        !line_units[number - 1].empty()) return line_units[number - 1];
+    if (number != 0) {
+        const auto range = std::lower_bound(line_units.begin(), line_units.end(), number,
+            [](const SourceUnitRange& unit, unsigned line) { return unit.last_line < line; });
+        if (range != line_units.end() && !range->name.empty()) return range->name;
+    }
     return path.generic_string();
 }
 
@@ -186,7 +199,7 @@ SourceFile* SourceManager::load(const std::filesystem::path& path,
                                 std::string& error) {
     const auto& key = identity(path);
     if (const auto found = loaded_.find(key); found != loaded_.end())
-        return store(std::make_unique<SourceFile>(path, found->second->text));
+        return store(std::make_unique<SourceFile>(path, *found->second));
     if (snapshots_) {
         const SourceFile* snapshot;
         {
@@ -196,7 +209,7 @@ SourceFile* SourceManager::load(const std::filesystem::path& path,
                 ? found->second : snapshots_->load(path, error);
         }
         if (!snapshot) return nullptr;
-        auto* file = store(std::make_unique<SourceFile>(path, snapshot->text));
+        auto* file = store(std::make_unique<SourceFile>(path, *snapshot));
         loaded_.emplace(key, file);
         return file;
     }
@@ -247,7 +260,7 @@ const SourceFile* SourceManager::add(
     std::vector<SourceExpansion> expansions,
     std::vector<SourceTokenOrigin> token_origins,
     std::vector<SourceLocation> line_origins,
-    std::vector<std::string> line_units,
+    std::vector<SourceUnitRange> line_units,
     std::vector<ColumnOrigin> column_origins) {
     return store(std::make_unique<SourceFile>(
         std::move(path), std::move(text), std::move(expansions),

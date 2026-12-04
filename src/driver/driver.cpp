@@ -904,7 +904,7 @@ bool read_column_marker(SourceManager& sources, std::string_view text, unsigned 
 
 std::string without_line_markers(SourceManager& sources, const SourceFile& source,
                                  std::vector<SourceLocation>& origins,
-                                 std::vector<std::string>& units,
+                                 std::vector<SourceUnitRange>& units,
                                  std::vector<ColumnOrigin>& columns,
                                  std::string unit,
                                  Diagnostics& diagnostics) {
@@ -961,7 +961,10 @@ std::string without_line_markers(SourceManager& sources, const SourceFile& sourc
                               "preprocessed column marker beyond the end of its source line");
         output << text << '\n';
         origins.push_back({logical, 0, logical_line, 1});
-        units.push_back(unit);
+        if (units.empty() || units.back().name != unit)
+            units.push_back({origins.size(), unit});
+        else
+            units.back().last_line = origins.size();
         track_block_comment(text, inside_comment);
         if (logical_line != std::numeric_limits<unsigned>::max()) ++logical_line;
     }
@@ -985,7 +988,7 @@ bool preprocess_inputs(const CompilerOptions& options, SourceManager& sources,
                                 SourceManager& files, Diagnostics& messages) {
         Input result;
         std::vector<SourceLocation> line_origins;
-        std::vector<std::string> line_units;
+        std::vector<SourceUnitRange> line_units;
         if (input.extension() == ".i") {
             std::string error;
             const auto* written = files.load(input, error);
@@ -1006,13 +1009,13 @@ bool preprocess_inputs(const CompilerOptions& options, SourceManager& sources,
             Preprocessor preprocessor(files, messages, options);
             auto source = preprocessor.process(input);
             result.dependencies = preprocessor.dependencies();
-            line_origins = preprocessor.output_line_locations();
+            auto& lines = preprocessor.output_line_locations();
             auto& columns = preprocessor.output_column_origins();
             if (emit_preprocessed)
-                result.serialized = with_line_markers(source, line_origins, columns, input);
-            line_units.assign(line_origins.size(), unit);
+                result.serialized = with_line_markers(source, lines, columns, input);
+            if (!lines.empty()) line_units.push_back({lines.size(), unit});
             result.source = files.add(input, std::move(source), {}, {},
-                                      std::move(line_origins), std::move(line_units),
+                                      std::move(lines), std::move(line_units),
                                       std::move(columns));
         }
         return result;
@@ -1105,15 +1108,11 @@ bool preprocess_inputs(const CompilerOptions& options, SourceManager& sources,
 
 std::vector<const SourceFile*> split_source_units(
     SourceManager& sources, const SourceFile& source) {
-    if (source.line_units.empty()) return {&source};
+    if (source.line_units.size() < 2) return {&source};
     std::vector<const SourceFile*> result;
-    for (std::size_t begin_line = 0; begin_line < source.line_units.size();) {
-        auto end_line = begin_line + 1;
-        while (end_line < source.line_units.size() &&
-               source.line_units[end_line] == source.line_units[begin_line])
-            ++end_line;
-        if (begin_line == 0 && end_line == source.line_units.size())
-            return {&source};
+    std::size_t begin_line = 0;
+    for (const auto& unit : source.line_units) {
+        const auto end_line = unit.last_line;
         const auto begin = source.line_starts[begin_line];
         const auto end = source.line_starts[end_line];
         const auto first = static_cast<std::ptrdiff_t>(begin_line);
@@ -1136,8 +1135,7 @@ std::vector<const SourceFile*> split_source_units(
             source.text.substr(begin, end - begin), {}, std::move(origins),
             std::vector<SourceLocation>(source.line_origins.begin() + first,
                                         source.line_origins.begin() + last),
-            std::vector<std::string>(source.line_units.begin() + first,
-                                     source.line_units.begin() + last),
+            {{end_line - begin_line, unit.name}},
             std::move(columns)));
         begin_line = end_line;
     }
@@ -1352,9 +1350,6 @@ struct CompilationGroup {
     CompilerOptions options;
     std::vector<const SourceFile*> units;
     Program program;
-    std::optional<hir::Module> macro_layout;
-    LayoutQuery macro_size;
-    LayoutQuery macro_align;
     GenericPointerResolver pointer_resolver;
     data::ConstantAddressContext constant_addresses;
     EvaluationLayoutInstaller install_layout;
@@ -1891,12 +1886,12 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             subtarget->nan_encoding()};
         // Macro execution precedes source declarations. Scalar layout queries
         // nevertheless use the same target-owned context as later required folds.
-        group.macro_layout = hir::build_constant_context(program, group_options, *target, diagnostics);
-        group.macro_size = [&group, target](const TypePtr& type) {
-            return hir::layout_size(*group.macro_layout, group.macro_layout->intern_type(type), *target);
+        std::optional macro_layout(hir::build_constant_context(program, group_options, *target, diagnostics));
+        const LayoutQuery macro_size = [&macro_layout, target](const TypePtr& type) {
+            return hir::layout_size(*macro_layout, macro_layout->intern_type(type), *target);
         };
-        group.macro_align = [&group, target](const TypePtr& type) {
-            return hir::layout_alignment(*group.macro_layout, group.macro_layout->intern_type(type), *target);
+        const LayoutQuery macro_align = [&macro_layout, target](const TypePtr& type) {
+            return hir::layout_alignment(*macro_layout, macro_layout->intern_type(type), *target);
         };
         // Units order emission by their command-line positions in every group.
         program.source_units = unit_names;
@@ -1927,7 +1922,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             std::shared_ptr<SyntaxExecution> execution;
             if (expand) {
                 execution = std::make_shared<SyntaxExecution>(sources, messages,
-                    program.address_bits, group.macro_size, group.macro_align,
+                    program.address_bits, macro_size, macro_align,
                     program.evaluation_limits, program.evaluation_layout,
                     install_expansion_evaluation, options.mangling, canonical_abi);
             }
@@ -1970,7 +1965,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 std::optional<Program> unit;
             };
             for (std::size_t first = 1; first < group.units.size();) {
-                const auto count = std::min(4 * workers, group.units.size() - first);
+                const auto count = std::min(2 * workers, group.units.size() - first);
                 std::vector<PendingUnit> pending(count);
                 run_jobs(count, group_options.jobs, [&](std::size_t offset) {
                     auto& result = pending[offset];
@@ -1989,6 +1984,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                     const auto& source = *group.units[first + offset];
                     if (diagnostics.errors() != 0 || (result.unit &&
                         !result.definitions->publish(*group_definitions, *result.unit))) {
+                        result = {};
                         if (!parse_serial(source)) return false;
                         continue;
                     }
@@ -2030,7 +2026,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             program.checker_library_namespace = std::move(identity);
             Parser parser(std::move(tokens), diagnostics,
                           std::make_shared<SyntaxExecution>(sources, diagnostics,
-                              program.address_bits, group.macro_size, group.macro_align,
+                              program.address_bits, macro_size, macro_align,
                               program.evaluation_limits, program.evaluation_layout,
                               install_expansion_evaluation, options.mangling, canonical_abi),
                           program.address_bits);
@@ -2044,6 +2040,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             program.source_units.push_back(program.checker_library_unit);
             if (diagnostics.errors() != 0) return false;
         }
+        macro_layout.reset();
         if (!hir::validate_source_target_types(
                 program, group_options, *target, diagnostics)) return false;
         if (options.verbose) std::cerr << "cc: expanding generics and compile-time evaluation\n";
@@ -2138,6 +2135,19 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             mir::assign_sample_probes(managed_mir, hir_module, *subtarget, group_options);
         managed_mir.sample_profile = sample_profile;
         mir::validate_sample_probes(managed_mir, diagnostics, group_options.verbose);
+        if (!serializer(group_options.emit) &&
+            (!group_options.debug_info ||
+             (!group_options.debug_info->types && !group_options.debug_info->variables))) {
+            // HIR still borrows declarations for attributes and refers to
+            // the source statements of labels and any unlowered bodies.
+            std::unordered_set<const FunctionDecl*> retained;
+            for (const auto& function : hir_module.functions)
+                if (function.definition &&
+                    (!function.labels.empty() || function.ownership == hir::BodyOwnership::ManagedAst))
+                    retained.insert(function.definition);
+            for (auto& declaration : group.program.functions)
+                if (!retained.contains(declaration.get())) declaration->body.reset();
+        }
         group.lowered.emplace(LoweredGroup{std::move(data_module), std::move(raw_mir),
                                            std::move(managed_mir)});
         return true;
@@ -2358,8 +2368,11 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                     record(entity.link_symbol, source_spelling(entity));
             }
         }
-        output.body = debug.finish(native::emit_module_assembly(codegen_module, std::move(functions),
-                                                         *subtarget, group_options, messages));
+        auto text = native::emit_module_assembly(codegen_module, std::move(functions),
+                                                 *subtarget, group_options, messages);
+        if (!debug.active()) managed_mir = {};
+        raw_mir = {};
+        output.body = debug.finish(std::move(text));
         output.header = std::move(managed.header) + debug_files.directives();
         return messages.errors() == 0;
     };
@@ -2377,9 +2390,17 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         }
         if (!opt.inline_group_growth || !*opt.inline_group_growth || !opt.inline_functions ||
             !target->integrated_assembler) return emit();
-        mir::FitCache fit_cache(opt, *subtarget, group.lowered->managed, group.lowered->data,
-                                sample_profile);
-        native::FitFunctionCache native_cache;
+        std::optional<mir::FitCache> fit_cache(std::in_place, opt, *subtarget,
+            group.lowered->managed, group.lowered->data, sample_profile);
+        std::optional<native::FitFunctionCache> native_cache(std::in_place);
+        const auto release_trials = [&] {
+            native_cache.reset();
+            fit_cache.reset();
+        };
+        const auto emit_unmeasured = [&] {
+            release_trials();
+            return emit();
+        };
         // A full trial also records the listings the chosen one publishes.
         struct Observation {
             GroupAssembly assembly;
@@ -2399,7 +2420,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             options.emit = EmitKind::Assembly;
             options.measure_inline_sizes = true;
             if (resolved_text(opt, "f.incremental-cache").empty())
-                options.fit_function_cache = &native_cache;
+                options.fit_function_cache = &*native_cache;
             options.print_inlining = listed && opt.print_inlining;
             options.verbose = false;
             options.print_machine_after.clear();
@@ -2424,19 +2445,21 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         };
         const auto measure = [&](std::uint64_t budget) -> std::optional<Observation> {
             Observation result;
-            CompilationGroup trial;
-            trial.hir = group.hir;
-            trial.lowered = group.lowered;
-            trial.options = trial_options(budget, true);
-            std::ostringstream listing;
-            trial.options.listing = &listing;
-            Diagnostics pending(diagnostics, result.messages);
-            fit_cache.trial(budget);
-            if (!generate(trial, group.program, result.assembly, pending, result.sizes, result.bodies,
-                          &result.usage, &fit_cache))
-                return std::nullopt;
-            result.listing = std::move(listing).str();
-            result.sections = trial.options.group_sections;
+            {
+                CompilationGroup trial;
+                trial.hir = group.hir;
+                trial.lowered = group.lowered;
+                trial.options = trial_options(budget, true);
+                std::ostringstream listing;
+                trial.options.listing = &listing;
+                Diagnostics pending(diagnostics, result.messages);
+                fit_cache->trial(budget);
+                if (!generate(trial, group.program, result.assembly, pending, result.sizes,
+                              result.bodies, &result.usage, &*fit_cache))
+                    return std::nullopt;
+                result.listing = std::move(listing).str();
+                result.sections = std::move(trial.options.group_sections);
+            }
             std::string text = result.assembly.header;
             if (result.sections) text += group_preamble(*result.sections);
             text += result.assembly.body;
@@ -2464,13 +2487,9 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
 
             const auto* backend = target_backend_for(*target);
             auto positive = lowered.managed;
-            auto zero = lowered.managed;
             auto positive_hir = *group.hir;
-            auto zero_hir = *group.hir;
             auto positive_options = trial_options(requested);
-            auto zero_options = trial_options(0);
             positive_options.inline_functions_called_once = false;
-            zero_options.inline_functions_called_once = false;
             DiagnosticBuffer buffer;
             Diagnostics quiet(diagnostics, buffer);
             const auto plan = [&](mir::ManagedModule& module, hir::Module& hir,
@@ -2478,7 +2497,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 for (auto& body : module.functions)
                     body.interface_registers = backend->interface_registers();
                 module.sample_profile = sample_profile;
-                module.fit_cache = &fit_cache;
+                module.fit_cache = &*fit_cache;
                 mir::inline_calls(module, hir, *subtarget, options, quiet, &lowered.data,
                     [&](const hir::Function& callee) {
                         return backend->call_transport(hir, *subtarget, options, callee);
@@ -2490,6 +2509,10 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             // A small batch gives too little evidence to replace the first
             // full observation with a projection from partial code.
             if (quiet.errors() || usage.growing_sites < 64) return requested;
+            auto zero = lowered.managed;
+            auto zero_hir = *group.hir;
+            auto zero_options = trial_options(0);
+            zero_options.inline_functions_called_once = false;
             plan(zero, zero_hir, zero_options, nullptr);
             if (quiet.errors()) return requested;
 
@@ -2513,25 +2536,30 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 static_cast<std::size_t>(changed_count) > lowered.managed.functions.size() / 4)
                 return requested;
 
-            const auto probe = [&](mir::ManagedModule& module, hir::Module& hir,
-                                   CompilerOptions& options) -> std::optional<std::uint64_t> {
+            const auto prune = [&](mir::ManagedModule& module, hir::Module& hir) {
                 std::erase_if(module.functions, [&](const mir::ManagedFunction& body) {
                     if (changed[body.source.value]) return false;
                     module.definitions.erase(body.source.value);
                     hir.function(body.source).ownership = hir::BodyOwnership::Discarded;
                     return true;
                 });
+            };
+            prune(positive, positive_hir);
+            prune(zero, zero_hir);
+
+            const auto probe = [&](mir::ManagedModule module, hir::Module hir,
+                                   CompilerOptions& options) -> std::optional<std::uint64_t> {
                 if (module.functions.empty()) return 0;
                 options.ipa_ra = false;
                 options.private_abi = false;
                 options.ipa_cp_clone = false;
                 options.debug_info.reset();
                 if (options.jobs != 1) hir.alias_cache_mutex = std::make_shared<std::recursive_mutex>();
-                fit_cache.trial(*options.inline_group_growth, true);
+                fit_cache->trial(*options.inline_group_growth, true);
                 mir::optimize_after_inlining(module, hir, *subtarget, options, quiet, &lowered.data);
                 if (sample_profile) mir::assign_discriminators(module, options.jobs);
                 {
-                    mir::FitCache::Observation observation(fit_cache, "abi", module, hir);
+                    mir::FitCache::Observation observation(*fit_cache, "abi", module, hir);
                     if (quiet.errors() ||
                         !backend->prepare_managed(module, hir, *subtarget, options, quiet))
                         return std::nullopt;
@@ -2557,9 +2585,10 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 if (quiet.errors()) return std::nullopt;
                 return assembled_bytes(std::move(assembly.header), sizes);
             };
-            const auto floor_bytes = probe(zero, zero_hir, zero_options);
+            const auto floor_bytes = probe(std::move(zero), std::move(zero_hir), zero_options);
             if (!floor_bytes) return requested;
-            const auto positive_bytes = probe(positive, positive_hir, positive_options);
+            const auto positive_bytes = probe(std::move(positive), std::move(positive_hir),
+                                              positive_options);
             if (!positive_bytes) return requested;
             const auto growth = *positive_bytes - std::min(*positive_bytes, *floor_bytes);
             if (growth <= requested &&
@@ -2579,9 +2608,14 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             budget = requested;
             sample = measure(budget);
         }
-        if (!sample) return emit();
-        const auto publish = [&](Observation& best) {
-            if (!opt.print_machine_after.empty() || opt.verbose || serializer(opt.emit)) return emit();
+        if (!sample) return emit_unmeasured();
+        const auto publish = [&](Observation best) {
+            release_trials();
+            if (!opt.print_machine_after.empty() || opt.verbose || serializer(opt.emit)) {
+                best = {};
+                return emit();
+            }
+            group.lowered.reset();
             output = std::move(best.assembly);
             opt.group_sections = std::move(best.sections);
             best.messages.replay(diagnostics);
@@ -2596,12 +2630,16 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                     inline_bodies.push_back(std::move(body));
                 }
             }
-            group.lowered.reset();
             return !diagnostics.errors();
         };
-        if (!sample->usage.growing_sites && budget == requested) return publish(*sample);
+        if (!sample->usage.growing_sites && budget == requested)
+            return publish(std::move(*sample));
         auto best = measure(0);
-        if (!best) return budget == requested ? publish(*sample) : emit();
+        if (!best) {
+            if (budget == requested) return publish(std::move(*sample));
+            sample.reset();
+            return emit_unmeasured();
+        }
         const auto floor = best->bytes;
         std::uint64_t lo = 0, lo_growth = 0;
         std::optional<std::uint64_t> hi;
@@ -2628,6 +2666,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 : static_cast<long double>(budget) * (growth ? static_cast<long double>(goal) / growth : 2);
             const auto upper = hi ? *hi - 1 : UINT64_MAX;
             budget = project(next, lo + 1, upper);
+            sample.reset();
             sample = measure(budget);
             if (!sample) break;
         }
@@ -2635,7 +2674,8 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (opt.print_inlining)
             std::cerr << "inline-budget\t" << requested << '\t' << lo << '\t'
                       << floor << '\t' << lo_growth << '\n';
-        return publish(*best);
+        sample.reset();
+        return publish(std::move(*best));
     };
 
     for (auto& group : groups)
@@ -2696,6 +2736,8 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (diagnostics.failed()) continue;
         GroupAssembly output;
         if (!emit_group(*groups[index], output)) return 1;
+        groups[index]->hir.reset();
+        groups[index]->program = {};
         stack_usage += output.stack_usage;
         if (serializer(options.emit)) {
             module_text.push_back(std::move(output.body));

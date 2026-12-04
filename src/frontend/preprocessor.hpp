@@ -40,7 +40,7 @@ public:
                  const CompilerOptions& options, Dialect dialect = Dialect::Cross);
     std::string process(const std::filesystem::path& input);
     const std::vector<std::filesystem::path>& dependencies() const { return dependencies_; }
-    const std::vector<SourceLocation>& output_line_locations() const {
+    std::vector<SourceLocation>& output_line_locations() {
         return output_line_locations_;
     }
     std::vector<ColumnOrigin>& output_column_origins() { return output_column_origins_; }

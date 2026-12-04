@@ -856,7 +856,7 @@ ContinuationTask<std::optional<SyntaxExecution::Output>> SyntaxExecution::expand
     }
     const auto end = text.size();
     const auto unit = invocation.file ? invocation.file->source_unit_at(invocation.line) : std::string{};
-    std::vector<std::string> units(static_cast<std::size_t>(std::count(text.begin(), text.end(), '\n')) + 1, unit);
+    const auto lines = static_cast<std::size_t>(std::count(text.begin(), text.end(), '\n')) + 1;
     const auto& name = owner ? owner->name : function.declaration.name;
     const auto* source = sources_.add("<expansion of '" + name + "'>",
         std::move(text), {SourceExpansion{0, end,
@@ -864,7 +864,7 @@ ContinuationTask<std::optional<SyntaxExecution::Output>> SyntaxExecution::expand
             invocation, owner ? owner->location : function.declaration.location,
             owner ? SourceExpansion::Kind::SyntaxExtension : SourceExpansion::Kind::ProceduralMacro,
             owner ? function.declaration.location : SourceLocation{}}},
-        std::move(origins), {}, std::move(units));
+        std::move(origins), {}, {{lines, unit}});
     if (!validate_embeds(*source, diagnostics_)) co_return {};
     auto tokens = Lexer(*source, diagnostics_).lex();
     // Empty item replacements still need an ancestry-bearing source location.
@@ -1007,12 +1007,11 @@ std::optional<SyntaxExecution::Output> SyntaxExecution::materialize_node(
     const auto end = text.size();
     const auto unit = location.file
         ? location.file->source_unit_at(location.line) : std::string{};
-    std::vector<std::string> units(
-        static_cast<std::size_t>(std::count(text.begin(), text.end(), '\n')) + 1, unit);
+    const auto lines = static_cast<std::size_t>(std::count(text.begin(), text.end(), '\n')) + 1;
     const auto* source = sources_.add("<syntax-splice>", std::move(text),
         {{0, end, "$::unquote", location, node.span.first,
           SourceExpansion::Kind::StructuredSplice}}, std::move(origins),
-        {}, std::move(units));
+        {}, {{lines, unit}});
     auto tokens = Lexer(*source, diagnostics_).lex();
     if (tokens.size() != fragments.size() + 1) {
         diagnostics_.error(location, "syntax node cannot be materialized without explicit token projection");

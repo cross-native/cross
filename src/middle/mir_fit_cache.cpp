@@ -524,13 +524,17 @@ bool FitCache::run(const Passes& inputs, ManagedModule& module, unsigned jobs, b
             }
         }
 
-        const auto remember = [&](std::string bytes, std::vector<const SourceFile*> files) {
+        const auto remember = [&](const std::string& bytes,
+                                  const std::vector<const SourceFile*>& files) {
             const auto charge = key.bytes.size() + bytes.size() + files.size() * sizeof(const SourceFile*);
             constexpr std::size_t limit = 384 * 1024 * 1024;
             if (state.retained.load(std::memory_order_relaxed) + charge > limit) return;
+            // Keep the encoded records at their written size. KeyWriter's
+            // spare capacity belongs to the current function job.
+            std::string stored_key(key.bytes);
+            State::Result stored{bytes, files};
             std::lock_guard lock(shard.mutex);
-            if (shard.entries.try_emplace(std::move(key.bytes),
-                                         State::Result{std::move(bytes), std::move(files)}).second)
+            if (shard.entries.try_emplace(std::move(stored_key), std::move(stored)).second)
                 state.retained.fetch_add(charge, std::memory_order_relaxed);
         };
         const auto save = [&](bool result) {
@@ -547,7 +551,7 @@ bool FitCache::run(const Passes& inputs, ManagedModule& module, unsigned jobs, b
                 file(portable.bytes, writer.key.bytes, incremental::digest(writer.key.bytes));
                 state.disk.store(directory, portable.bytes, file.key.bytes);
             }
-            remember(std::move(writer.key.bytes), std::move(writer.key.source_files));
+            remember(writer.key.bytes, writer.key.source_files);
         };
         if (previous && !state.verify) {
             body = std::move(*previous);

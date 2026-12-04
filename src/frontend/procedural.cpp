@@ -632,11 +632,12 @@ const SourceFile* expand_procedural_macros(SourceManager& sources,
     }
     apply_replacements(result, token_origins, std::move(removals));
     const auto unit_lines = [&](std::string_view text) {
-        if (source.line_units.empty()) return std::vector<std::string>{};
+        if (source.line_units.empty()) return std::vector<SourceUnitRange>{};
         const auto count = static_cast<std::size_t>(
             std::count(text.begin(), text.end(), '\n')) +
             (text.empty() || text.back() == '\n' ? 0U : 1U);
-        return std::vector<std::string>(count, source.source_unit_at(1));
+        if (!count) return std::vector<SourceUnitRange>{};
+        return std::vector<SourceUnitRange>{{count, source.source_unit_at(1)}};
     };
     auto* current = sources.add(source.path, result, {},
                                 std::move(token_origins), {}, unit_lines(result));
