@@ -17200,7 +17200,7 @@ private:
     bool layout_blocks(machine::Function& function) {
         if (!options_.reorder_blocks) return false;
         return native::schedule_block_layout(
-            function,
+            function, options_.optimize_for,
             [&](machine::BlockId block) {
                 return std::any_of(
                     function.labels.begin(), function.labels.end(),

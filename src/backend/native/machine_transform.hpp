@@ -3,6 +3,7 @@
 #pragma once
 
 #include "common/control_flow.hpp"
+#include "common/options.hpp"
 #include "middle/machine_ir.hpp"
 
 #include <cstddef>
@@ -55,6 +56,7 @@ struct SpillForwardingPolicy {
 // edge's PHI copies inline after the branch (MIPS) asks for it.
 [[nodiscard]] bool schedule_block_layout(
     machine::Function& function,
+    OptimizationGoal goal = OptimizationGoal::Speed,
     const MachineBlockPredicate& is_addressable = {},
     bool late_conditional_back_edges = false,
     const std::function<std::optional<machine::BlockId>(const machine::Block&, const EdgeCounts&)>&

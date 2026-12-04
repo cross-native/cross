@@ -441,7 +441,7 @@ bool block_layout_test() {
 
     auto labeled = canonical_loop_function();
     ok &= expect(!native::schedule_block_layout(
-                     labeled, [](machine::BlockId block) {
+                     labeled, OptimizationGoal::Speed, [](machine::BlockId block) {
                          return block == machine::BlockId{2};
                      }),
                  "addressable loop body must not move");
@@ -458,7 +458,7 @@ bool block_layout_test() {
         -> std::optional<machine::BlockId> {
         return block.id == machine::BlockId{1} ? std::optional{machine::BlockId{2}} : std::nullopt;
     };
-    (void)native::schedule_block_layout(hot_wrap, {}, true, prefer_latch_fallthrough);
+    (void)native::schedule_block_layout(hot_wrap, OptimizationGoal::Speed, {}, true, prefer_latch_fallthrough);
     ok &= expect(hot_wrap.layout == std::vector<machine::BlockId>{{0}, {2}, {1}, {3}},
                  "a hot unconditional wrap must take precedence over a preferred slot");
 
@@ -495,7 +495,7 @@ bool profiled_guard_layout_test() {
     function.blocks[1].count = sample::BlockCount{200, true};
     function.blocks[2].count = sample::BlockCount{1000, true};
 
-    (void)native::schedule_block_layout(function, {}, true);
+    (void)native::schedule_block_layout(function, OptimizationGoal::Speed, {}, true);
     return expect(function.layout == std::vector<machine::BlockId>{{0}, {1}, {2}},
                   "the guarded arm should fall through to its join");
 }
@@ -523,6 +523,10 @@ bool competing_join_layout_test() {
     };
     bool ok = expect(successor(function) == machine::BlockId{1},
                      "the two fallthroughs through the arm outweigh the direct edge");
+    auto compact = function;
+    (void)native::schedule_block_layout(compact, OptimizationGoal::MinimumSize);
+    ok &= expect(compact.layout[1] == machine::BlockId{3},
+                 "size placement keeps the direct edge's original priority");
     function.blocks[1].cold = true;
     ok &= expect(successor(function) == machine::BlockId{3},
                  "a cold arm does not offer a fallthrough from hot code");

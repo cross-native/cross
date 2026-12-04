@@ -16926,7 +16926,7 @@ private:
     void schedule_block_layout() {
         if (!options_.reorder_blocks) return;
         (void)native::schedule_block_layout(
-            current_, [&](machine::BlockId block) {
+            current_, options_.optimize_for, [&](machine::BlockId block) {
                 return std::any_of(
                     current_.labels.begin(), current_.labels.end(),
                     [&](const machine::Function::LocalLabel& label) {

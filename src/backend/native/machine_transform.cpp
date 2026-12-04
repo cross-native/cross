@@ -2372,7 +2372,7 @@ void rotate_copy_free_latches(machine::Function& function) {
 }
 
 bool schedule_block_layout(
-    machine::Function& function,
+    machine::Function& function, OptimizationGoal goal,
     const MachineBlockPredicate& is_addressable,
     bool late_conditional_back_edges,
     const std::function<std::optional<machine::BlockId>(const machine::Block&, const EdgeCounts&)>&
@@ -2457,7 +2457,7 @@ bool schedule_block_layout(
         if (preds.size() != 2 || addressable(source) || addressable(target) ||
             back_edge(source, target)) return std::nullopt;
         const auto other = preds.front().value == source ? preds.back().value : preds.front().value;
-        if (other == source || !placeable[other] || !falls_through[other] ||
+        if (other >= count || other == source || !placeable[other] || !falls_through[other] ||
             successors[other].size() != 1 || addressable(other) || back_edge(other, target) ||
             function.blocks[other].cold != function.blocks[target].cold ||
             function.blocks[source].cold != function.blocks[target].cold) return std::nullopt;
@@ -2500,7 +2500,9 @@ bool schedule_block_layout(
                 }
             }
             bool defer_join = false;
-            if (weight && !preferred[source]) {
+            // Slot filling and short-branch encodings can change the
+            // byte cost even when the number of fallthroughs is tied.
+            if (goal == OptimizationGoal::Speed && weight && !preferred[source]) {
                 if (const auto rival = join_rival(source, target)) {
                     const auto other = *rival;
                     if (successors[source].size() == 2) {
@@ -2520,7 +2522,7 @@ bool schedule_block_layout(
                         // the continuation instead of the single bypass.
                         const auto& preds = function.blocks[source].predecessors;
                         const auto& merged = function.blocks[other].predecessors;
-                        defer_join = preds.size() == 1 && merged.size() > 1 &&
+                        defer_join = preds.size() == 1 && preds.front().value < count && merged.size() > 1 &&
                             successors[preds.front().value].size() == 2 &&
                             dominance.dominates(preds.front().value, other) &&
                             frequency[other] == weight &&

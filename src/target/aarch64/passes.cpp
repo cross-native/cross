@@ -2442,7 +2442,7 @@ void optimize_allocated(machine::Function& function, const CompilerOptions& opti
     }
     if (!options.reorder_blocks || !options.register_allocation) return;
     (void)thread_jumps(function);
-    (void)native::schedule_block_layout(function, [&](machine::BlockId block) {
+    (void)native::schedule_block_layout(function, options.optimize_for, [&](machine::BlockId block) {
         return std::any_of(function.labels.begin(), function.labels.end(),
                            [&](const machine::Function::LocalLabel& label) { return label.block == block; });
     });
