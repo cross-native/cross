@@ -356,10 +356,11 @@ bool has_dynamic_stack(const machine::Function& function) {
     return false;
 }
 
-// The largest slot alignment beyond the ABI stack alignment, or zero.
+// The largest required alignment beyond the ABI stack guarantee, or zero.
 std::uint32_t frame_realignment(const machine::Function& function) {
     const auto stack = function.frame.stack_alignment;
-    std::uint32_t result = 0;
+    auto result = function.frame.realign_outgoing_arguments
+        ? function.frame.outgoing_argument_alignment : 0U;
     for (const auto& slot : function.stack_slots)
         if (!slot.elided && slot.alignment > stack) result = std::max(result, slot.alignment);
     return result;
@@ -7958,7 +7959,10 @@ private:
     // the function is not naked, whose temporaries use only its clobbers.
     bool frame_pointer_free(const machine::Function& function) const {
         return !naked_ && options_.omit_frame_pointer &&
-               !has_dynamic_stack(function) && frame_realignment(function) == 0;
+               !has_dynamic_stack(function) &&
+               (function.frame.realign_outgoing_arguments
+                    ? function.frame.cfa_anchor_register != machine::PhysicalRegisterId{30}
+                    : frame_realignment(function) == 0);
     }
 
     // The GPR colors of `function`'s values, preferred first.
@@ -25919,11 +25923,6 @@ private:
         create_stack_slots(source);
         check_hard_pairs(source);
         if (abi && !naked_) select_staging_registers(source, *abi);
-        if (!dynamic_call_frame_ &&
-            current_.frame.outgoing_argument_alignment > current_.frame.stack_alignment) {
-            dynamic_call_frame_ = true;
-            create_dynamic_call_home(source.location);
-        }
         result_pointers_.clear();
         tail_input_pointers_.clear();
         aggregate_homes_.clear();
@@ -25951,6 +25950,17 @@ private:
         expose_indirect_phi_edges(current_);
         call_result_types_.clear();
         select_record_returns(entity);
+        if (!dynamic_call_frame_ &&
+            current_.frame.outgoing_argument_alignment > current_.frame.stack_alignment) {
+            if (!naked_ && !has_dynamic_stack(current_) && prefer_aligned_frame()) {
+                current_.frame.cfa_anchor_register = find_frame_anchor(entity, true);
+                current_.frame.realign_outgoing_arguments = current_.frame.cfa_anchor_register.has_value();
+            }
+            if (!current_.frame.realign_outgoing_arguments) {
+                dynamic_call_frame_ = true;
+                create_dynamic_call_home(source.location);
+            }
+        }
         ManualCallSites manual_calls;
         select_call_arguments(manual_calls);
         select_call_results(manual_calls);
@@ -25989,17 +25999,40 @@ private:
         return std::move(current_);
     }
 
-    // A frame that realigns and also allocates on the stack reaches its
-    // register saves and incoming arguments through an anchor: a register
-    // the function's ABI preserves that holds the fixed frame bottom, which
-    // neither the moving $sp nor the realigned $fp keeps.
-    void select_frame_anchor(const hir::Function& entity) {
-        if (naked_ || !has_dynamic_stack(current_) ||
-            frame_realignment(current_) == 0) {
-            return;
+    bool prefer_aligned_frame() const {
+        const auto entry = std::uint64_t{64};
+        const auto frequencies = native::estimated_block_frequencies(current_, entry);
+        // Realigning once needs the alignment, framing and restoration
+        // moves, and the anchor and frame-pointer saves and restores.
+        // A short per-call area needs at least six words, plus a test for
+        // an empty area that might leave SP unchanged.
+        constexpr unsigned shared_words = 10;
+        auto remaining = shared_words * entry;
+        for (const auto& block : current_.blocks) {
+            for (const auto& call : block.instructions) {
+                if (call.kind != machine::InstructionKind::Call || call.must_tail) continue;
+                const auto site = classify_call_site(hir_, subtarget_, options_, call);
+                if (!site) continue;
+                const auto& [transport, layout] = *site;
+                const auto* registered = call.direct_callee
+                    ? abi_model(hir_.function(*call.direct_callee).abi) : transport;
+                if (interface_stack_alignment(layout, *transport, registered) <=
+                    current_.frame.stack_alignment) continue;
+                const unsigned words = layout.call.outgoing_area_size ? 6U : 8U;
+                const auto frequency = frequencies[block.id.value];
+                if (frequency > remaining / words) return true;
+                remaining -= words * frequency;
+            }
         }
+        return false;
+    }
+
+    // The anchor holds the fixed frame bottom while SP addresses outgoing
+    // arguments and FP addresses the aligned locals.
+    std::optional<machine::PhysicalRegisterId> find_frame_anchor(
+        const hir::Function& entity, bool static_stack = false) const {
         const auto* abi = managed_abi_model(hir_, entity, subtarget_, options_);
-        if (!abi) return;
+        if (!abi) return std::nullopt;
         std::unordered_set<std::uint32_t> unavailable;
         if (current_.expansion_registers) {
             for (auto reg : *current_.expansion_registers) unavailable.insert(reg.value);
@@ -26007,25 +26040,22 @@ private:
             for (unsigned slot = 0; slot < 4; ++slot)
                 unavailable.insert(staging_gpr(current_, slot).value);
         }
-        const auto exclude = [&](const std::vector<ValuePiece>& pieces) {
-            for (const auto& piece : pieces) {
-                if (piece.location.kind != LocationKind::Register) continue;
-                if (const auto id = physical_register_id(piece.location.reg)) {
-                    unavailable.insert(id->value);
-                }
+        const auto exclude_layout = [&](const ManagedSignatureLayout& layout) {
+            for (unsigned id = 2; id < 25; ++id) {
+                if (interface_uses_gpr(layout, gpr_name({id}))) unavailable.insert(id);
             }
-        };
-        const auto exclude_layout = [&](const SignatureLayout& layout) {
-            for (const auto& assignment : layout.call.arguments) {
-                exclude(assignment.pieces);
-                exclude(assignment.shadows);
-            }
-            for (const auto& result : layout.results) exclude(result.pieces);
+            if (interface_uses_gpr(layout, "fp")) unavailable.insert(30);
         };
         if (const auto layout = classify_managed_interface(
                 hir_, entity, subtarget_, *abi)) {
             exclude_layout(*layout);
         }
+        const auto exclude_outputs = [&](const hir::Function& owner) {
+            for (const auto& name : owner.dynamic_outputs) {
+                if (const auto reg = gpr_id(name)) unavailable.insert(reg->value);
+            }
+        };
+        exclude_outputs(entity);
         for (const auto& block : current_.blocks) {
             for (const auto& instruction : block.instructions) {
                 if (instruction.opcode == Opcode::AtomicCompareExchange) {
@@ -26047,6 +26077,7 @@ private:
                 for (const auto& view : instruction.call_preserved_views) {
                     if (view.mode.bits < hir_.address_bits) unavailable.insert(view.id);
                 }
+                if (instruction.direct_callee) exclude_outputs(hir_.function(*instruction.direct_callee));
                 if (const auto site = classify_call_site(
                         hir_, subtarget_, options_, instruction)) {
                     exclude_layout(site->second);
@@ -26062,19 +26093,28 @@ private:
                 std::ranges::find(entity.clobbers, name) == entity.clobbers.end() &&
                 !register_reserved(subtarget_.target(), options_, *abi, name);
         };
+        // A fixed aligned SP already addresses the locals. Prefer FP as
+        // the anchor so the frame takes only one preserved color.
+        if (static_stack && available(30)) return machine::PhysicalRegisterId{30};
         for (std::uint32_t id = 23; id >= 16; --id) {
-            if (!available(id)) continue;
-            current_.frame.cfa_anchor_register = machine::PhysicalRegisterId{id};
-            return;
+            if (available(id)) return machine::PhysicalRegisterId{id};
         }
         for (unsigned id = 2; id < 25; ++id) {
-            if (!available(id) || data_base_register({id})) continue;
-            current_.frame.cfa_anchor_register = machine::PhysicalRegisterId{id};
-            return;
+            if (available(id) && !data_base_register({id}))
+                return machine::PhysicalRegisterId{id};
         }
-        diagnostics_.error(current_.location,
-                           "MIPS has no preserved register to anchor a frame "
-                           "that realigns and allocates on the stack");
+        return std::nullopt;
+    }
+
+    void select_frame_anchor(const hir::Function& entity) {
+        if (naked_ || !has_dynamic_stack(current_) ||
+            frame_realignment(current_) == 0) return;
+        current_.frame.cfa_anchor_register = find_frame_anchor(entity);
+        if (!current_.frame.cfa_anchor_register) {
+            diagnostics_.error(current_.location,
+                               "MIPS has no preserved register to anchor a frame "
+                               "that realigns and allocates on the stack");
+        }
     }
 
     const mir::ManagedModule& managed_;

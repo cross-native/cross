@@ -597,6 +597,7 @@ struct FrameInfo {
     std::uint32_t local_size{};
     std::uint32_t outgoing_argument_size{};
     std::uint32_t outgoing_argument_alignment{1};
+    bool realign_outgoing_arguments{};
     // Stable pre-realignment CFA anchor. A target may save/reserve it even
     // when the function's ABI does not preserve that register.
     std::optional<PhysicalRegisterId> cfa_anchor_register;

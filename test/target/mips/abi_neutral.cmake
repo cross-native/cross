@@ -52,7 +52,7 @@ set(alignment 16)
 set(stack_base 24)
 set(arguments "\"s3\", \"t3\", \"s1\", \"t1\", \"t2\", \"t0\"")
 set(volatile_saved "\"s1\", \"s3\",")
-set(preserved_views "")
+set(preserved_views "\"s5\"")
 set(volatile_floating "\"f20\", \"f21\", \"f22\", \"f23\", \"f24\", \"f25\",
         \"f26\", \"f27\", \"f28\", \"f29\", \"f30\", \"f31\",")
 configure_file("${CMAKE_CURRENT_LIST_DIR}/abi_neutral.xm.in" "${OUTPUT}-free.xm" @ONLY)
@@ -119,6 +119,20 @@ if(MODE STREQUAL "codegen")
     if(NOT code MATCHES "\tmove\t[$](24|t8),[$](29|sp)\n")
         message(FATAL_ERROR "the CFA should be anchored in the modeled preserved GPR\n${code}")
     endif()
+    foreach(function repeated_alignment loop_alignment)
+        body(${function} code)
+        string(REGEX MATCHALL "\tand\t[$](29|sp|30|fp)," frame_alignments "${code}")
+        list(LENGTH frame_alignments count)
+        if(NOT count EQUAL 1 OR code MATCHES "\t(lw|ld)\t[$](29|sp),")
+            message(FATAL_ERROR "expected one outgoing stack realignment\n${code}")
+        endif()
+    endforeach()
+    body(repeated_alignment code)
+    string(REGEX MATCHALL "\tjal\tcheck_call_alignment\n\t[a-z][^\n]*" calls "${code}")
+    list(LENGTH calls count)
+    if(NOT count EQUAL 3 OR code MATCHES "\tjal\tcheck_call_alignment\n\tnop\n")
+        message(FATAL_ERROR "expected a filled delay slot on each aligned call\n${code}")
+    endif()
     if(PROFILE STREQUAL "o32")
         file(WRITE "${OUTPUT}-replace.xm" "abi \"x32\" { replaces = true; inherits = \"x32\"; }\n")
         foreach(model shipped replaced)
@@ -178,6 +192,37 @@ misaligned_bridge:
     ${store} $31,0($29)
     jal bridge_stack
     nop
+    ${load} $31,0($29)
+    ${load} $29,16($29)
+    jr $31
+    move $2,$5
+
+    .globl check_call_alignment
+check_call_alignment:
+    ${load} $2,24($29)
+    andi $5,$29,15
+    addu $5,$5,$2
+    jr $31
+    addu $5,$5,$19
+
+    .globl misaligned_repeated
+misaligned_repeated:
+    move $8,$29
+    ${adjust} $29,$29,-48
+    ori $29,$29,8
+    ${store} $8,16($29)
+    ${store} $31,0($29)
+    ${store} $16,24($29)
+    ${store} $18,32($29)
+    jal repeated_alignment
+    li $8,5
+    sw $5,8($29)
+    jal loop_alignment
+    li $8,4
+    lw $3,8($29)
+    addu $5,$5,$3
+    ${load} $18,32($29)
+    ${load} $16,24($29)
     ${load} $31,0($29)
     ${load} $29,16($29)
     jr $31

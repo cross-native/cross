@@ -721,7 +721,10 @@ void FunctionPlanner::select_frame_program(machine::Function& function, bool pin
     program.entry_alignment = function.frame.stack_alignment;
     program.body_alignment = plan_.realignment ? plan_.realignment : program.entry_alignment;
     program.target_stack_effects = plan_.dynamic_stack || plan_.realignment != 0;
-    const auto base = function.frame.has_frame_pointer ? fp : sp;
+    const bool static_outgoing = function.frame.realign_outgoing_arguments;
+    const bool locals_in_fp = function.frame.has_frame_pointer &&
+        !(static_outgoing && function.frame.cfa_anchor_register == machine::PhysicalRegisterId{30});
+    const auto base = locals_in_fp ? fp : sp;
     const auto fixed = !plan_.realignment ? base : plan_.anchor.empty() ? sp
         : Register::physical_register(*function.frame.cfa_anchor_register, address_mode);
     const auto return_address = plan_.saves_ra
@@ -806,11 +809,12 @@ void FunctionPlanner::select_frame_program(machine::Function& function, bool pin
     if (plan_.realignment) {
         const auto at = Register::physical_register({1}, address_mode);
         const auto zero = Register::physical_register({0}, address_mode);
-        entry.push_back(control_word(address_adjustment(), {fp}, {sp},
+        entry.push_back(control_word(address_adjustment(), {base}, {sp},
                                      control_immediate(plan_.realignment - 1U)));
         entry.push_back(control_word(Opcode::LateAddiu, {at}, {zero},
                                      control_immediate(-static_cast<std::int64_t>(plan_.realignment))));
-        entry.push_back(control_word(Opcode::LateAnd, {fp}, {fp, at}));
+        entry.push_back(control_word(Opcode::LateAnd, {base}, {base, at}));
+        if (static_outgoing && locals_in_fp) entry.push_back(copy(sp, fp));
     } else if (function.frame.has_frame_pointer) {
         entry.push_back(copy(fp, sp));
         if (pinned) entry.back().frame_unwind.push_back({FrameUnwindKind::CfaRegister, fp.id});
@@ -826,8 +830,8 @@ void FunctionPlanner::select_frame_program(machine::Function& function, bool pin
     }
     if (!function.frame.elide_incoming_saves) {
         auto& exit = program.epilogue;
-        const bool moves_sp = function.frame.has_frame_pointer &&
-            (!plan_.realignment || !plan_.anchor.empty());
+        const bool moves_sp = !plan_.anchor.empty() ||
+            (function.frame.has_frame_pointer && !plan_.realignment);
         // Reload RA early when it already has an SP-relative address.
         const bool early_ra = plan_.saves_ra && !moves_sp;
         if (early_ra) exit.push_back(transfer(ra, sp, true));
@@ -1017,9 +1021,9 @@ bool FunctionPlanner::finalize_frame(machine::Function& function) {
     auto offset = outgoing_size(function);
     function.frame.outgoing_argument_size = offset;
     if (has_dynamic_stack(function)) offset = 0;
-    // A realigned frame keeps $sp at the fixed frame bottom, which also
-    // addresses incoming arguments and register saves, and rounds $fp up
-    // to the largest slot alignment as the base of every other slot.
+    // A realigned frame rounds $fp up to the largest alignment for locals
+    // and, with a statically aligned outgoing area, copies it to $sp.
+    // The original frame bottom addresses incoming arguments and saves.
     plan_.realignment = frame_realignment(function);
     if (plan_.realignment > 32768U) {
         diagnostics_.error(function.location,
@@ -1027,7 +1031,8 @@ bool FunctionPlanner::finalize_frame(machine::Function& function) {
         return false;
     }
     plan_.anchor = {};
-    if (plan_.realignment && has_dynamic_stack(function)) {
+    if (plan_.realignment && (has_dynamic_stack(function) ||
+                              function.frame.realign_outgoing_arguments)) {
         if (!function.frame.cfa_anchor_register) {
             diagnostics_.error(function.location,
                                "MIPS realigned dynamic frame has no anchor");
@@ -1094,8 +1099,11 @@ bool FunctionPlanner::finalize_frame(machine::Function& function) {
         function.frame.finalized = true;
         return true;
     }
+    const bool static_outgoing = function.frame.realign_outgoing_arguments;
+    const bool anchor_is_fp = static_outgoing &&
+        function.frame.cfa_anchor_register == machine::PhysicalRegisterId{30};
     function.frame.has_frame_pointer = has_dynamic_stack(function) ||
-        plan_.realignment || !options_.omit_frame_pointer;
+        (plan_.realignment && !static_outgoing) || anchor_is_fp || !options_.omit_frame_pointer;
     // $fp and $ra carry addresses, so their homes are as wide as the
     // ABI's address model: one word under o32/EABI, a doubleword under
     // n64. The home of $fp also keeps all the bits that the ABI
@@ -1106,7 +1114,7 @@ bool FunctionPlanner::finalize_frame(machine::Function& function) {
         preserved_integer_bits(*abi_model(function.abi),
                                subtarget_.integer_register_bits()) / 8U);
     offset = align_up(offset, pointer_bytes);
-    plan_.saves_fp = function.frame.has_frame_pointer &&
+    plan_.saves_fp = function.frame.has_frame_pointer && !anchor_is_fp &&
                 !function.frame.elide_incoming_saves;
     if (plan_.saves_fp) {
         offset = align_up(offset, plan_.saved_fp_bytes);
@@ -1252,7 +1260,7 @@ bool FunctionPlanner::can_emit_tail_call(const machine::Function& function,
                         const machine::Instruction& call,
                         const machine::Instruction& result) {
     if (call.must_tail) return mandatory_tail_failure(function, call, result).empty();
-    if (plan_.dynamic_stack ||
+    if (plan_.dynamic_stack || function.frame.realign_outgoing_arguments ||
         (!options_.optimize_sibling_calls && !call.must_tail) ||
         !plan_.active_signature ||
         !call.direct_callee || call.operands.empty() ||
@@ -1568,7 +1576,7 @@ void FunctionPlanner::select_boundary_locations(machine::Function& function) con
                 [[fallthrough]];
             case Opcode::OutgoingStore:
                 if (mandatory && value.opcode == Opcode::OutgoingStore) {
-                    if (active && plan_.dynamic_stack && plan_.realignment) base = fixed;
+                    if (active && !plan_.anchor.empty()) base = fixed;
                     extra = plan_.active_signature->abi->return_address_bytes;
                 }
                 if (active && (sibling || value.opcode == Opcode::IncomingStore))

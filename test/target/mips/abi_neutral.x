@@ -65,6 +65,29 @@ global u32 check_stack();
 global u32 bridge_stack() { return check_stack() + 1u32; }
 [[abi(ENTRY_ABI)]] global u32 misaligned_bridge();
 
+[[abi(FREE_ABI), noinline, runtime_only]]
+global u32 check_call_alignment(in u32 value, in u32 b, in u32 c,
+                                in u32 d, in u32 e, in u32 f, in WORD tail);
+
+[[abi(ORDER_ABI), noinline, runtime_only]]
+global u32 repeated_alignment(in u32 value) {
+    const u32 a = check_call_alignment(value + 3u32, 0u32, 0u32, 0u32, 0u32, 0u32, (WORD)(value + 7u32));
+    const u32 b = check_call_alignment(value + 5u32, 0u32, 0u32, 0u32, 0u32, 0u32, (WORD)(value + 11u32));
+    const u32 c = check_call_alignment(value + 9u32, 0u32, 0u32, 0u32, 0u32, 0u32, (WORD)(value + 13u32));
+    return a + b + c;
+}
+
+[[abi(ORDER_ABI), noinline, runtime_only]]
+global u32 loop_alignment(in u32 rounds) {
+    u32 sum = 0u32;
+    for (u32 i = 0u32; i < rounds; ++i) {
+        sum += check_call_alignment(i, 0u32, 0u32, 0u32, 0u32, 0u32, (WORD)i);
+    }
+    return sum;
+}
+
+[[abi(ENTRY_ABI)]] global u32 misaligned_repeated();
+
 [[abi(ORDER_ABI), noinline, runtime_only]]
 global u32 touch_view(in u32 value) {
     register volatile u64 wide "s5" = (u64)value << 32u32;
@@ -110,6 +133,7 @@ global u32 variadic_entry() {
     if (misaligned_bridge() != 1u32) return 7u32;
     if (check_view(23u32) != 46u32) return 8u32;
     if (anchor_frame(5u32) != 15u32) return 9u32;
+    if (misaligned_repeated() != 90u32) return 10u32;
     return 0u32;
 }
 
