@@ -55,6 +55,12 @@ if(ARCH STREQUAL "aarch64")
     if(NOT update_count EQUAL 4)
         message(FATAL_ERROR "the exact checksum should have four updates and no scalar tail\n${checksum}")
     endif()
+elseif(ARCH STREQUAL "x86_64")
+    file(READ "${OUTPUT}-speed.s" asm)
+    string(REGEX MATCH "ordered_samples:[^;]*[.]size[ \t]+ordered_samples" ordered "${asm}")
+    if(NOT ordered MATCHES "andl[ \t]+[$](-4|4294967292),")
+        message(FATAL_ERROR "the folded scalar load loop should retain four iterations\n${ordered}")
+    endif()
 endif()
 
 # The scalar cleanup uses n & -factor. Three lanes cannot use that mask.

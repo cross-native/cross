@@ -26806,16 +26806,18 @@ struct UnrollPrice {
         return std::max(work, factor * ordered_slots) - factor / 2 * paired_loads;
     }
 
-    unsigned short_path(unsigned count, unsigned factor, bool guarded) const {
+    unsigned short_path(unsigned count, unsigned factor) const {
         const auto groups = count / factor;
         const auto tail = count % factor;
         if (factor == 1) return test + count * group_work(1);
-        const auto entry = test + (!guarded || groups != 0);
+        // Both entries prepare the rounded limit and the group induction.
+        // The guard skips the group body, but can keep that setup live.
+        const auto entry = test + 2U;
         return entry + groups * (group_work(factor) + deferred_loads(factor)) +
                test + tail * group_work(1);
     }
 
-    bool pays(unsigned factor, bool guarded, bool smaller_guarded) const {
+    bool pays(unsigned factor, bool guarded) const {
         const unsigned smaller = factor / 2;
         const unsigned groups = trips / factor;
         if ((factor - 1U) > budget / body) return false;
@@ -26831,8 +26833,8 @@ struct UnrollPrice {
             const auto [first, last] = *short_trips;
             std::int64_t saved = 0;
             for (unsigned count = first; count <= last; ++count) {
-                saved += static_cast<std::int64_t>(short_path(count, smaller, smaller_guarded));
-                saved -= static_cast<std::int64_t>(short_path(count, factor, guarded));
+                saved += static_cast<std::int64_t>(short_path(count, smaller));
+                saved -= static_cast<std::int64_t>(short_path(count, factor));
             }
             return saved >= (last - first + 1U) * fetch_cost;
         }
@@ -26989,9 +26991,13 @@ UnrollPrice price_unroll(const ManagedFunction& function, const hir::Module& mod
         ? 2U * trips : trips;
     const auto latency = ordered_unroll_latency(function, module, subtarget, options, loop);
     const auto pair_saving = latency ? unroll_load_pair_saving(function, module, subtarget, options, loop) : 0U;
+    // Compare the ordered chain against a group with priced load pairing.
+    // Without that alternative the scalar estimates may omit folded
+    // memory operands and spuriously favor a completely rolled loop.
+    const auto ordered_slots = pair_saving ? latency * width : 0U;
     return {body, branch + 1U + step, std::min(independent, width - 1U), budget, trips, exact,
             fetch, nested ? static_loop_iterations : 1U, width, indirect, branch + 1U, guard_trips,
-            latency * width, pair_saving, short_trips};
+            ordered_slots, pair_saving, short_trips};
 }
 
 void unroll_loops(ManagedFunction& function,
@@ -27041,7 +27047,7 @@ void unroll_loops(ManagedFunction& function,
             return options.peel_loops && price.guard_group(lanes);
         };
         const auto pays = [&](unsigned lanes) {
-            return price.pays(lanes, guard_group(lanes), guard_group(lanes / 2));
+            return price.pays(lanes, guard_group(lanes));
         };
         while (factor >= 2 && !pays(factor)) factor /= 2;
         if (factor < 2) continue;
