@@ -2371,9 +2371,13 @@ private:
             }
         }
         if (copied.size() + kept.merged > limit_) return false;
+        const bool size = costs.options.optimize_for == OptimizationGoal::Size ||
+                          costs.options.optimize_for == OptimizationGoal::MinimumSize;
+        // Across a loop exit even an empty copy adds an incoming edge. The
+        // exit can then need its phi moves or a jump on two separate arms.
+        if (size && exit) return false;
         if (copied.empty() && kept.merged == 0) return true;
-        if (costs.options.optimize_for == OptimizationGoal::Size ||
-            costs.options.optimize_for == OptimizationGoal::MinimumSize) return false;
+        if (size) return false;
 
         if (!exit) return true;
         const auto growth = kept.merged + estimated_sequence_instructions(

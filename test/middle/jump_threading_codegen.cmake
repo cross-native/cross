@@ -123,3 +123,12 @@ if(threaded GREATER unthreaded)
     message(FATAL_ERROR
         "a copy-free thread grew release from ${unthreaded} to ${threaded} instructions")
 endif()
+
+# Both failing comparisons in overlap() return 47. Even an empty MIR
+# exit copy can duplicate the literal and jump after inlining into checks().
+get_filename_component(test_dir "${SOURCE}" DIRECTORY)
+set(SOURCE "${test_dir}/../backend/native/aggregate_copies.x")
+compile(aarch64-shared-exit -Os ${aarch64})
+file(READ "${OUTPUT}/aarch64-shared-exit.s" shared_exit)
+string(REGEX MATCH "\n(__cross_static_[0-9]+_checks):\n" definition "${shared_exit}")
+expect_count(aarch64-shared-exit "${CMAKE_MATCH_1}" "\tmovz w[0-9]+, #0x2f\n" 1)
