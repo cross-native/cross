@@ -23955,12 +23955,16 @@ bool reduce_affine_address_inductions(
         BinaryOperation comparison;
         std::int64_t minimum;
         std::int64_t maximum;
+        bool tests_update;
     };
     // A strict header test bounds the next update as well as every access.
+    // A single-block latch test can prove the same range for a constant
+    // number of passes when it tests the updated index.
     // Wider steps must reach the bound exactly, by constant distance or
     // matching power-of-two alignment. Equality alone needs an ordered start (zero is an endpoint).
     const auto bounded_index = [&](const CanonicalLoop& loop, ValueId index,
-                                   ValueId initial, std::int64_t step)
+                                   ValueId initial, std::int64_t step,
+                                   std::optional<ValueId> latch_update = std::nullopt)
         -> std::optional<Bounds> {
         const auto& terminator = function.blocks[loop.header.value].terminator;
         if (terminator.kind != TerminatorKind::ConditionalBranch ||
@@ -23975,8 +23979,13 @@ bool reduce_affine_address_inductions(
         auto comparison = condition.binary;
         auto bound = condition.operands[1];
         const auto type = function.values[index.value].type;
-        if (index_source(condition.operands[0], type) != index) {
-            if (index_source(condition.operands[1], type) != index) return std::nullopt;
+        const auto left = index_source(condition.operands[0], type);
+        const auto right = index_source(condition.operands[1], type);
+        const bool tests_update = latch_update &&
+            (left == *latch_update || right == *latch_update);
+        const auto tested = tests_update ? *latch_update : index;
+        if (left != tested) {
+            if (right != tested) return std::nullopt;
             bound = condition.operands[0];
             switch (comparison) {
             case BinaryOperation::UnsignedLess:
@@ -24003,6 +24012,11 @@ bool reduce_affine_address_inductions(
         if (bits == 0 || bits > 64) return std::nullopt;
         const auto start_constant = integer_constant(initial);
         const auto end_constant = integer_constant(bound);
+        if (tests_update && (comparison != BinaryOperation::NotEqual ||
+            !start_constant || !end_constant ||
+            (step > 0 ? *start_constant >= *end_constant : *start_constant <= *end_constant))) {
+            return std::nullopt;
+        }
         if (!is_signed && bits < 32) {
             if (comparison == BinaryOperation::SignedLess) {
                 comparison = BinaryOperation::UnsignedLess;
@@ -24050,7 +24064,7 @@ bool reduce_affine_address_inductions(
                 return std::nullopt;
             }
         }
-        if (bits == 64) return Bounds{bound, comparison, 0, 0};
+        if (bits == 64) return Bounds{bound, comparison, 0, 0, tests_update};
         // Only narrower arithmetic needs these numerical ranges; 64-bit
         // address arithmetic already has the recurrence's modular width.
         // In every pass the index is at least a step inside the bound,
@@ -24070,7 +24084,7 @@ bool reduce_affine_address_inductions(
             }
             if (start_constant && (is_signed || *start_constant >= 0)) maximum = *start_constant;
         }
-        return Bounds{bound, comparison, minimum, maximum};
+        return Bounds{bound, comparison, minimum, maximum, tests_update};
     };
     // A multiply by an element size that is no power of two is part of the
     // address arithmetic: no addressing absorbs it. Its latency prices it
@@ -24096,13 +24110,14 @@ bool reduce_affine_address_inductions(
     };
 
     // The bound an index tests when the chosen groups' recurrences leave it
-    // counting passes only: the header tests it against an invariant bound, a chosen unit-scale group accesses in every pass,
+    // counting passes only: the loop tests it against an invariant bound,
+    // a chosen unit-scale group accesses in every pass,
     // everything else that reads the index is an address of a chosen group.
     // With an early exit, only an exact recurrence ending at its base can
     // use the pointer test: the untaken bound need not be in the object.
     const auto counting_bound =
-        [&](ValueId index_phi_id, ValueId update_id, const CanonicalLoop& loop,
-            BlockId latch, const std::vector<Group>& groups,
+        [&](ValueId index_phi_id, ValueId update_id, bool tests_update,
+            const CanonicalLoop& loop, BlockId latch, const std::vector<Group>& groups,
             const std::vector<bool>& selected,
             bool base_endpoint = false) -> std::optional<ValueId> {
         // Splitting an entry edge only proves the header access. Keep the
@@ -24125,6 +24140,7 @@ bool reduce_affine_address_inductions(
         }
         const auto& header = function.blocks[loop.header.value];
         const auto type = function.values[index_phi_id.value].type;
+        const auto tested = tests_update ? update_id : index_phi_id;
         if (!every_pass_unit || !header.terminator.value) return std::nullopt;
         const auto& condition =
             function.values[header.terminator.value->value];
@@ -24136,12 +24152,12 @@ bool reduce_affine_address_inductions(
              condition.binary != BinaryOperation::SignedLess &&
              condition.binary != BinaryOperation::SignedGreater) ||
             condition.operands.size() != 2 ||
-            (index_source(condition.operands[0], type) != index_phi_id &&
-             index_source(condition.operands[1], type) != index_phi_id)) {
+            (index_source(condition.operands[0], type) != tested &&
+             index_source(condition.operands[1], type) != tested)) {
             return std::nullopt;
         }
         const auto bound = index_source(
-            index_source(condition.operands[0], type) == index_phi_id
+            index_source(condition.operands[0], type) == tested
                 ? condition.operands[1] : condition.operands[0], type);
         if (bound.value >= definition_blocks.size()) return std::nullopt;
         const auto definition = definition_blocks[bound.value];
@@ -24183,7 +24199,7 @@ bool reduce_affine_address_inductions(
                 } else if (current == update_id && user_id == index_phi_id) {
                     counts = true;
                 } else if (user_id == *header.terminator.value &&
-                           index_source(current, type) == index_phi_id) {
+                           index_source(current, type) == tested) {
                     counts = uses.uses(user_id).size() == 1;
                 } else if (user.kind == ValueKind::IndexedAddress ||
                            user.kind == ValueKind::IndexedLoad) {
@@ -24215,8 +24231,8 @@ bool reduce_affine_address_inductions(
     // of the exit test, and when that bound is constant, a tie goes to the
     // recurrences if they save work in each pass.
     const auto index_recurrences_fit_size =
-        [&](ValueId index_phi_id, ValueId update_id, const CanonicalLoop& loop,
-            BlockId latch, const std::vector<Group>& groups,
+        [&](ValueId index_phi_id, ValueId update_id, bool tests_update,
+            const CanonicalLoop& loop, BlockId latch, const std::vector<Group>& groups,
             const std::vector<bool>& selected) {
             const bool shared =
                 options.tree_reassoc && options.risc_cisc_balance <= 50U;
@@ -24266,7 +24282,7 @@ bool reduce_affine_address_inductions(
                                  static_cast<std::uint64_t>(std::abs(groups[index].scale)));
                 }
             }
-            const auto bound = counting_bound(index_phi_id, update_id, loop,
+            const auto bound = counting_bound(index_phi_id, update_id, tests_update, loop,
                                               latch, groups, selected);
             const bool counts = bound.has_value();
             std::size_t scaling = 0;
@@ -24491,8 +24507,9 @@ bool reduce_affine_address_inductions(
             const auto update_location = function.values[update_id.value].location;
             const auto index_type = index_phi.type;
             const auto index_bits = type_bits(hir_module, index_type);
-            const auto bounds = bounded_index(loop, index_phi_id, initial_id,
-                                               step_elements);
+            const auto bounds = bounded_index(loop, index_phi_id, initial_id, step_elements,
+                latch == loop.header ? std::optional{update_id} : std::nullopt);
+            const bool tests_update = bounds && bounds->tests_update;
             // A wider addition followed by narrowing can wrap even when
             // the addition itself does not overflow.
             const bool narrow = index_bits < hir_module.address_bits &&
@@ -25044,7 +25061,7 @@ bool reduce_affine_address_inductions(
                 }
             }
             const auto profitable_setup = [&](const std::vector<bool>& choices) {
-                const auto bound = counting_bound(index_phi_id, update_id, loop,
+                const auto bound = counting_bound(index_phi_id, update_id, tests_update, loop,
                                                    latch, groups, choices, base_endpoint);
                 const bool shared = options.tree_reassoc && options.risc_cisc_balance <= 50U;
                 std::unordered_set<std::uint64_t> scales;
@@ -25173,7 +25190,7 @@ bool reduce_affine_address_inductions(
             if (options.optimize_for == OptimizationGoal::Size ||
                 options.optimize_for == OptimizationGoal::MinimumSize) {
                 const auto all = selected;
-                if (!index_recurrences_fit_size(index_phi_id, update_id,
+                if (!index_recurrences_fit_size(index_phi_id, update_id, tests_update,
                                                 loop, latch, groups, all)) {
                     // A group with several accesses still shares one
                     // recurrence among them, unless the base it starts from
@@ -25192,7 +25209,7 @@ bool reduce_affine_address_inductions(
                         std::vector<bool> alone(groups.size());
                         alone[index] = true;
                         selected[index] = index_recurrences_fit_size(
-                            index_phi_id, update_id, loop, latch, groups,
+                            index_phi_id, update_id, tests_update, loop, latch, groups,
                             alone);
                     }
                 }
@@ -25207,7 +25224,7 @@ bool reduce_affine_address_inductions(
             const auto chosen = static_cast<unsigned>(
                 std::count(selected.begin(), selected.end(), true));
             if (chosen != 0) {
-                const auto bound = counting_bound(index_phi_id, update_id, loop,
+                const auto bound = counting_bound(index_phi_id, update_id, tests_update, loop,
                                                    latch, groups, selected, base_endpoint);
                 bool extended = !original;
                 for (std::size_t index = 0; index < groups.size(); ++index) {
@@ -25528,7 +25545,8 @@ bool reduce_affine_address_inductions(
                                     return dominators.dominates(access.block,
                                                                 latch);
                                 })) {
-                    every_pass.emplace_back(pointer_phi_id, &group);
+                    every_pass.emplace_back(tests_update ? pointer_next_id : pointer_phi_id,
+                                            &group);
                 }
                 changed = true;
             }
@@ -25541,10 +25559,10 @@ bool reduce_affine_address_inductions(
             auto& header = function.blocks[loop.header.value];
             if (every_pass.empty() || !header.terminator.value) continue;
             const auto condition_id = *header.terminator.value;
-            const auto bound = counting_bound(index_phi_id, update_id, loop,
+            const auto bound = counting_bound(index_phi_id, update_id, tests_update, loop,
                                                latch, groups, selected, base_endpoint);
             if (!bound || read_elsewhere(index_phi_id, {condition_id, update_id}) ||
-                read_elsewhere(update_id, {index_phi_id})) continue;
+                read_elsewhere(update_id, {index_phi_id, condition_id})) continue;
             const auto base_exit = std::ranges::find_if(every_pass, [&](const auto& candidate) {
                 return candidate.second->reflected == reverse_ends_at_base;
             });
@@ -25584,6 +25602,11 @@ bool reduce_affine_address_inductions(
             auto& condition = function.values[condition_id.value];
             if (extended) condition.binary = BinaryOperation::NotEqual;
             condition.operands = {pointer_id, end_id};
+            if (tests_update) {
+                // The replacement reads the address formed by this pass.
+                std::erase(header.values, condition_id);
+                header.values.push_back(condition_id);
+            }
         }
     }
     if (widened_indices && options.tree_fre) {
@@ -25872,17 +25895,21 @@ std::optional<UnrollLoopPattern> find_unrollable_loop(
                              std::move(header_values)};
 }
 
-bool has_no_unroll_remainder(const ManagedValue& bound, unsigned factor) {
-    // The factors are powers of two, so only the low word can affect divisibility.
-    return bound.kind == ValueKind::ConstantInteger && bound.integer % factor == 0;
+bool has_full_unroll_groups(const ManagedValue& bound, unsigned factor) {
+    // The factors are powers of two, so only the low word affects divisibility.
+    return bound.kind == ValueKind::ConstantInteger &&
+           (bound.integer != 0 || bound.integer_high != 0) &&
+           bound.integer % factor == 0;
 }
 
 bool unroll_loop(ManagedFunction& function,
                  const UnrollLoopPattern& pattern,
                  const hir::Module& hir_module,
-                 unsigned factor,
-                 bool select_affine_exit, bool reuse_limit, bool guard_group) {
+                 unsigned factor, const CompilerOptions& options,
+                 bool reuse_limit, bool guard_group) {
     if (factor < 2) return false;
+    const bool full_groups =
+        has_full_unroll_groups(function.values[pattern.bound.value], factor);
     const auto& old_header = function.blocks[pattern.loop.header.value];
     const auto& old_body = function.blocks[pattern.body.value];
     const auto condition_id = *old_header.terminator.value;
@@ -25902,7 +25929,7 @@ bool unroll_loop(ManagedFunction& function,
         SourceLocation location;
     };
     const auto affine_exit = [&]() -> std::optional<AffineExitInduction> {
-        if (!select_affine_exit ||
+        if (!options.ivopts ||
             !unsigned_integer_type(
                 hir_module, function.values[pattern.index.value].type)) {
             return std::nullopt;
@@ -26160,27 +26187,28 @@ bool unroll_loop(ManagedFunction& function,
             return append_value(preheader_values, std::move(limit));
         };
         affine_main_limit = form_limit(unrolled_limit);
-        affine_full_limit = form_limit(bound);
+        if (!full_groups) affine_full_limit = form_limit(bound);
     }
 
-    // Materialize loop literals once for the four cloned iterations. Small
-    // integers can still disappear into target immediates; large constants
-    // avoid a repeated movabs/load in the unrolled body.
+    // Share the original loop's literals across the clones and cleanup
+    // when loop-invariant motion is enabled.
     std::unordered_map<std::uint32_t, ValueId> invariant_values;
-    for (const auto original : pattern.body_values) {
-        const auto& source = function.values[original.value];
-        if (source.kind != ValueKind::ConstantInteger &&
-            source.kind != ValueKind::ConstantFloating) {
-            continue;
+    if (options.move_loop_invariants) {
+        for (const auto original : pattern.body_values) {
+            const auto& source = function.values[original.value];
+            if (source.kind != ValueKind::ConstantInteger &&
+                source.kind != ValueKind::ConstantFloating) {
+                continue;
+            }
+            auto clone = source;
+            clone.id = {};
+            invariant_values.emplace(
+                original.value,
+                append_value(preheader_values, std::move(clone)));
         }
-        auto clone = source;
-        clone.id = {};
-        invariant_values.emplace(
-            original.value,
-            append_value(preheader_values, std::move(clone)));
-    }
-    for (const auto [original, replacement] : invariant_values) {
-        replace_value_uses(function, ValueId{original}, replacement);
+        for (const auto [original, replacement] : invariant_values) {
+            replace_value_uses(function, ValueId{original}, replacement);
+        }
     }
     std::unordered_map<std::uint32_t, ValueId> state;
     std::unordered_map<std::uint32_t, ValueId> new_phis;
@@ -26202,7 +26230,7 @@ bool unroll_loop(ManagedFunction& function,
     };
     std::unordered_map<std::uint32_t, AffineUnrollRecurrence>
         affine_updates;
-    if (select_affine_exit) {
+    if (options.ivopts) {
         for (const auto original : pattern.phis) {
             if (original == pattern.index) continue;
             const auto& phi = function.values[original.value];
@@ -26252,18 +26280,14 @@ bool unroll_loop(ManagedFunction& function,
         }
     }
     const auto index = state.at(pattern.index.value);
+    const auto test_induction = affine_exit ? affine_exit->phi : pattern.index;
     ManagedValue guard;
     guard.location = header.location;
     guard.type = condition_type;
     guard.kind = ValueKind::Binary;
-    if (affine_exit) {
-        guard.binary = BinaryOperation::NotEqual;
-        guard.operands = {
-            state.at(affine_exit->phi.value), *affine_main_limit};
-    } else {
-        guard.binary = BinaryOperation::UnsignedLess;
-        guard.operands = {index, unrolled_limit};
-    }
+    guard.binary = affine_exit ? BinaryOperation::NotEqual : BinaryOperation::UnsignedLess;
+    guard.operands = {state.at(test_induction.value),
+                      affine_exit ? *affine_main_limit : unrolled_limit};
     const auto guard_id = append_value(header.values, std::move(guard));
 
     const auto resolve = [&](ValueId operand,
@@ -26451,17 +26475,26 @@ bool unroll_loop(ManagedFunction& function,
     function.effects[header_effect.value].incoming.push_back(
         {body_id, current_effect});
 
-    if (guard_group && !affine_exit) {
-        // Test the absolute trip count before entering the first full group.
-        // The latch tests the next index, leaving the scalar loop at its
-        // natural induction value even when the main group never ran.
-        ManagedValue enough = function.values[guard_id.value];
-        enough.binary = BinaryOperation::UnsignedGreaterEqual;
-        enough.operands = {bound, factor_id};
-        header.terminator.value = append_value(preheader_values, std::move(enough));
+    if (full_groups || (guard_group && !affine_exit)) {
+        // Test subsequent groups on the latch. A nonzero exact multiple
+        // always enters the first group and exits from its latch.
+        if (full_groups) {
+            header.terminator.kind = TerminatorKind::Branch;
+            header.terminator.value.reset();
+            header.terminator.successors = {body_id};
+            exit.predecessors = {body_id};
+            function.effects[exit_effect.value].incoming = {{body_id, current_effect}};
+        } else {
+            ManagedValue enough = function.values[guard_id.value];
+            enough.binary = BinaryOperation::UnsignedGreaterEqual;
+            enough.operands = {bound, factor_id};
+            header.terminator.value = append_value(preheader_values, std::move(enough));
+            exit.predecessors.push_back(body_id);
+            function.effects[exit_effect.value].incoming.push_back({body_id, current_effect});
+        }
         auto& next_group = function.values[guard_id.value];
         next_group.binary = BinaryOperation::NotEqual;
-        next_group.operands = {state.at(pattern.index.value), unrolled_limit};
+        next_group.operands.front() = state.at(test_induction.value);
         std::erase(header.values, guard_id);
         body.values.insert(body.values.begin(), header.values.begin(), header.values.end());
         body.values.push_back(guard_id);
@@ -26469,19 +26502,22 @@ bool unroll_loop(ManagedFunction& function,
         for (const auto original : pattern.phis) {
             auto& main_phi = function.values[new_phis.at(original.value).value];
             main_phi.incoming[0].predecessor = header_id;
-            auto merged = main_phi;
-            merged.incoming[1].value = state.at(original.value);
-            new_phis[original.value] = append_value(exit.values, std::move(merged));
+            const auto last = state.at(original.value);
+            if (full_groups) {
+                new_phis.at(original.value) = last;
+            } else {
+                auto merged = main_phi;
+                merged.incoming[1].value = last;
+                new_phis.at(original.value) = append_value(exit.values, std::move(merged));
+            }
         }
         body.predecessors = {header_id, body_id};
         header.predecessors = {pattern.loop.preheader};
-        exit.predecessors = {header_id, body_id};
         body.terminator.kind = TerminatorKind::ConditionalBranch;
         body.terminator.value = guard_id;
         body.terminator.successors = {body_id, exit_id};
         function.effects[header_effect.value].incoming.pop_back();
         function.effects[body_effect.value].incoming.push_back({body_id, current_effect});
-        function.effects[exit_effect.value].incoming.push_back({body_id, current_effect});
         for (auto& binding : function.debug_bindings) {
             if (binding.block == header_id) binding.block = body_id;
         }
@@ -26501,16 +26537,16 @@ bool unroll_loop(ManagedFunction& function,
         for (auto& incoming : phi.incoming) {
             if (incoming.predecessor != pattern.loop.preheader) continue;
             incoming.predecessor = exit_id;
-            // The whole groups end exactly at the rounded bound. Reuse
-            // it for the scalar tail so the main index can die at the exit.
-            incoming.value = (affine_exit || reuse_limit) &&
+            // Reuse the known final index where possible so the grouped
+            // index can die at the exit.
+            incoming.value = (full_groups || affine_exit || reuse_limit) &&
                     original == pattern.index
                 ? unrolled_limit
                 : new_phis.at(original.value);
         }
     }
     auto& original_condition = function.values[condition_id.value];
-    if (has_no_unroll_remainder(function.values[bound.value], factor)) {
+    if (full_groups) {
         // The grouped index has reached the constant bound. Retain the
         // old header's exit values for its users and discard the tail edge.
         original_condition.kind = ValueKind::ConstantInteger;
@@ -26879,11 +26915,12 @@ UnrollPrice price_unroll(const ManagedFunction& function, const hir::Module& mod
                          std::span<const sample::BlockCount> counts,
                          const DominatorTree& dom, bool nested) {
     const auto& costs = subtarget.target().cost_model;
-    // The grouped loop hoists its literals and shares them with cleanup.
+    // Shared literals do not add work to each copy.
     std::vector<ValueId> copies;
     for (const auto id : loop.body_values) {
         const auto kind = function.values[id.value].kind;
-        if (kind != ValueKind::ConstantInteger && kind != ValueKind::ConstantFloating)
+        if (!options.move_loop_invariants ||
+            (kind != ValueKind::ConstantInteger && kind != ValueKind::ConstantFloating))
             copies.push_back(id);
     }
     auto insns = estimated_instructions(function, module, subtarget, options, {}, copies);
@@ -27058,7 +27095,7 @@ void unroll_loops(ManagedFunction& function,
             return unroll_load(kind) || kind == ValueKind::PointerStore;
         });
         const auto accept_remainder = [&](unsigned selected_factor) {
-            if (has_no_unroll_remainder(function.values[pattern->bound.value], selected_factor)) {
+            if (has_full_unroll_groups(function.values[pattern->bound.value], selected_factor)) {
                 fold_exits = true;
                 return;
             }
@@ -27078,7 +27115,7 @@ void unroll_loops(ManagedFunction& function,
             }
         };
         if (!options.unroll_register_pressure) {
-            if (unroll_loop(function, *pattern, hir_module, factor, options.ivopts,
+            if (unroll_loop(function, *pattern, hir_module, factor, options,
                             reuse_limit, guard_group(factor))) {
                 accept_remainder(factor);
             }
@@ -27094,7 +27131,7 @@ void unroll_loops(ManagedFunction& function,
             const BlockId header{
                 static_cast<std::uint32_t>(function.blocks.size())};
             const BlockId body{header.value + 1U};
-            if (!unroll_loop(candidate, *pattern, hir_module, factor, options.ivopts,
+            if (!unroll_loop(candidate, *pattern, hir_module, factor, options,
                              reuse_limit, guard_group(factor))) break;
             const std::array blocks{header, body};
             if (loop_pressure_fits(candidate, hir_module, subtarget, options,
