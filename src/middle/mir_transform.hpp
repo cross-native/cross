@@ -46,6 +46,9 @@ canonicalize_bitwise_operations(ManagedFunction& function,
 // preserves exact bitwise semantics while shortening wide XOR/OR/AND chains.
 [[nodiscard]] bool factor_zero_extended_bitwise_chains(
     ManagedFunction& function, const hir::Module& hir_module);
+// Split a single successor edge and update the destination's phi inputs.
+BlockId insert_edge_block(ManagedFunction& function, BlockId from, BlockId to);
+
 [[nodiscard]] bool eliminate_forwarding_blocks(ManagedFunction& function);
 // Merges each block into its predecessor when that is the block's only
 // predecessor and the block its only successor.
@@ -113,15 +116,26 @@ canonicalize_bitwise_operations(ManagedFunction& function,
 // copies of the path's blocks that keep at most `limit` operations. Integer
 // bounds and relations come from constants, arithmetic, masks, shifts, and
 // conversions, from the comparisons of the edges, and from the values phis
-// take on the path. A thread keeps the loops it starts in and enters no loop
-// body but leaves a loop it enters at its header.
+// take on the path. A thread may exit enclosing loops and never bypasses a
+// target loop's header.
 [[nodiscard]] bool thread_decided_branches(ManagedFunction& function,
+                                           const ManagedModule& module,
                                            const hir::Module& hir_module,
-                                           unsigned limit);
+                                           const Subtarget& subtarget,
+                                           const CompilerOptions& options);
 
-// Thread loop-invariant header predicates on the backedges that prove them.
-[[nodiscard]] bool thread_loop_latches(ManagedFunction& function,
-                                       const hir::Module& module, unsigned limit);
+[[nodiscard]] bool profitable_thread_growth(std::uint64_t instructions, std::uint64_t runs,
+                                             std::uint64_t entries, const Subtarget& subtarget,
+                                             const CompilerOptions& options);
+
+[[nodiscard]] std::size_t estimated_sequence_instructions(
+    const ManagedFunction& function, const hir::Module& module, const Subtarget& subtarget,
+    const CompilerOptions& options, std::span<const ValueId> sequence);
+
+// Thread invariant header predicates and specialize loop-carried truth tests.
+[[nodiscard]] bool thread_loop_latches(ManagedFunction& function, const ManagedModule& module,
+                                       const hir::Module& hir_module, const Subtarget& subtarget,
+                                       const CompilerOptions& options);
 
 [[nodiscard]] bool optimize_array_bounds(ManagedFunction& function,
                                          const hir::Module& module,

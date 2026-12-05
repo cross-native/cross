@@ -3,6 +3,7 @@
 
 #include "middle/mir_analysis.hpp"
 #include "middle/mir_transform.hpp"
+#include "target/subtarget.hpp"
 
 #include <algorithm>
 #include <iostream>
@@ -39,7 +40,7 @@ hir::Module types() {
 
 // A is created at the retest join; B overlaps it on the true path. C ends
 // at that join and starts again in a sibling scope after A and B end.
-ManagedFunction diamond() {
+ManagedFunction diamond(bool backedge = false) {
     ManagedFunction function;
     function.source = {0};
     function.result_type = {1};
@@ -112,12 +113,13 @@ ManagedFunction diamond() {
     operation(4, ValueKind::Load, 1);
     operation(4, ValueKind::LifetimeEnd, 0);
     operation(4, ValueKind::LifetimeEnd, 1);
-    branch(4, {{6}});
+    branch(4, {{backedge ? 3U : 6U}});
     const auto right = operation(5, ValueKind::Load, 0);
     operation(5, ValueKind::LifetimeEnd, 0);
     branch(5, {{6}});
     const auto phi = value(6, ValueKind::Phi, {1});
-    function.values[phi.value].incoming = {{{4}, left}, {{5}, right}};
+    function.values[phi.value].incoming = {{{5}, right}};
+    if (!backedge) function.values[phi.value].incoming.push_back({{4}, left});
     operation(6, ValueKind::LifetimeStart, 2);
     operation(6, ValueKind::Store, 2, {constant});
     operation(6, ValueKind::Load, 2);
@@ -160,19 +162,38 @@ int main() {
     const auto hir = types();
     auto function = diamond();
     bool ok = verified(function, hir);
+    CompilerOptions options;
+    options.target = "x86_64-unknown-linux-gnu";
+    options.optimize_for = OptimizationGoal::Speed;
+    Diagnostics diagnostics(std::cerr);
+    const auto subtarget = resolve_subtarget(*target_for_triple(options.target), options, diagnostics);
+    if (!subtarget) return 1;
+    const ManagedModule module;
+    const auto thread = [&](ManagedFunction& body, unsigned limit) {
+        options.thread_jumps_limit = limit;
+        return thread_decided_branches(body, module, hir, *subtarget, options);
+    };
+    // The known-true arm could bypass block 3 into block 4. With 4's
+    // backedge this would add a second entry to the cycle.
+    auto loop = diamond(true);
+    ok &= verified(loop, hir);
+    (void)thread(loop, 6);
+    ok &= verified(loop, hir);
+    const DominatorTree dom(loop);
+    ok &= expect(reducible_control_flow(loop, dom), "threading must preserve single-entry loops");
     auto budget = function;
-    ok &= expect(!thread_decided_branches(budget, hir, 2), "markers must still count toward the cost limit");
+    ok &= expect(!thread(budget, 2), "markers must still count toward the cost limit");
     for (const auto kind : {ValueKind::Call, ValueKind::Atomic, ValueKind::DynamicAlloca}) {
         auto blocked = function;
         blocked.values[blocked.blocks[3].values.front().value].kind = kind;
-        ok &= expect(!thread_decided_branches(blocked, hir, 6),
+        ok &= expect(!thread(blocked, 6),
                      "calls, atomics, and dynamic stack operations must stop copying");
     }
     auto volatile_access = function;
     volatile_access.values[volatile_access.blocks[3].values.back().value].is_volatile_access = true;
-    ok &= expect(!thread_decided_branches(volatile_access, hir, 6),
+    ok &= expect(!thread(volatile_access, 6),
                  "volatile accesses must stop copying");
-    ok &= expect(thread_decided_branches(function, hir, 6), "the lifetime join must thread");
+    ok &= expect(thread(function, 6), "the lifetime join must thread");
     ok &= verified(function, hir);
     ok &= expect(markers(function, ValueKind::LifetimeStart, 0) == 2,
                  "both specialized paths must start A");

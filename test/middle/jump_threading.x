@@ -12,6 +12,8 @@
 // functions computes, or the number of the first that differs. It runs with
 // -fno-eval-calls, so that the calls run.
 
+#include "boolean_continuations.xh"
+
 global u32 data[16];
 
 [[noinline]] global u32 opaque(in u32 value) { return value; }
@@ -332,6 +334,26 @@ global u32 test_entry() {
         }
     }
     if (sum != 123637118u32) return 14u32;
+    const u32 run[6] = {7u32, 7u32, 0u32, 103u32, 0u32, 0u32};
+    u32 seen = 99u32;
+    if (prefix_count(run, 7u32, 6u32, &seen) != 0u32 || seen != 3u32) return 16u32;
+    if (prefix_count(run, 7u32, 2u32, &seen) != 2u32 || seen != 2u32) return 17u32;
+    if (stop_at(run, 0u32, 7u32, &seen) != 0u32 || seen != 2u32) return 18u32;
+    if (stop_at(run, 6u32, 0u32, &seen) != 2u32 || seen != 1u32) return 19u32;
+    if (stop_at(run, 6u32, 4u32, &seen) != 3u32 || seen != 1u32) return 20u32;
+    if (stop_at(run, 2u32, 4u32, &seen) != 2u32 || seen != 0u32) return 21u32;
+    if (nth_match(run, 2u32, 2u32, &seen) != 4u32 || seen != 2u32) return 22u32;
+    if (nth_match(run, 2u32, 4u32, &seen) != 6u32 || seen != 3u32) return 23u32;
+    if (nth_match(run, 0u32, 1u32, &seen) != 0u32 || seen != 0u32) return 24u32;
+    if (count_down(0u32, 0u32, &seen) != 0u32 || seen != 0u32) return 25u32;
+    if (count_down(0u32, 1u32, &seen) != 6u32 || seen != 3u32) return 26u32;
+    if (count_down(5u32, 0u32, &seen) != 15u32 || seen != 8u32) return 27u32;
+    if (guarded_count(run, 0u32, 0, &seen) != 8u32 || seen != 0u32) return 28u32;
+    if (guarded_count(run, 0u32, 1, &seen) != 13u32 || seen != 0u32) return 29u32;
+    if (guarded_count(run, 7u32, 1, &seen) != 8u32 || seen != 3u32) return 30u32;
+    if (guarded_count(&run[2], 1u32, 1, &seen) != 8u32 || seen != 1u32) return 31u32;
+    if (checked(run, 2u32, 7u32, &seen) != 1u32 || seen != 2u32) return 32u32;
+    if (checked(run, 6u32, 7u32, &seen) != 0u32 || seen != 3u32) return 33u32;
     return 0u32;
 }
 

@@ -1,0 +1,76 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The early exit and the last pass pass opposite truths to the return.
+[[noinline]] global u32 prefix_count(const u32 *words, u32 key, u32 n, u32 *seen) {
+    u32 i = 0;
+    bool match;
+    do {
+        match = words[i++] == key;
+        if (!match) break;
+    } while (i < n);
+    *seen = i;
+    return match ? i : 0u32;
+}
+
+// A return with no second branch also knows the comparison on each exit.
+[[noinline]] global u32 checked(const u32 *words, u32 n, u32 key, u32 *seen) {
+    u32 i = 0;
+    bool equal;
+    do {
+        equal = words[i++] == key;
+        if (!equal) break;
+    } while (i < n);
+    *seen = i;
+    return (u32)equal;
+}
+
+// The comparison on the backedge and the entry predicate arrive from
+// different blocks. The counter is shared by both exit continuations.
+[[noinline]] global u32 guarded_count(const u32 *words, u32 n, i32 enabled, u32 *seen) {
+    i32 equal = enabled != 0;
+    u32 i = 0;
+    for (; equal && i < n; ++i) equal = words[i] == n;
+    *seen = i;
+    return equal ? 13u32 : 8u32;
+}
+
+// The short arm passes a constant into a join that stores and branches.
+[[noinline]] global u32 stop_at(const u32 *words, u32 n, u32 key, u32 *observed) {
+    for (u32 i = 0; i < n; ++i) {
+        bool stop = words[i] == key || words[i] > 100u32;
+        *observed = (u32)stop;
+        if (stop) return i;
+    }
+    return n;
+}
+
+// The failed inner test advances the outer loop. Only matching words
+// increment hits; both loop indices and the counter are live on exit.
+[[noinline]] global u32 nth_match(const u32 *words, u32 rows, u32 wanted, u32 *count) {
+    u32 hits = 0;
+    for (u32 i = 0; i < rows; ++i) {
+        for (u32 j = 0; j < 3u32; ++j) {
+            u32 k = 3u32 * i + j;
+            if (words[k] == 0u32 && ++hits == wanted) {
+                *count = hits;
+                return k;
+            }
+        }
+    }
+    *count = hits;
+    return 3u32 * rows;
+}
+
+// Skipping the first header test on the short arm would leave two loop
+// entries. Later passes must still execute the header and take the exit.
+[[noinline]] global u32 count_down(u32 n, u32 short_arm, u32 *ticks) {
+    u32 i = short_arm ? 3u32 : n;
+    u32 total = 0;
+    while (i != 0u32) {
+        total += i;
+        --i;
+        ++*ticks;
+    }
+    return total;
+}

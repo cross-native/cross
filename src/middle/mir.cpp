@@ -17727,8 +17727,34 @@ std::optional<ValueId> phi_value_from(const ManagedValue& phi,
     return found->value;
 }
 
-bool thread_boolean_phi_branch_once(ManagedFunction& function,
-                                    const hir::Module& hir_module) {
+ValueId append_effectful_value(ManagedFunction& function, BlockId block, ManagedValue value);
+
+// Keep the store after all earlier effects. Both continuations store their
+// own constant, so the predecessor's compare can feed a branch directly.
+void specialize_boolean_store(ManagedFunction& function, BlockId join, ValueId store,
+                              BlockId truth, BlockId falsity) {
+    const auto prototype = function.values[store.value];
+    const auto type = function.values[prototype.operands.back().value].type;
+    for (const auto successor : {truth, falsity}) {
+        const auto edge = insert_edge_block(function, join, successor);
+        ManagedValue constant;
+        constant.id = {static_cast<std::uint32_t>(function.values.size())};
+        constant.location = prototype.location;
+        constant.inline_site = prototype.inline_site;
+        constant.type = type;
+        make_integer_constant(constant, UInt128{successor == truth ? 1U : 0U});
+        auto copy = prototype;
+        copy.operands.back() = constant.id;
+        function.blocks[edge.value].values.push_back(constant.id);
+        function.values.push_back(std::move(constant));
+        append_effectful_value(function, edge, std::move(copy));
+    }
+    remove_effectful_values(function, {store.value});
+}
+
+bool thread_boolean_phi_branch_once(ManagedFunction& function, const ManagedModule& module,
+                                    const hir::Module& hir_module, const Subtarget& subtarget,
+                                    const CompilerOptions& options) {
     std::optional<UseLists> uses;
     const auto boolean = [&](hir::TypeId type) {
         return hir_module.type(type).kind == hir::Type::Kind::Builtin &&
@@ -17849,11 +17875,24 @@ bool thread_boolean_phi_branch_once(ManagedFunction& function,
         // Only the successors' phis, on the edges from the block, may read
         // its phis; nothing outside the block reads its other operations.
         if (!uses) uses.emplace(function);
+        std::optional<ValueId> store;
         for (const auto id : merge.values) {
             const auto& value = function.values[id.value];
             if (value.kind == ValueKind::ConstantInteger ||
                 value.kind == ValueKind::ConstantFloating) {
                 continue;
+            }
+            if ((value.kind == ValueKind::Store || value.kind == ValueKind::GlobalStore ||
+                 value.kind == ValueKind::PointerStore) && !store &&
+                value.effect_input == merge.effect && value.effect_output == terminator.effect &&
+                boolean(condition.type) && !value.is_volatile_access && !value.patch_sink &&
+                (value.kind != ValueKind::PointerStore || !in_merge(value.operands.front()))) {
+                auto stored = value.operands.back();
+                while (const auto source = kept_integer(function, hir_module, stored)) stored = *source;
+                if (stored == condition_id) {
+                    store = id;
+                    continue;
+                }
             }
             const bool phi = value.kind == ValueKind::Phi;
             if ((!phi && !integer_operation(value)) ||
@@ -17868,6 +17907,29 @@ bool thread_boolean_phi_branch_once(ManagedFunction& function,
             }
         }
         if (!valid) continue;
+
+        if (store) {
+            const DominatorTree dom(function);
+            if (!reducible_control_flow(function, dom)) continue;
+            const LoopForest loops(function, dom);
+            if (std::ranges::any_of(loops.loops(), [&](const auto& loop) {
+                    return loop.header == merge.id || loop.header == truth || loop.header == falsity;
+                })) continue;
+            const auto dynamic = std::ranges::count_if(plans, [](const Plan& p) { return !p.constant; });
+            const auto copied = estimated_instructions(function, hir_module, subtarget, options, {},
+                                                        std::span(&*store, 1));
+            const auto bits = type_bits(hir_module, function.values[
+                function.values[store->value].operands.back().value].type);
+            const auto literals = subtarget.integer_constant_materialization_cost({bits, 1, 0, false}) +
+                                  subtarget.integer_constant_materialization_cost({bits, 0, 0, false});
+            const auto growth = copied + literals + static_cast<std::size_t>(std::max<std::ptrdiff_t>(0, dynamic - 1));
+            if (growth > options.thread_jumps_limit) continue;
+            const auto frequency = block_frequencies(module, function, hir_module, 1U << 20);
+            if (!profitable_thread_growth(growth, frequency[merge.id.value], frequency[function.entry.value],
+                                          subtarget, options)) continue;
+            specialize_boolean_store(function, merge.id, *store, truth, falsity);
+            return true;
+        }
 
         // Constants materialized in the merge may feed phis or operations in
         // either successor.  Redirecting every incoming edge makes the merge
@@ -18018,10 +18080,12 @@ bool thread_boolean_phi_branch_once(ManagedFunction& function,
     return false;
 }
 
-bool thread_boolean_phi_branches(ManagedFunction& function,
-                                 const hir::Module& hir_module) {
+bool thread_boolean_phi_branches(ManagedFunction& function, const ManagedModule& module,
+                                 const hir::Module& hir_module, const Subtarget& subtarget,
+                                 const CompilerOptions& options) {
     bool changed = false;
-    while (thread_boolean_phi_branch_once(function, hir_module)) changed = true;
+    while (thread_boolean_phi_branch_once(function, module, hir_module, subtarget, options))
+        changed = true;
     return changed;
 }
 
@@ -21790,6 +21854,8 @@ bool move_loop_invariants(ManagedFunction& function,
     return cfg_changed;
 }
 
+} // namespace
+
 // Gives the edge from `from` to `to`, which `from` takes once, a block of
 // its own, last in function order, that branches to `to`, whose phis and
 // effect merge then read the new block where they read `from`. Returns the
@@ -21829,6 +21895,8 @@ BlockId insert_edge_block(ManagedFunction& function, BlockId from, BlockId to) {
     function.blocks.push_back(std::move(block));
     return id;
 }
+
+namespace {
 
 // Appends an operation to the block and its effect chain.
 ValueId append_effectful_value(ManagedFunction& function, BlockId block_id, ManagedValue prototype) {
@@ -34799,6 +34867,12 @@ bool schedule_loop_test_loads(ManagedModule& module, hir::Module& hir_module,
     return pipeline.run(module);
 }
 
+std::size_t estimated_sequence_instructions(
+    const ManagedFunction& function, const hir::Module& module, const Subtarget& subtarget,
+    const CompilerOptions& options, std::span<const ValueId> sequence) {
+    return sequence.empty() ? 0 : estimated_instructions(function, module, subtarget, options, {}, sequence);
+}
+
 std::uint64_t estimated_body_bytes(const ManagedFunction& function, const hir::Module& module,
                                    const Subtarget& subtarget, const CompilerOptions& options) {
     return estimated_instructions(function, module, subtarget, options) *
@@ -35072,7 +35146,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::BranchThreading,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                const bool changed = thread_boolean_phi_branches(function, hir_module);
+                const bool changed = thread_boolean_phi_branches(function, module, hir_module, subtarget, options);
                 if (changed && options.tree_copy_prop) {
                     propagate_trivial_copies(function);
                 }
@@ -35168,8 +35242,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::BranchThreading,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                if (!thread_decided_branches(function, hir_module,
-                                             options.thread_jumps_limit)) {
+                if (!thread_decided_branches(function, module, hir_module, subtarget, options)) {
                     return PassResult::unchanged();
                 }
                 (void)fold_constant_branches(function);
@@ -35750,7 +35823,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     if (options.thread_jumps && options.thread_jumps_limit) {
         pipeline.add(PassId::BranchThreading,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                if (!thread_loop_latches(function, hir_module, options.thread_jumps_limit))
+                if (!thread_loop_latches(function, module, hir_module, subtarget, options))
                     return PassResult::unchanged();
                 if (options.tree_copy_prop) propagate_trivial_copies(function);
                 if (options.tree_cfg_cleanup) (void)merge_block_chains(function);

@@ -70,6 +70,21 @@ foreach(target x86 aarch64 mips)
     endforeach()
 endforeach()
 
+# The equality may feed a register branch on each loop exit. The store
+# of the short-circuit result takes a literal on both continuations.
+expect_count(mips-O2 prefix_count "\txor\t" 0)
+expect_count(mips-O2 prefix_count "\tsltiu\t" 0)
+foreach(name checked guarded_count)
+    expect_count(mips-O2 ${name} "\txor\t" 0)
+    expect_count(mips-O2 ${name} "\tsltiu\t" 0)
+endforeach()
+expect_count(mips-O2 stop_at "\tandi\t" 0)
+expect_count(mips-O2 stop_at "\tsw\t\\$zero," 1)
+expect_count(mips-O2 nth_match "\txor\t" 0)
+foreach(mode Os Oz)
+    expect_count(mips-${mode} stop_at "\tsw\t" 1)
+endforeach()
+
 # x86-64 selects t instead.
 foreach(mode O2 O3)
     expect_count(mips-${mode} joined "${mips_branch}" 1)

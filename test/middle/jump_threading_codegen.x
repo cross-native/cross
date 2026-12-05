@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "boolean_continuations.xh"
+
 global u32 data[16];
 
 // x < 10 bounds y to at most 27, so the second test is folded.

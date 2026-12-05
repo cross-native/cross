@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "middle/mir_transform.hpp"
+#include "middle/mir_profile.hpp"
+#include "target/subtarget.hpp"
 
 #include <algorithm>
 #include <array>
@@ -402,6 +404,12 @@ public:
 
     std::optional<bool> decide(ValueId condition) {
         if (infeasible_) return std::nullopt;
+        // A test of the comparison's result can constrain that SSA value
+        // directly, even when neither of its operands has a useful bound.
+        if (const auto known = known_.find(condition.value); known != known_.end()) {
+            if (known->second.umax == 0) return false;
+            if (known->second.umin != 0) return true;
+        }
         return decide_at(condition, 0);
     }
 
@@ -1800,18 +1808,29 @@ public:
                  unsigned limit)
         : function_(function), module_(module), limit_(limit) {}
 
-    bool run() {
+    struct Costs {
+        const ManagedModule& module;
+        const Subtarget& subtarget;
+        const CompilerOptions& options;
+        std::vector<std::uint64_t> frequency;
+    };
+
+    bool run(Costs costs) {
         bool changed = false;
         // Each thread removes a decided branch from one path; the bound
         // keeps a function from growing without end.
         for (unsigned threads = 0; threads <= 32; ++threads) {
             const DominatorTree dominators(function_);
             if (fold_decided_branches(dominators)) changed = true;
-            if (threads == 32) break;
+            if (threads == 32 || !reducible_control_flow(function_, dominators)) break;
             const LoopForest loops(function_, dominators);
             const UseLists uses(function_);
-            const auto path = find(dominators, loops, uses);
-            if (!path) break;
+            costs.frequency.clear();
+            const auto path = find(dominators, loops, uses, costs);
+            if (!path) {
+                changed |= specialize_returns(dominators, uses, costs);
+                break;
+            }
             apply(*path, Copy::Path, kept_values(*path, uses).values);
             prune_unreachable_blocks(function_);
             changed = true;
@@ -1821,13 +1840,18 @@ public:
 
     // After rotation, the latch tests the trip bound and the header tests
     // an invariant. A predecessor of the latch may already know the latter.
-    bool thread_latches() {
+    bool thread_latches(Costs costs) {
         bool changed = false;
         for (unsigned n = 0; n < 32; ++n) {
             const DominatorTree dominators(function_);
             const LoopForest forest(function_, dominators);
+            if (forest.loops().empty()) break;
             const UseLists uses(function_);
-            if (!thread_one_latch(dominators, forest, uses)) break;
+            if (!thread_one_latch(dominators, forest, uses)) {
+                costs.frequency.clear();
+                if (!reducible_control_flow(function_, dominators) ||
+                    !thread_boolean_header(dominators, forest, uses, costs)) break;
+            }
             changed = true;
         }
         return changed;
@@ -1929,6 +1953,45 @@ private:
         return false;
     }
 
+    // A decided branch also fixes the boolean read by its stores,
+    // conversions, and outgoing phi arguments on this continuation.
+    void bind_truth(BlockId block_id, ValueId predicate, bool truth, BlockId target,
+                    bool fold_branch) {
+        auto& block = function_.blocks[block_id.value];
+        const ValueId constant{static_cast<std::uint32_t>(function_.values.size())};
+        const auto bool_type = module_.builtin(BuiltinType::Bool);
+        bool used = fold_branch;
+        if (function_.values[predicate.value].type == bool_type) {
+            const auto bind = [&](ValueId& operand) {
+                if (operand == predicate) {
+                    operand = constant;
+                    used = true;
+                }
+            };
+            for (const auto id : block.values) {
+                auto& value = function_.values[id.value];
+                for (auto& operand : value.operands) bind(operand);
+                for (auto& argument : value.call_arguments)
+                    if (argument.value) bind(*argument.value);
+            }
+            for (const auto id : function_.blocks[target.value].values)
+                for (auto& incoming : function_.values[id.value].incoming)
+                    if (incoming.predecessor == block_id) bind(incoming.value);
+        }
+        if (!used) return;
+        ManagedValue value;
+        value.location = function_.values[predicate.value].location;
+        value.type = *bool_type;
+        value.kind = ValueKind::ConstantInteger;
+        value.integer = truth;
+        const auto id = append_value(std::move(value));
+        const auto first = std::ranges::find_if(block.values, [&](ValueId v) {
+            return function_.values[v.value].kind != ValueKind::Phi;
+        });
+        block.values.insert(first, id);
+        if (fold_branch) block.terminator.value = id;
+    }
+
     // Replaces a condition that the facts of the edges dominating its
     // branch decide with a constant, which branch folding then removes.
     bool fold_decided_branches(const DominatorTree& dominators) {
@@ -1950,16 +2013,8 @@ private:
             assume_dominating_edges(context, function_, dominators, block);
             const auto truth = context.decide(*terminator.value);
             if (!truth) continue;
-            ManagedValue constant;
-            constant.id = {static_cast<std::uint32_t>(function_.values.size())};
-            constant.location = function_.values[terminator.value->value].location;
-            constant.type = *bool_type;
-            constant.kind = ValueKind::ConstantInteger;
-            constant.integer = *truth ? 1U : 0U;
-            const auto id = constant.id;
-            function_.values.push_back(std::move(constant));
-            function_.blocks[index].values.push_back(id);
-            function_.blocks[index].terminator.value = id;
+            bind_truth(block, *terminator.value, *truth,
+                       terminator.successors[*truth ? 0 : 1], true);
             changed = true;
         }
         return changed;
@@ -2043,13 +2098,12 @@ private:
                            });
     }
 
-    static bool same_loops(const LoopForest& loops, BlockId left,
-                           BlockId right) {
-        return std::all_of(loops.loops().begin(), loops.loops().end(),
-                           [&](const NaturalLoop& loop) {
-                               return loop.blocks.contains(left.value) ==
-                                      loop.blocks.contains(right.value);
-                           });
+    // A shortcut may leave any number of enclosing loops. It must still
+    // reach every enclosing header of its target through the original entry.
+    static bool enters_loop(const LoopForest& loops, BlockId source, BlockId target) {
+        return std::ranges::any_of(loops.loops(), [&](const NaturalLoop& loop) {
+            return loop.blocks.contains(target.value) && !loop.blocks.contains(source.value);
+        });
     }
 
     struct KeptValues {
@@ -2134,27 +2188,205 @@ private:
         return {std::move(kept), merged};
     }
 
-    // What the thread costs: the operations its copies keep, constants
-    // aside, and the values read after the path.
-    unsigned thread_cost(const ThreadPath& path, const UseLists& uses) const {
+    // Scale the target's duplication budget by the fraction of visits to the
+    // join that take this continuation. Use block counts to bound edge heat.
+    bool pays_for_copy(std::uint64_t growth, BlockId source, BlockId join, BlockId target,
+                       Costs& costs) const {
+        if (!growth) return true;
+        if (growth > limit_ || costs.options.optimize_for == OptimizationGoal::Size ||
+            costs.options.optimize_for == OptimizationGoal::MinimumSize) return false;
+        if (costs.frequency.empty())
+            costs.frequency = block_frequencies(costs.module, function_, module_, 1U << 20);
+        const auto runs = std::min({costs.frequency[source.value], costs.frequency[join.value],
+                                    costs.frequency[target.value]});
+        return profitable_thread_growth(growth, runs, costs.frequency[join.value],
+                                        costs.subtarget, costs.options);
+    }
+
+    // Split a loop-carried boolean test between its entry and latch. The
+    // one continuing successor becomes the header; a dedicated edge from
+    // the entry copy supplies its preheader even when the loop has other exits.
+    bool thread_boolean_header(const DominatorTree& dom, const LoopForest& loops,
+                               const UseLists& uses, Costs& costs) {
+        for (const auto& loop : loops.loops()) {
+            if (!loop.preheader || loop.latches.size() != 1) continue;
+            const auto header = loop.header;
+            const auto& block = function_.blocks[header.value];
+            const auto& term = block.terminator;
+            if (term.kind != TerminatorKind::ConditionalBranch || !term.value ||
+                term.effect != block.effect || block.predecessors.size() != 2 || labeled(header)) continue;
+            const auto side = loop.blocks.contains(term.successors[0].value) ? 0U : 1U;
+            const auto body = term.successors[side];
+            if (body == header || labeled(body) || !loop.blocks.contains(body.value) ||
+                loop.blocks.contains(term.successors[1 - side].value) ||
+                function_.blocks[body.value].predecessors != std::vector<BlockId>{header}) continue;
+            auto tested = *term.value;
+            bool inverted = false;
+            const auto& test = function_.values[tested.value];
+            if (test.kind == ValueKind::Unary && test.unary == UnaryOperation::IsZero) {
+                tested = test.operands[0];
+                inverted = true;
+            } else if (test.kind == ValueKind::Binary && test.operands.size() == 2 &&
+                       (test.binary == BinaryOperation::Equal || test.binary == BinaryOperation::NotEqual)) {
+                const auto& zero = function_.values[test.operands[1].value];
+                if (zero.kind != ValueKind::ConstantInteger || zero.integer || zero.integer_high) continue;
+                tested = test.operands[0];
+                inverted = test.binary == BinaryOperation::Equal;
+            }
+            const auto& phi = function_.values[tested.value];
+            if (phi.kind != ValueKind::Phi || uses.definition_block(tested) != header ||
+                std::ranges::any_of(block.values, [&](ValueId id) {
+                    const auto kind = function_.values[id.value].kind;
+                    return id != term.value && kind != ValueKind::Phi && kind != ValueKind::ConstantInteger;
+                })) continue;
+            if (std::ranges::any_of(uses.uses(tested), [&](const ValueUse& use) {
+                    if (use.block == header) return false;
+                    if (!use.user || !uses.uses(*use.user).empty()) return true;
+                    const auto& user = function_.values[use.user->value];
+                    return user.effect_output ||
+                           (user.kind != ValueKind::Unary && user.kind != ValueKind::Binary &&
+                            user.kind != ValueKind::Cast);
+                })) continue;
+            const auto incoming = [&](BlockId pred) -> std::optional<ValueId> {
+                for (const auto& edge : phi.incoming) {
+                    if (edge.predecessor != pred) continue;
+                    auto id = edge.value;
+                    while (function_.values[id.value].kind == ValueKind::Cast) {
+                        const auto& cast = function_.values[id.value];
+                        if (cast.cast != CastOperation::ZeroExtend && cast.cast != CastOperation::SignExtend)
+                            return {};
+                        id = cast.operands.front();
+                    }
+                    if (function_.values[id.value].type == module_.builtin(BuiltinType::Bool)) return id;
+                }
+                return {};
+            };
+            const auto entry = *loop.preheader;
+            const auto back = loop.latches.front();
+            const auto initial = incoming(entry), carried = incoming(back);
+            if (!initial || !carried || uses.definition_block(*carried) == header) continue;
+            const auto& producer = function_.values[carried->value];
+            const auto owner = uses.definition_block(*carried);
+            if (!owner || !loop.blocks.contains(owner->value) || !dom.dominates(*owner, back) ||
+                producer.kind != ValueKind::Binary || !comparison(producer.binary) ||
+                producer.effect_input || producer.effect_output) continue;
+            const auto type = function_.values[producer.operands[0].value].type;
+            if (!range_integer_bits(module_, type) &&
+                module_.type(type).kind != hir::Type::Kind::Pointer) continue;
+            if (!pays_for_copy(1, back, header, body, costs)) continue;
+            const BlockId clone{static_cast<std::uint32_t>(function_.blocks.size())};
+            apply({entry, 0, {header}, body}, Copy::Branch);
+            for (const auto& [at, predicate] : {std::pair{clone, *initial}, std::pair{header, *carried}}) {
+                auto& branch = function_.blocks[at.value].terminator;
+                branch.value = predicate;
+                if (inverted) std::swap(branch.successors[0], branch.successors[1]);
+            }
+            // Keep the comparison with its consuming terminator. The next
+            // induction step can occupy a separate block from the loads.
+            // Read its operands after apply has repaired loop-carried SSA.
+            auto comparison_value = function_.values[carried->value];
+            const auto local = append_value(std::move(comparison_value));
+            auto& latch_test = function_.blocks[header.value];
+            latch_test.values.push_back(local);
+            latch_test.terminator.value = local;
+            insert_edge_block(function_, clone, body);
+            return true;
+        }
+        return false;
+    }
+
+    // A return has no branch to bypass. If every incoming path knows the
+    // returned comparison, merge the constants instead of carrying the
+    // predicate out of the loop. Effects in the return block remain shared.
+    bool specialize_returns(const DominatorTree& dom, const UseLists& uses, Costs& costs) {
+        if (!limit_) return false;
+        bool changed = false;
+        for (auto& block : function_.blocks) {
+            if (block.terminator.kind != TerminatorKind::Return || !block.terminator.value ||
+                block.predecessors.size() < 2 || !dom.reachable(block.id) || labeled(block.id)) continue;
+            auto tested = *block.terminator.value;
+            while (function_.values[tested.value].kind == ValueKind::Cast) {
+                const auto& cast = function_.values[tested.value];
+                if (cast.cast != CastOperation::ZeroExtend && cast.cast != CastOperation::SignExtend) break;
+                tested = cast.operands.front();
+            }
+            const auto& predicate = function_.values[tested.value];
+            if (predicate.kind != ValueKind::Binary || !comparison(predicate.binary) ||
+                predicate.type != module_.builtin(BuiltinType::Bool)) continue;
+            const auto owner = uses.definition_block(tested);
+            if (!owner || *owner == block.id || !dom.dominates(*owner, block.id)) continue;
+            std::vector<std::pair<BlockId, bool>> outcomes;
+            for (const auto from : block.predecessors) {
+                RangeContext context(function_, module_, dom);
+                assume_dominating_edges(context, function_, dom, from);
+                if (const auto fact = edge_fact(function_, from, block.id))
+                    context.assume(fact->first, fact->second);
+                const auto truth = context.decide(tested);
+                if (!truth || context.infeasible()) break;
+                outcomes.emplace_back(from, *truth);
+            }
+            if (outcomes.size() != block.predecessors.size()) continue;
+            const auto mixed = std::ranges::any_of(outcomes, [&](const auto& edge) {
+                return edge.second != outcomes.front().second;
+            });
+            if (!mixed) continue;
+            const auto type = function_.values[block.terminator.value->value].type;
+            const auto bits = range_integer_bits(module_, type);
+            if (!bits) continue;
+            const auto growth = costs.subtarget.integer_constant_materialization_cost({bits, 0, 0, false}) +
+                                costs.subtarget.integer_constant_materialization_cost({bits, 1, 0, false});
+            if (!pays_for_copy(growth + 1, *owner, function_.entry, *owner, costs)) continue;
+            ManagedValue phi;
+            phi.kind = ValueKind::Phi;
+            phi.location = block.terminator.location;
+            phi.type = type;
+            std::array<ValueId, 2> constants;
+            for (unsigned i = 0; i < constants.size(); ++i) {
+                ManagedValue literal;
+                literal.kind = ValueKind::ConstantInteger;
+                literal.location = phi.location;
+                literal.type = type;
+                literal.integer = i;
+                constants[i] = append_value(std::move(literal));
+                function_.blocks[function_.entry.value].values.push_back(constants[i]);
+            }
+            for (const auto& [from, outcome] : outcomes) phi.incoming.push_back({from, constants[outcome]});
+            const auto result = append_value(std::move(phi));
+            block.values.insert(block.values.begin(), result);
+            block.terminator.value = result;
+            changed = true;
+        }
+        return changed;
+    }
+
+    bool affordable(const ThreadPath& path, const UseLists& uses, Costs& costs, bool exit) const {
         const auto kept = kept_values(path, uses);
-        unsigned count = kept.merged;
-        for (const auto id : kept.values) {
-            const auto kind = function_.values[id].kind;
-            if (kind != ValueKind::Phi && kind != ValueKind::ConstantInteger &&
-                kind != ValueKind::ConstantFloating) {
-                ++count;
+        std::vector<ValueId> copied;
+        for (const auto block : path.blocks) {
+            for (const auto id : function_.blocks[block.value].values) {
+                if (!kept.values.contains(id.value)) continue;
+                const auto kind = function_.values[id.value].kind;
+                if (kind != ValueKind::Phi && kind != ValueKind::ConstantInteger &&
+                    kind != ValueKind::ConstantFloating) copied.push_back(id);
             }
         }
-        return count;
+        if (copied.size() + kept.merged > limit_) return false;
+        if (copied.empty() && kept.merged == 0) return true;
+        if (costs.options.optimize_for == OptimizationGoal::Size ||
+            costs.options.optimize_for == OptimizationGoal::MinimumSize) return false;
+
+        if (!exit) return true;
+        const auto growth = kept.merged + estimated_sequence_instructions(
+            function_, module_, costs.subtarget, costs.options, copied);
+        return pays_for_copy(growth, path.source, path.blocks.front(), path.target, costs);
     }
 
     // The longest path from an edge into a join that decides a branch,
-    // keeps the loops it starts in, and copies at most the limit.
+    // leaves loop entries intact, and fits the duplication budget.
     std::optional<ThreadPath> explore(BlockId source, std::size_t successor,
                                       const DominatorTree& dominators,
                                       const LoopForest& loops,
-                                      const UseLists& uses) const {
+                                      const UseLists& uses, Costs& costs) const {
         RangeContext context(function_, module_, dominators);
         assume_dominating_edges(context, function_, dominators, source);
         const auto first = function_.blocks[source.value]
@@ -2213,10 +2445,11 @@ private:
             if (header(loops, current) && loop_contains(loops, current, *next)) {
                 break;
             }
-            if (decided && !header(loops, *next) &&
-                same_loops(loops, source, *next)) {
+            if (decided && *next != source && !visited.contains(next->value) &&
+                !header(loops, *next) && !enters_loop(loops, source, *next)) {
                 path.target = *next;
-                if (thread_cost(path, uses) <= limit_) best = path;
+                const bool exit = loops.innermost_loop(source) != loops.innermost_loop(*next);
+                if (affordable(path, uses, costs, exit)) best = path;
             }
             previous = current;
             current = *next;
@@ -2226,7 +2459,7 @@ private:
 
     std::optional<ThreadPath> find(const DominatorTree& dominators,
                                    const LoopForest& loops,
-                                   const UseLists& uses) const {
+                                   const UseLists& uses, Costs& costs) const {
         for (std::size_t index = 0; index < function_.blocks.size(); ++index) {
             const BlockId source{static_cast<std::uint32_t>(index)};
             const auto& terminator = function_.blocks[index].terminator;
@@ -2245,7 +2478,7 @@ private:
                     continue;
                 }
                 if (auto path =
-                        explore(source, successor, dominators, loops, uses)) {
+                        explore(source, successor, dominators, loops, uses, costs)) {
                     return path;
                 }
             }
@@ -2432,6 +2665,17 @@ private:
                        reachable, mode != Copy::Path);
             }
         }
+        if (mode == Copy::Path) {
+            for (std::size_t i = 0; i < clones.size(); ++i) {
+                const auto& term = function_.blocks[path.blocks[i].value].terminator;
+                if (term.kind != TerminatorKind::ConditionalBranch) continue;
+                const auto predicate = copied(*term.value);
+                if (function_.values[predicate.value].kind == ValueKind::ConstantInteger) continue;
+                const auto next = i + 1 == clones.size() ? path.target : path.blocks[i + 1];
+                const auto successor = function_.blocks[clones[i].value].terminator.successors[0];
+                bind_truth(clones[i], predicate, term.successors[0] == next, successor, false);
+            }
+        }
     }
 
     std::vector<bool> reachable_blocks() const {
@@ -2587,14 +2831,32 @@ bool optimize_array_bounds(ManagedFunction& function, const hir::Module& module,
     return proved || versioned;
 }
 
-bool thread_decided_branches(ManagedFunction& function,
-                             const hir::Module& hir_module, unsigned limit) {
-    return JumpThreader(function, hir_module, limit).run();
+bool profitable_thread_growth(std::uint64_t instructions, std::uint64_t runs,
+                              std::uint64_t entries, const Subtarget& subtarget,
+                              const CompilerOptions& options) {
+    if (!instructions) return true;
+    if (instructions > options.thread_jumps_limit || !runs ||
+        options.optimize_for == OptimizationGoal::Size ||
+        options.optimize_for == OptimizationGoal::MinimumSize) return false;
+    const auto branch = subtarget.target().cost_model.conditional_branch;
+    const auto issue = branch && subtarget.has_instruction(*branch)
+        ? std::max(1U, subtarget.instruction_cost(*branch).issue) : 1U;
+    const auto budget = multiply(runs, std::uint64_t{options.thread_jumps_limit} * issue);
+    return !(budget < multiply(entries, instructions));
 }
 
-bool thread_loop_latches(ManagedFunction& function, const hir::Module& module,
-                         unsigned limit) {
-    return limit && JumpThreader(function, module, limit).thread_latches();
+bool thread_decided_branches(ManagedFunction& function,
+                             const ManagedModule& module, const hir::Module& hir_module,
+                             const Subtarget& subtarget, const CompilerOptions& options) {
+    return JumpThreader(function, hir_module, options.thread_jumps_limit)
+        .run({module, subtarget, options, {}});
+}
+
+bool thread_loop_latches(ManagedFunction& function, const ManagedModule& module,
+                         const hir::Module& hir_module, const Subtarget& subtarget,
+                         const CompilerOptions& options) {
+    return JumpThreader(function, hir_module, options.thread_jumps_limit)
+        .thread_latches({module, subtarget, options, {}});
 }
 
 std::optional<std::pair<std::uint64_t, std::uint64_t>> unsigned_bounds_on_entry(
