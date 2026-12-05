@@ -112,3 +112,26 @@ foreach(cpu r3000 mips32r2 vr4300 mips64)
         endforeach()
     endforeach()
 endforeach()
+
+# The alignment-mismatch path shares a loop with the packed tail. The
+# scalar backedge can compare cursors after advancing each byte address.
+set(cursor "\n\tlbu\t[^\n]*,0[(][^\n]+\n\taddiu\t[^\n]+,1\n\tsb\t[^\n]*,0[(][^\n]+\n\tbne\t[^\n]+\n\taddiu\t[^\n]+,1\n")
+foreach(mode enabled disabled)
+    set(control "")
+    if(mode STREQUAL disabled)
+        set(control -fno-ivopts)
+    endif()
+    execute_process(COMMAND "${CC}" -S -mprofile=vr4300-o32 -O3 -fno-eval-calls
+        ${control} "${SOURCE}" -o "${OUTPUT}-cursor-${mode}.s"
+        RESULT_VARIABLE status ERROR_VARIABLE err)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "scalar cursor ${mode} failed: ${err}")
+    endif()
+    file(READ "${OUTPUT}-cursor-${mode}.s" assembly)
+    body(copy8 copy)
+    if(mode STREQUAL enabled AND NOT copy MATCHES "${cursor}")
+        message(FATAL_ERROR "expected a scalar byte loop with two cursor steps\n${copy}")
+    elseif(mode STREQUAL disabled AND copy MATCHES "${cursor}")
+        message(FATAL_ERROR "the scalar cursor loop ignored -fno-ivopts\n${copy}")
+    endif()
+endforeach()

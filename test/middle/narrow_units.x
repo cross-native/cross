@@ -28,6 +28,9 @@
 [[noinline]] global void signed8(in u8 *d, in u8 v, in i32 n) {
     for (i32 i = 0; i < n; ++i) d[i] = v;
 }
+[[noinline]] global void signed_copy8(in u8 *d, in const u8 *s, in i32 n) {
+    for (i32 i = 0; i < n; ++i) d[i] = s[i];
+}
 [[noinline]] static void reference8(in volatile u8 *d, in volatile u8 *s,
                                         in u8 v, in u32 n, in u32 mode) {
     if (mode == 3u32 || (mode == 2u32 && (uptr)d > (uptr)s)) {
@@ -82,6 +85,17 @@
             for (u32 k = 0u32; k < 192u32; ++k)
                 if (actual8[k] != expected8[k]) return 10u32;
         }
+    }
+    for (i32 n = -3; n <= 70; ++n) {
+        for (u32 k = 0u32; k < 192u32; ++k) {
+            actual8[k] = (u8)(k * 173u32);
+            expected8[k] = actual8[k];
+        }
+        signed_copy8(&actual8[17], &actual8[108], n);
+        reference8(&expected8[17], &expected8[108], 0u8,
+                   n > 0 ? (u32)n : 0u32, 1u32);
+        for (u32 k = 0u32; k < 192u32; ++k)
+            if (actual8[k] != expected8[k]) return 11u32;
     }
     return 0u32;
 }

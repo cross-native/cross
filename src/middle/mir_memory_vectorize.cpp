@@ -424,7 +424,7 @@ public:
 
 void widen_memory_loop(ManagedFunction& function, hir::Module& module,
                        const Subtarget& subtarget, const MemoryLoop& pattern,
-                       unsigned bytes, bool peel) {
+                       unsigned bytes, bool peel, bool scalar_preheader) {
     LoopBuilder b{function, function.blocks[pattern.loop.header.value].location};
     const auto pre = pattern.loop.preheader;
     const auto header = pattern.loop.header;
@@ -654,18 +654,29 @@ void widen_memory_loop(ManagedFunction& function, hir::Module& module,
                   [&](const EffectIncoming& edge) { return edge.predecessor == pre; });
     auto& incoming = function.values[pattern.index.value].incoming;
     std::erase_if(incoming, [&](const PhiIncoming& edge) { return edge.predecessor == pre; });
-    if (safe) incoming.push_back({guard, pattern.initial});
-    incoming.push_back({unit_header, limit});
+    auto scalar = header;
+    if (scalar_preheader && safe) {
+        // On a target that must compute each indexed address, let address
+        // induction consider the scalar loop reached by both entry paths.
+        // The alignment fallback can run the entire original trip count.
+        scalar = b.block();
+        const auto initial = b.phi(scalar, index_type, {{guard, pattern.initial}, {unit_header, limit}});
+        function.values[pattern.index.value].incoming.push_back({scalar, initial});
+        b.branch(scalar, {header}, function.blocks[scalar.value].effect);
+    } else {
+        if (safe) incoming.push_back({guard, pattern.initial});
+        incoming.push_back({unit_header, limit});
+    }
     auto& pre_term = function.blocks[pre.value].terminator;
     pre_term.successors = {guard};
     b.branch(pre, {guard}, pre_term.effect);
-    b.branch(guard, safe ? std::vector{peel_entry, header} : std::vector{peel_entry},
+    b.branch(guard, safe ? std::vector{peel_entry, scalar} : std::vector{peel_entry},
              function.blocks[guard.value].effect, safe);
     b.branch(peel_entry, {peel_header}, function.blocks[peel_entry.value].effect);
     b.branch(peel_header, {peel_body, setup}, function.blocks[peel_header.value].effect, peeling);
     b.branch(peel_body, {peel_header}, peel_effect);
     b.branch(setup, {unit_header}, function.blocks[setup.value].effect);
-    b.branch(unit_header, {unit_body, header}, function.blocks[unit_header.value].effect, continuing);
+    b.branch(unit_header, {unit_body, scalar}, function.blocks[unit_header.value].effect, continuing);
     b.branch(unit_body, {unit_header}, unit_effect);
 }
 
@@ -920,7 +931,9 @@ bool vectorize_memory_loops(ManagedFunction& function, hir::Module& module,
         const auto unaligned_load = subtarget.memory_access_instructions(options, {bytes, pattern->alignment, false, false});
         const bool peel = unaligned_store == 0 || unaligned_store > unit_cost ||
             (loads && (unaligned_load == 0 || unaligned_load > unit_load));
-        widen_memory_loop(function, module, subtarget, *pattern, bytes, peel);
+        const bool scalar_preheader = peel && options.ivopts && !subtarget.target().cost_model.indexed_address &&
+            std::ranges::any_of(pattern->sources, [&](ValueId source) { return source != pattern->destination; });
+        widen_memory_loop(function, module, subtarget, *pattern, bytes, peel, scalar_preheader);
         changed = true;
     }
     return changed;
