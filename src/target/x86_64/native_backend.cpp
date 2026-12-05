@@ -24921,8 +24921,11 @@ private:
                         if (binding.value && binding.value->kind == machine::RegisterKind::Virtual)
                             observed.insert(binding.value->id);
             }
+            // An ADD fused into its producer's LEA leaves no register
+            // holding that ADD's input.
             const auto ineligible = [&](const auto& match) {
-                return match.second + 1 != match.first || observed.contains(match.second->defs.front().id);
+                return match.second + 1 != match.first || observed.contains(match.second->defs.front().id) ||
+                       fused_integer_add_outputs_.contains(match.second);
             };
             std::erase_if(offsets, ineligible);
             std::erase_if(narrowed, ineligible);

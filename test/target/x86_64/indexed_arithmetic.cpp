@@ -23,6 +23,7 @@ extern "C" void checked_scales(const uint64_t*, uint64_t*);
 extern "C" void checked_splats(unsigned char*);
 extern "C" uint64_t checked_neighbors(const uint64_t*, uint32_t, uint64_t);
 extern "C" uint64_t checked_bounds(uint64_t);
+extern "C" uint64_t scaled_rotation_steps(uint64_t, uint32_t);
 
 extern "C" uint32_t scaled_dword(uint32_t, uint32_t);
 extern "C" uint64_t offset_readers(uint64_t, const uint32_t*);
@@ -131,6 +132,12 @@ int main() {
             return 11;
         if (count < 6) sum += neighbors[count + 2];
     }
+    uint64_t rotated = UINT64_C(0x0123456789abcdef);
+    for (int step = 0; step < 3; ++step) {
+        rotated <<= 5;
+        rotated = rotated >> 52 | rotated << 12;
+    }
+    if (scaled_rotation_steps(UINT64_C(0x0123456789abcdef), 5) != rotated) return 18;
     for (uint64_t value : {UINT64_C(0), UINT64_C(0x80000010), UINT64_C(0xffffff00), UINT64_MAX}) {
         const uint64_t masked = value & UINT64_C(0xffffff00);
         if (checked_bounds(value) != (((value & UINT64_C(0x00ffff00)) + 255) * 17 ^ (masked + 256) ^ value)) return 10;

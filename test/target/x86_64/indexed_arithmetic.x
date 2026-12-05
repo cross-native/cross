@@ -183,3 +183,8 @@ typedef f64 double4 [[vector_size(32)]];
     }
     return sum;
 }
+
+[[abi("sysv_abi"), noinline]] global u64 scaled_rotation_steps(in u64 value, in u32 a) {
+    for (u32 i = 0u32; i < 3u32; ++i) value = $::rotr(value << (a & 63u32), a * 9u32 + 0xc09e3707u32);
+    return value;
+}
