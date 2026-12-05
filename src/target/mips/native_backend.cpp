@@ -17295,6 +17295,7 @@ private:
 
     bool layout_blocks(machine::Function& function) {
         if (!options_.reorder_blocks) return false;
+        std::optional<bool> frameless;
         return native::schedule_block_layout(
             function, options_.optimize_for,
             [&](machine::BlockId block) {
@@ -17307,13 +17308,13 @@ private:
             true, [&](const machine::Block& source, const EdgeCounts& odds) {
                 return slot_fallthrough(function, source, odds);
             }, true, [&](const auto& source, const auto& arm, const auto& join, auto& gain) {
-                price_join_slots(function, source, arm, join, gain);
+                price_join_slots(function, source, arm, join, gain, frameless);
             });
     }
 
     void price_join_slots(const machine::Function& function, const machine::Block& source,
                           const machine::Block& arm, const machine::Block& join,
-                          native::GuardedArmFallthroughs& gain) const {
+                          native::GuardedArmFallthroughs& gain, std::optional<bool>& frameless) const {
         using Kind = machine::InstructionKind;
         if (!options_.delayed_branch || !subtarget_.has_feature(Feature::BranchLikely) || naked_ ||
             arm.instructions.empty() || source.instructions.empty() || join.instructions.empty() ||
@@ -17333,14 +17334,27 @@ private:
         const auto no_word = [&](const auto& op) { return phi_instruction(op) || silent(op); };
         const auto first = std::find_if_not(join.instructions.begin(), last, no_word);
         const bool one_word = first != last && std::all_of(first + 1, last, no_word);
-        const bool returns = last->kind == Kind::Return &&
+        const bool return_body = last->kind == Kind::Return &&
             (first == last || (one_word && first->kind == Kind::Copy && first->defs.size() == 1 &&
              std::ranges::find(last->uses, first->defs.front()) != last->uses.end()));
+        // A shared epilogue with a frame restore cannot be duplicated as
+        // a bare return. At this stage even an ordinary call can require
+        // saving the return address. Check once for all joins in the function.
+        if (return_body && !frameless.has_value()) {
+            frameless = !function.frame.dynamic_stack && !function.frame.local_size &&
+                std::ranges::none_of(function.blocks, [](const auto& block) {
+                    return std::ranges::any_of(block.instructions, [](const auto& op) {
+                        return op.kind == Kind::Call && !op.tail_transfer;
+                    });
+                });
+        }
+        const bool returns = return_body && *frameless;
         const bool forwards = std::all_of(donor + 1, arm.instructions.end() - 1, silent) &&
             std::none_of(join.instructions.begin(), last, phi_instruction);
         if (!forwards && !returns) return;
         // In the other orientation the bypass can lend the join's first
-        // operation. A lone word before a return belongs to its own slot.
+        // operation. A lone word before a return can fill its own slot,
+        // and a result copy can coalesce without issuing a word at all.
         if (first != last && !(one_word && last->kind == Kind::Return) &&
             slot_candidate(*first, !branch.has_side_effects)) return;
 
@@ -17355,8 +17369,10 @@ private:
                 if (imm && !imm->value) return false; // An edge can use $zero.
             }
             return std::none_of(&op + 1, &branch, [&](const auto& next) {
-                return (op.may_store && (next.may_load || next.may_store)) ||
-                    (op.may_load && next.may_store) || next.kind == Kind::Call ||
+                const bool conflict = (op.may_store && (next.may_load || next.may_store)) ||
+                    (op.may_load && next.may_store);
+                return (conflict && (!op.memory || !next.memory || mir::may_alias(*op.memory, *next.memory))) ||
+                    next.kind == Kind::Call ||
                     std::ranges::any_of(op.defs, [&](auto def) {
                         return std::ranges::find(next.uses, def) != next.uses.end();
                     });

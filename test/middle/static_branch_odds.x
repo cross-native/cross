@@ -212,6 +212,30 @@ global f32 recorded_high(in f32 value, in f32 high, in f32 *dest) {
     return high * 1.5f32 + value;
 }
 
+global u32 join_total;
+global u32 join_maximum;
+
+[[runtime_only, noinline]]
+global u32 sample_total(in u32 x) {
+    return x ^ join_total;
+}
+
+[[runtime_only, noinline]]
+global u32 record_peak(in u32 x) {
+    u32 sample = sample_total(x);
+    join_total += sample;
+    if (join_total > join_maximum) join_maximum = join_total;
+    return sample;
+}
+
+[[runtime_only, noinline]]
+global u32 record_peak_at(in u32 x, in u32 *peak) {
+    u32 sample = sample_total(x);
+    join_total += sample;
+    if (join_total > *peak) *peak = join_total;
+    return sample;
+}
+
 global i32 test_entry() {
     u32 item = 5u32;
     u32 flag = 0u32;
@@ -284,6 +308,12 @@ global i32 test_entry() {
     f32 old = 1.0f32;
     if (recorded_high(2.0f32, 4.0f32, &old) != 8.0f32 || old != 1.0f32) return 49;
     if (recorded_high(6.0f32, 2.0f32, &old) != 15.0f32 || old != 2.0f32) return 50;
+    join_total = 2u32;
+    join_maximum = 4u32;
+    if (record_peak(1u32) != 3u32 || join_maximum != 5u32) return 51;
+    if (record_peak(5u32) != 0u32 || join_total != 5u32) return 52;
+    if (record_peak_at(4u32, &join_total) != 1u32 || join_total != 6u32) return 53;
+    if (record_peak_at(1u32, &join_maximum) != 7u32 || join_maximum != 13u32) return 54;
     return 0;
 }
 
