@@ -1336,9 +1336,10 @@ bool update_slots(StableRange& range, const StableRange& seed, std::vector<Stabl
         }
         if (slot.size != old.size) report_change(report, "resized", "size", &old, &slot);
         if (slot.offset != old.offset) {
-            const auto reason = profile_destination[i] != no_slot ? "profile" :
+            const auto reason = slot.offset == old.offset + shift ? "prefix" :
+                                profile_destination[i] != no_slot ? "profile" :
                                 shifted_for_growth[i] ? "cluster-growth" :
-                                slot.offset == old.offset + shift ? "prefix" : "size-or-alignment";
+                                "size-or-alignment";
             report_change(report, "moved", reason, &old, &slot);
         }
     }

@@ -227,8 +227,8 @@ foreach(slack -1 4294967296 16x)
 endforeach()
 
 # Seeded links use measured cross-section reuse even without call weights.
-function(temporal_seed name ranges)
-    file(WRITE "${out}/${name}.seed" "/* cross-order-v1 */\n/* cross-order-profile 0 */\n${ranges}")
+function(temporal_seed name)
+    file(WRITE "${out}/${name}.seed" "/* cross-order-v1 */\n/* cross-order-profile 0 */\n" ${ARGN})
 endfunction()
 
 function(temporal_update name object seed profile patterns)
@@ -249,8 +249,7 @@ stable_object(gap start:32:17 fill:224:34 work:32:51)
 stable_object(gap-reversed work:32:51 fill:224:34 start:32:17)
 set(anchor "/* cross-order-slot 0 32 0 0 0 \"*(.text.start)\" */\n"
            "/* cross-order-slot 32 224 0 0 0 \"*(.text.fill)\" */\n")
-string(CONCAT anchor ${anchor})
-temporal_seed(gap "/* cross-order-range \".text\" 0 0 256 288 320 */\n${anchor}")
+temporal_seed(gap "/* cross-order-range \".text\" 0 0 256 288 320 */\n" ${anchor})
 temporal_update(gap gap gap reuse "*(.text.*)")
 expect_symbols("seeded cleaner gap" "${out}/gap.elf" start=80004000 work=80004120)
 temporal_update(gap-reversed gap-reversed gap reuse "*(.text.*)")
@@ -263,7 +262,7 @@ foreach(suffix order tsv)
     endif()
 endforeach()
 
-temporal_seed(append "/* cross-order-range \".text\" 0 0 256 */\n${anchor}")
+temporal_seed(append "/* cross-order-range \".text\" 0 0 256 */\n" ${anchor})
 temporal_update(append gap append reuse "*(.text.*)")
 expect_symbols("seeded shifted append" "${out}/append.elf" start=80004000 work=80004120)
 run_checked("consume temporal update" "${LD}" -T "${out}/append.ld" "${out}/gap.o" -o "${out}/append-use.elf")
@@ -271,14 +270,20 @@ expect_symbols("consumed temporal update" "${out}/append-use.elf" start=80004000
 
 stable_object(outgrown start:32:17 work:32:51 fill:208:34)
 temporal_seed(outgrown
-    "/* cross-order-range \".text\" 0 0 256 320 */\n/* cross-order-slot 0 32 0 0 0 \"*(.text.start)\" */\n/* cross-order-slot 32 16 0 0 0 \"*(.text.work)\" */\n/* cross-order-slot 48 208 0 0 0 \"*(.text.fill)\" */\n")
+    "/* cross-order-range \".text\" 0 0 256 320 */\n"
+    "/* cross-order-slot 0 32 0 0 0 \"*(.text.start)\" */\n"
+    "/* cross-order-slot 32 16 0 0 0 \"*(.text.work)\" */\n"
+    "/* cross-order-slot 48 208 0 0 0 \"*(.text.fill)\" */\n")
 temporal_update(outgrown outgrown outgrown reuse "*(.text.*)")
 expect_symbols("seeded outgrown section" "${out}/outgrown.elf" start=80004000 work=80004120 fill=80004030)
 
 stable_object(profile-move start:32:17 work:32:51 peer:32:68)
 file(WRITE "${out}/move.prof" "work:100:10\n 1: 100 peer:10\npeer:100:10\n")
 temporal_seed(profile-move
-    "/* cross-order-range \".text\" 0 0 256 352 */\n/* cross-order-slot 0 32 0 0 0 \"*(.text.start)\" */\n/* cross-order-slot 32 32 0 0 10000 \"*(.text.work)\" */\n/* cross-order-slot 320 32 1 0 0 \"*(.text.peer)\" */\n")
+    "/* cross-order-range \".text\" 0 0 256 352 */\n"
+    "/* cross-order-slot 0 32 0 0 0 \"*(.text.start)\" */\n"
+    "/* cross-order-slot 32 32 0 0 10000 \"*(.text.work)\" */\n"
+    "/* cross-order-slot 320 32 1 0 0 \"*(.text.peer)\" */\n")
 temporal_update(profile-move profile-move profile-move reuse "*(.text.*)" "--sample-profile=${out}/move.prof")
 expect_symbols("profile move prices its new slot" "${out}/profile-move.elf" work=80004120 peer=80004140)
 file(READ "${out}/profile-move.tsv" churn)
@@ -286,7 +291,10 @@ expect("priced profile move" "${churn}" "moved\tprofile\t32\t32\t[^\t]*work[^\t]
 
 stable_object(in-place start:32:17 work:32:51 next:16:34)
 temporal_seed(in-place
-    "/* cross-order-range \".text\" 0 0 320 */\n/* cross-order-slot 0 32 0 0 0 \"*(.text.start)\" */\n/* cross-order-slot 32 16 0 0 0 \"*(.text.work)\" */\n/* cross-order-slot 48 16 0 0 0 \"*(.text.next)\" */\n")
+    "/* cross-order-range \".text\" 0 0 320 */\n"
+    "/* cross-order-slot 0 32 0 0 0 \"*(.text.start)\" */\n"
+    "/* cross-order-slot 32 16 0 0 0 \"*(.text.work)\" */\n"
+    "/* cross-order-slot 48 16 0 0 0 \"*(.text.next)\" */\n")
 temporal_update(in-place in-place in-place reuse "*(.text.*)")
 expect_symbols("cluster grows in place" "${out}/in-place.elf" work=80004020 next=80004130)
 file(READ "${out}/in-place.tsv" churn)
@@ -295,6 +303,30 @@ expect("cluster growth reason" "${churn}" "moved\tcluster-growth\t48\t16\t[^\t]*
 stable_object(advance start:32:17 lead:32:51 fill:192:34 extra:32:68 late:32:102)
 file(WRITE "${out}/advance.temporal" "temporal 1\npiece 0 100 \"lead\"\npiece 1 30 \"late\"\nedge 0 1 30\n")
 temporal_seed(advance
-    "/* cross-order-range \".text\" 0 0 256 */\n/* cross-order-slot 0 32 0 0 0 \"*(.text.start)\" */\n/* cross-order-slot 32 32 0 0 0 \"*(.text.lead)\" */\n/* cross-order-slot 64 192 0 0 0 \"*(.text.fill)\" */\n/* cross-order-range \".text\" 1 256 288 */\n/* cross-order-slot 256 32 0 0 0 \"*(.text.late)\" */\n")
+    "/* cross-order-range \".text\" 0 0 256 */\n"
+    "/* cross-order-slot 0 32 0 0 0 \"*(.text.start)\" */\n"
+    "/* cross-order-slot 32 32 0 0 0 \"*(.text.lead)\" */\n"
+    "/* cross-order-slot 64 192 0 0 0 \"*(.text.fill)\" */\n"
+    "/* cross-order-range \".text\" 1 256 288 */\n"
+    "/* cross-order-slot 256 32 0 0 0 \"*(.text.late)\" */\n")
 temporal_update(advance advance advance advance "*(.text.start .text.lead .text.fill .text.extra) *(.text.late)")
 expect_symbols("temporal range takes cheap line shift" "${out}/advance.elf" extra=80004100 late=80004140)
+
+# Eligibility for a profile move does not imply a new slot. When the
+# preferred gap conflicts, retaining the shifted home is only a prefix move.
+stable_object(profile-prefix start:32:17 fill:224:34 extra:32:68 work:32:51 peer:32:102
+              before:64:119 after:128:136)
+temporal_seed(profile-prefix
+    "/* cross-order-range \".text\" 0 0 256 */\n" ${anchor}
+    "/* cross-order-range \".text\" 1 256 480 544 */\n"
+    "/* cross-order-slot 256 64 0 0 0 \"*(.text.before)\" */\n"
+    "/* cross-order-slot 320 32 0 0 10000 \"*(.text.work)\" */\n"
+    "/* cross-order-slot 352 128 0 0 0 \"*(.text.after)\" */\n"
+    "/* cross-order-slot 512 32 1 0 0 \"*(.text.peer)\" */\n")
+temporal_update(profile-prefix profile-prefix profile-prefix reuse
+                "*(.text.start .text.fill .text.extra) *(.text.before .text.work .text.after .text.peer)"
+                "--sample-profile=${out}/move.prof")
+expect_symbols("profile candidate stays in shifted home" "${out}/profile-prefix.elf" work=80004160 peer=80004220)
+file(READ "${out}/profile-prefix.tsv" churn)
+expect("profile candidate staying at home reports prefix" "${churn}"
+       "moved\tprefix\t320\t32\t[^\t]*work[^\t]*\t352\t32\t")
