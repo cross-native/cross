@@ -338,7 +338,14 @@ Operations on these lanes use the scalar 128-bit integer sequences, and the
 ABI carries their vector representation like any fixed vector of the same
 size.
 Sixteen-byte unsigned vectors use packed shifts and packed division when
-the operands and quotient fit in byte lanes. Manual locations on variadic
+the operands and quotient fit in byte lanes. At speed goals,
+`-fvector-combine` can build integer lanes that differ from one broadcast
+value by constant offsets with a single native packed add. When a packed
+64-bit multiply requires partial products, `-fschedule-insns2` on a
+multi-issue target can issue the low product alongside the instructions
+that combine the high terms.
+
+Manual locations on variadic
 functions and function pointers overlay the automatic placement of named values. The
 model still places unnamed arguments and the count register and computes the
 variadic state. Manual inputs must leave those incoming locations available.
