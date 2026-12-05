@@ -49,16 +49,38 @@ global u32 reread(const u32 *src, u32 *dst, u32 n, u32 bias) {
     return sum;
 }
 
-// The only arithmetic in the join is already bound to its exit.
+// Borrowing the join's XOR would empty the return slot.
 [[noinline, runtime_only]]
-global u32 reserved(const u32 *src, u32 *dst, u32 n, u32 bias) {
-    u32 sum = 0u32;
-    for (u32 i = 0u32; i < n; ++i) {
-        u32 x = src[i];
-        if (x != 0u32) dst[i] = (bias + i) << 3u32;
-        sum += x;
+global u32 return_slot(const u32 *src, u32 *dst, u32 bias, u32 key) {
+    u32 x = *src;
+    if (x != 0u32) *dst = (bias + key) << 3u32;
+    return x ^ bias;
+}
+
+// The shift is needed on just one of two disjoint return paths.
+[[noinline, runtime_only]]
+global u32 separate_returns(const u32 *src, u32 *dst, u32 bias, u32 key) {
+    u32 x = *src;
+    if (x != 0u32) {
+        *dst = (bias + key) << 3u32;
+        return key + x;
     }
-    return sum + bias + dst[0];
+    return bias;
+}
+
+// The loop header also runs on entry. A mismatch bypasses its bound test.
+[[noinline, runtime_only]]
+global u32 matching_window(const u32 *left, const u32 *right, u32 start, u32 *seen) {
+    u32 i = start;
+    bool equal = (bool)1u32;
+    while (i < 7u32) {
+        u32 pos = i & 3u32;
+        equal = left[pos] == right[pos];
+        ++i;
+        if (!equal) break;
+    }
+    *seen = (u32)equal;
+    return i;
 }
 
 // The join load can observe a store on the longer arm.
@@ -84,9 +106,15 @@ global u32 test_entry() {
     if (mark_equal(src, dst, 4u32, 2u32, &observed) != 15u32 || observed != 0u32) return 4u32;
     if (dst[1] != 32u32 || dst[2] != 32u32) return 5u32;
     if (adjusted_sum(src, 4u32, 3u32) != 15u32) return 6u32;
-    if (reserved(src, dst, 4u32, 3u32) != 18u32) return 8u32;
+    if (return_slot(src, dst, 3u32, 2u32) != 3u32 || dst[0] != 9u32) return 8u32;
+    if (return_slot(src + 1, dst, 3u32, 2u32) != 7u32 || dst[0] != 40u32) return 9u32;
+    if (separate_returns(src, dst, 1u32, 2u32) != 1u32 || dst[0] != 40u32) return 10u32;
+    if (separate_returns(src + 1, dst, 1u32, 2u32) != 6u32 || dst[0] != 24u32) return 11u32;
+    if (matching_window(src, src, 7u32, &observed) != 7u32 || observed != 1u32) return 13u32;
+    if (matching_window(src, src, 3u32, &observed) != 7u32 || observed != 1u32) return 14u32;
+    if (matching_window(src, dst, 3u32, &observed) != 4u32 || observed != 0u32) return 15u32;
     dst[1] = 1u32;
-    if (alias_join(src, dst, 2u32, 2u32, &dst[1]) != 25u32 || dst[1] != 29u32) return 9u32;
+    if (alias_join(src, dst, 2u32, 2u32, &dst[1]) != 25u32 || dst[1] != 29u32) return 12u32;
     if (reread(src, src, 4u32, 2u32) != 56u32) return 7u32;
     return 0u32;
 }

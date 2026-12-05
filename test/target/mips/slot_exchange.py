@@ -28,7 +28,13 @@ check(ordinary, "mark_equal", load + r"\tsll\t[^\n]+\n\txor\t(\$\w+),\1,[^\n]+\n
 check(ordinary, "reread", load + branch + r"\taddu\t\1,")
 check(ordinary, "adjusted_sum", load + branch + r"\taddu\t(\$\w+),[^\n]+\n[^\n]+:\n\taddu\t\1,\1,\2")
 check(ordinary, "alias_join", load + branch + r"\tsll\t[^\n]+\n(?:[^\n]+\n){1,8}[^\n]+:\n\tlw\t")
-check(ordinary, "reserved", load + branch + r"\tsll\t")
+check(ordinary, "return_slot", load + branch + r"\taddu\t")
+check(ordinary, "return_slot", r"\tjr\t\$ra\n\txor\t")
+check(ordinary, "separate_returns", load + r"\tbne\t\1,\$zero,[^\n]+\n\taddu\t")
+check(ordinary, "separate_returns", r"\tsll\t[^\n]+\n\tsw\t")
+check(ordinary, "matching_window", r"(?m)^([^\n]+):\n\tsltiu\t\$at,(\$\w+),7\n\tbeq\t"
+      r"[\s\S]+?\tlw\t[^\n]+\n\tlw\t[^\n]+\n\txor\t(\$\w+),[^\n]+\n\tsltiu\t\3,\3,1\n"
+      r"\tbne\t\3,\$zero,\1\n\taddiu\t\2,\2,1\n")
 check(compile_with("-mno-branch-likely", "-fno-schedule-insns2"), "sum_samples",
       load + branch + r"\taddu\t")
 check(compile_with(), "mark_equal", load + r"\txor\t(\$\w+),\1,[^\n]+\n\tsltiu\t\2,\2,1\n"
