@@ -24547,6 +24547,73 @@ private:
         return changed;
     }
 
+    // A destination step can fill the load-use gap of a merge copy.
+    // Rebase both stores to keep exactly the original bytes and their order.
+    bool schedule_merge_copy_step(const machine::Function& function,
+                                  std::vector<machine::Instruction>& words,
+                                  std::size_t load, std::size_t store) const {
+        using Kind = machine::InstructionKind;
+        if (store + 2 >= words.size()) return false;
+        const bool wide = words[load].opcode == Opcode::MemoryLdr;
+        auto& left = words[store];
+        auto& right = words[store + 1];
+        if (left.opcode != (wide ? Opcode::MemorySdl : Opcode::MemorySwl) ||
+            right.opcode != (wide ? Opcode::MemorySdr : Opcode::MemorySwr) ||
+            left.uses.size() != 2 || right.uses != left.uses ||
+            left.operands.size() != 1 || right.operands.size() != 1) return false;
+        const auto units = [&](const auto& registers) {
+            return register_units(subtarget_, function, registers);
+        };
+        const auto base = units(left.uses.front());
+        const auto data = units(left.uses.back());
+        if (base.none() || data != units(words[load].defs.front()) ||
+            (base & data).any()) return false;
+        const auto in_place_step = [&](const auto& word, const PhysicalSet& reg) {
+            return word.opcode == Opcode::PointerOffset && word.operands.size() == 2 &&
+                word.defs.size() == 1 && word.uses.size() == 1 && word.clobbers.empty() &&
+                units(word.defs.front()) == reg && units(word.uses.front()) == reg &&
+                assigned_gpr(function, word.defs.front());
+        };
+        auto step_index = store + 2;
+        // The two cursors may advance in either order. The source advance
+        // stays where it was, after both loads, and can still fill a slot.
+        const auto source = units(words[load].uses.front());
+        if ((source & (base | data)).none() && in_place_step(words[step_index], source)) ++step_index;
+        if (step_index == words.size()) return false;
+        auto& step = words[step_index];
+        if (!in_place_step(step, base)) return false;
+        const auto* amount = std::get_if<machine::ImmediateOperand>(&step.operands[1]);
+        const auto* left_offset = std::get_if<machine::ImmediateOperand>(&left.operands.front());
+        const auto* right_offset = std::get_if<machine::ImmediateOperand>(&right.operands.front());
+        if (!amount || !left_offset || !right_offset) return false;
+        const auto delta = static_cast<std::int64_t>(amount->value);
+        const auto add = step.defs.front().mode.bits == 64 ? Instruction::Daddiu : Instruction::Addiu;
+        const auto cost = subtarget_.instruction_cost(add);
+        if (delta == 0 || !std::in_range<std::int16_t>(delta) || cost.issue != 1 || cost.latency != 1)
+            return false;
+        const auto displacement = [delta](const machine::ImmediateOperand& operand) {
+            return static_cast<std::int64_t>(operand.value) - delta;
+        };
+        const auto l = displacement(*left_offset);
+        const auto r = displacement(*right_offset);
+        if (!std::in_range<std::int16_t>(l) || !std::in_range<std::int16_t>(r)) return false;
+        // If the step could have filled the exit slot, moving it may just
+        // replace the interlock with a NOP. A test that reads the new base
+        // needs the step in the body anyway.
+        auto after = step_index + 1;
+        while (after < words.size() && emits_nothing(function, words[after])) ++after;
+        if (after == words.size() || words[after].kind == Kind::Branch ||
+            (words[after].kind == Kind::ConditionalBranch &&
+             (units(words[after].uses) & base).none())) return false;
+        left.uses.front() = right.uses.front() = step.defs.front();
+        left.operands.front() = immediate_operand(static_cast<std::uint64_t>(l), 0, machine::i32, l < 0);
+        right.operands.front() = immediate_operand(static_cast<std::uint64_t>(r), 0, machine::i32, r < 0);
+        std::rotate(words.begin() + static_cast<std::ptrdiff_t>(store),
+                    words.begin() + static_cast<std::ptrdiff_t>(step_index),
+                    words.begin() + static_cast<std::ptrdiff_t>(step_index + 1));
+        return true;
+    }
+
     // The allocated body scheduler sees one opaque unaligned load. Once
     // selection exposes its final merge word, a colored integer move can
     // separate that word from an immediate consumer.
@@ -24583,6 +24650,10 @@ private:
             while (consumer < words.size() && emits_nothing(function, words[consumer])) ++consumer;
             if (consumer == words.size() ||
                 (register_units(subtarget_, function, words[consumer].uses) & loaded).none()) continue;
+            if (consumer == at + 1 && schedule_merge_copy_step(function, words, at, consumer)) {
+                changed = true;
+                continue;
+            }
             PhysicalSet reads;
             PhysicalSet writes = loaded;
             const auto limit = std::min(words.size(), at + 12);

@@ -2189,6 +2189,28 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/optimization/codegen.cmake")
     set_tests_properties(cross_mips_optimization_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.optimization")
+    set(merge_copy_source ${CMAKE_SOURCE_DIR}/test/target/mips/merge_copy_step.x)
+    foreach(copy_endian big little)
+        set(copy_target mips-unknown-elf)
+        if(copy_endian STREQUAL "little")
+            set(copy_target mipsel-unknown-elf)
+        endif()
+        add_test(NAME cross_mips_merge_copy_step_codegen_${copy_endian}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${merge_copy_source} -DTARGET=${copy_target}
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/merge_copy_step_codegen.cmake")
+        set_tests_properties(cross_mips_merge_copy_step_codegen_${copy_endian} PROPERTIES
+            LABELS "check.codegen;arch.mips;backend.native;feature.memory;isa.vr4300;endian.${copy_endian};opt.O2")
+    endforeach()
+    add_test(NAME cross_mips_merge_copy_step_runtime
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${merge_copy_source} -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/call_pressure_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-merge-copy-step
+            -DEXPECTED=P -DCC_FLAGS=-O2 -DMIPS_CPUS=vr4300
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_mips_merge_copy_step_runtime PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.memory;isa.vr4300;endian.big;endian.little;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
     add_test(NAME cross_mips_delayed_branch_codegen
         COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc>
