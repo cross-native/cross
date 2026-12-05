@@ -24507,8 +24507,12 @@ bool reduce_affine_address_inductions(
             const auto update_location = function.values[update_id.value].location;
             const auto index_type = index_phi.type;
             const auto index_bits = type_bits(hir_module, index_type);
-            const auto bounds = bounded_index(loop, index_phi_id, initial_id, step_elements,
-                latch == loop.header ? std::optional{update_id} : std::nullopt);
+            // A grouped loop can test its updated index in the same block.
+            // Unit-step loops keep the ordinary header-bound analysis.
+            const auto latch_update = latch == loop.header && std::abs(step_elements) > 1
+                ? std::optional{update_id} : std::nullopt;
+            const auto bounds = bounded_index(loop, index_phi_id, initial_id,
+                                               step_elements, latch_update);
             const bool tests_update = bounds && bounds->tests_update;
             // A wider addition followed by narrowing can wrap even when
             // the addition itself does not overflow.
