@@ -17327,6 +17327,23 @@ private:
         if (donor == arm.instructions.end() || (!donor->may_load && !donor->may_store) ||
             donor->frame_effect || !slot_candidate(*donor, !branch.has_side_effects)) return;
 
+        // Forwarding the entire arm also requires a copy-free exit.
+        // A join PHI can become a move in the out-of-line jump's slot.
+        const auto last = join.instructions.end() - 1;
+        const auto no_word = [&](const auto& op) { return phi_instruction(op) || silent(op); };
+        const auto first = std::find_if_not(join.instructions.begin(), last, no_word);
+        const bool one_word = first != last && std::all_of(first + 1, last, no_word);
+        const bool returns = last->kind == Kind::Return &&
+            (first == last || (one_word && first->kind == Kind::Copy && first->defs.size() == 1 &&
+             std::ranges::find(last->uses, first->defs.front()) != last->uses.end()));
+        const bool forwards = std::all_of(donor + 1, arm.instructions.end() - 1, silent) &&
+            std::none_of(join.instructions.begin(), last, phi_instruction);
+        if (!forwards && !returns) return;
+        // In the other orientation the bypass can lend the join's first
+        // operation. A lone word before a return belongs to its own slot.
+        if (first != last && !(one_word && last->kind == Kind::Return) &&
+            slot_candidate(*first, !branch.has_side_effects)) return;
+
         // A guarded memory access can run in the taken slot alone. Check
         // whether the ordinary branch could issue an independent word in
         // its place. A local memory operation cannot cross a conflicting
@@ -17349,20 +17366,10 @@ private:
         // edge's frequency. A one-word arm also forwards its jump.
         if (empty) {
             gain.entry = 0;
-            if (std::all_of(donor + 1, arm.instructions.end() - 1, silent))
-                gain.exit = 0;
+            if (forwards) gain.exit = 0;
         }
-        // An out-of-line arm can return directly when only PHIs and
-        // the result copy precede the return. Its layout fallthrough
-        // does not also save a separate jump to the shared return.
-        const auto& ret = join.instructions.back();
-        if (ret.kind == Kind::Return &&
-            std::all_of(join.instructions.begin(), join.instructions.end() - 1, [&](const auto& op) {
-                return phi_instruction(op) || silent(op) ||
-                    (op.kind == Kind::Copy && op.defs.size() == 1 &&
-                     std::ranges::find(ret.uses, op.defs.front()) != ret.uses.end());
-            }))
-            gain.exit = 0;
+        // An out-of-line arm can emit a bare return directly.
+        if (returns) gain.exit = 0;
     }
 
     // Estimate which arm can supply the slot before allocation. The late

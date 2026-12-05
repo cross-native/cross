@@ -197,6 +197,21 @@ global void store_with_common_value(in u32 *gate, in u32 *dest, in u32 sample) {
     dest[1] = value;
 }
 
+[[runtime_only, noinline]]
+global u32 update_limit(in u32 value, in u32 *limit, in u32 *other) {
+    if (*limit < value) *limit = value;
+    return *other ^ value;
+}
+
+[[runtime_only, noinline]]
+global f32 recorded_high(in f32 value, in f32 high, in f32 *dest) {
+    if (value > high) {
+        *dest = high;
+        high = value;
+    }
+    return high * 1.5f32 + value;
+}
+
 global i32 test_entry() {
     u32 item = 5u32;
     u32 flag = 0u32;
@@ -263,6 +278,12 @@ global i32 test_entry() {
     if (outputs[0] != 8u32 || outputs[1] != 29u32) return 45;
     store_with_common_value(&outputs[2], &outputs[0], 7u32);
     if (outputs[0] != 7u32 || outputs[1] != 24u32) return 46;
+    u32 limit = 5u32;
+    if (update_limit(3u32, &limit, &outputs[0]) != 4u32 || limit != 5u32) return 47;
+    if (update_limit(12u32, &limit, &limit) != 0u32 || limit != 12u32) return 48;
+    f32 old = 1.0f32;
+    if (recorded_high(2.0f32, 4.0f32, &old) != 8.0f32 || old != 1.0f32) return 49;
+    if (recorded_high(6.0f32, 2.0f32, &old) != 15.0f32 || old != 2.0f32) return 50;
     return 0;
 }
 
