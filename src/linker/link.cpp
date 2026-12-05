@@ -1285,6 +1285,20 @@ bool Link::check_cross_references() {
 }
 
 bool Link::run(std::span<const std::string> scope_definitions) {
+    const bool refine = !options_.icache_traces.empty();
+    if (refine != options_.icache_map.has_value()) {
+        diagnostics_.command_error("--icache-map and --icache-trace require each other");
+        return false;
+    }
+    if ((refine || options_.print_icache_map) &&
+        (options_.relocatable || options_.shared || options_.pie)) {
+        diagnostics_.command_error("instruction cache traces require a static final link");
+        return false;
+    }
+    if (refine && options_.section_order) {
+        diagnostics_.command_error("--icache-trace cannot be combined with --print-section-order");
+        return false;
+    }
     if (options_.binary_output && options_.relocatable) {
         diagnostics_.command_error("-r requires relocatable object output");
         return false;
@@ -1356,6 +1370,14 @@ bool Link::run(std::span<const std::string> scope_definitions) {
     for (const auto& command : script_.commands) {
         if (const auto* scope = std::get_if<script::LinkScope>(&command)) scopes.insert(scope->name);
     }
+    if (options_.profile_link && !scopes.contains(*options_.profile_link)) {
+        diagnostics_.command_error("unknown --profile-link scope '" + *options_.profile_link + "'");
+        return false;
+    }
+    if (!scopes.empty() && !options_.profile_link && (refine || options_.print_icache_map)) {
+        diagnostics_.command_error("instruction cache traces with link scopes require --profile-link");
+        return false;
+    }
     if (!options_.link_maps.empty() && scopes.empty()) {
         diagnostics_.command_error("named -Map outputs require link scopes");
         return false;
@@ -1392,6 +1414,10 @@ bool Link::run(std::span<const std::string> scope_definitions) {
     for (const auto& name : script_references_) require(name);
     if (!read_inputs(scopes)) return false;
     if (runtime_linkage()) {
+        if (refine || options_.print_icache_map) {
+            diagnostics_.command_error("instruction cache traces require a static final link");
+            return false;
+        }
         if (!supports_runtime_linking(object_.machine) || !object_.elf64 || object_.big_endian) {
             diagnostics_.command_error("dynamic linking requires little-endian x86-64 or AArch64 ELF");
             return false;
@@ -1531,10 +1557,12 @@ bool Link::run(std::span<const std::string> scope_definitions) {
     const ContextFactory factory = [this](const InputSection& section) { return context(section); };
     if (dynamic_) size_dynamic_relocations(position_independent() ?
         target_->relative_relocations(included_sections(), factory) : 0);
-    if ((options_.sample_profile || options_.temporal_profile) && !order_sections()) return false;
+    if (!options_.profile_link && (options_.sample_profile || options_.temporal_profile) && !order_sections()) return false;
     // Lay out again until the program headers that SIZEOF_HEADERS counts,
     // the target's thunks, and the dynamic relocations settle.
-    const Insert insert = [this](InputSection& after, std::unique_ptr<InputSection> section) {
+    bool has_thunks = false;
+    const Insert insert = [this, &has_thunks](InputSection& after, std::unique_ptr<InputSection> section) {
+        has_thunks = true;
         insert_section(after, std::move(section));
     };
     for (int attempt = 0;; ++attempt) {
@@ -1565,13 +1593,15 @@ bool Link::run(std::span<const std::string> scope_definitions) {
             return false;
         }
     }
+    if (refine && !options_.profile_link && !refine_icache_order(has_thunks)) return false;
     if (!check_cross_references()) return false;
     target_->finish_sections(gp());
     assign_offsets();
     finish_tls();
     if (diagnostics_.errors() || !write_contents() ||
         (options_.fatal_warnings && diagnostics_.warnings())) return false;
-    if (scoped_) return true;
+    if (options_.print_icache_map && !options_.profile_link && !write_icache_map()) return false;
+    if (scoped_) return write_stable_order();
     if ((!scopes.empty() || !options_.image_outputs.empty()) && !run_output_script(true)) return false;
     if (options_.executable_output) {
         if (options_.binary_output) {

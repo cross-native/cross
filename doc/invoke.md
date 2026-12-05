@@ -1229,6 +1229,10 @@ symbol with non-default visibility.
 | `--dump-sample-probes ELF` | Print the versioned probe map of one linked ELF image to standard output. Give this command the linked resident image or overlay ELF. |
 | `-march=CPU`, `--model=FILE` | The CPU whose instruction cache the order follows: a `cpu` model entry of the inputs' architecture, spelled as for `cc`, from the shipped models or a model file of your own. |
 | `--temporal-profile=FILE` | Order hot code using the measured reuse between functions or pieces of functions. See [Linking](#linking). |
+| `--print-icache-map=FILE` | Save input code section identities and run addresses for instruction-cache replay. |
+| `--icache-map=FILE` | Read the section map saved with the captured image. |
+| `--icache-trace=FORMAT:FILE` | Refine whole-section placement using a `line` or `run` fetch capture. Repeat for independent training windows. |
+| `--profile-link=NAME` | Apply profile and order options to the named image link scope. Required with instruction-cache trace options in a script with link scopes. |
 | `--print-section-order=FILE` | Write the order to FILE as input section descriptions with a comment giving the cache interference score when cache facts are available. |
 | `--section-order-seed=FILE` | Preserve slots from a previous stable or ordinary order fragment. Omit to compute a fresh order. |
 | `--section-order-slack=BYTES` | Reserve this many bytes after each newly placed hot cluster. The default is zero. |
@@ -1402,6 +1406,57 @@ are placed first as independent sections. The remaining sections retain
 their call chains. Uncovered pairs use
 the ordinary cache model. The same section order can be written with
 `--print-section-order` and included in a linker script.
+
+**Instruction-cache trace replay.** Link the capture image with
+`--print-icache-map=FILE`. Run it to capture cached instruction fetches.
+Relink the same objects with the saved map and repeat `--icache-trace` for
+each training window. The starting layout is the order from the script,
+or the result of applying `--sample-profile` or `--temporal-profile`
+to that script. Use independent workloads to check the refined image.
+
+```sh
+ld -march=vr4300 -T app.x --print-icache-map=app.icmap -o app.elf app.o
+ld -march=vr4300 -T app.x --icache-map=app.icmap \
+    --icache-trace=line:scene1.bin --icache-trace=line:scene2.bin \
+    -o refined.elf app.o
+```
+
+The capture formats use little-endian words and four-byte instruction
+addresses. The `line` format stores a fetch span in a 32-bit word with
+bits 31–30 zero. Bits 27–29 and 24–26 give the first and last word within
+the 32-byte capture line. The low 24 bits give its line index. Data
+records are skipped. A frame marker (bits 25–31 all one) consumes a
+following word. An instruction-cache operation (bits 31–30 both one,
+bits 25–29 below eight) starts a fresh cache history. The `run` format
+stores two words per record. The first is a cached-segment PC with its
+high three bits equal to four. Its low 29 bits give the capture address.
+The second word gives the instruction count in its low half and the
+number of repetitions in its high half. Other segment records are skipped.
+Feed each uninterrupted window as a separate file.
+
+The map starts with `icache-map 1 BIAS`, followed by records with the
+hexadecimal run address, byte size, input fingerprint and section index,
+then the quoted input file and section names. Set the hexadecimal
+`BIAS` to the difference between the linked addresses and the capture
+addresses if the capture uses a physical alias. For example,
+`80000000` maps the N64 cached segment to its physical addresses. The
+bias must be a multiple of the target cache line size. Mapped sections
+must have disjoint addresses and match the capture's original input
+identities, bytes and relocation recipes. Fetches outside mapped
+sections still compete for cache sets at their captured addresses.
+
+Replay uses the cache geometry and replacement policy from `-march`.
+It supports direct-mapped and set-associative caches with LRU or
+least-recently-filled replacement. It tries whole-section moves inside
+unsorted input descriptions and keeps their size and surrounding addresses.
+Sorted descriptions, KEEP, reserved slots and explicit section
+boundaries constrain the search. Entry points and symbols exported to
+other link scopes keep their addresses. Links that use branch veneers
+retain their starting order. Each accepted move reduces the sum of
+misses across the supplied traces and passes layout and relocation checks.
+Replay applies to static final links and runs in the linker invocation
+that emits the refined image. `--print-section-order` writes the
+preceding profile order and cannot be used in the same invocation.
 
 **Stable code order.** Pass any of `--section-order-seed`,
 `--section-order-slack`, or `--section-order-report` with `--sample-profile`

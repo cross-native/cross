@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <iosfwd>
 #include <optional>
 #include <set>
@@ -102,6 +103,8 @@ public:
     explicit Diagnostics(std::ostream& stream, std::string_view tool = "cc");
 
     Diagnostics(const Diagnostics& parent, DiagnosticBuffer& buffer);
+    // Try an operation whose diagnostics should be discarded.
+    bool probe(const std::function<bool()>& operation);
 
     void report(DiagnosticLevel level, SourceLocation location,
                 std::string_view message);

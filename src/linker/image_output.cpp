@@ -366,6 +366,18 @@ struct Link::OutputState {
         options.link_maps.clear();
         options.map.reset();
         options.executable_output = false;
+        if (options.profile_link) {
+            if (scope.name != *options.profile_link) {
+                options.sample_profile.reset();
+                options.temporal_profile.reset();
+                options.section_order.reset();
+                options.stable_order = {};
+                options.icache_map.reset();
+                options.print_icache_map.reset();
+                options.icache_traces.clear();
+            }
+            options.profile_link.reset();
+        }
         if (scope.entry) options.entry = scope.entry;
         options.gc_sections |= scope.gc;
         for (const auto& root : scope.roots) {
@@ -381,6 +393,12 @@ struct Link::OutputState {
         }
         auto child = std::make_unique<Link>(options, link.lookup_, link.diagnostics_);
         child->scoped_ = true;
+        if (!options.icache_traces.empty()) {
+            child->exports_to_scope_ = std::ranges::any_of(link.script_.commands, [&](const auto& command) {
+                const auto* consumer = std::get_if<script::LinkScope>(&command);
+                return consumer && std::ranges::find(consumer->imports, scope.name) != consumer->imports.end();
+            });
+        }
         for (const auto& name : scope.imports) {
             const auto found = scopes.find(name);
             if (found != scopes.end()) {

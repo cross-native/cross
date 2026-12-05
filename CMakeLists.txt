@@ -123,6 +123,7 @@ add_library(cross_linker
     src/linker/shared.cpp
     src/linker/shared_dependencies.cpp
     src/linker/eh_frame.cpp
+    src/linker/icache_order.cpp
     src/linker/input.cpp
     src/linker/image_output.cpp
     src/linker/layout.cpp
@@ -3080,6 +3081,12 @@ if(BUILD_TESTING)
     find_program(CROSS_IMAGE_TEST_PYTHON NAMES python3 python)
     if(CROSS_IMAGE_TEST_PYTHON)
         foreach(image_target mips aarch64)
+            add_test(NAME cross_${image_target}_linker_icache_order
+                COMMAND "${CROSS_IMAGE_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/test/linker/icache_order.py"
+                    ${image_target} $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+                    "${CMAKE_CURRENT_BINARY_DIR}/image-linker/${image_target}-icache")
+            set_tests_properties(cross_${image_target}_linker_icache_order PROPERTIES
+                LABELS "feature.linker;feature.images;feature.icache_order;arch.${image_target};check.compile;diagnostics")
             add_test(NAME cross_${image_target}_linker_images
                 COMMAND "${CROSS_IMAGE_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/test/linker/images.py"
                     --assembler $<TARGET_FILE:cross_as> --linker $<TARGET_FILE:cross_ld>

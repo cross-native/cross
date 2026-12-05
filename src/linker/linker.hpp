@@ -386,6 +386,8 @@ struct InstructionCache {
     std::uint64_t size{};
     std::uint64_t line{};
     std::uint64_t ways{};
+    enum class Replacement { Unknown, Lru, Fifo } replacement{};
+    bool unified{};
 };
 
 // Finds the instruction cache of the selected CPU for an ELF machine:
@@ -468,6 +470,14 @@ struct Options {
     // `-march` CPU, which the order follows (unset without -march).
     std::optional<std::filesystem::path> sample_profile;
     std::optional<std::filesystem::path> temporal_profile;
+    std::optional<std::filesystem::path> icache_map;
+    std::optional<std::filesystem::path> print_icache_map;
+    struct CacheTrace {
+        std::filesystem::path path;
+        bool runs{};
+    };
+    std::vector<CacheTrace> icache_traces;
+    std::optional<std::string> profile_link;
     std::optional<std::filesystem::path> section_order;
     StableSectionOrder stable_order;
     CacheLookup instruction_cache;

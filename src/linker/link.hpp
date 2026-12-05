@@ -296,6 +296,8 @@ private:
 
     // The order of hot code for the instruction cache (order.cpp).
     bool order_sections();
+    bool refine_icache_order(bool has_thunks);
+    bool write_icache_map();
     bool write_stable_order();
     std::string stable_order_fragment_;
     std::string stable_order_report_;
@@ -397,6 +399,7 @@ private:
     Options options_;
     TargetLookup lookup_;
     Diagnostics& diagnostics_;
+    bool exports_to_scope_{};
     SourceManager sources_;
     script::Script script_;
     std::unique_ptr<Target> target_;

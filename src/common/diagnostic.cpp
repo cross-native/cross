@@ -73,6 +73,30 @@ Diagnostics::Diagnostics(const Diagnostics& parent, DiagnosticBuffer& buffer)
     : stream_(parent.stream_), buffer_(&buffer), tool_(parent.tool_), policy_(parent.policy_),
       defer_warning_errors_(parent.defer_warning_errors_) {}
 
+bool Diagnostics::probe(const std::function<bool()>& operation) {
+    DiagnosticBuffer buffer;
+    Diagnostics trial(*this, buffer);
+    const auto swap_state = [&] {
+        using std::swap;
+        swap(buffer_, trial.buffer_);
+        swap(reported_, trial.reported_);
+        swap(errors_, trial.errors_);
+        swap(warning_errors_, trial.warning_errors_);
+        swap(warnings_, trial.warnings_);
+        swap(promoted_, trial.promoted_);
+        swap(suppress_notes_, trial.suppress_notes_);
+    };
+    swap_state();
+    try {
+        const bool result = operation();
+        swap_state();
+        return result;
+    } catch (...) {
+        swap_state();
+        throw;
+    }
+}
+
 void DiagnosticBuffer::replay(Diagnostics& diagnostics, Errors errors) const {
     std::set<std::tuple<const SourceFile*, std::size_t, std::string_view>> seen;
     bool suppress_notes = false;
