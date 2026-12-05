@@ -125,7 +125,12 @@ expect(mips-O2 word_of "\tlw\t" FALSE)
 compile(mips-no-fre -O2 -fno-tree-fre ${mips})
 expect_count(mips-no-fre bump "\tlw\t" 5)
 expect(mips-no-fre carried_cursor "\tlw\t" TRUE)
-compile(mips-no-ivopts -O2 -fno-ivopts ${mips})
+# Isolate address induction. Exact unroll groups can test the integer
+# counter for equality without forming a pointer recurrence.
+compile(mips-ivopts -O2 -fno-unroll-loops ${mips})
+expect(mips-ivopts refresh "\tsll\t" FALSE)
+expect(mips-ivopts refresh "\tsltiu\t" FALSE)
+compile(mips-no-ivopts -O2 -fno-unroll-loops -fno-ivopts ${mips})
 expect(mips-no-ivopts refresh "\tsll\t" TRUE)
 expect(mips-no-ivopts refresh "\tsltiu\t" TRUE)
 compile(mips-no-div -O2 -fno-div-by-constant ${mips})
