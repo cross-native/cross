@@ -12585,7 +12585,11 @@ private:
         // sites even though it cannot scale them to a cost per invocation.
         const bool partial = allocation_unit() != 1 && function.entry.value < weights.size() &&
             function.blocks[function.entry.value].sampled_executions() == 0;
-        std::vector<std::optional<std::uint64_t>> samples(partial ? count : 0, 0);
+        struct SplitSamples {
+            std::optional<std::uint64_t> total{0};
+            const machine::Block* single_block = nullptr;
+        };
+        std::vector<SplitSamples> samples(partial ? count : 0);
         std::vector<std::optional<machine::StackSlotId>> homes(count);
         for (const auto& slot : function.stack_slots) {
             if (!slot.elided && slot.spill_for && slot.spill_for->value < count) {
@@ -12605,15 +12609,17 @@ private:
                 }
                 for (const auto value : instruction.live_across_call) {
                     if (value.id < count && stored.insert(value.id).second) {
-                        stores[value.id] += weights[block.id.value];
-                        if (partial && samples[value.id]) {
-                            auto& total = samples[value.id];
-                            if (const auto hits = block.sampled_executions()) {
-                                *total += std::min(*hits, std::numeric_limits<std::uint64_t>::max() - *total);
+                        if (partial) {
+                            auto& sample = samples[value.id];
+                            sample.single_block = stores[value.id] ? nullptr : &block;
+                            if (const auto hits = block.sampled_executions(); hits && sample.total) {
+                                auto& sum = *sample.total;
+                                sum += std::min(*hits, std::numeric_limits<std::uint64_t>::max() - sum);
                             } else {
-                                total.reset();
+                                sample.total.reset();
                             }
                         }
+                        stores[value.id] += weights[block.id.value];
                     }
                 }
             }
@@ -12639,10 +12645,20 @@ private:
                         definition.id >= count || !homes[definition.id] || !stores[definition.id]) {
                         continue;
                     }
-                    const auto hits = block.sampled_executions();
                     const auto id = definition.id;
-                    const bool cheaper = partial && hits && samples[id] && (*hits || *samples[id])
-                        ? *hits < *samples[id] : weights[block.id.value] < stores[id];
+                    bool cheaper = weights[block.id.value] < stores[id];
+                    if (partial) {
+                        const auto& sample = samples[id];
+                        const auto hits = block.sampled_executions();
+                        const auto* single = sample.single_block;
+                        // Consolidating several sites also saves code. Moving a
+                        // single site on profile evidence alone needs a direct
+                        // observation at both ends of the proposed move.
+                        if (hits && sample.total && (*hits || *sample.total) &&
+                            (!single || (block.count->observed && single->count->observed))) {
+                            cheaper = *hits < *sample.total;
+                        }
+                    }
                     if (!cheaper) {
                         continue;
                     }

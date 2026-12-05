@@ -33,9 +33,28 @@ global u32 scan(in u32 count, in u32 salt) {
     return sum;
 }
 
+// This value crosses one call block. Its definition's block can be
+// directly sampled or inferred from the same partial window.
+[[noinline, runtime_only]]
+global u32 single(in u32 count, in u32 salt) {
+    if (stopped & 2u32) return salt;
+    const u32 a = samples[0], b = samples[1], c = samples[2];
+    const u32 d = samples[3], e = samples[4], f = samples[5];
+    const u32 g = samples[6], h = samples[7], i = samples[8];
+    const u32 bias = samples[9] * salt;
+    if ($::expect(stopped != 0u32, 1)) for (;;) {}
+    for (u32 j = 0u32; j < count; ++j) {
+        salt = step(salt + a) + (b ^ c) + (d | salt) + (e & salt);
+        salt += (f ^ salt) + (g & salt) + (h | salt) + (i ^ salt);
+        salt ^= bias;
+    }
+    return salt;
+}
+
 global i32 test_entry() {
     for (u32 j = 0u32; j < 16u32; ++j) samples[j] = 13u32 * j + 5u32;
     if (scan(0u32, 43u32) != 43u32) return 1;
     if (scan(7u32, 43u32) != 0xa98e6a55u32) return 2;
-    return scan(19u32, 43u32) != 0xf2fbe495u32;
+    if (scan(19u32, 43u32) != 0xf2fbe495u32) return 3;
+    return single(7u32, 43u32) != 0x4ccccd6du32;
 }
