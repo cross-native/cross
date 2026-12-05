@@ -29735,7 +29735,14 @@ struct VectorInterleave {
     unsigned groups{1};
     unsigned cleanup{};
     bool single_pass{};
+    bool single_stride{};
 };
+
+bool paired_vector_index(const Subtarget& subtarget, const CompilerOptions& options,
+                         unsigned bits, std::size_t packed_length) {
+    return bits >= 256 && packed_length <= 4 &&
+           preferred_vector_bits(subtarget, options, false, 32) >= 256;
+}
 
 VectorInterleave price_vector_interleave(
     const ManagedFunction& function, const hir::Module& module,
@@ -29802,6 +29809,18 @@ VectorInterleave price_vector_interleave(
     const auto invariants = splats.size() +
         2 * (index_as_data + loop.affine_values.size() + cost.scaled_indices);
     const auto capacity = RegisterBudget(function, module, subtarget, options, bits).volatile_vector_capacity();
+    const bool paired_indices = index_as_data && paired_vector_index(subtarget, options, bits, cost.longest);
+    const auto stride_reload = paired_indices ? std::max(1U, subtarget.memory_access_instructions(
+        options, {bits / 8, bits / 8, false, true, false, 1})) : 0U;
+    unsigned index_latency = 1;
+    if (paired_indices) {
+        const auto add = subtarget.vector_operation({CostedVectorOperation::Add,
+            type_bits(module, function.values[loop.index.value].type), bits, false});
+        if (add && !add->empty()) {
+            index_latency = 0;
+            for (const auto instruction : *add) index_latency += subtarget.latency(instruction);
+        }
+    }
     const auto per_stream = operands + loop.reduction.has_value();
     // The target expands one packed operation at a time. Its internal
     // temporaries can be reused by the next stream.
@@ -29834,16 +29853,23 @@ VectorInterleave price_vector_interleave(
     auto lowest = std::numeric_limits<std::uint64_t>::max();
     for (unsigned groups = 1; groups <= maximum; groups *= 2) {
         const auto step = lanes * groups;
-        if (groups > 1 && (trips < step || limit < UInt128{step} ||
-                            invariants + groups * per_stream + scratch > capacity)) break;
+        const auto live = invariants + groups * per_stream + scratch;
+        if (groups > 1 && (trips < step || limit < UInt128{step} || live > capacity)) break;
+        // Deriving the odd index also keeps its even base and a second
+        // stride live. At capacity, compare one stride reload per pass
+        // with the dependent packed adds the second stride removes.
+        const bool crowded = groups > 1 && paired_indices && live + 2 > capacity;
+        const bool single_stride = crowded && (groups / 2) * index_latency <= stride_reload;
         const auto work = body(groups);
         const auto growth = work - std::min(work, single);
         if (growth > budget) break;
         // Price twice the expected work so a uniform unknown remainder
         // retains its half iteration. An exact trip count has no such tax.
         const auto tail = constant ? 2U * static_cast<unsigned>(constant->low % step) : step - 1U;
-        const auto hot = std::max<std::uint64_t>(work + control,
-                            std::uint64_t{cost.latency} * issue);
+        const auto latency = single_stride ? std::max(cost.latency, groups * index_latency) : cost.latency;
+        const auto reload = crowded && !single_stride ? stride_reload : 0U;
+        const auto hot = std::max<std::uint64_t>(work + control + reload,
+                            std::uint64_t{latency} * issue);
         const auto main = (2ULL * trips - tail) * hot / step +
                           2 * (groups - 1U) * loop.reduction.has_value();
         // A one-vector loop can consume the whole packed remainder. A
@@ -29868,7 +29894,7 @@ VectorInterleave price_vector_interleave(
             const auto score = main + remainder + (2 * (growth + extra) + throughput - 1) / throughput;
             if (score < lowest) {
                 lowest = score;
-                best = {groups, cleanup, once};
+                best = {groups, cleanup, once, single_stride};
             }
         }
     }
@@ -29897,7 +29923,7 @@ bool vectorize_reduction_loop(
     std::size_t packed_length, UInt128 trip_limit, unsigned interleave,
     const Subtarget& subtarget, const CompilerOptions& options,
     const VectorRemainder* entry, VectorRemainder* remainder,
-    BlockId* packed_header = nullptr) {
+    bool single_stride = false, BlockId* packed_header = nullptr) {
     const auto scalar_type =
         pattern.element_type;
     const auto element_bits = type_bits(hir_module, scalar_type);
@@ -30222,8 +30248,8 @@ bool vectorize_reduction_loop(
         // A three-address packed add can form the odd group without
         // overwriting the even group's induction. Advance the even groups
         // by two, cutting the length of the loop-carried dependency in half.
-        if (interleave >= 2 && options.optimize_for == OptimizationGoal::Speed &&
-            wide_packed_indices && packed_length <= 4 &&
+        if (interleave >= 2 && !single_stride && options.optimize_for == OptimizationGoal::Speed &&
+            paired_vector_index(subtarget, options, vector_bits, packed_length) &&
             // Both strides and both indices can be live together.
             RegisterBudget(function, hir_module, subtarget, options).volatile_vector_capacity() >= 4) {
             const auto stride = add_integer_constant(index_type, lanes * 2U);
@@ -32403,7 +32429,7 @@ bool prefer_peeled_reduction(
     BlockId header;
     if (!vectorize_reduction_loop(trial, module, plan.pattern, definitions, plan.required,
                                   plan.narrowed, plan.width, plan.cost.longest, plan.trip_limit,
-                                  1, subtarget, options, nullptr, nullptr, &header)) return false;
+                                  1, subtarget, options, nullptr, nullptr, false, &header)) return false;
     const DominatorTree dom(trial);
     const LoopForest forest(trial, dom);
     const auto& loops = forest.canonical_loops();
@@ -32449,7 +32475,7 @@ void vectorize_reduction_loops(ManagedFunction& function,
         if (!vectorize_reduction_loop(candidate, hir_module, plan->pattern, defs, plan->required,
                                       plan->narrowed, plan->width, plan->cost.longest, plan->trip_limit,
                                       choice.groups, subtarget, options, nullptr,
-                                      choice.cleanup ? &remainder : nullptr)) return false;
+                                      choice.cleanup ? &remainder : nullptr, choice.single_stride)) return false;
         if (choice.cleanup) {
             plan->pattern.loop.preheader = remainder.preheader;
             vectorize_reduction_loop(candidate, hir_module, plan->pattern, defs, plan->required,
