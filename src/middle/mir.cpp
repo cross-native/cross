@@ -17659,6 +17659,35 @@ void eliminate_unreachable_blocks(ManagedFunction& function) {
     compact_managed_values(function);
 }
 
+// Expose the original FP predicate to branch selection. Inverting the
+// comparison itself would change its unordered outcome. Only expose an
+// adjacent compare, so fusing it cannot move an exception past another op.
+bool expose_floating_branch_conditions(ManagedFunction& function,
+                                       const hir::Module& module,
+                                       FunctionAnalysisManager& analyses) {
+    bool changed = false;
+    for (auto& block : function.blocks) {
+        auto& branch = block.terminator;
+        if (branch.kind != TerminatorKind::ConditionalBranch ||
+            block.values.size() < 2 || block.values.back() != branch.value) continue;
+        const auto& test = function.values[block.values.back().value];
+        if (test.kind != ValueKind::Unary || test.unary != UnaryOperation::IsZero) continue;
+        const auto condition = test.operands.front();
+        if (condition != block.values[block.values.size() - 2]) continue;
+        const auto& compare = function.values[condition.value];
+        if (compare.kind != ValueKind::Binary || !comparison(compare.binary) ||
+            !floating_type(module, function.values[compare.operands.front().value].type)) continue;
+        const auto& uses = analyses.uses();
+        if (uses.uses(test.id).size() != 1 || uses.uses(condition).size() != 1) continue;
+        branch.value = condition;
+        std::swap(branch.successors[0], branch.successors[1]);
+        block.values.pop_back();
+        changed = true;
+    }
+    if (changed) compact_managed_values(function);
+    return changed;
+}
+
 bool fold_constant_branches(ManagedFunction& function) {
     bool changed = false;
     for (auto& block : function.blocks) {
@@ -35916,6 +35945,14 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 return merge_block_chains(function, /*test_only=*/true)
                     ? PassResult::changed_cfg()
                     : PassResult::unchanged();
+            });
+    }
+
+    if (native && options.compare_branch_fusion) {
+        pipeline.add(PassId::BranchFolding,
+            [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
+                return expose_floating_branch_conditions(function, hir_module, analyses)
+                    ? PassResult::changed_cfg() : PassResult::unchanged();
             });
     }
 
