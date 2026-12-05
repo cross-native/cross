@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "backend/native/machine_transform.hpp"
+#include "backend/native/partition.hpp"
 
 #include <iostream>
 #include <sstream>
@@ -48,6 +49,65 @@ machine::Instruction target(std::uint32_t opcode,
         instruction.operands.push_back(machine::RegisterOperand{use});
     }
     return instruction;
+}
+
+machine::Function partition_fixture(const std::vector<std::vector<std::uint32_t>>& cfg,
+                                    const std::vector<sample::BlockCount>& counts) {
+    machine::Function function;
+    function.blocks.resize(cfg.size());
+    for (std::uint32_t id = 0; id < cfg.size(); ++id) {
+        auto& block = function.blocks[id];
+        block.id = {id};
+        block.reachable = true;
+        block.count = counts[id];
+        block.instructions.assign(3, target(1, {}, {}));
+        auto& end = block.instructions.back();
+        switch (cfg[id].size()) {
+        case 0: end.kind = machine::InstructionKind::Return; break;
+        case 1: end.kind = machine::InstructionKind::Branch; break;
+        case 2: end.kind = machine::InstructionKind::ConditionalBranch; break;
+        default: end.kind = machine::InstructionKind::IndirectBranch; break;
+        }
+        for (const auto next : cfg[id]) {
+            block.successors.push_back({next});
+            function.blocks[next].predecessors.push_back({id});
+            end.operands.push_back(machine::BlockOperand{{next}});
+        }
+        function.layout.push_back({id});
+    }
+    return function;
+}
+
+bool cold_partition_test() {
+    bool ok = true;
+    native::PartitionPolicy policy;
+    policy.long_conditional_branches = true;
+    auto sparse = partition_fixture({{1}, {2}, {2, 3}, {}},
+        {{0, true}, {}, {1068, true}, {1, true}});
+    native::partition_cold_blocks(sparse, policy);
+    ok &= expect(sparse.blocks[1].cold && !sparse.blocks[2].cold,
+                 "a once-entered setup stays cold beside a counted loop with a zero head");
+
+    auto bridge = partition_fixture({{1, 2, 4}, {3}, {}, {}, {}},
+        {{200, true}, {0, true}, {110, true}, {90, true}, {0, true}});
+    native::partition_cold_blocks(bridge, policy);
+    ok &= expect(!bridge.blocks[1].cold && bridge.blocks[4].cold,
+                 "a measured partial branch keeps an intervening zero hot and leaves an error cold");
+
+    auto inline_loop = partition_fixture({{1, 2, 4}, {}, {2, 3}, {}, {}},
+        {{200, true}, {195, true}, {0, false, 20}, {5, true}, {0, true}});
+    native::partition_cold_blocks(inline_loop, policy);
+    ok &= expect(!inline_loop.blocks[2].cold && inline_loop.blocks[4].cold,
+                 "a recovered loop count keeps a frequently iterated minor arm hot");
+
+    auto retry = partition_fixture({{1, 3}, {1, 2}, {}, {}},
+        {{200, true}, {}, {80, true}, {120, true}});
+    retry.blocks[1].instructions.front().kind = machine::InstructionKind::Call;
+    native::partition_cold_blocks(retry, policy);
+    ok &= expect(!retry.blocks[1].cold,
+                 "a zero-count retry block carries the fitted flow of the preceding branch");
+
+    return ok;
 }
 
 bool loop_constant_pressure_test() {
@@ -1025,6 +1085,7 @@ bool tail_return_test() {
 
 int main() {
     bool ok = true;
+    ok &= cold_partition_test();
     ok &= loop_constant_pressure_test();
     ok &= copy_propagation_test();
     ok &= spill_forwarding_test();

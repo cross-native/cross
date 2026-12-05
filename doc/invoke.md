@@ -484,7 +484,11 @@ Functions without a record keep the compiler's static estimate.
 Hot/cold partitioning can also move a block whose positive count comes from
 flow inference. Its count must be at most one part in 100,000 of
 the counts of the function entry, one predecessor and one successor. A
-positive count from the block's own samples keeps it hot.
+positive count from the block's own samples keeps it hot. Before splitting,
+the compiler fits the counts to the control-flow graph and keeps candidates
+that carry substantial traffic relative to the entry and the busiest block.
+For flow below the entry count, samples and recovered inline counts must
+support the decision independently of counts spread over unknown edges.
 
 A call ran as often as its line's `TARGET:COUNT` items give its callee, or
 else as the line's largest count, where an inlined call of the callee on that

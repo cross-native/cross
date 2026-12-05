@@ -72,12 +72,35 @@ bool partition_cold_blocks(machine::Function& function, const PartitionPolicy& p
         if (sample && !sample->observed)
             samples[block].executions = std::max(counts[block], sample->partition_hint);
     }
-    // Require entry-scale flow to override the existing cold candidates.
+    // Keep paths carrying a substantial share of the entry traffic. The
+    // hottest block supplies a floor when the entry is poorly sampled, as
+    // in a process entered once that performs its work in a loop.
     const auto inferred = sample::conserve_block_counts(function.entry.value, successors, samples);
-    const auto warm = std::max({std::uint64_t{1}, counts[function.entry.value],
-                               inferred[function.entry.value]});
-    for (std::uint32_t block = 0; block < count; ++block)
-        if (inferred[block] >= warm) cold[block] = false;
+    const auto entry = std::max(counts[function.entry.value], inferred[function.entry.value]);
+    const auto fraction = [](std::uint64_t executions, std::uint64_t denominator) {
+        return executions / denominator + (executions % denominator != 0);
+    };
+    auto warm = std::max({std::uint64_t{1}, fraction(entry, 16),
+                          fraction(std::ranges::max(inferred), 32)});
+    if (entry > 1) warm = std::min(warm, entry);
+    std::vector<std::uint64_t> measured;
+    for (std::uint32_t block = 0; block < count; ++block) {
+        if (!cold[block] || inferred[block] < warm) continue;
+        if (inferred[block] < entry) {
+            // At the lower cutoff, require support from samples and inline
+            // hints: sharing unknown edges can give an error path false flow.
+            if (measured.empty()) {
+                auto anchors = samples;
+                for (std::size_t id = 0; id < count; ++id) {
+                    const auto& sample = function.blocks[id].count;
+                    if (!anchors[id].observed) anchors[id].executions = sample ? sample->partition_hint : 0;
+                }
+                measured = sample::conserve_block_counts(function.entry.value, successors, anchors);
+            }
+            if (measured[block] < warm) continue;
+        }
+        cold[block] = false;
+    }
 
     // Cold blocks connected by edges form regions. One that holds no more
     // instructions than the jumps the hot part needs to reach it stays.

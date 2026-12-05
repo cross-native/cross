@@ -180,8 +180,9 @@ if(NOT hot MATCHES "\n\taddiu\t[^\n]*,1\n" OR cold MATCHES "\n\taddiu\t[^\n]*,1\
     message(FATAL_ERROR "flow: expected a hot latch and cold error calls\n${hot}\n${cold}")
 endif()
 
-# A neighboring inline record supplies a sampled loop without changing
-# the ordinary count inputs. Two plausible records leave the gap unknown.
+# The minor path's four entries are too few to keep it hot on their own.
+# A unique neighboring inline record supplies its sampled loop iterations.
+# Two plausible records leave only the small entry flow.
 file(READ "${fixture}/sample_profile_flow.prof" inline_flow)
 set(ambiguous_inline "${OUTPUT}.ambiguous-inline.prof")
 file(WRITE "${ambiguous_inline}"
