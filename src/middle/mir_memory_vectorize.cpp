@@ -905,9 +905,14 @@ bool vectorize_memory_loops(ManagedFunction& function, hir::Module& module,
             packed = true;
         }
     }
+    const auto& target = subtarget.target();
+    const bool has_indexed_addresses = target.cost_model.indexed_address ||
+        std::ranges::any_of(target.instruction_address_modes, [](const auto& mode) {
+            return !mode.index_scales.empty();
+        });
     bool changed = false;
     for (const auto& loop : loops) {
-        const auto pattern = memory_loop(function, module, subtarget.target(), loop, packed);
+        const auto pattern = memory_loop(function, module, target, loop, packed);
         if (!pattern) continue;
         if (packed) {
             changed |= pack_stream(function, module, subtarget, options, *pattern, vector_bytes);
@@ -931,7 +936,7 @@ bool vectorize_memory_loops(ManagedFunction& function, hir::Module& module,
         const auto unaligned_load = subtarget.memory_access_instructions(options, {bytes, pattern->alignment, false, false});
         const bool peel = unaligned_store == 0 || unaligned_store > unit_cost ||
             (loads && (unaligned_load == 0 || unaligned_load > unit_load));
-        const bool scalar_preheader = peel && options.ivopts && !subtarget.target().cost_model.indexed_address &&
+        const bool scalar_preheader = peel && options.ivopts && !has_indexed_addresses &&
             std::ranges::any_of(pattern->sources, [&](ValueId source) { return source != pattern->destination; });
         widen_memory_loop(function, module, subtarget, *pattern, bytes, peel, scalar_preheader);
         changed = true;
