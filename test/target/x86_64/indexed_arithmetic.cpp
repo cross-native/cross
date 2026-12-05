@@ -29,7 +29,31 @@ extern "C" uint64_t offset_readers(uint64_t, const uint32_t*);
 extern "C" uint32_t shifted_field(uint32_t), partial_field(uint32_t);
 extern "C" uint64_t tested_field(uint64_t, uint32_t);
 
+extern "C" void checked_offsets(uint64_t, uint64_t, uint64_t*);
+extern "C" uint64_t checked_limit(const uint64_t*, uintptr_t, uintptr_t);
+
 int main() {
+    alignas(32) std::array<uint64_t, 8> offsets;
+    for (uint64_t base : {UINT64_C(0), UINT64_C(7), UINT64_MAX}) {
+        const uint64_t other = ~base;
+        checked_offsets(base, other, offsets.data());
+        if (offsets != std::array<uint64_t, 8>{base, base + 11, base - 17, base + 0x1984,
+                                               base, base + 5, base, other + 13}) return 21;
+    }
+    constexpr uint64_t lo = UINT64_C(0x2000000000000061), hi = UINT64_C(0xdc00000000000004);
+    std::array<uint64_t, 37> samples;
+    const uint64_t edges[]{0, lo - 1, lo, lo + 1, hi - 1, hi, hi + 1, UINT64_MAX};
+    for (unsigned i = 0; i < samples.size(); ++i) samples[i] = edges[i % 8];
+    for (unsigned n = 0; n <= samples.size(); ++n) {
+        uint64_t expected = 0;
+        for (unsigned r = 0; r < 3; ++r) {
+            if (checked_limit(samples.data(), n, r) != expected) return 22;
+            for (unsigned i = 0; i < n; ++i) {
+                const uint64_t value = samples[i] + r;
+                expected += (value < lo ? lo : value > hi ? hi : value) ^ i;
+            }
+        }
+    }
     alignas(16) std::array<uint64_t, 37> shift_input{}, left{}, right{}, partial{};
     for (unsigned i = 0; i < shift_input.size(); ++i) shift_input[i] = ~uint64_t(i) * UINT64_C(0x9e3779b97f4a7c15);
     uint64_t left_sum = narrow_shift_left(shift_input.data(), left.data(), left.size());

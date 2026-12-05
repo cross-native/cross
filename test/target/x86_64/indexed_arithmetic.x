@@ -30,6 +30,38 @@
 [[abi("sysv_abi")]] global f64 checked_offset(in u64 n, in f64 x) { return offset_zero(n, x); }
 
 typedef u64 qwords4 [[vector_size(32)]];
+[[noinline]] global void lane_offsets(in u64 base, in qwords4 *dest) {
+    qwords4 v = base;
+    v[1] = base + 11u64;
+    v[2] = base + 0xffffffffffffffefu64;
+    v[3] = 0x1984u64 + base;
+    *dest = v;
+}
+[[noinline]] global u64 indexed_limit(in const u64 *p, in uptr n, in uptr rounds) {
+    u64 result = 0;
+    for (uptr r = 0; r < rounds; ++r) {
+        for (uptr i = 0; i < n; ++i) {
+            u64 x = p[i] + r;
+            if (x < 0x2000000000000061u64) x = 0x2000000000000061u64;
+            if (x > 0xdc00000000000004u64) x = 0xdc00000000000004u64;
+            result += x ^ i;
+        }
+    }
+    return result;
+}
+
+[[abi("sysv_abi")]] global void checked_offsets(in u64 base, in u64 other, in qwords4 *dest) {
+    lane_offsets(base, dest);
+    qwords4 mixed = base;
+    mixed[3] = other + 13u64;
+    mixed[1] = base + 5u64;
+    dest[1] = mixed;
+}
+
+[[abi("sysv_abi")]] global u64 checked_limit(in const u64 *data, in uptr n, in uptr rounds) {
+    return indexed_limit(data, n, rounds);
+}
+
 [[noinline]] global void qword_scale(in const qwords4* input, in qwords4* output) {
     *output = *input * 0xfedbca9876543210u64;
 }

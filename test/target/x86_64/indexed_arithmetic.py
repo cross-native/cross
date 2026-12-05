@@ -161,6 +161,13 @@ for level in ("-O2", "-O3"):
         blend = body("fixture_blend")
         assert "psllw" in blend and "psrlw" in blend and "\tpand\t" not in blend, blend
     if arch == "x86-64-v3" and abi == "sysv_abi":
+        product = body("qword_scale")
+        assert product.rindex("vpmuludq") < product.index("vpaddq"), product
+        offsets = body("lane_offsets")
+        assert "vpaddq" in offsets and "%rsp" not in offsets, offsets
+        limit = body("indexed_limit")
+        assert re.search(r"\tvpaddq\s+32\(", limit), limit
+        assert not re.search(r"\tvmovdqu\s+[^\n]*\(%rsp\)", limit), limit
         gather = body("fixture_gather_pair")
         assert re.search(r"\tandq\s+\$-4,", gather), gather
         if level == "-O3":
@@ -246,6 +253,10 @@ if arch != "x86-64":
     asm = subprocess.check_output([*flags, "-O2", "-fno-fold-memory-operands", "-S", src, "-o", "-"], text=True)
     assert not re.search(r"\tvsubpd\s+[^\n]*\(", body("difference"))
     assert not re.search(r"\tvpmuludq\s+[^,]*\(%rip\)", body("qword_scale")), body("difference")
+if arch == "x86-64-v3" and abi == "sysv_abi":
+    asm = subprocess.check_output([*flags, "-O2", "-fno-schedule-insns2", "-S", src, "-o", "-"], text=True)
+    product = body("qword_scale")
+    assert product.index("vpsllq") < product.rindex("vpmuludq"), product
 # A cheaper loop edge or a wider LEA can also lengthen stack displacements.
 # Bound actual code bytes for the size presets that price those alternatives.
 if arch == "x86-64" and abi == "sysv_abi":
