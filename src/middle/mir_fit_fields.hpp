@@ -34,7 +34,7 @@ void mir_fields(Archive& archive, T&& node) {
         parameter_fields, variadic_state, slot, bit_field_region, partial_update_read,
         lane_access, copy_out_read, callee, call_signature, label, object, patch_sink,
         patch_initial_address, patch_id, is_volatile_access, array_bounds_trap, must_tail,
-        memory_alignment,
+        memory_alignment, aggregate_initializer_store,
         type_classes, access_record, access_offset, effect_input, effect_output,
         instruction_form, operands, call_arguments, incoming, call_probe] = node;
     archive(id, location, inline_site, type, kind, unary, binary, cast, intrinsic, atomic,
@@ -43,7 +43,7 @@ void mir_fields(Archive& archive, T&& node) {
         parameter_fields, variadic_state, slot, bit_field_region, partial_update_read,
         lane_access, copy_out_read, callee, call_signature, label, object, patch_sink,
         patch_initial_address, patch_id, is_volatile_access, array_bounds_trap, must_tail,
-        memory_alignment,
+        memory_alignment, aggregate_initializer_store,
         type_classes, access_record, access_offset, effect_input, effect_output,
         instruction_form, operands, call_arguments, incoming, call_probe);
 }
@@ -87,9 +87,9 @@ void mir_fields(Archive& archive, T&& node) {
 template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::DebugVariable>
 void mir_fields(Archive& archive, T&& node) {
     auto&& [name, type, location, parameter, slot, inline_site, origin, fragment,
-        argument, output_channel] = node;
+        argument, output_channel, constant_storage] = node;
     archive(name, type, location, parameter, slot, inline_site, origin, fragment, argument,
-            output_channel);
+            output_channel, constant_storage);
 }
 template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::DebugBinding>
 void mir_fields(Archive& archive, T&& node) {

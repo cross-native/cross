@@ -94,7 +94,13 @@ bool verify(const ModuleView& module, Diagnostics& diagnostics) {
                                type.alignment != 0;
         const bool declaration =
             object.initializer == data::InitializerKind::Declaration;
-        if (declaration != (entity.definition == nullptr) ||
+        // MIR can materialize a private, immutable image with no source
+        // declaration. Its representation is already in Data IR.
+        const bool created_image = entity.literal && entity.declarations.empty() &&
+            entity.linkage == Linkage::Static && object.read_only && object.invariant &&
+            object.initializer == data::InitializerKind::Aggregate;
+        const bool has_definition = entity.definition || created_image;
+        if (declaration == has_definition ||
             (object.initializer == data::InitializerKind::Integer &&
              !integer && !numeric_label && type.kind != hir::Type::Kind::Pointer) ||
             (object.initializer == data::InitializerKind::Floating &&

@@ -2199,6 +2199,8 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             &data_module, [&](const hir::Function& callee) {
                 return backend->call_transport(hir_module, *subtarget, group_options, callee);
             }, usage);
+        mir::share_immutable_aggregates(managed_mir, hir_module, data_module,
+                                        *subtarget, group_options);
         if (!mir::verify(managed_mir, hir_module, messages, group_options.jobs)) return false;
         // Line tables and sample profiles tell blocks on one line apart by
         // the discriminators of the optimized MIR.

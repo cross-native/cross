@@ -1787,7 +1787,13 @@ std::string DebugInfo::finish(std::string assembly) {
                     describe_variable(child, var.name, var.location, var.type);
                 }
                 const auto* ranges = node ? &parts[node] : nullptr;
-                if (var.slot && used[var.slot->value])
+                if (var.constant_storage) {
+                    const auto& object = module_.object(*var.constant_storage);
+                    const auto address = assembly_symbol(format_, object.link_symbol);
+                    child.attributes.push_back({dw::at_location, dw::form_exprloc,
+                        udata(1 + writer.address_bytes()) + "\t.byte " +
+                            std::to_string(dw::op_addr) + '\n' + writer.address(address)});
+                } else if (var.slot && used[var.slot->value])
                     add_home(child, function, body.slots[var.slot->value], index, ranges);
                 else if (var.argument) {
                     auto variable = index;

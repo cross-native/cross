@@ -100,7 +100,7 @@ public:
             parameter_fields, variadic_state, slot, bit_field_region, partial_update_read,
             lane_access, copy_out_read, callee, call_signature, label, object, patch_sink,
             patch_initial_address, patch_id, is_volatile_access, array_bounds_trap,
-            must_tail, memory_alignment,
+            must_tail, memory_alignment, aggregate_initializer_store,
             type_classes, access_record, access_offset, effect_input, effect_output,
             instruction_form, operands, call_arguments, incoming, call_probe] = node;
         // The bounds marker is only read by the MIR optimizer.
@@ -111,7 +111,7 @@ public:
             parameter_fields, variadic_state, slot, bit_field_region, partial_update_read,
             lane_access, copy_out_read, callee, call_signature, label, object, patch_sink,
             patch_initial_address, patch_id, is_volatile_access, must_tail, memory_alignment,
-            type_classes, access_record, access_offset, effect_input, effect_output,
+            aggregate_initializer_store, type_classes, access_record, access_offset, effect_input, effect_output,
             instruction_form, operands, call_arguments, incoming, call_probe);
     }
     void put(const mir::ManagedEffect& node) {
@@ -148,9 +148,9 @@ public:
     }
     void put(const mir::DebugVariable& node) {
         const auto& [name, type, location, parameter, slot, inline_site, origin, fragment,
-            argument, output_channel] = node;
+            argument, output_channel, constant_storage] = node;
         fields(name, type, location, parameter, slot, inline_site, origin, fragment, argument,
-               output_channel);
+               output_channel, constant_storage);
     }
     void put(const mir::DebugBinding& node) {
         const auto& [variable, value, block, after, before, constant] = node;

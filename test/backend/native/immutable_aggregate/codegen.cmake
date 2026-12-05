@@ -1,0 +1,51 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+cmake_minimum_required(VERSION 3.20)
+
+foreach(required CC SOURCE OUTPUT TARGET CPU)
+    if(NOT DEFINED ${required})
+        message(FATAL_ERROR "${required} is required")
+    endif()
+endforeach()
+find_program(DWARFDUMP NAMES llvm-dwarfdump)
+set(flags -target "${TARGET}" "-march=${CPU}" -O2 -g -fPIC
+    -fdata-sections -fno-eval-calls)
+execute_process(COMMAND "${CC}" ${flags} -S "${SOURCE}" -o "${OUTPUT}.s"
+                COMMAND_ERROR_IS_FATAL ANY)
+file(READ "${OUTPUT}.s" assembly)
+foreach(function choose_weight choose_reference choose_function recursive_table big_table)
+    if(NOT assembly MATCHES "\\.Lcross\\.aggregate\\.${function}\\.[0-9]+")
+        message(FATAL_ERROR "${TARGET} did not share ${function}'s initializer")
+    endif()
+endforeach()
+foreach(function constant_index written_element volatile_element escaped_address compared_address)
+    if(assembly MATCHES "\\.Lcross\\.aggregate\\.${function}\\.[0-9]+")
+        message(FATAL_ERROR "${TARGET} shared ${function}'s private initializer")
+    endif()
+endforeach()
+foreach(function choose_reference choose_function)
+    if(NOT assembly MATCHES "\\.data\\.rel\\.ro\\.[^\n]*\\.Lcross\\.aggregate\\.${function}\\.")
+        message(FATAL_ERROR "${TARGET} misplaced the relocatable image in ${function}")
+    endif()
+endforeach()
+if(DWARFDUMP)
+    execute_process(COMMAND "${CC}" ${flags} -c "${SOURCE}" -o "${OUTPUT}.o"
+                    COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${DWARFDUMP}" --verify "${OUTPUT}.o"
+                    COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${DWARFDUMP}" --debug-info "${OUTPUT}.o"
+                    OUTPUT_VARIABLE dwarf COMMAND_ERROR_IS_FATAL ANY)
+    string(FIND "${dwarf}" "(\"weights\")" variable)
+    if(variable LESS 0)
+        message(FATAL_ERROR "${TARGET} omitted the weights variable")
+    endif()
+    string(SUBSTRING "${dwarf}" "${variable}" -1 next)
+    string(FIND "${next}" "DW_TAG_" finish)
+    if(finish GREATER_EQUAL 0)
+        string(SUBSTRING "${next}" 0 "${finish}" next)
+    endif()
+    if(NOT next MATCHES "DW_OP_addr")
+        message(FATAL_ERROR "${TARGET} did not locate the variable in the shared image")
+    endif()
+endif()

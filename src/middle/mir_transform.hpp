@@ -381,6 +381,11 @@ void remap_debug_slots(ManagedFunction& function,
 void rewrite_recorded_use(ManagedFunction& function, const ValueUse& use,
                           ValueId from, ValueId to);
 
+// Materialize the immutable images recognized in this body.
+bool share_immutable_aggregate_slots(ManagedFunction& function, hir::Module& hir,
+                                     data::Module& data, const Subtarget& subtarget,
+                                     const CompilerOptions& options);
+
 // Keep canonical dense value IDs after a transformation removes definitions.
 // The helper rewrites every value-bearing MIR edge, including effect owners,
 // parameter lists, phi inputs, and terminators.

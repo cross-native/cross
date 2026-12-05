@@ -102,6 +102,7 @@ struct DebugVariable {
     std::optional<DebugArgument> argument{};
     // An out-of-line parameter's pointer into the caller's copy-back storage.
     bool output_channel{};
+    std::optional<hir::ObjectId> constant_storage{};
 };
 
 // From its position on, `variable` holds `value`, or no value that remains.
@@ -351,6 +352,8 @@ struct ManagedValue {
     // Proven minimum alignment for pointer-based memory operations. Zero
     // means the pointee type's natural alignment.
     unsigned memory_alignment{};
+    // This store initializes a fixed automatic aggregate at its declaration.
+    bool aggregate_initializer_store{};
     // The type classes of a load's or store's source lvalue under
     // -fstrict-aliasing (MemoryAccess::type_classes); zero, any type, for
     // accesses that passes add.
@@ -578,6 +581,10 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
               Diagnostics& diagnostics,
               const data::Module* data_module = nullptr,
               const CallTransport& call_transport = {}, InlineBudgetUsage* usage = nullptr);
+
+void share_immutable_aggregates(ManagedModule& module, hir::Module& hir_module,
+                                data::Module& data_module, const Subtarget& subtarget,
+                                const CompilerOptions& options);
 
 // After the target has prepared its interfaces: gives each local whose
 // alignment the stack does not provide, and whose address the body takes,

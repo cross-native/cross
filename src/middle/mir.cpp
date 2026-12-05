@@ -4088,9 +4088,26 @@ private:
         const auto bytes_type = hir_.pointer_to(byte);
         const auto base = cast(object_address, bytes_type, source.location);
         if (!object_volatile) {
+            const auto first = current_.values.size();
             const auto folded = store_initializer_image(
                 base, *size, slot_alignment(binding), plan, source.location);
-            return initialize_aggregate_items(base, byte, object_volatile, plan, folded);
+            const bool initialized = initialize_aggregate_items(
+                base, byte, object_volatile, plan, folded);
+            if (initialized && current_.slots[binding.slot.value].declared) {
+                for (auto index = first; index < current_.values.size(); ++index) {
+                    auto& value = current_.values[index];
+                    if (value.kind != ValueKind::PointerStore) continue;
+                    auto address = value.operands.front();
+                    while (address != base) {
+                        const auto& derived = current_.values[address.value];
+                        if (derived.kind != ValueKind::Cast &&
+                            derived.kind != ValueKind::IndexedAddress) break;
+                        address = derived.operands.front();
+                    }
+                    value.aggregate_initializer_store = address == base;
+                }
+            }
+            return initialized;
         }
         // A volatile object is zeroed byte by byte.
         const auto store_byte = [&](ValueId index, std::uint8_t value,
@@ -36405,6 +36422,18 @@ void optimize(ManagedModule& module, hir::Module& hir_context,
     inline_calls(module, hir_context, subtarget, options, diagnostics, data_module,
                  call_transport, usage);
     optimize_after_inlining(module, hir_context, subtarget, options, diagnostics, data_module);
+}
+
+void share_immutable_aggregates(ManagedModule& module, hir::Module& hir_module,
+                                data::Module& data_module, const Subtarget& subtarget,
+                                const CompilerOptions& options) {
+    if (!options.tree_sra || !options.tree_dce) return;
+    if (options.emit != EmitKind::Assembly && options.emit != EmitKind::Object &&
+        options.emit != EmitKind::Link) return;
+    for (auto& function : module.functions)
+        if (share_immutable_aggregate_slots(function, hir_module, data_module,
+                                            subtarget, options))
+            eliminate_dead_values(function, hir_module, options.floating_environment);
 }
 
 bool specialize_surviving_calls(ManagedModule& module,
