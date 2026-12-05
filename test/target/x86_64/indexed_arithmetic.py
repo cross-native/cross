@@ -275,7 +275,7 @@ if arch == "x86-64" and abi == "sysv_abi":
         assert has_mask("select-binary-immediates") and has_mask("eliminate-identity-copies") == retained, name
     size_cases = (
         ("backend/frame/hard_register_unwind.x", "hard_unwind_realigned_dynamic", 201),
-        ("middle/loop_peeling.x", "test_entry", 2938),
+        ("middle/loop_peeling.x", "test_entry", 3116),
         ("target/mips/home_copies.x", "scanned", 515),
     )
     for size_level in ("-Os", "-Oz"):

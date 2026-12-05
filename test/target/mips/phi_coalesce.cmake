@@ -7,8 +7,9 @@ set(ABI o32)
 set(PREFIX bench_)
 configure_file("${SOURCE}" "${OUTPUT}" @ONLY)
 
+# Complete peeling would replace the formatter loop whose exit this checks.
 execute_process(COMMAND "${CC}" -S -O2 -mprofile=vr4300-o32 -mfix4300
-    -ffp-contract=off -fno-unwind-tables -fno-asynchronous-unwind-tables
+    -ffp-contract=off -fno-peel-loops -fno-unwind-tables -fno-asynchronous-unwind-tables
     "${OUTPUT}" -o -
     RESULT_VARIABLE status OUTPUT_VARIABLE code ERROR_VARIABLE error)
 if(NOT status EQUAL 0)
